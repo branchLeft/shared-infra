@@ -41,6 +41,10 @@
 # account it makes as the key's owner and the account exists when the key role runs. It stays off
 # until the owner sets its inputs.
 #
+# The Node runtime goes right before the ring controller's role, so that the interpreter both controllers'
+# bundles start with is on PATH when their units are installed. It takes no input and changes nothing on a
+# host that already has the pinned release.
+#
 # The mail collector's inputs check goes just before the ring controller's role and changes nothing: it reads the file the owner places
 # for the collector and the descriptor directory, and stops the plan if either is wrong, so a
 # collector is never started against a real heartbeat URL with no host named.
@@ -99,6 +103,7 @@
     - role: ../roles/mail_collector_inputs # noqa: role-name[path]
     - role: ../roles/mail_collector # noqa: role-name[path]
     - role: ../roles/spool_paths # noqa: role-name[path]
+    - role: ../roles/node_runtime # noqa: role-name[path]
     - role: ../roles/ring_controller_host # noqa: role-name[path]
     - role: ../roles/provisioning_controller_host # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]
