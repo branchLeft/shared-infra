@@ -9,7 +9,7 @@ Check that each network has exactly one NAT gateway, and no other host plays tha
 
 The role installs the gateway half (the NAT reconciler and its unit) only when
 `egress_nat_gateway_enabled` is true, and its default is false. A second gateway on one network
-is a routing loop that takes that network's egress (`hetzner/provision/branchleft_nat.sh`), so
+is a routing loop that takes that network's egress (the NAT shell script in the hetzner provisioning folder), so
 the switch is set in one place per network: the gateway's own play vars, pinned by
 `HOST_PLAY_VARS` in the owner-only checks (R2). A network does not span hcloud projects, so the
 estate's network (gateway edge1) and the tenants network (gateway edget, the server edge-t) each
