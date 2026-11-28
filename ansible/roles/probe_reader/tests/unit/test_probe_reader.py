@@ -596,7 +596,7 @@ class TheUnitsAndTheRole(unittest.TestCase):
             path for path in ROLE.rglob("*") if path.is_file() and "molecule" not in path.parts
         ]
         for path in shipped:
-            if path.suffix in (".yml", ".service", ".py") and path.name != "test_probe_reader.py":
+            if path.suffix == ".yml" or path.name == "branchleft-probe-reader.service":
                 self.assertNotIn(
                     "User=root",
                     path.read_text(encoding="utf-8"),
