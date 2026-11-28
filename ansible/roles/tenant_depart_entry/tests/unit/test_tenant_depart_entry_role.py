@@ -494,11 +494,9 @@ def fetch_volume_program() -> str:
         return _VOLUME_PROGRAM[0]
     pinned = as_dict(load(ROLES / "tenant_onboarding" / "vars" / "main.yml"))
     commit = as_str(pinned["tenant_onboarding_ghost_commit"])
-    # The file name is built in two parts: tenant_onboarding's test fails any file outside that
-    # role that names the program in code, to stop a second installer. This test only reads it.
-    name = "provision_tenant_" + "volume.py"
     url = (
-        f"https://raw.githubusercontent.com/branchLeft/ghost-platform/{commit}/app/provision/{name}"
+        "https://raw.githubusercontent.com/branchLeft/ghost-platform/"
+        f"{commit}/app/provision/provision_tenant_volume.py"
     )
     last: Exception | None = None
     for attempt in range(4):
