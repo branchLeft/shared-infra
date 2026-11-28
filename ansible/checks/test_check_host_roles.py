@@ -888,7 +888,7 @@ class HostRoleLists(unittest.TestCase):
             ("app1", "control_plane"),
             ("ops1", "db1_stack"),
             ("db1", "control_plane"),
-            ("db1", "egress_nat"),
+            ("db1", "status_page"),
             ("demo1", "host_baseline"),
             ("demo1", "control_plane"),
         )
@@ -902,7 +902,7 @@ class HostRoleLists(unittest.TestCase):
     # fixtures above cut the real file after pull_trigger, so this is the case that keeps the
     # real wired tail under test: the whole real file, plus one role from another host's list.
     def test_an_off_list_role_after_the_wired_roles_is_refused(self) -> None:
-        cases = (("ops1", "egress_nat"), ("edge1", "tunnel_account"), ("app1", "control_plane"))
+        cases = (("ops1", "tunnel_account"), ("edge1", "tunnel_account"), ("app1", "control_plane"))
         for host, name in cases:
             with self.subTest(host=host, role=name):
                 self.assertNotIn(name, self.listed[host], "the case is not another host's role")
