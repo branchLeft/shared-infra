@@ -19,12 +19,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 VERIFY_YML = WORKFLOWS / "verify-package-attestations.yml"
 
 ACTION = "branchLeft/github-workflows/.github/actions/verify-package-attestations"
-_ACTION_PIN = re.compile(rf"uses: {re.escape(ACTION)}@([0-9a-f]{{40}}) # (v\d+\.\d+\.\d+)")
-# The pin is read from the workflow itself, so a version bump edits one file, not this test.
-_PIN = _ACTION_PIN.search(VERIFY_YML.read_text(encoding="utf-8"))
-if _PIN is None:
-    raise RuntimeError(f"{VERIFY_YML} has no SHA-pinned verify-package-attestations uses line with a version comment")
-ACTION_SHA, ACTION_TAG = _PIN.group(1), _PIN.group(2)
+ACTION_SHA = "291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d"
+ACTION_TAG = "v1.2.6"
 JOB_PERMISSIONS = {"contents": "read", "packages": "read"}
 USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$", re.MULTILINE)
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")

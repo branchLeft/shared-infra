@@ -24,12 +24,8 @@ ATTEST_USES = re.compile(
     rf"^\s*uses:\s*{re.escape(ATTEST_ACTION)}@(?P<ref>\S+)\s*(?P<comment>#.*)?$",
     re.MULTILINE,
 )
-# The pin is read from the workflow itself, so a version bump edits one file, not this test.
-_PIN = ATTEST_USES.search(WORKFLOW.read_text())
-if _PIN is None or _PIN.group("comment") is None or not re.fullmatch(r"[0-9a-f]{40}", _PIN.group("ref")):
-    raise RuntimeError(f"{WORKFLOW} has no SHA-pinned attest-npm-tarball uses line with a version comment")
-ATTEST_SHA = _PIN.group("ref")
-ATTEST_TAG = _PIN.group("comment").lstrip("#").strip()
+ATTEST_SHA = "291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d"
+ATTEST_TAG = "v1.2.6"
 PINNED_COMMENT = re.compile(rf"^#\s*{re.escape(ATTEST_TAG)}\s*$")
 JOB = "publish"
 JOB_PERMISSIONS = {
