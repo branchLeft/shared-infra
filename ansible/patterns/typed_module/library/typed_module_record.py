@@ -2,8 +2,7 @@
 """Manage one RECORD_FILE: the typed Ansible module the pattern copies.
 
 Deliberately trivial: ``ansible.builtin.copy`` does its job, so a real role
-does not ship it (ANS-9). The shape is the template; see the pattern README.
-"""
+does not ship it (ANS-9). The shape is the template; see the pattern README."""
 
 import dataclasses
 import hmac
@@ -137,8 +136,7 @@ class ValidationError(Exception):
     """A value that has the right type and is still not acceptable.
 
     Each subclass owns its message, so a message is stated once and a test can
-    name the case it expects. None of them ever carries the token.
-    """
+    name the case it expects. None of them ever carries the token."""
 
 
 class StateNotKnownError(ValidationError):
@@ -253,8 +251,7 @@ def _option_type(field: str, annotation: object) -> dict[str, object]:
     """Return the argument_spec ``type`` (and ``choices``, ``elements``) for one annotation.
 
     Raises:
-        SpecError: when the annotation has no Ansible argument type.
-    """
+        SpecError: when the annotation has no Ansible argument type."""
     origin = typing.get_origin(annotation)
     arguments = typing.get_args(annotation)
     if origin is Literal:
@@ -270,8 +267,7 @@ def _scalar(field: str, annotation: object) -> str:
     """Return the argument_spec name of a scalar type.
 
     Raises:
-        SpecError: when the type has no Ansible argument type.
-    """
+        SpecError: when the type has no Ansible argument type."""
     if isinstance(annotation, type) and annotation in _SCALAR_TYPES:
         return _SCALAR_TYPES[annotation]
     raise SpecError(field, REASON_TYPE)
@@ -281,8 +277,7 @@ def build_argument_spec(model: "type[DataclassInstance]") -> dict[str, dict[str,
     """Generate the argument_spec from the dataclass that holds the parameters.
 
     Raises:
-        SpecError: when a field has a type or a default the argument_spec cannot state.
-    """
+        SpecError: when a field has a type or a default the argument_spec cannot state."""
     hints = typing.get_type_hints(model)
     spec: dict[str, dict[str, object]] = {}
     for field in dataclasses.fields(model):
@@ -313,8 +308,7 @@ def _text(values: Mapping[str, object], key: str) -> str:
     """Return ``values[key]`` as a string.
 
     Raises:
-        WrongTypeError: when the value is not a string.
-    """
+        WrongTypeError: when the value is not a string."""
     value = values[key]
     if not isinstance(value, str):
         raise WrongTypeError(key, "a string")
@@ -325,8 +319,7 @@ def _whole(values: Mapping[str, object], key: str) -> int:
     """Return ``values[key]`` as an integer.
 
     Raises:
-        WrongTypeError: when the value is not an integer.
-    """
+        WrongTypeError: when the value is not an integer."""
     value = values[key]
     if not isinstance(value, int) or isinstance(value, bool):
         raise WrongTypeError(key, "an integer")
@@ -337,8 +330,7 @@ def _state(text: str) -> State:
     """Return ``text`` as a state.
 
     Raises:
-        StateNotKnownError: when the text is neither present nor absent.
-    """
+        StateNotKnownError: when the text is neither present nor absent."""
     if text == "present":
         return "present"
     if text == "absent":
@@ -350,8 +342,7 @@ def params_from_mapping(values: Mapping[str, object]) -> Params:
     """Build the typed parameters from the values AnsibleModule validated.
 
     Raises:
-        WrongTypeError: when a value is not the type its field declares.
-    """
+        WrongTypeError: when a value is not the type its field declares."""
     token = values.get("token")
     if token is not None and not isinstance(token, str):
         raise WrongTypeError("token", "a string")
@@ -368,11 +359,7 @@ def params_from_mapping(values: Mapping[str, object]) -> Params:
 def validate(params: Params) -> None:
     """Refuse a value that has the right type and is still not acceptable.
 
-    Raises:
-        CountOutOfRangeError: when the count is outside the allowed range.
-        NameNotAllowedError: when the name is not one plain word.
-        ModeNotAllowedError: when the mode is not four octal digits.
-        TokenEmptyError: when a token is given with no content.
+    See typed_module_record.comments.md, block 1.
     """
     if not COUNT_MIN <= params.count <= COUNT_MAX:
         raise CountOutOfRangeError(params.count)
@@ -406,8 +393,7 @@ def observe(path: Path) -> Observed:
     """Read the record file as the host holds it now.
 
     Raises:
-        NotARegularFileError: when the path exists and is not a regular file.
-    """
+        NotARegularFileError: when the path exists and is not a regular file."""
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -461,8 +447,7 @@ def run(params: Params, *, check_mode: bool) -> Plan:
     """Validate, decide and, unless in check mode, apply. Return the plan.
 
     Raises:
-        DirectoryMissingError: when the directory of a present file does not exist, in either mode.
-    """
+        DirectoryMissingError: when the directory of a present file does not exist, in either mode."""
     validate(params)
     if params.state == "present" and not params.path.parent.is_dir():
         raise DirectoryMissingError(params.path.parent)

@@ -1,10 +1,6 @@
 """Check that this role's Molecule fixtures name no instance the deploy wrapper would accept.
 
-The compose unit contract test reads the repository for instance names and requires each to
-be a registered stack. The role's probe instance is not one, and a register entry for it would
-be an exemption. Its name is one the wrapper refuses, which that scan applies too, so it is not
-read. This check fails when a fixture under this role's `molecule/` names an instance that the
-wrapper's own rule accepts. Other roles' fixtures name real stacks, which the register covers.
+See test_deploy_tooling_probe_name.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -26,12 +22,7 @@ _NAME = r"[A-Za-z0-9_-]+"
 def mention_shapes(provision: Path) -> tuple[re.Pattern[str], ...]:
     """Return every written shape that names one instance, with a name class that is wide.
 
-    The shapes are the contract scan's own, built by its function from the class given here, so
-    that a shape added to that scan is read here too and this check holds no list of its own.
-
-    Raises:
-        RuntimeError: the contract scan cannot be loaded as a module.
-        TypeError: its shapes are not a tuple of compiled patterns.
+    See test_deploy_tooling_probe_name.comments.md, block 2.
     """
     path = provision / "test_compose_unit_contract.py"
     spec = importlib.util.spec_from_file_location("compose_unit_contract_for_probe_check", path)
@@ -55,9 +46,7 @@ def mention_shapes(provision: Path) -> tuple[re.Pattern[str], ...]:
 def wrapper_rule(provision: Path) -> re.Pattern[str]:
     """Return the stack-name rule the deploy wrapper applies, read from the wrapper itself.
 
-    Raises:
-        RuntimeError: the wrapper cannot be loaded as a module.
-        TypeError: the wrapper's rule is not a compiled pattern.
+    See test_deploy_tooling_probe_name.comments.md, block 3.
     """
     spec = importlib.util.spec_from_file_location(
         "branchleft_deploy_for_probe_check", provision / "branchleft_deploy.py"

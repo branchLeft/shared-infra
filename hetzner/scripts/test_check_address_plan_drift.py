@@ -1,18 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for check-address-plan-drift.
 
-Every fault this checker looks for is silent in production -- a stale literal
-looks like a passing NAT script or a passing runbook check, never like an
-error -- so the tests are written the other way round from the usual: each
-one builds the drifted layout and asserts the checker *notices*, because a
-checker that has stopped noticing is indistinguishable from a clean tree.
-
-The one that matters most is not a drift case at all: a missing or malformed
-`addressPlan.ts` has to fail loudly. A checker that finds nothing to compare
-and exits 0 is worse than no checker, because it reports health for exactly
-the tree it could not actually examine.
-
-No network. No subprocess.
+See test_check_address_plan_drift.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -97,11 +86,10 @@ def runbook(
     second_cidr: str | None = None,
     db1: str = DB1,
 ) -> str:
-    """A runbook with one bare edge1 reference and two verification blocks,
-    matching the shape RUNBOOK-provision-host.md actually has: several
-    verification steps each grepping the subnet, one prose mention of the
-    gateway's own address, and one verification line naming db1 as the single
-    host a DOCKER-USER accept rule renders back with a `/32`."""
+    """A runbook with one bare edge1 reference and two verification blocks.
+
+    Mirrors RUNBOOK-provision-host.md: steps grep the subnet; one line names db1 as a `/32`.
+    """
     second_cidr = subnet_cidr if second_cidr is None else second_cidr
     return (
         f"The gateway is `edge1`, at `{edge1}`, which is the address the route names.\n"
@@ -142,11 +130,8 @@ class TreeBuilder:
         edge_runbook_edge1: str = EDGE1,
         playbook_subnet: str = SUBNET_CIDR,
     ) -> "TreeBuilder":
-        # Every shell-side value defaults to the *original* literal, not to
-        # whatever `plan_*` is this call -- so overriding only `plan_subnet`,
-        # `plan_edge1` or `plan_db1` is what building a drifted tree looks
-        # like, without every other parameter having to be restated at every
-        # call site.
+        # Shell-side values default to the *original* literal; overriding only
+        # `plan_*` is how a drifted tree is built, without restating every parameter.
         runbook_second_subnet = (
             runbook_subnet if runbook_second_subnet is None else runbook_second_subnet
         )
@@ -318,12 +303,10 @@ class Edge1DriftTests(unittest.TestCase):
 
 
 class Db1DriftTests(unittest.TestCase):
-    """db1's address is checked in two places this PR adds: the bare literal
-    branchleft_docker_user_policy.py hardcodes as its DEFAULT_DB_HOST (no
-    repository checkout on the host to derive it from, same constraint
-    branchleft_nat.py's DEFAULT_SUBNET literal already has), and the `/32` form the
-    runbook's own verification block greps for against real `iptables -S`
-    output."""
+    """db1's address, as the bare literal and as the `/32` the runbook greps for.
+
+    The bare literal is DEFAULT_DB_HOST in branchleft_docker_user_policy.py: no checkout on the host.
+    """
 
     def test_a_moved_db1_left_stale_in_the_docker_user_policy_script_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -510,11 +493,8 @@ class MalformedAddressPlanTests(unittest.TestCase):
             self.assertIn("names no `edge1`", failures[0])
 
     def test_a_value_that_exists_only_inside_a_comment_is_not_the_export(self):
-        # This module's house style narrates reasoning in prose at length,
-        # including earlier decisions -- a stale value ahead of the real
-        # `export const` in a comment is a realistic accident, not a
-        # contrived one, and reading it as canonical points an operator at
-        # the wrong file entirely.
+        # A stale value in a comment ahead of the real `export const` is a realistic
+        # accident, and reading it as canonical points an operator at the wrong file.
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             tree = TreeBuilder(root).sound()
@@ -572,12 +552,7 @@ class FalsePositiveExemptionTests(unittest.TestCase):
             self.assertTrue(any("branchleft_nat.py" in f for f in failures), failures)
 
     def test_a_hosts_own_address_as_a_slash_32_is_not_flagged_as_a_subnet(self):
-        # The regression this guards: a DOCKER-USER accept rule naming one
-        # host renders back as `<addr>/32` from `iptables -S`, which is
-        # CIDR-shaped and falls inside NETWORK_CIDR -- exactly what the
-        # SUBNET_CIDR check's own literal scan would otherwise flag as a
-        # stale copy of the subnet, on no stronger basis than sharing its
-        # shape with one.
+        # See test_check_address_plan_drift.comments.md, block 2.
         with tempfile.TemporaryDirectory() as tmp:
             tree = TreeBuilder(pathlib.Path(tmp)).sound()
             text = tree.root.joinpath("hetzner/RUNBOOK-provision-host.md").read_text()

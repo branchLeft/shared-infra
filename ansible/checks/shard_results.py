@@ -1,12 +1,6 @@
 """Read the container test results of an Ansible workflow run from the Actions API.
 
-Three programs share this: the report job (the step summary of every run), the daily summary
-job and advisory_passes.py. All of them only read; the token comes from the environment.
-A shard's job is named ``Harness: <shard id>`` when the required check waits for it and
-``Advisory harness: <shard id>`` when it does not, so a result carries its kind with it.
-Standard library only.
-
-    shard_results.py report --run-id N     # prints the step summary as Markdown
+See shard_results.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -79,8 +73,7 @@ def sequence(value: object) -> list[object]:
 def shard_results(jobs: Iterable[Mapping[str, object]]) -> list[ShardResult]:
     """Return one result for each job that is a shard, in the order given.
 
-    A matrix job that was skipped as a whole keeps the unexpanded name
-    (``Harness: ${{ matrix.name }}``); it names no shard and is left out.
+    A skipped matrix job keeps its unexpanded name, so it names no shard and is left out.
     """
     found: list[ShardResult] = []
     for job in jobs:
@@ -143,8 +136,7 @@ class LiveSource:
     def get(self, path: str, params: Mapping[str, str | int]) -> Mapping[str, object]:
         """Return the JSON object at ``path``.
 
-        Raises:
-            ApiError: The request failed or the answer is not a JSON object.
+        Raises ApiError if the request fails or the answer is not a JSON object.
         """
         document = self.fetch(path, params)
         if not isinstance(document, dict):
@@ -155,8 +147,7 @@ class LiveSource:
     def fetch(self, path: str, params: Mapping[str, str | int]) -> object:
         """Return the decoded JSON at ``path`` (an object or an array).
 
-        Raises:
-            ApiError: The request failed or the answer is not JSON.
+        Raises ApiError if the request fails or the answer is not JSON.
         """
         url = f"{API}/repos/{self.repository}/{path}?{urllib.parse.urlencode(params)}"
         request = urllib.request.Request(  # noqa: S310 - the base is the fixed https API host
@@ -221,8 +212,7 @@ class FixtureSource:
 def live_source_from_environment() -> LiveSource:
     """Return a source for the repository and token the environment names.
 
-    Raises:
-        ApiError: The repository or the token is not in the environment.
+    Raises ApiError if the repository or the token is not in the environment.
     """
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""

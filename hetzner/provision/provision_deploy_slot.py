@@ -1,19 +1,7 @@
 #!/usr/bin/python3
 """Idempotent grant of one deploy slot: a key that can restart one stack only.
 
-Run by hand on the app host itself (as root, once per stack whose repository
-deploys to this host, before that repository's first deploy):
-
-    provision_deploy_slot.py --public-key-file blog.pub blog
-    provision_deploy_slot.py --revoke blog
-    provision_deploy_slot.py --list-slots
-
-The forced command removes the stack name instead of checking it, so a slot
-key can restart its own stack and no other. The reasons, the five properties
-the script holds and the residual are in provision_deploy_slot.md, "Module
-overview".
-
-Exit 0 on success, 1 on any refusal or failure, 2 on usage error.
+See provision_deploy_slot.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -48,11 +36,9 @@ DEPLOY_HOME = "/home/deploy"
 DEPLOY_SSH_DIR = os.path.join(DEPLOY_HOME, ".ssh")
 AUTHORIZED_KEYS = os.path.join(DEPLOY_SSH_DIR, "authorized_keys")
 
-# Root-owned, group-readable by the deploy account, writable by neither.
-# sshd's StrictModes accepts an authorized_keys file owned by root or by the
-# account and rejects one writable by anyone else, and some builds open it as
-# the account rather than as root -- `root:deploy` at 0640 satisfies both
-# readers without making the home world-readable.
+# Root-owned, group-readable by the deploy account, writable by neither. sshd's StrictModes accepts
+# an authorized_keys owned by root or the account, and some builds read it as the account, so
+# `root:deploy` at 0640 satisfies both readers without making the home world-readable.
 AUTHORIZED_KEYS_MODE = 0o640
 DEPLOY_DIR_MODE = 0o750
 
@@ -113,9 +99,7 @@ def validate_stack_name(stack: str) -> str:
 def normalise_public_key(text: str) -> str:
     """Return `<type> <blob>` from one OpenSSH public key, comment discarded.
 
-    Rejects rather than trims a value spanning more than one line: a second
-    line here is a second authorized_keys entry, and the one being added would
-    be the only one carrying a forced command.
+    Rejects multi-line input: a second line would be a second authorized_keys entry carrying a forced command.
     """
     lines = [line for line in text.splitlines() if line.strip()]
     if len(lines) != 1:
@@ -147,13 +131,9 @@ def fingerprint(public_key: str) -> str:
 
 
 def key_in_line(line: str) -> str | None:
-    """The `<type> <blob>` of any authorized_keys line, options and all.
+    """The `<type> <blob>` of an authorized_keys line this script does not own, options and all.
 
-    Used on lines this script does not own, to answer "is this the same key" --
-    so it looks for a known key type followed by something base64-shaped rather
-    than assuming a field position. Options are a comma-separated field that
-    may contain a quoted command with spaces in it, which makes counting fields
-    unreliable and a type match the only stable anchor.
+    Anchors on a known key type, not a field position: a quoted forced command may contain spaces.
     """
     fields = line.split()
     for index, field in enumerate(fields[:-1]):
@@ -171,12 +151,7 @@ def slot_path(stack: str, slot_dir: str = SLOT_DIR) -> str:
 def slot_line(stack: str, public_key: str, *, sudo: str = SUDO, wrapper: str = WRAPPER) -> str:
     """The authorized_keys entry for one slot.
 
-    `restrict` is the whole-set deny with nothing added back, exactly as the
-    host-level entry carries it; the forced command is what this adds. Both
-    interpolated values are already constrained to character sets with no
-    quote, space or newline in them, and the assertion below is here because
-    that is a property of two regexes in this file rather than of anything at
-    this line.
+    See provision_deploy_slot.comments.md, block 2.
     """
     validate_stack_name(stack)
     if PUBLIC_KEY.fullmatch(public_key) is None:
@@ -199,18 +174,7 @@ def reconcile(slots: dict[str, str], authorized_text: str, *, authorized_keys: s
               slot_dir: str = SLOT_DIR) -> None:
     """The single arbiter of whether authorized_keys and the register agree.
 
-    Every write path calls this **before** mutating anything, and the audit
-    path calls it as its whole job. That placement is what makes the guard
-    structural rather than a check somebody has to remember: after it passes,
-    every marked line in the file is explained by an entry in the register, so
-    re-rendering from the register is guaranteed to drop only lines a change to
-    the register accounts for. Before it passes, nothing is written at all.
-
-    A marked line the register cannot explain is therefore a refusal and not a
-    silent deletion. The marker is a plain last field with no namespace, so an
-    unmanaged key whose comment happens to end in one lands here -- and on this
-    estate the unmanaged key is the host-level one every platform deploy to the
-    host goes through.
+    See provision_deploy_slot.comments.md, block 3.
     """
     expected = {stack: slot_line(stack, key) for stack, key in slots.items()}
     seen: set[str] = set()
@@ -245,12 +209,7 @@ def assert_key_is_unused(stack: str, public_key: str, slots: dict[str, str],
                          authorized_text: str) -> None:
     """Refuse a key that already authenticates as something else on this host.
 
-    sshd stops at the first authorized_keys line the presented key matches, so
-    a key installed twice resolves to exactly one of them, always the same one.
-    Both forms of that are a silent privilege transfer rather than a duplicate:
-    a key held by two slots gives the loser's repository code execution in the
-    winner's container, and a key shared with an unmanaged entry keeps the
-    unmanaged entry's reach while the register reports a scoped slot.
+    See provision_deploy_slot.comments.md, block 4.
     """
     for other_stack, other_key in sorted(slots.items()):
         if other_stack != stack and other_key == public_key:
@@ -276,9 +235,7 @@ def assert_key_is_unused(stack: str, public_key: str, slots: dict[str, str],
 def render_authorized_keys(existing: str, slots: dict[str, str]) -> str:
     """Unmanaged lines verbatim and in order, then one line per registered slot.
 
-    Safe to drop marked lines here only because `reconcile()` has already
-    established that every one of them is explained by the register; this
-    function is never called on an unreconciled file.
+    Drops marked lines only because `reconcile()` has already checked the file; never call it unreconciled.
     """
     kept = [line for line in existing.splitlines() if managed_slot(line) is None]
     while kept and not kept[-1].strip():
@@ -346,11 +303,7 @@ class _RealFs:
     def replace_text(self, path: str, text: str, mode: int, uid: int, gid: int) -> None:
         """Replace a file atomically, ownership and mode set before it is visible.
 
-        authorized_keys is read by sshd on every connection, so the truncate
-        window an in-place rewrite opens is a window in which a deploy fails to
-        authenticate. The temporary file is created in the destination's own
-        directory so the rename stays within one filesystem, where it is
-        atomic.
+        An in-place rewrite opens a truncate window that fails deploys; the temp file sits beside the target.
         """
         directory = os.path.dirname(path)
         handle_fd, temporary = tempfile.mkstemp(dir=directory, prefix=".branchleft-slot-")
@@ -371,10 +324,7 @@ class _RealFs:
 def read_slots(*, slot_dir: str = SLOT_DIR, fs=None) -> dict[str, str]:
     """Every slot granted on this host, keyed by stack name.
 
-    A register file whose name is not a valid stack name, or whose contents are
-    not one public key, raises rather than being skipped: this dictionary is
-    what authorized_keys is rendered from, and quietly omitting an entry would
-    revoke a working deploy key as a side effect of a read.
+    Raises on an invalid name or non-key content rather than skipping: omitting an entry would revoke a deploy key.
     """
     fs = fs or _RealFs()
     slots: dict[str, str] = {}
@@ -407,11 +357,7 @@ def harden_deploy_paths(*, fs=None, home: str = DEPLOY_HOME, ssh_dir: str = DEPL
                         account: str = DEPLOY_ACCOUNT) -> list[str]:
     """Take the deploy account's whole home to root.
 
-    cloud-init creates it owned by `deploy`, which is the ordinary shape for a
-    login account and the wrong one here. Recursive because ownership of the
-    directory is not the only reach: bash sources `~/.bashrc` for the
-    non-interactive `$SHELL -c` a forced command runs under, so one writable
-    dotfile pre-empts every slot key on the host.
+    See provision_deploy_slot.comments.md, block 5.
     """
     fs = fs or _RealFs()
     for path in (home, ssh_dir):
@@ -539,11 +485,7 @@ def list_slots(*, fs=None, slot_dir: str = SLOT_DIR, authorized_keys: str = AUTH
                home: str = DEPLOY_HOME) -> list[str]:
     """Report every slot, after checking the host still holds what it should.
 
-    Read-only, and the three checks are the point of it. The register must
-    explain every marked line (`reconcile`), no key may hold two slots, and the
-    deploy home must still be root-owned -- that last one because the ownership
-    is a property nothing else re-asserts and a single `chown -R` undoes it
-    while leaving every slot in place and every deploy working.
+    See provision_deploy_slot.comments.md, block 6.
     """
     fs = fs or _RealFs()
     slots = read_slots(slot_dir=slot_dir, fs=fs)

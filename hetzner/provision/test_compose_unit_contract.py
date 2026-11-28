@@ -33,12 +33,9 @@ RESET_DIRECTIVE = "EnvironmentFile="
 # above cannot reach it -- an inline-pinned stack needs both resets or it
 # cannot start at all.
 ASSERT_RESET_DIRECTIVE = "AssertPathExists="
-# Any empty Assert*= clears the WHOLE asserts list, not the named directive --
-# proven on edge1's systemd 257 with `systemd-analyze condition`:
-# `AssertPathExists=<missing> AssertPathIsDirectory=` exits 0, where
-# `AssertPathExists=<missing>` alone exits 1. So a guard that forbids one
-# spelling is evadable by any other, and a guard that requires one spelling is
-# satisfied by a line that does not reset anything.
+# An empty Assert*= clears the WHOLE asserts list, not just the named directive (proven on edge1's systemd 257:
+# `AssertPathExists=<missing> AssertPathIsDirectory=` exits 0, alone it exits 1). So a guard forbidding one spelling is
+# evadable by another, and one requiring a spelling is satisfied by a line that resets nothing.
 ANY_ASSERT_RESET = re.compile(r"\AAssert[A-Za-z]*=\s*\Z")
 ANY_ASSERT_SET = re.compile(r"\AAssert[A-Za-z]*=\s*\S")
 
@@ -53,11 +50,8 @@ EXPECTED_SERVICES_DIRECTORY = pathlib.Path(__file__).resolve().parent / "expecte
 
 def read_expected_services() -> dict[str, set[str]]:
     """Every service the parser must find, per stack, from expected_services/STACK.txt.
-
-    One file per stack, one service name per line, so two pull requests that add a stack or a
-    service to different stacks touch different files and do not meet on a line. The files are read
-    together here: a stack with a compose file and no file, or a file with no compose file, fails
-    the exact comparison in `WaitSignalContractTests`.
+    One file per stack, so PRs adding services to different stacks do not meet on a line. A stack with a compose file
+    and no service file, or the reverse, fails the exact comparison in `WaitSignalContractTests`.
     """
     expected: dict[str, set[str]] = {}
     for path in sorted(EXPECTED_SERVICES_DIRECTORY.glob("*.txt")):
@@ -66,11 +60,8 @@ def read_expected_services() -> dict[str, set[str]]:
     return expected
 
 
-# Every service the parser must find, per stack. An exact set rather than a
-# sample: a parser that quietly skipped one would otherwise leave that service
-# unasserted, which is the failure mode this whole module is about. Adding a
-# service means adding it to its stack's file in expected_services/, which is
-# the point at which its health signal has to be decided.
+# Every service the parser must find, per stack: an exact set, so a skipped service cannot go unasserted.
+# Adding a service means adding it to its stack's file in expected_services/, where its health signal is decided.
 EXPECTED_SERVICES: dict[str, set[str]] = read_expected_services()
 
 # The stacks every assertion above is about: exactly the ones whose Compose file
@@ -290,14 +281,9 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
 STACK_NAME_FRAGMENT = bd.STACK_NAME.pattern.removeprefix(r"\A").removesuffix(r"\Z")
 
 
-# Every written shape that names one instance of the template. Placeholders --
-# `%i`, `<stack>`, `${stack}`, and the template's own `@.service` -- are
-# excluded by the character class rather than by a stop list, because none of
-# them begins with a lowercase letter.
-#
-# The shapes are built by a function of the name class, so that a check elsewhere
-# which reads the same shapes with a wider class (ansible/checks/
-# test_deploy_tooling_probe_name.py) takes them from here and holds no copy.
+# Every written shape naming one instance of the template. Placeholders (`%i`, `<stack>`, `${stack}`, `@.service`)
+# are excluded by the character class, since none begins with a lowercase letter. The shapes are built here, by a
+# function of the name class, so ansible/checks/test_deploy_tooling_probe_name.py takes them from here, holding no copy.
 def stack_mention_shapes(name_class: str) -> tuple[re.Pattern[str], ...]:
     """Return each written shape that names one instance, its name matched by ``name_class``."""
     return (
@@ -314,15 +300,9 @@ STACK_MENTIONS = stack_mention_shapes(STACK_NAME_FRAGMENT)
 
 REPOSITORY = HETZNER.parent
 
-# Every suffix the tree currently holds bar the excused ones below, so the scan
-# reads all of it. An allow-list that happened to omit a suffix would make a
-# whole file type invisible while every assertion below still passed; the census
-# test pairs this with `UNSCANNED_SUFFIXES` so a suffix in neither is a failure
-# rather than a silent gap.
-#
-# `.local` is the shape that makes that census worth its cost: the suffix names
-# an overlay convention rather than a file format, so `config.yaml.local` is
-# hand-written YAML that the `.yaml` entry here does not match.
+# Every suffix the tree holds bar the excused ones, so the scan reads it all. A suffix in neither this list nor
+# UNSCANNED_SUFFIXES fails the census rather than going silently unscanned. `.local` is the shape that matters:
+# it names an overlay convention, so hand-written config.yaml.local YAML is not matched by the `.yaml` entry.
 SCANNED_SUFFIXES = frozenset(
     {
         "",
@@ -371,11 +351,9 @@ UNSCANNED_SUFFIXES: dict[str, str] = {
     ),
 }
 
-# Pruned during the walk, not filtered after it: `node_modules` alone holds more
-# files than the rest of the tree by two orders of magnitude. Membership is
-# pinned by a test of its own -- every name here is a directory whose contents
-# this repository does not author, and adding one that it does would remove that
-# directory from every assertion below in a one-word edit.
+# Pruned during the walk, not after: node_modules alone holds more files than the rest of the tree.
+# Membership is pinned by its own test: every name here must be a directory this repo does not author, or one edit
+# would remove that directory from every assertion below.
 UNSCANNED_DIRECTORIES: dict[str, str] = {
     ".git": "git's own object store",
     ".worktrees": "sibling checkouts of this same repository",
@@ -385,12 +363,8 @@ UNSCANNED_DIRECTORIES: dict[str, str] = {
 
 def scanned_files() -> list[pathlib.Path]:
     """The files the stack-name scan reads.
-
-    Test modules are skipped. Their fixtures invent stack names for hosts that
-    do not exist, and a fixture is not an estate stack -- including them would
-    make every new test case a classification decision. It also keeps the two
-    tables above out of their own scan, so the register cannot satisfy the scan
-    by describing itself.
+    Test modules are skipped: their fixtures invent stack names for hosts that do not exist, and including them would
+    make every test case a classification decision. Skipping them also keeps the two tables out of their own scan.
     """
     return sorted(
         path
@@ -433,11 +407,9 @@ def documented_instance_rows(readme: pathlib.Path) -> list[str]:
     return REACH_ROW_INSTANCE.findall(readme.read_text(encoding="utf-8"))
 
 
-# A directory under hetzner/ holding the stack of another profile of an instance, keyed by the
-# directory and giving the instance it runs as. edge-t's stack is the tenant profile of the
-# instance `edge` (one unit, `branchleft-compose@edge`, on its own host), so no file names an
-# instance called `edge-t`; the directory is registered here so the scan reads it as named
-# wherever its instance is. Full reasoning: `test_compose_unit_contract.md`.
+# A directory under hetzner/ holding another profile's stack, keyed by directory and giving the instance it runs as.
+# edge-t's stack is the tenant profile of instance `edge` (one unit, branchleft-compose@edge), so no file names `edge-t`;
+# the directory is registered so the scan reads it as named. Full reasoning: `test_compose_unit_contract.md`.
 PROFILE_DIRECTORIES = {"edge-t": "edge"}
 
 
@@ -471,30 +443,22 @@ def stack_states() -> dict[str, dict[str, str]]:
 
 def secrets_directive(stack: str) -> re.Pattern[str]:
     """The stack's own secrets file, in any form systemd resolves to it.
-
-    The leading dash is optional and the `%i` specifier expands to the instance
-    name in an instance drop-in, so both are the same directive. Matching the
-    literal path alone would fail a correct drop-in and tell its author, wrongly,
-    that the stack would start with no secrets.
+    The leading dash is optional and `%i` expands to the instance name, so both forms are the same directive.
+    Matching only the literal path would fail a correct drop-in and wrongly report that the stack has no secrets.
     """
     return re.compile(rf"\AEnvironmentFile=-?/etc/branchleft/(?:{re.escape(stack)}|%i)\.env\Z")
 
 
 def stack_compose_files() -> dict[str, pathlib.Path]:
     """Every committed stack, keyed by the systemd instance name it runs as.
-
-    The instance name is the directory holding `stack/`, because the template's
-    `WorkingDirectory=/opt/branchleft/%i` is what the deploy rsyncs into.
+    The instance name is the directory holding `stack/`: the template's WorkingDirectory=/opt/branchleft/%i is what deploy rsyncs into.
     """
     return {path.parent.parent.name: path for path in sorted(HETZNER.glob("*/stack/compose.yml"))}
 
 
 def drop_in_for(stack: str) -> pathlib.Path | None:
     """The instance drop-in for a stack, wherever in the tree it is committed.
-
-    Searched rather than derived: the drop-ins are committed beside the story
-    that introduced them, so `edge.override.conf` lives under `monitoring/`
-    rather than under `edge/`.
+    Searched, not derived: drop-ins are committed beside the story that introduced them, so `edge.override.conf` lives under monitoring/.
     """
     matches = sorted(HETZNER.glob(f"*/systemd/{stack}.override.conf"))
     if not matches:
@@ -511,9 +475,7 @@ def unit_lines(drop_in: pathlib.Path) -> list[str]:
 
 def service_lines(drop_in: pathlib.Path) -> list[str]:
     """Stripped, non-comment lines of the `[Service]` section, in file order.
-
-    Order is preserved because systemd applies directives in it: a reset after a
-    re-added file clears it again.
+    Order matters: systemd applies directives in it, so a reset after a re-added file clears it again.
     """
     return section_lines(drop_in, "Service")
 
@@ -570,7 +532,6 @@ SECONDS_PER_UNIT = {
 
 def parse_seconds(value: str) -> float:
     """`30`, `30s`, `1min` and `1min 30s` as seconds; `infinity` is INFINITY.
-
     Raises:
         UnparseableUnitValue: when any part of the value is not a duration.
     """
@@ -606,10 +567,8 @@ START_LIMIT_PREFIX = "StartLimit"
 
 def retry_faults(unit_text: str) -> list[str]:
     """Every way the template's retry lines break the contract, each naming its line.
-
     Raises:
-        UnparseableUnitValue: when `RestartSec=`, `StartLimitIntervalSec=` or
-            `StartLimitBurst=` holds something systemd could not read as a number.
+        UnparseableUnitValue: when RestartSec=, StartLimitIntervalSec= or StartLimitBurst= holds a non-number.
     """
     unit = section_lines_of_text(unit_text, "Unit")
     service = section_lines_of_text(unit_text, "Service")
@@ -669,11 +628,9 @@ def retry_faults(unit_text: str) -> list[str]:
             and interval_seconds is not None
             and timeout_seconds is not None
         ):
-            # The limit trips on the burst-th start inside the interval. A start
-            # that hangs runs to its timeout and the retry follows one pause
-            # later, so the burst-th start comes (burst - 1) x (timeout + pause)
-            # after the first. A start that fails at once is the shorter case
-            # this covers too.
+            # The limit trips on the burst-th start within the interval. A start that hangs runs to its timeout and the
+            # retry follows one pause later, so the burst-th start comes (burst - 1) x (timeout + pause) after the first.
+            # A start that fails at once is the shorter case, covered too.
             spacing = timeout_seconds + pause_seconds
             if (int(count) - 1) * spacing >= interval_seconds:
                 faults.append(
@@ -687,9 +644,7 @@ def retry_faults(unit_text: str) -> list[str]:
 
 def drop_in_retry_faults(drop_in_text: str) -> list[str]:
     """Every `Restart*=` or `StartLimit*=` line an instance drop-in sets, in either section.
-
-    An instance drop-in is applied over the template, so a line here replaces
-    the template's bound for that one stack.
+    An instance drop-in is applied over the template, so such a line replaces the template's bound for that one stack.
     """
     lines = section_lines_of_text(drop_in_text, "Unit") + section_lines_of_text(
         drop_in_text, "Service"
@@ -771,11 +726,8 @@ class ComposeUnitContractTests(unittest.TestCase):
                     "assert on it blocks the start before the [Service] "
                     "EnvironmentFile= reset is ever consulted.",
                 )
-                # Order matters exactly as it does for the EnvironmentFile reset
-                # below: systemd applies directives in file order, so an assert
-                # set after the reset is back in force and the stack is
-                # unstartable again -- with the reset still present to read as
-                # though it were handled.
+                # Order matters, as for the EnvironmentFile reset below: systemd applies directives in file order, so an assert
+                # set after the reset is back in force and the stack is unstartable again, with the reset still reading as handled.
                 set_after = [i for i, line in enumerate(lines) if ANY_ASSERT_SET.match(line)]
                 if set_after:
                     self.assertGreater(
@@ -789,10 +741,8 @@ class ComposeUnitContractTests(unittest.TestCase):
 
     def test_an_image_pinned_stack_keeps_the_image_pin_assert(self):
         """The mirror of the rule above: a ${IMAGE} stack must NOT reset it.
-
-        Resetting the assert there would let the unit start with no pin file
-        and resolve whatever `latest` meant at that moment -- the exact
-        fall-back the assert exists to prevent.
+        Resetting it there would let the unit start with no pin file and resolve whatever `latest` meant at that moment,
+        the exact fall-back the assert exists to prevent.
         """
         _, image_env = classify_stacks()
         for stack, _compose in image_env:
@@ -829,11 +779,8 @@ class ComposeUnitContractTests(unittest.TestCase):
 
     def test_a_reset_re_adds_the_secrets_file_of_a_stack_that_reads_one(self):
         """A reset drops `-/etc/branchleft/%i.env` along with the pin.
-
-        Both are template assignments, so clearing the list clears both. Only
-        demanded of a stack that actually interpolates a variable: requiring it
-        of a stack with no secrets would force a second EnvironmentFile that
-        nothing writes, which is this defect one level down.
+        Both are template assignments. Demand it only of a stack that interpolates a variable: otherwise it forces a second
+        EnvironmentFile that nothing writes, which is this defect one level down.
         """
         inline_pinned, _ = classify_stacks()
         for stack, compose in inline_pinned:
@@ -870,11 +817,8 @@ class ComposeUnitContractTests(unittest.TestCase):
 
 class ComposeHealthcheckParserTests(unittest.TestCase):
     """The parser's failure direction, against shapes the committed stacks lack.
-
-    Every assertion in `WaitSignalContractTests` is a statement about what the
-    parser found. A parser that finds nothing therefore asserts nothing while
-    reporting success, so the shapes it cannot read have to raise rather than
-    return an empty or partial mapping.
+    Every assertion in `WaitSignalContractTests` is a statement about what the parser found, so a parser that finds
+    nothing asserts nothing while reporting success: unreadable shapes must raise, not return an empty mapping.
     """
 
     PLAIN = """\
@@ -911,10 +855,7 @@ services:
 
     def test_a_quoted_or_spaced_services_key_still_opens_the_section(self):
         """A `services:` the top-level matcher misses ends the section early.
-
-        Nothing raises on that -- the services after it simply go missing -- so
-        the two spellings YAML also accepts are matched rather than relied on
-        never appearing.
+        Nothing raises on that; the services after it simply go missing, so both YAML-legal spellings are matched.
         """
         for spelling in ('"services":', "services :"):
             with self.subTest(spelling=spelling):
@@ -954,11 +895,8 @@ services:
                 self.assertEqual(self.probe(text), {"probed": DISABLED, "bare": ABSENT})
 
     def test_a_disable_outside_the_healthcheck_block_says_nothing_about_the_probe(self):
-        """Scoped to the block, not to the service.
-
-        `disable:` is an ordinary key elsewhere in Compose. A search across the
-        whole service would read a label of that name as a switched-off probe
-        and excuse a service that is in fact covered.
+        """Scoped to the block, not the service: `disable:` is an ordinary Compose key elsewhere.
+        A search across the whole service would read a same-named label as a switched-off probe and excuse a covered service.
         """
         elsewhere = self.PLAIN.replace(
             "      test: ['CMD', 'true']\n",
@@ -1003,10 +941,8 @@ class WaitSignalContractTests(unittest.TestCase):
 
     def test_an_image_provided_healthcheck_is_neither_restated_nor_switched_off(self):
         """Only `ABSENT` leaves the image's own probe in force.
-
-        A Compose-level probe replaces the image's outright, and `disable: true`
-        removes it — which for a service named here is removing the only health
-        signal it has, while every assertion above reads it as covered.
+        A Compose-level probe replaces the image's outright, and `disable: true` removes it: for a service named here that is
+        its only health signal, while every assertion above reads it as covered.
         """
         states = stack_states()
         for stack, service in IMAGE_PROVIDED_HEALTHCHECK:
@@ -1048,10 +984,8 @@ class WaitSignalContractTests(unittest.TestCase):
 
 class UnitTemplateAssumptionTests(unittest.TestCase):
     """The tests above are only meaningful while the template still reads this way.
-
-    Matched as whole `[Service]` lines, not as substrings of the file: a
-    commented-out or relocated directive would satisfy a substring check while
-    systemd applied nothing, leaving the contract asserted and unenforced.
+    Matched as whole `[Service]` lines, not substrings: a commented-out or relocated directive would satisfy a substring
+    check while systemd applied nothing, leaving the contract asserted and unenforced.
     """
 
     def setUp(self):
@@ -1063,11 +997,9 @@ class UnitTemplateAssumptionTests(unittest.TestCase):
         self.assertIn("EnvironmentFile=/etc/branchleft/%i.image.env", self.lines)
 
     def test_a_missing_pin_is_asserted_before_the_mandatory_environment_file_load(self):
-        """Without this, a missing pin only ever surfaces as systemd's
-        generic "Failed to load environment files" -- naming neither the
-        file nor the cause. The assert must stay in `[Unit]`, evaluated
-        before any command spawns, not in `[Service]` where an
-        `ExecStartPre=` would hit the identical generic failure first.
+        """Without this, a missing pin surfaces only as systemd's generic "Failed to load environment files", naming neither
+        the file nor the cause. The assert must stay in `[Unit]`, evaluated before any command spawns; in `[Service]`,
+        an `ExecStartPre=` would hit the same generic failure first.
         """
         self.assertIn(
             "AssertPathExists=/etc/branchleft/%i.image.env",
@@ -1088,12 +1020,8 @@ class UnitTemplateAssumptionTests(unittest.TestCase):
 
     def test_a_restart_reruns_start_unconditionally(self):
         """`systemctl restart` always reruns ExecStart, whatever RemainAfterExit says.
-
-        The rolling-replace property below depends on this: `restart` still
-        runs a stop transition ahead of ExecStart, but it is `Type=oneshot`
-        with `RemainAfterExit=yes` that makes systemd treat a start after
-        that stop as unconditional rather than a no-op against a unit it
-        already considers active.
+        The rolling-replace property depends on it: restart runs a stop ahead of ExecStart, and Type=oneshot with
+        RemainAfterExit=yes makes a start after that stop unconditional, not a no-op against an active unit.
         """
         self.assertIn("Type=oneshot", self.lines)
         self.assertIn("RemainAfterExit=yes", self.lines)
@@ -1113,14 +1041,8 @@ class UnitTemplateAssumptionTests(unittest.TestCase):
 
     def test_the_wait_is_the_only_post_start_signal(self):
         """No `ExecStartPost` stands behind `--wait`, and adding one is a decision.
-
-        A post-start `docker compose ps` is a weaker instrument than it looks:
-        `--wait` returns the moment every container is `running`, so a sample
-        taken after it lands in the window a crash loop spends *between* its
-        restarts, and it cannot tell a service the deploy changed from one that
-        was already in restart backoff. Docker's own health state machine
-        answers both -- it marks a container with a healthcheck `unhealthy` on
-        the transition into `restarting`, and `--wait` fails on that.
+        A post-start `docker compose ps` lands between a crash loop's restarts and cannot tell a changed service from one in backoff.
+        Docker's health state machine answers both: a container with a healthcheck goes `unhealthy` on entering `restarting`, and --wait fails on that.
         """
         self.assertEqual(
             [line for line in self.lines if line.startswith("ExecStartPost=")],
@@ -1160,12 +1082,8 @@ class MonitoringForceRecreateTests(unittest.TestCase):
 
     def test_the_exec_start_override_resets_before_it_sets(self):
         """A reset-then-set pair, same shape as the `EnvironmentFile=` one above.
-
-        Without the leading bare `ExecStart=`, systemd appends this drop-in's
-        ExecStart to the template's rather than replacing it -- `ExecStart=`
-        may be given more than once, and each one runs in sequence, so a
-        missing reset here runs `docker compose up` twice on every restart
-        instead of once with `--force-recreate`.
+        Without the bare `ExecStart=` reset, systemd appends this ExecStart to the template's; each one runs in sequence,
+        so a missing reset runs `docker compose up` twice per restart instead of once with `--force-recreate`.
         """
         drop_in = drop_in_for("monitoring")
         lines = service_lines(drop_in)
@@ -1183,12 +1101,8 @@ class MonitoringForceRecreateTests(unittest.TestCase):
 
     def test_edge_stays_selective(self):
         """`edge` keeps the template's default: no ExecStart override at all.
-
-        It restarts on every per-tenant image bump,
-        and force-recreating the whole stack on each one is exactly the
-        every-tenant-offline-to-change-one regression that PR fixed -- so
-        `edge.override.conf` must not pick up `monitoring`'s override by
-        copy-paste.
+        It restarts on every per-tenant image bump, and force-recreating the whole stack each time would take every tenant offline;
+        so `edge.override.conf` must not copy `monitoring`'s override.
         """
         drop_in = drop_in_for("edge")
         self.assertIsNotNone(drop_in, "edge has no override.conf to check")
@@ -1204,11 +1118,8 @@ class MonitoringForceRecreateTests(unittest.TestCase):
 
     def test_the_template_itself_stays_selective(self):
         """The shared template's own ExecStart carries no --force-recreate.
-
-        Any future stack that does not commit its own override inherits the
-        template as-is, and that default must stay the selective, per-service
-        recreate `edge` (and every other multi-tenant instance) depends on --
-        `monitoring`'s override is the exception, not a template-wide change.
+        A future stack that commits no override inherits the template, and that default must stay the selective, per-service
+        recreate that `edge` and every multi-tenant instance depends on; `monitoring` is the exception, not a template-wide change.
         """
         template_lines = service_lines(HETZNER / "provision" / "branchleft-compose@.service")
         self.assertIn(
@@ -1220,10 +1131,7 @@ class MonitoringForceRecreateTests(unittest.TestCase):
 
 class UnitRetryContractTests(unittest.TestCase):
     """A failed start retries a bounded number of times, and a deploy still sees the failure.
-
-    Full reasoning: `test_compose_unit_contract.md`. Each fault below is fed to
-    `retry_faults` as unit text, so the refusal itself is tested and not only
-    the real file's pass.
+    Each fault below is fed to `retry_faults` as unit text, so the refusal itself is tested, not only the real file's pass.
     """
 
     unit_file = HETZNER / "provision" / "branchleft-compose@.service"
@@ -1460,11 +1368,8 @@ class UnitRetryContractTests(unittest.TestCase):
 
 class StackNameScanTests(unittest.TestCase):
     """The scan's failure direction, against shapes this repository does not hold.
-
-    Every assertion in `ContractReachTests` that reads the scan is a statement
-    about what it found, so a pattern that quietly stopped matching would leave
-    those assertions true and empty -- the same vacuous pass the Compose parser
-    above raises rather than returns.
+    A pattern that quietly stopped matching would leave the `ContractReachTests` assertions true and empty, the same vacuous
+    pass the Compose parser raises rather than returns.
     """
 
     def names(self, text: str) -> set[str]:
@@ -1507,23 +1412,16 @@ class StackNameScanTests(unittest.TestCase):
 
     def test_a_name_the_deploy_wrapper_would_refuse_is_not_read_as_one(self):
         """Pinned against today's rule, and meant to fail if that rule widens.
-
-        The fragment tracks `bd.STACK_NAME` automatically, so a widened rule
-        would widen the scan with it and fail here anyway. That is the wanted
-        direction: accepting a new character class in unit names is a decision
-        about what a stack may be called, and this module reads those names out
-        of prose, where a wider class matches more of it.
+        The fragment tracks `bd.STACK_NAME`, so a widened rule widens the scan and fails here. That is the wanted direction:
+        a new character class in unit names is a decision about what a stack may be called.
         """
         self.assertEqual(self.names("branchleft-compose@Cache"), set())
 
 
 class ContractReachTests(unittest.TestCase):
     """Which instances of the template the contract above reads, and which not.
-
-    The assertions above all say something about a file that was read. These
-    say which files there are to read, because a glob reports nothing at all
-    about the stacks it does not match and a reader cannot see the difference
-    between "checked and correct" and "never looked at".
+    The assertions above say something about a file that was read; these say which files there are to read, because a glob
+    reports nothing about the stacks it misses, and a reader cannot tell "checked and correct" from "never looked at".
     """
 
     def test_the_two_sets_are_disjoint(self):
@@ -1553,10 +1451,8 @@ class ContractReachTests(unittest.TestCase):
 
     def test_every_out_of_reach_stack_names_the_repository_that_owns_it(self):
         """An entry saying only "somewhere else" records the state being fixed.
-
-        The owning repository is the only actionable thing in such an entry: it
-        is where a reader goes to find out whether that stack declares a health
-        signal, which is the question this module cannot answer for it.
+        The owning repository is the one actionable thing in such an entry: it is where to learn whether the stack declares a health
+        signal, which this module cannot answer.
         """
         for stack, owner in CONTRACT_DOES_NOT_REACH.items():
             with self.subTest(stack=stack):
@@ -1630,11 +1526,8 @@ class ContractReachTests(unittest.TestCase):
 
     def test_every_compose_file_committed_here_is_at_the_globbed_path(self):
         """The register claims no Compose file here, and the glob is one layout.
-
-        `stack_compose_files()` matches `*/stack/compose.yml`. A Compose file a
-        directory above that is committed here, is read by no assertion in this
-        module, and is still consistent with a register entry saying another
-        repository owns the stack -- which is the claim the register makes.
+        `stack_compose_files()` matches `*/stack/compose.yml`. A Compose file committed one directory above that is read by no
+        assertion here, and is still consistent with a register entry saying another repository owns the stack.
         """
         globbed = set(stack_compose_files().values())
         for path in sorted(HETZNER.rglob("compose.y*ml")):
@@ -1657,10 +1550,8 @@ class ContractReachTests(unittest.TestCase):
 
     def test_the_deploy_documentation_points_at_the_registers_and_holds_no_copy(self):
         """The registers are the one list of instances, and the README says where they are.
-
-        A table of the instances in the README is a second copy that is edited by hand
-        and goes stale unmentioned, and the registers already say, for each instance, whether
-        this module reads it and who owns the Compose file when it does not.
+        A table of instances in the README would be a hand-edited second copy that goes stale unmentioned; the registers already
+        say, per instance, whether this module reads it and who owns its Compose file when it does not.
         """
         readme = HETZNER / "README.md"
         self.assertEqual([], documented_instance_rows(readme), "a copy of the registers")
@@ -1681,11 +1572,8 @@ class ContractReachTests(unittest.TestCase):
 
     def test_the_scan_surface_accounts_for_every_file_type_in_the_tree(self):
         """A suffix in neither set is a file type the scan silently cannot see.
-
-        Both sets are hand-written, so without this the cheapest way to make a
-        newly-failing scan pass is to drop the suffix that found the stack, and
-        the cheapest way to introduce an unseen one is to write it in a file type
-        nobody added.
+        Both sets are hand-written, so the cheapest way to pass a newly-failing scan is to drop the suffix that found the stack,
+        and the cheapest way to hide a file type is to add it to neither set.
         """
         for suffix in sorted({path.suffix for path in walked_files()}):
             with self.subTest(suffix=suffix or "(no extension)"):
@@ -1700,11 +1588,8 @@ class ContractReachTests(unittest.TestCase):
 
     def test_the_walk_still_descends_into_everything_authored_here(self):
         """Membership is pinned: a pruned directory is invisible to every test above.
-
-        Each name is a directory whose contents this repository does not write.
-        Adding one that it does -- `mail`, `scripts`, a stack directory -- is a
-        one-word edit that removes it from the scan with nothing else failing,
-        which is the shape of drift this module exists to refuse.
+        Adding a directory this repository does write (mail, scripts, a stack directory) is a one-word edit that removes it from
+        the scan with nothing else failing, which is the drift this module exists to refuse.
         """
         self.assertEqual(
             set(UNSCANNED_DIRECTORIES),

@@ -1,10 +1,6 @@
 """The broker's directory paths, owner and modes agree between demo1_build and broker_deploy.
 
-broker_deploy creates the broker's directories and its unit declares the state directory;
-demo1_build reads them and asserts they are what it expects. The two sides are written
-separately, so a change to one alone would pass each role's own tests. Each fact below is
-read from its file, and disagreements() names every pair that differs. The cross-role
-references are not allowed (ANS-12), so the copies stay and this test keeps them in step.
+See test_broker_paths_agree.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -30,20 +26,12 @@ class BrokerPathsError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
-
-    Raises:
-        BrokerPathsError: always, carrying the message.
-    """
+    """Stop the check with a message; always raises BrokerPathsError carrying it."""
     raise BrokerPathsError(message)
 
 
 def yaml_of(path: Path) -> object:
-    """Return the parsed YAML of a file.
-
-    Raises:
-        BrokerPathsError: when the file cannot be read as YAML.
-    """
+    """Return the parsed YAML of a file; raises BrokerPathsError when it is not readable YAML."""
     document, problem = load_yaml(path)
     if problem is not None:
         raise BrokerPathsError(problem)
@@ -51,23 +39,16 @@ def yaml_of(path: Path) -> object:
 
 
 def mapping_of(value: object) -> dict[str, object]:
-    """Return a YAML mapping.
-
-    Raises:
-        BrokerPathsError: when the value is not a mapping.
-    """
+    """Return a YAML mapping; raises BrokerPathsError when the value is not one."""
     if not isinstance(value, dict):
         refuse("expected a YAML mapping")
     return cast("dict[str, object]", value)
 
 
 def task_named(path: Path, name: str) -> dict[str, object]:
-    """Return the one task called name in a task file.
+    """Return the one task called name in a task file; a renamed task raises, never passes.
 
-    A renamed task raises here rather than letting the check pass on nothing.
-
-    Raises:
-        BrokerPathsError: when the file does not hold exactly one task of that name.
+    Raises BrokerPathsError unless the file holds exactly one task of that name.
     """
     document = yaml_of(path)
     tasks = document if isinstance(document, list) else []
@@ -80,8 +61,7 @@ def task_named(path: Path, name: str) -> dict[str, object]:
 def unit_value(text: str, key: str) -> str:
     """Return the value of one key in the unit file's text.
 
-    Raises:
-        BrokerPathsError: when the unit does not set the key exactly once.
+    Raises BrokerPathsError unless the unit sets the key exactly once.
     """
     found = re.findall(rf"^{key}=(.+)$", text, flags=re.MULTILINE)
     if len(found) != 1:
@@ -92,8 +72,7 @@ def unit_value(text: str, key: str) -> str:
 def facts(root: Path = ROOT) -> dict[str, str]:
     """Read every fact the two roles and the unit state about the broker's directories.
 
-    Raises:
-        BrokerPathsError: when a file the check reads is not in the expected shape.
+    Raises BrokerPathsError when a file the check reads is not in the expected shape.
     """
     demo_vars = mapping_of(yaml_of(root / DEMO.relative_to(ROOT) / "vars" / "main.yml"))
     broker_defaults = mapping_of(yaml_of(root / BROKER.relative_to(ROOT) / "defaults" / "main.yml"))

@@ -82,9 +82,7 @@ def fqdn(name: str, zone: str) -> str:
 def normalise_rdata(rtype: str, rdata: str) -> str:
     """One canonical spelling per record value, so equal records compare equal.
 
-    TXT is left exactly as served: its character-string boundaries are part
-    of the value, and a provider re-splitting a long record is a real change
-    worth seeing, not noise to fold away.
+    TXT is kept exactly as served: its string boundaries are part of the value, and a re-split is a real change.
     """
     rdata = rdata.strip()
     if rtype == "TXT":
@@ -340,9 +338,7 @@ def compare(
 ) -> Report:
     """Every server on both sides against the zone file, plus both controls.
 
-    Comparing each server with the file rather than the two sides with each
-    other is what makes the diff record-by-record: a record both providers
-    lost would otherwise agree with itself.
+    Each server is compared with the file, not with the other side, so a record both providers lost cannot agree with itself.
     """
     control_failures: list[str] = []
     apex = fqdn("@", zone.name)
@@ -449,9 +445,7 @@ def zone_from_transcript(text: str, zone_name: str) -> tuple[Zone, set[tuple[str
 def check_capture(transcript: str, declared: Zone) -> list[str]:
     """Differences between the zone file and what the transcript shows, both ways.
 
-    The transcript must also hold every query the file's probe list implies,
-    or a record could be dropped from the file and from the transcript at once
-    and the two would still agree.
+    The transcript must also hold every query the probe list implies, or a record dropped from both would still agree.
     """
     captured, queried, rcodes = zone_from_transcript(transcript, declared.name)
     problems: list[str] = []
@@ -505,8 +499,7 @@ _RECORD_LINE = re.compile(r"^[^;\s].*\sIN\s")
 def strip_transcript(text: str) -> str:
     """The minimal form of a verbose capture transcript: what check-capture reads.
 
-    Keeps each query header, its status and flags lines, and the answer
-    records. Dig's banners, OPT sections, timings and blank lines are dropped.
+    Keeps each query header, its status and flags lines, and the answer records; drops banners, OPT sections, timings and blanks.
     """
     return "".join(
         line + "\n"

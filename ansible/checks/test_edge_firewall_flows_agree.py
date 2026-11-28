@@ -1,20 +1,6 @@
 """Check that the edge_firewall role's port lists agree with what edge1 publishes and serves.
 
-The role accepts a short list of TCP ports on edge1: the control port, the public ports, and four
-ports published on edge1's private address that reach containers through Docker. Each is a
-claim about the rest of the repository, so each is held to its source here:
-
-- the Compose files (`hetzner/edge/stack/compose.yml`, `hetzner/monitoring/stack/compose.yml`):
-  every port published on a host address is accepted by a rule, or named as reaching its
-  container by DNAT alone, and every rule has a publication behind it;
-- the Hetzner firewall (`hetzner-host/firewalls.ts`, EDGE_RULES): the control port and the public
-  ports are the ones it opens;
-- the monitoring renderer (`hetzner/monitoring/render.ts`) and the Caddyfile: the scrape and
-  upstream ports on edge1's private address are among the accepted ones.
-
-A published port with no rule is a flow that default-drop would shut; a rule with no publication
-is an opening for nothing. Both fail by name. Red then green: delete the 2586 rule from the
-role's vars, or add a published port to a Compose file, and a test below fails.
+See test_edge_firewall_flows_agree.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -39,12 +25,7 @@ RENDER_TS = ROOT / "hetzner" / "monitoring" / "render.ts"
 def _caddyfile_path() -> pathlib.Path:
     """The Caddyfile the edge stack mounts, read from the caddy service's /etc/caddy bind mount.
 
-    Reading it from compose, not from a fixed path, means a later move of the file cannot leave
-    this test checking a stale copy: a missing file fails here, loudly, instead of passing.
-
-    Raises:
-        LookupError: the edge compose file has no /etc/caddy bind mount, or the mount has no
-            Caddyfile.
+    See test_edge_firewall_flows_agree.comments.md, block 2.
     """
     compose = _mapping(yaml.safe_load(COMPOSE_FILES[0].read_text(encoding="utf-8")))
     caddy = _mapping(_mapping(compose["services"])["caddy"])
@@ -68,7 +49,6 @@ Publication = tuple[str | None, int, str]
 
 def _mapping(value: object) -> dict[str, object]:
     """Return the mapping with string keys.
-
     Raises:
         TypeError: the value is not a mapping.
     """
@@ -80,7 +60,6 @@ def _mapping(value: object) -> dict[str, object]:
 
 def _sequence(value: object) -> list[object]:
     """Return the list.
-
     Raises:
         TypeError: the value is not a list.
     """
@@ -102,7 +81,6 @@ def port_list(name: str) -> list[int]:
 
 def parse_publication(entry: object) -> Publication:
     """Read one `ports:` entry of a Compose service: the short string form or the long mapping.
-
     Raises:
         ValueError: the entry has a shape the test does not read, so it cannot be judged.
     """
@@ -190,7 +168,6 @@ def disagreements(
 
 def firewall_ports(source: str) -> set[int]:
     """The TCP ports EDGE_RULES opens, read from hetzner-host/firewalls.ts, with SSH.
-
     Raises:
         AssertionError: the file has no SSH rule this can read, so it cannot be judged.
     """

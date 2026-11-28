@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """Report which Pulumi stacks still depend on the shared GCP KMS key.
 
-Narrative, failure modes and limits: scripts/audit-pulumi-secrets.md.
-
-Usage:
-
-    audit-pulumi-secrets.py [--inventory PATH] [--root DIR]
-                            [--require-migrated] [--json]
+Usage: audit-pulumi-secrets.py [--inventory PATH] [--root DIR] [--require-migrated] [--json]
 """
 
 from __future__ import annotations
@@ -37,22 +32,17 @@ BACKEND_REFERENCE = re.compile(
     r"|pulumi login \"?gs://\$"
 )
 
-# A `--secrets-provider` flag naming the KMS scheme -- i.e. *minting* a new
-# KMS-wrapped stack, not merely mentioning the scheme in prose. Deliberately
-# narrower than "gcpkms" alone: this inventory's own notes name the scheme
-# while describing sites that used to pass it and no longer do, and a bare
-# substring match would flag its own documentation on every run.
+# A `--secrets-provider` flag naming the KMS scheme, i.e. minting a KMS-wrapped
+# stack, not prose. Narrower than "gcpkms": the inventory's own notes name the
+# scheme about sites that no longer pass it, and would flag themselves.
 PROVIDER_SELECTION = re.compile(r"--secrets-provider[= ]+[\"']?gcpkms://")
 
 # Files worth scanning. A backend is only ever selected from one of these.
 SCANNABLE_SUFFIXES = (".yml", ".yaml", ".md", ".sh", ".ts", ".py", ".json")
 
-# Where a stack is actually minted: CI workflows and the IaC/shell that runs
-# unattended. Deliberately excludes `.md`: a runbook narrating a historical or
-# example `pulumi stack init --secrets-provider=gcpkms://...` -- exactly what
-# the migration and rehearsal runbooks in this repo do -- is not a site that
-# creates a stack on its own, and scanning prose for the shape of the command
-# it warns about would flag the warning as the violation.
+# Where a stack is minted: CI workflows and unattended IaC/shell. `.md` is
+# excluded: runbooks narrate `pulumi stack init --secrets-provider=gcpkms://`
+# as an example, and scanning prose would flag the warning as the violation.
 PROVIDER_SELECTION_SUFFIXES = (".yml", ".yaml", ".sh", ".ts")
 
 # Directories that either are not source or are a second copy of it. `vendor`
@@ -62,11 +52,8 @@ SKIP_DIRS = {
     ".git",
     ".worktrees",
     "node_modules",
-    # A local, gitignored build of the optional workspace-wide code graph
-    # (`graph_build.py`) can still land here; its cached AST/semantic JSON
-    # embeds verbatim snippets of this repo's own source, so scanning it for
-    # backend/provider-selection references would false-positive on this
-    # script's own docstrings rather than a real committed reference.
+    # Gitignored local code-graph build (`graph_build.py`): its cached JSON embeds
+    # this repo's source, so scanning it would false-positive on these docstrings.
     "graphify-out",
     "dist",
     "vendor",
@@ -84,14 +71,8 @@ class UnreadableFilesError(Exception):
 
 
 # --------------------------------------------------------------------------
-# Parsing
-#
-# A real YAML parser is not available: this must run on a bare `python3` with
-# no site-packages, the same constraint every other script in this repo works
-# under. The files it reads are Pulumi-generated and shallow, so a top-level
-# scalar reader plus one nested case covers them -- but it is a reader for
-# these files, not a YAML parser, and it says so rather than pretending
-# otherwise.
+# Parsing: a regex-level reader, not a YAML parser. No site-packages may be
+# assumed (bare python3), and the Pulumi-generated files are shallow.
 # --------------------------------------------------------------------------
 
 
@@ -99,12 +80,8 @@ def read_top_level_scalars(text: str) -> dict[str, str]:
     """Top-level `key: value` pairs, ignoring comments, blanks and any nested
     or multi-line construct."""
     found: dict[str, str] = {}
-    # Stripped from the document, same reasoning and same fix as
-    # assert-no-committed-pulumi-secrets.py next door: U+FEFF is not
-    # whitespace to Python, so an unstripped BOM pushes line 1 past
-    # `line[0].isspace()` below into looking like an indented (nested) line,
-    # which this reader silently skips -- collapsing a canonical `gcpkms`
-    # config to `absent` on nothing more than an editor's save-encoding.
+    # Stripped as in assert-no-committed-pulumi-secrets.py: an unstripped BOM makes
+    # line 1 look indented, so it is skipped and `gcpkms` reads as `absent`.
     text = text[len(BOM) :] if text.startswith(BOM) else text
     for line in text.splitlines():
         if not line or line[0].isspace() or line.lstrip().startswith("#"):
@@ -145,18 +122,11 @@ def read_backend_url(text: str) -> str | None:
 def classify_secrets_provider(config_text: str) -> tuple[str, str | None]:
     """`(kind, detail)` for a stack configuration file.
 
-    `gcpkms` and `passphrase` are the two states that matter. `unknown` is
-    reported rather than assumed migrated -- a file naming some third provider
-    is a question, not a pass.
+    `unknown` is reported, not assumed migrated: a third provider is a question, not a pass.
     """
     scalars = read_top_level_scalars(config_text)
-    # `encryptedkey` is the KMS-wrapped data key itself, checked first and
-    # unconditionally: it is more direct evidence than the `secretsprovider`
-    # string beside it, and the only one of the pair that survives a hand-edit
-    # deleting one line but not the other -- `RUNBOOK-existing-stack-
-    # migration.md` describes the two moving together, which is exactly the
-    # edit that leaves one behind. A stack carrying it is KMS-wrapped whatever
-    # `secretsprovider` claims or omits.
+    # `encryptedkey` is the KMS-wrapped data key, checked first: it survives a hand-edit
+    # that deletes only the `secretsprovider` line. A stack carrying it is KMS-wrapped regardless.
     if "encryptedkey" in scalars:
         return "gcpkms", scalars.get("secretsprovider", scalars["encryptedkey"])
     provider = scalars.get("secretsprovider")
@@ -218,10 +188,7 @@ ISO_DATE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
 def read_attestation(entry: dict) -> tuple[str | None, str]:
     """`(status, detail)` from an inventory `attestation`, or `(None, "")`.
 
-    A stack with no committed configuration cannot be checked from a file, so
-    the inventory carries what the operator observed. Requiring a date and an
-    evidence line is the whole difference between an attestation and a
-    checkbox: both are claims, but only one says what was run.
+    A dated, evidenced attestation says what was run; a checkbox does not.
     """
     attestation = entry.get("attestation")
     if not attestation:
@@ -345,14 +312,9 @@ def audit_stack(entry: dict, root: pathlib.Path | None) -> dict:
         if not detail:
             finding["detail"] = "passphrase provider with no encryptionsalt"
     elif kind == "absent":
-        # Not drift: this is what a *correctly* migrated, salt-injected-at-
-        # deploy stack's own file looks like under PUL-12, indistinguishable
-        # here from a stack that was never created. Either way the file
-        # cannot settle it -- only an attestation can -- so a config file
-        # this shape with no attestation reaches the same status as no
-        # config file at all, rather than failing the default CI run (which
-        # carries no --require-migrated and gates the production deploy) the
-        # moment any stack is added to the inventory ahead of its attestation.
+        # Not drift: a correctly migrated, salt-at-deploy stack looks the same as
+        # one never created, so only an attestation can settle it. Failing the
+        # default CI run here would gate production on a file that cannot decide.
         finding["status"] = "needs-attestation"
         finding["detail"] = (
             "no secretsprovider, encryptedkey or encryptionsalt in the file -- "
@@ -432,10 +394,7 @@ def _scan_pattern(
 ) -> set[str]:
     """Tree-relative paths of every scannable file matching `pattern`.
 
-    Raises UnreadableFilesError, after the whole walk, naming every scannable
-    file or directory that could not be read, so one bad file cannot hide the
-    rest. os.walk drops a directory it cannot list without a word; onerror
-    records it so that directory's files are not reported clean.
+    Raises UnreadableFilesError after the walk, naming each unreadable file or directory.
     """
     hits: set[str] = set()
     unreadable: list[str] = []
@@ -486,8 +445,7 @@ def audit_backend_references(inventory: dict, tree: pathlib.Path) -> dict:
 
 
 def scan_provider_selection_hits(tree: pathlib.Path) -> set[str]:
-    """Tree-relative paths of every file passing a `gcpkms://` scheme to
-    `--secrets-provider` -- i.e. *minting* a KMS-wrapped stack.
+    """Tree-relative paths of every file passing a `gcpkms://` to `--secrets-provider`.
 
     Raises UnreadableFilesError if any file it would scan cannot be read.
     """
@@ -495,11 +453,9 @@ def scan_provider_selection_hits(tree: pathlib.Path) -> set[str]:
 
 
 def audit_provider_selection_scan(inventory: dict, root: pathlib.Path | None) -> list[str]:
-    """Every provider-selection hit not already named in `provider_selection_sites`.
+    """Every provider-selection hit not already in `provider_selection_sites`.
 
-    Reach: this repo's tree always, sibling repos only with `--root`. Raises
-    UnreadableFilesError if a scanned file cannot be read. Rationale:
-    scripts/audit-pulumi-secrets.md, "Undeclared provider-selection sites".
+    Reach: this repo, plus sibling repos with `--root`. Raises UnreadableFilesError on a bad read.
     """
     declared = {(site.get("repo") or THIS_REPO, site["path"]) for site in inventory.get("provider_selection_sites", [])}
     undeclared: set[str] = set()
@@ -536,12 +492,9 @@ ACCEPTABLE = {
 
 
 def satisfies_terminal_state(finding: dict) -> bool:
-    """Whether this stack has reached the end state the inventory gives it.
+    """Whether this stack has reached its inventory end state.
 
-    Reached via `terminal_state` rather than by demanding `migrated` from
-    everything: a stack that is meant to be destroyed can never report
-    `migrated`, so requiring it of all seven made the gate permanently red --
-    and a gate that is red in the success state gets routed around.
+    A destroy-bound stack can never be `migrated`, so `terminal_state` decides.
     """
     return finding["status"] in SATISFIED_BY.get(finding.get("terminal_state"), set())
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Tests for tenants_state_rewrap: unit tests, and a real pulumi on a throwaway file backend.
 
-The real-pulumi tests skip with no binary on PATH; REWRAP_REQUIRE_PULUMI=1 makes that a failure.
-Narrative: scripts/tenants_state_rewrap.md.
+See test_tenants_state_rewrap.comments.md, block 1.
 """
 
 from __future__ import annotations

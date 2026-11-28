@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
-"""Unit tests for `stack/snds/collect_snds_metrics.py`. Imported by path,
-matching `test_render_alertmanager_config.py`'s convention.
+"""Unit tests for stack/snds/collect_snds_metrics.py. Imported by path.
 
-The parsing tests are the load-bearing half: `parse_snds_response` consumes
-text from an external network response with no committed schema (Microsoft's
-2026 migration removed the one that existed), so it is exercised here against
-well-formed input, a header row, and -- per workspace CLAUDE.md's standard for
-security-sensitive input parsing -- malformed and adversarial input that a
-naive parser would mishandle.
-"""
+Parsing tests cover well-formed, header, malformed and adversarial input: the feed has no committed schema."""
 
 from __future__ import annotations
 
@@ -100,11 +93,7 @@ class NoRateTokenTests(unittest.TestCase):
 
 
 class MalformedAndAdversarialInputTests(unittest.TestCase):
-    """The parser must isolate one bad row rather than losing the whole feed,
-    and must never let unvalidated input reach a metric label -- this is the
-    property the exposition-format sabotage in the PR record breaks and
-    re-proves.
-    """
+    """The parser isolates one bad row and never lets unvalidated input reach a metric label."""
 
     def test_an_invalid_ip_is_skipped_not_raised(self) -> None:
         records = parse_snds_response("not-an-ip,green,0.05%,12000")
@@ -142,12 +131,7 @@ class MalformedAndAdversarialInputTests(unittest.TestCase):
         self.assertEqual(records, [IpReputation(ip="203.0.113.5", status=None, complaint_rate=None, volume=None)])
 
     def test_an_injected_field_cannot_smuggle_a_second_metric_line(self) -> None:
-        # A naive f-string render of an unvalidated IP field would let a
-        # crafted value break out of the label value and append its own
-        # metric line to the exposition text. ip_address() round-tripping
-        # rejects anything that is not a real address before it ever reaches
-        # render_prometheus_text, so the attempted injection is dropped
-        # entirely rather than rendered.
+        # ip_address() round-tripping rejects a hostile IP field before the renderer sees it.
         hostile = '1.2.3.4"} 999\nsnds_complaint_rate{ip="5.6.7.8'
         records = parse_snds_response(f"{hostile},green,0.05%,12000")
         self.assertEqual(records, [])
@@ -171,12 +155,7 @@ class RenderPrometheusTextTests(unittest.TestCase):
         self.assertIn('snds_message_volume{ip="203.0.113.5"} 4', rendered)
 
     def test_the_freshness_gauge_lives_in_the_health_file_not_here(self) -> None:
-        """It moved deliberately. Kept in the reputation file it could only be
-        written when there were reputation rows to write -- so on a sender
-        SNDS publishes nothing for, it would never exist and
-        SNDSCollectorStale's `absent(...)` branch would fire for ever,
-        reporting an empty feed as a broken one.
-        """
+        """The freshness gauge lives in the health file, so an empty feed still stamps it."""
         rendered = render_prometheus_text([])
         self.assertNotIn("snds_collector_last_success_timestamp_seconds", rendered)
         health = collect_snds_metrics.render_health_text(
@@ -246,12 +225,7 @@ def _run_main(tmp: str, *, url: str | None = "https://example.test/data?key=abc"
 
 
 class MainFailureLeavesPreviousOutputTests(unittest.TestCase):
-    """A fetch failure (network error, expired access link) must not blank
-    out the previous day's snapshot -- that would turn a transient failure
-    into a false "no complaints on record" reading. Proven here by seeding an
-    existing textfile, forcing the fetch to fail, and asserting the file is
-    byte-for-byte untouched.
-    """
+    """A fetch failure must leave the previous snapshot byte-for-byte untouched."""
 
     def test_a_fetch_failure_leaves_the_existing_textfile_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -313,11 +287,7 @@ class MainFailureLeavesPreviousOutputTests(unittest.TestCase):
 
 class FetchSndsDataTests(unittest.TestCase):
     def test_requests_the_url_verbatim_and_sends_no_authorization_header(self) -> None:
-        """The access key lives in the URL's own query string -- there is no
-        header to set. Asserting the absence of `Authorization` is what would
-        catch a half-finished revert to the old bearer-token mechanism, which
-        would send a credential this deployment no longer holds.
-        """
+        """The access key lives in the URL's query string, so no Authorization header is sent."""
         captured: dict[str, object] = {}
 
         class FakeHeaders:
@@ -353,12 +323,7 @@ class FetchSndsDataTests(unittest.TestCase):
 
 
 class AccessLinkStatusCodeTests(unittest.TestCase):
-    """Microsoft documents exactly two status codes about the key itself, and
-    the operator response differs from a generic network failure: both are
-    cleared by regenerating the link, neither by waiting. 404 is doubly
-    important because Microsoft overloads it -- expired key AND no-data-today
-    share it -- so the message has to say that rather than assert one cause.
-    """
+    """Both key-related status codes are cleared by regenerating the link, not by waiting."""
 
     def _raise_http(self, code: int, msg: str = "Not Found") -> object:
         return urllib.error.HTTPError(
@@ -403,17 +368,9 @@ class AccessLinkStatusCodeTests(unittest.TestCase):
         self.assertNotIsInstance(ctx.exception, collect_snds_metrics.AccessLinkRejectedError)
 
     def test_no_status_code_path_leaks_the_key_into_its_message(self) -> None:
-        """The reason phrase is the server's text, not this collector's, and
-        it lands in a message that must stay free of the access key.
+        """The server's reason phrase is quoted in the message, so the key must be redacted from it.
 
-        The key is planted in `msg` deliberately: `HTTPError.__str__` happens
-        not to include the request URL, so a test that only checked
-        `str(exc)` would pass even against code that interpolated the whole
-        exception -- proven by sabotage, which survived exactly that test
-        before this one replaced it. Feeding the secret through the one
-        server-controlled field the message legitimately quotes is what makes
-        the redaction load-bearing rather than incidental.
-        """
+        The key is planted in `msg`, which the message does quote, so the test fails on a whole-exception interpolation."""
         url = "https://example.test/snds/data.aspx?key=SUPERSECRETKEYVALUE"
         for code in (404, 400, 503):
             with self.subTest(code=code):
@@ -442,14 +399,7 @@ def _fake_response(body: bytes, content_type: str = "text/plain") -> "mock.Mock"
 
 
 class FetchSndsDataShapeValidationTests(unittest.TestCase):
-    """SNDS can answer HTTP 200 with an HTML page (a login, consent, or
-    portal-side error screen), which `urlopen` does not treat as an error --
-    and the per-line-tolerant parser turns every line of markup into a
-    silently skipped row rather than a raised fault. These prove
-    `fetch_snds_data` itself refuses that shape before it ever reaches the
-    parser -- both by the header SNDS is expected to send, and by the bytes
-    themselves, since a header cannot be relied on alone.
-    """
+    """fetch_snds_data refuses an HTTP 200 HTML page, judged by header and by bytes."""
 
     def test_an_html_content_type_is_rejected_even_with_a_200(self) -> None:
         html = "<!DOCTYPE html><html><body>Sign in</body></html>"
@@ -499,12 +449,7 @@ class FetchSndsDataShapeValidationTests(unittest.TestCase):
 
 
 class MainShapeFailureIsNotSuccessTests(unittest.TestCase):
-    """The exact regression this fixes: an HTML response must not stamp
-    `snds_collector_last_success_timestamp_seconds`, or `SNDSCollectorStale`
-    (`(time() - snds_collector_last_success_timestamp_seconds > 129600) or
-    absent(...)`, `hetzner/monitoring/stack/prometheus/alerts.yml`) can never
-    see the gap it exists to detect.
-    """
+    """An HTML response must not stamp the last-success timestamp."""
 
     def test_an_html_response_leaves_the_existing_textfile_untouched_and_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -526,13 +471,7 @@ class MainShapeFailureIsNotSuccessTests(unittest.TestCase):
 
 
 class MainZeroRecordsIsStillSuccessTests(unittest.TestCase):
-    """The case the fix must not overcorrect into: a well-formed response
-    that legitimately parses to zero rows (a freshly-registered sender with
-    no SNDS history yet, or a genuinely quiet day) is a successful fetch and
-    must still advance `snds_collector_last_success_timestamp_seconds` --
-    otherwise a normal quiet day pages `SNDSCollectorStale` exactly as
-    wrongly as the HTML case previously suppressed it.
-    """
+    """A well-formed response with zero rows is still a successful fetch and advances the timestamp."""
 
     def test_a_well_formed_empty_response_stamps_success_and_writes_zero_records(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -559,11 +498,7 @@ class MainZeroRecordsIsStillSuccessTests(unittest.TestCase):
 
 
 class RedactTests(unittest.TestCase):
-    """`SNDS_DATA_URL` is the credential -- the access key is a query
-    parameter, so any log line carrying the URL carries the key. These prove
-    the redaction the failure paths depend on, including the case where only
-    the key (not the whole URL) appears in text this module did not write.
-    """
+    """Redaction removes the access key from text, whether the whole URL or the key alone appears."""
 
     URL = "https://example.test/snds/data.aspx?key=9f3c1d2e-aaaa-bbbb-cccc-1234567890ab"
     KEY = "9f3c1d2e-aaaa-bbbb-cccc-1234567890ab"
@@ -597,11 +532,7 @@ class RedactTests(unittest.TestCase):
 
 
 class MainRedactionTests(unittest.TestCase):
-    """The end-to-end property: no failure path may print the URL. Proven
-    against `main`'s own stderr rather than against `redact` in isolation,
-    because the defect this prevents is a *missed call* to `redact`, which a
-    unit test of `redact` itself cannot catch.
-    """
+    """No failure path may print the URL, checked on main's own stderr."""
 
     URL = "https://example.test/snds/data.aspx?key=SECRETKEY1234567890"
 
@@ -632,12 +563,7 @@ class MainRedactionTests(unittest.TestCase):
 
 
 class HealthTextfileTests(unittest.TestCase):
-    """The half of the output that makes a failing collector visible in one
-    scrape instead of 36 hours. The reputation file is deliberately preserved
-    across a failure, which is exactly what makes a dashboard read green
-    while the collector is dead -- so health must be published separately and
-    unconditionally.
-    """
+    """Health is published separately and unconditionally, so a failing collector is visible."""
 
     def test_a_failed_run_publishes_health_with_success_zero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -700,11 +626,7 @@ class HealthTextfileTests(unittest.TestCase):
 
 
 class LinkFirstSeenTests(unittest.TestCase):
-    """Microsoft expires each access link 30 days after it is generated and
-    puts that date in no response, so the age is observed here. The point of
-    observing it rather than having an operator record it is that an observed
-    age cannot drift out of sync with the URL actually in use.
-    """
+    """The link age is observed, not recorded by hand, so it cannot drift from the URL in use."""
 
     URL_A = "https://example.test/snds/data.aspx?key=aaaaaaaa-1111-2222-3333-444444444444"
     URL_B = "https://example.test/snds/data.aspx?key=bbbbbbbb-5555-6666-7777-888888888888"
@@ -767,15 +689,7 @@ class LinkFirstSeenTests(unittest.TestCase):
 
 
 class EveryLineSkippedIsNotAQuietDayTests(unittest.TestCase):
-    """The defect the review found: a 200 whose every row fails validation
-    used to blank the reputation file AND stamp success, so all five alerts
-    in the group went silent at once and the dashboard read clean.
-
-    The likeliest trigger is not a quiet day but a column reorder -- if the
-    first field stops being an address, every row is skipped individually and
-    nothing raises. A genuinely empty feed must still be a success, or a quiet
-    day pages.
-    """
+    """An all-skipped 200 is a failed run; a genuinely empty feed is still a success."""
 
     REORDERED = "2026-09-16,203.0.113.5,green,0.05%\n2026-09-16,198.51.100.9,red,1.2%\n"
 
@@ -829,11 +743,7 @@ class EveryLineSkippedIsNotAQuietDayTests(unittest.TestCase):
 
 
 class MalformedUrlTests(unittest.TestCase):
-    """A truncated paste into monitoring.env -- the operator error the 400
-    message itself anticipates. The subset that never reaches the server used
-    to raise an uncaught ValueError carrying the whole URL, so the one path
-    that logged the live key was the one the runbook warns about.
-    """
+    """A truncated URL paste fails without logging the key."""
 
     TRUNCATED = "sendersupport.olc.protection.outlook.com/snds/data.aspx?key=SUPERSECRETKEY123456"
 
@@ -907,11 +817,7 @@ class UnexpectedCrashStillPublishesHealthTests(unittest.TestCase):
             self.assertNotIn("SECRETKEY1234567890", buf.getvalue())
 
     def test_a_failure_writing_the_reputation_file_still_publishes_health(self) -> None:
-        # A full or read-only /var/lib: the reputation write raises OSError,
-        # which used to escape before the health write next to it. Only the
-        # FIRST write is broken -- the health write that follows has to do its
-        # real work, or this test would pass against a collector that never
-        # wrote health at all.
+        # Only the first write fails; the health write that follows must really happen.
         real_write = collect_snds_metrics.write_textfile_atomically
         calls: list[int] = []
 
@@ -955,16 +861,7 @@ class RedactEncodedKeyTests(unittest.TestCase):
 
 
 class RealColumnOrderTests(unittest.TestCase):
-    """The reorder that actually happens, and the one the first guard missed.
-
-    SNDS's automated-access CSV carries activity timestamps and command
-    counts between the address and the filter result. Every row still starts
-    with a valid IP, so nothing is skipped and `every_line_was_skipped` stays
-    false -- while the two columns every reputation alert reads come back
-    empty and a command count lands in `snds_message_volume`, which also
-    satisfies (and so disables) SNDSComplaintRateHigh's `unless on(ip)`
-    fallback. Before this guard the run reported success.
-    """
+    """A column reorder that keeps every row's IP is caught by the empty-alert-columns guard."""
 
     REAL = (
         "91.99.1.2,9/15/2026 12:00 AM,9/15/2026 11:59 PM,1200,1180,1180,GREEN,< 0.1%\n"
@@ -1014,11 +911,7 @@ class RealColumnOrderTests(unittest.TestCase):
 
 
 class HeaderShapeTests(unittest.TestCase):
-    """A header spelled anything other than the two literals the first version
-    listed was counted as a data line, skipped for not being an address, and
-    on a quiet day that made `every_line_was_skipped` true -- a schema alarm
-    raised by a header.
-    """
+    """A header is recognised by shape, not counted as a data line whatever its spelling."""
 
     def test_alternative_header_spellings_are_not_data(self) -> None:
         for header in ("ip_address,status", "Sending IP,Filter result", "IP,Status"):
@@ -1118,13 +1011,7 @@ class CtrlCIsNotARunFailureTests(unittest.TestCase):
 
 
 class NoDataIsNotAFailureTests(unittest.TestCase):
-    """The live finding of 2026-09-17: SNDS returns 404 for an IP it has no
-    data for, and on a sender below its reporting threshold that is the
-    permanent steady state. Treating it as a failed run made
-    SNDSCollectorFailing page hourly for ever about a feed that was merely
-    empty -- while RUNBOOK-monitoring.md says in as many words that an empty
-    result is not a fault.
-    """
+    """A 404 for a sender below its reporting threshold is a normal steady state, not a failure."""
 
     def _no_data(self):
         return collect_snds_metrics.NoDataAvailableError("HTTP 404 -- SNDS has no data")

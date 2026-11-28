@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Tests for UNATTESTED_STACK_DIGESTS, the temporary exemption of single digests.
 
-See branchleft_deploy.md, "UNATTESTED_STACK_DIGESTS". The exemption lets one stack
-redeploy one exact image digest with no attestation check, and nothing else. The
-last class is the guard that ends it: once ops1's control plane pin names any
-other digest, the entry must go in the same change.
+See test_branchleft_deploy_digest_exemption.comments.md, block 1.
 """
 
 import io
@@ -142,8 +139,7 @@ class DigestExemptionTests(unittest.TestCase):
 def stale_digest_exemptions(owner_vars_text, table):
     """The control-plane entries a moved ops1 pin has made stale.
 
-    An entry is stale once owner_vars pins control_plane_app_image to anything that
-    is not that entry: the host no longer redeploys the exempt digest.
+    An entry is stale once owner_vars pins control_plane_app_image to anything else.
     """
     data = yaml.safe_load(owner_vars_text) or {}
     pin = data.get("control_plane_app_image")

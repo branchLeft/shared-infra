@@ -1,26 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for probe-object-storage.
 
-Three properties carry real consequence and get the most attention:
-
-* **Teardown.** It is the only thing that removes the anonymous-read grant the
-  script publishes. A teardown that aborts on the first transport error, or
-  that ignores a failed delete and reports success, leaves a bucket published
-  and says nothing. Every step is driven here through a fake transport,
-  including the failure paths.
-
-* **The signer.** A subtly wrong SigV4 implementation fails as HTTP 403, which
-  against this endpoint is indistinguishable from a wrong key, a wrong region
-  or a wrong-location endpoint. The HMAC chain is checked against AWS's
-  published derivation, and `sigv4_headers` itself is driven end-to-end for
-  every request shape the script actually issues -- not only the simplest one.
-
-* **The public-read policy and the bucket guard.** The policy is the mechanism
-  §6 requires for "public-read but NOT listable", so the tests assert what it
-  does *not* grant. The guard is what keeps a writing script away from Pulumi
-  state.
-
-No network. No subprocess.
+See test_probe_object_storage.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -56,9 +37,7 @@ NO_VERSIONS = f'<ListVersionsResult xmlns="{probe.S3_NS}"/>'.encode()
 class FakeTransport:
     """Records every call and answers from a queue keyed on (method, marker).
 
-    `marker` is the query sub-resource where there is one, otherwise the object
-    key, otherwise `''` -- enough to distinguish every request this script
-    makes without matching whole URLs.
+    `marker` is the query sub-resource, else the object key, else `''`.
     """
 
     def __init__(self, responses=None, raise_on=None):

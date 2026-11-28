@@ -1,8 +1,6 @@
-"""The ntfy page template must set priority 5 for firing alerts (ws#3990).
+"""The ntfy page template must set priority 5 for firing alerts.
 
-ntfy v2.28.0 reads a file template's priority only from its `priority` key, so
-the stack's template must carry it and the compose file must mount it over the
-built-in template of the same name.
+See test_ntfy_page_priority.comments.md, block 1.
 """
 
 import unittest

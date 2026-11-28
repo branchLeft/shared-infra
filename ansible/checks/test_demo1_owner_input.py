@@ -1,10 +1,6 @@
 """demo1 receives the owner's due-diligence address from its host inputs file.
 
-The address is never in this repository. demo1 takes it the way the other hosts take their
-private values: a row of the host_inputs loader, listed as optional (so the pull is not stopped
-before the owner places the value), and the loader applied in demo1's playbook before any role
-that reads the value. The loader's own refusals (an empty or blank value) are held by its
-registry test; the broker's refusal of an absent value is held by the broker_deploy unit tests.
+See test_demo1_owner_input.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -24,8 +20,7 @@ PULL_ROLES = frozenset(("ansible_runtime", "pull_trigger"))
 def _mapping(value: object) -> dict[str, object]:
     """Return a YAML mapping as a dict, or fail the test when it is not one.
 
-    Raises:
-        TypeError: the value is not a mapping.
+    See test_demo1_owner_input.comments.md, block 2.
     """
     if not isinstance(value, dict):
         message = f"expected a mapping, got {type(value).__name__}"
@@ -36,8 +31,7 @@ def _mapping(value: object) -> dict[str, object]:
 def _names(value: object) -> dict[str, list[str]]:
     """Return a host-to-names mapping of the loader, with each name list as strings.
 
-    Raises:
-        TypeError: a host's value is not a list.
+    See test_demo1_owner_input.comments.md, block 3.
     """
     found: dict[str, list[str]] = {}
     for host, names in _mapping(value).items():
@@ -55,8 +49,7 @@ def _doc(path: Path) -> dict[str, object]:
 def _play_roles(path: Path) -> list[object]:
     """Return the roles of a host playbook's one play.
 
-    Raises:
-        TypeError: the playbook holds no play.
+    See test_demo1_owner_input.comments.md, block 4.
     """
     plays = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(plays, list) or not plays:

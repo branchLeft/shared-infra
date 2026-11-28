@@ -1,10 +1,6 @@
 """Check that the slot provisioning program has one home and that the role's pins match it.
 
-The program is `hetzner/provision/provision_deploy_slot.py`. The deploy_slot_keys role installs it
-from there and holds no copy and no link of it. Its module pins, for itself, every path, mode and
-word the program writes into the deploy account's authorized_keys, and refuses a program whose
-constants differ. This file holds those pins to the program and to the wrapper that deploy_tooling
-installs, so a change to one of the three without the others fails here, in CI, and not on a host.
+See test_deploy_slot_keys_single_home.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -33,8 +29,7 @@ UNPINNED_PROGRAM_CONSTANTS = frozenset({"FORBIDDEN_WRITE_BITS", "MAX_KEY_BLOB"})
 def module_pins(source: str) -> tuple[dict[str, str | int], dict[str, str]]:
     """Return the module's pinned values and which program constant each one is checked against.
 
-    The first mapping is every top-level ``PINNED_*`` literal by name. The second is the module's
-    ``PINNED_PROGRAM_CONSTANTS``: the program constant's name to the name of the pin it must equal.
+    See test_deploy_slot_keys_single_home.comments.md, block 2.
     """
     values: dict[str, str | int] = {}
     pairs: dict[str, str] = {}
@@ -67,8 +62,7 @@ def _assignment(node: ast.stmt) -> tuple[str | None, ast.expr | None]:
 def load_program(path: Path = PROGRAM) -> ModuleType:
     """Import the slot program from its file, without putting its directory on the path.
 
-    Raises:
-        ImportError: the file cannot be loaded as a module.
+    See test_deploy_slot_keys_single_home.comments.md, block 3.
     """
     spec = importlib.util.spec_from_file_location("slot_program_under_check", path)
     if spec is None or spec.loader is None:
@@ -91,8 +85,7 @@ def program_constants(program: ModuleType) -> dict[str, str | int]:
 def copies_of_program(role: Path, program: Path) -> list[str]:
     """Return every path under the role that is a copy of, or a link to, the program.
 
-    A file with the program's name, a file with the program's bytes under any name, and any
-    symbolic link at all (a link under the role is a second path to some other file) are copies.
+    See test_deploy_slot_keys_single_home.comments.md, block 4.
     """
     wanted = hashlib.sha256(program.read_bytes()).hexdigest()
     found: list[str] = []

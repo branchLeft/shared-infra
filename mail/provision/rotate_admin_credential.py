@@ -1,14 +1,6 @@
 #!/usr/bin/env python3
-"""Rotates the Stalwart admin password via x:AccountPassword/set and
-verifies the swap (old credential dead, new one live) without ever
-printing either value -- run this any time the admin credential in
-STALWART_CREDENTIALS_PATH needs rotating (compromise, routine hygiene,
-handover). Not part of run-all.sh: rotation is a deliberate one-off
-action, not a state to reconcile towards on every re-run.
-
-Usage: python3 rotate_admin_credential.py
-Prints only a final ROTATED / FAILED status line -- never a secret value,
-on success or failure.
+"""Rotates the Stalwart admin password and verifies the swap, never printing secrets.
+See rotate_admin_credential.comments.md, block 1.
 """
 from __future__ import annotations
 
@@ -28,13 +20,8 @@ CREDENTIALS_PATH = os.environ.get(
 
 
 def _write_credential_atomic(path: str, contents: str) -> None:
-    """Writes `contents` to `path` atomically at mode 600, mirroring
-    render_shim_env.py's write_env_file_atomic: a temp file in the same
-    directory (so the final os.replace is same-filesystem, hence atomic),
-    created via mkstemp -- which is already mode 600 from the moment it
-    exists, never briefly at whatever mode `path` happened to carry before
-    -- explicitly re-asserted here anyway so that guarantee doesn't
-    silently depend on mkstemp's default.
+    """Writes `contents` to `path` atomically at mode 600.
+    See rotate_admin_credential.comments.md, block 2.
     """
     directory = os.path.dirname(path) or "."
     fd, tmp_path = tempfile.mkstemp(prefix=".stalwart-admin-credentials.", dir=directory)
@@ -96,11 +83,9 @@ def main() -> int:
     new_secret = secrets.token_urlsafe(24)
     new_auth = (username, new_secret)
 
-    # `currentSecret` is required even though the caller is already
-    # authenticated via basic auth as this same account -- Stalwart treats
-    # a password change as needing proof of the current password
-    # regardless, not just a valid session (confirmed: omitting it returns
-    # a "forbidden" x:AccountPassword/set response, not a silent no-op).
+    # `currentSecret` is required even when authenticated as this account: a
+    # password change needs the current password, not just a session. Omitting
+    # it returns "forbidden" (confirmed), not a silent no-op.
     result = _jmap_call(
         old_auth,
         "x:AccountPassword/set",

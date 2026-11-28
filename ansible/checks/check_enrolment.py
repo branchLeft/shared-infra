@@ -1,8 +1,6 @@
 """Check the host playbooks under the gated pull.
 
-Rules R0 to R12, and what each one does not see, are in ansible/checks/check_enrolment.md. A
-failure names the rule and the file. This check catches a protected key set outside
-its one file. It does not judge a role edit: nothing here gates one (see checks/check_enrolment.md).
+See check_enrolment.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -45,11 +43,7 @@ TREE_RULES = {"playbooks": "R2", "trust": "R5", "owner_vars": "R10"}
 OWNER_VARS_DIR = "owner_vars"
 # The keys a host's owner_vars file holds, exactly. A host named nowhere here may have no file.
 CI_LOGIN_VARS = frozenset(("ci_login_keys", "ci_login_manage_keys"))
-# The variables of the ci_jump role that live in the repository. Every host that applies the role
-# carries all of them in its own owner_vars file, with its own address, destinations and keys. The
-# jump account's name is not among them: it is held out of this public repository, and reaches the
-# role only through the host's private inputs file (host_inputs row, key ci_jump_user), so an
-# owner_vars file that holds it is refused as an unknown key.
+# See check_enrolment.comments.md, block 2.
 JUMP_VARS = frozenset(
     (
         "ci_jump_keys",
@@ -63,12 +57,7 @@ JUMP_VARS = frozenset(
 # keys, nor the keys without the role.
 JUMP_HOSTS = frozenset(("edge1", "edget"))
 JUMP_ROLE = "ci_jump"
-# The second ci_jump account, the spool account whose key opens the spool hosts' ssh port and
-# nothing else (the role's README, "The second account: spool"). Only edge-t carries it: ops1
-# reaches the tenants' spool hosts through edge-t, so edge1 has no second account and its
-# owner_vars file may not hold these keys. A host in SPOOL_JUMP_HOSTS must be a jump host. The
-# keys are optional in the file: with none the role's defaults leave the account switched off, and
-# the account's name is, as the first account's is, a host input and in no file here.
+# See check_enrolment.comments.md, block 3.
 SPOOL_JUMP_VARS = frozenset(
     (
         "ci_jump_spool_keys",
@@ -79,11 +68,7 @@ SPOOL_JUMP_VARS = frozenset(
 )
 SPOOL_JUMP_HOSTS = frozenset(("edget",))
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
-# The control plane's image pin, the value that moves the image ops1 runs. It is the one
-# key an owner file may leave out: without it the control_plane role keeps the image the deploy
-# wrapper last pinned, so allowing the key changes nothing until the owner sets it. That it is
-# NAME@sha256: and 64 hex digits is the role's pattern (control_plane_image_pattern), which
-# test_step_allowlist.py reads by name.
+# See check_enrolment.comments.md, block 4.
 CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
@@ -100,11 +85,7 @@ RING_CONTROLLER_TEXT_KEYS = frozenset(
 STEP_LOGIN_KEY = "ci_step_login_key"
 STEP_LOGIN_FROM = "ci_step_login_from"
 STEP_LOGIN_VARS = frozenset((STEP_LOGIN_KEY, STEP_LOGIN_FROM))
-# The one input of the host_tls_identity role: the peer's public certificate, as PEM text, empty
-# until the owner has read it off the peer's host. It is public data. The role holds every shape
-# check (one certificate, self-signed, the use, the name, the lifetime), so only the type is read
-# here. The hosts that apply the role are exactly HOST_TLS_HOSTS, so a host cannot gain the role
-# without its value, nor the value without the role (_check_host_tls_hosts).
+# See check_enrolment.comments.md, block 5.
 HOST_TLS_KEY = "host_tls_identity_peer_cert"
 HOST_TLS_ROLE = "host_tls_identity"
 HOST_TLS_HOSTS = frozenset(("demo1", "edge1"))
@@ -112,11 +93,7 @@ HOST_TLS_HOSTS = frozenset(("demo1", "edge1"))
 # range and the difference between them (its _inputs.yml), so only the type is read here. edge1
 # only: the role refuses any other host, and the playbook lists it there alone.
 SWEEGO_RECEIVER_PORT_KEYS = frozenset(("sweego_receiver_port", "sweego_receiver_drain_port"))
-# The inputs of the mail_collector role, which only ops1 applies (its argument_specs). All are
-# public data: the sending credential is a root-only file the owner places, never a key here. Each
-# is optional, since an absent key leaves the role's own default, which keeps the collector off.
-# The role holds the shapes (image digest pattern, domain, host entries), so only the types are
-# read here: text, a list, a whole number, a bool.
+# See check_enrolment.comments.md, block 6.
 MAIL_COLLECTOR_TEXT_KEYS = frozenset(
     (
         "mail_collector_image",
@@ -240,20 +217,7 @@ EXPECTED_ROLES = [
     },
     {"role": "../roles/pull_trigger"},
 ]
-# The play vars a host's playbook carries beside enrolled_host, pinned per host and exactly. The
-# owner merges every edit here, so the value is decided by this table and not by the playbook.
-# A host not in the table gets enrolled_host alone. deploy_tooling_host_class has no default in
-# the role (ANS-7), so a host that applies the role must name its class here, and a host of
-# class app must also name the policy variant the role expects its firewall chain to be. The
-# egress_nat role makes a host a NAT gateway only when egress_nat_gateway_enabled is true (a
-# bool, so the string "true" does not match), and a second gateway on one network loops that
-# network's egress. A network does not span hcloud projects, so the switch is on one host per
-# network: edge1 for the estate's network and edget (edge-t) for the tenants network, and no
-# other host. The edge_firewall role loads a host firewall and edge1's masquerade:
-# edge_firewall_nat_source is the estate subnet it masquerades and edge_firewall_enforce is the
-# default-drop switch, false (monitor mode) until the owner merges the one-line flip here and in
-# the playbook, so no pull and no other host can turn it on. R2 allows no `vars` on a role entry,
-# so these rows are their one home.
+# See check_enrolment.comments.md, block 7.
 HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
     "edge1": {
         "deploy_tooling_host_class": "gateway",
@@ -346,13 +310,7 @@ def _construct_any_tag(loader: yaml.SafeLoader, suffix: str, node: yaml.Node) ->
 _AnyTagLoader.add_multi_constructor("", _construct_any_tag)
 
 
-# What a parse gave, by loader and file text: the document, or the error message. The text is
-# the key because a rewrite in place keeps the path, the size and perhaps the mtime, and a
-# stale parse here would be a false green in a safety check; the same text parses the same
-# whichever path it was read from, so one parse serves every copy of the tree. _load hands out a
-# deep copy of the cached parse, so no caller can change what another gets. The cache has no
-# bound: it grows by one entry per distinct file text, which is fine for the test suite and
-# the one-shot command, and an accepted limit for any long-lived process that imports this.
+# See check_enrolment.comments.md, block 8.
 _PARSED: dict[tuple[type[yaml.SafeLoader], str], tuple[object, str | None]] = {}
 
 
@@ -360,10 +318,9 @@ def _load(
     path: Path, findings: list[str], label: str, loader: type[yaml.SafeLoader] = _BASE_LOADER
 ) -> object:
     """The one YAML reader, for every rule, for R6 and for the README play-list check. The
-    loader is the only difference: the README check passes _AnyTagLoader, the same reader with
-    every tag accepted. A missing file is reported by its own rule, not here. An unparseable
-    file is a finding under the caller's label. The file is read on every call; only the
-    parse of a text already seen is skipped."""
+
+    See check_enrolment.comments.md, block 9.
+    """
     if not path.is_file():
         return None
     try:
@@ -888,10 +845,7 @@ def _in_place(tree: str, inside: tuple[str, ...]) -> bool:
 def _check_names(ansible: Path, findings: list[str]) -> None:
     """Shared by R2, R4, R5 and R10: the one name rule for playbooks/, trust/ and owner_vars/.
 
-    Every entry that is not a directory is refused unless it is a link-free exact .yml placed
-    where Ansible reads it, or one of the two README paths named exactly (owner_vars/ has
-    none). A link is refused whatever its name, so the check never follows one. Any other
-    name, case or depth is refused, so R6 reads every file the pull can load from these trees.
+    See check_enrolment.comments.md, block 10.
     """
     for tree in TREES:
         rule = TREE_RULES[tree]

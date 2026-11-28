@@ -1,8 +1,6 @@
 """Tests for the check of the Ansible delivery caller and of its environment.
 
-The caller tests start from the committed workflow and weaken one line at a time, so a
-check that has gone blind to a weakening fails here and not in a review. The environment
-tests use answers shaped like the live GitHub responses for the existing environments.
+Weakens the committed caller one line at a time; environment answers are live-shaped.
 """
 
 from __future__ import annotations
@@ -26,22 +24,14 @@ GOOD_TAG = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.ym
 
 
 def mutable(value: object) -> dict[str, object]:
-    """Return ``value`` itself, not a copy, when it is a mapping.
-
-    Raises:
-        TypeError: ``value`` is not a mapping.
-    """
+    """Return ``value`` itself, not a copy, when it is a mapping; raises TypeError otherwise."""
     if not isinstance(value, dict):
         raise TypeError(type(value).__name__)
     return value
 
 
 def committed() -> dict[str, object]:
-    """Return a fresh copy of the caller as committed.
-
-    Raises:
-        OSError: the caller cannot be read as YAML.
-    """
+    """Return a fresh copy of the caller as committed; raises OSError if it is not readable YAML."""
     document, problem = load_yaml(ROOT / check_delivery.CALLER)
     if problem is not None:
         raise OSError(problem)
@@ -731,8 +721,7 @@ def environment(
 ) -> dict[str, object]:
     """Return an environment answer set up as the owner step says.
 
-    Prevent self-review is ticked, as the gated apply requires, and administrators may bypass
-    the rules.
+    Prevent self-review is ticked, as the gated apply requires; administrators may bypass rules.
     """
     rules: list[dict[str, object]] = [
         {

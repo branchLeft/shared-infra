@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for 20-install-docker.sh signing-key verification.
 
-Real-GnuPG rows use Docker's public key (a fixture) and a throwaway key; stub
-GnuPG rows feed a chosen colon listing. System commands are logging stubs.
-The positive row is judged by what the script writes, not its exit code:
-macOS has no /etc/os-release, read after the keyring step.
+See test_20_install_docker.comments.md, block 1.
 """
 
 import os

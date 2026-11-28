@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for check_dnsbl_blocklist.py -- no network access, no live
-server needed; every DNS lookup is a canned ResolutionOutcome or a fake
-resolver function. Run with: python3 -m unittest discover -s mail/provision
--p 'test_*.py' -v
+"""Unit tests for check_dnsbl_blocklist.py; no network or live server needed.
+See test_check_dnsbl_blocklist.comments.md, block 1.
 """
 from __future__ import annotations
 
@@ -704,14 +702,8 @@ class SyslogSocketReachableTests(unittest.TestCase):
 
 
 class ConfigureLoggingRegressionTests(unittest.TestCase):
-    """Regression coverage for a real bug found and fixed during this
-    script's own manual verification: logging.handlers.SysLogHandler's
-    constructor doesn't reliably fail when its address isn't a live socket
-    -- confirmed live that it instead connects lazily on the first emit(),
-    so a bare try/except around *construction* alone can still select
-    SysLogHandler even though nothing is listening, and the failure only
-    surfaces later as a raw logging-internals traceback. These tests fail
-    if _configure_logging ever reverts to that pattern."""
+    """Regression coverage for SysLogHandler connecting lazily, not at construction.
+    See test_check_dnsbl_blocklist.comments.md, block 2."""
 
     def setUp(self):
         self._logger = logging.getLogger("dnsbl-check")

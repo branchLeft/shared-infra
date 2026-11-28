@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
-# Thin wrapper so run-all.sh has a uniform per-step interface. All the
-# actual logic (and its idempotency) lives in
-# provision_website_submission_credential.py -- see that file and
-# mail/RUNBOOK-mx1-provision.md for what it provisions and why. Same script
-# as 60-provision-website-submission-credential.sh, parameterised here for
-# Alertmanager's send-as-alerts@ credential.
-#
-# Listed in run-all.sh rather than left as a one-off command so a rebuilt host
-# comes back with alerting able to authenticate. A host that provisions the
-# mailbox and its forwarding script but not this credential looks fully
-# provisioned and cannot send a single alert.
+# Wrapper: Alertmanager's send-as-alerts@ credential; logic in
+# provision_website_submission_credential.py. Listed in run-all.sh so a rebuilt
+# host can send alerts: a host with the mailbox but no credential looks
+# provisioned and sends none.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

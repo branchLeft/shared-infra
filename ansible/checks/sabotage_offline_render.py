@@ -1,12 +1,6 @@
 """Red-then-green proof that offline_render.py catches what it claims (run by ansible-offline.yml).
 
-A temporary copy of the tree gets planted defects (S1 to S6, and S9), and one run must exit 1
-and name each by host, role and output; the clean copy must exit 0. S7 plants a sentinel in a
-rendered line and requires it in no captured output, then removes each of the two layers that
-keep it out and shows the leak the test looks for is real. S8 puts secret-looking values in the
-environment and requires a template that reads them to render empty. A tool the test needs
-(docker, visudo, ssh-keygen) that is missing fails the test: a proof that cannot run is not one.
-Named sabotage_* so the lint job's test_*.py discovery does not run its minutes of Ansible.
+See sabotage_offline_render.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -51,11 +45,7 @@ class Tree:
         shutil.copy(pulumi, self.dir / "hetzner" / "estate" / pulumi.name)
 
     def edit(self, relative: str, old: str, new: str) -> None:
-        """Replace ``old`` with ``new`` in a file of the copy.
-
-        Raises:
-            AssertionError: ``old`` is not in the file, so nothing was sabotaged.
-        """
+        """Replace ``old`` with ``new`` in the copy; AssertionError if ``old`` is absent."""
         path = self.dir / relative
         text = path.read_text(encoding="utf-8")
         if old not in text:
@@ -186,8 +176,7 @@ def runs() -> dict[str, subprocess.CompletedProcess[str]]:
 def red_line(name: str, host: str, role: str, template: str) -> str:
     """Return the red line of a scenario that names the host, role and output.
 
-    Raises:
-        AssertionError: The run has no such line.
+    Raises AssertionError if the run has no such line.
     """
     output = runs()[name].stdout
     for line in output.splitlines():

@@ -1,11 +1,7 @@
 """The shared harness for the Docker-in-Docker proofs in hetzner/scripts.
 
-A proof drives a real dockerd inside a privileged stand-in container and checks
-what the host's firewall rules let through. This module holds what the proofs
-share: the PASS and FAIL tally, the wait loops, the stand-in host's command
-runner, the counters that read iptables output, and the cleanup. It names no
-policy script; each proof does that.
-"""
+Holds the PASS/FAIL tally, wait loops, stand-in runner, iptables counters and
+cleanup. It names no policy script; each proof does that."""
 
 from __future__ import annotations
 
@@ -101,10 +97,9 @@ def output(argv: Sequence[str]) -> str:
 
 
 class StandIn:
-    """A stand-in host container. Commands run in it through sh -c, as the proofs' on_host did.
+    """A stand-in host container. Commands run in it through sh -c, as on_host did.
 
-    Once dockerd is up, dockerd_path is set to its own PATH, so that the policy writes
-    to the iptables backend dockerd uses.
+    Once dockerd is up, dockerd_path is set to its PATH, so policy writes use its iptables backend.
     """
 
     def __init__(self, name: str) -> None:
@@ -179,12 +174,10 @@ def packet_count(text: str) -> int | None:
 
 
 def rule_position(rules: str, chain: str, rule_text: str) -> int | None:
-    """The 1-based position, among the chain's rules, of the rule whose text is exactly rule_text.
+    """The 1-based position of the chain rule whose text is exactly rule_text, or None.
 
-    rules is `iptables -S CHAIN` output. A rule is read by what it says, never by where
-    it is expected to sit: None means no such rule, so the caller fails instead of reading
-    a neighbour's counter. The `-N` line that names the chain is not a rule.
-    """
+    Read by what the rule says, never by where it is expected: None makes the caller fail
+    rather than read a neighbour's counter. The `-N` line is not a rule."""
     prefix = f"-A {chain} "
     position = 0
     for line in rules.splitlines():

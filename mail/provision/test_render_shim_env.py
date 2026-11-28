@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for render_shim_env.py. The parsing, composition and
-token-provisioning functions are pure (or, for generate_drain_token, have
-their one impure call isolated to a single call site) and get full coverage
-with no network and minimal real filesystem state; write_env_file_atomic,
-append_credential_atomic and main() are exercised against a real temp
-directory since their entire job is a real filesystem write -- mocking that
-away would leave the atomicity and permission guarantees unverified.
+"""Unit tests for render_shim_env.py. See test_render_shim_env.comments.md, block 1.
 Run with: python3 -m unittest discover -s mail/provision -p 'test_*.py' -v
 """
 from __future__ import annotations

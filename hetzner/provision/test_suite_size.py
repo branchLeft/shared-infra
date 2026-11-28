@@ -1,19 +1,7 @@
 #!/usr/bin/env python3
 """Pins how many tests `unittest discover` finds in each module under this directory.
 
-See test_suite_size.md.
-
-The expected number lives in test_counts/<module>.txt, one small file per test
-module, rather than as one constant for the whole directory. A single number is a
-line every pull request that adds a test must edit, so two unrelated pull requests
-adding tests to different modules collided on it. With one file per module they
-touch different files and merge cleanly; only two pull requests changing the same
-module's test count still meet, and they should.
-
-The control is the same, and finer: a module that failed to
-import or was deleted still turns the run red, and so does a test module with no
-count file, a count file with no module, or a module whose count differs. The
-directory test_counts/ is owned by the same CODEOWNERS owner as this file.
+See test_suite_size.comments.md, block 1.
 """
 
 import collections
@@ -42,9 +30,7 @@ SUFFIX = ".txt"
 
 def interpreter_below_floor(actual, floor, executable):
     """A named refusal when `actual` (a version tuple) is below `floor`, else None.
-
-    A pure function, so a test can drive the refusal with a 3.8 value instead of
-    needing an interpreter below the floor on the machine.
+    A pure function, so a test can drive the refusal with a 3.8 value instead of an interpreter below the floor.
     """
     if tuple(actual[:2]) >= tuple(floor):
         return None
@@ -60,9 +46,7 @@ def interpreter_below_floor(actual, floor, executable):
 
 def floor_step_runs(ci_text):
     """The `run:` value of each CI step whose name starts with FLOOR_STEP_NAME.
-
-    Read line by line. A commented-out step (`# - name:`, `# run:`) and a renamed
-    step (another `name:`) come back with no run, so they do not match.
+    Read line by line: a commented-out step and a renamed step come back with no run, so they do not match.
     """
     runs = []
     name = None
@@ -108,10 +92,8 @@ def _flatten(suite):
 
 def discovered_counts():
     """Tests found per module, as `unittest discover` sees them.
-
-    A module that fails to import comes back as one placeholder test named after
-    the module; it is counted under that module name, so its count is 1 and no
-    count file for a real module says 1 unless the module really has one test.
+    A module that fails to import comes back as one placeholder test named after it, so its count is 1
+    unless the module really has one test.
     """
     suite = unittest.TestLoader().discover(str(PROVISION), pattern="test_*.py")
     counts = collections.Counter()

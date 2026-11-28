@@ -1,11 +1,6 @@
 """Checks that the deploy_tooling role's class internal gets the gateway's files, not the policy.
 
-Class internal is a third host class beside app and gateway. It installs what the hand-run
-deploy-tooling script installs on a host with no DOCKER-USER policy program: the wrapper, the
-template unit, the directories and the sudoers read. It never gets the policy program, its unit
-or the firewall read-back. The directories and the sudoers read are not gated by class at all,
-so every class reads the drop-in and none writes it. Each check returns the problems it found;
-the tests run it on the real role (no problems) and on the role with one edit (the problem).
+See test_deploy_tooling_internal_class.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -33,7 +28,6 @@ POLICY_LABELS = frozenset({"policy program", "policy unit"})
 
 def _tasks(text: str) -> list[dict[str, object]]:
     """Return the tasks of a task file, each a mapping.
-
     Raises:
         TypeError: the file is not a list.
     """
@@ -48,7 +42,6 @@ def _tasks(text: str) -> list[dict[str, object]]:
 
 def _host_class_choices(specs_text: str) -> list[object]:
     """Return the choices the argument spec gives the host class.
-
     Raises:
         TypeError: the spec is not the shape the role declares.
     """

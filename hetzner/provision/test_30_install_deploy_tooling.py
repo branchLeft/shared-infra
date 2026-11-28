@@ -1,13 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for 30-install-deploy-tooling.sh, the deploy wrapper and unit install.
 
-The script's destinations are absolute paths with no override, so these tests
-cover what a clean host shows: the first-run branch, the order of the system
-calls, and the refusal when the sudoers drop-in is absent. `install`,
-`systemctl` and `visudo` are logging stubs on PATH and nothing is written.
-The sudoers-present path (the `visudo -c` check and the no-op and rewrite
-branches) needs the real destinations to exist, which only a host can show,
-so it is not tested here.
+See test_30_install_deploy_tooling.comments.md, block 1.
 """
 
 import os

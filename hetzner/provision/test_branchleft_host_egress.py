@@ -1,18 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for branchleft_host_egress.sh.
 
-The script is the host half of the estate's egress path: without it, a
-private-only host has no default route and no resolver, and every apt
-mirror is unreachable for the host's whole life. Its two highest-risk
-behaviours are asserted directly rather than smoke-tested by a real run:
-that it derives the gateway from the host's own routing table instead of a
-hardcoded address, and that it is a clean no-op on any host that already has
-a public interface.
-
-The script talks to the live routing table and `resolvconf`, neither of
-which a test process may do. Both are replaced by fakes earlier on `PATH`,
-and the resolver head path is redirected with the environment variable the
-script reads as an override.
+See test_branchleft_host_egress.comments.md, block 1.
 """
 
 import os
@@ -249,12 +238,9 @@ class HostEgressTests(unittest.TestCase):
         )
 
     def test_fails_closed_rather_than_exit_127_when_resolvconf_is_missing(self):
-        # A bare "command not found" (exit 127) is what run-all.sh's
-        # `set -euo pipefail` would otherwise abort on, and it names no
-        # missing package -- it reads as this script being broken rather
-        # than a host missing a dependency. Checked before the route is
-        # touched, so a host without resolvconf is left exactly as found
-        # rather than half-repaired.
+        # A bare exit 127 would abort run-all.sh's `set -euo pipefail` and names no missing package,
+        # so it would read as this script being broken. Checked before the route is touched, so a
+        # host without resolvconf is left exactly as found, not half-repaired.
         result = self.run_script(
             PRIVATE_ONLY_ADDRESSES,
             route_table=SUBNET_ROUTE_TABLE,
@@ -342,12 +328,9 @@ def _extract_repair_one_liner():
 
 
 class RunbookRepairOneLinerTests(unittest.TestCase):
-    """The manual repair line is pasted directly into a root shell on a live
-    host with nothing else reviewing it, so its actual behaviour is asserted
-    against synthetic `ip` output here -- not just checked for containing
-    the right substrings. It has to fail closed the same way the reconciler
-    does: guessing a gateway among more than one candidate risks pointing a
-    host's whole egress at the wrong address."""
+    """The manual repair line is pasted into a root shell with nothing else reviewing it, so its
+    behaviour is asserted against synthetic `ip` output, not substrings. It must fail closed:
+    guessing a gateway among several candidates risks pointing a host's whole egress at the wrong address."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -413,11 +396,9 @@ TIMER_UNIT = os.path.join(HERE, "branchleft-host-egress.timer")
 SERVICE_UNIT = os.path.join(HERE, "branchleft-host-egress.service")
 INSTALLER = os.path.join(HERE, "05-configure-host-egress.sh")
 
-# Like FAKE_IP, but the subnet route is absent from the first
-# FAKE_IP_EMPTY_LOOKS lookups and present from the next one on: the state a
-# boot leaves behind when the network brings the route up after the unit has
-# already looked. Lookups are counted in a file, since each `ip` call is a new
-# process.
+# Like FAKE_IP, but the subnet route is absent for the first FAKE_IP_EMPTY_LOOKS lookups and present
+# after: the state a boot leaves when the network brings the route up after the unit has looked.
+# Lookups are counted in a file, since each `ip` call is a new process.
 FAKE_IP_LATE = """#!/usr/bin/env bash
 args="$*"
 case "$args" in
@@ -450,10 +431,8 @@ exit 0
 
 class SubnetRouteArrivesLateTests(unittest.TestCase):
     """Cause (a): the private route is not in the table yet when the unit runs.
-
-    The unfixed script looks once, finds nothing, and exits 1, which leaves a
-    private-only host with no default route until someone intervenes. The
-    fixed script polls for a bounded time before giving up.
+    The unfixed script looks once, exits 1, and leaves a private-only host with no default route.
+    The fixed script polls for a bounded time instead.
     """
 
     def setUp(self):
@@ -549,11 +528,9 @@ class SubnetRouteArrivesLateTests(unittest.TestCase):
 
 
 class TimerAndUnitContractTests(unittest.TestCase):
-    """Cause (b): the route or the default is removed after the unit succeeded.
-
-    Nothing re-ran the unit in that case. The fix is a timer that re-runs the
-    same oneshot service about every minute, and a service that retries on
-    failure. These assert the unit files and the installer that lands them.
+    """Cause (b): the route or the default is removed after the unit has succeeded.
+    Nothing re-ran the unit then. The fix is a timer re-running the oneshot about every minute,
+    plus a service that retries on failure. These tests assert the unit files and their installer.
     """
 
     @staticmethod

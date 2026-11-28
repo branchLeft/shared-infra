@@ -1,10 +1,6 @@
 """Render every Ansible template of every host offline and validate it, with typed dummies.
-
-The roles a host applies are replayed on localhost: each `template` task is kept (its source,
-loop, vars and validate) and written into a throwaway directory, with dummy values for the
-inputs the owner supplies and a fixture for the facts. Nothing reaches a host. It prints a
-class and a name for each result, never a rendered line and never a variable value.
-Exit 0: no red. 1: a red. 2: a tool or usage error. Narrative and limits: offline/README.md.
+Roles replay on localhost; nothing reaches a host. Exit 0 no red, 1 red, 2 tool error.
+See offline/README.md.
 """
 
 from __future__ import annotations
@@ -111,11 +107,7 @@ def sequence(value: object) -> list[object]:
 
 @functools.cache
 def load_mapping(path: Path) -> Env:
-    """Return the YAML mapping in ``path``.
-
-    Raises:
-        ToolError: The file cannot be read or is not a mapping.
-    """
+    """Return the YAML mapping in ``path``; raise ToolError if unreadable or not a mapping."""
     document, problem = load_yaml(path)
     if problem is not None or not isinstance(document, dict):
         message = f"{path.name} is not a readable YAML mapping"
@@ -209,8 +201,7 @@ class HostPlan:
 def host_plans(root: Path) -> list[HostPlan]:
     """Return a plan for each playbook, and one for the roles no playbook applies.
 
-    Raises:
-        ToolError: A playbook is not one play, or a vars file it names cannot be read.
+    Raises ToolError if a playbook is not one play or a vars file it names is unreadable.
     """
     playbooks = root / "ansible" / "playbooks"
     plans: list[HostPlan] = []
@@ -254,12 +245,9 @@ def declared_overrides(root: Path) -> dict[str, Env]:
 
 
 def build_env(root: Path, plan: HostPlan, facts: Env) -> Env:
-    """Return the variables of the host's run, lowest layer first.
+    """Return the variables of the host's run, lowest layer first; overrides go above role defaults.
 
-    Dummies, role defaults and vars, play vars, vars files, the overrides, role parameters. The
-    overrides sit where a host's own inputs sit: the loader sets them as facts, which outrank role
-    defaults and vars and the vars files. Without that, a default of [] or the owner's empty list
-    would replace the override, and an empty authorized_keys renders nothing that validates.
+    Overrides are facts, so a default of [] cannot replace them and render nothing that validates.
     """
     roles_dir = root / "ansible" / "roles"
     all_options: dict[str, Env] = {}
@@ -332,8 +320,7 @@ def binary_present(program: str) -> bool:
 def replay_tasks(root: Path, plan: HostPlan, outdir: Path) -> list[Replay]:
     """Return the template tasks of the plan's roles, ready to run into ``outdir``.
 
-    Raises:
-        ToolError: A template task has no literal ``src`` or is not written as arguments.
+    Raises ToolError if a template task has no literal ``src`` or is not written as arguments.
     """
     found: list[Replay] = []
     for use in plan.roles:
@@ -526,8 +513,7 @@ def write_tree(
 def run_ansible(playbook: Path, workdir: Path) -> Env:
     """Run the playbook and return the summary it wrote.
 
-    Raises:
-        ToolError: ansible-playbook is missing or wrote no summary.
+    Raises ToolError if ansible-playbook is missing or wrote no summary.
     """
     program = Path(sys.executable).parent / "ansible-playbook"
     if not program.is_file():
@@ -620,8 +606,7 @@ def table_validation(path: Path, entry: Env, show: bool) -> tuple[str, str]:
 def render_host(root: Path, plan: HostPlan, data: Data, show: bool) -> list[Result]:
     """Render one host and return one result per template task.
 
-    Raises:
-        ToolError: The host has no fact fixture.
+    Raises ToolError if the host has no fact fixture.
     """
     facts = mapping(data.facts.get(plan.name))
     if not facts:
@@ -696,8 +681,7 @@ def spec_reds(host: str, rows: Mapping[str, Env], checks: Mapping[str, str]) -> 
 def load_data(root: Path) -> Data:
     """Read the files under offline/.
 
-    Raises:
-        ToolError: A data file is missing or has the wrong shape.
+    Raises ToolError if a data file is missing or has the wrong shape.
     """
     base = root / DATA
     facts = {path.stem: load_mapping(path) for path in sorted((base / "facts").glob("*.yml"))}
@@ -714,8 +698,7 @@ def apply_ratchet(
 ) -> list[Result]:
     """Turn an unresolved result outside the ratchet into a red one.
 
-    On a run of every host, a listed pair that no longer comes out unresolved is red too, so the
-    list only shrinks.
+    On a run of every host, a listed pair that no longer comes out unresolved is red too.
     """
     out: list[Result] = []
     for result in results:
@@ -763,11 +746,8 @@ def totals(results: Sequence[Result], hosts: int) -> str:
 
 def run(root: Path, selected: Sequence[str], show: bool) -> tuple[list[Result], int]:
     """Render the selected hosts (all when none); return every result, ratchet applied, and N.
-
-    N is the number of hosts rendered, counting one that has no template task.
-
-    Raises:
-        ToolError: A selected host does not exist.
+    N counts hosts rendered, including one with no template task.
+    Raises ToolError for an unknown host.
     """
     data = load_data(root)
     plans = [p for p in host_plans(root) if not selected or p.name in selected]

@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for rotate_admin_credential.py. main()'s orchestration is
-exercised against a fake JMAP layer (FakeStalwart, standing in for
-_can_authenticate/_jmap_call) so no network call or live server is needed.
-Deliberately not covered: the raw HTTP mechanics in _request itself -- a
-thin, non-branching wrapper around urllib -- same line
-test_provision_mailboxes.py's ReconcileAccountsOrderingTests draws for the
-identical wrapper shape.
+"""Unit tests for rotate_admin_credential.py. See test_rotate_admin_credential.comments.md, block 1.
 Run with: python3 -m unittest discover -s mail/provision -p 'test_*.py' -v
 """
 from __future__ import annotations
@@ -26,12 +20,8 @@ NEW_SECRET = "distinctive-new-secret-do-not-print"
 
 
 class FakeStalwart:
-    """Stands in for _can_authenticate/_jmap_call together: tracks whichever
-    secret currently authenticates and, unless told not to, applies the
-    x:AccountPassword/set update the moment it arrives -- mirroring what a
-    real server does. `confirm` controls whether the JMAP call reports the
-    update as applied; `apply` controls whether it actually takes effect,
-    letting tests separate "server says yes" from "server means it".
+    """Stands in for _can_authenticate/_jmap_call, applying x:AccountPassword/set updates.
+    `confirm` sets whether the call reports success; `apply` sets whether the update takes effect.
     """
 
     def __init__(self, username, secret, confirm=True, apply=True):
@@ -72,10 +62,8 @@ def _assert_no_secret_leaked(*texts):
 
 @contextlib.contextmanager
 def _patched_rotation(fake, creds_path, mint=NEW_SECRET):
-    """Patches the three seams main() touches: the credentials path, the
-    JMAP layer (via `fake`), and the minted secret. Covers the majority of
-    tests below; the few that need a bare Mock (to assert a call never
-    happened) or a raising token_urlsafe patch their own seams instead.
+    """Patches the seams main() touches: credentials path, JMAP layer (via `fake`),
+    and the minted secret. Tests needing a bare Mock or a raising patch do their own.
     """
     with mock.patch.multiple(rac, CREDENTIALS_PATH=creds_path), \
          mock.patch.object(rac, "_can_authenticate", side_effect=fake.can_authenticate), \
@@ -273,12 +261,8 @@ class WriteCredentialAtomicTests(unittest.TestCase):
             self.assertEqual(os.listdir(tmp), ["creds"])
 
     def test_mkstemp_is_created_in_the_same_directory_as_the_target(self):
-        # os.replace is only atomic within a single filesystem. If the temp
-        # file ever landed outside `path`'s own directory (e.g. the system
-        # temp dir), the final replace would silently stop being atomic --
-        # or raise on a system where the two aren't the same filesystem.
-        # Pins the mkstemp call's own `dir` argument, not just where the
-        # file happens to end up.
+        # os.replace is atomic only within one filesystem, so the temp file must share path's
+        # directory. Pins mkstemp's `dir` argument, not just where the file ends up.
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "creds")
             real_mkstemp = tempfile.mkstemp
@@ -294,12 +278,8 @@ class WriteCredentialAtomicTests(unittest.TestCase):
             self.assertEqual(observed_dirs, [os.path.dirname(path)])
 
     def test_a_chmod_failure_leaves_the_target_completely_untouched(self):
-        # Pins the ordering, not just the end state: chmod must run on the
-        # temp path *before* os.replace, so a chmod failure can never leave
-        # the new secret already live at `path`. If chmod ran after replace
-        # instead, this is exactly the case that would go green even though
-        # the function still raised -- the old credential would already be
-        # gone, replaced by the new one, at the moment of the failure.
+        # chmod must run on the temp file before os.replace, so a chmod failure never leaves
+        # the new secret live at path.
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "creds")
             _write_creds_file(path, USERNAME, OLD_SECRET, mode=0o600)

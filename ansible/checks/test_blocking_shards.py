@@ -53,8 +53,7 @@ ONE_SHARD = {
 def real_shards() -> list[dict[str, str]]:
     """Return the shards of the real tree, listed by the program the workflow runs.
 
-    Raises:
-        AssertionError: list_shards.py cannot be loaded.
+    Raises AssertionError if list_shards.py cannot be loaded.
     """
     spec = importlib.util.spec_from_file_location("list_shards_for_blocking", LIST_SHARDS)
     if spec is None or spec.loader is None:
@@ -69,9 +68,7 @@ def real_shards() -> list[dict[str, str]]:
 def expected_to_pass(event: str, listed: bool, result: str) -> bool:
     """Say whether the required check passes, written out by rule and not by the code's route.
 
-    A full run (scheduled or manual) needs every shard to succeed. On a pull request or in the
-    queue an unlisted shard never decides. A listed shard must succeed, except that the queue
-    does not run the shards and so accepts a skip.
+    A full run needs every shard to pass. An unlisted shard never decides; the queue may skip.
     """
     if event in FULL_RUN_EVENTS:
         return result == "success"
@@ -83,10 +80,9 @@ def expected_to_pass(event: str, listed: bool, result: str) -> bool:
 
 
 def gate_exit(event: str, listed: bool, result: str) -> int:
-    """Return the exit status of the workflow's own gate script for one shard in one situation.
+    """Return the exit status of the workflow's gate script for one shard in one situation.
 
-    The split decides which shard job the shard is in. The gate sees only the blocking job:
-    the shard's result when it is in that job, and nothing from an advisory job.
+    The gate sees only the blocking job; an advisory job's result never reaches it.
     """
     blocking, _ = blocking_shards.partition(
         event, [ONE_SHARD], frozenset({ONE_SHARD["name"]} if listed else ())

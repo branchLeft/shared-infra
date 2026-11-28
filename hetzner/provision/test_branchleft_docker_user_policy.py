@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for branchleft_docker_user_policy.sh.
 
-The script talks to the live network configuration and netfilter, so both are
-replaced by fakes earlier on PATH. Rule order is asserted by replaying every
-insert into a model of the chain. What each rule is for, and why the order
-matters: the ghost-platform-docs runbooks.
+See test_branchleft_docker_user_policy.comments.md, block 1.
 """
 
 import os
@@ -54,12 +51,8 @@ GATEWAY_ADDRESSES = "\n".join(
     ]
 )
 
-# app1's real shape: publicNetworking: true is deliberate for it too
-# (ghost-platform/infra/hosts/index.ts, for CI SSH deploy access), so it
-# holds a public address exactly like edge1 does. This is the fixture that
-# would have tripped a "holds any public interface" guard -- the bug this
-# script does not ship because the guard checks the gateway's specific
-# address instead.
+# app1 is also publicNetworking: true (CI SSH deploy access), so it holds a public address like edge1.
+# This fixture trips a "holds any public interface" guard; the script checks the gateway's specific address.
 APP_HOST_WITH_PUBLIC_IP_ADDRESSES = "\n".join(
     [
         "2: eth0    inet 203.0.113.50/32 brd 203.0.113.50 scope global dynamic eth0",
@@ -316,11 +309,8 @@ class DockerUserPolicyTests(unittest.TestCase):
         self.assertEqual(self.final_chain_order(), self.SPOOL_RULES)
 
     def test_conntrack_established_is_evaluated_before_either_drop(self):
-        # This is the outage the naive form of this policy causes: a
-        # published port is a DNAT, so an inbound flow's reply leaves the
-        # container with dst inside the subnet -- exactly what the drop
-        # matches -- and only conntrack state tells that reply apart from a
-        # tenant-initiated connection to a co-tenant.
+        # The naive form of this policy causes an outage: a published port's DNAT reply leaves the container
+        # with a dst inside the subnet, matching the drop, so only conntrack state tells it from a co-tenant.
         self.run_script()
         order = self.final_chain_order()
         established_index = next(
@@ -624,13 +614,8 @@ class DockerUserPolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_public_app_host_is_not_treated_as_the_gateway(self):
-        # The regression this guards: app1 is also created with
-        # publicNetworking: true, deliberately, for CI's SSH deploy path
-        # (ghost-platform/infra/hosts/index.ts) -- so "does this host hold
-        # any public address" is not a valid test for "is this the gateway".
-        # A guard built on that premise would refuse to run on the one host
-        # this policy exists to protect, while reporting a role-scope error
-        # that looks like it is working as designed.
+        # Regression guard: "holds any public address" is not a test for "is the gateway", and a guard on that
+        # premise would refuse the very host this policy protects (app1 is publicNetworking: true for CI SSH).
         result = self.run_script(addresses=APP_HOST_WITH_PUBLIC_IP_ADDRESSES)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotEqual(self.inserted(), [])
@@ -645,11 +630,8 @@ class DockerUserPolicyTests(unittest.TestCase):
     # -- Trap 3: DOCKER-USER's existence is conditional, fail closed ----
 
     def test_fails_closed_when_docker_user_chain_is_absent(self):
-        # Unlike branchleft_nat.sh there is no FORWARD fallback: a policy
-        # that bounds container traffic has nothing to bound on a host where
-        # Docker is not enforcing through iptables, and writing it into
-        # FORWARD would filter forwarded traffic that has nothing to do with
-        # any container.
+        # Unlike branchleft_nat.sh there is no FORWARD fallback: where Docker does not enforce through
+        # iptables, FORWARD would filter traffic unrelated to any container.
         result = self.run_script(docker_user=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no DOCKER-USER chain", result.stderr)
@@ -664,11 +646,8 @@ class DockerUserPolicyTests(unittest.TestCase):
     # -- Scope limit stated in the code, not only in prose ---------------
 
     def test_never_targets_the_app_hosts_own_private_address(self):
-        # DOCKER-USER only sees forwarded traffic; a container reaching the
-        # app host's own address is delivered locally via INPUT, which this
-        # chain never sees. Nothing this script installs should reference an
-        # app-host address as a destination -- doing so would look like a
-        # control that bounds that path when it cannot.
+        # DOCKER-USER only sees forwarded traffic; a container reaching the app host's own address is delivered
+        # via INPUT, which this chain never sees, so no rule may target an app-host address as a destination.
         self.run_script()
         for call in self.inserted():
             self.assertNotIn("10.20.1.100", call)

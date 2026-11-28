@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Tests for secret_alert_pager and the workflow that runs it.
 
-Every pager case uses a fake transport and a fixed clock, so nothing reaches the network.
-The one exception is the transport test, which talks to a server on the loopback address.
+See test_secret_alert_pager.comments.md, block 1.
 """
 
 from __future__ import annotations

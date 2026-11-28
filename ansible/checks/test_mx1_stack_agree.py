@@ -1,14 +1,6 @@
 """The mx1_stack role, the hand scripts it replaces and the two compose files agree.
 
-The role places the mail host's resolver drop-in, its DNSBL cron entry, the shim's environment
-file and the two Compose projects. Each of those is also written by a hand script under
-mail/provision until the role is applied, so every copy stays and this test holds the two in step
-(the cross-role references are not allowed, ANS-12, but a role may not drift from the script that
-it replaces either). It also holds the audit: every host file a container reads, in either
-compose file, has a row in mx1_stack_container_inputs that says what a change to it must do, and
-every row names something a compose file holds. A compose file that gains a bind mount, an
-env_file or a ${VAR} without a row fails here, so a new input cannot be added without deciding it
-(the Caddyfile that never restarted Caddy was exactly such an input).
+See test_mx1_stack_agree.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -68,20 +60,12 @@ class Mx1AgreeError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
-
-    Raises:
-        Mx1AgreeError: always, carrying the message.
-    """
+    """Stop the check with a message, always by raising Mx1AgreeError."""
     raise Mx1AgreeError(message)
 
 
 def yaml_of(path: Path) -> object:
-    """Return the parsed YAML of a file.
-
-    Raises:
-        Mx1AgreeError: when the file cannot be read as YAML.
-    """
+    """Return the parsed YAML of a file; raises Mx1AgreeError when it cannot be read as YAML."""
     document, problem = load_yaml(path)
     if problem is not None:
         raise Mx1AgreeError(problem)
@@ -89,32 +73,23 @@ def yaml_of(path: Path) -> object:
 
 
 def mapping_of(value: object) -> dict[str, object]:
-    """Return a YAML mapping.
-
-    Raises:
-        Mx1AgreeError: when the value is not a mapping.
-    """
+    """Return a YAML mapping; raises Mx1AgreeError when the value is not a mapping."""
     if not isinstance(value, dict):
         refuse("expected a YAML mapping")
     return cast("dict[str, object]", value)
 
 
 def list_of(value: object) -> list[object]:
-    """Return a YAML list.
-
-    Raises:
-        Mx1AgreeError: when the value is not a list.
-    """
+    """Return a YAML list; raises Mx1AgreeError when the value is not a list."""
     if not isinstance(value, list):
         refuse("expected a YAML list")
     return cast("list[object]", value)
 
 
 def load_module(name: str, path: Path) -> types.ModuleType:
-    """Import a Python file by its path, standing in for Ansible's module base when absent.
+    """Import a Python file by path, standing in for Ansible's module base when absent.
 
-    Raises:
-        Mx1AgreeError: when the file cannot be imported.
+    Raises Mx1AgreeError when the file cannot be imported.
     """
     if "ansible.module_utils.basic" not in sys.modules:
         try:
@@ -139,11 +114,7 @@ def load_module(name: str, path: Path) -> types.ModuleType:
 
 
 def json_of(path: Path) -> dict[str, object]:
-    """Return the parsed JSON object of a file.
-
-    Raises:
-        Mx1AgreeError: when the file cannot be read as a JSON object.
-    """
+    """Return the parsed JSON object of a file; raises Mx1AgreeError if it is not one."""
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -168,10 +139,9 @@ def host_text(role: Path) -> str:
 
 
 def heredoc(script: str, opener: str) -> str:
-    """Return the body of the heredoc that a script opens with the given line.
+    """Return the body of the heredoc a script opens with the given line.
 
-    Raises:
-        Mx1AgreeError: when the script has no such heredoc.
+    Raises Mx1AgreeError when there is no such heredoc.
     """
     found = re.search(rf"^{re.escape(opener)}\n(.*?)^EOF$", script, re.DOTALL | re.MULTILINE)
     if found is None:
@@ -182,8 +152,7 @@ def heredoc(script: str, opener: str) -> str:
 def script_assignment(script: str, name: str) -> str:
     """Return the value of a plain NAME=value line of a shell script.
 
-    Raises:
-        Mx1AgreeError: when the script has no such line.
+    Raises Mx1AgreeError when there is no such line.
     """
     found = re.search(rf"^{name}=(\S+)$", script, re.MULTILINE)
     if found is None:
@@ -297,10 +266,7 @@ FILE_WRITERS = ("ansible.builtin.copy", "ansible.builtin.template", "copy", "tem
 def placed_kinds(role: Path, role_vars: dict[str, object]) -> dict[str, str]:
     """Return each host path the role's tasks create or write, as "dir" or "file".
 
-    Compose says nothing about whether a bind mount is a file or a directory, so the row's kind is
-    the only statement of it. The role's own tasks are the other statement: a path a task makes
-    with state: directory is a directory, and a path a copy or template writes is a file. A path no
-    task names is left out, and the audit makes no claim about it.
+    See test_mx1_stack_agree.comments.md, block 2.
     """
     kinds: dict[str, str] = {}
 
@@ -336,8 +302,7 @@ def placed_kinds(role: Path, role_vars: dict[str, object]) -> dict[str, str]:
 def kind_mismatches(rows: list[dict[str, str]], placed: dict[str, str]) -> list[str]:
     """Return one line for each bind row whose kind names the wrong type of host path.
 
-    A bind_file must be a file the role writes and a bind_dir a directory the role makes. A single
-    file mounted under a bind_dir label is therefore red, as is a directory under a bind_file label.
+    See test_mx1_stack_agree.comments.md, block 3.
     """
     found: list[str] = []
     for row in rows:
@@ -413,9 +378,7 @@ def contracts_of(table: dict[str, object]) -> dict[str, dict[str, object]]:
 def shim_env_disagreements(f: dict[str, object]) -> list[str]:
     """Return one line for each way the role and render_shim_env.py differ on the shim's env.
 
-    The two read one table, and each renders every contract in it. Both are compared contract by
-    contract, so a drift in one environment line, or in the table the role was handed, is named,
-    and so is a digest pinned in shim-compose.yml that either renderer would refuse.
+    See test_mx1_stack_agree.comments.md, block 4.
     """
     found: list[str] = []
     role_module = cast("types.ModuleType", f["shim_env_role"])

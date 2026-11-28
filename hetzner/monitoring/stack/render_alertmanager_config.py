@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Writes the monitoring stack's secret-bearing files from
-`/etc/branchleft/monitoring.env` and `/etc/branchleft/ntfy-pager.env` (the unit's
-drop-in loads both; the second holds the four `NTFY_` keys and the optional
-`NTFY_MX1_TOKEN`): `alertmanager.yml`,
-`ntfy/server.yml` and `prometheus/mx1-metrics-password`. Why it is a plain string replace, and why its
-name is wider than its remit, is in `render_alertmanager_config.md`.
-"""
+"""Writes the monitoring stack's secret-bearing files from the env files.
+
+Writes alertmanager.yml, ntfy/server.yml and prometheus/mx1-metrics-password.
+See render_alertmanager_config.md for why it is a plain string replace."""
 
 from __future__ import annotations
 
@@ -57,11 +54,9 @@ OUTPUT_NAME = "alertmanager.yml"
 NTFY_TEMPLATE_NAME = "server.yml.tmpl"
 NTFY_OUTPUT_NAME = "server.yml"
 
-# Prometheus has no `{env.X}` of its own either, and `prometheus.yml` is
-# committed to a public repository, so the credential reaches it as a
-# `basic_auth.password_file` written here beside the config that names it.
-# `render.ts`'s STALWART_METRICS_PASSWORD_FILE is the container-side path this
-# file is mounted at; these two have to agree.
+# Prometheus has no `{env.X}` either, and prometheus.yml is public, so the credential
+# reaches it as a `basic_auth.password_file` written beside it. render.ts's
+# STALWART_METRICS_PASSWORD_FILE must agree with this file's mount path.
 PROMETHEUS_PASSWORD_VAR = "STALWART_PROMETHEUS_SECRET"
 PROMETHEUS_PASSWORD_PATH = ("prometheus", "mx1-metrics-password")
 
@@ -96,11 +91,8 @@ def render(template: str, env: dict[str, str]) -> str:
 def mx1_token_problems(env: dict[str, str]) -> list[str]:
     """Why the mail host's publish token cannot be configured, or an empty list.
 
-    An absent token is not a problem: the grant is optional. A present one must
-    be shaped as ntfy requires and must differ from the other two tokens, so a
-    paste of the wrong one fails here and not as a mail host that can publish on
-    the page topic's credentials. Values are never echoed.
-    """
+    An absent token is allowed. A present one must match ntfy's shape and differ from the other
+    tokens, so a wrong paste fails here. Values are never echoed."""
     token = env.get(NTFY_MX1_VAR)
     if not token:
         return []
@@ -155,9 +147,7 @@ NTFY_AUTH_KEYS = ("auth-users:", "auth-access:", "auth-tokens:")
 def lock_ntfy_config(template: str) -> str:
     """The template with every user, grant and token removed.
 
-    What is left still denies all access by default, so a pager with no
-    credentials starts healthy and answers 403 to everyone: it fails closed
-    rather than crash-looping or opening up.
+    What is left denies all access, so a pager with no credentials starts and answers 403: it fails closed.
     """
     kept: list[str] = []
     dropping = False
@@ -197,8 +187,7 @@ DEMO_TLS_BASE_PATTERN = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 def render_demo_tls_probe(template: str, base: str | None) -> str:
     """The scrape file for the given base. Unset or empty writes no scrape config.
 
-    Raises ValueError for a base that is not a lower-case domain of two or more
-    labels, so a typo cannot put a malformed name into the probe's target.
+    Raises ValueError for a base that is not a lower-case domain of two or more labels.
     """
     if not base:
         return DEMO_TLS_DISABLED
@@ -210,8 +199,7 @@ def render_demo_tls_probe(template: str, base: str | None) -> str:
 def write_demo_tls_probe(stack_dir: pathlib.Path, env: dict[str, str]) -> pathlib.Path:
     """Writes the demo probe's scrape file. Never fatal: a bad base disables it.
 
-    A fatal error here would stop the whole monitoring stack at start, so a bad
-    base is reported and the probe is left out, as an unset base is.
+    A fatal error would stop the whole monitoring stack at start, so a bad base is left out.
     """
     prom_dir = stack_dir / "prometheus"
     template_path = prom_dir / DEMO_TLS_TEMPLATE_NAME
@@ -242,12 +230,9 @@ def write_prometheus_password(stack_dir: pathlib.Path, env: dict[str, str]) -> p
     Deliberately not fatal when unset; see `render_alertmanager_config.md`.
     """
     path = stack_dir.joinpath(*PROMETHEUS_PASSWORD_PATH)
-    # Docker creates an empty *directory* at a bind-mount source that does not
-    # exist, so a `docker compose up` run by hand before this script has ever
-    # written the file leaves one here. Clearing it is what keeps that mistake
-    # self-healing: without this, every later run raises IsADirectoryError out
-    # of the systemd ExecStartPre and the monitoring stack stops starting at
-    # all -- turning a missing scrape credential into a total loss of alerting.
+    # Docker creates an empty directory at a missing bind-mount source. Clearing it keeps a
+    # hand-run `docker compose up` from breaking every later start (IsADirectoryError in
+    # ExecStartPre), which would otherwise stop all alerting.
     if path.is_dir() and not path.is_symlink():
         try:
             path.rmdir()

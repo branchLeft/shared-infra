@@ -26,7 +26,6 @@ RUNTIME = check_pins.RUNTIME
 
 class Reason:
     """The names of the program's refusal reasons that the table uses.
-
     The program is loaded by path, so its enum is not known to the type checker. A name here is
     the name of a member of install_runtime.Reason, and a test checks that each one is.
     """
@@ -62,11 +61,7 @@ PIP_PIN = ROOT / "ansible" / check_pins.PIP_PIN_FILE
 def pinned_pip() -> str:
     """Return the pip version that pip-requirements.txt pins, the one this oracle was written for.
 
-    The file is read on every call, by check_pins, which also holds its shape: no copy of the
-    version lives in this file.
-
-    Raises:
-        OracleUnavailable: The file is not exactly one pip pin.
+    See test_lock_reader_parity.comments.md, block 1.
     """
     version, findings = check_pins.read_pip_pin(PIP_PIN)
     if version is None:
@@ -78,12 +73,7 @@ def pinned_pip() -> str:
 def load_oracle() -> ModuleType:
     """Return pip's req_file module, after checking that it is the pinned pip.
 
-    The version is compared first, before any pip internal is imported or probed, so a wrong pip
-    is reported by its version and not by the function it lacks.
-
-    Raises:
-        OracleUnavailable: The pip is not the pinned one, or the module, or a function this
-            file calls in it, is not there.
+    See test_lock_reader_parity.comments.md, block 2.
     """
     pinned = pinned_pip()
     try:

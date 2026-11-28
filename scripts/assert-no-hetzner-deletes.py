@@ -1,23 +1,7 @@
 #!/usr/bin/env python3
 """Fail if a `pulumi preview --json` plan would destroy a Hetzner resource.
 
-Run as a preflight inside a CI deploy job, against the same stack state
-`pulumi up` is about to act on. One script serves all four Hetzner stacks
-(mail, hetzner-network, hetzner-estate, hetzner-dns).
-
-Usage:
-    assert-no-hetzner-deletes.py <preview-json-file>
-    assert-no-hetzner-deletes.py --self-test
-    assert-no-hetzner-deletes.py --verify-coverage <program-dir>
-
-Exit status 0 if clean, 1 if a protected resource would be destroyed (or if
-any input could not be read or understood), 2 on usage error.
-
-Protection is by resource type, not by logical id, so a component's children
-are covered too. NetworkRoute and ZoneRrset are deliberately unprotected.
-Two limits: preview compares to Pulumi state, never to live Hetzner; and a
-resource that migrates out of a program dir leaves the coverage map stale.
-Narrative and reasons: scripts/assert-no-hetzner-deletes.md.
+See assert-no-hetzner-deletes.comments.md, block 1.
 """
 
 import contextlib
@@ -42,11 +26,9 @@ PROTECTED_TYPES = {
     # Deleting a firewall leaves its host open to the internet with nothing
     # else noticing.
     "hcloud:index/firewall:Firewall",
-    # A released primary IP is a DNS change at the registrar before anything
-    # serves (or delivers mail) again. Neither program declares one today --
-    # Hetzner allocates them implicitly at server creation -- but an import or
-    # a refactor can surface them as first-class resources at any time, and
-    # the day that happens is not the day anyone re-reads this list.
+    # A released primary IP is a DNS change at the registrar. Neither program
+    # declares one today (Hetzner allocates them at server creation), but an
+    # import or refactor can surface them as resources at any time.
     "hcloud:index/primaryIp:PrimaryIp",
     # Deleting or replacing a DNS zone takes the website, the edge and mail
     # down together. Its records (`hcloud:index/zoneRrset:ZoneRrset`) are
@@ -55,39 +37,27 @@ PROTECTED_TYPES = {
     "hcloud:index/zone:Zone",
 }
 
-# What `--verify-coverage` expects to find declared in each program directory,
-# keyed by the directory's basename. Deliberately not derived from
-# PROTECTED_TYPES: a type can be protected in plans while nothing in this
-# repository instantiates it directly (PrimaryIp above), and the estate's
-# server arrives via `Host` from @branchleft/hetzner-host rather than a bare
-# `hcloud.Server` constructor.
+# Constructors --verify-coverage expects in each program directory, keyed by
+# basename. Not derived from PROTECTED_TYPES: a protected type can be unused
+# here (PrimaryIp), and the estate's server arrives via `Host`, not a bare constructor.
 COVERAGE_BY_DIR = {
     # mail/server.ts and mail/firewall.ts
     "mail": {"hcloud.Server", "hcloud.Firewall"},
-    # hetzner/network.ts declares the network and subnet; hetzner/estate.ts
-    # (same directory -- the estate project's `main` points at ../estate.ts)
-    # declares edge1 through the Host component; hetzner/dns.ts (same
-    # directory -- the dns project's `main` points at ../dns.ts) declares the
-    # zones.
+    # hetzner/network.ts (network and subnet), estate.ts (edge1 via Host) and
+    # dns.ts (zones); each project's `main` points at the file one level up.
     "hetzner": {"hcloud.Network", "hcloud.NetworkSubnet", "Host", "hcloud.Zone"},
 }
 
-# Any Pulumi step op containing either word destroys, or schedules the
-# destruction of, the resource it names. Covers `delete`, `delete-replaced`,
-# `replace`, `create-replacement`, `read-replacement`, `import-replacement`,
-# `discard-replaced` and `remove-pending-replace` without enumerating them, so
-# a future op name has to actively avoid both words to slip through.
+# A step op containing either word destroys, or schedules the destruction of,
+# the resource. Matching words avoids enumerating every op name, so a new op
+# must actively avoid both words to slip through.
 DESTRUCTIVE_SUBSTRINGS = ("delete", "replace")
 
 
 def _split_urn(urn: str) -> tuple[str, str]:
     """Return (type token, logical name) from a Pulumi URN.
 
-    A URN is `urn:pulumi:<stack>::<project>::<type>::<name>`, and `<type>` is
-    itself `::`-free while a parent chain would appear as `<parent>$<type>`.
-    Splitting from the right is therefore correct for both shapes -- and the
-    parent-chain shape is the normal one here, because `Host` parents its
-    server.
+    Split from the right so a parent chain (`<parent>$<type>`) yields the leaf type.
     """
     parts = urn.rsplit("::", 2)
     if len(parts) != 3:
@@ -98,9 +68,7 @@ def _split_urn(urn: str) -> tuple[str, str]:
 def destructive_steps(plan: dict) -> list[tuple[str, str]]:
     """Return (name, op) for every protected resource this plan would destroy.
 
-    Raises ValueError if `plan` is not a preview plan, rather than returning
-    an empty list -- "I could not find any steps" and "there are no
-    destructive steps" must not share an exit code.
+    Raises ValueError if `plan` is not a preview plan, never an empty list.
     """
     steps = plan.get("steps")
     if not isinstance(steps, list):
@@ -125,8 +93,7 @@ def destructive_steps(plan: dict) -> list[tuple[str, str]]:
 def _declaration_pattern(constructor: str) -> re.Pattern[str]:
     """Match a resource *declaration*, not a mention of the same text.
 
-    A bare substring search reports a false pass: a constructor that has been
-    refactored away usually survives elsewhere as a comment or an import.
+    A substring search gives a false pass when a constructor survives as a comment.
     """
     return re.compile(rf"\bnew\s+{re.escape(constructor)}\s*\(")
 
@@ -134,12 +101,7 @@ def _declaration_pattern(constructor: str) -> re.Pattern[str]:
 def verify_coverage(program_dir: str) -> int:
     """Fail if a directory's expected constructors are no longer declared.
 
-    The quiet way this gate dies: a resource migrates out of the program (into
-    a package, into another project) while the plan check keeps passing on
-    whatever is left. Nothing errors, and the type the map promised this
-    directory declares is no longer anything this repository reviews. Failing
-    here forces the map -- and therefore the guard's actual coverage -- to be
-    updated in the same change that moves the resource.
+    A migrated resource must move the coverage map in the same change.
     """
     directory = pathlib.Path(program_dir)
     if not directory.is_dir():
@@ -209,10 +171,7 @@ def _plan(*steps: tuple[str, str]) -> dict:
 def _quarantine(fn, *args):
     """Run fn with stdout captured, returning its result and what it printed.
 
-    `verify_coverage` emits `::error::`-prefixed lines on the failure fixtures
-    by design, and that prefix is a GitHub Actions annotation trigger. Letting
-    it through would flag a fully passing self-test run as an error in the
-    Actions UI, indistinguishable from a real one.
+    Failure fixtures emit `::error::` lines by design, so they are captured here.
     """
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):

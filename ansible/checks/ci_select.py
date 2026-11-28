@@ -1,9 +1,6 @@
 """Choose the Ansible shards a CI run must execute.
 
-The rules, and why each errs towards running more, are in ansible/checks/ci_select.md. This
-program reads the event, the changed files and the repository tree, and prints the two job
-outputs as ``name=value`` lines. It uses only the standard library, because discover installs
-nothing.
+See ci_select.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -25,11 +22,7 @@ MERGE_GROUP = "merge_group"
 PULL_REQUEST = "pull_request"
 PUSH = "push"
 
-# A path ending in "/" names everything under it; any other entry names one file.
-# What decides the verdict of every role: a change to any of these executes every shard.
-# The three checks files are named one by one, because the shards read them and the rest of
-# ansible/checks/ is lint-only. The order matters: needed_units tests EVERY_SHARD before
-# LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
+# See ci_select.comments.md, block 2.
 EVERY_SHARD = (
     "ansible/harness/",
     "ansible/checks/ci_select.py",
@@ -99,8 +92,7 @@ def outside_reads(text: str) -> set[str]:
 def outside_links(unit: Path, root: Path) -> set[str]:
     """Return the paths outside ansible/ that a unit's symlinks point at.
 
-    A role ships a file or directory by linking to it, so the link's target is read
-    whenever the role is applied.
+    See ci_select.comments.md, block 3.
     """
     found: set[str] = set()
     for path in unit.rglob("*"):
@@ -119,9 +111,7 @@ def outside_links(unit: Path, root: Path) -> set[str]:
 def strip_comment(line: str) -> str:
     """Return ``line`` without its comment, if it has one.
 
-    A ``#`` starts a comment only at the start of a line or after a space, and only outside a
-    quoted string. A quote left open by an apostrophe in prose keeps the rest of the line
-    quoted, so a comment missed that way is still scanned: the failure is a false positive.
+    See ci_select.comments.md, block 4.
     """
     quote = ""
     escaped = False
@@ -180,12 +170,7 @@ def unit_path(unit: Path, root: Path) -> str:
 def reads_by_path(root: Path) -> dict[str, set[str]]:
     """Map each path outside ansible/ that a role or pattern reads to the units that read it.
 
-    The answer is kept for the life of the process: one run reads the tree once.
-
-    A unit reads a file either by its full path (found in molecule/ and tests/) or by its
-    name inside a directory outside ansible/ that the unit names, such as the four
-    reconciler sources the egress_nat verify reads from hetzner/provision. Those names
-    are looked for in the unit's molecule/, tests/, vars/ and defaults/ text.
+    See ci_select.comments.md, block 5.
     """
     reads: dict[str, set[str]] = {}
     for unit in units(root):
@@ -265,8 +250,7 @@ def block_lines(
 ) -> list[tuple[int, str]]:
     """Return the lines under the key on ``lines[number]``, which sits at ``indent``.
 
-    The block ends at the first line that is no deeper than the key. A list may sit level with
-    its key, so with ``dashes`` a line at the key's depth that starts a list item stays in.
+    See ci_select.comments.md, block 6.
     """
     found: list[tuple[int, str]] = []
     for position in range(number + 1, len(lines)):
@@ -316,12 +300,7 @@ def named_in(lines: list[tuple[int, str]]) -> str | None:
 class RoleScan:
     """What a structured read of every role and pattern says about how they reach each other.
 
-    The textual scan in ``text_references`` finds a neighbour that a file names. This one reads
-    the Ansible keys that make one unit run another: ``include_role``, ``import_role``,
-    ``roles:``, ``dependencies:``, ``import_playbook``, a handler that only another unit
-    defines, and a symlink into another unit. A reference it cannot map to a unit goes in
-    ``unresolved``, because a selection that cannot see every way a unit is reached must not
-    narrow.
+    See ci_select.comments.md, block 7.
     """
 
     def __init__(self, root: Path) -> None:
@@ -439,8 +418,7 @@ class RoleScan:
     def relative_units(self, file: str, unit: str, tail: str) -> set[str] | None:
         """Return the units a path under ``playbook_dir`` can reach from a file in ``unit``.
 
-        The playbook that includes a file may sit in the file's directory or in any directory
-        above it up to the unit's root, so each is tried and every unit reached is returned.
+        See ci_select.comments.md, block 8.
         """
         found: set[str] = set()
         base = posixpath.dirname(file)
@@ -456,11 +434,7 @@ class RoleScan:
     def resolve(self, file: str, unit: str, value: str, depth: int = 0) -> set[str] | None:
         """Return the units the role name ``value`` names, or None when it cannot say.
 
-        A name resolves when it is ``branchleft.U``, a bare ``U``, or a path ending in ``U``,
-        where U is a role or pattern. A ``{{ variable }}`` is read through the unit's own
-        definitions of it (every one must resolve); a ``{{ playbook_dir }}`` path is tried from
-        the file's directory and each one above it; a name built with a trailing ``~ "/U"``
-        names U. Anything else is left unresolved.
+        See ci_select.comments.md, block 9.
         """
         value = unquote(value)
         if "{{" not in value and "{%" not in value:
@@ -506,9 +480,7 @@ class RoleScan:
     def scan_line(self, unit: str, file: str, lines: list[str], number: int, line: str) -> None:
         """Read the one reference a line may hold, or record it as unresolved.
 
-        A line that names ``include_role``, ``import_role`` or ``roles:`` in a form ``read_key``
-        does not parse (a flow-style task, ``action: include_role``, a quoted key) cannot be
-        mapped to a unit. It is unresolved, so every shard runs.
+        See ci_select.comments.md, block 10.
         """
         where = f"{file}:{number + 1}"
         if not self.read_key(unit, file, lines, number, line, where) and ROLE_MENTION.search(line):
@@ -650,8 +622,7 @@ def scan_references(root: Path) -> RoleScan:
 def unresolved_references(root: Path) -> list[tuple[str, str]]:
     """Return ``(path:line, text)`` of each role reference the structured scan cannot map.
 
-    While this list is not empty, a change to a role or pattern runs every shard, because one
-    of these may be a way the changed unit is reached that the selection cannot see.
+    See ci_select.comments.md, block 11.
     """
     return scan_references(root).unresolved
 
@@ -660,9 +631,7 @@ def unresolved_references(root: Path) -> list[tuple[str, str]]:
 def text_references(root: Path) -> dict[str, set[str]]:
     """Map each role or pattern to the other ones whose files name it.
 
-    A unit names another by its collection name (``branchleft.name``), by a relative path
-    (``../name``) or by its path from ansible/ (``roles/name``). A README that names a
-    neighbour counts too: it runs one shard more, never one less.
+    See ci_select.comments.md, block 12.
     """
     paths = [unit_path(unit, root) for unit in units(root)]
     texts: dict[str, str] = {}
@@ -689,9 +658,7 @@ def text_references(root: Path) -> dict[str, set[str]]:
 def references(root: Path) -> dict[str, set[str]]:
     """Map each role or pattern to the other ones that run when it changes.
 
-    Every edge the textual scan finds, and every edge the structured scan finds (a role
-    called by name, a play's ``roles:``, a handler another unit defines, a link into another
-    unit). The union only ever adds edges to the textual scan, so a selection never narrows.
+    See ci_select.comments.md, block 13.
     """
     joined = {path: set(named) for path, named in text_references(root).items()}
     for path, named in scan_references(root).edges.items():
@@ -702,8 +669,7 @@ def references(root: Path) -> dict[str, set[str]]:
 def host_role_units(root: Path, host: str) -> set[str] | None:
     """Return the role directories a host runs, from its host_roles list, or None.
 
-    None when the list is missing, holds a line this reader does not know, names a role
-    that is not a directory, or names none: the caller then runs every shard.
+    See ci_select.comments.md, block 14.
     """
     listing = root / "ansible" / "checks" / "host_roles" / f"{host}.yml"
     if not listing.is_file():
@@ -726,8 +692,7 @@ def host_role_units(root: Path, host: str) -> set[str] | None:
 def needed_units(changed: Sequence[str], root: Path) -> set[str] | None:
     """Return the roles and patterns (and the skeleton) the changed files call for.
 
-    None means every shard: a file that decides what every role is held to, or a file under
-    ansible/ that no rule here names.
+    See ci_select.comments.md, block 15.
     """
     wanted: set[str] = set()
     outside: list[str] = []
@@ -774,9 +739,7 @@ def select(
 ) -> list[dict[str, str]]:
     """Return the shards a run of ``event`` must execute, given the files it changed.
 
-    ``changed`` is None when the run cannot say what changed. A pull request and a merge-queue
-    entry are narrowed by their diff, by the same rules. Every other event (the weekly sweep, a
-    manual run, one nobody planned for) runs every shard, whatever ``changed`` says.
+    See ci_select.comments.md, block 16.
     """
     if event == PUSH:
         return []
@@ -798,14 +761,7 @@ def direct_selection(
 ) -> list[dict[str, str]] | None:
     """Return the shards a pull request's own role and pattern files select, or None.
 
-    None means the question does not arise: the event is not a pull request, the changed
-    files are unknown, or none of them is a run-everything file. Otherwise every shard
-    runs because a shared file changed, and this is the part of that choice the pull
-    request itself asks for: the shards of the roles and patterns it changed, those that
-    name them, and those that read a changed file outside ``ansible/``, found from the
-    changed files with the run-everything ones left out. If those files cannot narrow
-    the choice (an unrecognised file under ``ansible/``, a role reference the scan cannot
-    map), the answer is every shard.
+    See ci_select.comments.md, block 17.
     """
     if event != PULL_REQUEST or changed is None or not run_everything_files(changed):
         return None
@@ -838,8 +794,7 @@ def parse_matrix(text: str) -> list[dict[str, str]] | None:
 def read_changed(path: Path | None) -> list[str] | None:
     """Return the changed files from a NUL-separated list, or None when it was not written.
 
-    A missing file means the workflow could not diff (the base commit is unknown), so the
-    caller runs everything.
+    See ci_select.comments.md, block 18.
     """
     if path is None or not path.is_file():
         return None

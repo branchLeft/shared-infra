@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# Installs the private-host-egress reconciler and the unit that reasserts it
-# at boot, then runs it once. Unlike nat-gateway.sh, this belongs in
-# run-all.sh: the reconciler it installs is a no-op on any host with a public
-# interface, so running it everywhere is safe, and every private-only host
-# needs it -- there is no single designated host the way there is for the
-# NAT gateway.
-#
-# Placed ahead of 10-harden-updates-fail2ban.sh on purpose: that script is
-# the first one in the set that needs apt, and apt is exactly what a
-# private-only host cannot reach until this has run.
-#
-# Idempotent: both installed files are compared byte-for-byte before being
-# replaced, and the reconciler it installs is itself idempotent.
+# Installs the host-egress reconciler and its boot unit, then runs it once. Called from run-all.sh
+# ahead of 10-harden-updates-fail2ban.sh: a private-only host cannot reach apt until this has run.
+# Idempotent: installed files are compared byte-for-byte before replacement.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
