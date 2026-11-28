@@ -547,5 +547,68 @@ class WriteAheadTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.pending_path))
 
 
+class UnansweredProbeTests(unittest.TestCase):
+    """A probe that gets no answer (OSError) must fail closed: the staged
+    secret is kept, and nothing is reported as verified without a verdict."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.creds_path = os.path.join(self._tmp.name, "creds")
+        self.pending_path = self.creds_path + ".pending"
+        _write_creds_file(self.creds_path, USERNAME, OLD_SECRET, mode=0o600)
+
+    def test_unanswered_staged_probe_at_startup_keeps_the_sidecar_and_does_not_rotate(self):
+        staged = "staged-secret-do-not-print"
+        _write_creds_file(self.pending_path, USERNAME, staged, mode=0o600)
+        fake = FakeStalwart(USERNAME, OLD_SECRET)
+
+        def flaky_auth(auth):
+            if auth == (USERNAME, staged):
+                raise OSError("simulated: connection reset")
+            return fake.can_authenticate(auth)
+
+        with mock.patch.multiple(rac, CREDENTIALS_PATH=self.creds_path), \
+             mock.patch.object(rac, "_can_authenticate", side_effect=flaky_auth), \
+             mock.patch.object(rac, "_jmap_call") as jmap_mock, \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            result = rac.main()
+
+        self.assertEqual(result, 1)
+        jmap_mock.assert_not_called()
+        # the only copy of the staged secret must survive the unanswered probe
+        self.assertEqual(_read_creds_file(self.pending_path), f"{USERNAME}:{staged}\n")
+        self.assertEqual(_read_creds_file(self.creds_path), f"{USERNAME}:{OLD_SECRET}\n")
+        _assert_no_secret_leaked(out.getvalue(), staged)
+
+    def test_unanswered_old_probe_after_rotation_never_writes_the_credentials_file(self):
+        fake = FakeStalwart(USERNAME, OLD_SECRET)
+        rotated = {"done": False}
+        real_jmap = fake.jmap_call
+
+        def recording_jmap(auth, method, args):
+            result = real_jmap(auth, method, args)
+            rotated["done"] = True
+            return result
+
+        def flaky_auth(auth):
+            if rotated["done"] and auth == (USERNAME, OLD_SECRET):
+                raise OSError("simulated: timeout probing the old credential")
+            return fake.can_authenticate(auth)
+
+        with mock.patch.multiple(rac, CREDENTIALS_PATH=self.creds_path), \
+             mock.patch.object(rac, "_can_authenticate", side_effect=flaky_auth), \
+             mock.patch.object(rac, "_jmap_call", side_effect=recording_jmap), \
+             mock.patch.object(rac.secrets, "token_urlsafe", return_value=NEW_SECRET), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            result = rac.main()
+
+        self.assertEqual(result, 1)
+        self.assertNotIn("verified dead", out.getvalue())
+        self.assertEqual(_read_creds_file(self.creds_path), f"{USERNAME}:{OLD_SECRET}\n")
+        self.assertEqual(_read_creds_file(self.pending_path), f"{USERNAME}:{NEW_SECRET}\n")
+        _assert_no_secret_leaked(out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
