@@ -11,6 +11,12 @@ artifact: they list sites for the KMS secrets-provider audit, not a
 verified backend/login map, and this document finds real drift against
 them (§7).
 
+> **Note (2026-11-28): tenant stacks are retiring.** No new tenant stack is
+> created. Tenants are placed by the ring controller on `ops1`, which holds no
+> tenant repository, tenant stack or tenant CI. The tenant rows below describe
+> what exists today. The blog's stack keeps its row until the blog moves to the
+> tenant ring, and that row goes then.
+
 This document is **audit output**. It changes no state, moves no Pulumi
 stack, and touches no bucket. Where a claim below needed a live API call or
 a credential this session does not hold, it says so instead of guessing

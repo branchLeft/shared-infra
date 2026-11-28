@@ -2,8 +2,13 @@
 
 This role makes the deploy account's per-stack SSH keys exactly a declared list. Each
 **slot** is one public key that may run one stack's deploy command and nothing else: its
-`authorized_keys` line carries a forced command that names the stack, so a tenant's CI key
-cannot deploy another tenant's stack, open a shell, copy a file or forward a port. The role
+`authorized_keys` line carries a forced command that names the stack, so one repository's CI key
+cannot deploy another stack, open a shell, copy a file or forward a port.
+
+Superseded on 2026-11-28 for tenant slots: a tenant is placed on the tenant ring by the ring
+controller on `ops1`, and no tenant repository deploys to a host, so no new tenant slot is
+granted. Slots remain for platform stacks, and for the branchLeft blog's repository until the
+blog moves to the tenant ring. The role
 installs the existing slot program from `hetzner/provision/` and calls it through one typed
 module, so the rules about what a slot is stay in the program and the role only decides
 which slots the host holds.

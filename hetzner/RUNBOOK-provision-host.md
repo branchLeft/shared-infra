@@ -741,7 +741,10 @@ recently.
 ## Granting a stack its own deploy slot
 
 Every repository that deploys to an app host gets a keypair that reaches its
-own stack and no other. On a host running one stack the distinction is
+own stack and no other. Superseded on 2026-11-28 for tenant slots: a tenant is
+placed on the tenant ring by the ring controller on `ops1`, so no new tenant
+repository gets a slot. Slots remain for platform stacks, and for the branchLeft
+blog's repository until the blog moves to the tenant ring. On a host running one stack the distinction is
 invisible; on a host running ten tenants it is the whole boundary, because the
 unscoped form of `branchleft-deploy` lets the caller name the stack. `hetzner/README.md`
 carries the design; this is the procedure.
