@@ -86,6 +86,13 @@ services:
     # still evaluate and dispatch" as what colocation must not lose, and that
     # chain starts with Prometheus evaluating rules against fresh scrapes.
     cpu_shares: 1024
+    cpus: '1.0'
+    pids_limit: 512
+    # Prometheus writes only to the `prometheus-data` volume (CON-5).
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       alertmanager:
         condition: service_started
@@ -117,6 +124,13 @@ services:
     mem_limit: 128m
     # Second-highest: the other half of "still evaluate and dispatch".
     cpu_shares: 512
+    cpus: '0.5'
+    pids_limit: 256
+    # Alertmanager writes only to the `alertmanager-data` volume (CON-5).
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
 
   # The one pager for the owner's phone. Alertmanager publishes to it over this
   # stack's own network (see pageRegister.ts) and the phone subscribes through
@@ -153,6 +167,8 @@ services:
       start_period: 30s
     mem_limit: 128m
     cpu_shares: 512
+    cpus: '0.5'
+    pids_limit: 256
 
   # The incident view: Karma reads open alerts and silences from Alertmanager's
   # API and groups them in one place. It holds no state and no secret, so its
@@ -190,6 +206,8 @@ services:
       start_period: 15s
     mem_limit: 64m
     cpu_shares: 64
+    cpus: '0.25'
+    pids_limit: 128
     depends_on:
       alertmanager:
         condition: service_healthy
@@ -222,6 +240,16 @@ services:
       start_period: 60s
     mem_limit: 384m
     cpu_shares: 256
+    cpus: '1.0'
+    pids_limit: 512
+    # Grafana writes its database and plugins to the `grafana-data` volume and
+    # scratch files to /tmp (CON-5).
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       prometheus:
         condition: service_started
@@ -260,6 +288,14 @@ services:
       start_period: 30s
     mem_limit: 64m
     cpu_shares: 128
+    cpus: '0.5'
+    pids_limit: 256
+    # Every host mount above is :ro and the exporter only reads; statfs on the
+    # mounted root needs no capability (CON-5, CON-6).
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
 
   blackbox-exporter:
     image: docker.io/prom/blackbox-exporter:v0.28.0@sha256:43027b43fb785b7c5adc53bd3b5dbc1a258270a2e8aff24f477b45c4e38dac68
@@ -274,6 +310,14 @@ services:
       start_period: 30s
     mem_limit: 64m
     cpu_shares: 64
+    cpus: '0.25'
+    pids_limit: 128
+    # Only http and tcp probers are configured, so no capability is needed; the
+    # image ships no file capabilities (CON-5, CON-6).
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
 
   cadvisor:
     image: ghcr.io/google/cadvisor:v0.60.5@sha256:763aecf1c32c2be8a1a75f9abfc2fc461005c9dbbaa39cb356b354aac1296dbe
@@ -289,6 +333,15 @@ services:
       - /dev/disk:/dev/disk:ro
     mem_limit: 256m
     cpu_shares: 64
+    cpus: '0.5'
+    pids_limit: 256
+    read_only: true
+    cap_drop: [ALL]
+    # DAC_READ_SEARCH lets it read other users' files under /rootfs and
+    # /var/lib/docker to count per-container usage; it writes nothing (CON-6).
+    cap_add: [DAC_READ_SEARCH]
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   prometheus-data:
