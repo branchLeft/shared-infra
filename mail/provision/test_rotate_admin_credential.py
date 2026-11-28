@@ -465,7 +465,7 @@ class FailurePathsLeaveTheFileUntouchedTests(unittest.TestCase):
 class WriteAheadTests(unittest.TestCase):
     """The new secret is staged to a 0600 sidecar before the rotation call,
     so a fault after the server has changed its password never leaves the
-    new secret only in memory. Closes branchLeft/workspace#633."""
+    new secret only in memory."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
