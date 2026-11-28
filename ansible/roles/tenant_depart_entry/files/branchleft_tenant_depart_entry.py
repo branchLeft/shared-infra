@@ -42,9 +42,8 @@ SLUG_PATTERN: Final = re.compile(r"\A[a-z]([a-z0-9-]{0,24}[a-z0-9])?\Z")
 CONTAINER_ID_PATTERN: Final = re.compile(r"\A[0-9a-f]{64}\Z")
 NETWORK_LINE_PATTERN: Final = re.compile(r"\A([0-9a-f]{64}) ([a-z0-9][a-z0-9_.-]{0,127})\Z")
 
-# The volume names the volume program makes and the stack names (ghost-platform's
-# provision_tenant_volume.py), copied: held equal by a test that reads the program at the commit
-# tenant_onboarding pins.
+# The volume names the stack names, as the onboarding entry point writes them into the compose
+# file, copied: held equal by a test that reads that program.
 VOLUME_NAME_PREFIX: Final = "ghost-"
 VOLUME_SUFFIXES: Final = ("-content", "-adapters", "-metrics")
 

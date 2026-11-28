@@ -5,18 +5,11 @@ a real sshd and sudo serve it is the Molecule scenario's. This file holds what j
 line the key is installed with, the rules sudo reads and the path the program is installed at name
 the same program and nothing else; that the switch is off unless it is turned on, and that off
 takes the way in away; and that every value the program copies from the onboarding entry point and
-from the volume program still matches them. The volume-name test fetches ghost-platform's volume
-program at the commit `tenant_onboarding` pins and needs the network, as the database roles' tests
-do.
+from the onboarding entry point still matches them. Nothing here needs the network.
 """
 
-import hashlib
-import http.client
 import re
-import time
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 import branchleft_tenant_depart_entry as entry
@@ -461,55 +454,6 @@ class CopiedValuesTests(unittest.TestCase):
             entry.volume_names("x"), ["ghost-x-content", "ghost-x-adapters", "ghost-x-metrics"]
         )
         self.assertIn('"name": slug,', self.onboarding_text)
-
-    def test_the_claim_directory_is_the_volume_programs(self) -> None:
-        program = fetch_volume_program()
-        self.assertIn('CLAIM_DIR = "/etc/branchleft/tenant-uids"', program)
-        self.assertEqual(entry.Paths().claim_dir, "/etc/branchleft/tenant-uids")
-        self.assertIn("return os.path.join(claim_dir, slug)", program)
-
-    def test_the_volume_names_are_the_volume_programs(self) -> None:
-        program = fetch_volume_program()
-        self.assertIn(f'VOLUME_NAME_PREFIX = "{entry.VOLUME_NAME_PREFIX}"', program)
-        for suffix, kind in zip(
-            entry.VOLUME_SUFFIXES, ("CONTENT", "ADAPTERS", "METRICS"), strict=True
-        ):
-            self.assertIn(f'{kind}_VOLUME_SUFFIX = "{suffix}"', program)
-
-    def test_the_program_pin_is_the_one_tenant_onboarding_installs(self) -> None:
-        pinned = as_dict(load(ROLES / "tenant_onboarding" / "vars" / "main.yml"))
-        text = fetch_volume_program()
-        self.assertEqual(
-            hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            pinned["tenant_onboarding_program_sha256"],
-        )
-
-
-_VOLUME_PROGRAM: list[str] = []
-
-
-def fetch_volume_program() -> str:
-    """The volume program at the commit tenant_onboarding pins, fetched once."""
-    if _VOLUME_PROGRAM:
-        return _VOLUME_PROGRAM[0]
-    pinned = as_dict(load(ROLES / "tenant_onboarding" / "vars" / "main.yml"))
-    commit = as_str(pinned["tenant_onboarding_ghost_commit"])
-    url = (
-        "https://raw.githubusercontent.com/branchLeft/ghost-platform/"
-        f"{commit}/app/provision/provision_tenant_volume.py"
-    )
-    last: Exception | None = None
-    for attempt in range(4):
-        try:
-            with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310
-                text: str = response.read().decode("utf-8")
-        except (urllib.error.URLError, http.client.HTTPException, TimeoutError) as error:
-            last = error
-            time.sleep(2**attempt)
-        else:
-            _VOLUME_PROGRAM.append(text)
-            return text
-    raise AssertionError(f"the volume program could not be fetched: {last}")
 
 
 if __name__ == "__main__":

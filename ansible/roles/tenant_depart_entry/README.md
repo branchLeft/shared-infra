@@ -156,7 +156,8 @@ Decisions a reviewer should know the reasons for:
   nothing and says `nothing-to-remove`.
 - **The copies are held equal.** No role imports another (ANS-12), so the slug rule, the register
   location, the marker format, the address rule and the volume names are copies, and a test compares
-  each with the other role or program, the volume names at the commit `tenant_onboarding` pins.
+  each with the onboarding entry point. The claim directory is the volume program's, which no role
+  here may name, so only the scenario holds it.
 
 ## How to test it
 
