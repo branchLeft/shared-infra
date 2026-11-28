@@ -2,9 +2,8 @@
 """Pin test: every `Install Pulumi CLI` step names one exact Pulumi CLI version.
 
 pulumi/actions is pinned by commit, but without `with: pulumi-version` the CLI it downloads is
-whatever release resolves that day, so a plan or apply can change with no change in this repo
-(branchLeft/workspace#2406). This test reads every workflow under .github/workflows and fails
-when a step installs the CLI without the input, or when the input is not one exact version, or
+whatever release resolves that day, so a plan or apply can change with no change in this repo.
+This test reads every workflow under .github/workflows and fails when a step installs the CLI without the input, or when the input is not one exact version, or
 when two steps name different versions. Dependabot does not bump this string; the version is
 decided by the owner and changed here in one place per workflow.
 """
