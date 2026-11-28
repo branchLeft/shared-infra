@@ -4,7 +4,7 @@ argument_specs:
     short_description: Install the tenant app host's departure entry point, its one-command account and its one forced-command key line
     description: >-
       Off by default. When the switch is on, installs the departure program, makes the account the
-      departure key logs in as (a locked password, a real shell, a home that is root's), installs
+      departure key logs in as (a password entry no value can match, a real shell, a home that is root's), installs
       its sudoers file (one command with one argument) and its authorised keys, which are exactly
       one line: the declared public key, restricted, limited to the declared source addresses and
       bound to the program. When the switch is off, the key, the rule and the program are removed.

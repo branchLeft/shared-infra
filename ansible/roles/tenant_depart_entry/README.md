@@ -19,7 +19,7 @@ With the switch **on**, in order:
    no entry or an entry that is not one IPv4 address or one range of at least 256 addresses. Nothing
    changes on a refusal.
 2. Makes the account `tenant-depart`, with a shell (sshd runs a forced command through it), a
-   locked password and a home that belongs to root.
+   password entry no value can match and a home that belongs to root.
 3. Installs the program `/usr/local/sbin/branchleft-tenant-depart-entry` as root.
 4. Installs a sudoers rule that lets the account run that one path, as root, with the one argument
    `--from-ssh`.

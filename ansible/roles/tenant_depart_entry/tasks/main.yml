@@ -39,7 +39,9 @@
         shell: '{{ tenant_depart_entry_shell }}'
         create_home: false
         home: '{{ tenant_depart_entry_home }}'
-        password_lock: true
+        # An unlocked entry no password can match. sshd refuses a locked account when it does
+        # not use PAM, and this account has no password to try.
+        password: '*'
       no_log: true
 
     # Owned by root and closed to the account: a key file the account could write would let the

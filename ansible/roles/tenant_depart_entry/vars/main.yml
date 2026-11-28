@@ -5,7 +5,7 @@
 # set one up. The values the program copies from that role are held equal by tests/unit.
 
 # The account the departure key logs in as. It has a shell because sshd runs a forced command
-# through the account's shell, a locked password, and a home that is root's and not writable by it,
+# through the account's shell, a password entry no value can match, and a home that is root's and not writable by it,
 # so the account cannot add a key or change its own restrictions.
 tenant_depart_entry_user: tenant-depart
 tenant_depart_entry_shell: /bin/bash
