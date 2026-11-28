@@ -259,21 +259,54 @@ class TenantRefusedTests(unittest.TestCase):
         }
         self.refused(tenant(document), "service side image")
 
-    def test_a_second_ghost_colour_beside_the_first(self) -> None:
+    def test_a_second_ghost_under_any_name_is_refused(self) -> None:
         # Mode A: two Ghosts on one database both resume an interrupted send and both poll for
-        # welcome mail, and the unit starts every service in the file.
-        document = tenant_document()
-        services = cast("dict[str, object]", document["services"])
-        services["ghost-a"] = services.pop("app")
-        services["ghost-b"] = copy.deepcopy(services["ghost-a"])
-        self.refused(tenant(document), "more than one Ghost service (ghost-a, ghost-b)")
+        # welcome mail, and the unit starts every service in the file. A name proves nothing.
+        for first, second in (
+            ("ghost-a", "ghost-b"),
+            ("ghost-a", "Ghost-B"),
+            ("ghost-a", "GHOST-A2"),
+            ("ghost-a", "ghost_b"),
+            ("ghost-a", "ghost.b"),
+            ("ghost-a", "ghostb"),
+            ("ghost-a", "app"),
+            ("app", "worker"),
+            ("blue", "green"),
+        ):
+            with self.subTest(first=first, second=second):
+                document = tenant_document()
+                services = cast("dict[str, object]", document["services"])
+                services[first] = services.pop("app")
+                services[second] = copy.deepcopy(services[first])
+                self.refused(tenant(document), "more than one Ghost service")
 
-    def test_one_ghost_colour_beside_a_sidecar_is_not_two_ghosts(self) -> None:
-        document = tenant_document()
-        services = cast("dict[str, object]", document["services"])
-        services["ghost-b"] = services.pop("app")
-        services["verdict-host"] = copy.deepcopy(services["ghost-b"])
-        self.assertNotIn("more than one Ghost service", " ".join(tenant(document).refusals))
+    def test_one_ghost_under_any_name_is_accepted(self) -> None:
+        for name in ("ghost-a", "ghost-b", "Ghost-A", "ghost_a", "app"):
+            with self.subTest(name=name):
+                document = tenant_document()
+                services = cast("dict[str, object]", document["services"])
+                services[name] = services.pop("app")
+                self.assertTrue(tenant(document).ok, tenant(document).refusals)
+
+    def test_one_ghost_beside_the_verdict_host_end_is_not_two_ghosts(self) -> None:
+        document = with_host_end(tenant_document(), "tenant-a", 30901)
+        self.assertTrue(tenant(document).ok, tenant(document).refusals)
+
+    def test_a_second_ghost_beside_the_host_end_is_refused_whatever_it_is_called(self) -> None:
+        for name in ("ghost-b", "Ghost-B", "ghost_b", "ghostb", "app2"):
+            with self.subTest(name=name):
+                document = with_host_end(tenant_document(), "tenant-a", 30901)
+                services = cast("dict[str, object]", document["services"])
+                services[name] = copy.deepcopy(service(document))
+                self.refused(tenant(document), "more than one Ghost service")
+
+    def test_a_second_verdict_host_end_is_refused_whatever_it_is_called(self) -> None:
+        for name in ("verdict-host-2", "ghost-b", "Host"):
+            with self.subTest(name=name):
+                document = with_host_end(tenant_document(), "tenant-a", 30901)
+                services = cast("dict[str, object]", document["services"])
+                services[name] = copy.deepcopy(services["verdict-host"])
+                self.refused(tenant(document), "more than one verdict host end")
 
     def test_a_service_key_that_widens_the_container(self) -> None:
         for key, value in (
@@ -811,12 +844,10 @@ class VerdictSocketOwnerTests(unittest.TestCase):
             },
         ):
             with self.subTest(entry=entry):
+                # Ghost itself, the one non-host service, mounts the volume this way.
                 document = self.stack("tenant-a", 30901)
-                cast("dict[str, object]", document["services"])["probe"] = {
-                    "image": "${IMAGE}",
-                    "volumes": [entry],
-                }
-                self.assertTrue(tenant(document).ok)
+                service(document)["volumes"] = [entry]
+                self.assertTrue(tenant(document).ok, tenant(document).refusals)
 
     def test_another_slots_verdict_volume_is_refused_in_any_mode_and_form(self) -> None:
         for entry in (
