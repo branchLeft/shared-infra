@@ -85,10 +85,10 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # back),
 
 # db1's host_baseline, egress_nat (bare: the host has no public address), db1_stack,
-# db1_backup_timers and db1_grants (after the loader, which goes first; db1_grants follows the timers that deliver the dump programs it checks), ops1's host_inputs
-# (first), ci_step_login right after host_baseline, egress_nat (bare) right after it,
-# control_plane, then the status page (it binds
-# the private address, so it follows the drop's role), nextcloud_stack, backup_worker and
+# db1_backup_timers and db1_grants (after the loader, which goes first; db1_grants follows the
+# timers that deliver the dump programs it checks), ops1's host_inputs (first), ci_step_login
+# right after host_baseline, egress_nat (bare) right after it, control_plane, then the status page
+# (it binds the private address, so it follows the drop's role), nextcloud_stack, backup_worker and
 # backup_restore (the restore reads the worker's variables, so it follows), then control_plane_db
 # (it asserts the directory control_plane makes), the node exporter, mail_collector_inputs (it only
 # reads), mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host,

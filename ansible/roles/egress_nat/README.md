@@ -25,6 +25,8 @@ It does what two shell scripts did, in the same order:
    `hetzner/provision/branchleft_nat.sh`, is still installed by the hand installer
    `nat-gateway.sh` until that installer is removed. Running the installer on a host where
    the role applies would replace the Python program with the bash one, so it must not be run there.
+   The same holds for `hetzner/provision/05-configure-host-egress.sh` on a host where the role applies:
+   run after the role, it swaps the host egress reconciler back to the bash one, so it must not be run there.
 
 The two reconcilers themselves are programs that stay as code. The role installs them and
 rewrites none. The host egress reconciler, `branchleft_host_egress.py`, its unit and its timer
