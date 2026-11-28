@@ -39,6 +39,22 @@
         loop_var: verify_group
         label: '{{ verify_group.src }}'
 
+    # The binlog-ship timer fires five minutes after boot (OnBootSec=5min), and a harness
+    # run that reaches verify sooner than that never sees it fire, so a timer that fails
+    # at its first elapse passes whenever the run is quick. Wait until it has fired once
+    # (a timer's LastTriggerUSecMonotonic is 0 until then), so every run, quick or not,
+    # asserts below on a timer that has already had its first elapse. The wait is on the
+    # timer's own record of it, not a sleep. Ten minutes at most; the shard's limit is
+    # longer (ansible.yml).
+    - name: Wait until the binlog-ship timer has fired once
+      ansible.builtin.systemd_service:
+        name: branchleft-db-binlog-ship.timer
+      register: db1_backup_timers_verify_first_fire
+      until: (db1_backup_timers_verify_first_fire.status.LastTriggerUSecMonotonic | default('0') | int) > 0
+      retries: 60
+      delay: 10
+      changed_when: false
+
     - name: Ask systemd for each timer
       ansible.builtin.systemd_service:
         name: '{{ item }}'

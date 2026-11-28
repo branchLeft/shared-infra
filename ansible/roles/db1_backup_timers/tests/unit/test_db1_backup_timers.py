@@ -80,6 +80,35 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(_unit_value("branchleft-db-binlog-ship.timer", "OnUnitActiveSec"), ["15min"])
 
 
+class VerifyHoldsPastFirstElapseTests(unittest.TestCase):
+    """The default scenario's verify must not pass before the binlog-ship timer has fired.
+
+    The timer fires five minutes after boot. A quick harness run reaches verify first
+    and never sees a timer that fails at its first elapse, so verify waits for the
+    timer's own record of having fired, before it asserts on the timers.
+    """
+
+    VERIFY = ROLE / "molecule" / "default" / "verify.yml"
+
+    def _tasks(self) -> list[dict[str, object]]:
+        play = yaml.safe_load(self.VERIFY.read_text(encoding="utf-8"))[0]
+        return list(play["tasks"])
+
+    def test_verify_waits_for_the_binlog_ship_timer_to_fire_before_asking_systemd_for_the_timers(self) -> None:
+        tasks = self._tasks()
+        names = [str(task.get("name")) for task in tasks]
+        wait = names.index("Wait until the binlog-ship timer has fired once")
+        ask = names.index("Ask systemd for each timer")
+        self.assertLess(wait, ask)
+        task = tasks[wait]
+        self.assertEqual(
+            task["ansible.builtin.systemd_service"], {"name": "branchleft-db-binlog-ship.timer"}
+        )
+        self.assertIn("LastTriggerUSecMonotonic", str(task["until"]))
+        # Retries times delay must cover the five minutes after boot with room to spare.
+        self.assertGreaterEqual(int(str(task["retries"])) * int(str(task["delay"])), 480)
+
+
 class DeliveryTests(unittest.TestCase):
     def test_every_listed_unit_is_a_file_in_files_units(self) -> None:
         for unit in _list_under("db1_backup_timers_units"):
