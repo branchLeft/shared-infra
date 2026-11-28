@@ -77,6 +77,21 @@ class PlanTests(unittest.TestCase):
                 self.assertNotIn(MIGRATE_PASSWORD, line)
                 self.assertNotIn(SERVICE_PASSWORD, line)
 
+    def test_create_user_is_idempotent(self) -> None:
+        self.assertTrue(self.plan[1].startswith("CREATE USER IF NOT EXISTS "))
+        self.assertTrue(self.plan[4].startswith("CREATE USER IF NOT EXISTS "))
+
+    def test_account_repr_does_not_print_the_password(self) -> None:
+        spec = grants.account_spec(
+            grants.SERVICE_ACCOUNT,
+            APP_HOST,
+            SERVICE_PASSWORD,
+            grants.SERVICE_PRIVILEGES,
+            grants.SERVICE_MAX_CONNECTIONS,
+        )
+        self.assertNotIn(SERVICE_PASSWORD, repr(spec))
+        self.assertIn(grants.SERVICE_ACCOUNT, repr(spec))
+
     def test_connection_caps_match_the_contract(self) -> None:
         self.assertIn("WITH MAX_USER_CONNECTIONS 3;", self.plan[5])
         self.assertIn("WITH MAX_USER_CONNECTIONS 2;", self.plan[2])
@@ -93,9 +108,12 @@ class RefusalTests(unittest.TestCase):
                 grants.build_plan(MIGRATE_PASSWORD, SERVICE_PASSWORD, host)
 
     def test_refuses_a_password_that_needs_quoting(self) -> None:
-        bad = "ABCDEFGHIJKLMNOPQRSTUVWX'; DROP DATABASE x; --"
+        # Length is in range (26 characters), so only the character check can refuse it.
+        bad = "ABCDEFGHIJKLMNOPQRSTUVWX'x"
+        self.assertTrue(24 <= len(bad) <= 128)
         with self.assertRaises(PlanError) as raised:
             grants.build_plan(bad, SERVICE_PASSWORD, APP_HOST)
+        self.assertIn("outside the allowed characters", str(raised.exception))
         self.assertNotIn(bad, str(raised.exception))
 
     def test_refuses_a_short_password(self) -> None:

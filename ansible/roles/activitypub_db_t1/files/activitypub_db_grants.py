@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final
 
 DATABASE: Final = "activitypub"
@@ -67,7 +67,7 @@ class AccountSpec:
 
     name: str
     host: str
-    password: str
+    password: str = field(repr=False)
     privileges: tuple[str, ...]
     max_connections: int
 
