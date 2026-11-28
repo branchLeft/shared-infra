@@ -19,7 +19,7 @@
       - tenant_entry_request.rc | int == 0
       - >-
         tenant_entry_request.stdout.splitlines() == ['claimed-here=yes', 'uid=30000', 'port_a=40000', 'port_b=40001',
-        'port_health=40002', 'volumes=yes', 'secrets=no', 'stack=no', 'enabled=no', 'slot=no']
+        'port_health=40002', 'volumes=yes', 'secrets=no', 'stack=no', 'enabled=no', 'slot=no', 'unit=inactive']
     quiet: true
 
 - name: Fill the tenant's secrets file through the real secrets program
@@ -45,7 +45,7 @@
     that:
       - >-
         tenant_entry_request.stdout.splitlines() == ['claimed-here=yes', 'uid=30000', 'port_a=40000', 'port_b=40001',
-        'port_health=40002', 'volumes=yes', 'secrets=yes', 'stack=no', 'enabled=no', 'slot=no']
+        'port_health=40002', 'volumes=yes', 'secrets=yes', 'stack=no', 'enabled=no', 'slot=no', 'unit=inactive']
     quiet: true
 
 # ----- The stack verb refuses, by name, and writes nothing -----
@@ -296,7 +296,7 @@
       - not tenant_entry_lifecycle_pin_after.stat.exists
       - >-
         tenant_entry_request.stdout.splitlines() == ['claimed-here=yes', 'uid=30000', 'port_a=40000', 'port_b=40001',
-        'port_health=40002', 'volumes=yes', 'secrets=yes', 'stack=yes', 'enabled=yes', 'slot=no']
+        'port_health=40002', 'volumes=yes', 'secrets=yes', 'stack=yes', 'enabled=yes', 'slot=no', 'unit=inactive']
     quiet: true
 
 # ----- owner: the platform's own script, under the node this role installs -----
