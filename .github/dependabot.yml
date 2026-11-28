@@ -57,6 +57,16 @@ updates:
     labels:
       - 'dependencies'
 
+  # The edge image's Dockerfile base-image pin (DEP-8 requires the docker
+  # ecosystem for every tracked Dockerfile; compose files are docker-compose).
+  - package-ecosystem: 'docker'
+    directory: '/hetzner/edge'
+    schedule:
+      interval: 'monthly'
+    open-pull-requests-limit: 5
+    labels:
+      - 'dependencies'
+
   # Watches only hetzner/edge/stack/compose.yml's pinned crowdsec image.
   # A bump here is also what makes crowdsec/config.yaml.local's
   # `cscli.hub_branch: master` pin correct again once upstream ships past
