@@ -9,11 +9,12 @@
     probe_reader_subnet_prefix: '172.'
   tasks:
     # The test container's own capability bounding set lacks CAP_SYS_ADMIN. With the unit's emptied
-    # set, systemd must keep that capability across the switch to the reader's account while it
-    # sets up the sandbox, and cannot (status 217, "Failed to keep CAP_SYS_ADMIN"). A drop-in
-    # written in this container alone runs the reader as root, so there is no switch to make.
-    # The unit the role installs is unchanged: it still names the reader's account and the
-    # emptied set, verify reads it, and a unit test holds the role to it.
+    # set, systemd must keep that capability while it sets up a mount namespace, and cannot
+    # (status 217, "Failed to keep CAP_SYS_ADMIN"), whoever the unit runs as. A drop-in written in
+    # this container alone switches off the mount-namespace options, so the test runs the unit with
+    # its account, its emptied capability set, its address and syscall limits, and without those
+    # options. The unit the role installs is unchanged, verify reads it, and a unit test holds the
+    # role to it. What the mount-namespace options do is shown only on a real host.
     - name: Make the test-only drop-in directory for the reader
       ansible.builtin.file:
         path: /etc/systemd/system/branchleft-probe-reader.service.d
@@ -22,12 +23,18 @@
         group: root
         mode: '0755'
 
-    - name: Run the reader as root in this test container only
+    - name: Switch off the mount-namespace options for the reader in this test container only
       ansible.builtin.copy:
         content: |
           [Service]
-          User=root
-          Group=root
+          ProtectSystem=no
+          ProtectHome=no
+          PrivateTmp=no
+          PrivateDevices=no
+          ProtectKernelTunables=no
+          ProtectKernelModules=no
+          ProtectControlGroups=no
+          InaccessiblePaths=
         dest: /etc/systemd/system/branchleft-probe-reader.service.d/molecule-test-container.conf
         owner: root
         group: root

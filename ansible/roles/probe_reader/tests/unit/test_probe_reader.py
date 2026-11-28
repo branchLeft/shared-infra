@@ -598,7 +598,7 @@ class TheUnitsAndTheRole(unittest.TestCase):
         for path in shipped:
             if path.suffix == ".yml" or path.name == "branchleft-probe-reader.service":
                 self.assertNotIn(
-                    "User=root",
+                    "ProtectSystem=no",
                     path.read_text(encoding="utf-8"),
                     path.name,
                 )
