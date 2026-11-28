@@ -66,16 +66,12 @@
         group: root
         mode: '0600'
       loop:
-        - {
-            name: '{{ scenario_departing_tenant }}',
-            uid: '{{ scenario_departing_uid }}',
-            port: 40000,
-          }
-        - {
-            name: '{{ scenario_bystander_tenant }}',
-            uid: '{{ scenario_bystander_uid }}',
-            port: 40004,
-          }
+        - name: '{{ scenario_departing_tenant }}'
+          uid: '{{ scenario_departing_uid }}'
+          port: 40000
+        - name: '{{ scenario_bystander_tenant }}'
+          uid: '{{ scenario_bystander_uid }}'
+          port: 40004
       loop_control:
         label: '{{ item.name }}'
 

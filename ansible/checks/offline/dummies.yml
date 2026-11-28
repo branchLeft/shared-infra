@@ -136,3 +136,18 @@ overrides:
   db_t1_tenant_entry_controller_address:
     type: str
     value: 192.0.2.20
+  # The two departure entry points' inputs, of the same shape: a throwaway public key with no
+  # comment and documentation addresses.
+  db_t1_tenant_depart_entry_key:
+    type: str
+    value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  db_t1_tenant_depart_entry_address:
+    type: str
+    value: 192.0.2.20
+  tenant_depart_entry_key:
+    type: str
+    value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  tenant_depart_entry_from:
+    type: list
+    value:
+      - 192.0.2.20

@@ -10,16 +10,14 @@
     group: root
     mode: '0600'
   loop:
-    - {
-        dest: '/etc/branchleft/tenant-uids/{{ stage.name }}',
-        content: "slug={{ stage.name }}\nuid={{ stage.uid }}\n",
-      }
-    - { dest: '/etc/branchleft/{{ stage.name }}.env', content: "EXAMPLE_NAME=PLACEHOLDER_VALUE\n" }
-    - {
-        dest: '/etc/branchleft/{{ stage.name }}.image.env',
-        content: "IMAGE=example.invalid/image\n",
-      }
-    - { dest: '/etc/branchleft/deploy-slots/{{ stage.name }}.pub', content: "PLACEHOLDER_SLOT\n" }
+    - dest: '/etc/branchleft/tenant-uids/{{ stage.name }}'
+      content: "slug={{ stage.name }}\nuid={{ stage.uid }}\n"
+    - dest: '/etc/branchleft/{{ stage.name }}.env'
+      content: "EXAMPLE_NAME=PLACEHOLDER_VALUE\n"
+    - dest: '/etc/branchleft/{{ stage.name }}.image.env'
+      content: "IMAGE=example.invalid/image\n"
+    - dest: '/etc/branchleft/deploy-slots/{{ stage.name }}.pub'
+      content: "PLACEHOLDER_SLOT\n"
   loop_control:
     label: '{{ item.dest }}'
 
