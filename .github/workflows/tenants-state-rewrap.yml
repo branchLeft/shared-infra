@@ -47,6 +47,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Check the tools the inspection drives
         run: |
@@ -137,6 +139,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Check the tools the rewrap drives
         run: |
