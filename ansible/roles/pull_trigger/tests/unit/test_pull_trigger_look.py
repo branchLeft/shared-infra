@@ -426,6 +426,32 @@ class ParseTests(unittest.TestCase):
                 self.assertTrue((ANSIBLE.parent / fact.playbook).is_file(), fact.playbook)
                 self.assertNotIn("mx1", fact.playbook)
 
+    def test_the_seeding_tool_is_looked_at_where_the_bootstrap_installs_it(self) -> None:
+        """appt1 and dbt1 each show the digest of the one file their bootstrap installs.
+
+        The expected value is the SHA-256 of the repository's own tool at the applied commit; the
+        look can only print what the host holds, so this pins that the declared path is the
+        bootstrap's destination for exactly that source and that the file the digest is read
+        against exists in the repository.
+        """
+        facts = trigger.parse_look(
+            (ANSIBLE / "tools" / "look" / "facts.json").read_text(encoding="utf-8")
+        ).facts
+        tool = ANSIBLE / "tools" / "seed_host_inputs.py"
+        self.assertTrue(tool.is_file())
+        for host in ("appt1", "dbt1"):
+            with self.subTest(host=host):
+                play = f"ansible/playbooks/{host}.yml"
+                name = f"seed-tool-{host}"
+                declared = [f for f in facts if f.playbook == play and f.name == name]
+                self.assertEqual(1, len(declared))
+                self.assertIs(trigger.LookKind.FILE_SHA256, declared[0].kind)
+                bootstrap = (ANSIBLE / "playbooks" / "bootstrap" / f"{host}.yml").read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("tools/seed_host_inputs.py", bootstrap)
+                self.assertIn(f"dest: {declared[0].path}\n", bootstrap)
+
     def test_the_readme_names_every_kind_and_every_reason(self) -> None:
         text = README.read_text(encoding="utf-8")
         for kind in trigger.LookKind:
