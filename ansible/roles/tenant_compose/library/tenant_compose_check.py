@@ -166,6 +166,8 @@ FORBIDDEN_SERVICE_KEYS = ("build", "extends", "network_mode", "cap_add", "device
 DOCKER_SOCKET = "docker.sock"
 # A verdict volume is one slot's channel to its host end; the name is the renderer's.
 VERDICT_VOLUME_PATTERN = re.compile(r"ghost-[a-z0-9-]+-verdict")
+# A Ghost service is named for its colour (`ghost-a`, `ghost-b`). The sidecar is not one.
+GHOST_SERVICE_PATTERN = re.compile(r"ghost-[a-z0-9]+")
 SOCKET_UID_KEY = "VERDICT_HOST_SOCKET_UID"
 SOCKET_GID_KEY = "VERDICT_HOST_SOCKET_GID"
 BRIDGE_NAME_OPTION = "com.docker.network.bridge.name"
@@ -479,7 +481,22 @@ def _compose_refusals(params: Params, document: object) -> list[str]:
     refusals.extend(_volume_refusals(document.get("volumes")))
     if params.profile == SPOOL:
         refusals.extend(_spool_refusals(document, services))
+    if params.profile == TENANT:
+        refusals.extend(_one_colour_refusals(services))
     return refusals
+
+
+def _one_colour_refusals(services: Mapping[object, object]) -> list[str]:
+    """Return the rule that a tenant runs one Ghost colour at a time (Mode A).
+
+    Two Ghosts on one database both resume an interrupted send and both poll for welcome mail,
+    and the stack's unit starts every service in the file, so a file with two is refused.
+    """
+    ghosts = sorted(str(name) for name in services if GHOST_SERVICE_PATTERN.fullmatch(str(name)))
+    if len(ghosts) <= 1:
+        return []
+    names = ", ".join(ghosts)
+    return [f"compose runs more than one Ghost service ({names}); a tenant runs one colour"]
 
 
 def _spool_refusals(

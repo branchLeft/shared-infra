@@ -259,6 +259,22 @@ class TenantRefusedTests(unittest.TestCase):
         }
         self.refused(tenant(document), "service side image")
 
+    def test_a_second_ghost_colour_beside_the_first(self) -> None:
+        # Mode A: two Ghosts on one database both resume an interrupted send and both poll for
+        # welcome mail, and the unit starts every service in the file.
+        document = tenant_document()
+        services = cast("dict[str, object]", document["services"])
+        services["ghost-a"] = services.pop("app")
+        services["ghost-b"] = copy.deepcopy(services["ghost-a"])
+        self.refused(tenant(document), "more than one Ghost service (ghost-a, ghost-b)")
+
+    def test_one_ghost_colour_beside_a_sidecar_is_not_two_ghosts(self) -> None:
+        document = tenant_document()
+        services = cast("dict[str, object]", document["services"])
+        services["ghost-b"] = services.pop("app")
+        services["verdict-host"] = copy.deepcopy(services["ghost-b"])
+        self.assertNotIn("more than one Ghost service", " ".join(tenant(document).refusals))
+
     def test_a_service_key_that_widens_the_container(self) -> None:
         for key, value in (
             ("build", "."),
