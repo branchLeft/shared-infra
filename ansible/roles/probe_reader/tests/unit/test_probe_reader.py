@@ -568,6 +568,7 @@ class TheUnitsAndTheRole(unittest.TestCase):
         self.assertIn("User=branchleft-probe\n", serve)
         self.assertIn("NoNewPrivileges=true\n", serve)
         self.assertNotIn("AmbientCapabilities", serve)
+        self.assertIsNotNone(re.search(r"(?m)^CapabilityBoundingSet=$", serve))
         self.assertIn("IPAddressDeny=any\n", serve)
         self.assertIn("RestrictAddressFamilies=AF_INET\n", serve)
         self.assertIn("ProtectSystem=strict\n", serve)
@@ -581,6 +582,26 @@ class TheUnitsAndTheRole(unittest.TestCase):
         ):
             self.assertIn(need, collect)
         self.assertIsNone(re.search(r"(?<![0-9.])0[.]0[.]0[.]0", serve))
+
+    def test_the_production_units_empty_the_capability_set_and_only_the_test_scenario_may_not(
+        self,
+    ) -> None:
+        for name in ("branchleft-probe-reader.service", "branchleft-probe-collect.service"):
+            self.assertIsNotNone(re.search(r"(?m)^CapabilityBoundingSet=$", unit(name)), name)
+        install = (ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8")
+        self.assertNotIn(".service.d", install)
+        self.assertNotIn("CapabilityBoundingSet", install)
+        self.assertNotIn("templates", install)
+        shipped = [
+            path for path in ROLE.rglob("*") if path.is_file() and "molecule" not in path.parts
+        ]
+        for path in shipped:
+            if path.suffix in (".yml", ".service", ".py") and path.name != "test_probe_reader.py":
+                self.assertNotIn(
+                    "CapabilityBoundingSet=~", path.read_text(encoding="utf-8"), path.name
+                )
+        converge = (ROLE / "molecule" / "default" / "converge.yml").read_text(encoding="utf-8")
+        self.assertIn("branchleft-probe-reader.service.d", converge)
 
     def test_the_units_and_the_roles_vars_name_the_same_places_and_port(self) -> None:
         program = variable(ROLE_VARS, "probe_reader_program")
