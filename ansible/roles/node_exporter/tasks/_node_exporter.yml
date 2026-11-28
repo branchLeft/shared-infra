@@ -104,6 +104,7 @@
   ansible.builtin.file:
     path: '{{ node_exporter_hold_textfile_dir }}'
     state: directory
+    mode: '0755'
 
 # Regenerated from this run's address every time, so a host that changes its private
 # address does not keep serving on a stale one. The write is compared by content, so an

@@ -66,6 +66,10 @@ provisioner:
           - RING_CONTROLLER_RECORD_PUBLIC_KEY_FILE
           - RING_CONTROLLER_RECORD_SIGNING_KEY_NAME
           - RING_CONTROLLER_STATE_DIR
+          - RING_CONTROLLER_HOLD_GAUGE_DIR
+          - RING_CONTROLLER_HOLD_APP_ID
+          - RING_CONTROLLER_HOLD_APP_INSTALLATION_ID
+          - RING_CONTROLLER_HOLD_APP_KEY_FILE
         # Files of other roles and of the owner's data. The role must not touch them: each keeps
         # its inode, mtime, mode, owner and content across the role's runs.
         scenario_canaries:
