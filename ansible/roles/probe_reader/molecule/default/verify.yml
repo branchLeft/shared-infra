@@ -67,8 +67,9 @@
         that:
           - probe_reader_verify_unit_file.content | b64decode is search('(?m)^CapabilityBoundingSet=$')
           - probe_reader_verify_unit_file.content | b64decode is search('(?m)^IPAddressDeny=any$')
+          - probe_reader_verify_unit_file.content | b64decode is search('(?m)^User=branchleft-probe$')
         quiet: true
-        fail_msg: The installed reader unit lost its capability or address hardening.
+        fail_msg: The installed reader unit lost its account, capability or address hardening.
 
     - name: Read the listen address the role wrote
       ansible.builtin.slurp:

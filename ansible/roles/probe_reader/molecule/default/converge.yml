@@ -8,12 +8,12 @@
     probe_reader_enabled: true
     probe_reader_subnet_prefix: '172.'
   tasks:
-    # The test container's own capability bounding set lacks CAP_SYS_ADMIN, and systemd must keep
-    # that capability while it sets up the reader's sandbox, so the unit's emptied set stops it
-    # starting here (status 217, "Failed to keep CAP_SYS_ADMIN"). A drop-in written in this
-    # container alone names that one capability, which a bounding set may hold even where the
-    # container cannot grant it, so systemd has nothing to keep. The unit the role installs is unchanged and still
-    # carries the emptied set: verify reads it, and a unit test holds the role to it.
+    # The test container's own capability bounding set lacks CAP_SYS_ADMIN. With the unit's emptied
+    # set, systemd must keep that capability across the switch to the reader's account while it
+    # sets up the sandbox, and cannot (status 217, "Failed to keep CAP_SYS_ADMIN"). A drop-in
+    # written in this container alone runs the reader as root, so there is no switch to make.
+    # The unit the role installs is unchanged: it still names the reader's account and the
+    # emptied set, verify reads it, and a unit test holds the role to it.
     - name: Make the test-only drop-in directory for the reader
       ansible.builtin.file:
         path: /etc/systemd/system/branchleft-probe-reader.service.d
@@ -22,11 +22,12 @@
         group: root
         mode: '0755'
 
-    - name: Lift the capability set for the reader in this test container only
+    - name: Run the reader as root in this test container only
       ansible.builtin.copy:
         content: |
           [Service]
-          CapabilityBoundingSet=CAP_SYS_ADMIN
+          User=root
+          Group=root
         dest: /etc/systemd/system/branchleft-probe-reader.service.d/molecule-test-container.conf
         owner: root
         group: root

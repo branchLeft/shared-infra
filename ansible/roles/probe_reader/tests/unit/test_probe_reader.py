@@ -598,7 +598,7 @@ class TheUnitsAndTheRole(unittest.TestCase):
         for path in shipped:
             if path.suffix in (".yml", ".service", ".py") and path.name != "test_probe_reader.py":
                 self.assertNotIn(
-                    "CapabilityBoundingSet=CAP_SYS_ADMIN",
+                    "User=root",
                     path.read_text(encoding="utf-8"),
                     path.name,
                 )
