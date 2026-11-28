@@ -1158,7 +1158,8 @@ def step_status(host: Host, slug: str) -> list[str]:
 
 def unit_state(host: Host, slug: str) -> str:
     """Read the unit's state now, so a status after a deferred restart shows a later failure."""
-    return host.runner([host.paths.systemctl, "is-active", unit_name(slug)], None).stdout.strip()
+    state = host.runner([host.paths.systemctl, "is-active", unit_name(slug)], None).stdout.strip()
+    return state or "unknown"
 
 
 Step = Callable[[Host, str], list[str]]
