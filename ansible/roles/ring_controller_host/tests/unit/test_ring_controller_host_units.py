@@ -26,10 +26,11 @@ SERVICE = ROLE / "files" / "ring-controller.service"
 TIMER = ROLE / "files" / "ring-controller.timer"
 ENV_TEMPLATE = ROLE / "templates" / "ring-controller.env.j2"
 DIGEST = "a" * 64
-# The controller's own numbers (ghost-platform, services/ring-controller: `TICK_UNIT_TIMEOUT_SECONDS`,
-# `longestTickStepMs()` and `TICK_TIMEOUT_MARGIN`). One bump is its 60-minute deadline; the longest
-# step is a bake pass over a full ring of 6 with a probe and a revert each, plus its hold. The
-# controller's test holds its constant above its bound; this one holds the unit's value to the same.
+# The controller's own numbers (ghost-platform, services/ring-controller:
+# `TICK_UNIT_TIMEOUT_SECONDS`, `longestTickStepMs()` and `TICK_TIMEOUT_MARGIN`).
+# One bump is its 60-minute deadline. The longest step is a bake pass over a full ring of 6 with
+# a probe and a revert each, plus its hold. The controller's test holds its constant above its
+# bound; this one holds the unit's value to the same.
 TICK_UNIT_TIMEOUT_SECONDS = 5400
 ONE_BUMP_SECONDS = 3600
 LONGEST_TICK_STEP_SECONDS = 4020
@@ -304,7 +305,7 @@ class UnitFileTests(unittest.TestCase):
         self.assertEqual(self.values("TimeoutStartSec"), [str(TICK_UNIT_TIMEOUT_SECONDS)])
 
     def test_the_timeout_is_above_the_longest_step_one_tick_takes_with_margin(self) -> None:
-        """A tick is one bounded step; the unit must outlast the slowest, or systemd kills it midway."""
+        """A tick is one bounded step; the unit must outlast the slowest one."""
         timeout = int(self.values("TimeoutStartSec")[0])
         self.assertGreater(timeout, ONE_BUMP_SECONDS)
         self.assertGreaterEqual(timeout, LONGEST_TICK_STEP_SECONDS * TICK_TIMEOUT_MARGIN)
