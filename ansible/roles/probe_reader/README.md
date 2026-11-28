@@ -139,11 +139,7 @@ wiring is a separate change: the host role list is the owner's merge.
 
 ## Named limits
 
-- The test container cannot run the reader's mount-namespace options (`ProtectSystem`, `ProtectHome`,
-  `PrivateTmp`, `PrivateDevices`, `ProtectKernel*`, `ProtectControlGroups`, `InaccessiblePaths`)
-  together with the emptied capability set, so the Molecule scenario switches those off in the
-  container by a drop-in it writes itself. The installed unit is unchanged and verify reads it. The
-  options themselves are shown only on a real host.
+- The test container is given `CAP_SYS_ADMIN` (not privileged mode), because the reader's unit empties its capability bounding set and systemd must then keep that capability while it sets up the sandbox. The unit is the production one, unchanged.
 - A demo host has no address in the estate subnet, so the role cannot be applied there as it
   stands: the way the controller reaches that host is not built, and it is not this role's.
 - "Read only" for the container runtime is the program's own rule (two fixed `GET` paths), the

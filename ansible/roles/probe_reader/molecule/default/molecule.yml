@@ -17,10 +17,16 @@ platforms:
     image: geerlingguy/docker-debian13-ansible:latest@sha256:979c0d5e12b0035fff1c46bd4dfd00d67cd82fa48035194f14f32e01c8c02372
     pre_build_image: true
     keep_volumes: false
-    # No privileged mode and no added capabilities. The host cgroup namespace is a stated
+    # No privileged mode, and one added capability, stated below. The host cgroup namespace is a stated
     # exception (ANS-15): on a cgroup v2 host a private namespace over the read-write cgroup
     # mount makes systemd exit at once. The host namespace is the least privilege that works.
     cgroupns_mode: host
+    # Stated exception (ANS-15): the reader's unit empties its capability bounding set, and then
+    # systemd must keep CAP_SYS_ADMIN while it sets up the unit's sandbox (status 217, "Failed to
+    # keep CAP_SYS_ADMIN" without it). The container's own set lacks it, so it is added here, the
+    # least that starts the production unit unchanged under test. The container is not privileged.
+    capabilities:
+      - SYS_ADMIN
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
     tmpfs:

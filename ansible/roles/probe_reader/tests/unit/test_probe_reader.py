@@ -598,12 +598,14 @@ class TheUnitsAndTheRole(unittest.TestCase):
         for path in shipped:
             if path.suffix == ".yml" or path.name == "branchleft-probe-reader.service":
                 self.assertNotIn(
-                    "ProtectSystem=no",
+                    "CAP_SYS_ADMIN",
                     path.read_text(encoding="utf-8"),
                     path.name,
                 )
-        converge = (ROLE / "molecule" / "default" / "converge.yml").read_text(encoding="utf-8")
-        self.assertIn("branchleft-probe-reader.service.d", converge)
+        scenario = (ROLE / "molecule" / "default" / "molecule.yml").read_text(encoding="utf-8")
+        self.assertIn("      - SYS_ADMIN\n", scenario)
+        self.assertIsNone(re.search(r"(?m)^\s*privileged:", scenario))
+        self.assertFalse(list((ROLE / "molecule").rglob("*.service.d")))
 
     def test_the_units_and_the_roles_vars_name_the_same_places_and_port(self) -> None:
         program = variable(ROLE_VARS, "probe_reader_program")
