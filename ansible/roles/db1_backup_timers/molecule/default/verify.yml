@@ -44,13 +44,17 @@
     # at its first elapse passes whenever the run is quick. Wait until it has fired once
     # (a timer's LastTriggerUSecMonotonic is 0 until then), so every run, quick or not,
     # asserts below on a timer that has already had its first elapse. The wait is on the
-    # timer's own record of it, not a sleep. Ten minutes at most; the shard's limit is
-    # longer (ansible.yml).
+    # timer's own record of it, not a sleep. A timer that failed at its first elapse never
+    # records a trigger (LastTriggerUSecMonotonic stays 0, Result=resources), so the wait
+    # also ends on a timer that is no longer active, and the assertions below name it.
+    # Ten minutes at most; the shard's limit is longer (ansible.yml).
     - name: Wait until the binlog-ship timer has fired once
       ansible.builtin.systemd_service:
         name: branchleft-db-binlog-ship.timer
       register: db1_backup_timers_verify_first_fire
-      until: (db1_backup_timers_verify_first_fire.status.LastTriggerUSecMonotonic | default('0') | int) > 0
+      until: >-
+        (db1_backup_timers_verify_first_fire.status.LastTriggerUSecMonotonic | default('0') | int) > 0
+        or db1_backup_timers_verify_first_fire.status.ActiveState != 'active'
       retries: 60
       delay: 10
       changed_when: false
