@@ -603,7 +603,7 @@ class TheUnitsAndTheRole(unittest.TestCase):
                     path.name,
                 )
         scenario = (ROLE / "molecule" / "default" / "molecule.yml").read_text(encoding="utf-8")
-        self.assertIn("      - SYS_ADMIN\n", scenario)
+        self.assertNotIn("SYS_ADMIN", scenario)
         self.assertIsNone(re.search(r"(?m)^\s*privileged:", scenario))
         self.assertFalse(list((ROLE / "molecule").rglob("*.service.d")))
 

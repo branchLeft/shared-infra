@@ -112,7 +112,7 @@ group yet), the restart handler and the two enables (no unit is written in check
   the two unit files, this role's vars and the program name the same paths and port.
 - `molecule/default` applies the role off (and sees nothing installed), then on, on a systemd
   container with the container's own subnet prefix, and reads the files, modes, account, units and
-  the listening socket, and asks the running reader for a site with no snapshot, which must be 503.
+  the listening socket, and starts the program by hand as the reader's account and asks it for a site with no snapshot, which must be 503.
   Run through the harness only. It has no Docker daemon, so it cannot show the collector reading
   real containers.
 
@@ -139,7 +139,7 @@ wiring is a separate change: the host role list is the owner's merge.
 
 ## Named limits
 
-- The test container is given `CAP_SYS_ADMIN` (not privileged mode), because the reader's unit empties its capability bounding set and systemd must then keep that capability while it sets up the sandbox. The unit is the production one, unchanged.
+- The test container cannot run the reader's unit: its capability bounding set lacks `CAP_SYS_ADMIN`, which systemd must keep while it sets up the sandbox once the unit empties the set. The unit is not changed to suit it. The Molecule scenario checks that the units are enabled and runs the same program by hand as the reader's account; that the unit itself starts and sandboxes the process is shown only on a real host.
 - A demo host has no address in the estate subnet, so the role cannot be applied there as it
   stands: the way the controller reaches that host is not built, and it is not this role's.
 - "Read only" for the container runtime is the program's own rule (two fixed `GET` paths), the
