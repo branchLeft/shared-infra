@@ -44,13 +44,18 @@
         key: branchleft-probe
       register: probe_reader_verify_account
 
-    - name: Assert the account has no login shell and no home
+    - name: Look for the account's home directory
+      ansible.builtin.stat:
+        path: "{{ probe_reader_verify_account.ansible_facts.getent_passwd['branchleft-probe'][4] }}"
+      register: probe_reader_verify_home
+
+    - name: Assert the account has no login shell and no home directory
       ansible.builtin.assert:
         that:
           - probe_reader_verify_account.ansible_facts.getent_passwd['branchleft-probe'][5] in ['/usr/sbin/nologin', '/sbin/nologin']
-          - probe_reader_verify_account.ansible_facts.getent_passwd['branchleft-probe'][4] in ['/nonexistent', '/']
+          - not probe_reader_verify_home.stat.exists
         quiet: true
-        fail_msg: The reader's account can log in or has a home.
+        fail_msg: The reader's account can log in or has a home directory.
 
     - name: Read the listen address the role wrote
       ansible.builtin.slurp:
