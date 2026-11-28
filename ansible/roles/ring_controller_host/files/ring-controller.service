@@ -39,4 +39,6 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+# The state directory, then the gauge directory the hold sink writes its textfile to (node_exporter reads it).
 ReadWritePaths=/var/lib/branchleft/ring-controller
+ReadWritePaths=/var/lib/branchleft/ring-controller-exporter

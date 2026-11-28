@@ -3387,3 +3387,47 @@ tests:
         exp_samples:
           - labels: 'ALERTS{alertname="ComposeUnitFailed", alertstate="firing", severity="warning", job="node", instance="10.20.1.100:9100", host="app1", expected_up="true", name="branchleft-compose@tenant-a.service", state="failed", type="oneshot"}'
             value: 1
+
+  # RingControllerHoldOpen: any open hold on ops1 fires the warning, with no for: a hold is recorded
+  # once and stays until it is resolved. A gauge at zero, the cleared state, never fires.
+  - interval: 1m
+    input_series:
+      - series: 'ring_controller_hold_open{job="node", instance="10.20.1.50:9100", host="ops1", reason="rollout-blocked", ring="canary"}'
+        values: '1x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="RingControllerHoldOpen", alertstate="firing"}
+        eval_time: 2m
+        exp_samples:
+          - labels: 'ALERTS{alertname="RingControllerHoldOpen", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", reason="rollout-blocked", ring="canary"}'
+            value: 1
+
+  - interval: 1m
+    input_series:
+      - series: 'ring_controller_hold_open{job="node", instance="10.20.1.50:9100", host="ops1", reason="rollout-blocked", ring="canary"}'
+        values: '0x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="RingControllerHoldOpen", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+
+  # RingControllerHoldUnfiled: the oldest hold with no filed item over an hour fires the warning. At
+  # exactly an hour it does not: the rule is strictly greater than 3600 seconds.
+  - interval: 1m
+    input_series:
+      - series: 'ring_controller_hold_unfiled_age_seconds{job="node", instance="10.20.1.50:9100", host="ops1", reason="rollout-blocked", ring="canary"}'
+        values: '3601x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="RingControllerHoldUnfiled", alertstate="firing"}
+        eval_time: 2m
+        exp_samples:
+          - labels: 'ALERTS{alertname="RingControllerHoldUnfiled", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", reason="rollout-blocked", ring="canary"}'
+            value: 1
+
+  - interval: 1m
+    input_series:
+      - series: 'ring_controller_hold_unfiled_age_seconds{job="node", instance="10.20.1.50:9100", host="ops1", reason="rollout-blocked", ring="canary"}'
+        values: '3600x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="RingControllerHoldUnfiled", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []

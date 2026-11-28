@@ -326,3 +326,14 @@ host that verifies a signed record. The role does not place it anywhere else.
 ANS-2 and ANS-9 (a typed module, no shell), ANS-7 (defaults mirror the spec), ANS-10 (check mode),
 ANS-11 (idempotence), ANS-12 (no role imports another), ANS-14 (this README), ANS-15 (a container
 test), ANS-16 (`no_log` and `diff: false` where a key passes) and ANS-17 (the gated pull).
+
+## The hold sink's host side
+
+The controller's hold sink (`services/ring-controller` in ghost-platform) needs four environment names,
+written to the environment file: `RING_CONTROLLER_HOLD_GAUGE_DIR` (`/var/lib/branchleft/ring-controller-exporter`,
+made owned by the service account, read by node_exporter), `RING_CONTROLLER_HOLD_APP_ID` and
+`RING_CONTROLLER_HOLD_APP_INSTALLATION_ID` (constants in `vars/main.yml`, empty until the owner sets them
+with the key placement), and `RING_CONTROLLER_HOLD_APP_KEY_FILE`, a path only. The role never creates,
+reads or copies the App key. The owner places it at `/etc/branchleft/ring-controller/hold-app-key.pem`,
+owned by `ring-controller` and mode 0400. Until then the sink files nothing, and the
+`RingControllerHoldUnfiled` alert fires after an hour.

@@ -300,6 +300,12 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "node_exporter's textfile collector; the file is touched by the backup_restore Ansible role's OnFailure unit, on ops1",
   restore_drill_last_run_timestamp_seconds:
     'restore_drill.py, in branchLeft/ghost-platform infra/provisioning/scripts, on ops1',
+  // The ring controller's hold gauges: textfile files its hold sink writes to the gauge directory
+  // node_exporter reads on ops1. The writer is in branchLeft/ghost-platform services/ring-controller.
+  ring_controller_hold_open:
+    'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
+  ring_controller_hold_unfiled_age_seconds:
+    'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
   // db1's own dump and binlog shipper, written by the two scripts named
   // here to the textfile directory db1's node_exporter reads. The source
   // is branchLeft/ghost-platform's db/provision, not scannable from here.
