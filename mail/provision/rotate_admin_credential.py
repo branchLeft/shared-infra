@@ -45,6 +45,11 @@ def _write_credential_atomic(path: str, contents: str) -> None:
             os.fsync(f.fileno())
         os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, path)
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except BaseException:
         try:
             os.unlink(tmp_path)
@@ -84,17 +89,72 @@ def _can_authenticate(auth: tuple[str, str]) -> bool:
         raise
 
 
+def _pending_path() -> str:
+    """The write-ahead sidecar: the new secret, staged at 0600 before the
+    rotation call so a fault after the server changes its password never
+    leaves the new secret only in memory."""
+    return CREDENTIALS_PATH + ".pending"
+
+
+def _probe(auth: tuple[str, str]) -> bool | None:
+    """True or False when the server answers; None when it cannot be asked
+    (a timeout, reset or refused connection). None fails closed."""
+    try:
+        return _can_authenticate(auth)
+    except OSError:
+        return None
+
+
+def _read_pending() -> tuple[str, str] | None:
+    try:
+        with open(_pending_path(), encoding="utf-8") as f:
+            username, secret = f.read().strip().split(":", 1)
+    except FileNotFoundError:
+        return None
+    return username, secret
+
+
+def _remove_pending() -> None:
+    try:
+        os.unlink(_pending_path())
+    except FileNotFoundError:
+        pass
+
+
 def main() -> int:
     with open(CREDENTIALS_PATH, encoding="utf-8") as f:
         username, old_secret = f.read().strip().split(":", 1)
     old_auth = (username, old_secret)
 
-    if not _can_authenticate(old_auth):
+    # A sidecar from an earlier run: if its secret authenticates, that run's
+    # rotation reached the server and only the file write was lost -- promote
+    # it. If it does not, the rotation never applied: discard it.
+    pending = _read_pending()
+    if pending is not None:
+        pending_probe = _probe(pending)
+        if pending_probe is None:
+            print("FAILED: staged credential could not be verified -- nothing rotated, staged file kept")
+            return 1
+        if pending_probe:
+            _write_credential_atomic(CREDENTIALS_PATH, f"{pending[0]}:{pending[1]}\n")
+            _remove_pending()
+            print(f"RECOVERED: staged credential was live, promoted into {CREDENTIALS_PATH} (mode 600)")
+            return 0
+        _remove_pending()
+
+    old_probe = _probe(old_auth)
+    if old_probe is None:
+        print("FAILED: could not verify current credential -- nothing rotated")
+        return 1
+    if not old_probe:
         print("FAILED: current credential in file does not authenticate -- nothing rotated")
         return 1
 
     new_secret = secrets.token_urlsafe(24)
     new_auth = (username, new_secret)
+
+    # Stage the new secret durably before the server is asked to change it.
+    _write_credential_atomic(_pending_path(), f"{username}:{new_secret}\n")
 
     # `currentSecret` is required even though the caller is already
     # authenticated via basic auth as this same account -- Stalwart treats
@@ -107,24 +167,32 @@ def main() -> int:
         {"update": {"singleton": {"secret": new_secret, "currentSecret": old_secret}}},
     )
     if "singleton" not in result.get("updated", {}):
+        _remove_pending()
         print(f"FAILED: x:AccountPassword/set did not report the update as applied: {result.get('notUpdated')}")
         return 1
 
     # Verify the swap actually took effect before touching the credentials
     # file -- a false "success" response with no real change would
-    # otherwise leave the file pointing at a dead password.
-    new_works = _can_authenticate(new_auth)
-    old_dead = not _can_authenticate(old_auth)
-
-    if not (new_works and old_dead):
+    # otherwise leave the file pointing at a dead password. An unanswered
+    # probe keeps the staged file: the rotation may have applied.
+    new_works = _probe(new_auth)
+    old_dead = _probe(old_auth)
+    if new_works is None or old_dead is None:
+        print(
+            "FAILED: rotation call succeeded but could not be verified "
+            f"-- credentials file left unchanged, staged file kept at {_pending_path()} (mode 600) for the next run"
+        )
+        return 1
+    if not (new_works and not old_dead):
         print(
             "FAILED: rotation call succeeded but verification did not "
-            f"(new credential works: {new_works}, old credential dead: {old_dead}) "
+            f"(new credential works: {new_works}, old credential dead: {not old_dead}) "
             "-- credentials file left unchanged, investigate before retrying"
         )
         return 1
 
     _write_credential_atomic(CREDENTIALS_PATH, f"{username}:{new_secret}\n")
+    _remove_pending()
 
     print(f"ROTATED: new credential verified live, old credential verified dead, {CREDENTIALS_PATH} updated (mode 600)")
     return 0

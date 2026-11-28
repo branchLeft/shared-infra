@@ -16,6 +16,7 @@ import os
 import stat
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 import rotate_admin_credential as rac
@@ -167,9 +168,10 @@ class FileWriteSafetyTests(unittest.TestCase):
                 result = rac.main()
 
             self.assertEqual(result, 0)
-            # whatever was renamed onto creds_path already carried 0600 --
-            # the real path's mode never regresses to the pre-rotation one
-            self.assertEqual(observed_source_modes, [0o600])
+            # every file renamed into place (the staged sidecar, then the
+            # credentials file) already carried 0600 -- no renamed file ever
+            # carries the pre-rotation mode
+            self.assertEqual(set(observed_source_modes), {0o600})
             self.assertEqual(_read_creds_file(creds_path), f"{USERNAME}:{NEW_SECRET}\n")
             self.assertEqual(stat.S_IMODE(os.stat(creds_path).st_mode), 0o600)
 
@@ -458,6 +460,91 @@ class FailurePathsLeaveTheFileUntouchedTests(unittest.TestCase):
             self.assertEqual(_read_creds_file(creds_path), f"{USERNAME}:{OLD_SECRET}\n")
             self.assertEqual(stat.S_IMODE(os.stat(creds_path).st_mode), 0o600)
             _assert_no_secret_leaked(str(ctx.exception), self.stdout.getvalue(), self.stderr.getvalue())
+
+
+class WriteAheadTests(unittest.TestCase):
+    """The new secret is staged to a 0600 sidecar before the rotation call,
+    so a fault after the server has changed its password never leaves the
+    new secret only in memory. Closes branchLeft/workspace#633."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.creds_path = os.path.join(self._tmp.name, "creds")
+        self.pending_path = self.creds_path + ".pending"
+        _write_creds_file(self.creds_path, USERNAME, OLD_SECRET, mode=0o600)
+
+    def test_new_secret_is_staged_in_a_0600_sidecar_before_the_rotation_call(self):
+        fake = FakeStalwart(USERNAME, OLD_SECRET)
+        seen_at_call = {}
+        real_jmap = fake.jmap_call
+
+        def recording_jmap(auth, method, args):
+            seen_at_call["pending"] = _read_creds_file(self.pending_path)
+            seen_at_call["mode"] = stat.S_IMODE(os.stat(self.pending_path).st_mode)
+            return real_jmap(auth, method, args)
+
+        fake.jmap_call = recording_jmap
+        with _patched_rotation(fake, self.creds_path):
+            self.assertEqual(rac.main(), 0)
+
+        self.assertEqual(seen_at_call["pending"], f"{USERNAME}:{NEW_SECRET}\n")
+        self.assertEqual(seen_at_call["mode"], 0o600)
+        self.assertFalse(os.path.exists(self.pending_path))
+
+    def test_fault_after_rotation_leaves_the_new_secret_recoverable_on_the_next_run(self):
+        fake = FakeStalwart(USERNAME, OLD_SECRET)
+        real_write = rac._write_credential_atomic
+
+        def write_sidecar_but_crash_on_the_credentials_file(path, contents):
+            if path == self.creds_path:
+                raise OSError("simulated: crash after rotation")
+            return real_write(path, contents)
+
+        with _patched_rotation(fake, self.creds_path), \
+             mock.patch.object(rac, "_write_credential_atomic", side_effect=write_sidecar_but_crash_on_the_credentials_file):
+            with self.assertRaises(OSError):
+                rac.main()
+
+        # the server has moved on; the new secret is durable in the sidecar
+        self.assertEqual(fake.secret, NEW_SECRET)
+        self.assertEqual(_read_creds_file(self.pending_path), f"{USERNAME}:{NEW_SECRET}\n")
+
+        # next run promotes the sidecar without another rotation
+        with _patched_rotation(fake, self.creds_path):
+            self.assertEqual(rac.main(), 0)
+        self.assertEqual(fake.jmap_calls, [((USERNAME, OLD_SECRET), "x:AccountPassword/set",
+                                            {"update": {"singleton": {"secret": NEW_SECRET, "currentSecret": OLD_SECRET}}})])
+        self.assertEqual(_read_creds_file(self.creds_path), f"{USERNAME}:{NEW_SECRET}\n")
+        self.assertFalse(os.path.exists(self.pending_path))
+
+    def test_transient_error_during_verification_fails_closed_and_keeps_the_sidecar(self):
+        fake = FakeStalwart(USERNAME, OLD_SECRET)
+
+        def flaky_auth(auth):
+            if auth == (USERNAME, NEW_SECRET):
+                raise urllib.error.URLError("simulated: connection reset")
+            return fake.can_authenticate(auth)
+
+        with mock.patch.multiple(rac, CREDENTIALS_PATH=self.creds_path), \
+             mock.patch.object(rac, "_can_authenticate", side_effect=flaky_auth), \
+             mock.patch.object(rac, "_jmap_call", side_effect=fake.jmap_call), \
+             mock.patch.object(rac.secrets, "token_urlsafe", return_value=NEW_SECRET), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            result = rac.main()
+
+        self.assertEqual(result, 1)
+        self.assertEqual(_read_creds_file(self.pending_path), f"{USERNAME}:{NEW_SECRET}\n")
+        self.assertEqual(_read_creds_file(self.creds_path), f"{USERNAME}:{OLD_SECRET}\n")
+        _assert_no_secret_leaked(out.getvalue())
+
+    def test_stale_sidecar_from_a_rotation_that_never_applied_is_discarded(self):
+        _write_creds_file(self.pending_path, USERNAME, "never-applied-secret", mode=0o600)
+        fake = FakeStalwart(USERNAME, OLD_SECRET)
+        with _patched_rotation(fake, self.creds_path):
+            self.assertEqual(rac.main(), 0)
+        self.assertEqual(_read_creds_file(self.creds_path), f"{USERNAME}:{NEW_SECRET}\n")
+        self.assertFalse(os.path.exists(self.pending_path))
 
 
 if __name__ == "__main__":
