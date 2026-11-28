@@ -71,22 +71,44 @@
         quiet: true
         fail_msg: The reader is not set to listen on the container's own address.
 
-    - name: Ask systemd for the reader and the collector timer
-      ansible.builtin.systemd_service:
-        name: '{{ item }}'
-      loop:
-        - branchleft-probe-reader.service
-        - branchleft-probe-collect.timer
-      register: probe_reader_verify_units
+    # When the reader is not active, the run's log is the only place its reason can be read, so the
+    # rescue prints the unit's status and journal before it fails the step.
+    - name: Check the reader and the collector timer
+      block:
+        - name: Ask systemd for the reader and the collector timer
+          ansible.builtin.systemd_service:
+            name: '{{ item }}'
+          loop:
+            - branchleft-probe-reader.service
+            - branchleft-probe-collect.timer
+          register: probe_reader_verify_units
 
-    - name: Assert the reader is active and both are enabled
-      ansible.builtin.assert:
-        that:
-          - probe_reader_verify_units.results[0].status.ActiveState == 'active'
-          - probe_reader_verify_units.results[0].status.UnitFileState == 'enabled'
-          - probe_reader_verify_units.results[1].status.UnitFileState == 'enabled'
-        quiet: true
-        fail_msg: The reader is not active, or a unit is not enabled.
+        - name: Assert the reader is active and both are enabled
+          ansible.builtin.assert:
+            that:
+              - probe_reader_verify_units.results[0].status.ActiveState == 'active'
+              - probe_reader_verify_units.results[0].status.UnitFileState == 'enabled'
+              - probe_reader_verify_units.results[1].status.UnitFileState == 'enabled'
+            quiet: true
+            fail_msg: The reader is not active, or a unit is not enabled.
+      rescue:
+        - name: Read the reader's status and journal
+          ansible.builtin.command:
+            argv:
+              - sh
+              - -c
+              - systemctl status --no-pager -l branchleft-probe-reader.service; journalctl --no-pager -n 40 -u branchleft-probe-reader.service
+          register: probe_reader_verify_why
+          changed_when: false
+          failed_when: false
+
+        - name: Show why
+          ansible.builtin.debug:
+            var: probe_reader_verify_why.stdout_lines
+
+        - name: Fail the step
+          ansible.builtin.fail:
+            msg: The reader is not active, or a unit is not enabled.
 
     - name: Ask the reader for a site, with no snapshot made
       ansible.builtin.uri:
