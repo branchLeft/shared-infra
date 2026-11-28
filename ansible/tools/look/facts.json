@@ -153,6 +153,20 @@
       "playbook": "ansible/playbooks/edge1.yml",
       "kind": "file_sha256",
       "path": "/opt/branchleft/monitoring/prometheus/prometheus.yml"
+    },
+    {
+      "issue": 4306,
+      "name": "seed-tool-appt1",
+      "playbook": "ansible/playbooks/appt1.yml",
+      "kind": "file_sha256",
+      "path": "/usr/local/sbin/seed_host_inputs.py"
+    },
+    {
+      "issue": 4306,
+      "name": "seed-tool-dbt1",
+      "playbook": "ansible/playbooks/dbt1.yml",
+      "kind": "file_sha256",
+      "path": "/usr/local/sbin/seed_host_inputs.py"
     }
   ]
 }

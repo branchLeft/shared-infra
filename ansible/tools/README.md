@@ -166,6 +166,13 @@ holds it has been applied on the host. On `appt1` and `dbt1` the owner's bootstr
 at `/usr/local/sbin/seed_host_inputs.py`, because a plan runs in check mode and never replaces `current`:
 the host is seeded from that path before it joins the gated list, and no hand copy is made.
 
+A check run on `appt1` and `dbt1` shows the installed tool's digest in the look
+(`seed-tool-appt1`, `seed-tool-dbt1` in `look/facts.json`, see "The look" in
+`roles/pull_trigger/README.md`). It equals `sha256sum ansible/tools/seed_host_inputs.py` at the
+checked commit when the host holds that commit's tool. The seed command's `written:` line is not
+a look fact: the inputs file is outside every place a file fact may read, because it holds
+secrets.
+
 ## The three guards of the demo1 root bootstrap
 
 `pubkey_only.py`, `ci_key_line.py` and `spool_image_gate.py` are small, standard-library-only
