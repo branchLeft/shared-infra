@@ -37,6 +37,10 @@
 # logs in as, its one-command sudoers file and its one forced-command key line, from the key and
 # source addresses in owner_vars/ops1.yml. It runs no step and no tag of its own.
 #
+# The host egress reconciler (egress_nat, the gateway switch left at its default, off: this host
+# has no public address and is no NAT gateway) follows the step account, so a refusal in it holds
+# back no route a step is sent over.
+#
 # The safety service role goes before the channel key's, so that a later change can name the
 # account it makes as the key's owner and the account exists when the key role runs. It stays off
 # until the owner sets its inputs.
@@ -84,6 +88,7 @@
     - role: ../roles/host_inputs # noqa: role-name[path]
     - role: ../roles/host_baseline # noqa: role-name[path]
     - role: ../roles/ci_step_login # noqa: role-name[path]
+    - role: ../roles/egress_nat # noqa: role-name[path]
     - role: ../roles/breakglass_mint_host # noqa: role-name[path]
     - role: ../roles/safety_service # noqa: role-name[path]
     - role: ../roles/safety_channel_key # noqa: role-name[path]

@@ -84,9 +84,10 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # app1's export_bundler, then the node exporter (last of all, so a disk refusal holds nothing else
 # back),
 
-# db1's host_baseline, db1_stack, db1_backup_timers and db1_grants (after the loader, which goes
-# first; db1_grants follows the timers that deliver the dump programs it checks), ops1's host_inputs
-# (first), ci_step_login right after host_baseline, control_plane, then the status page (it binds
+# db1's host_baseline, egress_nat (bare: the host has no public address), db1_stack,
+# db1_backup_timers and db1_grants (after the loader, which goes first; db1_grants follows the timers that deliver the dump programs it checks), ops1's host_inputs
+# (first), ci_step_login right after host_baseline, egress_nat (bare) right after it,
+# control_plane, then the status page (it binds
 # the private address, so it follows the drop's role), nextcloud_stack, backup_worker and
 # backup_restore (the restore reads the worker's variables, so it follows), then control_plane_db
 # (it asserts the directory control_plane makes), the node exporter, mail_collector_inputs (it only
@@ -120,6 +121,7 @@ APPLIED_ON_MAIN = {
         "host_inputs",
         "host_baseline",
         "ci_step_login",
+        "egress_nat",
         "breakglass_mint_host",
         "safety_service",
         "safety_channel_key",
@@ -157,6 +159,7 @@ APPLIED_ON_MAIN = {
     "db1": [
         "host_inputs",
         "host_baseline",
+        "egress_nat",
         "deploy_verifier",
         "deploy_tooling",
         "db1_stack",
@@ -446,6 +449,7 @@ class HostRoleLists(unittest.TestCase):
                 "pull_trigger",
                 "host_inputs",
                 "host_baseline",
+                "egress_nat",
                 "deploy_verifier",
                 "deploy_tooling",
                 "db1_stack",
@@ -535,6 +539,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_inputs",
                 "host_baseline",
                 "ci_step_login",
+                "egress_nat",
                 "breakglass_mint_host",
                 "safety_service",
                 "safety_channel_key",
