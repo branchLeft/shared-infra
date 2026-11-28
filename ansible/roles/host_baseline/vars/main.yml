@@ -13,8 +13,10 @@ host_baseline_sshd_expected:
   pubkeyauthentication: 'yes'
 
 # The key exchange the second sshd drop-in pins (02-branchleft-kex.conf). A hybrid post-quantum
-# exchange comes first, and every classical exchange OpenSSH 10.0 offers by default follows it, so
-# a client that cannot do the hybrid still connects. The names are those of OpenSSH 10.0 on Debian
+# exchange comes first, and the classical exchanges follow it, so a client that cannot do the
+# hybrid still connects. The list is wider than Debian 13's default: it adds the four
+# diffie-hellman-* names, for clients that offer nothing else (README, "The post-quantum key
+# exchange"). The names are those of OpenSSH 10.0 on Debian
 # 13 (trixie): mlkem768x25519-sha256 is new in 9.9, sntrup761x25519-sha512 is the plain spelling of
 # a 9.9 alias, and the @openssh.com spelling is kept for clients older than 9.9. A name the daemon
 # does not know makes sshd -t fail, which is what stops a bad line before the reload.

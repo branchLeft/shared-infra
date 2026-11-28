@@ -163,11 +163,17 @@ path is the Hetzner console.
 ### The post-quantum key exchange
 
 The line is `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256`
-(`host_baseline_kex_algorithms` in `vars/main.yml`). The hybrid names come first, and every
-classical exchange that OpenSSH 10.0 offers by default follows them, so a client that cannot
-do the hybrid (an older OpenSSH, a library with a short list) still connects. The role pins
-the list, and does not rely on the daemon's default, so a later OpenSSH that changes its
-default does not change what these hosts accept.
+(`host_baseline_kex_algorithms` in `vars/main.yml`). The hybrid names come first, then the
+classical exchanges, so a client that cannot do the hybrid (an older OpenSSH, a library with a
+short list) still connects. The role pins the list, and does not rely on the daemon's default,
+so a later OpenSSH that changes its default does not change what these hosts accept.
+
+The pin is wider than Debian 13's default. The default `sshd -T` there (OpenSSH 10.0p1) lists
+eight names: the hybrids, the two curve25519 spellings and the three `ecdh-sha2-nistp*` curves.
+The pin keeps those and adds four Diffie-Hellman exchanges the default lacks:
+`diffie-hellman-group-exchange-sha256`, `diffie-hellman-group16-sha512`,
+`diffie-hellman-group18-sha512` and `diffie-hellman-group14-sha256`. They let a client or
+library that offers only Diffie-Hellman connect instead of being locked out. None uses SHA-1.
 
 Where the names come from: the hosts run Debian 13 (`hetzner/estate/Pulumi.production.yaml`
 sets `image: debian-13`, and the test image is the same release), and Debian 13 (trixie) ships
