@@ -64,14 +64,18 @@ The order is enforced by the program, not by the caller: a later verb on a slug 
 the earlier step is refused by name (`secrets-first`, `enable-first`). The secrets file is in place
 before the service is named, because the reverse aborts the whole stack.
 
-The `stack` verb takes parameters only. The compose file is the host's own template (two Ghost
-colours, both on `${IMAGE}`, the platform renderer's runtime posture for a paying tenant) filled from
-four things the caller does not choose: the slug, the claim's uid (the service `user`), the claim's
-ports (colour a on `port_a`, colour b on `port_b`) and this host's private address (the bind
-address). The caller chooses three:
+The `stack` verb takes parameters only. The compose file is the host's own template (one Ghost
+service, `ghost-a`, on `${IMAGE}`, the platform renderer's runtime posture for a paying tenant)
+filled from four things the caller does not choose: the slug, the claim's uid (the service `user`),
+the claim's first port (colour a on `port_a`) and this host's private address (the bind address).
+The file never carries two Ghosts: a tenant runs one colour at a time (the owner's Mode A ruling of
+19 November), because two Ghosts on one database both resume an interrupted send and both poll for
+welcome mail, and the unit starts every service in the file. `port_b` stays reserved for the colour
+switch, which replaces the colour in the file and never adds one beside it. The judge refuses any
+tenant compose with more than one `ghost-*` service. The caller chooses three:
 
 - `size`: `small`, `standard` or `large`, which the host maps to its own cpu, process and file caps.
-- `mail`: true or false, whether both colours join the spool's network for this uid.
+- `mail`: true or false, whether the Ghost joins the spool's network for this uid.
 - `environment`: 1 to 64 names and values. A name is a letter then letters, digits and
   underscores. A value is a number, a boolean, text of printable ASCII with no `$` (so no compose
   reference), or `{"secret": "GHOST_NAME"}`, which the host writes as a reference to that key of
@@ -332,8 +336,8 @@ same parameters again succeed.
 - **The first pin is not written here.** It is `branchleft-deploy`'s, after the attestation check.
   Until the tenant's first deploy runs, an enabled unit stays inactive (no pin file). That deploy is
   the platform's own step (`first-deploy`), not this verb's.
-- **The template is a copy of the renderer's posture, not the renderer.** It writes two Ghost
-  colours with the platform's runtime controls and carries no verdict sidecar and no per-tenant
+- **The template is a copy of the renderer's posture, not the renderer.** It writes one Ghost
+  colour with the platform's runtime controls and carries no verdict sidecar and no per-tenant
   limits beyond three sizes. A change to the renderer's posture is a change to
   `build_stack` here too; the two are held together by review, and the judge is the second lock.
 - **`tenant_compose` and `stack` are two routes to the same file.** A tenant that is both stacked
