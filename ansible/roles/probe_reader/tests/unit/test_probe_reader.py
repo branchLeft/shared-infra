@@ -566,6 +566,8 @@ class TheUnitsAndTheRole(unittest.TestCase):
             self.assertNotIn(forbidden, serve)
         self.assertIn("InaccessiblePaths=-/run/docker.sock", serve)
         self.assertIn("User=branchleft-probe\n", serve)
+        self.assertIn("NoNewPrivileges=true\n", serve)
+        self.assertNotIn("AmbientCapabilities", serve)
         self.assertIn("IPAddressDeny=any\n", serve)
         self.assertIn("RestrictAddressFamilies=AF_INET\n", serve)
         self.assertIn("ProtectSystem=strict\n", serve)

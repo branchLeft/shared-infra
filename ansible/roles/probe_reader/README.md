@@ -95,8 +95,8 @@ When on, and only then:
    reader on a change, and enables and starts the timer and the reader.
 
 The collector's unit has no network (`PrivateNetwork`, `IPAddressDeny=any`, `AF_UNIX` only), an empty
-capability set, and one writable path. The reader's unit runs as its own account, with no
-capability and no writable path, the container socket and the host's config directory made
+capability set, and one writable path. The reader's unit runs as its own account (no
+ambient capability and no way to gain one), with no writable path, the container socket and the host's config directory made
 inaccessible, only IPv4, and traffic allowed only to loopback and the private ranges.
 
 Skips in check mode, stated (ANS-10): the group of the state directory (a fresh host has no such

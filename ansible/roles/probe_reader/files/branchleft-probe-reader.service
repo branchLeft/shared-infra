@@ -11,11 +11,13 @@ ExecStart=/usr/local/sbin/branchleft-probe-reader serve --listen-address ${PROBE
 Restart=always
 RestartSec=5
 # This process may be asked over the network and may ask a site's own published port, and that
-# is all: no container runtime, no writable path, no capability, private ranges only.
+# is all: no container runtime, no writable path, no capability (a non-root account with no
+# ambient capability and no way to gain one), private ranges only. The capability bounding set is
+# not emptied here: systemd keeps CAP_SYS_ADMIN while it sets up the sandbox, and an emptied set
+# stops the unit from starting on the test container, whose own bounding set lacks it.
 User=branchleft-probe
 Group=branchleft-probe
 InaccessiblePaths=-/run/docker.sock -/etc/branchleft
-CapabilityBoundingSet=
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
