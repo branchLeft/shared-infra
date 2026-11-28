@@ -51,7 +51,7 @@ Run the whole set:
 
 ```bash
 scp -i ~/.ssh/id_ed25519_hetzner -r mail/provision/. root@mx1.branchleft.co.uk:/root/mail-provision
-ssh -i ~/.ssh/id_ed25519_hetzner root@mx1.branchleft.co.uk 'chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/run-all.sh'
+ssh -i ~/.ssh/id_ed25519_hetzner root@mx1.branchleft.co.uk 'find /root/mail-provision -type d -name __pycache__ -prune -exec rm -rf {} + && chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/run-all.sh'
 ```
 
 **The trailing `/.` on the `scp` source is load-bearing**, the same way it is
@@ -806,7 +806,7 @@ rotated credential via a fresh `62` run, or a new shim image digest):
 
 ```bash
 scp -i ~/.ssh/id_ed25519_hetzner -r mail/provision/. root@mx1.branchleft.co.uk:/root/mail-provision
-ssh -i ~/.ssh/id_ed25519_hetzner root@mx1.branchleft.co.uk 'chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/62-provision-shim-submission-credential.sh && /root/mail-provision/63-deploy-mailgun-shim.sh'
+ssh -i ~/.ssh/id_ed25519_hetzner root@mx1.branchleft.co.uk 'find /root/mail-provision -type d -name __pycache__ -prune -exec rm -rf {} + && chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/62-provision-shim-submission-credential.sh && /root/mail-provision/63-deploy-mailgun-shim.sh'
 ```
 
 ### Idempotence
