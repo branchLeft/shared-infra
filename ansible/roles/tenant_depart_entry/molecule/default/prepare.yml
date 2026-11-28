@@ -1,0 +1,210 @@
+---
+# Test setup only, never part of the role. It makes the instance look as the tenant database
+# host does before the role: a stand-in for docker and the database client with three tenants that
+# already exist, and a real sshd of its own on a local port, so the verify play can connect with
+# the controller's key and see what the forced command lets through. The key pairs are made
+# here, inside the container, for this run only: no key leaves it except the public half the
+# converge reads. The account the role makes does not exist yet, as on the real host.
+- name: Prepare the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    # sudo is already in the image; naming it makes the build stop here, with its own
+    # message, on an image that ever drops it.
+    - name: Install the SSH server, its client and sudo
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - openssh-client
+          - sudo
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Make the directory the stand-in records into
+      ansible.builtin.file:
+        path: '{{ scenario_record_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # What the onboarding entry point and the programs it calls leave on an app host: the register
+    # of claimed tenants (root's, 0700, a marker for each tenant it set up), each tenant's secrets
+    # file, image pin, stack directory, deploy slot and uid claim. The tenant set up by hand has
+    # all of these but the marker. The lock is made as a served request makes it, so a test of
+    # "nothing changed" does not see it appear.
+    - name: Make the directories onboarding leaves
+      ansible.builtin.file:
+        path: '{{ item.path }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '{{ item.mode }}'
+      loop:
+        - { path: /etc/branchleft, mode: '0755' }
+        - { path: /etc/branchleft/tenant-entry, mode: '0700' }
+        - { path: /etc/branchleft/tenant-uids, mode: '0700' }
+        - { path: /etc/branchleft/deploy-slots, mode: '0700' }
+        - { path: /opt/branchleft, mode: '0755' }
+      loop_control:
+        label: '{{ item.path }}'
+
+    - name: Make the lock a served request leaves
+      ansible.builtin.copy:
+        content: ''
+        dest: /etc/branchleft/tenant-entry/.lock
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Make the markers of the two tenants onboarding set up
+      ansible.builtin.copy:
+        content: '{{ {"uid": item.uid, "port": item.port} | to_json }}'
+        dest: '/etc/branchleft/tenant-entry/{{ item.name }}.json'
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - {
+            name: '{{ scenario_departing_tenant }}',
+            uid: '{{ scenario_departing_uid }}',
+            port: 40000,
+          }
+        - {
+            name: '{{ scenario_bystander_tenant }}',
+            uid: '{{ scenario_bystander_uid }}',
+            port: 40004,
+          }
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Stage each tenant's uid claim, secrets file, image pin, slot and compose file
+      ansible.builtin.include_tasks: tasks/stage_tenant.yml
+      loop:
+        - { name: '{{ scenario_departing_tenant }}', uid: '{{ scenario_departing_uid }}' }
+        - { name: '{{ scenario_bystander_tenant }}', uid: '{{ scenario_bystander_uid }}' }
+        - { name: '{{ scenario_by_hand_tenant }}', uid: 30003 }
+      loop_control:
+        loop_var: stage
+        label: '{{ stage.name }}'
+
+    # The stand-ins for systemctl, docker and the slot program. They keep what runs and what
+    # exists in one file and record every call, so the scenario can say what the program did.
+    # Written out in files/initial_state.json with the scenario's own tenant names, so a name
+    # that changes there and not in molecule.yml fails the first comparison in verify.
+    - name: Seed what runs and what exists for the three tenants
+      ansible.builtin.copy:
+        src: initial_state.json
+        dest: '{{ scenario_record_dir }}/state.json'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Make the record of calls the stand-ins append to
+      ansible.builtin.copy:
+        content: ''
+        dest: '{{ scenario_record_dir }}/calls.log'
+        owner: root
+        group: root
+        mode: '0644'
+        force: false
+
+    # systemctl is replaced because the container has no running systemd for the real one to
+    # talk to. All three are one file that answers by the name it is called under.
+    - name: Put the stand-ins in place
+      ansible.builtin.copy:
+        src: fake_host_programs.py
+        dest: '{{ item }}'
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /usr/bin/systemctl
+        - /usr/bin/docker
+        - /usr/local/sbin/branchleft-provision-deploy-slot
+
+    - name: Make the directory the key pairs are made in
+      ansible.builtin.file:
+        path: '{{ scenario_key_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    # No module in the pinned collections makes an SSH key pair, so the command is used
+    # (ANS-9). The creates argument makes it report truthfully.
+    - name: Make one throwaway key pair for each key the scenario uses
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -t
+          - ed25519
+          - -N
+          - ''
+          - -C
+          - 'PLACEHOLDER_{{ item }}'
+          - -f
+          - '{{ scenario_key_dir }}/{{ item }}'
+        creates: '{{ scenario_key_dir }}/{{ item }}.pub'
+      loop:
+        - controller
+        - other
+      no_log: true
+
+    - name: Make the directory sshd separates privileges in
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Make the SSH server's host keys
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -A
+        creates: /etc/ssh/ssh_host_ed25519_key
+
+    # Close to the Debian defaults: key authentication only, StrictModes on, the default
+    # AuthorizedKeysFile, no user environment, and the sftp subsystem present so a refused
+    # one can be seen. Only the port and the address are the test's, and PAM is off because
+    # a container has no login session for it to open. The real host's own sshd configuration
+    # is read on the first live run.
+    - name: Put the test SSH server's configuration in place
+      ansible.builtin.copy:
+        content: |
+          Port {{ scenario_ssh_port }}
+          ListenAddress 127.0.0.1
+          HostKey /etc/ssh/ssh_host_ed25519_key
+          PidFile /run/sshd-entry-test.pid
+          UsePAM no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PubkeyAuthentication yes
+          StrictModes yes
+          AllowUsers tenant-depart
+          Subsystem sftp /usr/lib/openssh/sftp-server
+        dest: /etc/ssh/sshd_config_entry_test
+        owner: root
+        group: root
+        mode: '0644'
+        validate: /usr/sbin/sshd -t -f %s
+
+    - name: Start the test SSH server
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -f
+          - /etc/ssh/sshd_config_entry_test
+          - -E
+          - '{{ scenario_record_dir }}/sshd.log'
+        creates: /run/sshd-entry-test.pid
+
+    - name: Wait for the test SSH server to listen
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: '{{ scenario_ssh_port }}'
+        timeout: 30
