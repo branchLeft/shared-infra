@@ -598,7 +598,9 @@ class TheUnitsAndTheRole(unittest.TestCase):
         for path in shipped:
             if path.suffix in (".yml", ".service", ".py") and path.name != "test_probe_reader.py":
                 self.assertNotIn(
-                    "CapabilityBoundingSet=~", path.read_text(encoding="utf-8"), path.name
+                    "CapabilityBoundingSet=CAP_SYS_ADMIN",
+                    path.read_text(encoding="utf-8"),
+                    path.name,
                 )
         converge = (ROLE / "molecule" / "default" / "converge.yml").read_text(encoding="utf-8")
         self.assertIn("branchleft-probe-reader.service.d", converge)

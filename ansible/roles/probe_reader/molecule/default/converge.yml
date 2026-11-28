@@ -11,8 +11,9 @@
     # The test container's own capability bounding set lacks CAP_SYS_ADMIN, and systemd must keep
     # that capability while it sets up the reader's sandbox, so the unit's emptied set stops it
     # starting here (status 217, "Failed to keep CAP_SYS_ADMIN"). A drop-in written in this
-    # container alone lifts the set for the test. The unit the role installs is unchanged and
-    # still carries the emptied set: verify reads it, and a unit test holds the role to it.
+    # container alone names that one capability, which a bounding set may hold even where the
+    # container cannot grant it, so systemd has nothing to keep. The unit the role installs is unchanged and still
+    # carries the emptied set: verify reads it, and a unit test holds the role to it.
     - name: Make the test-only drop-in directory for the reader
       ansible.builtin.file:
         path: /etc/systemd/system/branchleft-probe-reader.service.d
@@ -25,7 +26,7 @@
       ansible.builtin.copy:
         content: |
           [Service]
-          CapabilityBoundingSet=~
+          CapabilityBoundingSet=CAP_SYS_ADMIN
         dest: /etc/systemd/system/branchleft-probe-reader.service.d/molecule-test-container.conf
         owner: root
         group: root
