@@ -1,8 +1,7 @@
 # activitypub_db_t1
 
 This role holds the statements that make the ActivityPub database on the tenant database host
-(`db-t1`) and its two accounts. It is the first part of the ActivityPub database story
-([ISSUE branchLeft/workspace#4359](https://github.com/branchLeft/workspace/issues/4359)).
+(`db-t1`) and its two accounts. It is the first part of the ActivityPub database story.
 
 ## What is here
 
