@@ -1,0 +1,14 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  # The container has an address on the Docker bridge, not on the estate subnet, so the test
+  # names the bridge's prefix. The role is off unless it is turned on, so the test turns it on.
+  vars:
+    probe_reader_enabled: true
+    probe_reader_subnet_prefix: '172.'
+  tasks:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        # Molecule links the role under its namespace and name, from meta/main.yml.
+        name: branchleft.probe_reader
