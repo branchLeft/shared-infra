@@ -138,6 +138,9 @@ updates:
   # The lock probe's S3 client (ovh/copy2/probe/requirements.txt): exact versions with
   # a sha256 each, installed by the dispatch-only probe workflow with --require-hashes.
   # One pull request, because the pins move together.
+  # python-dateutil 4.x is ignored: botocore (latest 1.44.13) still requires
+  # python-dateutil<3.0.0, so 4.x cannot resolve alongside it. Upstream:
+  # https://github.com/boto/botocore/issues/3844. Refs branchLeft/workspace#4447.
   - package-ecosystem: 'pip'
     directory: '/ovh/copy2/probe'
     schedule:
@@ -148,6 +151,9 @@ updates:
         applies-to: version-updates
         patterns:
           - '*'
+    ignore:
+      - dependency-name: 'python-dateutil'
+        versions: ['4.x']
     labels:
       - 'dependencies'
 
