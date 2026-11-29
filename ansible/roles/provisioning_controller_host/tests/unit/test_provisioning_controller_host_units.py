@@ -20,6 +20,7 @@ from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
+ROOT = ROLE.parents[1]
 SERVICE = ROLE / "files" / "provisioning-controller.service"
 PATH_UNIT = ROLE / "files" / "provisioning-controller.path"
 TIMER = ROLE / "files" / "provisioning-controller.timer"
@@ -28,6 +29,8 @@ CONFIG_TEMPLATE = ROLE / "templates" / "config.json.j2"
 SSH_CONFIG_TEMPLATE = ROLE / "templates" / "ssh_config.j2"
 KNOWN_HOSTS_TEMPLATE = ROLE / "templates" / "known_hosts.j2"
 PREFIX = "provisioning_controller_host_"
+# The two jump account names. They are host inputs (ops1's private inputs file), not defaults.
+HOST_INPUT_NAMES = (PREFIX + "edge1_jump_user", PREFIX + "edget_jump_user")
 
 # The keys the controller's run configuration accepts, copied from `runConfig.ts` and
 # `sshEntryConfig.ts` in branchLeft/ghost-platform (services/provisioning-controller). The
@@ -356,9 +359,11 @@ class InterfaceTests(unittest.TestCase):
         )
         return document["argument_specs"]["main"]["options"]
 
-    def test_every_default_is_an_option_and_every_option_has_a_default(self) -> None:
+    def test_every_default_is_an_option_and_every_option_has_a_default_but_the_host_inputs(
+        self,
+    ) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
-        self.assertEqual(set(defaults), set(self.spec()))
+        self.assertEqual(set(defaults), set(self.spec()) - set(HOST_INPUT_NAMES))
 
     def test_the_defaults_pass_the_spec_and_are_all_empty(self) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
@@ -366,9 +371,32 @@ class InterfaceTests(unittest.TestCase):
         result = ArgumentSpecValidator(self.spec()).validate(defaults)
         self.assertFalse(result.error_messages)
 
+    def test_the_two_account_names_are_host_inputs_with_no_default_and_no_requirement(
+        self,
+    ) -> None:
+        # A default here would make the role run with a value the owner never gave, and a required
+        # option would stop the play when the owner has not seeded the input yet (the host_inputs
+        # registry holds the same rule).
+        defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
+        for name in HOST_INPUT_NAMES:
+            with self.subTest(name):
+                self.assertNotIn(name, defaults)
+                option = self.spec()[name]
+                self.assertNotIn("default", option)
+                self.assertIsNot(option.get("required"), True)
+
     def test_the_two_account_names_are_held_out_of_logs(self) -> None:
-        for name in ("edge1_jump_user", "edget_jump_user"):
-            self.assertIs(self.spec()[PREFIX + name].get("no_log"), True)
+        for name in HOST_INPUT_NAMES:
+            self.assertIs(self.spec()[name].get("no_log"), True)
+
+    def test_the_account_names_are_not_read_from_owner_vars(self) -> None:
+        # The names live in ops1's private inputs file, never in the repository: no owner_vars file
+        # may name them, so an edit that moved one back would show here.
+        for path in (ROOT / "owner_vars").glob("*.yml"):
+            text = path.read_text(encoding="utf-8")
+            for name in HOST_INPUT_NAMES:
+                with self.subTest(path=path.name, name=name):
+                    self.assertNotIn(name, text)
 
     def test_the_patterns_accept_what_they_should_and_refuse_what_they_should_not(self) -> None:
         values = role_vars()

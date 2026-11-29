@@ -48,13 +48,16 @@
     quiet: true
     fail_msg: provisioning_controller_host_bundle_url is empty while provisioning_controller_host_bundle_sha256 is set.
 
+# The two jump account names are host inputs: the loader sets each only when the owner has seeded it,
+# so an unset name is undefined here and is read as empty (the default filter), which is the
+# unconfigured state. A value that is set is checked for shape, and its value is never shown.
 - name: Refuse an edge1 jump account name that is set and is not a plain account name
   ansible.builtin.assert:
     that:
-      - provisioning_controller_host_edge1_jump_user is string
+      - (provisioning_controller_host_edge1_jump_user | default('')) is string
       - >-
-        provisioning_controller_host_edge1_jump_user | length == 0
-        or provisioning_controller_host_edge1_jump_user is match(provisioning_controller_host_user_pattern)
+        (provisioning_controller_host_edge1_jump_user | default('')) | length == 0
+        or (provisioning_controller_host_edge1_jump_user | default('')) is match(provisioning_controller_host_user_pattern)
     quiet: true
     fail_msg: provisioning_controller_host_edge1_jump_user must be empty or a lowercase account name. It is not shown here.
   no_log: true
@@ -62,10 +65,10 @@
 - name: Refuse an edge-t jump account name that is set and is not a plain account name
   ansible.builtin.assert:
     that:
-      - provisioning_controller_host_edget_jump_user is string
+      - (provisioning_controller_host_edget_jump_user | default('')) is string
       - >-
-        provisioning_controller_host_edget_jump_user | length == 0
-        or provisioning_controller_host_edget_jump_user is match(provisioning_controller_host_user_pattern)
+        (provisioning_controller_host_edget_jump_user | default('')) | length == 0
+        or (provisioning_controller_host_edget_jump_user | default('')) is match(provisioning_controller_host_user_pattern)
     quiet: true
     fail_msg: provisioning_controller_host_edget_jump_user must be empty or a lowercase account name. It is not shown here.
   no_log: true
@@ -115,8 +118,8 @@
   ansible.builtin.set_fact:
     provisioning_controller_host_route_inputs_set: >-
       {{ [
-        provisioning_controller_host_edge1_jump_user,
-        provisioning_controller_host_edget_jump_user,
+        provisioning_controller_host_edge1_jump_user | default(''),
+        provisioning_controller_host_edget_jump_user | default(''),
         provisioning_controller_host_edge1_host_key,
         provisioning_controller_host_edget_host_key,
         provisioning_controller_host_app_t1_host_key,
@@ -141,7 +144,10 @@
   ansible.builtin.assert:
     that: provisioning_controller_host_bundle_sha256 | length == 0 or provisioning_controller_host_configured
     quiet: true
-    fail_msg: provisioning_controller_host_bundle_sha256 is set while the jump account names and host keys are not. Seed them first.
+    fail_msg: >-
+      provisioning_controller_host_bundle_sha256 is set while the route is not configured. The two jump
+      account names are host inputs of ops1 (seed them with seed_host_inputs.py) and the four host keys
+      are owner_vars. Seed or set them first. No value is shown.
 
 # --- What the role stands on. It asserts these and never makes or changes them.
 - name: Look at the parent directories
