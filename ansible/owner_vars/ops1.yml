@@ -72,9 +72,11 @@ ring_controller_host_bundle_url: ''
 # four host keys are set here; the two jump account names are not in this file. They are host inputs
 # (ops1's private inputs file, seeded by seed_host_inputs.py). The six route inputs, the names
 # included, are set all together or not at all.
-provisioning_controller_host_bundle_sha256: ''
-provisioning_controller_host_bundle_url: ''
-provisioning_controller_host_edge1_host_key: ''
-provisioning_controller_host_edget_host_key: ''
-provisioning_controller_host_app_t1_host_key: ''
-provisioning_controller_host_db_t1_host_key: ''
+provisioning_controller_host_bundle_sha256: 'e63c663cf7c3b1ba6a95674bcb4fe0b796d1334925c6da69db6a10d0fb9c1d1d'
+provisioning_controller_host_bundle_url:
+  "https://github.com/branchLeft/ghost-platform/releases/download/\
+  provisioning-controller-v0.1.2/provisioning-controller-bundle-0.1.2.tgz"
+provisioning_controller_host_edge1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE1TuOBLF5S73X0aIm0kpnj+YYcc2tuuGckmkOPjnpbY'
+provisioning_controller_host_edget_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIgjReiZTc5t23ewIP5/bRtv8RzE8tI+V4VbNA2v2Ro5'
+provisioning_controller_host_app_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ'
+provisioning_controller_host_db_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtnwEJSQAQinpY+CCwotXhrPZJwbuSdn5KPbgqjd6AI'
