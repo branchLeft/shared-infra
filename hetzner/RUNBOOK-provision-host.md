@@ -741,7 +741,10 @@ recently.
 ## Granting a stack its own deploy slot
 
 Every repository that deploys to an app host gets a keypair that reaches its
-own stack and no other. On a host running one stack the distinction is
+own stack and no other. No new tenant slot is granted: a tenant is placed on the
+tenant ring by the ring controller on `ops1`, and no tenant repository gets a
+slot. Slots remain for platform stacks, and for the branchLeft blog's repository
+until the blog moves to the tenant ring. On a host running one stack the distinction is
 invisible; on a host running ten tenants it is the whole boundary, because the
 unscoped form of `branchleft-deploy` lets the caller name the stack. `hetzner/README.md`
 carries the design; this is the procedure.
@@ -786,7 +789,7 @@ ssh -i ~/.ssh/id_ed25519_hetzner root@"$HOST_IPV4" \
 Expect a line per action, ending in `authorized_keys rendered with N slot
 entries`. A refusal naming `--adopt-existing-stack` means this host already
 runs a stack of that name: check it is not a platform stack before re-running
-with the flag, because granting `website`'s slot to a tenant repository hands
+with the flag, because granting `website`'s slot to any repository hands
 that repository the marketing site.
 
 **Step 5 is the proof gate for the whole mechanism, not a formality.** Nothing
