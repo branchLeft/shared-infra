@@ -27,6 +27,7 @@ from pathlib import Path
 from unittest import mock
 
 import pull_trigger as trigger
+import yaml
 from test_pull_trigger import (
     GIT,
     GPG,
@@ -432,7 +433,8 @@ class ParseTests(unittest.TestCase):
         The expected value is the SHA-256 of the repository's own tool at the applied commit; the
         look can only print what the host holds, so this pins that the declared path is the
         bootstrap's destination for exactly that source and that the file the digest is read
-        against exists in the repository.
+        against exists in the repository. It also pins the gated delivery: the role each host's
+        playbook applies after the loader installs the same file at the same path, owner and mode.
         """
         facts = trigger.parse_look(
             (ANSIBLE / "tools" / "look" / "facts.json").read_text(encoding="utf-8")
@@ -451,6 +453,62 @@ class ParseTests(unittest.TestCase):
                 )
                 self.assertIn("tools/seed_host_inputs.py", bootstrap)
                 self.assertIn(f"dest: {declared[0].path}\n", bootstrap)
+                self.assert_the_delivery_installs_the_tool_where_the_bootstrap_does(
+                    host, declared[0].path
+                )
+
+    def assert_the_delivery_installs_the_tool_where_the_bootstrap_does(
+        self, host: str, declared_path: str
+    ) -> None:
+        """The gated delivery of ``host`` copies the tool to the bootstrap's dest, root-only.
+
+        The bootstrap installs the tool once, on a fresh host; a host enrolled before it holds an
+        older hand copy that only a delivery can replace. So the role the host's playbook applies
+        must write the same path, owner and mode as the bootstrap's copy task, from the same
+        source, and must come after the loader in the playbook and the host's role list.
+        """
+        role = ANSIBLE / "roles" / "seed_host_inputs_tool"
+        role_vars = yaml.safe_load((role / "vars" / "main.yml").read_text(encoding="utf-8"))
+        tasks = yaml.safe_load((role / "tasks" / "main.yml").read_text(encoding="utf-8"))
+        bootstrap_play = yaml.safe_load(
+            (ANSIBLE / "playbooks" / "bootstrap" / f"{host}.yml").read_text(encoding="utf-8")
+        )[0]
+        bootstrap = bootstrap_play["tasks"][0]["ansible.builtin.copy"]
+
+        # The delivery task: one copy, every value read from the role's constants.
+        copies = [task for task in tasks if "ansible.builtin.copy" in task]
+        self.assertEqual(1, len(copies), "the role must hold exactly one copy task")
+        copy = copies[0]["ansible.builtin.copy"]
+        self.assertEqual("{{ seed_host_inputs_tool_src }}", copy["src"])
+        self.assertEqual("{{ seed_host_inputs_tool_dest }}", copy["dest"])
+        self.assertEqual("{{ seed_host_inputs_tool_owner }}", copy["owner"])
+        self.assertEqual("{{ seed_host_inputs_tool_group }}", copy["group"])
+        self.assertEqual("{{ seed_host_inputs_tool_mode }}", copy["mode"])
+        for key in ("when", "tags", "check_mode", "ignore_errors", "failed_when"):
+            self.assertNotIn(key, copies[0], f"the delivery copy must not carry {key}")
+
+        # The constants equal the bootstrap's copy and the look's declared path.
+        self.assertEqual(bootstrap["dest"], role_vars["seed_host_inputs_tool_dest"])
+        self.assertEqual(declared_path, role_vars["seed_host_inputs_tool_dest"])
+        self.assertEqual(bootstrap["owner"], role_vars["seed_host_inputs_tool_owner"])
+        self.assertEqual(bootstrap["group"], role_vars["seed_host_inputs_tool_group"])
+        self.assertEqual(bootstrap["mode"], role_vars["seed_host_inputs_tool_mode"])
+        self.assertEqual("0700", role_vars["seed_host_inputs_tool_mode"])
+        source = role_vars["seed_host_inputs_tool_src"].replace("{{ role_path }}", str(role))
+        self.assertEqual(
+            (ANSIBLE / "tools" / "seed_host_inputs.py").resolve(), Path(source).resolve()
+        )
+
+        # The host applies the role right after the loader, in its playbook and its role list.
+        playbook = (ANSIBLE / "playbooks" / f"{host}.yml").read_text(encoding="utf-8")
+        play = yaml.safe_load(playbook)[0]
+        applied = [entry["role"] for entry in play["roles"]]
+        loader = applied.index("../roles/host_inputs")
+        self.assertEqual("../roles/seed_host_inputs_tool", applied[loader + 1], host)
+        listed = yaml.safe_load(
+            (ANSIBLE / "checks" / "host_roles" / f"{host}.yml").read_text(encoding="utf-8")
+        )
+        self.assertEqual("seed_host_inputs_tool", listed[listed.index("host_inputs") + 1], host)
 
     def test_the_readme_names_every_kind_and_every_reason(self) -> None:
         text = README.read_text(encoding="utf-8")
