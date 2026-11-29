@@ -63,8 +63,8 @@ requires each tenant host's playbook and role list to apply the role.
 
 ## How it is delivered
 
-Through the gated workflow only (ANS-17). The role is the second role of `dbt1` and `appt1` after
-`host_inputs` (`checks/host_roles/dbt1.yml`, `appt1.yml`, R9). Both hosts show the copy in their
+Through the gated workflow only (ANS-17). The role comes right after `host_inputs` on `dbt1` and `appt1`:
+second in `checks/host_roles/dbt1.yml` and `appt1.yml` (R9), fourth in the playbooks, after the two pull roles. Both hosts show the copy in their
 plan whenever the installed file differs from the commit's.
 
 ## How to change it safely
