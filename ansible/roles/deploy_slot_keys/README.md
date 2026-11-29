@@ -33,7 +33,8 @@ writable by the account; a register of slots is kept in `/etc/branchleft/deploy-
 and a stack that already exists on the host is refused unless the entry adopts it.
 
 The role does not make a key pair. A person mints the private half, which goes to the
-tenant repository's production environment secret; the role only ever sees the public
+production environment secret of the repository whose CI deploys that stack; the role only
+ever sees the public
 half. It does not install the deploy wrapper or the sudoers grant (those belong to
 `deploy_tooling`, which must have run first), and it does not create the `deploy` account.
 On a host enrolled by first-boot configuration there is no such account, and the module
