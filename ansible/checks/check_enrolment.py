@@ -140,13 +140,13 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
 }
 # The eight inputs of the provisioning_controller_host role. Each is public text that is empty
 # until the owner sets it; the role holds the shapes (its vars/main.yml patterns), so only the type
-# is read here.
+# is read here. The two jump account names are not among them: they are host inputs (the host_inputs
+# row of ops1, names held out of the repository), so an owner_vars file that holds one is refused as
+# an unknown key.
 PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
     (
         "provisioning_controller_host_bundle_sha256",
         "provisioning_controller_host_bundle_url",
-        "provisioning_controller_host_edge1_jump_user",
-        "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_edge1_host_key",
         "provisioning_controller_host_edget_host_key",
         "provisioning_controller_host_app_t1_host_key",

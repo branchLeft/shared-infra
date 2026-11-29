@@ -27,18 +27,17 @@ argument_specs:
           name, query or fragment. The download must have the digest above or the role stops.
       provisioning_controller_host_edge1_jump_user:
         type: str
-        default: ''
         no_log: true
         description: >-
-          The name of the jump account on edge1 the controller's key logs in as. Held out of the
-          repository by the owner's ruling, so it arrives through the host inputs loader. Set
-          together with the other five inputs of this group, or all empty.
+          The name of the jump account on edge1 the controller's key logs in as. A host input of
+          ops1 (the private inputs file, optional): it has no default and is unset until the owner
+          seeds it. Held out of the repository by the owner's ruling. Set together with the other
+          five route inputs, or all unset.
       provisioning_controller_host_edget_jump_user:
         type: str
-        default: ''
         no_log: true
         description: >-
-          The name of the jump account on edge-t, as above.
+          The name of the jump account on edge-t, as above, a host input of ops1 with no default.
       provisioning_controller_host_edge1_host_key:
         type: str
         default: ''

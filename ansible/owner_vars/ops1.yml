@@ -65,15 +65,15 @@ ci_step_login_from:
 ring_controller_host_bundle_sha256: ''
 ring_controller_host_bundle_url: ''
 #
-# The eight provisioning_controller_host_ keys are the public inputs of that role. All are empty text
+# The six provisioning_controller_host_ keys here are the public inputs of that role. All are empty text
 # until the owner sets them. An empty bundle digest keeps the controller's trigger held off, and the
 # role installs its units and makes its ssh key but starts nothing (the role's README, "The units are
-# inert until the bundle digest input is set"). The digest and URL are set when a bundle exists; the
-# six route inputs are set all together or not at all. Jump account names are the owner's to set.
+# inert until the bundle digest input is set"). The digest and URL are set when a bundle exists. The
+# four host keys are set here; the two jump account names are not in this file. They are host inputs
+# (ops1's private inputs file, seeded by seed_host_inputs.py). The six route inputs, the names
+# included, are set all together or not at all.
 provisioning_controller_host_bundle_sha256: ''
 provisioning_controller_host_bundle_url: ''
-provisioning_controller_host_edge1_jump_user: ''
-provisioning_controller_host_edget_jump_user: ''
 provisioning_controller_host_edge1_host_key: ''
 provisioning_controller_host_edget_host_key: ''
 provisioning_controller_host_app_t1_host_key: ''

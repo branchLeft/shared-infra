@@ -122,6 +122,17 @@ The broker tunnel's two ops1 inputs (`broker_tunnel_client_demo1_address`,
 `broker_tunnel_client_demo1_host_key`) are optional and set-only: the fill never asks for them,
 and the owner adds each once with `--host ops1 --set KEY` when the tunnel is turned on.
 
+The provisioning controller's two jump account names on ops1
+(`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) are
+optional and set-only in the same way. The fill never asks for them; each is typed once, at a hidden
+prompt, with `--host ops1 --set KEY` (run as root on ops1, after the apply that delivers this tool and
+the loader row). Each name is never printed. Run them one at a time:
+
+```text
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edge1_jump_user
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edget_jump_user
+```
+
 `--set tenant_compose_stacks`, on a host whose row holds the key (none does yet, so today it is
 refused as `bad-key`), is the one `--set` that asks nothing: it reads the stacks from the
 live files exactly as the fill does, and changes that key only. Every other key of the existing
