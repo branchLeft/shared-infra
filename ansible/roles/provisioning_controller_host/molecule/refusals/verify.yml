@@ -155,7 +155,10 @@
         vars:
           provisioning_controller_host_bundle_sha256: '{{ scenario_digest }}'
           provisioning_controller_host_bundle_url: '{{ scenario_bundle_url }}'
-        expect: provisioning_controller_host_bundle_sha256 is set while the route is not configured. The two jump account names are host inputs of ops1 (seed them with seed_host_inputs.py) and the four host keys are owner_vars. Seed or set them first. No value is shown.
+        expect: >-
+          provisioning_controller_host_bundle_sha256 is set while the route is not configured. The two
+          jump account names are host inputs of ops1 (seed them with seed_host_inputs.py) and the four
+          host keys are owner_vars. Seed or set them first. No value is shown.
         absent:
           - /opt/branchleft/provisioning-controller/releases/{{ scenario_digest }}
 
