@@ -27,7 +27,7 @@ from pathlib import Path
 from unittest import mock
 
 import pull_trigger as trigger
-import yaml
+import yaml  # type: ignore[import-untyped]
 from test_pull_trigger import (
     GIT,
     GPG,
