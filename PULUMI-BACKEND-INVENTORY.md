@@ -98,7 +98,7 @@ rather than assuming a role from its name.
 | `shared-infra`                   | `mail/RUNBOOK-import-mail-host.md`            | `gs://branchleft-pulumi-state` — inside a "historical record only" block; fixed per §7.1 (branchLeft/shared-infra#172, closed)                                                        |
 | `shared-infra`                   | `hetzner/RUNBOOK-existing-stack-migration.md` | generic `<backend>`/`<old-backend-url>` placeholders throughout Parts A/B; the one literal is the Part-B rehearsal snippet's `gs://branchleft-pulumi-state` login before `stack init` |
 | `ghost-platform`                 | `infra/platform/RUNBOOK-bootstrap.md`         | `gs://branchleft-pulumi-state` (bootstrap) and `gs://<state-bucket>` / `gs://branchleft-pulumi-state` (provisioning-stack recovery and teardown, §4 below)                            |
-| `ghost-platform`                 | `RUNBOOK-tenant-onboarding.md`                | `"$(gh variable get PULUMI_BACKEND_URL --repo branchLeft/<generated-repo>)"` — Hetzner-native, current pattern                                                                        |
+| `ghost-platform`                 | `RUNBOOK-tenant-onboarding.md`                | `"$(gh variable get PULUMI_BACKEND_URL --repo branchLeft/<generated-repo>)"` — Hetzner-native; kept only until the tenant-repository path is removed                                  |
 | `ghost-platform-tenant-template` | `RUNBOOK-bootstrap.md`                        | same pattern, Hetzner-native                                                                                                                                                          |
 | `website`                        | `infra/KNOWN_ISSUES.md`                       | documents a `pulumi login gs://branchleft-pulumi-state` failure symptom, not a live procedure                                                                                         |
 
@@ -108,8 +108,9 @@ rather than assuming a role from its name.
 require an `s3://` `PULUMI_BACKEND_URL` and **actively refuse** a `gs://`
 value (`"PULUMI_BACKEND_URL must be an s3:// backend. A gs:// backend would
 give this tenant a GCP dependency, which the Hetzner migration exists to
-remove."`). Any tenant generated from the template today is born on
-Hetzner Object Storage with no GCP state dependency at all.
+remove."`). A repository generated from the template would be born on
+Hetzner Object Storage with no GCP state dependency at all. No tenant is
+generated from it any more.
 
 `ghost-tenant-blog` — the one repo already generated from an earlier
 version of the template — still carries the pre-rewrite

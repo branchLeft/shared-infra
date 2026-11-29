@@ -69,7 +69,7 @@ Each entry:
 - `adopt_existing`: `false` unless the stack already runs on the host and the entry takes
   it over.
 
-The list holds tenant stack names and public keys, which are private. It is supplied at
+The list holds stack names and public keys, which are private. It is supplied at
 run time (on a pulled host, from the host's own root-only inputs file through the `host_inputs`
 loader, which is the only route there) and is never committed to this
 repository (ANS-16). Everything else the role uses is fixed in
@@ -136,7 +136,7 @@ that role installs). The slot list for a real host is supplied at run time: the 
 in the host's `/etc/branchleft/host-inputs.json` under `deploy_slot_keys_slots`, and the
 `host_inputs` loader sets it, so the pull has no extra variable. The loader refuses an empty
 list, so a pull on the host stops until the file holds at least one slot. How the owner records a
-tenant's key and what to check on the host afterwards is in the private ghost-platform-docs
+slot's key and what to check on the host afterwards is in the private ghost-platform-docs
 repository, not here.
 
 ## How to change it safely
