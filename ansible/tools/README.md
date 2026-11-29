@@ -166,6 +166,10 @@ holds it has been applied on the host. On `appt1` and `dbt1` the owner's bootstr
 at `/usr/local/sbin/seed_host_inputs.py`, because a plan runs in check mode and never replaces `current`:
 the host is seeded from that path before it joins the gated list, and no hand copy is made.
 
+Once the host is under the gated pull, the `seed_host_inputs_tool` role (the fourth role of both playbooks, right after
+the loader) installs the same file at the same path with the same mode, so a delivery replaces a stale copy; it
+reads no inputs file. The other hosts' copies stay a hand step.
+
 A check run on `appt1` and `dbt1` shows the installed tool's digest in the look
 (`seed-tool-appt1`, `seed-tool-dbt1` in `look/facts.json`, see "The look" in
 `roles/pull_trigger/README.md`). It equals `sha256sum ansible/tools/seed_host_inputs.py` at the
