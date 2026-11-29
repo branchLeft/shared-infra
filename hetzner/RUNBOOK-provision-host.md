@@ -789,7 +789,7 @@ ssh -i ~/.ssh/id_ed25519_hetzner root@"$HOST_IPV4" \
 Expect a line per action, ending in `authorized_keys rendered with N slot
 entries`. A refusal naming `--adopt-existing-stack` means this host already
 runs a stack of that name: check it is not a platform stack before re-running
-with the flag, because granting `website`'s slot to a tenant repository hands
+with the flag, because granting `website`'s slot to any repository hands
 that repository the marketing site.
 
 **Step 5 is the proof gate for the whole mechanism, not a formality.** Nothing
