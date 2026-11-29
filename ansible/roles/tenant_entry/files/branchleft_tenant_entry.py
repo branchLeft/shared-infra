@@ -848,16 +848,18 @@ def build_stack(
     """The tenant's compose text, from the host's own template, its claim and the parameters.
 
     The text is JSON, which is YAML, so every value is quoted by the encoder and none can add a
-    key. The uid and the ports are the claim's: colour a on the claimed port, colour b on the next.
+    key. The uid and the port are the claim's. The file carries one Ghost service, colour a on the
+    claimed port, and never two: the owner's Mode A ruling of 19 November is that a tenant runs one
+    colour at a time, because two Ghosts on one database both resume an interrupted send and both
+    poll for welcome mail, and the unit's `docker compose up -d` would start both. The claim's
+    second port stays reserved for the colour switch, which writes the other colour in place of
+    this one and never beside it.
     """
     uid, port = marker["uid"], marker["port"]
     caps = SIZES[parameters.size]
     document: dict[str, object] = {
         "name": slug,
-        "services": {
-            "ghost-a": ghost_service(slug, uid, port, bind, caps, parameters),
-            "ghost-b": ghost_service(slug, uid, port + 1, bind, caps, parameters),
-        },
+        "services": {"ghost-a": ghost_service(slug, uid, port, bind, caps, parameters)},
     }
     if parameters.mail:
         network = f"branchleft-mail-{uid}"

@@ -44,22 +44,32 @@ The role:
 
 ## Interface
 
-[`meta/argument_specs.yml`](meta/argument_specs.yml) declares eight inputs, all public values (no
-secret, so no `host_inputs` entry). All default to empty. The owner's values live in
-`ansible/owner_vars/ops1.yml`, a file only the owner merges.
+[`meta/argument_specs.yml`](meta/argument_specs.yml) declares eight inputs. Six are public values
+that the owner sets in `ansible/owner_vars/ops1.yml`, a file only the owner merges: the bundle
+digest and URL, and the four pinned host keys. All six default to empty.
 
-| Variable (prefix `provisioning_controller_host_`) | Meaning                                                          |
-| ------------------------------------------------- | ---------------------------------------------------------------- |
-| `bundle_sha256`                                   | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off  |
-| `bundle_url`                                      | The https URL the bundle is fetched from, with no credential     |
-| `edge1_jump_user`, `edget_jump_user`              | The user to log in as on the two jump hosts                      |
-| `edge1_host_key`, `edget_host_key`                | Pinned ssh-ed25519 host key of each jump host                    |
-| `app_t1_host_key`, `db_t1_host_key`               | Pinned ssh-ed25519 host key of the tenant app and database hosts |
+The other two, the jump account names (`edge1_jump_user`, `edget_jump_user`), are **host inputs**:
+the account names are held out of this repository and every log, so they reach the role only through
+ops1's private inputs file, read by the `host_inputs` loader before this role runs (the same way
+`ci_jump_user` reaches edge1 and edge-t). They have no default and are not required. The loader sets
+each only when the owner has seeded it; until then the role reads it as unset (empty). Both are
+listed in `host_inputs_optional_by_host` for ops1 in `roles/host_inputs/vars/main.yml`, and the
+owner seeds them with `seed_host_inputs.py` (see `ansible/tools/README.md`).
 
-The six route inputs are all set or all empty: some but not all stops the run, naming the input and
-never its value. A digest needs all six (a bundle that could not reach the tenant host would have
-nothing to run for). Each input has its own check, and the patterns are in `vars/main.yml`. The
-paths, names, modes and addresses are constants in `vars/main.yml`, not inputs.
+| Variable (prefix `provisioning_controller_host_`) | Where it comes from                                | Meaning                                                          |
+| ------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------- |
+| `bundle_sha256`                                   | `owner_vars/ops1.yml`                              | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off  |
+| `bundle_url`                                      | `owner_vars/ops1.yml`                              | The https URL the bundle is fetched from, with no credential     |
+| `edge1_jump_user`, `edget_jump_user`              | host input of ops1 (private inputs file, optional) | The user to log in as on the two jump hosts; never shown         |
+| `edge1_host_key`, `edget_host_key`                | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of each jump host                    |
+| `app_t1_host_key`, `db_t1_host_key`               | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts |
+
+The six route inputs (the four host keys and the two names) are all set or all empty: some but not
+all stops the run, naming the input and never its value. A digest needs all six (a bundle that could
+not reach the tenant host would have nothing to run for). A digest set while any of the six is unset
+is refused, and the refusal names the two host inputs and the owner_vars keys without showing a value.
+Each input has its own check, and the patterns are in `vars/main.yml`. The paths, names, modes and
+addresses are constants in `vars/main.yml`, not inputs.
 
 ## Requirements
 
