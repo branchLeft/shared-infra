@@ -11,8 +11,7 @@ artifact: they list sites for the KMS secrets-provider audit, not a
 verified backend/login map, and this document finds real drift against
 them (§7).
 
-> **Note (2026-11-28): tenant stacks are retiring.** No new tenant stack is
-> created. Tenants are placed by the ring controller on `ops1`, which holds no
+> Tenant stacks are retiring: no new one is created. Tenants are placed by the ring controller on `ops1`, which holds no
 > tenant repository, tenant stack or tenant CI. The tenant rows below describe
 > what exists today. The blog's stack keeps its row until the blog moves to the
 > tenant ring, and that row goes then.
