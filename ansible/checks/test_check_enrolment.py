@@ -1796,8 +1796,7 @@ class Sabotage(unittest.TestCase):
                 self._reset()
                 path = self.ansible / "owner_vars" / f"{host}.yml"
                 path.write_text(
-                    path.read_text(encoding="utf-8")
-                    + f"{CONTROL_PLANE_PROVISIONING_KEY}: true\n",
+                    path.read_text(encoding="utf-8") + f"{CONTROL_PLANE_PROVISIONING_KEY}: true\n",
                     encoding="utf-8",
                 )
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
