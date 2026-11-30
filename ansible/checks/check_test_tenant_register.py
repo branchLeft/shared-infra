@@ -18,13 +18,15 @@ import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CONTROLLER_REGISTER = (
     REPO_ROOT / "ansible" / "roles" / "provisioning_controller_host" / "files" / "register.json"
 )
-DEMO_REGISTER = REPO_ROOT / "ansible" / "roles" / "control_plane" / "files" / "provisioning" / "demos.json"
-SEED = REPO_ROOT / "ansible" / "roles" / "control_plane" / "files" / "provisioning" / "seed.json"
+FIXTURES = REPO_ROOT / "ansible" / "roles" / "control_plane" / "files" / "provisioning"
+DEMO_REGISTER = FIXTURES / "demos.json"
+SEED = FIXTURES / "seed.json"
 
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 DEMO_FIELDS = {"tenantId", "demoId", "address", "state", "expiresAt"}
@@ -34,8 +36,7 @@ SLOT = "demo-tenant"
 
 def _load(path: Path, problems: list[str]) -> object | None:
     try:
-        loaded: object = json.loads(path.read_text(encoding="utf-8"))
-        return loaded
+        return cast(object, json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         problems.append(f"{path.name} is absent or not JSON")
         return None

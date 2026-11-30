@@ -14,7 +14,9 @@ import check_test_tenant_register as check
 TENANT = "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61"
 DEMO = "3b8e0d7a-5c1f-4a92-9e6d-7f2a4c8b1e05"
 
-GOOD_CONTROLLER: dict[str, object] = {"entries": [{"tenantId": TENANT, "appHostSlot": "demo-tenant"}]}
+GOOD_CONTROLLER: dict[str, object] = {
+    "entries": [{"tenantId": TENANT, "appHostSlot": "demo-tenant"}]
+}
 GOOD_DEMOS: dict[str, object] = {
     "demos": [
         {
@@ -36,7 +38,7 @@ def first_demo(document: dict[str, object]) -> dict[str, object]:
 
 def write(tmp: Path, controller: object, demos: object, seed: object) -> tuple[Path, Path, Path]:
     paths = (tmp / "register.json", tmp / "demos.json", tmp / "seed.json")
-    for path, body in zip(paths, (controller, demos, seed)):
+    for path, body in zip(paths, (controller, demos, seed), strict=True):
         path.write_text(json.dumps(body), encoding="utf-8")
     return paths
 
@@ -65,7 +67,9 @@ class TestTestTenantRegister(unittest.TestCase):
         self.assertIn("demo register's tenantId differs from the controller register's", problems)
 
     def test_a_seed_for_another_tenant_is_refused(self) -> None:
-        seed = {"requests": [{"tenantId": "11111111-1111-4111-8111-111111111111", "tier": "essentials"}]}
+        seed = {
+            "requests": [{"tenantId": "11111111-1111-4111-8111-111111111111", "tier": "essentials"}]
+        }
         problems = self.run_check(GOOD_CONTROLLER, GOOD_DEMOS, seed)
         self.assertIn("seed's tenantId differs from the controller register's", problems)
 
