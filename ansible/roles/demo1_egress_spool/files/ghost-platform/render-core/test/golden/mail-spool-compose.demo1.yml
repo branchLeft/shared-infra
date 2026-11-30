@@ -10,7 +10,7 @@
 name: 'mail-spool'
 services:
   mail-spool:
-    image: 'ghcr.io/branchleft/mailgun-shim@sha256:c32a32e93025aeb2b397b5dbf8e8b17e59256f56e3e881ffc49c71f6b8965571'
+    image: 'ghcr.io/branchleft/mailgun-shim@sha256:b66568f4d81ddfc902878dbc8512a402d59dce686ec536541b5c555a50e978ec'
     restart: 'unless-stopped'
     user: '31000:31000'
     init: true

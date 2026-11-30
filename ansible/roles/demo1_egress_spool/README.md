@@ -223,7 +223,7 @@ the networks, the patterns). A caller cannot override them.
 ### The pin
 
 The files are copies of the ones in `branchLeft/ghost-platform` at commit
-`f7918cfba277cb0bc94bd47452deceed25dc3573`, carried under `files/ghost-platform` at the paths they
+`fe2a4558b0f733a45b7f0c26fe5715bf5bab84f4`, carried under `files/ghost-platform` at the paths they
 have there. The Compose file is the committed golden of the renderer in that repository, so the
 image digest, the networks and the one published port are written there and nowhere else here.
 Each file is held to its sha256 on the machine that runs the role before anything is written, so a
