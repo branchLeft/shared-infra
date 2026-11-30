@@ -29,7 +29,7 @@ argument_specs:
           The full 40-character ghost-platform commit the role's copies of the
           three files were taken from. Bump it together with the files under
           files/ghost-platform and every checksum in demo1_egress_spool_files.
-        default: fe2a4558b0f733a45b7f0c26fe5715bf5bab84f4
+        default: d136e4d7661e3049150c6e8f4c24a701aaa84076
       demo1_egress_spool_files:
         type: list
         elements: dict

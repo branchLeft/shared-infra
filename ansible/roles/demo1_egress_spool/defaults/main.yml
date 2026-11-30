@@ -11,7 +11,7 @@
 # the files and every checksum in one change (README, "Vendored files"): a copy
 # that does not match its pin stops the role before it writes. This role is the
 # only pin of the egress program and its unit in this repository.
-demo1_egress_spool_source_sha: fe2a4558b0f733a45b7f0c26fe5715bf5bab84f4
+demo1_egress_spool_source_sha: d136e4d7661e3049150c6e8f4c24a701aaa84076
 
 # The three files, one path from the repository root and one sha256 each. The
 # Compose file is the committed golden of the renderer: the image digest, the
