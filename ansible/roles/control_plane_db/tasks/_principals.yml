@@ -1,0 +1,75 @@
+---
+# Part of the delivery's migration (_deliver.yml): bring a database provisioned by an older image up to the
+# principals the image's manifest names, before the migration. The image's --migrate-only mode creates no
+# role and refuses when one is absent, and the portal database of a host provisioned before the provisioner
+# or prospect principals existed lacks them. The image's own --add-principals mode creates what is absent,
+# gives it what the manifest grants on what already exists, and applies the pending migrations. It reads the
+# administrator's URL and the migrator's URL and no password file, and with nothing absent it writes nothing.
+# The role carries no SQL and no list of principals: the program holds the manifest.
+#
+# The administrator's URL is built by the module from the db container's own environment and given to the
+# program on standard input. It is never a file, an argument, an environment variable or a variable of this play.
+# The migrator's URL is the staged copy the delivery made for this run, mounted read-only like the migrate step's.
+#
+# An image that predates the mode skips this step, and the migration then refuses by name as it always did.
+# Importing file: _deliver.yml, inside the block that stages the credential and is not a plan.
+
+- name: Look for the principals mode in the image
+  ansible.builtin.import_tasks: _image.yml
+  vars:
+    control_plane_db_image_needle: '--add-principals'
+    control_plane_db_image_optional: true
+
+- name: Add the principals the image's manifest names and the database lacks
+  when: control_plane_db_image_check.stdout | ansible.builtin.trim == 'true'
+  block:
+    - name: Check the migrator URL file the run is given
+      ansible.builtin.import_tasks: _inputs.yml
+      vars:
+        control_plane_db_input_files:
+          - '{{ control_plane_db_migrator_url_file }}'
+
+    - name: Look for the stack network
+      ansible.builtin.command:
+        argv:
+          - docker
+          - network
+          - inspect
+          - '{{ control_plane_db_network }}'
+      changed_when: false
+
+    - name: Run the principals mode with the administrator's URL on its standard input
+      control_plane_db_admin_run:
+        container: '{{ control_plane_db_hba_container }}'
+        host: '{{ control_plane_db_database_host }}'
+        argv: >-
+          {{ ['docker', 'run', '--rm', '-i', '--label', 'branchleft.task=portal-add-principals',
+              '--network', control_plane_db_network]
+             + control_plane_db_container_limits
+             + ['-w', '/app/portal/data',
+                '-v', control_plane_db_migrator_url_file ~ ':/provision/' ~ control_plane_db_migrator_url_name ~ ':ro',
+                '-e', 'PORTAL_ADMIN_URL_FILE=/dev/stdin',
+                '-e', 'PORTAL_MIGRATOR_URL_FILE=/provision/' ~ control_plane_db_migrator_url_name,
+                '-e', 'NODE_OPTIONS=--max-old-space-size=192',
+                control_plane_db_apps_image, 'node', 'dist/provision/provisionMain.js', '--add-principals'] }}
+      register: control_plane_db_principals_run
+      environment:
+        DOCKER_CONFIG: '{{ control_plane_db_registry_docker_config }}'
+      failed_when: false
+      # The program redacts what it prints and the module removes the URL again, but a driver error can
+      # quote a connection string. The next task shows only its own refusal lines.
+      no_log: true
+
+    - name: Refuse a principals run that did not end clean
+      ansible.builtin.assert:
+        that:
+          - control_plane_db_principals_run.msg is not defined
+          - control_plane_db_principals_run.rc == 0
+          - "'portal principals complete' in control_plane_db_principals_run.stdout_lines"
+        quiet: true
+        fail_msg: >-
+          REFUSED: adding the principals the image's manifest names did not end clean
+          (exit {{ control_plane_db_principals_run.rc | default(1) }}). The program's refusal lines:
+          {{ ((control_plane_db_principals_run.stdout_lines | default([])) + (control_plane_db_principals_run.stderr_lines | default([])))
+          | select('match', control_plane_db_refusal_line_pattern) | map('truncate', 200) | list }}
+          {{ control_plane_db_principals_run.msg | default('') | truncate(300) }}

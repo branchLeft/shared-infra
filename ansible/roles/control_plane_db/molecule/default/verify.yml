@@ -1967,6 +1967,225 @@
             quiet: true
             fail_msg: A failed migration left the staged credential, wrote a marker, or lost the login's credential.
 
+    - name: Section delivery principals
+      when: verify_sections | length == 0 or 'delivery_principals' in verify_sections
+      vars:
+        verify_deliver_extra: { control_plane_app_image: '{{ scenario_deliver_image }}' }
+        verify_credential: /etc/branchleft/control-plane/migrator-database-url
+        verify_staged: /etc/branchleft/control-plane/provision/migrator-url
+        verify_admin_file: /etc/branchleft/control-plane/provision/admin-url
+        verify_texts: "{{ control_plane_db_verify_calls | map(attribute='argv') | map('join', ' ') | list }}"
+        verify_add_text: "{{ verify_texts | select('search', '--add-principals') | first }}"
+        verify_migrate_text: "{{ verify_texts | select('search', '--migrate-only') | first }}"
+        verify_adds: "{{ control_plane_db_verify_calls | selectattr('argv', 'contains', '--add-principals') | list }}"
+        verify_migrates: "{{ control_plane_db_verify_calls | selectattr('argv', 'contains', '--migrate-only') | list }}"
+      block:
+        - name: Start from a clean slate, on a database that lacks principals the image's manifest names
+          ansible.builtin.import_tasks: tasks/reset.yml
+
+        - name: Request a plain apply that deploys the migration image
+          ansible.builtin.import_tasks: tasks/ask.yml
+          vars:
+            ask_name: delivery when the database lacks principals
+            ask_extra: '{{ verify_deliver_extra }}'
+
+        - name: Read the stand-in's calls and the database's state
+          ansible.builtin.import_tasks: tasks/calls.yml
+
+        - name: Read the database's state
+          ansible.builtin.import_tasks: tasks/pg.yml
+
+        - name: Look at the administrator file, the staged copy and the marker
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop:
+            - '{{ verify_admin_file }}'
+            - '{{ verify_staged }}'
+            - '{{ verify_state }}/migrate-{{ verify_digest_one }}'
+          register: control_plane_db_verify_principals_stats
+
+        - name: Assert the principals were added once, before the migration, with the administrator's URL on standard input only
+          ansible.builtin.assert:
+            that:
+              - control_plane_db_ask_result.rc == 0
+              - verify_adds | length == 1
+              - verify_migrates | length == 1
+              - verify_texts.index(verify_add_text) < verify_texts.index(verify_migrate_text)
+              - control_plane_db_verify_pg.principals == 'present'
+              - control_plane_db_verify_pg.principals_runs == 1
+              - verify_adds[0].stdin_is_admin_url
+              - "'-i' in verify_adds[0].argv"
+              - "'PORTAL_ADMIN_URL_FILE=/dev/stdin' in verify_adds[0].argv"
+              - "'ADMINSECRET-' not in (verify_texts | join(' '))"
+              - not control_plane_db_verify_principals_stats.results[0].stat.exists
+              - not control_plane_db_verify_principals_stats.results[1].stat.exists
+              - control_plane_db_verify_principals_stats.results[2].stat.exists
+            quiet: true
+            fail_msg: The delivery did not add the principals once before the migration, or the administrator's URL was in a file or an argument.
+
+        - name: Assert the principals run was given the migrator's staged copy alone, at the image user's mode, and no password file
+          ansible.builtin.assert:
+            that:
+              - verify_adds[0].mounts | length == 1
+              - verify_adds[0].mounts['/etc/branchleft/control-plane/provision/migrator-url'].mode == '0640'
+              - verify_adds[0].mounts['/etc/branchleft/control-plane/provision/migrator-url'].gid == 1000
+              - "'_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
+            quiet: true
+            fail_msg: The principals run was given a file it should not be, or the staged copy at the wrong mode.
+
+        - name: Request the same plain apply again
+          ansible.builtin.import_tasks: tasks/ask.yml
+          vars:
+            ask_name: delivery again for the same digest, after principals were added
+            ask_extra: '{{ verify_deliver_extra }}'
+
+        - name: Read the calls and the state after the second apply
+          ansible.builtin.import_tasks: tasks/calls.yml
+
+        - name: Read the database's state after the second apply
+          ansible.builtin.import_tasks: tasks/pg.yml
+
+        - name: Assert a second apply of the same digest ran nothing
+          ansible.builtin.assert:
+            that:
+              - control_plane_db_ask_result.rc == 0
+              - verify_adds | length == 1
+              - control_plane_db_verify_pg.principals_runs == 1
+            quiet: true
+            fail_msg: A second apply of the same digest added principals again.
+
+        - name: Take the marker away, as a new digest of an already complete database would have none
+          ansible.builtin.file:
+            path: '{{ verify_state }}/migrate-{{ verify_digest_one }}'
+            state: absent
+
+        - name: Request the apply when no principal is absent
+          ansible.builtin.import_tasks: tasks/ask.yml
+          vars:
+            ask_name: delivery when no principal is absent
+            ask_extra: '{{ verify_deliver_extra }}'
+
+        - name: Read the calls and the state when nothing was absent
+          ansible.builtin.import_tasks: tasks/calls.yml
+
+        - name: Read the database's state when nothing was absent
+          ansible.builtin.import_tasks: tasks/pg.yml
+
+        - name: Assert the program was asked and found nothing to add
+          ansible.builtin.assert:
+            that:
+              - control_plane_db_ask_result.rc == 0
+              - verify_adds | length == 2
+              - control_plane_db_verify_pg.principals == 'present'
+              - control_plane_db_verify_pg.principals_runs == 2
+              - verify_migrates | length == 2
+            quiet: true
+            fail_msg: A database that lacked nothing was not left as it was, or the migration did not follow.
+
+        - name: Start from a clean slate for an image that does not carry the principals mode
+          ansible.builtin.import_tasks: tasks/reset.yml
+
+        - name: Make the image answer that it lacks the principals mode
+          ansible.builtin.copy:
+            content: "no-principals-mode\n"
+            dest: /var/tmp/fake-docker/mode
+            mode: '0644'
+
+        - name: Request the plain apply
+          ansible.builtin.import_tasks: tasks/ask.yml
+          vars:
+            ask_name: delivery of an image without the principals mode
+            ask_extra: '{{ verify_deliver_extra }}'
+
+        - name: Read the calls
+          ansible.builtin.import_tasks: tasks/calls.yml
+
+        - name: Assert an image without the mode skipped the step and migrated as before
+          ansible.builtin.assert:
+            that:
+              - control_plane_db_ask_result.rc == 0
+              - verify_adds | length == 0
+              - verify_migrates | length == 1
+            quiet: true
+            fail_msg: An image without the principals mode was refused or was asked for it.
+
+        - name: Start from a clean slate for a principals run that is refused
+          ansible.builtin.import_tasks: tasks/reset.yml
+
+        - name: Make the principals program refuse
+          ansible.builtin.copy:
+            content: "principals-fail\n"
+            dest: /var/tmp/fake-docker/mode
+            mode: '0644'
+
+        - name: Request the plain apply
+          ansible.builtin.import_tasks: tasks/ask.yml
+          vars:
+            ask_name: delivery when the principals program refuses
+            ask_extra: '{{ verify_deliver_extra }}'
+
+        - name: Read the calls
+          ansible.builtin.import_tasks: tasks/calls.yml
+
+        - name: Look at the staged copy and the marker
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop:
+            - '{{ verify_staged }}'
+            - '{{ verify_state }}/migrate-{{ verify_digest_one }}'
+          register: control_plane_db_verify_principals_fail_stats
+
+        - name: Assert a refused principals run stopped the apply by name, before the migration, and left no staged copy and no marker
+          ansible.builtin.assert:
+            that:
+              - control_plane_db_ask_result.rc != 0
+              - (control_plane_db_ask_result.stdout ~ control_plane_db_ask_result.stderr) is search('names did not end clean')
+              - (control_plane_db_ask_result.stdout ~ control_plane_db_ask_result.stderr) is search('add-principals refused')
+              - verify_adds | length == 1
+              - verify_migrates | length == 0
+              - not control_plane_db_verify_principals_fail_stats.results[0].stat.exists
+              - not control_plane_db_verify_principals_fail_stats.results[1].stat.exists
+            quiet: true
+            fail_msg: A refused principals run did not stop the apply by name before the migration, or left a staged copy or a marker.
+
+        - name: Start from a clean slate for a db container that holds no administrator password
+          ansible.builtin.import_tasks: tasks/reset.yml
+
+        - name: Make the db container answer that it holds none
+          ansible.builtin.copy:
+            content: "no-admin-password\n"
+            dest: /var/tmp/fake-docker/mode
+            mode: '0644'
+
+        - name: Request the plain apply
+          ansible.builtin.import_tasks: tasks/ask.yml
+          vars:
+            ask_name: delivery when the db container has no administrator password
+            ask_extra: '{{ verify_deliver_extra }}'
+
+        - name: Read the calls
+          ansible.builtin.import_tasks: tasks/calls.yml
+
+        - name: Look at the staged copy and the marker
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop:
+            - '{{ verify_staged }}'
+            - '{{ verify_state }}/migrate-{{ verify_digest_one }}'
+          register: control_plane_db_verify_principals_nopw_stats
+
+        - name: Assert no program ran when the administrator's URL could not be made
+          ansible.builtin.assert:
+            that:
+              - control_plane_db_ask_result.rc != 0
+              - (control_plane_db_ask_result.stdout ~ control_plane_db_ask_result.stderr) is search("did not give its administrator's password")
+              - verify_adds | length == 0
+              - verify_migrates | length == 0
+              - not control_plane_db_verify_principals_nopw_stats.results[0].stat.exists
+              - not control_plane_db_verify_principals_nopw_stats.results[1].stat.exists
+            quiet: true
+            fail_msg: A missing administrator password did not stop the apply before any program ran, or left a staged copy or a marker.
+
     - name: The log holds no secret
       when: verify_sections | length == 0 or 'log' in verify_sections
       block:
