@@ -20,20 +20,26 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Protocol
 
 ROLE = Path(__file__).resolve().parent.parent.parent
 PROVISION = ROLE / "files" / "ghost-platform" / "demo-host" / "provision"
 
 
-def slot_ops() -> Any:
+class SlotOps(Protocol):
+    def remove_dir_contents(self, path: str) -> None: ...
+
+    def recreate_empty_dir(self, path: str) -> None: ...
+
+
+def slot_ops() -> SlotOps:
     """The vendored wrapper's real ops, imported from its own provision directory."""
     sys.path.insert(0, str(PROVISION))
     try:
-        import branchleft_slot
+        import branchleft_slot  # type: ignore[import-not-found]
     finally:
         sys.path.remove(str(PROVISION))
-    ops: Any = branchleft_slot.RealSlotOps()
+    ops: SlotOps = branchleft_slot.RealSlotOps()
     return ops
 
 
