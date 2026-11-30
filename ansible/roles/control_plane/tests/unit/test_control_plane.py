@@ -866,5 +866,52 @@ class ProvisioningApiTests(unittest.TestCase):
         self.assertIn("control_plane_provisioning_enabled", " ".join(_conditions(task)))
 
 
+INPUT_STAT = "Look at each provisioning API input file before its owner, group and mode are set"
+TENANT_WRITE = "Write the tenant credentials once, one line per tenant, root:1000 mode 0440"
+
+
+class FreshHostCheckModeTests(unittest.TestCase):
+    """On a fresh host, check mode writes no credential, so the attribute task skips an absent file.
+
+    The same rule the secret-file attribute task follows: a file the check run has not made is
+    skipped there, and a real run, where every file exists by then, sets it. Without the guard a
+    fresh host's check run fails with `file (...) is absent, cannot continue`.
+    """
+
+    def setUp(self) -> None:
+        self.names = [name for name, _ in task_lines(TASKS)]
+        self.by_name = {str(task.get("name")): task for task in _tasks()}
+
+    def test_each_input_file_is_looked_at_after_its_writes_and_before_its_attributes_are_set(
+        self,
+    ) -> None:
+        look = self.names.index(INPUT_STAT)
+        self.assertLess(self.names.index(TENANT_WRITE), look)
+        self.assertLess(look, self.names.index(SET_INPUT_ATTRIBUTES))
+        stat = self.by_name[INPUT_STAT]
+        self.assertEqual(_section(stat, "ansible.builtin.stat")["get_checksum"], False)
+        self.assertEqual(stat["loop"], "{{ control_plane_provisioning_input_files }}")
+
+    def test_the_attribute_task_reads_the_look_and_skips_an_absent_file_in_check_mode(self) -> None:
+        task = self.by_name[SET_INPUT_ATTRIBUTES]
+        self.assertEqual(task["loop"], "{{ control_plane_provisioning_input_stats.results }}")
+        environment = _expression_environment()
+        conditions = [environment.compile_expression(c) for c in _conditions(task)]
+
+        def runs(*, check_mode: bool, exists: bool, enabled: bool = True) -> bool:
+            context = {
+                "ansible_check_mode": check_mode,
+                "control_plane_provisioning_enabled": enabled,
+                "item": {"stat": {"exists": exists}},
+            }
+            return all(bool(condition(**context)) for condition in conditions)
+
+        self.assertFalse(runs(check_mode=True, exists=False), "fresh host, check mode")
+        self.assertTrue(runs(check_mode=True, exists=True), "existing file, check mode")
+        self.assertTrue(runs(check_mode=False, exists=True), "real run")
+        self.assertTrue(runs(check_mode=False, exists=False), "real run, file missing")
+        self.assertFalse(runs(check_mode=False, exists=True, enabled=False), "switch off")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -463,17 +463,32 @@
 # The credentials are made above; the role puts their owner, group and mode right on every run so a
 # file made as root alone is readable by the container user and never writable. Attributes only,
 # never content. Enabled alone: a host that has not enabled the API has none to set.
-- name: Set the owner, group and mode of the provisioning API's input files
-  ansible.builtin.file:
+# The stat comes first because check mode writes nothing: on a fresh host the credentials above are
+# still absent in a check run, so an absent file is skipped there, the same as the secret files
+# above. In a real run every file has been made by then, so an absent file fails here.
+- name: Look at each provisioning API input file before its owner, group and mode are set
+  ansible.builtin.stat:
     path: '{{ item.path }}'
-    state: file
-    owner: '{{ item.owner }}'
-    group: '{{ item.group }}'
-    mode: '{{ item.mode }}'
+    get_checksum: false
   loop: '{{ control_plane_provisioning_input_files }}'
+  register: control_plane_provisioning_input_stats
   loop_control:
     label: '{{ item.path }}'
   when: control_plane_provisioning_enabled | ansible.builtin.bool
+
+- name: Set the owner, group and mode of the provisioning API's input files
+  ansible.builtin.file:
+    path: '{{ item.item.path }}'
+    state: file
+    owner: '{{ item.item.owner }}'
+    group: '{{ item.item.group }}'
+    mode: '{{ item.item.mode }}'
+  loop: '{{ control_plane_provisioning_input_stats.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'
+  when:
+    - control_plane_provisioning_enabled | ansible.builtin.bool
+    - not ansible_check_mode or item.stat.exists
 
 # The register of demos and the seed are the repository's (files/provisioning/README.md): copied
 # on every enabled run, so a changed fixture lands and a second run changes nothing. Off, none.
