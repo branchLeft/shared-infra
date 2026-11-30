@@ -89,7 +89,7 @@ with another role: to bump them, change the pin below and nothing else.
 
 The pinned egress program denies the demo containers any connection they open and leaves the host
 its own egress. The host has no registry credential and needs no registry: its commit arrives by
-push and its images by the broker's signed load. A live read on 30 Nov (workspace#1280) found the
+push and its images by the broker's signed load. A live read on 30 Nov found the
 host's own route to `ghcr.io` and `raw.githubusercontent.com` open all the same, so this role
 closes it.
 
