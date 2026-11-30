@@ -195,7 +195,8 @@ class SpoolImageGate(unittest.TestCase):
     def test_a_plain_tag_beside_the_digest_is_accepted_and_only_the_digest_is_judged(self) -> None:
         tagged = f"gatefixture/probe:one@{DIGEST}"
         self.assertEqual(tool.pin_ref(f"IMAGE={tagged}\n"), (tagged, ""))
-        self.assertEqual(tool.compose_ref(f"services:\n  mail-spool:\n    image: '{tagged}'\n"), (tagged, ""))
+        compose = f"services:\n  mail-spool:\n    image: '{tagged}'\n"
+        self.assertEqual(tool.compose_ref(compose), (tagged, ""))
         listed = json.dumps([{"RepoDigests": [REF], "Id": "sha256:x"}])
         self.assertEqual(tool.judge(tagged, listed), "")
         other = json.dumps([{"RepoDigests": [f"gatefixture/probe@{OTHER_DIGEST}"]}])

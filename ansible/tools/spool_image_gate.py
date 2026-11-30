@@ -67,8 +67,8 @@ def compose_ref(text: str) -> tuple[str, str]:
 def pin_ref(text: str) -> tuple[str, str]:
     """The image the pin file names and an empty reason, or an empty image and the reason.
 
-    The file is exactly one `IMAGE=<name>[:<tag>]@sha256:<64 hex>` line, with or without its final line
-    break. The older `MAIL_SPOOL_IMAGE=` form is refused, as is anything else."""
+    The file is exactly one `IMAGE=<name>[:<tag>]@sha256:<64 hex>` line, with or without its
+    final line break. The older `MAIL_SPOOL_IMAGE=` form is refused, as is anything else."""
     line = text[:-1] if text.endswith("\n") else text
     if line.startswith(OLD_PIN_PREFIX):
         return "", "pin_old_form"
