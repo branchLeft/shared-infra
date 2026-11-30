@@ -4,7 +4,7 @@
 # The signed image push (the control plane sends the image to the host's broker, and the
 # broker's wrapper runs `docker load` on it) leaves the image on the host by its digest
 # alone: the archive is made with `docker save <digest>`, so the loaded image has no name.
-# The spool runs `name@sha256:<digest>` with pull_policy never, and that reference does not
+# The spool runs `name@sha256:<digest>` (or `name:tag@sha256:<digest>`) with pull_policy never, and that reference does not
 # resolve for an unnamed image (observed with a real Docker, containerd image store). This
 # step gives such an image the name part of the pin as a local tag, and nothing else: no
 # connection is made, whatever the name looks like, because `docker tag` is a local

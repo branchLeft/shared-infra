@@ -50,7 +50,15 @@ case $1 in
             digests="$digests${digests:+,}\"$line\""
           done < "$state/image-digests"
         else
-          case $3 in *@sha256:*) digests="\"$3\"" ;; esac
+          # Real docker lists a digest under the repository alone, never under a tag, so a
+          # name:tag@digest asked for lists name@digest.
+          case $3 in
+            *@sha256:*)
+              repo=${3%%@*}
+              repo=${repo%%:*}
+              digests="\"$repo@${3#*@}\""
+              ;;
+          esac
         fi
         count=$(sed -n 's/^count=//p' "$state/image-count" 2>/dev/null)
         count=${count:-1}

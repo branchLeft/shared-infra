@@ -1,1 +1,0 @@
-ansible/roles/demo1_egress_spool/files/ghost-platform/render-core/test/golden/mail-spool-compose.demo1.yml	CON-3	# a byte-for-byte copy of ghost-platform's golden, whose signed sender and host role take only name@sha256:digest; the digest alone fixes the image
