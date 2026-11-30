@@ -18,6 +18,7 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
+    CONTROL_PLANE_PROVISIONING_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     JUMP_HOSTS,
@@ -25,7 +26,6 @@ from check_enrolment import (
     MAIL_COLLECTOR_KEYS,
     OPTIONAL_OWNER_KEYS,
     OWNER_VARS_KEYS,
-    CONTROL_PLANE_PROVISIONING_KEY,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
     RING_CONTROLLER_TEXT_KEYS,
