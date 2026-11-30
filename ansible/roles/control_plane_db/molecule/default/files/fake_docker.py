@@ -70,6 +70,11 @@ PRINCIPALS_ADDED = [
     "no password held for the created logins: they were not smoke-tested",
     "portal principals complete",
 ]
+# The logins the principals program can be given a password file for, and the login each names.
+GIVABLE = {
+    "PORTAL_PROVISIONER_PASSWORD_FILE": "portal_provisioner_login",
+    "PORTAL_PROSPECT_PASSWORD_FILE": "portal_prospect_login",
+}
 PRINCIPALS_NONE = ["no principal is absent", "portal principals complete"]
 PROVISION_LINES = [
     "pre-check passed: no difference from the manifest",
@@ -165,18 +170,41 @@ def run_principals(mounts: dict[str, str], env: dict[str, str], stdin: str) -> i
         if read_input(mounts, env, name, stdin) is None:
             print(f"provision failed: {name}: cannot read the file", file=sys.stderr)
             return 1
-    if any(name.endswith("_PASSWORD_FILE") for name in env):
-        print("provision failed: a password file was named", file=sys.stderr)
+    # The program reads a password file for the two logins it can create, and for no other.
+    given = [name for name in env if name.endswith("_PASSWORD_FILE")]
+    if any(name not in GIVABLE for name in given):
+        print(
+            "provision failed: a password file was named for a login this mode does not make",
+            file=sys.stderr,
+        )
         return 1
+    for name in given:
+        if read_input(mounts, env, name) is None:
+            print(f"provision failed: {name}: cannot read the file", file=sys.stderr)
+            return 1
     if mode() == "principals-fail":
-        print("provision failed: add-principals refused: database portal is absent, not provisioned", file=sys.stderr)
+        print(
+            "provision failed: add-principals refused: database portal is absent, not provisioned",
+            file=sys.stderr,
+        )
         return 1
     state = pg_read()
     state["principals_runs"] = int(str(state.get("principals_runs", 0))) + 1
     absent = state.get("principals", "absent") == "absent"
     state["principals"] = "present"
+    if absent:
+        # The program creates both logins, each with the password in the file it was given, and the
+        # server then has them: the test reads which were given a file from this record.
+        state["new_logins"] = sorted(GIVABLE.values())
+        state["given"] = sorted(GIVABLE[name] for name in given)
+        # What each given file held, so the test can compare it with the credential the delivery kept.
+        state["given_passwords"] = {GIVABLE[name]: read_input(mounts, env, name) for name in given}
     pg_write(state)
-    print("\n".join(PRINCIPALS_ADDED if absent else PRINCIPALS_NONE))
+    lines = list(PRINCIPALS_ADDED) if absent else list(PRINCIPALS_NONE)
+    if absent:
+        for name in given:
+            lines.insert(-1, f"{GIVABLE[name]} created with the password it was given")
+    print("\n".join(lines))
     return 0
 
 
@@ -186,10 +214,19 @@ def run_program(
     """Answer the programs of the applications image."""
     behaviour = mode()
     if command[:2] == ["node", "-e"]:
-        wanted = "--add-principals" in command[2]
-        print("false" if behaviour == "no-flag" or (wanted and behaviour == "no-principals-mode") else "true")
+        wanted = (
+            "--add-principals" in command[2]
+            or "created with the password it was given" in command[2]
+        )
+        print(
+            "false"
+            if behaviour == "no-flag" or (wanted and behaviour == "no-principals-mode")
+            else "true"
+        )
         return 0
-    if command[:2] == ["node", "dist/provision/provisionMain.js"] and command[2:] == ["--add-principals"]:
+    if command[:2] == ["node", "dist/provision/provisionMain.js"] and command[2:] == [
+        "--add-principals"
+    ]:
         return run_principals(mounts, env, stdin)
     provisioning = command[:2] == ["node", "dist/provision/provisionMain.js"]
     if provisioning:
@@ -258,10 +295,16 @@ def run_psql(args: list[str]) -> int:
     server that echoes its statement would, to show that the module does not print it.
     """
     sql = sys.stdin.read()
-    login = args[-2]
+    login = args[-1] if args[-2] == "sh" else args[-2]
     state = pg_read()
     writes = state["writes"]
     assert isinstance(writes, list)  # noqa: S101 - the test's own state file
+    if "from pg_catalog.pg_roles where rolname" in sql:
+        # The exec the new-login module makes: `-i <db> sh -c <script> sh <login>`, one count back.
+        present = state.get("new_logins", [])
+        assert isinstance(present, list)  # noqa: S101 - the test's own state file
+        print(1 if args[-1] in present else 0)
+        return 0
     if "pg_catalog.pg_authid" in sql:
         verifier = state["verifier"]
         if verifier is not None:
@@ -317,7 +360,9 @@ def run_server_check(args: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
-    print("server_loaded_hba: the server reloaded after the rules file last changed, and the file parses")
+    print(
+        "server_loaded_hba: the server reloaded after the rules file last changed, and the file parses"
+    )
     return 0
 
 
@@ -354,7 +399,9 @@ def run_exec(args: list[str]) -> int:
         print("cat: /etc/postgresql-hba/pg_hba.conf: No such file or directory", file=sys.stderr)
         return 1
     if mode() == "stale-hba":
-        text = "".join(line for line in text.splitlines(keepends=True) if "portal_migrator_login" not in line)
+        text = "".join(
+            line for line in text.splitlines(keepends=True) if "portal_migrator_login" not in line
+        )
     sys.stdout.write(text)
     return 0
 

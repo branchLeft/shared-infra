@@ -1974,6 +1974,10 @@
         verify_credential: /etc/branchleft/control-plane/migrator-database-url
         verify_staged: /etc/branchleft/control-plane/provision/migrator-url
         verify_admin_file: /etc/branchleft/control-plane/provision/admin-url
+        verify_provisioner_credential: /etc/branchleft/control-plane/provisioner-database-url
+        verify_prospect_credential: /etc/branchleft/control-plane/prospect-database-url
+        verify_provisioner_staged: /etc/branchleft/control-plane/provision/provisioner-new-password
+        verify_prospect_staged: /etc/branchleft/control-plane/provision/prospect-new-password
         verify_texts: "{{ control_plane_db_verify_calls | map(attribute='argv') | map('join', ' ') | list }}"
         verify_add_text: "{{ verify_texts | select('search', '--add-principals') | first }}"
         verify_migrate_text: "{{ verify_texts | select('search', '--migrate-only') | first }}"
@@ -2023,15 +2027,67 @@
             quiet: true
             fail_msg: The delivery did not add the principals once before the migration, or the administrator's URL was in a file or an argument.
 
-        - name: Assert the principals run was given the migrator's staged copy alone, at the image user's mode, and no password file
+        - name: Assert the principals run was given the migrator's staged copy and the two new logins' staged passwords, each at the image user's mode
           ansible.builtin.assert:
             that:
-              - verify_adds[0].mounts | length == 1
+              - verify_adds[0].mounts | length == 3
               - verify_adds[0].mounts['/etc/branchleft/control-plane/provision/migrator-url'].mode == '0640'
               - verify_adds[0].mounts['/etc/branchleft/control-plane/provision/migrator-url'].gid == 1000
-              - "'_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
+              - verify_adds[0].mounts[verify_provisioner_staged].mode == '0640'
+              - verify_adds[0].mounts[verify_provisioner_staged].gid == 1000
+              - verify_adds[0].mounts[verify_provisioner_staged].uid == 0
+              - verify_adds[0].mounts[verify_prospect_staged].mode == '0640'
+              - verify_adds[0].mounts[verify_prospect_staged].gid == 1000
+              - "'PORTAL_PROVISIONER_PASSWORD_FILE=/provision/provisioner-new-password' in verify_adds[0].argv"
+              - "'PORTAL_PROSPECT_PASSWORD_FILE=/provision/prospect-new-password' in verify_adds[0].argv"
+              - "'PORTAL_TENANT_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
+              - "'PORTAL_OWNER_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
+              - "'PORTAL_MIGRATOR_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
+              - control_plane_db_verify_pg.given == ['portal_prospect_login', 'portal_provisioner_login']
             quiet: true
-            fail_msg: The principals run was given a file it should not be, or the staged copy at the wrong mode.
+            fail_msg: The principals run was given a file it should not be, was not given a new login's password, or a staged file was at the wrong mode.
+
+        - name: Look at the credentials the delivery kept for the new logins and the staged passwords it took off the disk
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop:
+            - '{{ verify_provisioner_credential }}'
+            - '{{ verify_prospect_credential }}'
+            - '{{ verify_provisioner_staged }}'
+            - '{{ verify_prospect_staged }}'
+          register: control_plane_db_verify_new_login_stats
+
+        - name: Read the credentials kept for the new logins
+          ansible.builtin.slurp:
+            src: '{{ item }}'
+          loop:
+            - '{{ verify_provisioner_credential }}'
+            - '{{ verify_prospect_credential }}'
+          register: control_plane_db_verify_new_login_reads
+          no_log: true
+
+        - name: Assert each new login's credential is root-only, names that login, and holds the password the program was given
+          ansible.builtin.assert:
+            that:
+              - control_plane_db_verify_new_login_stats.results[0].stat.exists
+              - control_plane_db_verify_new_login_stats.results[0].stat.mode == '0600'
+              - control_plane_db_verify_new_login_stats.results[0].stat.pw_name == 'root'
+              - control_plane_db_verify_new_login_stats.results[1].stat.mode == '0600'
+              - control_plane_db_verify_new_login_stats.results[1].stat.pw_name == 'root'
+              - not control_plane_db_verify_new_login_stats.results[2].stat.exists
+              - not control_plane_db_verify_new_login_stats.results[3].stat.exists
+              - (control_plane_db_verify_new_login_reads.results[0].content | b64decode) == verify_provisioner_url
+              - (control_plane_db_verify_new_login_reads.results[1].content | b64decode) == verify_prospect_url
+              - control_plane_db_verify_pg.given_passwords.portal_provisioner_login | length >= 24
+            quiet: true
+            fail_msg: >-
+              A new login's credential was not kept root-only, does not hold the password the program was given,
+              or a staged password was left on the disk.
+          vars:
+            verify_given: '{{ control_plane_db_verify_pg.given_passwords }}'
+            verify_provisioner_url: 'postgres://portal_provisioner_login:{{ verify_given.portal_provisioner_login }}@db:5432/portal{{ "\n" }}'
+            verify_prospect_url: 'postgres://portal_prospect_login:{{ verify_given.portal_prospect_login }}@db:5432/portal{{ "\n" }}'
+          no_log: true
 
         - name: Request the same plain apply again
           ansible.builtin.import_tasks: tasks/ask.yml
@@ -2071,7 +2127,16 @@
         - name: Read the database's state when nothing was absent
           ansible.builtin.import_tasks: tasks/pg.yml
 
-        - name: Assert the program was asked and found nothing to add
+        - name: Read the credentials after the apply that found no login absent
+          ansible.builtin.slurp:
+            src: '{{ item }}'
+          loop:
+            - '{{ verify_provisioner_credential }}'
+            - '{{ verify_prospect_credential }}'
+          register: control_plane_db_verify_new_login_again
+          no_log: true
+
+        - name: Assert the program was asked and found nothing to add, and no login was given a password or a new credential
           ansible.builtin.assert:
             that:
               - control_plane_db_ask_result.rc == 0
@@ -2079,8 +2144,13 @@
               - control_plane_db_verify_pg.principals == 'present'
               - control_plane_db_verify_pg.principals_runs == 2
               - verify_migrates | length == 2
+              - verify_adds[1].mounts | length == 1
+              - "'_PASSWORD_FILE' not in (verify_adds[1].argv | join(' '))"
+              - control_plane_db_verify_new_login_again.results[0].content == control_plane_db_verify_new_login_reads.results[0].content
+              - control_plane_db_verify_new_login_again.results[1].content == control_plane_db_verify_new_login_reads.results[1].content
             quiet: true
-            fail_msg: A database that lacked nothing was not left as it was, or the migration did not follow.
+            fail_msg: A database that lacked nothing was not left as it was, a login that existed was given a password, or its credential was made again.
+          no_log: true
 
         - name: Start from a clean slate for an image that does not carry the principals mode
           ansible.builtin.import_tasks: tasks/reset.yml
@@ -2133,6 +2203,8 @@
           loop:
             - '{{ verify_staged }}'
             - '{{ verify_state }}/migrate-{{ verify_digest_one }}'
+            - '{{ verify_provisioner_staged }}'
+            - '{{ verify_provisioner_credential }}'
           register: control_plane_db_verify_principals_fail_stats
 
         - name: Assert a refused principals run stopped the apply by name, before the migration, and left no staged copy and no marker
@@ -2145,8 +2217,12 @@
               - verify_migrates | length == 0
               - not control_plane_db_verify_principals_fail_stats.results[0].stat.exists
               - not control_plane_db_verify_principals_fail_stats.results[1].stat.exists
+              - not control_plane_db_verify_principals_fail_stats.results[2].stat.exists
+              - control_plane_db_verify_principals_fail_stats.results[3].stat.exists
             quiet: true
-            fail_msg: A refused principals run did not stop the apply by name before the migration, or left a staged copy or a marker.
+            fail_msg: >-
+              A refused principals run did not stop the apply by name before the migration, left a staged copy
+              or a marker, or lost the credential kept for a retry.
 
         - name: Start from a clean slate for a db container that holds no administrator password
           ansible.builtin.import_tasks: tasks/reset.yml

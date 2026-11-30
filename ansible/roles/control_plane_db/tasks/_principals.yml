@@ -4,8 +4,9 @@
 # role and refuses when one is absent, and the portal database of a host provisioned before the provisioner
 # or prospect principals existed lacks them. The image's own --add-principals mode creates what is absent,
 # gives it what the manifest grants on what already exists, and applies the pending migrations. It reads the
-# administrator's URL and the migrator's URL and no password file, and with nothing absent it writes nothing.
-# The role carries no SQL and no list of principals: the program holds the manifest.
+# administrator's URL and the migrator's URL and, for the two logins it can create, an optional password file,
+# and with nothing absent it writes nothing. The role carries no SQL on principals and no list of them but the
+# two logins whose credentials it keeps (vars/main.yml): the program holds the manifest.
 #
 # The administrator's URL is built by the module from the db container's own environment and given to the
 # program on standard input. It is never a file, an argument, an environment variable or a variable of this play.
@@ -17,7 +18,7 @@
 - name: Look for the principals mode in the image
   ansible.builtin.import_tasks: _image.yml
   vars:
-    control_plane_db_image_needle: '--add-principals'
+    control_plane_db_image_needle: 'created with the password it was given'
     control_plane_db_image_optional: true
 
 - name: Add the principals the image's manifest names and the database lacks
@@ -38,6 +39,53 @@
           - '{{ control_plane_db_network }}'
       changed_when: false
 
+    # A login the database lacks is created with a password the delivery keeps, so no login this step makes is
+    # one no one holds. The module asks the server first: a login that exists is not touched, no file is made
+    # for it and nothing of it is mounted, so a password the program was never going to set is never staged.
+    - name: Keep the credential of each login the database lacks and stage its password for the program
+      control_plane_db_new_login:
+        container: '{{ control_plane_db_hba_container }}'
+        database: '{{ control_plane_db_database_name }}'
+        login: '{{ item.login }}'
+        host: '{{ control_plane_db_database_host }}'
+        credential_file: '{{ item.credential }}'
+        owner: root
+        group: root
+        mode: '0600'
+        staged_file: '{{ item.staged }}'
+        staged_owner: '{{ control_plane_db_input_owner }}'
+        staged_group: '{{ control_plane_db_input_gid }}'
+        staged_mode: '{{ control_plane_db_input_mode }}'
+      loop: '{{ control_plane_db_new_logins }}'
+      loop_control:
+        label: '{{ item.login }}'
+      register: control_plane_db_new_login_results
+      failed_when: false
+      no_log: true
+
+    - name: Refuse a login whose credential could not be kept
+      ansible.builtin.assert:
+        that:
+          - control_plane_db_new_login_results.results | selectattr('msg', 'defined') | list | length == 0
+          - control_plane_db_new_login_results.results | selectattr('absent', 'defined') | list | length == control_plane_db_new_logins | length
+        quiet: true
+        fail_msg: >-
+          REFUSED: the credential of a login the database lacks could not be kept:
+          {{ control_plane_db_new_login_results.results | selectattr('msg', 'defined') | map(attribute='msg') | map('truncate', 300) | list }}
+
+    # Only the logins the server lacked are mounted and named; the program uses a password file for a login
+    # it creates and for no other.
+    - name: Work out which password files the program is given
+      ansible.builtin.set_fact:
+        control_plane_db_new_login_args: >-
+          {%- set out = [] -%}
+          {%- for r in control_plane_db_new_login_results.results if r.absent | default(false) -%}
+          {%- set inside = '/provision/' ~ r.item.staged_name -%}
+          {%- set _ = out.extend(['-v', r.item.staged ~ ':' ~ inside ~ ':ro', '-e', r.item.env ~ '=' ~ inside]) -%}
+          {%- endfor -%}
+          {{ out }}
+      no_log: true
+
     - name: Run the principals mode with the administrator's URL on its standard input
       control_plane_db_admin_run:
         container: '{{ control_plane_db_hba_container }}'
@@ -46,6 +94,7 @@
           {{ ['docker', 'run', '--rm', '-i', '--label', 'branchleft.task=portal-add-principals',
               '--network', control_plane_db_network]
              + control_plane_db_container_limits
+             + control_plane_db_new_login_args
              + ['-w', '/app/portal/data',
                 '-v', control_plane_db_migrator_url_file ~ ':/provision/' ~ control_plane_db_migrator_url_name ~ ':ro',
                 '-e', 'PORTAL_ADMIN_URL_FILE=/dev/stdin',

@@ -86,6 +86,24 @@ control_plane_db_provisioner_login: portal_provisioner_login
 # as it. The program's manifest is its single home; the role holds the name only, to look for
 # its rule in the access file, and the program refuses a URL that does not name it.
 control_plane_db_migrator_login: portal_migrator_login
+# The two logins the principals mode creates when a host's database lacks them (_principals.yml), each
+# with the credential the delivery keeps (control_plane_db_new_login): a connection URL, root:root 0600,
+# in the configuration directory, and never mounted into a container. The password is staged for the
+# program under the name below, in the input directory but not at the full provision's own names, so a
+# delivery never touches a file the owner placed for a provision. Nothing deployed connects as either login
+# yet; the credential exists so that the first thing that does need none of the owner's hands.
+control_plane_db_prospect_login: portal_prospect_login
+control_plane_db_new_logins:
+  - login: '{{ control_plane_db_provisioner_login }}'
+    credential: '{{ control_plane_db_config_dir }}/provisioner-database-url'
+    staged_name: provisioner-new-password
+    staged: '{{ control_plane_db_input_dir }}/provisioner-new-password'
+    env: PORTAL_PROVISIONER_PASSWORD_FILE
+  - login: '{{ control_plane_db_prospect_login }}'
+    credential: '{{ control_plane_db_config_dir }}/prospect-database-url'
+    staged_name: prospect-new-password
+    staged: '{{ control_plane_db_input_dir }}/prospect-new-password'
+    env: PORTAL_PROSPECT_PASSWORD_FILE
 control_plane_db_database_host: db
 control_plane_db_database_name: portal
 

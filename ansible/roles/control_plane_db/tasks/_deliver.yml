@@ -186,6 +186,14 @@
                 path: '{{ control_plane_db_migrator_url_file }}'
                 state: absent
 
+            - name: Remove the staged passwords of the logins the principals mode may have created, on every way out
+              ansible.builtin.file:
+                path: '{{ item.staged }}'
+                state: absent
+              loop: '{{ control_plane_db_new_logins }}'
+              loop_control:
+                label: '{{ item.staged_name }}'
+
         # A plan reads the server and the file but starts no container, so it cannot know whether the
         # migrations are pending. It says that this image's would be applied, which the apply then does
         # or finds already done, and never reports a change on a host whose marker exists.
