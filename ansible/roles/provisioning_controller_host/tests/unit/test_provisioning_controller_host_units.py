@@ -579,7 +579,7 @@ class RegisterTests(unittest.TestCase):
 
     def test_it_is_the_private_demo_tenant_with_nothing_public(self) -> None:
         entry = self.entry()
-        self.assertEqual(entry["tenantId"], "demo-tenant")
+        self.assertEqual(entry["tenantId"], "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61")
         self.assertEqual(entry["appHostSlot"], "demo-tenant")
         self.assertEqual(entry["hostnames"], [])
         self.assertIs(entry["mail"], False)

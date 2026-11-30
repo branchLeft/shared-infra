@@ -759,11 +759,24 @@ class ProvisioningApiTests(unittest.TestCase):
         made = {entry["path"]: entry for entry in _vars_entries("control_plane_host_dirs")}
         mounted = {host: container for container, host in self._mounts("provisioning").items()}
         environment = self.services["provisioning"]["environment"]
+        # The owner places the two credentials; the register and the seed are delivered by the role.
         wanted = {
             environment["PROVISIONING_OWNER_CREDENTIAL_FILE"],
             environment["PROVISIONING_TENANT_CREDENTIALS_FILE"],
-            environment["PROVISIONING_DEMOS_FILE"],
         }
+        delivered = set()
+        for entry in _vars_entries("control_plane_provisioning_delivered_files"):
+            directory = entry["path"].rsplit("/", 1)[0]
+            self.assertIn(directory, made, entry["path"])
+            self.assertIn(directory, mounted, entry["path"])
+            delivered.add(mounted[directory] + "/" + entry["path"].rsplit("/", 1)[1])
+        self.assertEqual(
+            delivered,
+            {
+                environment["PROVISIONING_DEMOS_FILE"],
+                environment["PROVISIONING_DEMOS_FILE"].rsplit("/", 1)[0] + "/seed.json",
+            },
+        )
         placed = {}
         for entry in _vars_entries("control_plane_provisioning_input_files"):
             directory = entry["path"].rsplit("/", 1)[0]
