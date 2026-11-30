@@ -146,16 +146,20 @@ service is never asked to start it.
 
 - **Off (the default).** The role writes `.env` with `PROVISIONING_SCALE=0`. The portal and the
   console read empty provisioning variables and show no demo, request or approval screen.
-- **On.** Before it writes anything the role refuses, naming the path or the input and never a
-  value, unless both files the owner places exist and are not empty
-  (`control_plane[provisioning-input-missing]`) and `control_plane_app_image` was given
-  (`control_plane[provisioning-image-missing]`): the tenants' credentials
-  (`/etc/branchleft/control-plane/provisioning/tenant/credentials`, lines of `<tenant uuid>=<credential>`)
-  and the owner's (`.../owner/credential`). The role never makes, reads or prints one: where a secret
-  comes from is the owner's decision. Each run sets the two files' owner, group and mode (`root:1000 0440`)
-  and nothing else about them. It then delivers the register of demos and the seed of the test
-  tenant from `files/provisioning/` (`root:root 0644`), so the owner places no register. It then writes `.env` with `PROVISIONING_SCALE=1` and the five
-  variables the portal and the console read.
+- **On.** Before it writes anything the role refuses, naming the input and never a value, unless
+  `control_plane_app_image` was given (`control_plane[provisioning-image-missing]`): the image the
+  stack runs may predate the service. It then makes the two credentials on the host when their
+  files are absent, and never rewrites a file that exists: the owner's (`.../owner/credential`, one
+  value) and the tenants' (`.../tenant/credentials`, one line `<tenant uuid>=<value>` per tenant in
+  `files/provisioning/demos.json`, today the one test tenant). Each value is `openssl rand -hex 32`,
+  generated with `no_log` and printed nowhere. Nobody types, places or holds either value, so there
+  is no Proton Pass entry for them; the credential register records them as made by the apply. Each
+  run sets the two files' owner, group and mode (`root:1000 0440`) and nothing else about them. A
+  second apply changes nothing for them. Rotation is deleting the file and applying again (the stack
+  restarts in the same apply); a tenant added to `demos.json` later needs its line added by the same
+  rotation, since an existing file is never rewritten. The role then delivers the register of demos
+  and the seed of the test tenant from `files/provisioning/` (`root:root 0644`), and writes `.env`
+  with `PROVISIONING_SCALE=1` and the five variables the portal and the console read.
 - **Who sees which file.** Each file is in a directory of its own, and a mount is a directory: the
   portal is mounted the tenants' directory alone, the console the owner's alone, and the service all
   three plus its own state directory (`/var/lib/branchleft/control-plane/provisioning`, `1000:1000 0700`).

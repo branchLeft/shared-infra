@@ -1652,6 +1652,7 @@ class Sabotage(unittest.TestCase):
                     "ci_step_login_key",
                     "control_plane_app_image",
                     "control_plane_db_apps_image",
+                    CONTROL_PLANE_PROVISIONING_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1794,17 +1795,24 @@ class Sabotage(unittest.TestCase):
     # check that refused the key would not pass for a strict one.
     def test_r10_ops1_provisioning_switch_is_an_optional_bool_on_ops1_alone(self) -> None:
         self.assertEqual(check(self.root), [])
-        self.assertNotIn(CONTROL_PLANE_PROVISIONING_KEY, self._ops1_keys())
+        self.assertIn(CONTROL_PLANE_PROVISIONING_KEY, self._ops1_keys())
         for value in ("true", "false"):
             with self.subTest(value=value):
                 self._reset()
                 self._edit(
                     "owner_vars/ops1.yml",
-                    "ring_controller_host_bundle_url: ''\n",
-                    "ring_controller_host_bundle_url: ''\n"
+                    f"{CONTROL_PLANE_PROVISIONING_KEY}: true\n",
                     f"{CONTROL_PLANE_PROVISIONING_KEY}: {value}\n",
                 )
                 self.assertEqual(check(self.root), [])
+        with self.subTest(absent=True):
+            self._reset()
+            self._edit(
+                "owner_vars/ops1.yml",
+                f"{CONTROL_PLANE_PROVISIONING_KEY}: true\n",
+                "",
+            )
+            self.assertEqual(check(self.root), [])
         for host in ("edge1", "edget"):
             with self.subTest(host=host):
                 self._reset()

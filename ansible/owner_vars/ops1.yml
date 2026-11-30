@@ -44,6 +44,10 @@ pull_trigger_steps:
 control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:be99feeb8264c6301acafbc1054db849519cb7982e5dafb66efb8828652c02fb'
 control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:be99feeb8264c6301acafbc1054db849519cb7982e5dafb66efb8828652c02fb'
 #
+# The provisioning API's switch (ws#4526). true runs the API on the pinned image above (PROVISIONING_SCALE=1);
+# the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
+control_plane_provisioning_enabled: true
+#
 # The step account's route (the ci_step_login role). ci_step_login_key is the public half of the
 # step key the owner's deployment environment holds the private half of; the host keeps it as the
 # one key of the step account, restricted to the trigger program in step mode. ci_step_login_from
