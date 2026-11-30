@@ -59,10 +59,46 @@ keeps its credential root-only". There is no step for the owner, ever. A plain a
    one that is a member of another role, is refused and never altered. The administrator's SQL runs with the search
    path pinned to the catalogs, because the login owns the database it runs in.
 4. It stages a copy of that file where the image's user can read it (`provision/migrator-url`, root, group 1000,
-   0640), runs the migrate step's own tasks on it, and removes the copy on every way out. The credential file itself
-   is never mounted into a container.
+   0640), then, when the image carries the mode, brings the database up to the principals the image's manifest names
+   (`tasks/_principals.yml`, below), runs the migrate step's own tasks on the copy, and removes the copy on every way
+   out. The credential file itself is never mounted into a container.
 5. A plan (check mode) reads the server and the file, changes neither, and reports that the migrations would be
    applied.
+
+### Principals the database lacks
+
+The image's `--migrate-only` mode creates no role, and refuses when a principal its manifest names is absent. A
+database provisioned before the provisioner or prospect principals existed lacks them, and the full `provision`
+needs every login's password and rotates the passwords the running applications hold, so it cannot be the
+delivery's. So, between staging the copy and the migration, the delivery runs the image's own `--add-principals`
+mode (`tasks/_principals.yml`), which creates every principal the manifest names and the server lacks, gives it what
+the manifest grants on what exists, and applies the pending migrations. The role holds no list of principals and no
+SQL: the program holds the manifest, and with none absent it reads and writes nothing.
+
+- The program needs the administrator's connection URL. The module `control_plane_db_admin_run` reads the
+  administrator's password from the `db` container's own environment (the same `POSTGRES_PASSWORD` the login module
+  uses), builds the URL in memory and gives it to the program on standard input (`PORTAL_ADMIN_URL_FILE=/dev/stdin`).
+  The URL is never a file, an argument, an environment variable or a variable of the play, and is removed from what the
+  program printed. The migrator's URL is the staged copy, mounted read-only like the migrate step's.
+- A login the program creates has a password the delivery holds. Before the program runs, the module
+  `control_plane_db_new_login` asks the server (as the administrator, through the `db` container, the same way)
+  whether each of the two logins the mode can add, `portal_provisioner_login` and `portal_prospect_login`, exists. For a
+  login that does not, it makes a password, keeps it in a connection URL file (`provisioner-database-url`,
+  `prospect-database-url`: root:root 0600, in the configuration directory, never mounted into a container) and stages
+  the password as the file the program is told about (`provision/provisioner-new-password`,
+  `provision/prospect-new-password`: root, group 1000, 0640, not the names a full provision reads, and removed on every
+  way out). The program creates the login with that password. A login that exists is not touched: its password is not
+  read, set, rotated or replaced, no file is made for it, nothing of it is mounted, and a credential file that
+  exists is left as it is. A credential file that names the login and is well formed while the login is still absent
+  (a run that stopped before the program created it) keeps its password, so a retry never makes a second one.
+  Nothing deployed connects as either login today (the provisioning controller on ops1 holds HTTP credentials
+  only, and the lifecycle worker that would use the provisioner login is not built; the access rules admit the
+  prospect login to nothing); the credential is kept so that the first thing that does need none of the owner's
+  hands.
+- A run that does not end clean (the program's refusal, or a `db` container with no password) stops the apply by
+  name before the migration, leaves no staged copy and no marker, and the stack is not moved.
+- An image that predates the mode skips the step (the image check is optional here), and the migration then refuses by
+  name as before. The marker is the migration's, so the step runs once per digest.
 
 Applied migrations cannot be rolled back. The control C11 below does not apply to this one login, by that
 ruling: the host holds a standing, root-only credential of the schema-owning login.
@@ -109,14 +145,15 @@ reached. The role holds no SQL; the grants are the applications image's closed m
 (`portal/data/provision/manifest.ts` in the Ghost platform repository), which the program
 checks before and after it acts and refuses to repair.
 
-| Login                      | What it can do                                                                                                                             | Defined by                                                                                    | Reached how                                                                                                                                                                               |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `postgres` (administrator) | Everything. `provision` runs as it for the steps that need a superuser (creating roles and the database); `migrate` does not.              | The `db` image's first start                                                                  | `admin-url`, owner-placed, read by one container, removed on every exit; `pg_hba.conf`: three databases                                                                                   |
-| `zitadel`                  | Owns its own database and runs the sign-in service's own setup migrations there (so it holds DDL there).                                   | The sign-in service's `init` phase, run once by the owner                                     | The stack network; `pg_hba.conf`: its own database only                                                                                                                                   |
-| `portal_tenant_login`      | Member of `portal_tenant` alone: the tenant portal's access; no BYPASSRLS; nothing beyond the manifest.                                    | The program's manifest, created by `provision`                                                | The tenant portal's URL file; `pg_hba.conf`: `portal` only                                                                                                                                |
-| `portal_owner_login`       | Member of `portal_owner` alone: the operator console's access; the role (not the login) with BYPASSRLS.                                    | The program's manifest, created by `provision`                                                | The console's URL file; `pg_hba.conf`: `portal` only                                                                                                                                      |
-| `portal_provisioner_login` | Member of `portal_provisioner` alone: INSERT and SELECT on the demo-state and hostname-register tables only.                               | The program's manifest, created by `provision`                                                | No URL file; provisioning connects as it once; `pg_hba.conf`: `portal` only                                                                                                               |
-| `portal_migrator_login`    | Not a superuser, no BYPASSRLS. Owns the `portal` database and its objects: applies migrations and the manifest's grants, and nothing else. | The delivery's module `control_plane_db_login`, or the program's manifest through `provision` | `migrator-database-url`, root:root 0600, made by the delivery and staged as `migrator-url` for each migration then removed; `provision` connects as it once; `pg_hba.conf`: `portal` only |
+| Login                      | What it can do                                                                                                                             | Defined by                                                                                                    | Reached how                                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `postgres` (administrator) | Everything. `provision` runs as it for the steps that need a superuser (creating roles and the database); `migrate` does not.              | The `db` image's first start                                                                                  | `admin-url`, owner-placed, read by one container, removed on every exit; `pg_hba.conf`: three databases                                                                                   |
+| `zitadel`                  | Owns its own database and runs the sign-in service's own setup migrations there (so it holds DDL there).                                   | The sign-in service's `init` phase, run once by the owner                                                     | The stack network; `pg_hba.conf`: its own database only                                                                                                                                   |
+| `portal_tenant_login`      | Member of `portal_tenant` alone: the tenant portal's access; no BYPASSRLS; nothing beyond the manifest.                                    | The program's manifest, created by `provision`                                                                | The tenant portal's URL file; `pg_hba.conf`: `portal` only                                                                                                                                |
+| `portal_owner_login`       | Member of `portal_owner` alone: the operator console's access; the role (not the login) with BYPASSRLS.                                    | The program's manifest, created by `provision`                                                                | The console's URL file; `pg_hba.conf`: `portal` only                                                                                                                                      |
+| `portal_provisioner_login` | Member of `portal_provisioner` alone: INSERT and SELECT on the demo-state and hostname-register tables only.                               | The program's manifest, created by `provision`, or by the delivery's principals step with a password it keeps | `provisioner-database-url` when the delivery created it, else none; provisioning connects as it once; `pg_hba.conf`: `portal` only                                                        |
+| `portal_prospect_login`    | Member of `portal_prospect` alone: INSERT and a column-limited SELECT on the demo-request tables only.                                     | The program's manifest, created by the delivery's principals step on a database that lacked it                | `prospect-database-url`, root:root 0600, kept by the delivery; `pg_hba.conf` admits it to nothing until the front door that uses it is built                                              |
+| `portal_migrator_login`    | Not a superuser, no BYPASSRLS. Owns the `portal` database and its objects: applies migrations and the manifest's grants, and nothing else. | The delivery's module `control_plane_db_login`, or the program's manifest through `provision`                 | `migrator-database-url`, root:root 0600, made by the delivery and staged as `migrator-url` for each migration then removed; `provision` connects as it once; `pg_hba.conf`: `portal` only |
 
 The migration role is the migration login, `portal_migrator_login`, and not the administrator.
 `migrate` is given its URL alone (`migrator-url`): the administrator's file is neither checked,
@@ -263,6 +300,11 @@ those edits.
 | C35 the administrator's SQL in the login's database resolves names in the catalogs first, so an object the login plants cannot make it a superuser                                                                                            | drop the `PGOPTIONS` search path from `CONTAINER_SHELL`                                         | unit test, real-server test                                            |
 | C36 an existing login of the name that is a member of another role is refused, never altered                                                                                                                                                  | drop the membership refusal in `decide`                                                         | unit tests, real-server test                                           |
 | C37 a pin of `control_plane_app_image` that differs from the migration image refuses before the stack moves                                                                                                                                   | drop the mismatch assert at the top of `main.yml`'s delivery                                    | `delivery` of another image section, unit test                         |
+| C38 the principals the manifest names are added before the migration, once per digest, and only by an image that carries the mode                                                                                                             | move `_principals.yml` after the migrate import in `_deliver.yml`, or drop its image-mode check | `delivery_principals` section, unit test                               |
+| C39 the administrator's URL is on the program's standard input and in no file, argument, environment variable or variable                                                                                                                     | give the program an admin-URL file or put the URL in an `-e`                                    | `delivery_principals` section, unit tests (task and module)            |
+| C40 a principals run that does not end clean stops the apply before the migration and leaves no staged copy and no marker                                                                                                                     | drop the exit and line assertion after the run                                                  | `delivery_principals` section, unit test                               |
+| C41 a login the server has is never given a password, a credential file or a mount by the principals step; one it lacks gets a kept credential, root-only, made once and never regenerated                                                    | ask no question first and make the file for every login, or regenerate a file that exists       | `delivery_principals` section, unit tests (module and task)            |
+| C42 the passwords staged for the program are removed on every way out, and are not at the names a full provision reads                                                                                                                        | drop the removal from the `always` of `_deliver.yml`, or stage at `provisioner-password`        | `delivery_principals` section, unit test                               |
 
 ## What the owner does
 
@@ -423,9 +465,12 @@ are in the pull_trigger README, "Step requests".
 - **Applied migrations cannot be rolled back.** The delivery runs them before the stack is moved onto the
   image, once per digest. A migration that fails stops the apply and leaves no marker, and the next apply runs it
   again.
-- **The delivery cannot run on a database that was never provisioned.** The image's `--migrate-only` needs the
-  principals the manifest names, and refuses to repair. A host whose `portal` database lacks them stops by name
-  at the migration, and the full `provision` stays a step.
+- **The delivery cannot run on a database that was never provisioned.** The principals step adds principals to a
+  database that is already initialised (and whose migration login exists, since its password is the one the run is
+  given); a database that is absent or created empty stops by name, and the first full `provision` stays a step.
+- **The logins the principals step creates are not smoke-tested.** No one holds their passwords, so the program
+  cannot connect as them; their grants are checked against the manifest, and the other-database refusal is probed
+  with the password the run made.
 - **A database not yet on the delivered access rules stops the apply.** The `control_plane` role runs after
   this one and delivers them, so while the rules are stale this role refuses before the stack moves, and the
   refusal names the route that exists: a PR removing `control_plane_app_image` from `owner_vars/ops1.yml`.
