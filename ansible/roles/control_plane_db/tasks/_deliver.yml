@@ -167,6 +167,12 @@
               no_log: true
               diff: false
 
+            # An image whose manifest names principals the database lacks (a host provisioned before they
+            # existed) is brought up to them first, with the administrator's URL given on standard input;
+            # an image without the mode skips it. See _principals.yml.
+            - name: Bring the database up to the principals the image's manifest names
+              ansible.builtin.import_tasks: _principals.yml
+
             # The migrate step's own tasks: its guard, its input check, the image check, the program, the
             # output check and the marker. The step's second key is given by this import: a delivery is
             # the owner's ruling, not a request that was typed.
@@ -179,6 +185,14 @@
               ansible.builtin.file:
                 path: '{{ control_plane_db_migrator_url_file }}'
                 state: absent
+
+            - name: Remove the staged passwords of the logins the principals mode may have created, on every way out
+              ansible.builtin.file:
+                path: '{{ item.staged }}'
+                state: absent
+              loop: '{{ control_plane_db_new_logins }}'
+              loop_control:
+                label: '{{ item.staged_name }}'
 
         # A plan reads the server and the file but starts no container, so it cannot know whether the
         # migrations are pending. It says that this image's would be applied, which the apply then does

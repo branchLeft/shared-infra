@@ -1007,10 +1007,17 @@ class DeliveryTests(unittest.TestCase):
             for t in _deliver_tasks()
             if "always" in t and "Remove the staged copy" in str(t["always"])
         )
-        (removal,) = cast(list[Task], block["always"])
+        removal, passwords = cast(list[Task], block["always"])
+        # Unconditional: a condition could skip it on the way out that matters.
+        self.assertNotIn("when", passwords)
+        self.assertNotIn("ignore_errors", passwords)
         removal_file = cast(dict[str, str], removal["ansible.builtin.file"])
         self.assertEqual(removal_file["state"], "absent")
         self.assertEqual(removal_file["path"], "{{ control_plane_db_migrator_url_file }}")
+        # And the passwords staged for the logins the principals mode may create.
+        passwords_file = cast(dict[str, str], passwords["ansible.builtin.file"])
+        self.assertEqual(passwords_file["state"], "absent")
+        self.assertEqual(passwords_file["path"], "{{ item.staged }}")
 
     def test_only_the_delivery_supplies_the_steps_second_key_and_only_as_migrate(self) -> None:
         importing = [
@@ -1158,6 +1165,159 @@ class DeliveryTests(unittest.TestCase):
         deployed = owner.get("control_plane_app_image")
         if deployed:
             self.assertEqual(deployed, owner["control_plane_db_apps_image"])
+
+
+class PrincipalsTests(unittest.TestCase):
+    """The delivery adds the principals a database from an older image lacks (_principals.yml)."""
+
+    ADD = "Run the principals mode with the administrator's URL on its standard input"
+
+    def _task(self, name: str) -> Task:
+        (task,) = [t for t in _tasks(ROLE / "tasks" / "_principals.yml") if t.get("name") == name]
+        return task
+
+    def _argv_text(self) -> str:
+        module = cast(dict[str, str], self._task(self.ADD)["control_plane_db_admin_run"])
+        return module["argv"]
+
+    def test_the_delivery_adds_the_principals_after_staging_and_before_the_migration(self) -> None:
+        names = [str(t["name"]) for t in _tasks(ROLE / "tasks" / "_deliver.yml")]
+        order = [
+            "Stage a copy of the credential for the image's user",
+            "Bring the database up to the principals the image's manifest names",
+            "Run the migrate step's tasks on the staged copy",
+            "Remove the staged copy of the credential on every way out",
+        ]
+        positions = [names.index(name) for name in order]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_the_administrator_url_is_on_standard_input_and_in_no_file_argument_or_variable(
+        self,
+    ) -> None:
+        argv = self._argv_text()
+        self.assertIn("'-i'", argv)
+        self.assertIn("'PORTAL_ADMIN_URL_FILE=/dev/stdin'", argv)
+        text = _text("_principals.yml")
+        for forbidden in (
+            "control_plane_db_admin_url_file",
+            "admin-url",
+            "POSTGRES_PASSWORD",
+            "slurp",
+        ):
+            self.assertNotIn(forbidden, text, forbidden)
+        # The one mount written here is the migrator's staged URL, read-only; a new login's staged
+        # password is added by the variable below, and by it alone.
+        self.assertEqual(argv.count("'-v'"), 1)
+        self.assertIn("':ro'", argv)
+        self.assertNotIn("PASSWORD_FILE", argv)
+        self.assertIn("control_plane_db_new_login_args", argv)
+
+    def test_a_login_the_database_lacks_gets_a_kept_credential_before_the_program_is_run(
+        self,
+    ) -> None:
+        names = [str(t["name"]) for t in _tasks(ROLE / "tasks" / "_principals.yml")]
+        keep = (
+            "Keep the credential of each login the database lacks "
+            "and stage its password for the program"
+        )
+        order = [
+            keep,
+            "Refuse a login whose credential could not be kept",
+            "Work out which password files the program is given",
+            self.ADD,
+        ]
+        self.assertEqual([names.index(n) for n in order], sorted(names.index(n) for n in order))
+        task = self._task(order[0])
+        module = cast(dict[str, str], task["control_plane_db_new_login"])
+        self.assertEqual(task["loop"], "{{ control_plane_db_new_logins }}")
+        self.assertEqual(task["no_log"], True)
+        self.assertEqual(task["failed_when"], False)
+        # The credential is root-only, and the staged password is the image user's to read.
+        self.assertEqual(
+            (module["owner"], module["group"], module["mode"]), ("root", "root", "0600")
+        )
+        self.assertEqual(module["staged_mode"], "{{ control_plane_db_input_mode }}")
+        self.assertEqual(module["staged_group"], "{{ control_plane_db_input_gid }}")
+
+    def test_only_a_login_the_server_lacked_is_mounted_and_named_to_the_program(self) -> None:
+        text = _text("_principals.yml")
+        self.assertIn("if r.absent | default(false)", text)
+        # The staged names are not the ones the owner places for a full provision.
+        variables = _text("../vars/main.yml")
+        for owner_placed in ("provisioner-password", "prospect-password"):
+            self.assertNotIn(f"staged_name: {owner_placed}", variables)
+        self.assertIn("staged_name: provisioner-new-password", variables)
+        self.assertIn("staged_name: prospect-new-password", variables)
+
+    def test_the_staged_passwords_are_taken_off_the_disk_on_every_way_out(self) -> None:
+        deliver = _text("_deliver.yml")
+        cleanup = deliver.index("Remove the staged passwords of the logins")
+        self.assertGreater(cleanup, deliver.index("always:"))
+        self.assertIn("loop: '{{ control_plane_db_new_logins }}'", deliver[cleanup:])
+
+    def test_the_program_runs_with_the_mode_flag_and_the_same_limits_as_every_container(
+        self,
+    ) -> None:
+        argv = self._argv_text()
+        self.assertIn("'--add-principals'", argv)
+        self.assertIn("control_plane_db_container_limits", argv)
+        self.assertIn("control_plane_db_apps_image", argv)
+
+    def test_the_task_that_holds_the_administrator_url_hides_its_output_and_reads_its_own_exit(
+        self,
+    ) -> None:
+        task = self._task(self.ADD)
+        self.assertEqual(task["no_log"], True)
+        self.assertEqual(task["failed_when"], False)
+        refusal = self._task("Refuse a principals run that did not end clean")
+        that = cast(dict[str, list[str]], refusal["ansible.builtin.assert"])["that"]
+        self.assertEqual(
+            that,
+            [
+                "control_plane_db_principals_run.msg is not defined",
+                "control_plane_db_principals_run.rc == 0",
+                "'portal principals complete' in control_plane_db_principals_run.stdout_lines",
+            ],
+        )
+
+    def test_the_step_skips_an_image_without_the_mode_and_does_not_refuse_it(self) -> None:
+        import_ = self._task("Look for the principals mode in the image")
+        self.assertEqual(
+            import_["vars"],
+            {
+                "control_plane_db_image_needle": "created with the password it was given",
+                "control_plane_db_image_optional": True,
+            },
+        )
+        block = self._task("Add the principals the image's manifest names and the database lacks")
+        self.assertEqual(
+            block["when"], "control_plane_db_image_check.stdout | ansible.builtin.trim == 'true'"
+        )
+        # The refusal of an image that predates a step stays for every other caller.
+        image = _text("_image.yml")
+        self.assertIn("control_plane_db_image_optional | default(false)", image)
+        for name in ("_migrate.yml", "_provision.yml"):
+            self.assertNotIn("control_plane_db_image_optional", _text(name), name)
+
+    def test_no_list_of_principals_is_held_here_because_the_program_holds_the_manifest(
+        self,
+    ) -> None:
+        text = _text("_principals.yml") + (
+            ROLE / "library" / "control_plane_db_admin_run.py"
+        ).read_text(encoding="utf-8")
+        for name in ("portal_prospect", "portal_provisioner", "portal_tenant", "portal_owner"):
+            self.assertNotIn(name, text, name)
+
+    def test_a_plan_runs_none_of_it(self) -> None:
+        """The delivery stages and runs only outside check mode, and the module runs in none."""
+        block = _deliver_task(
+            "Run the migration on a staged copy of the credential, and take the copy off the disk"
+        )
+        self.assertEqual(block["when"], "not ansible_check_mode")
+        self.assertIn(
+            "supports_check_mode=False",
+            (ROLE / "library" / "control_plane_db_admin_run.py").read_text(encoding="utf-8"),
+        )
 
 
 class PatternTests(unittest.TestCase):
