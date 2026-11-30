@@ -202,6 +202,27 @@
       "playbook": "ansible/playbooks/dbt1.yml",
       "kind": "file_sha256",
       "path": "/usr/local/sbin/seed_host_inputs.py"
+    },
+    {
+      "issue": 4170,
+      "name": "appt1-tenant-entry-program",
+      "playbook": "ansible/playbooks/appt1.yml",
+      "kind": "file_sha256",
+      "path": "/usr/local/sbin/branchleft-tenant-entry"
+    },
+    {
+      "issue": 4170,
+      "name": "appt1-tenant-entry-judge",
+      "playbook": "ansible/playbooks/appt1.yml",
+      "kind": "file_sha256",
+      "path": "/usr/local/lib/branchleft-tenant-entry/tenant_compose_check.py"
+    },
+    {
+      "issue": 4170,
+      "name": "dbt1-tenant-db-entry-program",
+      "playbook": "ansible/playbooks/dbt1.yml",
+      "kind": "file_sha256",
+      "path": "/usr/local/sbin/branchleft-tenant-db-entry"
     }
   ]
 }

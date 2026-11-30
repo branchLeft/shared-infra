@@ -400,6 +400,8 @@
       dest: '{{ provisioning_controller_host_pass_program }}'
     - src: '{{ provisioning_controller_host_steps_source }}'
       dest: '{{ provisioning_controller_host_steps_program }}'
+    - src: '{{ provisioning_controller_host_relay_source }}'
+      dest: '{{ provisioning_controller_host_relay_program }}'
   loop_control:
     label: '{{ item.dest }}'
 
@@ -510,3 +512,31 @@
   loop_control:
     label: '{{ item.item }}'
   when: item.stat.exists
+
+# The approvals relay is on whatever the digest says: it only copies the API's recorded approvals
+# into the ledger, and the controller's pass stays held until the digest is set. Its path unit is
+# started; its service is enabled, so it runs once at boot, and is not started here. A fresh host
+# in check mode has no unit file yet and is skipped (the same stat guard as above).
+- name: Look at the installed relay units
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_unit_dir }}/{{ item }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - '{{ provisioning_controller_host_relay_path_unit }}'
+    - '{{ provisioning_controller_host_relay_service_unit }}'
+  register: provisioning_controller_host_relay_stats
+
+- name: Start the approvals relay's path unit
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_relay_path_unit }}'
+    enabled: true
+    state: started
+  when: provisioning_controller_host_relay_stats.results[0].stat.exists
+
+- name: Enable the approvals relay's service to run once at boot
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_relay_service_unit }}'
+    enabled: true
+  when: provisioning_controller_host_relay_stats.results[1].stat.exists

@@ -1,0 +1,13 @@
+# Starts the approvals relay when the provisioning API changes its ledger of recorded approvals.
+# Installed and enabled by the provisioning_controller_host role. It is on whether or not the
+# controller's digest is set: the relay only copies entries into the controller's ledger, and the
+# controller's own pass stays held until its digest is set.
+[Unit]
+Description=Provisioning approvals relay, the API's ledger changed
+
+[Path]
+PathChanged=/var/lib/branchleft/control-plane/provisioning/approvals.json
+Unit=provisioning-controller-relay.service
+
+[Install]
+WantedBy=multi-user.target

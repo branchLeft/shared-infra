@@ -1,0 +1,22 @@
+# One pass of the approvals relay: copy the API's new approvals into the controller's ledger. Started
+# by provisioning-controller-relay.path when the API's ledger changes, and once at boot (enabled by
+# the role, not started by it). Root runs it because only root may read the API's directory. It
+# writes the controller's ledger as the controller's account and nothing else.
+[Unit]
+Description=Provisioning approvals relay, one copy of recorded approvals into the controller's ledger
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+ExecStart=/opt/branchleft/provisioning-controller/provisioning-controller-relay --source /var/lib/branchleft/control-plane/provisioning/approvals.json --ledger /var/lib/branchleft/provisioning-controller/approvals.json --account provisioning-controller
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/branchleft/control-plane/provisioning
+ReadWritePaths=/var/lib/branchleft/provisioning-controller
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
