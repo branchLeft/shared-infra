@@ -238,6 +238,23 @@ class ExitTests(Case):
                 relay.EXIT_WRITE_FAILED,
             )
 
+    def test_an_absent_source_exits_0(self) -> None:
+        with mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)):
+            self.assertEqual(
+                relay.main(
+                    [
+                        "--source",
+                        str(self.source),
+                        "--ledger",
+                        str(self.ledger),
+                        "--source-uid",
+                        str(self.uid),
+                    ]
+                ),
+                relay.EXIT_OK,
+            )
+        self.assertFalse(self.ledger.exists())
+
     def test_a_good_run_exits_0(self) -> None:
         self.write(self.source, {"approvals": [approval("a-1")]})
         with mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)):

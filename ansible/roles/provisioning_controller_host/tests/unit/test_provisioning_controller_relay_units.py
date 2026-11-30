@@ -60,13 +60,24 @@ class RelayUnitTests(unittest.TestCase):
             "NoNewPrivileges=yes",
             "PrivateNetwork=yes",
             "ProtectSystem=strict",
-            "ReadOnlyPaths=/var/lib/branchleft/control-plane/provisioning",
-            "ReadWritePaths=/var/lib/branchleft/provisioning-controller",
+            "ReadOnlyPaths=-/var/lib/branchleft/control-plane/provisioning",
+            "ReadWritePaths=-/var/lib/branchleft/provisioning-controller",
             "WantedBy=multi-user.target",
         ]
         for line in expected:
             with self.subTest(line):
                 self.assertIn(line, lines)
+
+    def test_the_state_paths_are_optional_so_an_absent_directory_does_not_fail_the_unit(self) -> None:
+        """A '-' prefix makes systemd skip a missing path; without it the unit fails at boot."""
+        lines = SERVICE.read_text(encoding="utf-8").splitlines()
+        for key, path in (
+            ("ReadOnlyPaths", "/var/lib/branchleft/control-plane/provisioning"),
+            ("ReadWritePaths", "/var/lib/branchleft/provisioning-controller"),
+        ):
+            with self.subTest(key):
+                self.assertIn(f"{key}=-{path}", lines)
+                self.assertNotIn(f"{key}={path}", lines)
 
     def test_the_source_is_the_host_side_of_the_api_state_mount(self) -> None:
         """Drift guard: the API writes where its compose file mounts, and the relay reads there."""

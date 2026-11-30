@@ -12,8 +12,8 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 ExecStart=/opt/branchleft/provisioning-controller/provisioning-controller-relay --source /var/lib/branchleft/control-plane/provisioning/approvals.json --ledger /var/lib/branchleft/provisioning-controller/approvals.json --account provisioning-controller
 ProtectSystem=strict
 ProtectHome=yes
-ReadOnlyPaths=/var/lib/branchleft/control-plane/provisioning
-ReadWritePaths=/var/lib/branchleft/provisioning-controller
+ReadOnlyPaths=-/var/lib/branchleft/control-plane/provisioning
+ReadWritePaths=-/var/lib/branchleft/provisioning-controller
 PrivateTmp=yes
 PrivateNetwork=yes
 NoNewPrivileges=yes
