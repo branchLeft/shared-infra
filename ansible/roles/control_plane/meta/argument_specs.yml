@@ -81,7 +81,7 @@ argument_specs:
           pointed at it. On, the role refuses before it writes anything unless the two files
           the owner places (the tenant credentials and the owner credential, under
           /etc/branchleft/control-plane/provisioning) exist and are not empty, and it delivers the
-          register of demos and the seed from the repository for the Town 1 test tenant, and
+          register of demos and the seed from the repository for the test tenant, and
           control_plane_app_image is given, because the applications image the stack already runs
           may not carry the service. Off, the role writes an interpolation file that keeps it at
           scale 0. Not a secret.

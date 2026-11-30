@@ -1,4 +1,4 @@
-"""Check that the Town 1 test tenant has one id in the repository's three files (#4525, #4527).
+"""Check that the test tenant has one id in the repository's three files.
 
 The controller's register (provisioning_controller_host), the API's demo register and the API's
 seed (control_plane, files/provisioning) name the same synthetic test tenant. An approval the API

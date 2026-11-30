@@ -94,7 +94,7 @@ control_plane_provisioning_input_files:
     owner: root
     group: '1000'
     mode: '0440'
-# The register of demos and the seed are the repository's, for the synthetic Town 1 test tenant only
+# The register of demos and the seed are the repository's, for the synthetic test tenant only
 # (files/provisioning/README.md). The role delivers them; the owner places neither.
 control_plane_provisioning_delivered_files:
   - src: provisioning/demos.json

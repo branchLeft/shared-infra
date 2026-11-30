@@ -153,7 +153,7 @@ service is never asked to start it.
   (`/etc/branchleft/control-plane/provisioning/tenant/credentials`, lines of `<tenant uuid>=<credential>`)
   and the owner's (`.../owner/credential`). The role never makes, reads or prints one: where a secret
   comes from is the owner's decision. Each run sets the two files' owner, group and mode (`root:1000 0440`)
-  and nothing else about them. It then delivers the register of demos and the seed of the Town 1 test
+  and nothing else about them. It then delivers the register of demos and the seed of the test
   tenant from `files/provisioning/` (`root:root 0644`), so the owner places no register. It then writes `.env` with `PROVISIONING_SCALE=1` and the five
   variables the portal and the console read.
 - **Who sees which file.** Each file is in a directory of its own, and a mount is a directory: the
