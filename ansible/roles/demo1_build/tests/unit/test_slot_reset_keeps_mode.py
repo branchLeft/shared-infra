@@ -49,7 +49,7 @@ class ResetKeepsSlotDirectoryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as base:
             slot = os.path.join(base, "demo-0")
             os.mkdir(slot)
-            os.chmod(slot, 0o770)
+            os.chmod(slot, 0o770)  # noqa: S103 -- the mode the role declares is the one under test
             Path(slot, "compose.yml").write_text("services: {}\n", encoding="utf-8")
             Path(slot, "image.env").write_text("X=1\n", encoding="utf-8")
             before = os.stat(slot)
@@ -59,7 +59,9 @@ class ResetKeepsSlotDirectoryTest(unittest.TestCase):
 
             after = os.stat(slot)
             self.assertEqual(after.st_ino, before.st_ino, "reset replaced the slot directory")
-            self.assertEqual(stat.S_IMODE(after.st_mode), 0o770, "reset changed the slot directory mode")
+            self.assertEqual(
+                stat.S_IMODE(after.st_mode), 0o770, "reset changed the slot directory mode"
+            )
             self.assertEqual(after.st_gid, before.st_gid, "reset changed the slot directory group")
             self.assertEqual(after.st_uid, before.st_uid, "reset changed the slot directory owner")
             self.assertEqual(os.listdir(slot), [], "reset left files in the slot directory")

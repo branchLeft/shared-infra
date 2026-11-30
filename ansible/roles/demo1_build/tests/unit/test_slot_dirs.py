@@ -24,10 +24,14 @@ LOOP = "{{ demo1_build_slot_dirs }}"
 BROKER_GROUP = "{{ demo1_build_broker_group }}"
 
 
+class NotATaskList(TypeError):
+    """A role tasks file that is not a list of task mappings."""
+
+
 def load(path: Path) -> list[dict[str, object]]:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(raw, list) or not all(isinstance(t, dict) for t in raw):
-        raise TypeError(f"{path.name} is not a list of tasks")
+        raise NotATaskList(path.name)
     return raw
 
 
