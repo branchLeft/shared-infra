@@ -82,8 +82,8 @@ control_plane_masterkey_secret: >-
 control_plane_project_dir: /opt/branchleft/control-plane
 
 # ----- The provisioning API, off until the owner enables it -----
-# The two files the owner places before enabling it (the role never makes or reads them: it only
-# refuses to enable without them, and sets their owner, group and mode). The credentials are
+# The two credential files: the role makes each one on the host when it is absent (tasks/main.yml), and
+# sets their owner, group and mode on every run. The credentials are
 # read by the container user through the group, never writable.
 control_plane_provisioning_input_files:
   - path: /etc/branchleft/control-plane/provisioning/tenant/credentials
