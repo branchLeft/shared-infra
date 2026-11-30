@@ -283,7 +283,6 @@ services:
       PROVISIONING_OWNER_CREDENTIAL_FILE: /run/provisioning/owner/credential
       PROVISIONING_TENANT_CREDENTIALS_FILE: /run/provisioning/tenant/credentials
       PROVISIONING_DEMOS_FILE: /run/provisioning/demos/demos.json
-      PROVISIONING_SEED_FILE: /run/provisioning/demos/seed.json
       PROVISIONING_STATE_DIR: /var/lib/provisioning
       NODE_OPTIONS: --max-old-space-size=96
     volumes:
