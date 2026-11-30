@@ -25,6 +25,7 @@ from check_enrolment import (
     MAIL_COLLECTOR_KEYS,
     OPTIONAL_OWNER_KEYS,
     OWNER_VARS_KEYS,
+    CONTROL_PLANE_PROVISIONING_KEY,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
     RING_CONTROLLER_TEXT_KEYS,
@@ -1759,7 +1760,8 @@ class Sabotage(unittest.TestCase):
         self.assertEqual(check(self.root), [])
         self.assertEqual(
             {
-                "ops1": frozenset(("control_plane_app_image",)) | MAIL_COLLECTOR_KEYS,
+                "ops1": frozenset(("control_plane_app_image", CONTROL_PLANE_PROVISIONING_KEY))
+                | MAIL_COLLECTOR_KEYS,
                 "edget": SPOOL_JUMP_VARS,
             },
             dict(OPTIONAL_OWNER_KEYS),
@@ -1771,6 +1773,59 @@ class Sabotage(unittest.TestCase):
             "ring_controller_host_bundle_url: ''\n" + PIN_LINE,
         )
         self.assertEqual(check(self.root), [])
+
+    # The provisioning switch is an optional bool on ops1: the control_plane role turns the
+    # API's scale on from it, and an absent key keeps the API off. The positive controls come
+    # first: the real file passes without the key, and passes with it as true and as false, so a
+    # check that refused the key would not pass for a strict one.
+    def test_r10_ops1_provisioning_switch_is_an_optional_bool_on_ops1_alone(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self.assertNotIn(CONTROL_PLANE_PROVISIONING_KEY, self._ops1_keys())
+        for value in ("true", "false"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    "ring_controller_host_bundle_url: ''\n"
+                    f"{CONTROL_PLANE_PROVISIONING_KEY}: {value}\n",
+                )
+                self.assertEqual(check(self.root), [])
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                path.write_text(
+                    path.read_text(encoding="utf-8")
+                    + f"{CONTROL_PLANE_PROVISIONING_KEY}: true\n",
+                    encoding="utf-8",
+                )
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    def test_r10_ops1_provisioning_switch_must_be_a_bool(self) -> None:
+        for value in ("'true'", "1", "'no'", "[true]"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    "ring_controller_host_bundle_url: ''\n"
+                    f"{CONTROL_PLANE_PROVISIONING_KEY}: {value}\n",
+                )
+                self._assert_one(
+                    f"R10 owner_vars/ops1.yml: {CONTROL_PLANE_PROVISIONING_KEY} must be a bool"
+                )
+
+    def test_r10_ops1_other_unknown_keys_are_still_refused(self) -> None:
+        for key in ("control_plane_provisioning_scale", "control_plane_provisioning_enable"):
+            with self.subTest(key=key):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    f"ring_controller_host_bundle_url: ''\n{key}: true\n",
+                )
+                self._assert_one("R10 owner_vars/ops1.yml: must hold exactly")
 
     # The mail collector role's eight inputs are ops1's owner values (ws#3501): the owner sets the
     # image, the sending host, the demo domain and the drained hosts there. Each is optional, as
