@@ -223,7 +223,7 @@ the networks, the patterns). A caller cannot override them.
 ### The pin
 
 The files are copies of the ones in `branchLeft/ghost-platform` at commit
-`c23ffbd4609e37a55cb9a49cf907cda3de3c84d2`, carried under `files/ghost-platform` at the paths they
+`7237c6609f2e567076075959d0f82cc05f28db65`, carried under `files/ghost-platform` at the paths they
 have there. The Compose file is the committed golden of the renderer in that repository, so the
 image digest, the networks and the one published port are written there and nowhere else here.
 Each file is held to its sha256 on the machine that runs the role before anything is written, so a
@@ -307,7 +307,7 @@ source: a bump written to the pin file would change nothing that runs. The role 
 over the literal. The literal is then only the first value: the role writes it into the pin file
 once, with `force: false`, so a later converge never puts the golden's image back over a bump the
 wrapper made. The read-back holds three things together: the pin file is exactly one line,
-`IMAGE=<name>@sha256:<64 hex digits>`; the override is exactly the text the role writes (lists such
+`IMAGE=<name>[:<tag>]@sha256:<64 hex digits>`; the override is exactly the text the role writes (lists such
 as `ports` and `networks` add up when Compose merges, so an override that said more could publish a
 port); and the running container's image (`docker inspect`, `Config.Image`) equals the one in the
 pin file. A container left on the old image after a bump, or started without the override, is

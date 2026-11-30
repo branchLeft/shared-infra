@@ -125,8 +125,8 @@ demo1_egress_spool_slot_networks:
 # Shapes. \Z, not $, so a trailing newline does not pass.
 demo1_egress_spool_sha_pattern: '^[0-9a-f]{40}\Z'
 demo1_egress_spool_checksum_pattern: '^[0-9a-f]{64}\Z'
-demo1_egress_spool_image_pattern: '^[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}\Z'
-demo1_egress_spool_image_env_pattern: '^IMAGE=[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}\Z'
+demo1_egress_spool_image_pattern: '^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}\Z'
+demo1_egress_spool_image_env_pattern: '^IMAGE=[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}\Z'
 demo1_egress_spool_volume_path_pattern: '^/var/lib/docker/volumes/branchleft-mail-spool-data/_data\Z'
 demo1_egress_spool_token_line_pattern: '^SHIM_DRAIN_TOKEN=.+'
 demo1_egress_spool_token_interpolation_pattern: '^\$\{SHIM_DRAIN_TOKEN:\?[^}]*\}\Z'
