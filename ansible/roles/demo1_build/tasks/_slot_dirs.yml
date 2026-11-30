@@ -1,0 +1,41 @@
+# Internal to the role. The slot directories /opt/branchleft/demo-<n>, one per slot.
+#
+# The slot wrapper's reset makes a missing slot directory as root, with root's umask:
+# root:root 0755. The broker then cannot create the temporary file it writes its
+# artefacts through, and the reconcile fails with EACCES on demo-0 (demo1, 30 Nov 2026).
+# A reset keeps a directory that already exists, so this role makes each one first, as
+# root:broker 0770. The broker may create and rename files inside a slot directory and
+# nothing else; root reads everything as before. Nothing above or beside a slot directory
+# changes, and no file is written here.
+#
+# Each path is read without following a link first, and refused when it is a link or
+# anything but a directory, in a plan as well as an apply. The file task sets follow:
+# false, so the module itself refuses to turn a link into a directory.
+- name: Look at each slot directory without following a link
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop: '{{ demo1_build_slot_dirs }}'
+  register: demo1_build_slot_dirs_stat
+
+- name: Refuse a slot directory that is a link or is not a directory
+  ansible.builtin.assert:
+    that:
+      - demo1_build_slot_dirs_not_plain | length == 0
+    quiet: true
+    fail_msg: >-
+      {{ demo1_build_slot_dirs_not_plain }} is a link or is not a directory. The role makes each slot
+      directory as root:{{ demo1_build_broker_group }} 0770 and never follows a link.
+  vars:
+    demo1_build_slot_dirs_not_plain: >-
+      {{ demo1_build_slot_dirs_stat.results | selectattr('stat.exists') | rejectattr('stat.isdir') | map(attribute='item') | list }}
+
+- name: Declare each slot directory, owned by root and writable by the broker group
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: '{{ demo1_build_broker_group }}'
+    mode: '0770'
+    follow: false
+  loop: '{{ demo1_build_slot_dirs }}'

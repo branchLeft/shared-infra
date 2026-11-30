@@ -205,20 +205,20 @@ and by the live run.
 
 ### What each Phase A step becomes
 
-| Runbook step                                              | Becomes                                                                                                                                                                  | Where                                 |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| A-1 stage the scripts in a root-only directory            | RUN as a pinned release, kept (not removed)                                                                                                                              | `_release.yml`                        |
-| A-2 install sudo and xz-utils                             | NOT ROLE: the role requires `visudo` and refuses without it; xz belongs to the Node step                                                                                 | `_sudoers_check.yml`                  |
-| A-3 claim the uids                                        | RUN the pinned `demo_uid_claims.py`, only when a claim is missing                                                                                                        | `_accounts.yml`                       |
-| A-4 the two accounts                                      | `demo-router` created here (create or assert, never `usermod`); `broker` is `broker_deploy`'s and asserted                                                               | `_accounts.yml`, `_preconditions.yml` |
-| A-5 wrapper, then the sudoers boundary                    | wrapper INSTALL; the boundary is `broker_deploy`'s and is compared, never written                                                                                        | `_programs.yml`, `_sudoers_check.yml` |
-| A-6 read the boundary back                                | the assertions of the sudoers check                                                                                                                                      | `_sudoers_check.yml`                  |
-| A-7 compose template and drop-ins                         | the template unit is copied from `hetzner/provision/` (read, not copied into the role); the fourteen drop-ins are written and the fourteen instances are checked to load | `_units.yml`, `_units_loaded.yml`     |
-| A-8 health routers                                        | the template unit is written and systemd reloaded; each slot's router is enabled and started (active and listening are checked on the host, not here)                    | `_units.yml`, `_routers.yml`          |
-| A-9, A-9b drain-flag directory                            | declared with modules, links refused; flags pre-seeded once, under a root-owned marker                                                                                   | `_dirs.yml`                           |
-| A-10 the seven slot directories, by the wrapper's `reset` | NOT ROLE: `reset` wipes and recreates a tenancy and is the owner's to run                                                                                                | none                                  |
-| A-11 remove the staging directory                         | retired: the release is the staging and is kept                                                                                                                          | none                                  |
-| A-12 evidence                                             | the Molecule `verify.yml` and the harness                                                                                                                                | `molecule/default`                    |
+| Runbook step                                               | Becomes                                                                                                                                                                  | Where                                 |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| A-1 stage the scripts in a root-only directory             | RUN as a pinned release, kept (not removed)                                                                                                                              | `_release.yml`                        |
+| A-2 install sudo and xz-utils                              | NOT ROLE: the role requires `visudo` and refuses without it; xz belongs to the Node step                                                                                 | `_sudoers_check.yml`                  |
+| A-3 claim the uids                                         | RUN the pinned `demo_uid_claims.py`, only when a claim is missing                                                                                                        | `_accounts.yml`                       |
+| A-4 the two accounts                                       | `demo-router` created here (create or assert, never `usermod`); `broker` is `broker_deploy`'s and asserted                                                               | `_accounts.yml`, `_preconditions.yml` |
+| A-5 wrapper, then the sudoers boundary                     | wrapper INSTALL; the boundary is `broker_deploy`'s and is compared, never written                                                                                        | `_programs.yml`, `_sudoers_check.yml` |
+| A-6 read the boundary back                                 | the assertions of the sudoers check                                                                                                                                      | `_sudoers_check.yml`                  |
+| A-7 compose template and drop-ins                          | the template unit is copied from `hetzner/provision/` (read, not copied into the role); the fourteen drop-ins are written and the fourteen instances are checked to load | `_units.yml`, `_units_loaded.yml`     |
+| A-8 health routers                                         | the template unit is written and systemd reloaded; each slot's router is enabled and started (active and listening are checked on the host, not here)                    | `_units.yml`, `_routers.yml`          |
+| A-9, A-9b drain-flag directory                             | declared with modules, links refused; flags pre-seeded once, under a root-owned marker                                                                                   | `_dirs.yml`                           |
+| A-10 the seven slot directories `/opt/branchleft/demo-<n>` | ROLE declares each as `root:broker` `0770` (`_slot_dirs.yml`); the wrapper's `reset` (owner's to run) empties a tenancy and keeps the directory                          | `tests/unit/test_slot_dirs.py`        |
+| A-11 remove the staging directory                          | retired: the release is the staging and is kept                                                                                                                          | none                                  |
+| A-12 evidence                                              | the Molecule `verify.yml` and the harness                                                                                                                                | `molecule/default`                    |
 
 ### What each pinned program becomes
 
@@ -601,6 +601,8 @@ upstream's text, and root runs them.
 - `/opt/branchleft`, `/opt/branchleft/demo-host`, `releases/`, the release directory
   and its two subdirectories: `root:root` `0755`. The ten programs in
   `.../demo-host/provision/`: `root:root` `0644`. The link `current` to the release.
+- `/opt/branchleft/demo-<n>` for each slot: `root:broker` `0770`, nothing else changed
+  (`_slot_dirs.yml`). The parent `/opt/branchleft` stays `root:root` `0755`.
 - `/usr/local/lib/branchleft/` (`root:root` `0755`) holding the sidecar and the
   health router (`root:root` `0755`), and the wrapper at `demo1_build_wrapper_path`
   (`root:root` `0755`).
@@ -1218,8 +1220,10 @@ other unit tests of `ansible/harness`.
   still diffs the candidate against the live edge, and places the token, before any
   go-live step. The role does not create or check `/etc/branchleft/secrets`: if the
   owner has not made it, the token reads as missing and the candidate is not staged.
-- **The slot directories `/opt/branchleft/demo-<n>`** are made by the wrapper's
-  `reset`, which this role never runs. They do not exist after the role.
+- **The slot directories `/opt/branchleft/demo-<n>`** are declared by this role as
+  `root:broker` `0770` (`_slot_dirs.yml`), so the broker can write its artefacts in them.
+  The wrapper's `reset` never runs here and does not recreate a directory that exists, so
+  the mode holds across resets. The role does not write any file in them.
 - **The egress interaction is unverified.** The demo host's egress ruleset
   (`branchleft_demo_egress.py`, ghost-platform) is not applied here, and the merged
   `egress_nat` role inserts NAT rules on the forward chain. Their interaction has
