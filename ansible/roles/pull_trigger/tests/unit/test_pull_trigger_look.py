@@ -1487,7 +1487,8 @@ class UptimeReportTests(unittest.TestCase):
         later = [f"{generated + 60}\t0"]
         self.write_samples(
             uptime_report(),
-            test_test=old + [f"{generated - 60 * n}\t{1 if n <= 3 else 0}" for n in range(1, 5)]
+            test_test=old
+            + [f"{generated - 60 * n}\t{1 if n <= 3 else 0}" for n in range(1, 5)]
             + later,
         )
         self.write(json.dumps(uptime_report()))
