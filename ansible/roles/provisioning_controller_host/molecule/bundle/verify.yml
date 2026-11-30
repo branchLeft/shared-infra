@@ -88,7 +88,7 @@
         that:
           - >-
             (provisioning_controller_host_v_ssh_files.results[0].content | b64decode).splitlines()
-            | select('match', '^10[.]20[.]1[.](10|210|201|200) ssh-ed25519 ') | list | length == 4
+            | select('match', '^(10[.]20[.]1[.](10|201|200)|94[.]130[.]108[.]53) ssh-ed25519 ') | list | length == 4
           - "'StrictHostKeyChecking yes' in (provisioning_controller_host_v_ssh_files.results[1].content | b64decode)"
           - "'BatchMode yes' in (provisioning_controller_host_v_ssh_files.results[1].content | b64decode)"
           - "('IdentityFile ' ~ scenario_key_runtime_path) in (provisioning_controller_host_v_ssh_files.results[1].content | b64decode)"

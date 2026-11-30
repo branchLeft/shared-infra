@@ -547,7 +547,7 @@ class Sabotage(unittest.TestCase):
         self._expect("the controller key's own list is not edge-t's public address")
 
     def test_the_controller_second_hop_on_edge_ts_private_address_is_red(self) -> None:
-        # edge1's controller key permits edge-t's public address only, so the private one is refused.
+        # edge1's controller key permits only edge-t's public address: the private one is refused.
         self._edit(
             ROLE_VARS,
             "provisioning_controller_host_edget_address: 94.130.108.53",
