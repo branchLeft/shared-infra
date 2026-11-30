@@ -134,8 +134,8 @@
             group: root
             mode: '0750'
 
-        # This role runs before the control_plane role, which makes the directory, so on a host that
-        # role has not reached the plain apply must wait, not fail, and must migrate nothing.
+        # This role runs before the control_plane role, which makes the directory. A plain apply that would
+        # move the stack onto an image whose migration is not done must refuse by name, and migrate nothing.
         - name: Move the configuration directory away, as on a host the control_plane role has not reached
           ansible.builtin.command:
             argv:
@@ -166,14 +166,15 @@
               - '{{ verify_config }}'
           changed_when: true
 
-        - name: Assert the apply waited for the directory, made nothing and started nothing
+        - name: Assert the apply refused by name before the stack could move, made nothing and started nothing
           ansible.builtin.assert:
             that:
-              - control_plane_db_ask_result.rc == 0
+              - control_plane_db_ask_result.rc != 0
+              - "'does not exist, so the migration of' in (control_plane_db_ask_result.stdout ~ control_plane_db_ask_result.stderr)"
               - not control_plane_db_verify_plain_absent.stat.exists
               - control_plane_db_verify_calls | length == 0
             quiet: true
-            fail_msg: A plain apply before the control_plane role made the directory failed, made the directory itself, or migrated.
+            fail_msg: A plain apply before the control_plane role made the directory, did not refuse by name, or migrated or started a program.
 
     # 2. A step named by its tag without its confirmation, with another step's id, with a
     # value outside the closed list, or with an image that is not a digest, is refused,
@@ -1870,11 +1871,12 @@
             quiet: true
             fail_msg: An apply that deploys no image touched the database or started a container.
 
-        - name: Hold back while the database is stopped, then while it runs on stale access rules
+        - name: Refuse while the database is stopped, while it runs on stale access rules, and with no configuration directory
           ansible.builtin.include_tasks: tasks/delivery_hold.yml
           loop:
-            - { mode: stopped }
-            - { mode: stale-hba }
+            - { mode: stopped, refused: 'is not running, so the migration of' }
+            - { mode: stale-hba, refused: 'not running on the access rules the stack delivered' }
+            - { mode: ok, remove_config_dir: true, refused: 'does not exist, so the migration of' }
           loop_control:
             loop_var: hold
 

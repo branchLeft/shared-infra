@@ -42,10 +42,11 @@ keeps its credential root-only". There is no step for the owner, ever. A plain a
    wrapper) is the migration image, `control_plane_db_apps_image`, and only while that digest has no
    `migrate-<digest>` marker. A host that pins no image, or another one, migrates nothing; the same digest
    is migrated once.
-2. It looks at the `db` container. A stack that is not running has nothing to migrate and the first
-   provision of a new stack stays the owner's step. A database not yet running on the access rules the stack
-   delivered (the check `provision` makes, `tasks/_hba.yml`) is held back, not refused, because the
-   `control_plane` role that delivers and loads those rules runs after this one: the next apply migrates.
+2. It looks at the `db` container. Every case in which the migration of the digest cannot complete stops the
+   apply here, before the `control_plane` role moves the stack onto the image, and names the reason: the
+   configuration directory is absent, the database is not running (the first provision of a new stack stays
+   the owner's step), or the database is not running on the access rules the stack delivered (the check
+   `provision` makes, `tasks/_hba.yml`). Nothing is held back: the stack never starts a digest whose marker is absent.
 3. It makes the migration login with the module `control_plane_db_login`: a login that is not a superuser,
    cannot create roles or databases, and has no BYPASSRLS or replication; its password is a SCRAM-SHA-256
    verifier made by the module and sent over standard input of `docker exec ... psql` in the `db` container,
@@ -424,9 +425,10 @@ are in the pull_trigger README, "Step requests".
 - **The delivery cannot run on a database that was never provisioned.** The image's `--migrate-only` needs the
   principals the manifest names, and refuses to repair. A host whose `portal` database lacks them stops by name
   at the migration, and the full `provision` stays a step.
-- **A database not yet on the delivered access rules waits one apply.** The `control_plane` role runs after
-  this one and delivers them; the migration of the image is held back until the apply after, and an apply that
-  deploys the new image in between may start it before its migrations.
+- **A database not yet on the delivered access rules stops the apply.** The `control_plane` role runs after
+  this one and delivers them, so while the rules are stale this role refuses before the stack moves. Delivering the
+  rules needs the `control_plane` role run by itself first; a plain apply cannot reach it past this refusal.
+  Owner's ruling on PR 1148 (High): a new image must never start on the old schema.
 - **The scenario's database is a stand-in.** The module's SQL, SCRAM login, handover and idempotence are shown
   against a real PostgreSQL by `tests/unit/test_control_plane_db_login_server.py` (it needs Docker and fails
   without it), and the scenario shows the role's order, files, flags and refusals against the stand-in.
