@@ -424,6 +424,20 @@
     label: '{{ item.path }}'
   when: control_plane_provisioning_enabled | ansible.builtin.bool
 
+# The register of demos and the seed are the repository's (files/provisioning/README.md): copied
+# on every enabled run, so a changed fixture lands and a second run changes nothing. Off, none.
+- name: Deliver the provisioning API's register of demos and its seed from the repository
+  ansible.builtin.copy:
+    src: '{{ item.src }}'
+    dest: '{{ item.path }}'
+    owner: '{{ item.owner }}'
+    group: '{{ item.group }}'
+    mode: '{{ item.mode }}'
+  loop: '{{ control_plane_provisioning_delivered_files }}'
+  loop_control:
+    label: '{{ item.path }}'
+  when: control_plane_provisioning_enabled | ansible.builtin.bool
+
 # The portal's support mail password, from the host's inputs (host_inputs, optional key). The portal's
 # container user reads it through group 1000 and nothing else can write it. Given: written on every
 # run, so a rotated value lands in the file; the portal reads it when it starts. Not given: nothing is
