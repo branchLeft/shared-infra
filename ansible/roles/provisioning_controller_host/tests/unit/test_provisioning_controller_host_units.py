@@ -479,7 +479,10 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertEqual(
             ssh["jumpHops"],
-            [{"user": "jumpone", "host": "10.20.1.10"}, {"user": "jumptwo", "host": "10.20.1.210"}],
+            [
+                {"user": "jumpone", "host": "10.20.1.10"},
+                {"user": "jumptwo", "host": "94.130.108.53"},
+            ],
         )
         self.assertEqual(ssh["target"], {"user": "tenant-entry", "host": "10.20.1.201"})
 
@@ -609,7 +612,7 @@ class SshClientFileTests(unittest.TestCase):
             values = self.values(directory)
             config = directory / "ssh_config"
             config.write_text(render(SSH_CONFIG_TEMPLATE, values), encoding="utf-8")
-            for address in ("10.20.1.10", "10.20.1.210"):
+            for address in ("10.20.1.10", "94.130.108.53"):
                 shown = subprocess.run(  # noqa: S603 - the client named above, a file of this test
                     [str(ssh), "-G", "-F", str(config), "-l", "jumpone", address],
                     capture_output=True, text=True, check=True,
@@ -657,7 +660,7 @@ class SshClientFileTests(unittest.TestCase):
             lines,
             [
                 "10.20.1.10 ssh-ed25519 AAAA1",
-                "10.20.1.210 ssh-ed25519 AAAA2",
+                "94.130.108.53 ssh-ed25519 AAAA2",
                 "10.20.1.201 ssh-ed25519 AAAA3",
                 "10.20.1.200 ssh-ed25519 AAAA4",
             ],

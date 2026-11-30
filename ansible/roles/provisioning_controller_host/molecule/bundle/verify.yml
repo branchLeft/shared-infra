@@ -66,7 +66,7 @@
           - provisioning_controller_host_v_config.sshEntry.sshConfigFile == scenario_config_dir ~ '/ssh_config'
           - provisioning_controller_host_v_config.sshEntry.jumpHops | length == 2
           - "provisioning_controller_host_v_config.sshEntry.jumpHops[0] == {'user': scenario_edge1_user, 'host': '10.20.1.10'}"
-          - "provisioning_controller_host_v_config.sshEntry.jumpHops[1] == {'user': scenario_edget_user, 'host': '10.20.1.210'}"
+          - "provisioning_controller_host_v_config.sshEntry.jumpHops[1] == {'user': scenario_edget_user, 'host': '94.130.108.53'}"
           - "provisioning_controller_host_v_config.sshEntry.target == {'user': 'tenant-entry', 'host': '10.20.1.201'}"
           - provisioning_controller_host_v_config.hosts.controller.argv[0] == scenario_steps_program
           - provisioning_controller_host_v_config.hosts.controller.argv[2] == scenario_register

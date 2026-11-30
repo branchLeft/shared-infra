@@ -68,6 +68,10 @@ The six route inputs (the four host keys and the two names) are all set or all e
 all stops the run, naming the input and never its value. A digest needs all six (a bundle that could
 not reach the tenant host would have nothing to run for). A digest set while any of the six is unset
 is refused, and the refusal names the two host inputs and the owner_vars keys without showing a value.
+The route is ops1 to edge1 (`10.20.1.10`), then edge-t at its public address `94.130.108.53` (the
+address edge1's controller key permits; edge-t's private `10.20.1.210` is not reachable from edge1),
+then app-t1 (`10.20.1.201`) or db-t1 (`10.20.1.200`), which edge-t's controller key permits.
+`checks/test_ci_jump_hosts.py` fails if any hop is not in the previous hop's permitted destinations.
 Each input has its own check, and the patterns are in `vars/main.yml`. The paths, names, modes and
 addresses are constants in `vars/main.yml`, not inputs.
 
