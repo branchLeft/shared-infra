@@ -42,7 +42,7 @@
         that:
           - >-
             (demo1_egress_spool_verify_text.results[0].content | b64decode)
-            == "IMAGE=ghcr.io/branchleft/mailgun-shim@sha256:c32a32e93025aeb2b397b5dbf8e8b17e59256f56e3e881ffc49c71f6b8965571\n"
+            == "IMAGE=ghcr.io/branchleft/mailgun-shim@sha256:609cff3e9a14ec003c076365977908025ddba9d0ceb5c6b5cccb75fa3009b436\n"
           - "'127.0.0.1:8095:8081' in (demo1_egress_spool_verify_text.results[1].content | b64decode)"
           - "'SHIM_DRAIN_TOKEN:?' in (demo1_egress_spool_verify_text.results[1].content | b64decode)"
           - "'branchleft-mail-30007' in (demo1_egress_spool_verify_text.results[1].content | b64decode)"

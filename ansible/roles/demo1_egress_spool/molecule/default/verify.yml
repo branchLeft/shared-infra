@@ -79,7 +79,7 @@
       ansible.builtin.assert:
         that:
           - >-
-            'ghcr.io/branchleft/mailgun-shim@sha256:c32a32e93025aeb2b397b5dbf8e8b17e59256f56e3e881ffc49c71f6b8965571'
+            'ghcr.io/branchleft/mailgun-shim@sha256:609cff3e9a14ec003c076365977908025ddba9d0ceb5c6b5cccb75fa3009b436'
             in (demo1_egress_spool_verify_compose.content | b64decode)
           - "'127.0.0.1:8095:8081' in (demo1_egress_spool_verify_compose.content | b64decode)"
           - "'branchleft-mail-spool-drain' in (demo1_egress_spool_verify_compose.content | b64decode)"
