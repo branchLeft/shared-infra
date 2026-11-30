@@ -32,7 +32,12 @@ def load(path: Path) -> list[dict[str, object]]:
 
 
 def file_tasks(tasks: list[dict[str, object]]) -> list[dict[str, object]]:
-    return [t["ansible.builtin.file"] for t in tasks if "ansible.builtin.file" in t]  # type: ignore[misc]
+    found: list[dict[str, object]] = []
+    for task in tasks:
+        args = task.get("ansible.builtin.file")
+        if isinstance(args, dict):
+            found.append(args)
+    return found
 
 
 class SlotDirsTest(unittest.TestCase):

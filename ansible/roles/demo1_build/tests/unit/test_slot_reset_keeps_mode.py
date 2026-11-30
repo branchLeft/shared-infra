@@ -20,19 +20,21 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 ROLE = Path(__file__).resolve().parent.parent.parent
 PROVISION = ROLE / "files" / "ghost-platform" / "demo-host" / "provision"
 
 
-def slot_ops():
+def slot_ops() -> Any:
     """The vendored wrapper's real ops, imported from its own provision directory."""
     sys.path.insert(0, str(PROVISION))
     try:
-        import branchleft_slot  # type: ignore[import-not-found]
+        import branchleft_slot
     finally:
         sys.path.remove(str(PROVISION))
-    return branchleft_slot.RealSlotOps()
+    ops: Any = branchleft_slot.RealSlotOps()
+    return ops
 
 
 class ResetKeepsSlotDirectoryTest(unittest.TestCase):
