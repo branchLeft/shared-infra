@@ -772,7 +772,10 @@ class ProvisioningApiTests(unittest.TestCase):
             delivered.add(mounted[directory] + "/" + entry["path"].rsplit("/", 1)[1])
         self.assertEqual(
             delivered,
-            {environment["PROVISIONING_DEMOS_FILE"], environment["PROVISIONING_SEED_FILE"]},
+            {
+                environment["PROVISIONING_DEMOS_FILE"],
+                environment["PROVISIONING_DEMOS_FILE"].rsplit("/", 1)[0] + "/seed.json",
+            },
         )
         placed = {}
         for entry in _vars_entries("control_plane_provisioning_input_files"):
