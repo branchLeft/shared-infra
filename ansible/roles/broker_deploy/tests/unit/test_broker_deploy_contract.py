@@ -28,8 +28,8 @@ TENANT_PLATFORM_ZONE = "sites.publicpress.co.uk"
 PLAIN_PATH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 # The broker's request-signing public key, as the owner published it, and the sha256 of its 32
 # raw bytes. Both are public. A change to either, or to the carried file, is a change of key.
-OWNER_VERIFY_KEY_HEX = "74a5954901b7cc2bc854628f6cf176bf0829145141343f3b6652f3284afb74cc"
-OWNER_VERIFY_KEY_SHA256 = "a001696bc4047c5a43ae774025e35352214a03a9b264e9d4382832777b6fad17"
+OWNER_VERIFY_KEY_HEX = "8c982742f57d3cac32e06fc01c263dfd3654b268ae4ac2bf653553a5c4bd9b21"
+OWNER_VERIFY_KEY_SHA256 = "9647c37c09ae127cc30d175210245706b87fdb23df606c2fa2bf64deb3d48c22"
 # Modules that only read, decide or refuse: a task of any other module is a write to the host.
 READ_ONLY_MODULES = frozenset(
     {
@@ -212,6 +212,14 @@ class MoleculeRelease(unittest.TestCase):
 
 class Agreements(unittest.TestCase):
     """The few values the role holds in two files."""
+
+    def test_the_wrapper_timeout_is_set_and_inside_the_releases_bounds(self) -> None:
+        # The release (0.2.1) reads BROKER_WRAPPER_TIMEOUT_MS as a whole number from 1 to
+        # 300000 and refuses anything else at start-up. The 30 s default cut docker load short.
+        template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")
+        values = re.findall(r"^BROKER_WRAPPER_TIMEOUT_MS=([0-9]+)$", template, re.MULTILINE)
+        self.assertEqual(len(values), 1)
+        self.assertTrue(30_000 < int(values[0]) <= 300_000)
 
     def test_the_readiness_port_is_the_environment_files_port(self) -> None:
         constants = mapping(ROLE / "vars" / "main.yml")

@@ -1,0 +1,34 @@
+---
+# The role's container-only test (ANS-15). The harness in ansible/harness
+# sets ROLE_TEST_RUN_ID, so the instance name is unique to one run and a
+# destroy can only ever remove this run's container.
+dependency:
+  name: galaxy
+  # The harness installs the pinned collections before it starts Molecule.
+  enabled: false
+driver:
+  name: docker
+platforms:
+  - name: 'role-test-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+    # Third-party test base with the same Debian release as the production
+    # hosts, trusted by digest. The digest is the pin; the tag is informational.
+    # The role starts no service, so the scenario does not run systemd: no
+    # cgroup mount, no cgroup namespace mode and no tmpfs. No privileged mode
+    # and no added capabilities. No network or volume key is set: the outside
+    # reach is the container's default bridge, used by the role for the apt
+    # index and for the tarball from nodejs.org.
+    image: geerlingguy/docker-debian13-ansible:latest@sha256:979c0d5e12b0035fff1c46bd4dfd00d67cd82fa48035194f14f32e01c8c02372
+    pre_build_image: true
+    # The image's own command starts systemd, which needs a cgroup mount this
+    # scenario does not grant. A plain sleep keeps the container alive.
+    command: sleep infinity
+    # The image declares /sys/fs/cgroup as a volume and this scenario does not
+    # bind-mount it, so Docker would make an anonymous volume per run that
+    # destroy keeps unless told otherwise.
+    keep_volumes: false
+    labels:
+      branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
+provisioner:
+  name: ansible
+verifier:
+  name: ansible
