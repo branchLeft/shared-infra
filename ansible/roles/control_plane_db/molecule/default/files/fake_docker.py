@@ -299,7 +299,7 @@ def run_psql(args: list[str]) -> int:
     state = pg_read()
     writes = state["writes"]
     assert isinstance(writes, list)  # noqa: S101 - the test's own state file
-    if "from pg_catalog.pg_roles where rolname" in sql:
+    if "select count(*) from pg_catalog.pg_roles where rolname = :'login'" in sql:
         # The exec the new-login module makes: `-i <db> sh -c <script> sh <login>`, one count back.
         present = state.get("new_logins", [])
         assert isinstance(present, list)  # noqa: S101 - the test's own state file
