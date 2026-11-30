@@ -41,8 +41,8 @@ pull_trigger_steps:
   - id: provision
     tag: control_plane_db_provision
     word: PROVISION-OPS1
-control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:0dc42156834552c12ba94527605c1baff4c0cd56511cfb36c5fe88acaeadb222'
-control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:0dc42156834552c12ba94527605c1baff4c0cd56511cfb36c5fe88acaeadb222'
+control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:be99feeb8264c6301acafbc1054db849519cb7982e5dafb66efb8828652c02fb'
+control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:be99feeb8264c6301acafbc1054db849519cb7982e5dafb66efb8828652c02fb'
 #
 # The step account's route (the ci_step_login role). ci_step_login_key is the public half of the
 # step key the owner's deployment environment holds the private half of; the host keeps it as the
