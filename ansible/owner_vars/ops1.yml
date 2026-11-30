@@ -41,12 +41,11 @@ pull_trigger_steps:
   - id: provision
     tag: control_plane_db_provision
     word: PROVISION-OPS1
-control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:0dc42156834552c12ba94527605c1baff4c0cd56511cfb36c5fe88acaeadb222'
-control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:0dc42156834552c12ba94527605c1baff4c0cd56511cfb36c5fe88acaeadb222'
+control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:be99feeb8264c6301acafbc1054db849519cb7982e5dafb66efb8828652c02fb'
+control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:be99feeb8264c6301acafbc1054db849519cb7982e5dafb66efb8828652c02fb'
 #
 # The provisioning API's switch (ws#4526). true runs the API on the pinned image above (PROVISIONING_SCALE=1);
-# the role refuses the apply unless the owner's two credential files exist and are not empty, so they are
-# placed before this change merges. Absent or false keeps the API off.
+# the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
 control_plane_provisioning_enabled: true
 #
 # The step account's route (the ci_step_login role). ci_step_login_key is the public half of the

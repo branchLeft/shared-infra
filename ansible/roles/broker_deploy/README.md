@@ -204,7 +204,8 @@ download are only reported, not made.
 - The Node runtime is downloaded from nodejs.org, over https on the default port, so a host's
   egress must allow that one host besides the package mirrors, for this download alone. The
   owner decided it: the pinned Node version, its sha256 as the get_url `checksum`, no other
-  host. The allowlist is the host's, not this repository's. The check that holds demo1's roles
+  host. There is no allowlist in this repository: `demo1_egress_spool` refuses the host's outbound to
+  GitHub and its registry only, and leaves nodejs.org and the package mirrors reachable. The check that holds demo1's roles
   to no fetch (`ansible/checks/test_demo1_no_github_fetch.py`) lets through this one `get_url`
   and refuses any other: a download with no checksum, from another host (a suffix of
   nodejs.org included, or GitHub), from another role or another file of this role, a second

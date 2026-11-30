@@ -15,15 +15,8 @@
 # account from them is this directory. The control_plane role makes it; this role
 # does not widen it and refuses to build under one that is not. This role runs before the
 # control_plane role (so the delivery's migration is done before that role's deploy wrapper moves
-# the stack), so on a host that role has not yet reached the directory is absent: the plain apply
-# then does nothing here, and the next apply, which finds the directory, does the rest.
-- name: Say why a plain apply waits for the control_plane role to make the configuration directory
-  ansible.builtin.debug:
-    msg: >-
-      control_plane_db: {{ control_plane_db_config_dir }} does not exist yet, so this apply makes no
-      input directory and migrates nothing. The control_plane role, which runs after this one, makes it.
-  when: not control_plane_db_config_dir_stat.stat.exists
-
+# the stack). On a host that role has not yet reached, the directory is absent: a plain apply then
+# makes no input directory, and the delivery refuses (see _deliver.yml) if a digest needs migrating.
 - name: Refuse a configuration directory that is not a directory of root, or is open to others
   ansible.builtin.assert:
     that:
@@ -54,11 +47,27 @@
   ansible.builtin.set_fact:
     control_plane_db_plain_apply: "{{ control_plane_db_step == '' }}"
 
+# A plain apply that deploys an image other than the migration image would move the stack onto an image
+# whose migration is not done (the owner's note of 30 Nov: a new image on the old schema is High). Refuse
+# before control_plane moves anything. The delivery's own equality check is then never the only guard.
+- name: Refuse a control plane image pin that is not the migration image
+  ansible.builtin.assert:
+    that:
+      - control_plane_db_delivery_image == control_plane_db_apps_image
+    quiet: true
+    fail_msg: >-
+      REFUSED: control_plane_app_image ({{ control_plane_db_delivery_image }}) differs from
+      control_plane_db_apps_image ({{ control_plane_db_apps_image }}), so the stack would move onto an image whose
+      migration is not done. The apply stopped before control_plane moved the stack. Route: a PR removing
+      control_plane_app_image from ansible/owner_vars/ops1.yml, so the next gated apply keeps the running image.
+  when:
+    - control_plane_db_plain_apply | ansible.builtin.bool
+    - control_plane_db_delivery_image | length > 0
+
 - name: Deliver the migrations of the image this apply deploys
   ansible.builtin.import_tasks: _deliver.yml
   when:
     - control_plane_db_plain_apply | ansible.builtin.bool
-    - control_plane_db_config_dir_stat.stat.exists
     - control_plane_db_delivery_image | length > 0
     - control_plane_db_delivery_image == control_plane_db_apps_image
 

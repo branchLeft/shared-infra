@@ -23,7 +23,8 @@
 # migrates the image the control plane is about to deploy (control_plane_app_image, once per digest),
 # so the applications never start on a schema older than their image. It makes the migration login and
 # its root-only credential itself (the owner's ruling of 27 Nov 2026). On a host the control plane has not
-# reached, where its configuration directory does not exist yet, it waits for that apply. A step runs only when the gated pull asks for
+# reached, where its configuration directory does not exist yet, a plain apply that needs a migration refuses by name and
+# migrates nothing. A step runs only when the gated pull asks for
 # it, by tag, for an id on the step allow-list in owner_vars/ops1.yml. No playbook, inventory or
 # owner file sets its step variable.
 #

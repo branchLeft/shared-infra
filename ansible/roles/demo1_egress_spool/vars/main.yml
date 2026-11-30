@@ -50,6 +50,19 @@ demo1_egress_spool_revert_dest: /usr/local/sbin/branchleft-demo-egress-revert
 demo1_egress_spool_revert_state_dir: /var/lib/branchleft-demo-egress-revert
 demo1_egress_spool_revert_record: /var/lib/branchleft-demo-egress-revert/state
 
+# The host's own outbound refusal of GitHub and its container registry. The pinned egress program
+# above denies the containers only; this is the role's own program (not a pinned one), which
+# keeps one chain in OUTPUT. Its unit runs it at boot, its timer again every hour so a moved
+# address stays refused. The program's own copy of the chain name is held equal by a test.
+demo1_egress_spool_host_deny_src: demo_host_deny.py
+demo1_egress_spool_host_deny_dest: /usr/local/sbin/branchleft-demo-host-deny
+demo1_egress_spool_host_deny_unit_src: branchleft-demo-host-deny.service
+demo1_egress_spool_host_deny_unit_dest: /etc/systemd/system/branchleft-demo-host-deny.service
+demo1_egress_spool_host_deny_timer_src: branchleft-demo-host-deny.timer
+demo1_egress_spool_host_deny_timer_dest: /etc/systemd/system/branchleft-demo-host-deny.timer
+demo1_egress_spool_host_deny_timer_name: branchleft-demo-host-deny.timer
+demo1_egress_spool_host_deny_chain: BRANCHLEFT-DEMO-HOST-DENY
+
 # The mail spool. One Compose stack named mail-spool, run by the shared
 # Compose template unit, which this role asserts and never writes.
 demo1_egress_spool_project_dir: /opt/branchleft/mail-spool

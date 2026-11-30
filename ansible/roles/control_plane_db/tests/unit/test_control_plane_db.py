@@ -819,6 +819,19 @@ def _deliver_tasks() -> list[Task]:
     return _tasks(ROLE / "tasks" / "_deliver.yml")
 
 
+def _flatten(items: object) -> list[Task]:
+    """Return every task under a list of tasks, with the tasks of its blocks, in order."""
+    found: list[Task] = []
+    if not isinstance(items, list):
+        return found
+    for item in items:
+        if isinstance(item, dict):
+            found.append(item)
+            for key in ("block", "rescue", "always"):
+                found.extend(_flatten(item.get(key)))
+    return found
+
+
 def _deliver_task(name: str) -> Task:
     """Return the delivery's task of this name."""
     return _step_task("deliver", name)
@@ -843,7 +856,6 @@ class DeliveryTests(unittest.TestCase):
             task["when"],
             [
                 "control_plane_db_plain_apply | ansible.builtin.bool",
-                "control_plane_db_config_dir_stat.stat.exists",
                 "control_plane_db_delivery_image | length > 0",
                 "control_plane_db_delivery_image == control_plane_db_apps_image",
             ],
@@ -1020,16 +1032,124 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(report["when"], "ansible_check_mode")
         self.assertEqual(report["changed_when"], True)
 
-    def test_a_database_not_yet_on_the_delivered_rules_holds_the_migration_back_without_failing(
+    def test_no_case_holds_the_migration_back_and_lets_the_stack_move(self) -> None:
+        """Owner's note on PR 1148 (High): a migration that does not complete stops the apply."""
+        text = _text("_deliver.yml")
+        self.assertNotIn("control_plane_db_delivery_hba_current", text)
+        self.assertNotIn("ansible.builtin.debug", text)
+        self.assertNotIn("waits for the next apply", text)
+
+    def test_a_pin_that_differs_from_the_migration_image_refuses_before_the_stack_moves(
         self,
     ) -> None:
-        names = [str(t["name"]) for t in _deliver_tasks()]
-        rescue = _deliver_task(
-            "Hold the migration back until the delivered access rules are in force"
+        """Owner's note of 30 Nov (High): a new image on the old schema must not start."""
+        tasks = _tasks(ROLE / "tasks" / "main.yml")
+        names = [str(t["name"]) for t in tasks]
+        name = "Refuse a control plane image pin that is not the migration image"
+        (refusal,) = [t for t in tasks if t.get("name") == name]
+        assertion = cast(dict[str, object], refusal["ansible.builtin.assert"])
+        self.assertEqual(
+            assertion["that"], ["control_plane_db_delivery_image == control_plane_db_apps_image"]
         )
-        facts = cast(dict[str, object], rescue["ansible.builtin.set_fact"])
-        self.assertEqual(facts, {"control_plane_db_delivery_hba_current": False})
-        self.assertIn("Migrate on the delivered access rules", names)
+        self.assertEqual(
+            refusal["when"],
+            [
+                "control_plane_db_plain_apply | ansible.builtin.bool",
+                "control_plane_db_delivery_image | length > 0",
+            ],
+        )
+        self.assertIn("owner_vars/ops1.yml", str(assertion["fail_msg"]))
+        self.assertLess(
+            names.index(name), names.index("Deliver the migrations of the image this apply deploys")
+        )
+
+    def test_no_refusal_tells_the_operator_to_run_control_plane_alone(self) -> None:
+        for name in ("main.yml", "_deliver.yml", "_hba.yml"):
+            text = _text(name)
+            for phrase in (
+                "then apply again",
+                "Ask for the control_plane apply",
+                "Deliver the\n",
+                "Deliver and load",
+            ):
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertNotIn(phrase, text)
+
+    def test_no_prose_still_says_a_plain_apply_waits(self) -> None:
+        paths = [
+            PLAYBOOK,
+            ROLE / "README.md",
+            ROLE / "tasks" / "main.yml",
+            ROLE / "tasks" / "_deliver.yml",
+        ]
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(file=str(path)):
+                self.assertNotIn("waits for that apply", text)
+                self.assertNotIn("waits and migrates", text)
+
+    def test_every_hold_back_case_is_a_refusal_before_anything_is_staged(self) -> None:
+        """Each way the migration can fail to complete ends the play before the stack moves."""
+        names = [str(t["name"]) for t in _deliver_tasks()]
+        refusals = [
+            (
+                "Refuse a delivery whose configuration directory "
+                "the control_plane role has not made",
+                "assert",
+            ),
+            ("Refuse a database that is not running", "assert"),
+            ("Name the access-rule refusal of the migration", "fail"),
+            ("Refuse a migration login that could not be made", "assert"),
+        ]
+        for name, module in refusals:
+            with self.subTest(refusal=name):
+                task = _deliver_task(name)
+                self.assertIn(f"ansible.builtin.{module}", task)
+                self.assertLess(names.index(name), names.index(STAGED_RUN))
+        migrate_refusal = next(
+            t
+            for t in _tasks(ROLE / "tasks" / "_migrate.yml")
+            if t.get("name") == "Refuse a migrate that did not end clean"
+        )
+        self.assertIn("ansible.builtin.assert", migrate_refusal)
+        self.assertNotIn("ignore_errors", migrate_refusal)
+
+    def test_the_hba_check_refusal_is_a_failure_not_a_skip(self) -> None:
+        """The rescue of the access-rule check re-raises as a fail, so the play stops."""
+        block = _deliver_task(
+            "Refuse a database not running on the access rules the stack delivered"
+        )
+        self.assertIn("rescue", block)
+        (rescue,) = cast(list[Task], block["rescue"])
+        self.assertIn("ansible.builtin.fail", rescue)
+
+    def test_a_present_marker_skips_every_task_that_reaches_the_database_or_the_credential(
+        self,
+    ) -> None:
+        """Marker present: the held block (which holds every DB and credential task) is skipped."""
+        tasks = _deliver_tasks()
+        (held,) = [
+            t
+            for t in tasks
+            if t.get("name") == "Migrate this image's database before the stack is moved onto it"
+        ]
+        self.assertEqual(held["when"], "not control_plane_db_delivery_marker_stat.stat.exists")
+        inside = {str(t["name"]) for t in _flatten(held["block"])}
+        touching = {
+            "command",
+            "ansible.builtin.command",
+            "ansible.builtin.copy",
+            "control_plane_db_login",
+            "ansible.builtin.import_tasks",
+        }
+        outside = [
+            str(task.get("name"))
+            for task in tasks
+            if touching & {str(k) for k in task} and str(task.get("name")) not in inside
+        ]
+        self.assertEqual(outside, [])
+        self.assertIn("Refuse a database that is not running", inside)
+        self.assertIn(STAGED_RUN, inside)
 
     def test_the_migration_and_the_deployed_image_cannot_name_different_digests_on_ops1(
         self,
