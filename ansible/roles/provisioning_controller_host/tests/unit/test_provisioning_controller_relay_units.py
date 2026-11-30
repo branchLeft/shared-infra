@@ -68,7 +68,7 @@ class RelayUnitTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertIn(line, lines)
 
-    def test_the_state_paths_are_optional_so_an_absent_directory_does_not_fail_the_unit(self) -> None:
+    def test_the_state_paths_are_optional_so_an_absent_dir_does_not_fail(self) -> None:
         """A '-' prefix makes systemd skip a missing path; without it the unit fails at boot."""
         lines = SERVICE.read_text(encoding="utf-8").splitlines()
         for key, path in (
