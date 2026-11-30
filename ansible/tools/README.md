@@ -247,7 +247,7 @@ tests.
 
 `ref` prints the digest-pinned image the host would run. Where the host has its pin file
 `/etc/branchleft/mail-spool.image.env`, the runbook reads it over ssh into a file and passes
-`--pin-file`: the file must be exactly one `IMAGE=<name>@sha256:<64 hex digits>` line (the role's
+`--pin-file`: the file must be exactly one `IMAGE=<name>[:<tag>]@sha256:<64 hex digits>` line (the role's
 own pattern), and the printed image is that one, not the Compose file's. Anything else is refused
 on stderr as `ref=REFUSED reason=CODE`: `pin_old_form` (the older `MAIL_SPOOL_IMAGE=` form),
 `pin_malformed` (any other text, a second line, carriage returns, quotes, over 4 KiB) or

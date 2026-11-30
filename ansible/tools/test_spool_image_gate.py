@@ -76,6 +76,17 @@ BAD: dict[str, tuple[str, str, str]] = {
         "ref_not_digest_pinned",
     ),
     "ref with an upper-case name": (f"GateFixture/probe@{DIGEST}", LOADED, "ref_not_digest_pinned"),
+    "ref with a slash in its tag": (
+        f"gatefixture/probe:a/b@{DIGEST}",
+        LOADED,
+        "ref_not_digest_pinned",
+    ),
+    "ref with a tag that starts with a dot": (
+        f"gatefixture/probe:.one@{DIGEST}",
+        LOADED,
+        "ref_not_digest_pinned",
+    ),
+    "ref with an empty tag": (f"gatefixture/probe:@{DIGEST}", LOADED, "ref_not_digest_pinned"),
     "image absent, the captured output": (REF, ABSENT, "image_absent"),
     "no output at all": (REF, "", "no_output"),
     "only a line break": (REF, "\n", "no_output"),
@@ -117,6 +128,9 @@ BAD_PIN: dict[str, tuple[str, str]] = {
     "an export prefix": (f"export IMAGE={REF}\n", "pin_malformed"),
     "quotes round the ref": (f'IMAGE="{REF}"\n', "pin_malformed"),
     "an upper-case name": (f"IMAGE=GateFixture/probe@{DIGEST}\n", "pin_malformed"),
+    "a tag with a slash": (f"IMAGE=gatefixture/probe:a/b@{DIGEST}\n", "pin_malformed"),
+    "a tag that starts with a dash": (f"IMAGE=gatefixture/probe:-one@{DIGEST}\n", "pin_malformed"),
+    "an empty tag": (f"IMAGE=gatefixture/probe:@{DIGEST}\n", "pin_malformed"),
 }
 
 
@@ -177,6 +191,15 @@ class SpoolImageGate(unittest.TestCase):
         self.assertEqual(tool.judge(ref, matching), "")
         stale = json.dumps([{"RepoDigests": [ref.replace(digest, OTHER_DIGEST)]}])
         self.assertEqual(tool.judge(ref, stale), "digest_mismatch")
+
+    def test_a_plain_tag_beside_the_digest_is_accepted_and_only_the_digest_is_judged(self) -> None:
+        tagged = f"gatefixture/probe:one@{DIGEST}"
+        self.assertEqual(tool.pin_ref(f"IMAGE={tagged}\n"), (tagged, ""))
+        self.assertEqual(tool.compose_ref(f"services:\n  mail-spool:\n    image: '{tagged}'\n"), (tagged, ""))
+        listed = json.dumps([{"RepoDigests": [REF], "Id": "sha256:x"}])
+        self.assertEqual(tool.judge(tagged, listed), "")
+        other = json.dumps([{"RepoDigests": [f"gatefixture/probe@{OTHER_DIGEST}"]}])
+        self.assertEqual(tool.judge(tagged, other), "digest_mismatch")
 
     def test_compose_refs_that_are_not_pinned_are_refused(self) -> None:
         pinned = f"services:\n  mail-spool:\n    image: '{REF}'\n"

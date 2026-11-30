@@ -27,7 +27,9 @@
     demo1_egress_spool_carry_unreadable: false
     demo1_egress_spool_carry_pending: false
     demo1_egress_spool_carry_digest: "{{ demo1_egress_spool_wanted_image | regex_replace('^.*@', '') }}"
-    demo1_egress_spool_carry_repository: "{{ demo1_egress_spool_wanted_image | regex_replace('@.*$', '') }}"
+    # The repository alone: a tag beside the digest is dropped, so the local tag below is the
+    # role's own and is never a tag on a tag.
+    demo1_egress_spool_carry_repository: "{{ demo1_egress_spool_wanted_image | regex_replace('(:[^/@]*)?@.*$', '') }}"
 
 - name: Look for the image under its pinned reference
   ansible.builtin.command:
