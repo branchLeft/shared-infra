@@ -34,7 +34,8 @@ SLOT = "demo-tenant"
 
 def _load(path: Path, problems: list[str]) -> object | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        loaded: object = json.loads(path.read_text(encoding="utf-8"))
+        return loaded
     except (OSError, ValueError):
         problems.append(f"{path.name} is absent or not JSON")
         return None

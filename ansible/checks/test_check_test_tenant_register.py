@@ -7,14 +7,15 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import cast
 
 import check_test_tenant_register as check
 
 TENANT = "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61"
 DEMO = "3b8e0d7a-5c1f-4a92-9e6d-7f2a4c8b1e05"
 
-GOOD_CONTROLLER = {"entries": [{"tenantId": TENANT, "appHostSlot": "demo-tenant"}]}
-GOOD_DEMOS = {
+GOOD_CONTROLLER: dict[str, object] = {"entries": [{"tenantId": TENANT, "appHostSlot": "demo-tenant"}]}
+GOOD_DEMOS: dict[str, object] = {
     "demos": [
         {
             "tenantId": TENANT,
@@ -25,7 +26,12 @@ GOOD_DEMOS = {
         }
     ]
 }
-GOOD_SEED = {"requests": [{"tenantId": TENANT, "tier": "essentials"}]}
+GOOD_SEED: dict[str, object] = {"requests": [{"tenantId": TENANT, "tier": "essentials"}]}
+
+
+def first_demo(document: dict[str, object]) -> dict[str, object]:
+    """Return the one demo of a copied register, for a test to change."""
+    return cast(dict[str, object], cast(list[object], document["demos"])[0])
 
 
 def write(tmp: Path, controller: object, demos: object, seed: object) -> tuple[Path, Path, Path]:
@@ -54,7 +60,7 @@ class TestTestTenantRegister(unittest.TestCase):
 
     def test_a_changed_id_in_one_file_is_refused(self) -> None:
         demos = copy.deepcopy(GOOD_DEMOS)
-        demos["demos"][0]["tenantId"] = "11111111-1111-4111-8111-111111111111"
+        first_demo(demos)["tenantId"] = "11111111-1111-4111-8111-111111111111"
         problems = self.run_check(GOOD_CONTROLLER, demos, GOOD_SEED)
         self.assertIn("demo register's tenantId differs from the controller register's", problems)
 
@@ -75,7 +81,7 @@ class TestTestTenantRegister(unittest.TestCase):
 
     def test_an_extra_demo_field_is_refused(self) -> None:
         demos = copy.deepcopy(GOOD_DEMOS)
-        demos["demos"][0]["extra"] = 1
+        first_demo(demos)["extra"] = 1
         problems = self.run_check(GOOD_CONTROLLER, demos, GOOD_SEED)
         self.assertTrue(any("exactly the API's fields" in p for p in problems))
 
