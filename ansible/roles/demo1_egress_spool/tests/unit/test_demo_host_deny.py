@@ -91,7 +91,7 @@ class FakeHost:
                     *(self.chain[tool] or []),
                     f"{line} --reject-with icmp-port-unreachable",
                 ]
-            elif line not in {"*filter", "COMMIT", ""}:
+            elif line not in {"*filter", deny.ruleset(()).split()[-1], ""}:
                 raise FakeError(line)
         return OK_RESULT
 
