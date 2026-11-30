@@ -63,6 +63,8 @@ ALLOWED_PREFIXES = (
     "/var/lib/branchleft/provisioning-controller",
     "/opt/branchleft/provisioning-controller",
     "/etc/systemd/system/provisioning-controller.",
+    # The approvals relay's own units (test_provisioning_controller_relay_units.py).
+    "/etc/systemd/system/provisioning-controller-relay.",
 )
 # The words a model key or an agent program would bring. The unit and the programs hold none.
 AGENT_WORDS = ("ANTHROPIC", "OPENAI", "claude", "codex", "API_KEY")

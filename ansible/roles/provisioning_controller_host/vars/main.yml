@@ -97,10 +97,19 @@ provisioning_controller_host_unit_path: /usr/local/sbin:/usr/local/bin:/usr/sbin
 provisioning_controller_host_service_unit: provisioning-controller.service
 provisioning_controller_host_path_unit: provisioning-controller.path
 provisioning_controller_host_timer_unit: provisioning-controller.timer
+# The approvals relay: a root-run program that copies the provisioning API's recorded approvals into
+# the controller's ledger. Its path unit is on whether or not the controller's digest is set, and
+# its service is enabled to run once at boot. Root's program, installed from files/.
+provisioning_controller_host_relay_program: /opt/branchleft/provisioning-controller/provisioning-controller-relay
+provisioning_controller_host_relay_source: provisioning_controller_relay.py
+provisioning_controller_host_relay_path_unit: provisioning-controller-relay.path
+provisioning_controller_host_relay_service_unit: provisioning-controller-relay.service
 provisioning_controller_host_units:
   - '{{ provisioning_controller_host_service_unit }}'
   - '{{ provisioning_controller_host_path_unit }}'
   - '{{ provisioning_controller_host_timer_unit }}'
+  - '{{ provisioning_controller_host_relay_path_unit }}'
+  - '{{ provisioning_controller_host_relay_service_unit }}'
 # The units whose diff the plan does not show: the service unit names the ssh key to systemd with a
 # directive whose name the plan's secret scan reads as a credential assignment, and the directive
 # cannot be reworded (ANS-16, owner ruling: choice A). The other two units are delivered by a task
