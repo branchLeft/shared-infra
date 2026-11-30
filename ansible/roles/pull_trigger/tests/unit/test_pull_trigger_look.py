@@ -457,6 +457,60 @@ class ParseTests(unittest.TestCase):
                     host, declared[0].path
                 )
 
+    def test_the_tenant_entry_facts_are_looked_at_where_their_roles_install_them(self) -> None:
+        """The entry program and judge on appt1, and the entry program on dbt1, are declared.
+
+        Each declared path must be the role variable that the role's copy task writes to, the
+        source of that copy must exist in the role's files, and the look reads the file the
+        copy writes (a file fact, never a directory or a link). The digest is read from the
+        host, so this pins the path, not the bytes.
+        """
+        facts = trigger.parse_look(
+            (ANSIBLE / "tools" / "look" / "facts.json").read_text(encoding="utf-8")
+        ).facts
+        cases = {
+            "appt1-tenant-entry-program": (
+                "appt1",
+                "tenant_entry",
+                "tenant_entry_program",
+                "branchleft_tenant_entry.py",
+            ),
+            "appt1-tenant-entry-judge": (
+                "appt1",
+                "tenant_entry",
+                "tenant_entry_judge",
+                "tenant_compose_check.py",
+            ),
+            "dbt1-tenant-db-entry-program": (
+                "dbt1",
+                "db_t1_tenant_entry",
+                "db_t1_tenant_entry_program_path",
+                "tenant_db_entry.py",
+            ),
+        }
+        for name, (host, role, variable, source) in cases.items():
+            with self.subTest(name=name):
+                declared = [f for f in facts if f.name == name]
+                self.assertEqual(1, len(declared))
+                fact = declared[0]
+                self.assertIs(trigger.LookKind.FILE_SHA256, fact.kind)
+                self.assertEqual(f"ansible/playbooks/{host}.yml", fact.playbook)
+                role_vars = yaml.safe_load(
+                    (ANSIBLE / "roles" / role / "vars" / "main.yml").read_text(encoding="utf-8")
+                )
+                self.assertEqual(fact.path, self.resolved(role_vars, variable))
+                play = (ANSIBLE / "playbooks" / f"{host}.yml").read_text(encoding="utf-8")
+                self.assertIn(f"role: ../roles/{role} ", play)
+                self.assertTrue((ANSIBLE / "roles" / role / "files" / source).is_file())
+
+    def resolved(self, role_vars: Mapping[str, object], variable: str) -> str:
+        """Expand the one level of ``{{ name }}`` a role variable refers to, as Ansible would."""
+        value = str(role_vars[variable])
+        for name, text in role_vars.items():
+            if isinstance(text, str) and "{{" not in text:
+                value = value.replace("{{ " + name + " }}", text)
+        return value
+
     def assert_the_delivery_installs_the_tool_where_the_bootstrap_does(
         self, host: str, declared_path: str
     ) -> None:
