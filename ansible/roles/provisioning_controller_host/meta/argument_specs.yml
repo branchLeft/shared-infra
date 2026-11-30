@@ -48,7 +48,7 @@ argument_specs:
         type: str
         default: ''
         description: >-
-          edge-t's ssh host key, as above. Pinned for the address 10.20.1.210.
+          edge-t's ssh host key, as above. Pinned for the address 94.130.108.53.
       provisioning_controller_host_app_t1_host_key:
         type: str
         default: ''

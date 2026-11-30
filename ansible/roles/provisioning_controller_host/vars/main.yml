@@ -81,10 +81,13 @@ provisioning_controller_host_ssh_key_runtime_path: /run/credentials/provisioning
 
 # The route to the tenant hosts, from the estate's design: ops1 to edge1's jump account to edge-t's
 # jump account to the entry accounts on app-t1 and db-t1. The addresses are the estate's private
-# addresses. The jump accounts' names are inputs, never here. Held equal to the hosts' own roles'
-# values by tests where the estate has them.
+# addresses, except edge-t: the second hop is edge-t's public address, the one edge1's controller key
+# permits (owner_vars/edge1.yml) and the one the CI jump path reaches edge-t by. edge1 is on another
+# network from the tenants, so edge-t's private address is not reachable from it. The jump accounts'
+# names are inputs, never here. Held equal to the hosts' own roles' values by tests where the estate
+# has them; checks/test_ci_jump_hosts.py holds each hop to the previous hop's permitted destinations.
 provisioning_controller_host_edge1_address: 10.20.1.10
-provisioning_controller_host_edget_address: 10.20.1.210
+provisioning_controller_host_edget_address: 94.130.108.53
 provisioning_controller_host_app_t1_address: 10.20.1.201
 provisioning_controller_host_db_t1_address: 10.20.1.200
 provisioning_controller_host_app_entry_user: tenant-entry
