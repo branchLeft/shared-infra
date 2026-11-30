@@ -18,6 +18,14 @@ WorkingDirectory=/opt/branchleft/broker/current
 # --preserve-symlinks-main: see systemd/README.md.
 ExecStart=/opt/branchleft/broker/node/bin/node --preserve-symlinks-main /opt/branchleft/broker/current/broker.mjs
 
+# The slot wrapper (run as root through sudo, inside this unit's mount namespace)
+# takes its per-slot flock in /run/branchleft. The "+" runs this one fixed command
+# outside the sandbox, as root, so the directory is root:root 0755 and exists before
+# the namespace below bind-mounts it writable. It is root's and not the broker's on
+# purpose: the wrapper, as root, opens a lock file there for writing, and a directory
+# the broker owned would let it plant a link there.
+ExecStartPre=+/usr/bin/install -d -m 0755 -o root -g root /run/branchleft
+
 Restart=on-failure
 RestartSec=5s
 # A broker stuck in a fast crash loop is an operator problem, not something
@@ -57,7 +65,15 @@ RemoveIPC=yes
 # and permissioned by the host-build/uid-claim work, not this unit -- left
 # writable here so this unit does not itself regress that path once it
 # exists.
-ReadWritePaths=/opt/branchleft /etc/branchleft /var/lib/branchleft/broker-slots
+#
+# /run/branchleft is the wrapper's lock directory (`_acquire_slot_lock`: every start,
+# stop and reset opens its lock file there for writing, before any systemctl call), and
+# /var/lib/docker/volumes is what a reset empties (`DOCKER_VOLUME_ROOT`). Without them
+# the sudo-elevated wrapper fails with `[Errno 30] Read-only file system`, root or not,
+# because it inherits this namespace. Only these two exact paths: `/run` and
+# `/var/lib/docker` stay read-only. File permissions still bind the broker itself,
+# which cannot write either directory.
+ReadWritePaths=/opt/branchleft /etc/branchleft /var/lib/branchleft/broker-slots /run/branchleft /var/lib/docker/volumes
 # The deeper path wins inside a ReadWritePaths entry: this narrows the
 # verify key, broker.env and the installed release tree back to read-only
 # even though the whole directories above are writable. See
