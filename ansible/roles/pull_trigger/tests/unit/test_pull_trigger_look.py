@@ -7,6 +7,7 @@ changes what a run is: the verdict and the exit status are those of the same run
 and an apply or a step prints no look.
 """
 
+import calendar
 import contextlib
 import hashlib
 import http.client
@@ -21,6 +22,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -1314,10 +1316,36 @@ class UptimeReportTests(unittest.TestCase):
         self.bin.mkdir()
         self.roots = (f"{self.root}/",)
         self.report = self.root / "report.json"
+        self.samples = self.root / "samples"
+        self.samples.mkdir()
+        self.write_samples(uptime_report())
+
+    def write_samples(self, report: Mapping[str, object], **changes: list[str]) -> None:
+        """Write one sample file per endpoint, holding the report's counts inside its window.
+
+        Each file holds the report's sample count, with its success count passing first. Lines
+        in ``changes`` replace an endpoint's file (keyed by endpoint key) to seed a disagreement.
+        """
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        for item in report["endpoints"]:  # type: ignore[attr-defined]
+            key = item["endpoint_key"]
+            if key in changes:
+                lines = changes[key]
+            else:
+                count = int(item["samples"])
+                passed = int(item["successes"])
+                lines = [
+                    f"{generated - 60 * (index + 1)}\t{1 if index < passed else 0}"
+                    for index in range(count)
+                ]
+            (self.samples / f"{key}.tsv").write_text("\n".join(lines) + "\n", encoding="ascii")
 
     def lines_for(self, fact: Mapping[str, object], path: Path) -> list[str]:
         """Return the look lines for one fact while the report path is the given file."""
-        with mock.patch.object(trigger, "LOOK_UPTIME_REPORT_PATH", str(path)):
+        with (
+            mock.patch.object(trigger, "LOOK_UPTIME_REPORT_PATH", str(path)),
+            mock.patch.object(trigger, "LOOK_UPTIME_SAMPLES_DIR", str(self.samples)),
+        ):
             parsed = trigger.parse_look(declaration(with_fact(fact, path=str(path))), self.roots)
             tools = trigger.Tools(systemctl=fake_systemctl(self.bin, "active"))
             return trigger.Looker(tools, threading.Event(), self.roots, 60.0).lines(parsed, PLAY)
@@ -1426,6 +1454,67 @@ class UptimeReportTests(unittest.TestCase):
                 self.write(json.dumps(report))
                 self.assertIn("result=not-report", self.lines_for(UPTIME_FACT, self.report)[0])
 
+    def test_a_figure_the_samples_do_not_agree_with_gives_count_mismatch(self) -> None:
+        # One extra failed sample on disk: the report still says 75.0 over four samples.
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        self.write_samples(
+            uptime_report(),
+            test_test=[f"{generated - 60 * n}\t{1 if n <= 3 else 0}" for n in range(1, 6)],
+        )
+        self.write(json.dumps(uptime_report()))
+        self.assertIn("result=count-mismatch", self.lines_for(UPTIME_FACT, self.report)[0])
+
+    def test_a_tampered_figure_the_count_does_not_give_gives_count_mismatch(self) -> None:
+        report = uptime_report()
+        report["endpoints"][0]["uptime_percent"] = 80.0  # type: ignore[index]
+        self.write(json.dumps(report))
+        self.assertIn("result=count-mismatch", self.lines_for(UPTIME_FACT, self.report)[0])
+
+    def test_a_samples_file_that_is_missing_or_malformed_gives_not_counted(self) -> None:
+        (self.samples / "test_test.tsv").unlink()
+        self.write(json.dumps(uptime_report()))
+        self.assertIn("result=not-counted", self.lines_for(UPTIME_FACT, self.report)[0])
+        self.write_samples(uptime_report(), test_test=["SECRET-SAMPLE\t1"])
+        line = self.lines_for(UPTIME_FACT, self.report)[0]
+        self.assertIn("result=not-counted", line)
+        self.assertNotIn("SECRET-SAMPLE", line)
+
+    def test_samples_outside_the_ninety_day_window_are_not_counted(self) -> None:
+        # Ninety-one days old is out, the window's start is out, and a sample after the report's
+        # time is out: the counts still agree and the figure prints.
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        old = [f"{generated - 91 * 86400}\t0", f"{generated - 90 * 86400}\t0"]
+        later = [f"{generated + 60}\t0"]
+        self.write_samples(
+            uptime_report(),
+            test_test=old
+            + [f"{generated - 60 * n}\t{1 if n <= 3 else 0}" for n in range(1, 5)]
+            + later,
+        )
+        self.write(json.dumps(uptime_report()))
+        line = self.lines_for(UPTIME_FACT, self.report)[0]
+        self.assertIn("result=sites_example-site=100.0000 test_test=75.0000", line)
+
+    def test_a_seeded_gap_of_known_length_drops_the_printed_figure(self) -> None:
+        # A control: 100 probes with a 10-probe outage print 90.0000; the same 100 with the outage
+        # removed print 100.0000. The report and the samples are built from the same lines.
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        for passed_flags, expected in (
+            ([0 if n <= 10 else 1 for n in range(1, 101)], "90.0000"),
+            ([1 for n in range(1, 101)], "100.0000"),
+        ):
+            with self.subTest(expected=expected):
+                lines = [f"{generated - 60 * n}\t{flag}" for n, flag in enumerate(passed_flags, 1)]
+                self.write_samples(uptime_report(), test_test=lines)
+                report = uptime_report()
+                report["endpoints"][0].update(  # type: ignore[index]
+                    samples=100,
+                    successes=sum(passed_flags),
+                    uptime_percent=sum(passed_flags),
+                )
+                self.write(json.dumps(report))
+                self.assertIn(f"test_test={expected}", self.lines_for(UPTIME_FACT, self.report)[0])
+
     def test_a_400_digit_integer_figure_gives_not_report_and_the_other_facts_stand(self) -> None:
         report = uptime_report()
         report["endpoints"][0]["uptime_percent"] = 10**399  # type: ignore[index]
@@ -1447,8 +1536,11 @@ class UptimeReportTests(unittest.TestCase):
 
     def test_a_negative_zero_figure_prints_as_zero(self) -> None:
         report = uptime_report()
-        report["endpoints"][0]["uptime_percent"] = -0.0  # type: ignore[index]
+        report["endpoints"][0].update(  # type: ignore[index]
+            successes=0, uptime_percent=-0.0
+        )
         self.write(json.dumps(report))
+        self.write_samples(report)
         line = self.lines_for(UPTIME_FACT, self.report)[0]
         self.assertIn(f"result=sites_example-site=100.0000 test_test=0.0000 {GENERATED}", line)
         self.assertNotIn("-0", line)
