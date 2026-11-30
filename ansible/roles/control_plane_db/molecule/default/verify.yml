@@ -1843,14 +1843,15 @@
         - name: Read the database's state
           ansible.builtin.import_tasks: tasks/pg.yml
 
-        - name: Assert another image migrated nothing
+        - name: Assert an apply that deploys another image refused by name and touched nothing
           ansible.builtin.assert:
             that:
-              - control_plane_db_ask_result.rc == 0
+              - control_plane_db_ask_result.rc != 0
+              - "'differs from control_plane_db_apps_image' in (control_plane_db_ask_result.stdout ~ control_plane_db_ask_result.stderr)"
               - control_plane_db_verify_calls | length == 0
               - control_plane_db_verify_pg.writes == []
             quiet: true
-            fail_msg: An apply that deploys another image touched the database or started a container.
+            fail_msg: An apply that deploys another image did not refuse by name, or touched the database or started a container.
 
         - name: Start from a clean slate for an apply that deploys no image
           ansible.builtin.import_tasks: tasks/reset.yml

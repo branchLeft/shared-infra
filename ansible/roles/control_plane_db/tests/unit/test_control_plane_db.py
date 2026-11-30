@@ -1039,6 +1039,55 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotIn("ansible.builtin.debug", text)
         self.assertNotIn("waits for the next apply", text)
 
+    def test_a_pin_that_differs_from_the_migration_image_refuses_before_the_stack_moves(
+        self,
+    ) -> None:
+        """Owner's note of 30 Nov (High): a new image on the old schema must not start."""
+        tasks = _tasks(ROLE / "tasks" / "main.yml")
+        names = [str(t["name"]) for t in tasks]
+        name = "Refuse a control plane image pin that is not the migration image"
+        (refusal,) = [t for t in tasks if t.get("name") == name]
+        assertion = cast(dict[str, object], refusal["ansible.builtin.assert"])
+        self.assertEqual(
+            assertion["that"], ["control_plane_db_delivery_image == control_plane_db_apps_image"]
+        )
+        self.assertEqual(
+            refusal["when"],
+            [
+                "control_plane_db_plain_apply | ansible.builtin.bool",
+                "control_plane_db_delivery_image | length > 0",
+            ],
+        )
+        self.assertIn("owner_vars/ops1.yml", str(assertion["fail_msg"]))
+        self.assertLess(
+            names.index(name), names.index("Deliver the migrations of the image this apply deploys")
+        )
+
+    def test_no_refusal_tells_the_operator_to_run_control_plane_alone(self) -> None:
+        for name in ("main.yml", "_deliver.yml", "_hba.yml"):
+            text = _text(name)
+            for phrase in (
+                "then apply again",
+                "Ask for the control_plane apply",
+                "Deliver the\n",
+                "Deliver and load",
+            ):
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertNotIn(phrase, text)
+
+    def test_no_prose_still_says_a_plain_apply_waits(self) -> None:
+        paths = [
+            PLAYBOOK,
+            ROLE / "README.md",
+            ROLE / "tasks" / "main.yml",
+            ROLE / "tasks" / "_deliver.yml",
+        ]
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(file=str(path)):
+                self.assertNotIn("waits for that apply", text)
+                self.assertNotIn("waits and migrates", text)
+
     def test_every_hold_back_case_is_a_refusal_before_anything_is_staged(self) -> None:
         """Each way the migration can fail to complete ends the play before the stack moves."""
         names = [str(t["name"]) for t in _deliver_tasks()]

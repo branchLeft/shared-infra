@@ -64,8 +64,9 @@
         fail_msg: >-
           REFUSED: {{ control_plane_db_config_dir }} does not exist, so the migration of
           {{ control_plane_db_apps_image }} is not done and the stack was not moved onto it. The control_plane
-          role makes that directory and runs after this role; the apply stopped here. Deliver the
-          control_plane role first, then apply again.
+          role makes that directory and runs after this role; the apply stopped here. Route: a PR removing
+          control_plane_app_image from ansible/owner_vars/ops1.yml,
+          so the next gated apply keeps the running image.
 
     # Read-only, so it runs in check mode too, and its result is what the plan shows.
     - name: Look at the database container
@@ -103,7 +104,9 @@
             msg: >-
               REFUSED: the migration of {{ control_plane_db_apps_image }} is not done, because the database is
               not running on the access rules the stack delivered (the refusal above). The apply stopped before
-              control_plane moved the stack. Deliver and load the access rules (the control_plane role), then apply again.
+              control_plane moved the stack. Route: a PR removing
+              control_plane_app_image from ansible/owner_vars/ops1.yml,
+              so the next gated apply keeps the running image.
 
     - name: Migrate on the delivered access rules
       block:

@@ -259,9 +259,10 @@ those edits.
 | C31 a plan changes neither the server nor the disk                                                                                                                                                                                            | make the module apply in check mode                                                             | `delivery_holds` section, unit test                                    |
 | C32 the staged copy of the credential is removed on every exit of the delivery                                                                                                                                                                | drop the `always` section in `_deliver.yml`                                                     | `delivery_failures` section, unit test                                 |
 | C33 a database that is stopped, or not on the delivered rules, is not touched                                                                                                                                                                 | drop the container look or the rules check in `_deliver.yml`                                    | `delivery_holds` section, unit test                                    |
-| C34 a plain apply before the `control_plane` role has made the directory waits and migrates nothing                                                                                                                                           | drop the `exists` condition from the delivery's `when` in `main.yml`                            | `plain` section, unit test                                             |
+| C34 a plain apply before the `control_plane` role has made the directory refuses by name and migrates nothing                                                                                                                                 | drop the directory refusal at the top of the block in `_deliver.yml`                            | `plain` section, unit test                                             |
 | C35 the administrator's SQL in the login's database resolves names in the catalogs first, so an object the login plants cannot make it a superuser                                                                                            | drop the `PGOPTIONS` search path from `CONTAINER_SHELL`                                         | unit test, real-server test                                            |
 | C36 an existing login of the name that is a member of another role is refused, never altered                                                                                                                                                  | drop the membership refusal in `decide`                                                         | unit tests, real-server test                                           |
+| C37 a pin of `control_plane_app_image` that differs from the migration image refuses before the stack moves                                                                                                                                   | drop the mismatch assert at the top of `main.yml`'s delivery                                    | `delivery` of another image section, unit test                         |
 
 ## What the owner does
 
@@ -426,9 +427,11 @@ are in the pull_trigger README, "Step requests".
   principals the manifest names, and refuses to repair. A host whose `portal` database lacks them stops by name
   at the migration, and the full `provision` stays a step.
 - **A database not yet on the delivered access rules stops the apply.** The `control_plane` role runs after
-  this one and delivers them, so while the rules are stale this role refuses before the stack moves. Delivering the
-  rules needs the `control_plane` role run by itself first; a plain apply cannot reach it past this refusal.
+  this one and delivers them, so while the rules are stale this role refuses before the stack moves, and the
+  refusal names the route that exists: a PR removing `control_plane_app_image` from `owner_vars/ops1.yml`.
   Owner's ruling on PR 1148 (High): a new image must never start on the old schema.
+- **A pin that differs from the migration image refuses before the stack moves.** `main.yml` asserts that
+  `control_plane_app_image` equals `control_plane_db_apps_image` on a plain apply that names an image.
 - **The scenario's database is a stand-in.** The module's SQL, SCRAM login, handover and idempotence are shown
   against a real PostgreSQL by `tests/unit/test_control_plane_db_login_server.py` (it needs Docker and fails
   without it), and the scenario shows the role's order, files, flags and refusals against the stand-in.
