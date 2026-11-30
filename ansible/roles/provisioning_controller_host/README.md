@@ -21,8 +21,9 @@ from a ledger and runs the steps that make a tenant: it reaches the tenant host 
 jump hosts, and calls three small programs for the steps that have no product code of their own.
 This role puts `ops1` in the state the controller needs. It does not build the controller, does not
 run it by hand, and has no agent in the loop. It does not give the key any network reach: the
-per-key jump lists are separate work. It does not make the ledger (the approval portal writes it), the
-secrets file or the stack file (the controller's own inputs), and it does not rotate the key.
+per-key jump lists are separate work. It does not make the ledger (the approvals relay copies the
+provisioning API's approvals into it, see "The approval relay"), the secrets file or the stack file
+(the controller's own inputs), and it does not rotate the key.
 
 The role:
 
@@ -99,10 +100,25 @@ addresses are constants in `vars/main.yml`, not inputs.
 
 Nothing else. A canary test holds that no path outside these changes.
 
+## The approval relay
+
+The provisioning API writes its recorded approvals into its own state directory
+(`/var/lib/branchleft/control-plane/provisioning/approvals.json`), which only its container can enter.
+`provisioning-controller-relay.path` starts `provisioning-controller-relay.service` when that file
+changes, and the service also runs once at boot. The service runs the relay program as root, which
+reads the API's file without following a link, refuses a file another uid owns or a malformed entry,
+and adds the entries the controller's ledger does not yet hold. The ledger is replaced by a temporary
+file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger only gains
+entries; an id held with different content is refused and nothing is written. The relay is on whatever
+the controller's digest says, because it only copies; the controller's pass stays held until the digest
+is set. Its tests are `tests/unit/test_provisioning_controller_relay.py` and
+`test_provisioning_controller_relay_units.py`.
+
 ## The approval trigger
 
 The controller's executor takes one approval id per run. The ledger of approvals is
-`approvals.json` in the state directory (the portal writes it); the executor writes `run-state.jsonl`
+`approvals.json` in the state directory (the approvals relay writes it, from the provisioning API's own
+ledger); the executor writes `run-state.jsonl`
 beside it and records `run-complete` for an approval that has finished.
 
 `provisioning-controller.service` is a oneshot that runs the pass program
