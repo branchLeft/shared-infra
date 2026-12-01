@@ -144,7 +144,7 @@ CONTAINER_SHELL: Final = (
 # roles it is a member of. One row, or none when the login is absent.
 ROLE_SQL: Final = (
     "select rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolreplication, rolcanlogin, "
-    "coalesce(rolpassword, ''), "
+    "rolinherit, coalesce(rolpassword, ''), "
     "(select count(*) from pg_catalog.pg_auth_members m where m.member = a.oid) "
     "from pg_catalog.pg_authid a where rolname = :'login';"
 )
@@ -231,6 +231,9 @@ class RoleRow:
     canlogin: bool
     verifier: str
     memberships: int = 0
+    # The manifest gives every principal NOINHERIT (the program's M01); a login made with the
+    # server's default INHERIT differs from it and the program's checks refuse the database.
+    inherit: bool = False
 
     def attributes_are_right(self) -> bool:
         """True when the login has exactly the attributes the manifest gives it."""
@@ -241,6 +244,7 @@ class RoleRow:
             and not self.createdb
             and not self.bypassrls
             and not self.replication
+            and not self.inherit
         )
 
 
@@ -348,10 +352,12 @@ def read_role(database: Database) -> RoleRow | None:
     if not rows:
         return None
     row = rows[0]
-    if len(row) != 8 or not row[7].isdigit():
+    if len(row) != 9 or not row[8].isdigit():
         raise LoginError("shape", "the server's answer about the login has an unexpected shape")
-    flags = [value == "t" for value in row[:6]]
-    return RoleRow(flags[0], flags[1], flags[2], flags[3], flags[4], flags[5], row[6], int(row[7]))
+    flags = [value == "t" for value in row[:7]]
+    return RoleRow(
+        flags[0], flags[1], flags[2], flags[3], flags[4], flags[5], row[7], int(row[8]), flags[6]
+    )
 
 
 def role_statement(login: str, exists: bool, verifier: str | None) -> str:
@@ -360,7 +366,7 @@ def role_statement(login: str, exists: bool, verifier: str | None) -> str:
     password = f" password '{verifier}'" if verifier is not None else ""
     return (
         f'{verb} role "{login}" with login nosuperuser nocreatedb nocreaterole noreplication '
-        f"nobypassrls inherit{password};\n"
+        f"nobypassrls noinherit{password};\n"
     )
 
 

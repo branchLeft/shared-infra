@@ -267,10 +267,10 @@ class MigratorLoginAgainstARealServerTests(unittest.TestCase):
                 self.admin(
                     "postgres",
                     "select rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolreplication, "
-                    "rolcanlogin "
+                    "rolcanlogin, rolinherit "
                     f"from pg_roles where rolname = '{LOGIN}'",
                 ),
-                "f|f|f|f|f|t",
+                "f|f|f|f|f|t|f",
             )
             self.assertEqual(
                 self.admin(
@@ -338,6 +338,25 @@ class MigratorLoginAgainstARealServerTests(unittest.TestCase):
                 ),
                 "f|f",
             )
+
+    def test_the_login_is_made_noinherit_and_a_login_left_with_the_default_is_put_right(
+        self,
+    ) -> None:
+        # The program's manifest (M01) gives every principal NOINHERIT and its checks refuse a
+        # database whose login inherits, so the login must be made without it, and one made by an
+        # earlier delivery with the server's default (INHERIT) must be altered, its password kept.
+        self.reset()
+        query = f"select rolinherit from pg_roles where rolname = '{LOGIN}'"
+        with tempfile.TemporaryDirectory() as directory:
+            where = Path(directory)
+            self.run_module(where)
+            self.assertEqual(self.admin("postgres", query), "f")
+            kept = (where / "migrator-url").read_text(encoding="utf-8")
+            self.admin("postgres", f"alter role {LOGIN} inherit")
+            self.assertEqual(self.run_module(where), ["put the login's attributes right"])
+            self.assertEqual(self.admin("postgres", query), "f")
+            self.assertEqual((where / "migrator-url").read_text(encoding="utf-8"), kept)
+            self.assertEqual(self.run_module(where), [])
 
     def test_a_function_the_login_plants_cannot_make_it_a_superuser(self) -> None:
         # The login owns the database and so may write to public. The administrator's SQL runs in
