@@ -555,7 +555,7 @@ jobs:
       # The no-op gate's contract is checked by the shared action, which reads
       # only this workflow file, so this repo keeps no test of its own for it.
       - name: Check the no-op gate contract
-        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           workflow: .github/workflows/ci.yml
           pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply
@@ -835,7 +835,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       # Fail closed on every secret this job depends on, before any of them is
       # used: each produces its own opaque failure downstream (Pulumi reports
@@ -895,7 +895,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -990,7 +990,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1157,7 +1157,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1205,7 +1205,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           working-directory: hetzner
@@ -1250,7 +1250,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -1367,7 +1367,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1411,7 +1411,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           working-directory: hetzner
@@ -1578,7 +1578,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1623,7 +1623,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           working-directory: hetzner/estate
@@ -1664,7 +1664,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -1777,7 +1777,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1815,7 +1815,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           working-directory: hetzner/estate
@@ -1976,7 +1976,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       - name: Verify the deploy secrets are present
         run: |
@@ -2021,7 +2021,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -2122,7 +2122,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       - name: Verify the deploy secrets are present
         run: |
@@ -2301,7 +2301,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       - name: Verify the deploy secrets are present
         run: |
@@ -2351,7 +2351,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -2455,7 +2455,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
 
       - name: Verify the deploy secrets are present
         run: |
