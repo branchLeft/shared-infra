@@ -209,7 +209,7 @@
 # Enabling it points the portal and the console at a service that must start with the stack, so
 # the run stops here, with nothing written, if the image that carries the service is not given:
 # the one the stack runs now may predate the service, and a service that cannot start fails the
-# whole stack's start. The two credentials are made on the host by the tasks further down, once,
+# whole stack's start. The owner credential and the estate tenant key are made on the host by the tasks further down, once,
 # when absent (never rewritten). Off, none of this runs.
 - name: Refuse enabling the provisioning API with no image pin given
   ansible.builtin.assert:
@@ -384,7 +384,7 @@
     group: root
     mode: '0644'
 
-# The two credentials are service-to-service secrets that no person types or holds. The apply makes
+# The owner credential and the estate tenant key are service-to-service secrets that no person types or holds. The apply makes
 # each one on the host, once, when its file is absent (openssl rand -hex 32, as nextcloud_stack does
 # for its env file); a file that exists is never rewritten, so a second apply changes nothing. Every
 # task that touches a value is no_log and prints nothing. Enabled alone: a host that has not enabled
@@ -396,9 +396,9 @@
   register: control_plane_provisioning_owner_stat
   when: control_plane_provisioning_enabled | ansible.builtin.bool
 
-- name: Look at the tenant credentials before anything is written
+- name: Look at the estate tenant key before anything is written
   ansible.builtin.stat:
-    path: /etc/branchleft/control-plane/provisioning/tenant/credentials
+    path: /etc/branchleft/control-plane/provisioning/tenant/key
     get_checksum: false
   register: control_plane_provisioning_tenant_stat
   when: control_plane_provisioning_enabled | ansible.builtin.bool
@@ -428,18 +428,15 @@
     - not control_plane_provisioning_owner_stat.stat.exists
   no_log: true
 
-- name: Read the test tenants from the repository's register of demos
-  ansible.builtin.set_fact:
-    control_plane_provisioning_tenant_ids: >-
-      {{ (lookup('ansible.builtin.file', role_path ~ '/files/provisioning/demos.json') | from_json).demos
-         | map(attribute='tenantId') | list }}
-  when: control_plane_provisioning_enabled | ansible.builtin.bool
-
-- name: Generate each tenant's credential on the host, once, when the tenant file is absent
+# One estate tenant key, and no per-tenant value: a tenant's credential is worked out from the key
+# and the tenant's uuid (HMAC-SHA256, lower-case hex) by the portal and by the API, so a tenant that
+# signs up needs no file line, no restart and no apply. The key is 32 random bytes as 64 lower-case
+# hex characters, the length the API's start-up check requires. A key that exists is never rewritten:
+# a new one would turn every credential the portal holds into a refusal at once.
+- name: Generate the estate tenant key on the host, once, when its file is absent
   ansible.builtin.command:
     argv: ['openssl', 'rand', '-hex', '32']
-  loop: '{{ control_plane_provisioning_tenant_ids | default([]) }}'
-  register: control_plane_provisioning_tenant_generated
+  register: control_plane_provisioning_tenant_key_generated
   changed_when: true
   check_mode: false
   when:
@@ -447,10 +444,10 @@
     - not control_plane_provisioning_tenant_stat.stat.exists
   no_log: true
 
-- name: Write the tenant credentials once, one line per tenant, root:1000 mode 0440
+- name: Write the estate tenant key once, root:1000 mode 0440, never over a placed file
   ansible.builtin.copy:
-    content: "{% for result in control_plane_provisioning_tenant_generated.results %}{{ result.item }}={{ result.stdout }}\n{% endfor %}"
-    dest: /etc/branchleft/control-plane/provisioning/tenant/credentials
+    content: '{{ control_plane_provisioning_tenant_key_generated.stdout }}'
+    dest: /etc/branchleft/control-plane/provisioning/tenant/key
     owner: root
     group: '1000'
     mode: '0440'
@@ -459,6 +456,16 @@
     - control_plane_provisioning_enabled | ansible.builtin.bool
     - not control_plane_provisioning_tenant_stat.stat.exists
   no_log: true
+
+# The per-tenant file the key replaces. The portal is mounted the tenant directory, so a file left
+# there would sit readable by it, and no image reads it any more. It holds only values the role made
+# from chance, none of which any person holds, so nothing is lost; an image that predates the key
+# would find no file, which is why the image pin moves in the same delivery.
+- name: Remove the per-tenant credentials file the estate tenant key replaces
+  ansible.builtin.file:
+    path: /etc/branchleft/control-plane/provisioning/tenant/credentials
+    state: absent
+  when: control_plane_provisioning_enabled | ansible.builtin.bool
 
 # The credentials are made above; the role puts their owner, group and mode right on every run so a
 # file made as root alone is readable by the container user and never writable. Attributes only,
