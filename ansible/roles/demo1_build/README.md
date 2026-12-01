@@ -547,7 +547,7 @@ it. The image is not run by the role beyond `caddy adapt`, which fails on such a
 
 ### The pin
 
-The commit is `8f1b5d649c85da721dc860edebb03ec120b773ad`, which is at or after
+The commit is `0ca2b71214a6fdf617a3b22a00b154ca8729a288`, which is at or after
 `0a23634b652a37260d77e656ded3c37ff24d62ec`, the ghost-platform commit that moved the
 drain flags out of the slot directory to
 `/var/lib/branchleft-broker/drain-flags`. A pin older than that commit puts flags
