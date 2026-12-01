@@ -197,7 +197,7 @@ class PlanTests(unittest.TestCase):
         )
 
     def test_a_wrong_attribute_is_put_right_without_a_new_password(self) -> None:
-        for attribute in ("createdb", "createrole", "bypassrls", "replication"):
+        for attribute in ("createdb", "createrole", "bypassrls", "replication", "inherit"):
             with self.subTest(attribute=attribute):
                 plan = login.decide(self.role(**{attribute: True}), True, LOGIN, LOGIN, 0)
                 self.assertEqual(plan.names(), ["put the login's attributes right"])
@@ -219,12 +219,13 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(login.decide(self.role(), True, LOGIN, LOGIN, 0).names(), [])
 
     def test_the_server_s_answer_carries_the_login_s_memberships(self) -> None:
-        row = "f|f|f|f|f|t|SCRAM-SHA-256$4096:aa$bb:cc|2\n"
+        row = "f|f|f|f|f|t|f|SCRAM-SHA-256$4096:aa$bb:cc|2\n"
         read = login.read_role(database(Server(role_row=row)))
         self.assertIsNotNone(read)
         assert read is not None  # noqa: S101 - narrows the type for mypy
         self.assertEqual(read.memberships, 2)
-        for bad in ("f|f|f|f|f|t|v\n", "f|f|f|f|f|t|v|x\n"):
+        self.assertFalse(read.inherit)
+        for bad in ("f|f|f|f|f|t|f|v\n", "f|f|f|f|f|t|f|v|x\n", "f|f|f|f|f|t|v|0\n"):
             with self.subTest(bad=bad), self.assertRaises(login.LoginError):
                 login.read_role(database(Server(role_row=bad)))
 
@@ -261,7 +262,7 @@ class ApplyTests(unittest.TestCase):
         self.assertTrue(
             statements[0].startswith(f'create role "{LOGIN}" with login nosuperuser nocreatedb')
         )
-        self.assertIn("nocreaterole noreplication nobypassrls", statements[0])
+        self.assertIn("nocreaterole noreplication nobypassrls noinherit", statements[0])
         self.assertIn("password 'SCRAM-SHA-256$4096:", statements[0])
         self.assertEqual(statements[1], f'alter database "{DATABASE}" owner to "{LOGIN}";\n')
         self.assertIn("\\gexec", statements[2])
