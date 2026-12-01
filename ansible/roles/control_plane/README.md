@@ -160,7 +160,7 @@ service is never asked to start it.
   per-tenant `.../tenant/credentials` file an earlier version made, which no image now reads. A
   second apply changes nothing for them. Rotating the key is deleting the file and applying again (the
   stack restarts in the same apply); every tenant's credential changes with it. The image that reads the key
-  (ghost-platform part 1 of workspace#4528) must be the pinned one in the same delivery: an image
+  (the ghost-platform change that computes tenant credentials from the key) must be the pinned one in the same delivery: an image
   without it reads neither the key nor the removed file. The role then delivers the register of demos
   and the seed of the test tenant from `files/provisioning/` (`root:root 0644`), and writes `.env`
   with `PROVISIONING_SCALE=1` and the five variables the portal and the console read.
