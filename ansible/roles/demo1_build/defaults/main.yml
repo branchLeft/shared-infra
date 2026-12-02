@@ -8,8 +8,8 @@
 #   - demo-host/provision/branchleft_slot.py: 0ca2b71214a6fdf617a3b22a00b154ca8729a288
 #     (demo1_build_source_sha, the ghost-platform merge of PR #1229).
 #   - demo-host/provision/render_demo_site.py: 8f1b5d649c85da721dc860edebb03ec120b773ad
-#     (kept at its old pin; re-vendoring it needs re-recorded Caddy fixtures, see
-#     branchLeft/workspace#4555).
+#     (kept at its old pin; re-vendoring it needs re-recorded Caddy fixtures, tracked in
+#     the workspace).
 #   - every other copy is byte-identical at both commits.
 # demo1_build_source_sha also names the release directory, which holds every copy, so
 # that directory's name is the commit of branchleft_slot.py and not of every copy.
