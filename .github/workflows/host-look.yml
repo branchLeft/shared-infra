@@ -1,0 +1,89 @@
+name: Host look
+
+# The read-only look at one host, on request. An agent dispatches this workflow with two choices
+# and never opens a connection or holds a key: the look key is an environment secret that only
+# this file on `main` can read (the environment's deployment branch is `main`, no reviewer, so no
+# person is in the loop). Each choice is a fixed, read-only check set, listed in
+# ansible/tools/host_look.py, which a test holds equal to the two lists below.
+#
+# What bounds it is not this file. The look key's forced command on the host is
+# `sudo /usr/local/sbin/host-look`, whose sudoers grant is that one program with no argument. The
+# program takes a check name and runs only the fixed steps of that check, as argument lists with no
+# shell, after holding every step to the read-only rules, and prints only named fields. This file
+# only sends the check name; the inputs reach the program by environment, never in a command line.
+#
+# This repository is public, so the job log is readable by anyone. Nothing a host prints is passed
+# on as it came: each check prints fixed fields from an allowlist (counts, status words, versions,
+# digests, timestamps, booleans) and never a name, an id, an address, a port, a path or error text,
+# and the client drops any other line before it reaches the log.
+#
+# Never mx1, and edge1 only as transit (the jump): neither is a choice, and the key is on no other
+# host. The output goes to the job log, as those fields only. The owner creates the environment
+# `host-look` (deployment branches: main only; no required reviewer) and its secrets before the
+# first run; see the pull request that added this file for the list.
+
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: The host to look at.
+        required: true
+        type: choice
+        options:
+          - app1
+          - appt1
+          - db1
+          - dbt1
+          - demo1
+          - ops1
+      check:
+        description: The read-only check to run.
+        required: true
+        type: choice
+        options:
+          - container-health
+          - containers
+          - controller-pass
+          - delivery
+          - etc-branchleft
+          - files-sha256
+          - image-digests
+          - journal-broker
+          - journal-docker
+          - journal-ring
+          - journal-ssh
+          - listeners
+          - unit-status
+          - units
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    name: Look
+    if: github.ref == 'refs/heads/main'
+    # Pinned until the harness is verified on the next Ubuntu LTS image (ansible/README.md, "The
+    # CI runner image pin").
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: host-look
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ask the host
+        env:
+          HOST: ${{ inputs.host }}
+          CHECK: ${{ inputs.check }}
+          TARGETS: ${{ secrets.HOST_LOOK_TARGETS }}
+          KEY: ${{ secrets.HOST_LOOK_KEY }}
+          KNOWN_HOSTS: ${{ secrets.ANSIBLE_KNOWN_HOSTS }}
+          JUMP_HOST: ${{ secrets.SSH_JUMP_HOST }}
+          JUMP_KEY: ${{ secrets.SSH_JUMP_KEY }}
+          JUMP2_HOST: ${{ secrets.SSH_JUMP2_HOST }}
+          JUMP2_KEY: ${{ secrets.SSH_JUMP2_KEY }}
+          JUMP2_HOSTS: ${{ secrets.ANSIBLE_JUMP2_HOSTS }}
+        run: python3 ansible/tools/host_look_client.py
