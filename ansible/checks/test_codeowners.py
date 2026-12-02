@@ -143,7 +143,7 @@ NEVER_LIST_PATHS = [
     "hetzner/dns/zonecheck.py",
     "hetzner/dns/test_zonecheck.py",
     "mail/provision/provision_mailboxes.py",
-    "mail/provision/10-harden-updates-fail2ban.sh",
+    "mail/provision/provision_sending_domain.py",
     "mail/provision/test_check_dkim_signature_scope.py",
     "ansible/playbooks/mx1.yml",
     "ansible/trust/mx1.yml",

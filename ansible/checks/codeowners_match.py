@@ -122,7 +122,7 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("hetzner/dns/zone.json", "never: zone data", True),
     Sample("hetzner/dns/zonecheck.py", "never: the DNS checker", True),
     Sample("mail/provision/provision_mailboxes.py", "never: a program run on mx1", True),
-    Sample("mail/provision/10-harden-updates-fail2ban.sh", "never: a script run on mx1", True),
+    Sample("mail/provision/provision_sending_domain.py", "never: a script run on mx1", True),
     Sample("ansible/playbooks/mx1.yml", "never: the mx1 playbook", True),
     Sample("ansible/owner_vars/mx1.yml", "never: the mx1 variables, should the file be made", True),
     # Interim, until repo-level secrets move into environments.
