@@ -6,29 +6,16 @@ sends one word, the name of a check, as the forced command of a look key. This f
 home of what a check is, and it is both ends of the route:
 
 - on a host it is the forced command (`sudo /usr/local/sbin/host-look`, request in
-  `SSH_ORIGINAL_COMMAND`): it runs the fixed steps of the named check, reads their output
-  on the host, and prints only the named fields the check allows;
-- in the workflow, `host_look_client.py` imports `HOSTS`, `CHECKS` and `filter_output` from here, so
-  the choices a person sees, the checks a host will run and the fields a log may hold cannot differ.
+  `SSH_ORIGINAL_COMMAND`): it runs the fixed steps of the named check and prints only the named
+  fields the check's schema allows;
+- in the workflow, `host_look_client.py` imports `HOSTS`, `CHECKS` and `filter_output` from here.
 
-What a check is: a fixed tuple of steps. A step is one of five typed kinds and nothing the caller
-sends is ever part of one: the request is a check name, looked up in a closed table, and nothing
-else. No shell is used; a command is an argument list started with `shell=False`. Before a check
-runs, every step is held to the read-only rules below, so a table entry that wrote would stop the
-program, not run.
+A check is a fixed tuple of steps of five typed kinds; nothing the caller sends is part of one. No
+shell is used, and before a check runs every step is held to the read-only rules below.
 
-What it never does: write, restart, stop, start, remove, execute inside a container, follow a
-log, read a file whose content could be a secret (only a digest of a delivered program or the
-count and modes of a directory's entries), print a container's environment, or look at `mx1`.
-
-What it prints: the job log of the workflow is world-readable (the repository is public), so no
-check prints what a command printed. Each check has a formatter that reads the raw output on the
-host and emits only `name: value` lines whose name is in the check's schema and whose value is of
-the schema's type: a count, a boolean, a status word from a closed set, a version, a timestamp or a
-digest. A name, an id, an address, a port, a path or a line of free text is never a value, and
-neither is an error message: an error is an exit code or a word from a closed set. A tenant is a
-position (`controller_run_2_status: complete`), never its id. Every line is checked against the
-schema before it is printed, and again by the client before it reaches the log.
+The job log is world-readable (the repository is public), so a check prints only `name: value`
+fields (counts, booleans, closed words, UTC times, digests), never a name, id, address, path or
+error text. See `ansible/tools/README.md`, "What it prints".
 """
 
 from __future__ import annotations
