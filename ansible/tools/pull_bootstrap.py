@@ -36,7 +36,8 @@ class BootstrapError(Exception):
 def load_fixed(path: Path) -> dict[str, object]:
     """Return the fixed values of the record, read from their one home.
 
-    Raises BootstrapError if the file cannot be read or is not a JSON object.
+    Raises:
+        BootstrapError: if the file cannot be read or is not a JSON object.
     """
     try:
         loaded: object = json.loads(path.read_text(encoding="utf-8"))
@@ -52,7 +53,8 @@ def load_fixed(path: Path) -> dict[str, object]:
 def fixed_text(fixed: Mapping[str, object], key: str) -> str:
     """Return one fixed value that must be a string.
 
-    Raises BootstrapError if the value is absent or not a string.
+    Raises:
+        BootstrapError: if the value is absent or not a string.
     """
     value = fixed.get(key)
     if not isinstance(value, str):
@@ -64,7 +66,8 @@ def fixed_text(fixed: Mapping[str, object], key: str) -> str:
 def fixed_strings(fixed: Mapping[str, object], key: str) -> dict[str, str]:
     """Return one fixed value that must be an object whose values are strings.
 
-    Raises BootstrapError if the value is absent or not an object of strings.
+    Raises:
+        BootstrapError: if the value is absent or not an object of strings.
     """
     value = fixed.get(key)
     if not isinstance(value, dict) or not all(
@@ -78,7 +81,8 @@ def fixed_strings(fixed: Mapping[str, object], key: str) -> dict[str, str]:
 def fixed_names(fixed: Mapping[str, object], key: str) -> frozenset[str]:
     """Return one fixed value that must be a list of strings.
 
-    Raises BootstrapError if the value is absent or not a list of strings.
+    Raises:
+        BootstrapError: if the value is absent or not a list of strings.
     """
     value = fixed.get(key)
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
@@ -142,7 +146,8 @@ SHA256: Final = re.compile(r"[0-9a-f]{64}")
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
     """Run git in the repository and return the finished process.
 
-    Raises BootstrapError if the command fails and ``check`` is set.
+    Raises:
+        BootstrapError: if the command fails and ``check`` is set.
     """
     completed = subprocess.run(  # noqa: S603 - argv is built here from constants and checked values
         ["git", "-C", str(repo), *args],  # noqa: S607 - git is looked up on the PATH by design
@@ -160,7 +165,8 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
 def parse_yaml(text: str, what: str) -> object:
     """Parse YAML text, with a named error for malformed input.
 
-    Raises BootstrapError if the text is not valid YAML.
+    Raises:
+        BootstrapError: if the text is not valid YAML.
     """
     try:
         return YAML(typ="safe").load(text)
@@ -172,7 +178,8 @@ def parse_yaml(text: str, what: str) -> object:
 def mapping(value: object, what: str) -> dict[str, object]:
     """Return a YAML value as a mapping with string keys.
 
-    Raises BootstrapError if the value is not a mapping with string keys.
+    Raises:
+        BootstrapError: if the value is not a mapping with string keys.
     """
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
         message = f"{what} is not a mapping"
@@ -183,7 +190,8 @@ def mapping(value: object, what: str) -> dict[str, object]:
 def sequence(value: object, what: str) -> list[object]:
     """Return a YAML value as a list.
 
-    Raises BootstrapError if the value is not a list.
+    Raises:
+        BootstrapError: if the value is not a list.
     """
     if not isinstance(value, list):
         message = f"{what} is not a list"
@@ -211,7 +219,8 @@ def merge_variables(*sources: tuple[str, dict[str, object]]) -> dict[str, object
 def config_task(tasks: object) -> dict[str, object]:
     """Return the role's task that writes the configuration.
 
-    Raises BootstrapError unless there is exactly one such task.
+    Raises:
+        BootstrapError: unless there is exactly one such task.
     """
     found = [
         task
@@ -229,7 +238,8 @@ def render_config(
 ) -> str:
     """Return the text of the pull program's configuration file.
 
-    Raises BootstrapError if an input is malformed, a name is unresolved, or a rule below fails.
+    Raises:
+        BootstrapError: if an input is malformed, a name is unresolved, or a rule below fails.
     """
     task = config_task(parse_yaml(tasks_text, TASKS_PATH))
     copy = mapping(task.get("ansible.builtin.copy"), "the configuration task's copy")
@@ -301,7 +311,8 @@ def fill(key: str, value: object, variables: Mapping[str, object]) -> object:
 def named(key: str, name: str, variables: Mapping[str, object]) -> str:
     """Return the text of the variable a reference names.
 
-    Raises BootstrapError if no variable file sets the name, or its value is not text.
+    Raises:
+        BootstrapError: if no variable file sets the name, or its value is not text.
     """
     if name not in variables:
         message = f"the configuration key {key} names {name}, which no variable file sets"
@@ -316,7 +327,8 @@ def named(key: str, name: str, variables: Mapping[str, object]) -> str:
 def resolve(key: str, expression: object, variables: Mapping[str, object]) -> object:
     """Return the value one configuration key takes.
 
-    Raises BootstrapError if the expression is not a plain variable, optionally as an integer.
+    Raises:
+        BootstrapError: if the expression is not a plain variable, optionally as an integer.
     """
     matched = VALUE_EXPRESSION.fullmatch(expression) if isinstance(expression, str) else None
     if matched is None:
@@ -342,7 +354,8 @@ def resolve(key: str, expression: object, variables: Mapping[str, object]) -> ob
 def check_config(config: Mapping[str, object]) -> None:
     """Refuse a configuration that a new host must not be given.
 
-    Raises BootstrapError if a key is missing, the signer list is empty, or the playbook is not edge1's.
+    Raises:
+        BootstrapError: if a key is missing, the signer list is empty, or the playbook is not edge1's.
     """
     missing = sorted(REQUIRED_CONFIG_KEYS - set(config))
     if missing:
@@ -392,7 +405,8 @@ def check_playbook(playbook_text: str) -> None:
 def read_inputs(repo: Path) -> dict[str, str]:
     """Return the text of the configuration inputs, refusing any that is not committed as it is.
 
-    Raises BootstrapError if an input differs from HEAD, so the record would describe bytes no commit holds.
+    Raises:
+        BootstrapError: if an input differs from HEAD, so the record would describe bytes no commit holds.
     """
     changed = git(repo, "status", "--porcelain", "--", *INPUTS, *FETCHED.values()).stdout
     if changed.strip():
@@ -450,7 +464,8 @@ def checked_out_tip(repo: Path, rule: str) -> str:
 def last_commit(repo: Path, path: str) -> str:
     """Return the last commit at HEAD that changed the file.
 
-    Raises BootstrapError if no commit changed it.
+    Raises:
+        BootstrapError: if no commit changed it.
     """
     commit = git(repo, "log", "-1", "--format=%H", "HEAD", "--", path).stdout.decode().strip()
     if COMMIT.fullmatch(commit) is None:
@@ -472,7 +487,8 @@ def raw_url(commit: str, path: str) -> str:
 def repository_config(repo: Path) -> str:
     """Return the configuration text the repository's files at HEAD give.
 
-    Raises BootstrapError if an input is not committed, malformed or not what the tool allows.
+    Raises:
+        BootstrapError: if an input is not committed, malformed or not what the tool allows.
     """
     inputs = read_inputs(repo)
     check_playbook(inputs[PLAYBOOK_PATH])
@@ -488,7 +504,8 @@ def repository_config(repo: Path) -> str:
 def build_record(repo: Path) -> dict[str, object]:
     """Return the record for the repository, which must be at the tip of ``main``.
 
-    Raises BootstrapError if HEAD is not that tip, or an input is uncommitted, malformed or not allowed.
+    Raises:
+        BootstrapError: if HEAD is not that tip, or an input is uncommitted, malformed or not allowed.
     """
     checked_out_tip(repo, "a record is built from main, never from a branch")
     config = repository_config(repo)

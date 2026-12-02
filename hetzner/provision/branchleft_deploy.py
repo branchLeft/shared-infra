@@ -309,7 +309,8 @@ def verify_attestation(image: str, *, stack: str, run=subprocess.run) -> bool:
     Returns True for a registered image the verifier accepted, and False for an
     image that a reviewed exemption list names for this stack (not verified):
     UNATTESTED_STACK_IMAGES, by name.
-    Raises DeployError for an image in neither place, and when a registered image
+    Raises:
+        DeployError: for an image in neither place, and when a registered image
     cannot be verified, for any reason: refused, unknown digest, or the verifier
     missing. There is no argument, environment variable or stack setting that
     skips this.
@@ -704,7 +705,8 @@ def _holds_image_mount(node) -> bool:
 def model_images(model: dict, image: str) -> tuple[bool, list[tuple[str, str]]]:
     """`(pin_seen, [(service, literal reference)])` for a rendered Compose model.
 
-    Raises DeployError for anything that runs content no `image:` names.
+    Raises:
+        DeployError: for anything that runs content no `image:` names.
     """
     for key in model:
         if key not in MODEL_TOP_LEVEL_KEYS and not str(key).startswith("x-"):

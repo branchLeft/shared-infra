@@ -64,7 +64,8 @@ class Parser(argparse.ArgumentParser):
 def read_tarball(path: Path, digest: str) -> bytes:
     """Return the tarball's bytes once they are the attested digest.
 
-    Raises RefusedError if it is unreadable, a link, too large, or not that digest.
+    Raises:
+        RefusedError: if it is unreadable, a link, too large, or not that digest.
     """
     try:
         if path.is_symlink() or not path.is_file():
@@ -87,7 +88,8 @@ def plain(name: str) -> bool:
 def read_members(data: bytes) -> dict[str, bytes]:
     """Return the regular files of the tarball by path; tarfile never extracts anything.
 
-    Raises RefusedError for a non-gzip tar, a link, a device, an unplain path, a repeat, a file that is also a directory, too much, or no entry point.
+    Raises:
+        RefusedError: for a non-gzip tar, a link, a device, an unplain path, a repeat, a file that is also a directory, too much, or no entry point.
     """
     files: dict[str, bytes] = {}
     directories: set[str] = set()
@@ -161,7 +163,8 @@ def read_block(lines: list[str]) -> tuple[str, dict[str, str]]:
 def new_defaults(text: str, version: str, pins: dict[str, str]) -> str:
     """Return the role defaults with the release set, after reading the block back.
 
-    Raises RefusedError unless the defaults are the placeholders and the block reads back as the version and pins.
+    Raises:
+        RefusedError: unless the defaults are the placeholders and the block reads back as the version and pins.
     """
     lines = text.split("\n")
     if lines.count(VERSION_LINE) != 1 or lines.count(PINS_LINE) != 1:
@@ -186,7 +189,8 @@ def new_defaults(text: str, version: str, pins: dict[str, str]) -> str:
 def check_read_back(target: Path, content: bytes) -> None:
     """Refuse unless the file on disk holds exactly the bytes that were written.
 
-    Raises RefusedError if it reads back differently.
+    Raises:
+        RefusedError: if it reads back differently.
     """
     if hashlib.sha256(target.read_bytes()).hexdigest() != sha256(content):
         raise RefusedError("write_did_not_read_back")
@@ -195,7 +199,8 @@ def check_read_back(target: Path, content: bytes) -> None:
 def stays_inside(destination: Path, target: Path) -> None:
     """Refuse a target that is not below the release directory (a second line after `plain`).
 
-    Raises RefusedError if the target resolves outside the directory.
+    Raises:
+        RefusedError: if the target resolves outside the directory.
     """
     if not target.resolve().is_relative_to(destination.resolve()):
         raise RefusedError("path_escapes_release")
@@ -204,7 +209,8 @@ def stays_inside(destination: Path, target: Path) -> None:
 def write_release(destination: Path, files: dict[str, bytes]) -> None:
     """Write the files under a directory that must not exist yet, then read them back.
 
-    Raises RefusedError if the directory exists or a written file reads back differently.
+    Raises:
+        RefusedError: if the directory exists or a written file reads back differently.
     """
     if destination.exists() or destination.is_symlink():
         raise RefusedError("release_already_carried")

@@ -187,7 +187,8 @@ DEMO_TLS_BASE_PATTERN = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 def render_demo_tls_probe(template: str, base: str | None) -> str:
     """The scrape file for the given base. Unset or empty writes no scrape config.
 
-    Raises ValueError for a base that is not a lower-case domain of two or more labels.
+    Raises:
+        ValueError: for a base that is not a lower-case domain of two or more labels.
     """
     if not base:
         return DEMO_TLS_DISABLED

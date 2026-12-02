@@ -67,7 +67,8 @@ def _variables(path: Path) -> dict[str, object]:
 def constant_value(root: Path) -> str:
     """Return the registry key directory the deploy_verifier role defines.
 
-    Raises AssertionError when the role does not define it as an absolute path.
+    Raises:
+        AssertionError: when the role does not define it as an absolute path.
     """
     value = _variables(root / CONSTANT_FILE).get(CONSTANT_NAME)
     if not isinstance(value, str) or not value.startswith("/"):

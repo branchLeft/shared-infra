@@ -136,7 +136,8 @@ class LiveSource:
     def get(self, path: str, params: Mapping[str, str | int]) -> Mapping[str, object]:
         """Return the JSON object at ``path``.
 
-        Raises ApiError if the request fails or the answer is not a JSON object.
+        Raises:
+            ApiError: if the request fails or the answer is not a JSON object.
         """
         document = self.fetch(path, params)
         if not isinstance(document, dict):
@@ -147,7 +148,8 @@ class LiveSource:
     def fetch(self, path: str, params: Mapping[str, str | int]) -> object:
         """Return the decoded JSON at ``path`` (an object or an array).
 
-        Raises ApiError if the request fails or the answer is not JSON.
+        Raises:
+            ApiError: if the request fails or the answer is not JSON.
         """
         url = f"{API}/repos/{self.repository}/{path}?{urllib.parse.urlencode(params)}"
         request = urllib.request.Request(  # noqa: S310 - the base is the fixed https API host
@@ -212,7 +214,8 @@ class FixtureSource:
 def live_source_from_environment() -> LiveSource:
     """Return a source for the repository and token the environment names.
 
-    Raises ApiError if the repository or the token is not in the environment.
+    Raises:
+        ApiError: if the repository or the token is not in the environment.
     """
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""

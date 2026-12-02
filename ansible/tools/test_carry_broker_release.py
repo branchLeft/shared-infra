@@ -62,7 +62,8 @@ def digest(data: bytes) -> str:
 def ansible_playbook() -> Path:
     """Return the ansible-playbook beside the interpreter that runs the tests.
 
-    Raises AssertionError if the interpreter's environment has no ansible-playbook.
+    Raises:
+        AssertionError: if the interpreter's environment has no ansible-playbook.
     """
     found = Path(sys.executable).parent / "ansible-playbook"
     if not found.exists():

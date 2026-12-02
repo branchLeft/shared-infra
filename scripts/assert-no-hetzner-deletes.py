@@ -68,7 +68,8 @@ def _split_urn(urn: str) -> tuple[str, str]:
 def destructive_steps(plan: dict) -> list[tuple[str, str]]:
     """Return (name, op) for every protected resource this plan would destroy.
 
-    Raises ValueError if `plan` is not a preview plan, never an empty list.
+    Raises:
+        ValueError: if `plan` is not a preview plan, never an empty list.
     """
     steps = plan.get("steps")
     if not isinstance(steps, list):

@@ -89,7 +89,8 @@ def list_of(value: object) -> list[object]:
 def load_module(name: str, path: Path) -> types.ModuleType:
     """Import a Python file by path, standing in for Ansible's module base when absent.
 
-    Raises Mx1AgreeError when the file cannot be imported.
+    Raises:
+        Mx1AgreeError: when the file cannot be imported.
     """
     if "ansible.module_utils.basic" not in sys.modules:
         try:
@@ -141,7 +142,8 @@ def host_text(role: Path) -> str:
 def heredoc(script: str, opener: str) -> str:
     """Return the body of the heredoc a script opens with the given line.
 
-    Raises Mx1AgreeError when there is no such heredoc.
+    Raises:
+        Mx1AgreeError: when there is no such heredoc.
     """
     found = re.search(rf"^{re.escape(opener)}\n(.*?)^EOF$", script, re.DOTALL | re.MULTILINE)
     if found is None:
@@ -152,7 +154,8 @@ def heredoc(script: str, opener: str) -> str:
 def script_assignment(script: str, name: str) -> str:
     """Return the value of a plain NAME=value line of a shell script.
 
-    Raises Mx1AgreeError when there is no such line.
+    Raises:
+        Mx1AgreeError: when there is no such line.
     """
     found = re.search(rf"^{name}=(\S+)$", script, re.MULTILINE)
     if found is None:

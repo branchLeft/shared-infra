@@ -394,7 +394,8 @@ def _scan_pattern(
 ) -> set[str]:
     """Tree-relative paths of every scannable file matching `pattern`.
 
-    Raises UnreadableFilesError after the walk, naming each unreadable file or directory.
+    Raises:
+        UnreadableFilesError: after the walk, naming each unreadable file or directory.
     """
     hits: set[str] = set()
     unreadable: list[str] = []
@@ -426,7 +427,8 @@ def _scan_pattern(
 def scan_backend_references(tree: pathlib.Path) -> set[str]:
     """Tree-relative paths of every file naming a state backend.
 
-    Raises UnreadableFilesError if any scannable file in the tree cannot be read.
+    Raises:
+        UnreadableFilesError: if any scannable file in the tree cannot be read.
     """
     return _scan_pattern(tree, BACKEND_REFERENCE)
 
@@ -434,7 +436,8 @@ def scan_backend_references(tree: pathlib.Path) -> set[str]:
 def audit_backend_references(inventory: dict, tree: pathlib.Path) -> dict:
     """Undeclared and stale backend-reference sites in `tree`.
 
-    Raises UnreadableFilesError if a scannable file in the tree cannot be read.
+    Raises:
+        UnreadableFilesError: if a scannable file in the tree cannot be read.
     """
     declared = {site["path"] for site in inventory.get("backend_reference_sites", [])}
     found = scan_backend_references(tree)
@@ -447,7 +450,8 @@ def audit_backend_references(inventory: dict, tree: pathlib.Path) -> dict:
 def scan_provider_selection_hits(tree: pathlib.Path) -> set[str]:
     """Tree-relative paths of every file passing a `gcpkms://` to `--secrets-provider`.
 
-    Raises UnreadableFilesError if any file it would scan cannot be read.
+    Raises:
+        UnreadableFilesError: if any file it would scan cannot be read.
     """
     return _scan_pattern(tree, PROVIDER_SELECTION, PROVIDER_SELECTION_SUFFIXES)
 

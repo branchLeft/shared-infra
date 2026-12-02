@@ -43,7 +43,8 @@ def read(path: str) -> str:
 def entry_of(record: dict[str, object], name: str) -> dict[str, object]:
     """Return one file's entry of a record, for a test to change in place.
 
-    Raises TypeError if the record holds no entry of that name.
+    Raises:
+        TypeError: if the record holds no entry of that name.
     """
     found = record[name]
     if not isinstance(found, dict):
@@ -921,7 +922,8 @@ class LayoutTest(unittest.TestCase):
     def production_layout(source: str) -> dict[str, str]:
         """Return the string values of PRODUCTION_LAYOUT in the TypeScript text.
 
-        Raises AssertionError if the object is not in the text.
+        Raises:
+            AssertionError: if the object is not in the text.
         """
         match = re.search(
             r"export const PRODUCTION_LAYOUT: EnrolmentLayout = \{(.*?)\n\};", source, re.DOTALL

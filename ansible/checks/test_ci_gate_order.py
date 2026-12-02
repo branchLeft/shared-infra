@@ -237,7 +237,8 @@ def script(job: object) -> str:
 def run_gate(gate_script: str, values: dict[str, str]) -> int:
     """Run the gate's script under bash with the given needs and return its exit status.
 
-    Raises AssertionError if there is no bash to run it with.
+    Raises:
+        AssertionError: if there is no bash to run it with.
     """
     environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **OK, **values}
     bash = shutil.which("bash")

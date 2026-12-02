@@ -48,7 +48,8 @@ def mapping_of(value: object) -> dict[str, object]:
 def task_named(path: Path, name: str) -> dict[str, object]:
     """Return the one task called name in a task file; a renamed task raises, never passes.
 
-    Raises BrokerPathsError unless the file holds exactly one task of that name.
+    Raises:
+        BrokerPathsError: unless the file holds exactly one task of that name.
     """
     document = yaml_of(path)
     tasks = document if isinstance(document, list) else []
@@ -61,7 +62,8 @@ def task_named(path: Path, name: str) -> dict[str, object]:
 def unit_value(text: str, key: str) -> str:
     """Return the value of one key in the unit file's text.
 
-    Raises BrokerPathsError unless the unit sets the key exactly once.
+    Raises:
+        BrokerPathsError: unless the unit sets the key exactly once.
     """
     found = re.findall(rf"^{key}=(.+)$", text, flags=re.MULTILINE)
     if len(found) != 1:
@@ -72,7 +74,8 @@ def unit_value(text: str, key: str) -> str:
 def facts(root: Path = ROOT) -> dict[str, str]:
     """Read every fact the two roles and the unit state about the broker's directories.
 
-    Raises BrokerPathsError when a file the check reads is not in the expected shape.
+    Raises:
+        BrokerPathsError: when a file the check reads is not in the expected shape.
     """
     demo_vars = mapping_of(yaml_of(root / DEMO.relative_to(ROOT) / "vars" / "main.yml"))
     broker_defaults = mapping_of(yaml_of(root / BROKER.relative_to(ROOT) / "defaults" / "main.yml"))

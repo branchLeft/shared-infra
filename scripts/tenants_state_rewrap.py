@@ -381,7 +381,8 @@ def removed_paths(old: object, new: object) -> list[tuple[PathKey, ...]]:
 def require_only_dropped(old: JsonObject, new: JsonObject, dropped: Sequence[Ciphertext]) -> None:
     """Prove `new` is `old` with exactly the `dropped` keys removed, and nothing else.
 
-    Raises RefusalError when anything else differs or a dropped key is still there.
+    Raises:
+        RefusalError: when anything else differs or a dropped key is still there.
     """
     gone = removed_paths(without_secrets_providers(old), without_secrets_providers(new))
     targets = [drop_target(c) for c in dropped]

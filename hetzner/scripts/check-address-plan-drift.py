@@ -80,7 +80,8 @@ class AddressPlan:
 
 def read_address_plan(path: pathlib.Path) -> AddressPlan:
     """The plan's current values, comment-stripped and read in full.
-    Raises rather than defaulting: a default would compare the shell side against a value nobody wrote, which passes
+    Raises:
+        rather: than defaulting: a default would compare the shell side against a value nobody wrote, which passes
     whether or not the two agree, the one outcome this gate exists to rule out.
     """
     try:

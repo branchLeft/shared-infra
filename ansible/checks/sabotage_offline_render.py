@@ -176,7 +176,8 @@ def runs() -> dict[str, subprocess.CompletedProcess[str]]:
 def red_line(name: str, host: str, role: str, template: str) -> str:
     """Return the red line of a scenario that names the host, role and output.
 
-    Raises AssertionError if the run has no such line.
+    Raises:
+        AssertionError: if the run has no such line.
     """
     output = runs()[name].stdout
     for line in output.splitlines():

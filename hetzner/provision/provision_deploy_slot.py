@@ -324,7 +324,8 @@ class _RealFs:
 def read_slots(*, slot_dir: str = SLOT_DIR, fs=None) -> dict[str, str]:
     """Every slot granted on this host, keyed by stack name.
 
-    Raises on an invalid name or non-key content rather than skipping: omitting an entry would revoke a deploy key.
+    Raises:
+        on: an invalid name or non-key content rather than skipping: omitting an entry would revoke a deploy key.
     """
     fs = fs or _RealFs()
     slots: dict[str, str] = {}

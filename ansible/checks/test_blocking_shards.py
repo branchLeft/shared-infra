@@ -53,7 +53,8 @@ ONE_SHARD = {
 def real_shards() -> list[dict[str, str]]:
     """Return the shards of the real tree, listed by the program the workflow runs.
 
-    Raises AssertionError if list_shards.py cannot be loaded.
+    Raises:
+        AssertionError: if list_shards.py cannot be loaded.
     """
     spec = importlib.util.spec_from_file_location("list_shards_for_blocking", LIST_SHARDS)
     if spec is None or spec.loader is None:
