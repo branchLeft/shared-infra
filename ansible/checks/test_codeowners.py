@@ -374,7 +374,7 @@ class CodeownersTests(unittest.TestCase):
         self.assert_owned(files)
 
     def test_the_dependabot_settings_and_other_github_files_have_no_owner(self) -> None:
-        # There is no /.github/ blanket (owner ruling, branchLeft/workspace#4323): only the
+        # There is no /.github/ blanket (an owner ruling removed it): only the
         # workflows, actions and scripts are listed. Dependabot settings, templates and the
         # like are agent-reviewed.
         self.assert_unowned(
