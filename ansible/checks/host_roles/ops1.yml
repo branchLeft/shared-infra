@@ -16,6 +16,7 @@
 - mail_collector_inputs
 - mail_collector
 - spool_paths
+- node_runtime
 - ring_controller_host
 - provisioning_controller_host
 - broker_tunnel_client

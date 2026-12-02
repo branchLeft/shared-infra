@@ -122,6 +122,17 @@ The broker tunnel's two ops1 inputs (`broker_tunnel_client_demo1_address`,
 `broker_tunnel_client_demo1_host_key`) are optional and set-only: the fill never asks for them,
 and the owner adds each once with `--host ops1 --set KEY` when the tunnel is turned on.
 
+The provisioning controller's two jump account names on ops1
+(`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) are
+optional and set-only in the same way. The fill never asks for them; each is typed once, at a hidden
+prompt, with `--host ops1 --set KEY` (run as root on ops1, after the apply that delivers this tool and
+the loader row). Each name is never printed. Run them one at a time:
+
+```text
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edge1_jump_user
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edget_jump_user
+```
+
 `--set tenant_compose_stacks`, on a host whose row holds the key (none does yet, so today it is
 refused as `bad-key`), is the one `--set` that asks nothing: it reads the stacks from the
 live files exactly as the fill does, and changes that key only. Every other key of the existing
@@ -165,6 +176,17 @@ holds it has been applied on the host. On `appt1` and `dbt1` the owner's bootstr
 (`playbooks/bootstrap/HOST.yml`, `checks/check_enrolment.md` R12) also installs it, root-only (`0700`),
 at `/usr/local/sbin/seed_host_inputs.py`, because a plan runs in check mode and never replaces `current`:
 the host is seeded from that path before it joins the gated list, and no hand copy is made.
+
+Once the host is under the gated pull, the `seed_host_inputs_tool` role (the fourth role of both playbooks, right after
+the loader) installs the same file at the same path with the same mode, so a delivery replaces a stale copy; it
+reads no inputs file. The other hosts' copies stay a hand step.
+
+A check run on `appt1` and `dbt1` shows the installed tool's digest in the look
+(`seed-tool-appt1`, `seed-tool-dbt1` in `look/facts.json`, see "The look" in
+`roles/pull_trigger/README.md`). It equals `sha256sum ansible/tools/seed_host_inputs.py` at the
+checked commit when the host holds that commit's tool. The seed command's `written:` line is not
+a look fact: the inputs file is outside every place a file fact may read, because it holds
+secrets.
 
 ## The three guards of the demo1 root bootstrap
 
@@ -225,7 +247,7 @@ tests.
 
 `ref` prints the digest-pinned image the host would run. Where the host has its pin file
 `/etc/branchleft/mail-spool.image.env`, the runbook reads it over ssh into a file and passes
-`--pin-file`: the file must be exactly one `IMAGE=<name>@sha256:<64 hex digits>` line (the role's
+`--pin-file`: the file must be exactly one `IMAGE=<name>[:<tag>]@sha256:<64 hex digits>` line (the role's
 own pattern), and the printed image is that one, not the Compose file's. Anything else is refused
 on stderr as `ref=REFUSED reason=CODE`: `pin_old_form` (the older `MAIL_SPOOL_IMAGE=` form),
 `pin_malformed` (any other text, a second line, carriage returns, quotes, over 4 KiB) or
@@ -295,9 +317,13 @@ and their digests.
 The tool never extracts with `tarfile`: it reads each regular file's bytes, writes it with an
 exclusive create that does not follow a link, mode 0644, and reads it back. The role's defaults
 are edited only where they are the two placeholder lines (`broker_deploy_release_version: ''` and
-`broker_deploy_release_pins: {}`, each exactly once), so a tree that already pins a release is
-changed by hand. The block the tool writes is read back by a strict line reader that accepts only
-the shape it writes (no YAML library is used), and it must equal the version and pins. Every path
+`broker_deploy_release_pins: {}`, each exactly once), or where they are a block this tool already
+wrote. A later release is carried beside the ones pinned there: its version line is set to the new
+release, its pins go in as the first release of the mapping, and every other line of the defaults
+and of the earlier releases is kept as it was (a test holds their release files byte-identical). A
+release already pinned is refused with `release_already_carried`. The block is read back by a
+strict line reader that accepts only the shape it writes (no YAML library is used), and it must
+equal the version and pins. Every path
 and digest is quoted, so a path such as `true` or a digest of digits stays text. If the defaults
 cannot be replaced, the release directory is removed again.
 

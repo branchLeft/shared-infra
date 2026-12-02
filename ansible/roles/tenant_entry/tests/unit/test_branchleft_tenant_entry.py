@@ -64,6 +64,11 @@ def jget(document: object, *path: str) -> object:
     return document
 
 
+def ghost_service_names(document: object) -> list[str]:
+    """The names of the Ghost services a compose document carries (not a sidecar's)."""
+    return sorted(name for name in jmap(document, "services") if name.startswith("ghost-"))
+
+
 def jmap(document: object, *path: str) -> dict[str, object]:
     """Like jget, for a step that must be an object.
 
@@ -1096,7 +1101,6 @@ class StackTests(EntryTestCase):
         # The claim's uid and ports, and the host's own address: nothing from the request.
         self.assertEqual(jget(document, *a, "user"), "30000:30000")
         self.assertEqual(jget(document, *a, "ports"), [f"{BIND}:40000:2368"])
-        self.assertEqual(jget(document, "services", "ghost-b", "ports"), [f"{BIND}:40001:2368"])
         self.assertEqual(jget(document, *a, "image"), "${IMAGE}")
         self.assertEqual(jget(document, *a, "networks"), ["default", "branchleft-mail-30000"])
         self.assertEqual(
@@ -1114,6 +1118,17 @@ class StackTests(EntryTestCase):
         )
         self.assertNotIn(CANARY, self.compose.read_text())
 
+    def test_the_stack_carries_one_ghost_and_never_two(self) -> None:
+        # Guard (Mode A, owner ruling of 19 November): two Ghosts on one database both resume an
+        # interrupted send and both poll for welcome mail, and the compose unit starts every service
+        # in the file. The claim's second port stays reserved and is published by nothing.
+        self.assertEqual(self.host.stack()[0], entry.EXIT_DONE)
+        document = self.document()
+        self.assertEqual(sorted(jmap(document, "services")), ["ghost-a"])
+        text = self.compose.read_text()
+        self.assertNotIn("ghost-b", text)
+        self.assertNotIn(":40001:", text)
+
     def test_the_second_tenant_gets_its_own_claim_and_the_stack_follows_it(self) -> None:
         self.host.get_to("secrets", OTHER)
         result = self.host.stack(OTHER, **stack_parameters(size="small", mail=False))
@@ -1121,7 +1136,6 @@ class StackTests(EntryTestCase):
         document = self.document(self.host.opt / OTHER / "compose.yml")
         self.assertEqual(jget(document, "services", "ghost-a", "user"), "30001:30001")
         self.assertEqual(jget(document, "services", "ghost-a", "ports"), [f"{BIND}:40004:2368"])
-        self.assertEqual(jget(document, "services", "ghost-b", "ports"), [f"{BIND}:40005:2368"])
         self.assertEqual(jget(document, "services", "ghost-a", "cpus"), "0.5")
         self.assertNotIn("networks", jmap(document, "services", "ghost-a"))
         self.assertIn("port_a=40004\n", self.host.request(f"status {OTHER}")[1])
@@ -1141,7 +1155,7 @@ class StackTests(EntryTestCase):
         self.assertEqual(code, entry.EXIT_DONE, err)
         document = self.document()
         self.assertEqual(sorted(jmap(document)), ["name", "networks", "services", "volumes"])
-        for name in ("ghost-a", "ghost-b"):
+        for name in ghost_service_names(document):
             service = jmap(document, "services", name)
             self.assertEqual(set(service), FIXED_SERVICE_KEYS)
             self.assertEqual(service["user"], "30000:30000")
@@ -1645,6 +1659,14 @@ class RestackTests(EntryTestCase):
         self.assertEqual(self.host.restarted, [self.unit])
         self.assertEqual(self.host.log[-1], f"verb=restack slug={SLUG} result=done")
 
+    def test_a_restack_never_adds_a_second_ghost(self) -> None:
+        # Guard (Mode A): the file a restack writes is the stack verb's one-colour file.
+        self.assertEqual(
+            self.restack(environment={"url": "https://new.example.invalid"})[0], entry.EXIT_DONE
+        )
+        self.assertEqual(sorted(jmap(self.document(), "services")), ["ghost-a"])
+        self.assertNotIn("ghost-b", self.compose.read_text())
+
     def test_a_judge_refusal_leaves_the_file_on_disk_and_restarts_nothing(self) -> None:
         # Guard: judge_stack runs before the rename. A secret the secrets file lacks is the
         # judge's refusal for this environment; the old file must survive it byte for byte.
@@ -1703,6 +1725,20 @@ class RestackTests(EntryTestCase):
         self.assertIn(DEFERRED, out)
         self.assertEqual(self.host.started, [])
 
+    def test_a_unit_that_fails_after_a_deferred_restack_is_reported_failed_by_a_later_status(
+        self,
+    ) -> None:
+        # Guard: the restack reply is deferred while the unit starts, so the failure that comes
+        # after it is never in that reply. A later `status` read must show the unit's own state.
+        self.host.states[self.unit] = "activating"
+        code, out, err = self.restack(environment={"url": "https://new.example.invalid"})
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertIn(DEFERRED, out)
+        self.host.states[self.unit] = "failed"
+        code, out, err = self.host.request(f"status {SLUG}")
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertIn("unit=failed\n", out)
+
     def test_a_unit_in_a_failed_state_fails_the_restart_step(self) -> None:
         self.host.states[self.unit] = "failed"
         code, out, err = self.restack()
@@ -1759,13 +1795,13 @@ class StatusTests(EntryTestCase):
         self.assertEqual(
             self.host.request(f"status {SLUG}")[1],
             "claimed-here=yes\nuid=30000\nport_a=40000\nport_b=40001\nport_health=40002\n"
-            "volumes=yes\nsecrets=no\nstack=no\nenabled=no\nslot=no\n",
+            "volumes=yes\nsecrets=no\nstack=no\nenabled=no\nslot=no\nunit=inactive\n",
         )
         self.host.get_to("key")
         self.assertEqual(
             self.host.request(f"status {SLUG}")[1],
             "claimed-here=yes\nuid=30000\nport_a=40000\nport_b=40001\nport_health=40002\n"
-            "volumes=yes\nsecrets=yes\nstack=no\nenabled=yes\nslot=yes\n",
+            "volumes=yes\nsecrets=yes\nstack=no\nenabled=yes\nslot=yes\nunit=inactive\n",
         )
 
 
