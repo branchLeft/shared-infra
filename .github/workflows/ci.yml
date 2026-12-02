@@ -1067,6 +1067,13 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_network == 'true'
 
+    # The plan reads the network stack credentials, so it has an environment of its
+    # own, as `mail-plan` and `dns-plan` do: no reviewer (a plan runs
+    # unattended after every merge) and deployments from `main` only. Until
+    # the environment holds a name, the job still reads the repository-level
+    # secret of that name.
+    environment: network-plan
+
     # See mail-plan: the apply job is skipped only when this is the string 'false'.
     outputs:
       has_changes: ${{ steps.noop.outputs.has_changes }}
@@ -1490,6 +1497,13 @@ jobs:
       needs.changes.outputs.hetzner_estate == 'true' &&
       !failure() && !cancelled()
 
+    # The plan reads the estate stack credentials, so it has an environment of its
+    # own, as `mail-plan` and `dns-plan` do: no reviewer (a plan runs
+    # unattended after every merge) and deployments from `main` only. Until
+    # the environment holds a name, the job still reads the repository-level
+    # secret of that name.
+    environment: estate-plan
+
     # See mail-plan: the apply job is skipped only when this is the string 'false'.
     outputs:
       has_changes: ${{ steps.noop.outputs.has_changes }}
@@ -1902,8 +1916,9 @@ jobs:
 
     # The token is the DNS Hetzner project's alone (id 16139783); dnsZone.ts
     # refuses any other project's. The state bucket credentials are the Hetzner
-    # backend's, shared with the sibling stacks, and stay at repository level
-    # (they open the state bucket; they cannot write a zone).
+    # backend's, shared with the sibling stacks, and are held by `dns-plan` and
+    # `production-dns` as well (they open the state bucket; they cannot write
+    # a zone).
     env:
       PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
       PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
@@ -2215,6 +2230,13 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_tenants == 'true' &&
       !failure() && !cancelled()
+
+    # The plan reads the tenants stack credentials, so it has an environment of its
+    # own, as `mail-plan` and `dns-plan` do: no reviewer (a plan runs
+    # unattended after every merge) and deployments from `main` only. Until
+    # the environment holds a name, the job still reads the repository-level
+    # secret of that name.
+    environment: tenants-plan
 
     # See mail-plan: the apply job is skipped only when this is the string 'false'.
     outputs:
