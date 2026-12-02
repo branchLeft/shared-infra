@@ -1,14 +1,16 @@
 """Tests that the owner's paths are the owner's in CODEOWNERS, and nothing else is.
 
 This reads .github/CODEOWNERS the way GitHub does (the last matching line wins; the matcher is
-codeowners_match.py). The owner reviews GitHub workflows, actions and settings (all of /.github/),
-the trust roots (the pull-signer allowlists and signer include, the image verifier and its trusted
-root), mail (all of /mail/, with its mx1 playbook and variables), Hetzner DNS, the scan and
-standards exemptions, every CLAUDE.md and .claude/, and the documents aimed at people (README,
-the licences, the launch page copy). The Markdown under /mail/, hetzner/dns/, ansible/trust/
-and .github/, and the Dependabot settings, are released again, so owning those directories adds no
-gate to what merged on the reviewer App before. Everything else merges on the reviewer App's
-approval and green CI. The standards template's lines are the file's final lines (SYNC-1).
+codeowners_match.py). The owner reviews GitHub workflows, actions and scripts (a directory line
+each, with the workflow lines beside them, unchanged by the trim; there is no /.github/ blanket,
+so the Dependabot settings and every other file under .github have no owner), the trust roots (the
+pull-signer allowlists and signer include, the image verifier and its trusted root), mail (all
+of /mail/, with its mx1 playbook and variables), Hetzner DNS, the scan and standards
+exemptions, every CLAUDE.md and .claude/, and the documents aimed at people (README, the
+licences, the launch page copy). The Markdown under /mail/, hetzner/dns/, ansible/trust/ and
+.github/ is released again, so owning those directories adds no gate to what merged on the
+reviewer App before. Everything else merges on the reviewer App's approval and green CI. The
+standards template's lines are the file's final lines (SYNC-1).
 """
 
 from __future__ import annotations
@@ -228,6 +230,38 @@ def blocks_of(text: str) -> list[list[str]]:
     return [b for b in blocks if b]
 
 
+def hold_reasons(text: str, is_action: bool) -> list[str]:
+    """Why a workflow or action file stays owned, read from its own text.
+
+    A file stays owned when it names a secret other than GITHUB_TOKEN, carries an environment,
+    grants any write permission, has no explicit permissions block, or declares secrets on
+    workflow_call.
+    """
+    out: list[str] = []
+    if (
+        re.search(r"(?<![\w-])secrets\.(?!GITHUB_TOKEN\b)[A-Za-z_]", text)
+        or re.search(r"(?<![\w-])secrets\[", text)
+        or re.search(r"secrets:\s*inherit", text)
+    ):
+        out.append("secrets")
+    if re.search(r"^\s+environment:", text, re.M):
+        out.append("environment")
+    if re.search(r"^\s+[a-z-]+:\s*write\s*(#.*)?$", text, re.M) or re.search(
+        r"permissions:\s*write-all", text
+    ):
+        out.append("write permission")
+    if re.search(r"workflow_call:", text) and re.search(r"^\s{4}secrets:\s*$", text, re.M):
+        out.append("workflow_call secrets")
+    if not is_action and not re.search(r"^permissions:", text, re.M):
+        start = re.search(r"^jobs:\s*$", text, re.M)
+        body = text[start.end() :] if start else ""
+        pattern = r"^  (?=[A-Za-z0-9_.-]+:\s*(?:#.*)?$)"
+        jobs = re.split(pattern, body, flags=re.M)[1:]
+        if not jobs or any(not re.search(r"^    permissions:", job, re.M) for job in jobs):
+            out.append("no permissions block")
+    return out
+
+
 class CodeownersTests(unittest.TestCase):
     """The owner's files are the owner's, and the matcher can tell an owned file from not."""
 
@@ -264,17 +298,93 @@ class CodeownersTests(unittest.TestCase):
     def test_github_workflows_actions_scripts_and_settings_are_owned(self) -> None:
         self.assert_owned(GITHUB_PATHS)
 
-    def test_every_file_under_github_is_owned(self) -> None:
-        # Derived from the checkout, so a new workflow, action or script needs no line here. The
-        # Markdown and the Dependabot settings are released, and have their own test.
-        released = {".github/dependabot.yml"}
+    def test_the_hold_rule_reads_what_it_names(self) -> None:
+        cases = {
+            "a secret": ("env:\n  T: ${{ secrets.TOKEN }}\n", "secrets"),
+            "an environment": ("jobs:\n  a:\n    environment: prod\n", "environment"),
+            "a write": ("permissions:\n  contents: write\n", "write permission"),
+            "no block": ("on: push\njobs:\n  a:\n    runs-on: x\n", "no permissions block"),
+        }
+        for name, (text, reason) in cases.items():
+            with self.subTest(case=name):
+                self.assertIn(reason, hold_reasons(text, False))
+        plain = "env:\n  T: ${{ secrets.GITHUB_TOKEN }}\npermissions: {}\n"
+        self.assertEqual([], hold_reasons(plain, False))
+
+    def test_a_workflow_or_action_that_matches_the_hold_rule_is_owned(self) -> None:
+        # The rule is read from each file's own text, so a new workflow that holds a secret or
+        # grants a write cannot be released by a name no line matches. The scripts a workflow
+        # runs from .github/scripts/ stay owned with it.
+        files = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+        files += sorted((ROOT / ".github" / "actions").glob("*/action.y*ml"))
+        self.assertGreaterEqual(len(files), 10)
+        for file in files:
+            path = file.relative_to(ROOT).as_posix()
+            reasons = hold_reasons(file.read_text(encoding="utf-8"), "/actions/" in path)
+            if reasons:
+                with self.subTest(path=path, reasons=reasons):
+                    self.assertEqual([OWNER], owners_of(path, self.rules))
+        pager_dir = ROOT / ".github" / "scripts"
+        scripts = sorted(p.relative_to(ROOT).as_posix() for p in pager_dir.iterdir())
+        self.assertTrue(scripts)
+        self.assert_owned(scripts)
+
+    def test_a_workflow_that_gates_a_deploy_or_emits_a_required_check_is_owned(self) -> None:
+        # A workflow nothing names is released, so one that adds an approval environment, or a
+        # job a required check is named after, would slip out of the owner's review. This reads
+        # every workflow: any that waits on an environment, or emits a required job, must be owned.
+        required_jobs = (
+            "Type check",
+            "Type check (mail)",
+            "Lint + test (mail/provision)",
+            "Type check (hetzner)",
+            "Type check + test (hetzner-host)",
+            "Lint + test (hetzner/provision)",
+            "Validate (edge Caddy config)",
+            "Test (scripts)",
+            "Audit (Pulumi secrets + state backends)",
+            "Validate (monitoring stack config)",
+            "Lint and test the Ansible roles",
+        )
+        workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+        self.assertGreaterEqual(len(workflows), 10)
+        emitted: set[str] = set()
+        for workflow in workflows:
+            text = workflow.read_text(encoding="utf-8")
+            found = re.findall(r"^    name: (.+?)\s*$", text, re.MULTILINE)
+            names = {m.strip("'\"") for m in found}
+            emitted |= names
+            gates = bool(re.search(r"^    +environment:", text, re.MULTILINE)) or bool(
+                names & set(required_jobs)
+            )
+            if gates:
+                with self.subTest(workflow=workflow.name):
+                    path = f".github/workflows/{workflow.name}"
+                    self.assertEqual([OWNER], owners_of(path, self.rules))
+        self.assertEqual(set(required_jobs) - emitted, set(), "a required job no workflow emits")
+
+    def test_every_workflow_action_and_script_is_owned(self) -> None:
+        # Derived from the checkout, so a new workflow, action or script needs no line here.
+        # The Markdown beside them is released, and has its own test.
+        directories = (".github/workflows/", ".github/actions/", ".github/scripts/")
         files = [
-            f
-            for f in repository_files()
-            if f.startswith(".github/") and not f.endswith(".md") and f not in released
+            f for f in repository_files() if f.startswith(directories) and not f.endswith(".md")
         ]
         self.assertGreaterEqual(len(files), 10)
         self.assert_owned(files)
+
+    def test_the_dependabot_settings_and_other_github_files_have_no_owner(self) -> None:
+        # There is no /.github/ blanket (owner ruling, branchLeft/workspace#4323): only the
+        # workflows, actions and scripts are listed. Dependabot settings, templates and the
+        # like are agent-reviewed.
+        self.assert_unowned(
+            [
+                ".github/dependabot.yml",
+                ".github/ISSUE_TEMPLATE/bug.yml",
+                ".github/pull_request_template.md",
+                ".github/FUNDING.yml",
+            ]
+        )
 
     def test_the_agent_instructions_are_owned(self) -> None:
         self.assert_owned(AGENT_PATHS)
@@ -340,15 +450,13 @@ class CodeownersTests(unittest.TestCase):
         self.assertGreaterEqual(len(pins), 10)
         self.assert_unowned(pins)
 
-    def test_a_release_is_markdown_under_an_owned_directory_or_the_dependabot_settings(
-        self,
-    ) -> None:
+    def test_a_release_is_markdown_under_an_owned_directory(self) -> None:
         # A row with no owner un-owns what it matches. Owning a directory must not add a gate to
         # the Markdown there that merged on the reviewer App before, so each release is
-        # `/DIRECTORY/**/*.md` for one of RELEASED_DIRECTORIES, or the Dependabot settings.
+        # `/DIRECTORY/**/*.md` for one of RELEASED_DIRECTORIES.
         released = [pattern for pattern, owners in self.rules if not owners]
-        expected = [f"/{d}**/*.md" for d in RELEASED_DIRECTORIES] + [".github/dependabot.yml"]
-        self.assertEqual(sorted(f"/{p.lstrip('/')}" for p in expected), sorted(released))
+        expected = [f"/{d}**/*.md" for d in RELEASED_DIRECTORIES]
+        self.assertEqual(sorted(expected), sorted(released))
 
     def test_every_markdown_file_that_was_released_before_the_trim_stays_released(self) -> None:
         # Derived from the checkout: Markdown under /mail/, /hetzner/dns/, /ansible/trust/ and

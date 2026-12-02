@@ -2,8 +2,10 @@
 # change could do real harm that cannot be undone and that nothing else prevents. Every other path
 # merges on the reviewer App's approval and green CI, and a host change that merges still reaches a
 # host only through the gated apply. Six kinds of path are listed:
-#   (a) GitHub workflows, actions, scripts and settings: all of /.github/ (it holds the
-#       Dependabot settings and, with the shared set below, this file).
+#   (a) GitHub workflows, actions and scripts: the lines are unchanged by this trim, a directory
+#       line each and the workflow lines beside them (interim, until repo-level secrets move
+#       into environments). There is no /.github/ blanket: the Dependabot settings and every
+#       other file under .github have no owner. The shared set below adds this file.
 #   (b) Trust roots and the never-list: the pull-signer allowlists and the signer include
 #       (ansible/trust/, require_signers.yml), the image verifier and its trusted root, mail
 #       (all of /mail/: live mail is the owner's, with its mx1 playbook and variables), and
@@ -16,12 +18,30 @@
 # Lint, format, type and test configuration, the floors, the gate scripts and their tests, the
 # guard tests, the apply-gate allowlists and all application and infrastructure source are not
 # listed: CI checks them. The last matching line wins and there is no catch-all, and the only
-# releases are the ownerless rows after the owned block. The shared standards lines are last (SYNC-1). `codeowners_match.py --against OLD`
-# lists every tracked file that lost or gained an owner.
+# releases are the ownerless rows after the owned block. The shared standards lines are last
+# (SYNC-1). `codeowners_match.py --against OLD` lists every tracked file that lost or gained an
+# owner.
 
 **/CLAUDE.md                                                 @branchLeft/branchleft-admin
 /.claude/                                                    @branchLeft/branchleft-admin
-/.github/                                                    @branchLeft/branchleft-admin
+/.github/actions/                                            @branchLeft/branchleft-admin
+/.github/scripts/                                            @branchLeft/branchleft-admin
+/.github/workflows/                                           @branchLeft/branchleft-admin
+/.github/workflows/ansible-delivery.yml                      @branchLeft/branchleft-admin
+/.github/workflows/ansible-drift-check.yml                   @branchLeft/branchleft-admin
+/.github/workflows/ansible-environment-probe.yml             @branchLeft/branchleft-admin
+/.github/workflows/ansible.yml                               @branchLeft/branchleft-admin
+/.github/workflows/ci-config-validate.yml                    @branchLeft/branchleft-admin
+/.github/workflows/ci.yml                                    @branchLeft/branchleft-admin
+/.github/workflows/crowdsec-hub-pin-check.yml                @branchLeft/branchleft-admin
+/.github/workflows/host-look.yml                             @branchLeft/branchleft-admin
+/.github/workflows/ovh-copy2-probe.yml                       @branchLeft/branchleft-admin
+/.github/workflows/publish-edge-caddy.yml                    @branchLeft/branchleft-admin
+/.github/workflows/publish-hetzner-host.yml                  @branchLeft/branchleft-admin
+/.github/workflows/secret-alert-pager.yml                    @branchLeft/branchleft-admin
+/.github/workflows/tenants-preview.yml                       @branchLeft/branchleft-admin
+/.github/workflows/tenants-state-rewrap.yml                  @branchLeft/branchleft-admin
+/.github/workflows/verify-package-attestations.yml           @branchLeft/branchleft-admin
 /.image-scan-exemptions.json                                 @branchLeft/branchleft-admin
 /LICENSE                                                     @branchLeft/branchleft-admin
 /README.md                                                   @branchLeft/branchleft-admin
@@ -38,10 +58,9 @@ branchleft-verify-image*                                     @branchLeft/branchl
 
 # Released, with no owner: the Markdown in the owned directories that merged on the reviewer App's
 # approval before this file was trimmed (the runbooks under mail/ and hetzner/dns/, the workflows'
-# document, the trust README), and the Dependabot settings. Owning a directory must not add a gate
-# to what was agent-mergeable. Non-Markdown files under /mail/ are the owner's.
+# document, the trust README). Owning a directory must not add a gate to what was agent-mergeable.
+# Non-Markdown files under /mail/ are the owner's.
 /.github/**/*.md
-/.github/dependabot.yml
 /ansible/trust/**/*.md
 /hetzner/dns/**/*.md
 /mail/**/*.md
