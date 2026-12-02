@@ -12,7 +12,7 @@
   vars:
     verify_slots: ['0', '1', '2', '3', '4', '5', '6']
     verify_colours: [a, b]
-    verify_release: /opt/branchleft/demo-host/releases/8f1b5d649c85da721dc860edebb03ec120b773ad
+    verify_release: /opt/branchleft/demo-host/releases/0ca2b71214a6fdf617a3b22a00b154ca8729a288
     verify_wrapper: /usr/local/sbin/branchleft-slot
     verify_sidecar: /usr/local/lib/branchleft/demo_sidecar.py
     verify_router: /usr/local/lib/branchleft/health_router.py
@@ -531,8 +531,9 @@
       no_log: true
 
     # What the role must never do. A file named for a Caddyfile anywhere on the host but the
-    # staged candidate is the live edge or a copy of it, and a numbered slot directory under
-    # /opt/branchleft is what the wrapper's reset makes. Neither is made here.
+    # staged candidate is the live edge or a copy of it. A numbered slot directory under
+    # /opt/branchleft is declared by the role as root:broker 0770 and must stay empty: the
+    # role writes nothing in it, and a reset (which the role never runs) would empty it.
     - name: Look for any Caddyfile on the host
       ansible.builtin.find:
         paths: [/etc, /opt, /usr/local, /var/lib, /root, /srv]
@@ -541,7 +542,7 @@
         hidden: true
       register: demo1_build_verify_caddyfiles
 
-    - name: Look for a slot directory made by a reset
+    - name: Look for each slot directory under /opt/branchleft
       ansible.builtin.find:
         paths: /opt/branchleft
         patterns: 'demo-[0-9]+'
@@ -549,6 +550,14 @@
         file_type: directory
         recurse: false
       register: demo1_build_verify_slot_dirs
+
+    - name: Look for anything under a slot directory
+      ansible.builtin.find:
+        paths: /opt/branchleft
+        hidden: true
+        recurse: true
+        file_type: any
+      register: demo1_build_verify_under_slots
 
     - name: Look for the wrapper's lock directory
       ansible.builtin.stat:
@@ -559,12 +568,17 @@
       ansible.builtin.assert:
         that:
           - demo1_build_verify_caddyfiles.files | map(attribute='path') | list == ['/var/lib/branchleft/demo-candidates/Caddyfile']
-          - demo1_build_verify_slot_dirs.files | length == 0
+          - demo1_build_verify_slot_dirs.files | length > 0
+          - demo1_build_verify_slot_dirs.files | rejectattr('mode', 'equalto', '0770') | list | length == 0
+          - demo1_build_verify_slot_dirs.files | rejectattr('pw_name', 'equalto', 'root') | list | length == 0
+          - demo1_build_verify_slot_dirs.files | rejectattr('gr_name', 'equalto', 'broker') | list | length == 0
+          - demo1_build_verify_under_slots.files | map(attribute='path') | select('match', '^/opt/branchleft/demo-[0-9]+/') | list | length == 0
           - not demo1_build_verify_wrapper_lock.stat.exists
         quiet: true
         fail_msg: >-
-          A Caddyfile other than the staged candidate exists, a slot directory exists, or the wrapper's lock
-          directory exists. The role must do none of these.
+          A Caddyfile other than the staged candidate exists, a slot directory is not root:broker 0770,
+          something is written inside a slot directory, or the wrapper's lock directory exists. The role
+          must do none of these.
 
     # The sudoers grant is broker_deploy's: still root's mode 0440.
     - name: Look at the sudoers grant

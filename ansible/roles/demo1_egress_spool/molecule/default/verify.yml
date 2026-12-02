@@ -79,7 +79,7 @@
       ansible.builtin.assert:
         that:
           - >-
-            'ghcr.io/branchleft/mailgun-shim@sha256:c32a32e93025aeb2b397b5dbf8e8b17e59256f56e3e881ffc49c71f6b8965571'
+            'ghcr.io/branchleft/mailgun-shim:a2c3a9b391fddd535c63487c38d1df8b4dde1879@sha256:b66568f4d81ddfc902878dbc8512a402d59dce686ec536541b5c555a50e978ec'
             in (demo1_egress_spool_verify_compose.content | b64decode)
           - "'127.0.0.1:8095:8081' in (demo1_egress_spool_verify_compose.content | b64decode)"
           - "'branchleft-mail-spool-drain' in (demo1_egress_spool_verify_compose.content | b64decode)"
@@ -202,6 +202,95 @@
       loop: '{{ demo1_egress_spool_verify_units.results }}'
       loop_control:
         label: '{{ item.item }}'
+
+    # The host's own refusal of GitHub and its registry. The blocks are written out here, not
+    # read from the role or its program, so a program that left fewer is a failure and not a
+    # test that agrees with it.
+    - name: Ask each family whether OUTPUT jumps to the host deny chain, and whether each block is refused
+      ansible.builtin.command:
+        argv: '{{ item.argv }}'
+      loop:
+        - argv: [iptables, -t, filter, -C, OUTPUT, -j, BRANCHLEFT-DEMO-HOST-DENY]
+        - argv: [ip6tables, -t, filter, -C, OUTPUT, -j, BRANCHLEFT-DEMO-HOST-DENY]
+        - argv:
+            [iptables, -t, filter, -C, BRANCHLEFT-DEMO-HOST-DENY, -d, 140.82.112.0/20, -j, REJECT]
+        - argv:
+            [iptables, -t, filter, -C, BRANCHLEFT-DEMO-HOST-DENY, -d, 143.55.64.0/20, -j, REJECT]
+        - argv:
+            [iptables, -t, filter, -C, BRANCHLEFT-DEMO-HOST-DENY, -d, 185.199.108.0/22, -j, REJECT]
+        - argv:
+            [iptables, -t, filter, -C, BRANCHLEFT-DEMO-HOST-DENY, -d, 192.30.252.0/22, -j, REJECT]
+        - argv:
+            [ip6tables, -t, filter, -C, BRANCHLEFT-DEMO-HOST-DENY, -d, '2606:50c0::/32', -j, REJECT]
+        - argv:
+            [ip6tables, -t, filter, -C, BRANCHLEFT-DEMO-HOST-DENY, -d, '2a0a:a440::/29', -j, REJECT]
+      loop_control:
+        label: '{{ item.argv | join(" ") }}'
+      changed_when: false
+
+    - name: List OUTPUT with rule numbers in each family
+      ansible.builtin.command:
+        argv: ['{{ item }}', -t, filter, -L, OUTPUT, -n, --line-numbers]
+      loop: [iptables, ip6tables]
+      register: demo1_egress_spool_verify_output
+      changed_when: false
+
+    - name: Assert the jump to the host deny chain is rule 1 of OUTPUT
+      ansible.builtin.assert:
+        that:
+          - item.stdout_lines[2] is match('^1\s+BRANCHLEFT-DEMO-HOST-DENY\s')
+        quiet: true
+        fail_msg: OUTPUT does not have the jump to BRANCHLEFT-DEMO-HOST-DENY as rule 1 in {{ item.item }}.
+      loop: '{{ demo1_egress_spool_verify_output.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Ask systemd about the host deny unit and timer
+      ansible.builtin.systemd_service:
+        name: '{{ item }}'
+      loop:
+        - branchleft-demo-host-deny.service
+        - branchleft-demo-host-deny.timer
+      register: demo1_egress_spool_verify_deny_units
+
+    - name: Assert both are enabled for boot, and the timer is waiting
+      ansible.builtin.assert:
+        that:
+          - item.status.UnitFileState == 'enabled'
+          - item.item.endswith('.service') or item.status.ActiveState == 'active'
+        quiet: true
+        fail_msg: '{{ item.item }} is not enabled for boot, or the timer is not waiting.'
+      loop: '{{ demo1_egress_spool_verify_deny_units.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # A connection the way the host would make one. 140.82.112.3 is inside a block the chain
+    # refuses, so the host's own kernel answers at once with a refusal: the same answer curl turns
+    # into 000 on demo1. 198.51.100.1 (TEST-NET-2) is outside every block: whatever happens to it
+    # (a timeout, an unreachable network), it is not a refusal, so a chain that refused everything
+    # fails the control.
+    - name: Connect to an address inside a refused block, and to one outside every block
+      ansible.builtin.uri:
+        url: 'https://{{ item }}/'
+        validate_certs: false
+        use_proxy: false
+        timeout: 4
+      loop: [140.82.112.3, 198.51.100.1]
+      register: demo1_egress_spool_verify_connect
+      failed_when: false
+      changed_when: false
+
+    - name: Assert the refused block is refused and the other address is not
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('refused' in (demo1_egress_spool_verify_connect.results[0].msg | default('')))
+            or ('refused' in (demo1_egress_spool_verify_connect.results[0].exception | default('')))
+          - "'refused' not in (demo1_egress_spool_verify_connect.results[1].msg | default(''))"
+        quiet: true
+        fail_msg: >-
+          Connecting into a block of GitHub's was not refused, or the control address was refused
+          ({{ demo1_egress_spool_verify_connect.results | map(attribute='msg', default='') | list }}).
 
     - name: Look at the queue volume's data directory
       ansible.builtin.stat:

@@ -642,11 +642,15 @@ class FirstApplyWindowTests(unittest.TestCase):
             self.assertIn(f"gate floor {label}: {seconds} seconds", self.readme)
 
 
-PROVISIONING_REFUSALS = (
-    "Refuse enabling the provisioning API while an input file is absent or empty",
-    "Refuse enabling the provisioning API with no image pin given",
-)
-PROVISIONING_CODES = ("provisioning-input-missing", "provisioning-image-missing")
+PROVISIONING_REFUSALS = ("Refuse enabling the provisioning API with no image pin given",)
+PROVISIONING_CODES = ("provisioning-image-missing",)
+OWNER_STAT = "Look at the owner credential before anything is written"
+TENANT_STAT = "Look at the tenant credentials before anything is written"
+TENANT_IDS = "Read the test tenants from the repository's register of demos"
+OWNER_GEN = "Generate the owner credential on the host, once, when its file is absent"
+OWNER_WRITE = "Write the owner credential once, root:1000 mode 0440, never over a placed file"
+TENANT_GEN = "Generate each tenant's credential on the host, once, when the tenant file is absent"
+TENANT_WRITE = "Write the tenant credentials once, one line per tenant, root:1000 mode 0440"
 WRITE_ENV = "Write the stack's interpolation file from whether the provisioning API is enabled"
 SET_INPUT_ATTRIBUTES = "Set the owner, group and mode of the provisioning API's input files"
 
@@ -689,13 +693,64 @@ class ProvisioningApiTests(unittest.TestCase):
             )
             self.assertIn("control_plane_provisioning_enabled", " ".join(_conditions(task)))
             self.assertNotIn("no_log", task)
-        refusal = _section(self.by_name[PROVISIONING_REFUSALS[1]], "ansible.builtin.assert")
+        refusal = _section(self.by_name[PROVISIONING_REFUSALS[0]], "ansible.builtin.assert")
         self.assertEqual(refusal["that"], ["control_plane_image_given | ansible.builtin.bool"])
 
-    def test_the_input_files_are_looked_at_before_the_first_write(self) -> None:
-        look = "Look at the provisioning API's input files before anything is written"
-        self.assertLess(self.names.index(look), self.names.index(FIRST_WRITE))
-        self.assertIs(_section(self.by_name[look], "ansible.builtin.stat")["get_checksum"], False)
+    def test_the_credentials_are_made_only_when_absent_and_never_rewritten(self) -> None:
+        for stat in (OWNER_STAT, TENANT_STAT):
+            self.assertIs(
+                _section(self.by_name[stat], "ansible.builtin.stat")["get_checksum"], False
+            )
+        for name, stat in ((OWNER_GEN, "owner"), (TENANT_GEN, "tenant")):
+            conditions = " ".join(_conditions(self.by_name[name]))
+            self.assertIn("control_plane_provisioning_enabled", conditions, name)
+            self.assertIn(f"not control_plane_provisioning_{stat}_stat.stat.exists", conditions)
+        for name, stat in ((OWNER_WRITE, "owner"), (TENANT_WRITE, "tenant")):
+            conditions = " ".join(_conditions(self.by_name[name]))
+            self.assertIn(
+                f"not control_plane_provisioning_{stat}_stat.stat.exists", conditions, name
+            )
+            copy = _section(self.by_name[name], "ansible.builtin.copy")
+            self.assertIs(copy["force"], False, name)
+            self.assertEqual((copy["owner"], copy["group"], copy["mode"]), ("root", "1000", "0440"))
+        order = [
+            OWNER_STAT,
+            TENANT_STAT,
+            OWNER_GEN,
+            OWNER_WRITE,
+            TENANT_IDS,
+            TENANT_GEN,
+            TENANT_WRITE,
+            SET_INPUT_ATTRIBUTES,
+        ]
+        positions = [self.names.index(name) for name in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(self.names.index(FIRST_WRITE), positions[0])
+
+    def test_the_values_are_made_by_openssl_and_no_task_that_holds_one_prints_it(self) -> None:
+        for name in (OWNER_GEN, TENANT_GEN):
+            task = self.by_name[name]
+            self.assertEqual(
+                _section(task, "ansible.builtin.command")["argv"], ["openssl", "rand", "-hex", "32"]
+            )
+            self.assertIs(task["check_mode"], False, name)
+            self.assertIs(task["no_log"], True, name)
+        for name in (OWNER_WRITE, TENANT_WRITE):
+            self.assertIs(self.by_name[name]["no_log"], True, name)
+        for task in _tasks():
+            text = str(task)
+            if "_generated" in text:
+                self.assertIs(task.get("no_log"), True, task.get("name"))
+            self.assertFalse(
+                "debug" in task and "_generated" in str(task["debug"]), task.get("name")
+            )
+
+    def test_the_tenant_lines_are_one_per_tenant_of_the_repository_register(self) -> None:
+        ids = _section(self.by_name[TENANT_IDS], "ansible.builtin.set_fact")
+        self.assertIn("demos.json", str(ids["control_plane_provisioning_tenant_ids"]))
+        self.assertIn("tenantId", str(ids["control_plane_provisioning_tenant_ids"]))
+        content = str(_section(self.by_name[TENANT_WRITE], "ansible.builtin.copy")["content"])
+        self.assertIn("{{ result.item }}={{ result.stdout }}", content)
 
     def test_the_interpolation_file_is_written_from_the_switch_and_holds_no_secret(self) -> None:
         task = self.by_name[WRITE_ENV]
@@ -759,11 +814,24 @@ class ProvisioningApiTests(unittest.TestCase):
         made = {entry["path"]: entry for entry in _vars_entries("control_plane_host_dirs")}
         mounted = {host: container for container, host in self._mounts("provisioning").items()}
         environment = self.services["provisioning"]["environment"]
+        # The owner places the two credentials; the register and the seed are delivered by the role.
         wanted = {
             environment["PROVISIONING_OWNER_CREDENTIAL_FILE"],
             environment["PROVISIONING_TENANT_CREDENTIALS_FILE"],
-            environment["PROVISIONING_DEMOS_FILE"],
         }
+        delivered = set()
+        for entry in _vars_entries("control_plane_provisioning_delivered_files"):
+            directory = entry["path"].rsplit("/", 1)[0]
+            self.assertIn(directory, made, entry["path"])
+            self.assertIn(directory, mounted, entry["path"])
+            delivered.add(mounted[directory] + "/" + entry["path"].rsplit("/", 1)[1])
+        self.assertEqual(
+            delivered,
+            {
+                environment["PROVISIONING_DEMOS_FILE"],
+                environment["PROVISIONING_DEMOS_FILE"].rsplit("/", 1)[0] + "/seed.json",
+            },
+        )
         placed = {}
         for entry in _vars_entries("control_plane_provisioning_input_files"):
             directory = entry["path"].rsplit("/", 1)[0]
@@ -796,6 +864,53 @@ class ProvisioningApiTests(unittest.TestCase):
         self.assertEqual(file_module["state"], "file")
         self.assertNotIn("content", file_module)
         self.assertIn("control_plane_provisioning_enabled", " ".join(_conditions(task)))
+
+
+INPUT_STAT = "Look at each provisioning API input file before its owner, group and mode are set"
+TENANT_WRITE = "Write the tenant credentials once, one line per tenant, root:1000 mode 0440"
+
+
+class FreshHostCheckModeTests(unittest.TestCase):
+    """On a fresh host, check mode writes no credential, so the attribute task skips an absent file.
+
+    The same rule the secret-file attribute task follows: a file the check run has not made is
+    skipped there, and a real run, where every file exists by then, sets it. Without the guard a
+    fresh host's check run fails with `file (...) is absent, cannot continue`.
+    """
+
+    def setUp(self) -> None:
+        self.names = [name for name, _ in task_lines(TASKS)]
+        self.by_name = {str(task.get("name")): task for task in _tasks()}
+
+    def test_each_input_file_is_looked_at_after_its_writes_and_before_its_attributes_are_set(
+        self,
+    ) -> None:
+        look = self.names.index(INPUT_STAT)
+        self.assertLess(self.names.index(TENANT_WRITE), look)
+        self.assertLess(look, self.names.index(SET_INPUT_ATTRIBUTES))
+        stat = self.by_name[INPUT_STAT]
+        self.assertEqual(_section(stat, "ansible.builtin.stat")["get_checksum"], False)
+        self.assertEqual(stat["loop"], "{{ control_plane_provisioning_input_files }}")
+
+    def test_the_attribute_task_reads_the_look_and_skips_an_absent_file_in_check_mode(self) -> None:
+        task = self.by_name[SET_INPUT_ATTRIBUTES]
+        self.assertEqual(task["loop"], "{{ control_plane_provisioning_input_stats.results }}")
+        environment = _expression_environment()
+        conditions = [environment.compile_expression(c) for c in _conditions(task)]
+
+        def runs(*, check_mode: bool, exists: bool, enabled: bool = True) -> bool:
+            context = {
+                "ansible_check_mode": check_mode,
+                "control_plane_provisioning_enabled": enabled,
+                "item": {"stat": {"exists": exists}},
+            }
+            return all(bool(condition(**context)) for condition in conditions)
+
+        self.assertFalse(runs(check_mode=True, exists=False), "fresh host, check mode")
+        self.assertTrue(runs(check_mode=True, exists=True), "existing file, check mode")
+        self.assertTrue(runs(check_mode=False, exists=True), "real run")
+        self.assertTrue(runs(check_mode=False, exists=False), "real run, file missing")
+        self.assertFalse(runs(check_mode=False, exists=True, enabled=False), "switch off")
 
 
 if __name__ == "__main__":

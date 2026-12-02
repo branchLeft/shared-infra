@@ -5,8 +5,11 @@
 # installs the deploy wrapper and the compose unit, and db_t1 is the first role to run the wrapper
 # on this host, so it follows deploy_verifier and deploy_tooling. node_exporter comes before db_t1 so
 # that a refusal in the database role holds monitoring back from nothing. db_t1_tenant_entry needs
-# the database stack db_t1 runs, so it follows db_t1.
+# the database stack db_t1 runs, so it follows db_t1. seed_host_inputs_tool follows the loader and
+# reads nothing the loader reads: it keeps the seeding tool at its one root-only path, so a delivery
+# replaces a stale hand copy.
 - host_inputs
+- seed_host_inputs_tool
 - host_baseline
 - egress_nat
 - ci_login

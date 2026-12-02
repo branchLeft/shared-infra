@@ -7,6 +7,7 @@ changes what a run is: the verdict and the exit status are those of the same run
 and an apply or a step prints no look.
 """
 
+import calendar
 import contextlib
 import hashlib
 import http.client
@@ -21,12 +22,14 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from unittest import mock
 
 import pull_trigger as trigger
+import yaml  # type: ignore[import-untyped]
 from test_pull_trigger import (
     GIT,
     GPG,
@@ -432,7 +435,8 @@ class ParseTests(unittest.TestCase):
         The expected value is the SHA-256 of the repository's own tool at the applied commit; the
         look can only print what the host holds, so this pins that the declared path is the
         bootstrap's destination for exactly that source and that the file the digest is read
-        against exists in the repository.
+        against exists in the repository. It also pins the gated delivery: the role each host's
+        playbook applies after the loader installs the same file at the same path, owner and mode.
         """
         facts = trigger.parse_look(
             (ANSIBLE / "tools" / "look" / "facts.json").read_text(encoding="utf-8")
@@ -451,6 +455,116 @@ class ParseTests(unittest.TestCase):
                 )
                 self.assertIn("tools/seed_host_inputs.py", bootstrap)
                 self.assertIn(f"dest: {declared[0].path}\n", bootstrap)
+                self.assert_the_delivery_installs_the_tool_where_the_bootstrap_does(
+                    host, declared[0].path
+                )
+
+    def test_the_tenant_entry_facts_are_looked_at_where_their_roles_install_them(self) -> None:
+        """The entry program and judge on appt1, and the entry program on dbt1, are declared.
+
+        Each declared path must be the role variable that the role's copy task writes to, the
+        source of that copy must exist in the role's files, and the look reads the file the
+        copy writes (a file fact, never a directory or a link). The digest is read from the
+        host, so this pins the path, not the bytes.
+        """
+        facts = trigger.parse_look(
+            (ANSIBLE / "tools" / "look" / "facts.json").read_text(encoding="utf-8")
+        ).facts
+        cases = {
+            "appt1-tenant-entry-program": (
+                "appt1",
+                "tenant_entry",
+                "tenant_entry_program",
+                "branchleft_tenant_entry.py",
+            ),
+            "appt1-tenant-entry-judge": (
+                "appt1",
+                "tenant_entry",
+                "tenant_entry_judge",
+                "tenant_compose_check.py",
+            ),
+            "dbt1-tenant-db-entry-program": (
+                "dbt1",
+                "db_t1_tenant_entry",
+                "db_t1_tenant_entry_program_path",
+                "tenant_db_entry.py",
+            ),
+        }
+        for name, (host, role, variable, source) in cases.items():
+            with self.subTest(name=name):
+                declared = [f for f in facts if f.name == name]
+                self.assertEqual(1, len(declared))
+                fact = declared[0]
+                self.assertIs(trigger.LookKind.FILE_SHA256, fact.kind)
+                self.assertEqual(f"ansible/playbooks/{host}.yml", fact.playbook)
+                role_vars = yaml.safe_load(
+                    (ANSIBLE / "roles" / role / "vars" / "main.yml").read_text(encoding="utf-8")
+                )
+                self.assertEqual(fact.path, self.resolved(role_vars, variable))
+                play = (ANSIBLE / "playbooks" / f"{host}.yml").read_text(encoding="utf-8")
+                self.assertIn(f"role: ../roles/{role} ", play)
+                self.assertTrue((ANSIBLE / "roles" / role / "files" / source).is_file())
+
+    def resolved(self, role_vars: Mapping[str, object], variable: str) -> str:
+        """Expand the one level of ``{{ name }}`` a role variable refers to, as Ansible would."""
+        value = str(role_vars[variable])
+        for name, text in role_vars.items():
+            if isinstance(text, str) and "{{" not in text:
+                value = value.replace("{{ " + name + " }}", text)
+        return value
+
+    def assert_the_delivery_installs_the_tool_where_the_bootstrap_does(
+        self, host: str, declared_path: str
+    ) -> None:
+        """The gated delivery of ``host`` copies the tool to the bootstrap's dest, root-only.
+
+        The bootstrap installs the tool once, on a fresh host; a host enrolled before it holds an
+        older hand copy that only a delivery can replace. So the role the host's playbook applies
+        must write the same path, owner and mode as the bootstrap's copy task, from the same
+        source, and must come after the loader in the playbook and the host's role list.
+        """
+        role = ANSIBLE / "roles" / "seed_host_inputs_tool"
+        role_vars = yaml.safe_load((role / "vars" / "main.yml").read_text(encoding="utf-8"))
+        tasks = yaml.safe_load((role / "tasks" / "main.yml").read_text(encoding="utf-8"))
+        bootstrap_play = yaml.safe_load(
+            (ANSIBLE / "playbooks" / "bootstrap" / f"{host}.yml").read_text(encoding="utf-8")
+        )[0]
+        bootstrap = bootstrap_play["tasks"][0]["ansible.builtin.copy"]
+
+        # The delivery task: one copy, every value read from the role's constants.
+        copies = [task for task in tasks if "ansible.builtin.copy" in task]
+        self.assertEqual(1, len(copies), "the role must hold exactly one copy task")
+        copy = copies[0]["ansible.builtin.copy"]
+        self.assertEqual("{{ seed_host_inputs_tool_src }}", copy["src"])
+        self.assertEqual("{{ seed_host_inputs_tool_dest }}", copy["dest"])
+        self.assertEqual("{{ seed_host_inputs_tool_owner }}", copy["owner"])
+        self.assertEqual("{{ seed_host_inputs_tool_group }}", copy["group"])
+        self.assertEqual("{{ seed_host_inputs_tool_mode }}", copy["mode"])
+        for key in ("when", "tags", "check_mode", "ignore_errors", "failed_when"):
+            self.assertNotIn(key, copies[0], f"the delivery copy must not carry {key}")
+
+        # The constants equal the bootstrap's copy and the look's declared path.
+        self.assertEqual(bootstrap["dest"], role_vars["seed_host_inputs_tool_dest"])
+        self.assertEqual(declared_path, role_vars["seed_host_inputs_tool_dest"])
+        self.assertEqual(bootstrap["owner"], role_vars["seed_host_inputs_tool_owner"])
+        self.assertEqual(bootstrap["group"], role_vars["seed_host_inputs_tool_group"])
+        self.assertEqual(bootstrap["mode"], role_vars["seed_host_inputs_tool_mode"])
+        self.assertEqual("0700", role_vars["seed_host_inputs_tool_mode"])
+        source = role_vars["seed_host_inputs_tool_src"].replace("{{ role_path }}", str(role))
+        self.assertEqual(
+            (ANSIBLE / "tools" / "seed_host_inputs.py").resolve(), Path(source).resolve()
+        )
+
+        # The host applies the role right after the loader, in its playbook and its role list.
+        playbook = (ANSIBLE / "playbooks" / f"{host}.yml").read_text(encoding="utf-8")
+        play = yaml.safe_load(playbook)[0]
+        applied = [entry["role"] for entry in play["roles"]]
+        loader = applied.index("../roles/host_inputs")
+        self.assertEqual("../roles/seed_host_inputs_tool", applied[loader + 1], host)
+        listed = yaml.safe_load(
+            (ANSIBLE / "checks" / "host_roles" / f"{host}.yml").read_text(encoding="utf-8")
+        )
+        self.assertEqual("seed_host_inputs_tool", listed[listed.index("host_inputs") + 1], host)
 
     def test_the_readme_names_every_kind_and_every_reason(self) -> None:
         text = README.read_text(encoding="utf-8")
@@ -1202,10 +1316,36 @@ class UptimeReportTests(unittest.TestCase):
         self.bin.mkdir()
         self.roots = (f"{self.root}/",)
         self.report = self.root / "report.json"
+        self.samples = self.root / "samples"
+        self.samples.mkdir()
+        self.write_samples(uptime_report())
+
+    def write_samples(self, report: Mapping[str, object], **changes: list[str]) -> None:
+        """Write one sample file per endpoint, holding the report's counts inside its window.
+
+        Each file holds the report's sample count, with its success count passing first. Lines
+        in ``changes`` replace an endpoint's file (keyed by endpoint key) to seed a disagreement.
+        """
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        for item in report["endpoints"]:  # type: ignore[attr-defined]
+            key = item["endpoint_key"]
+            if key in changes:
+                lines = changes[key]
+            else:
+                count = int(item["samples"])
+                passed = int(item["successes"])
+                lines = [
+                    f"{generated - 60 * (index + 1)}\t{1 if index < passed else 0}"
+                    for index in range(count)
+                ]
+            (self.samples / f"{key}.tsv").write_text("\n".join(lines) + "\n", encoding="ascii")
 
     def lines_for(self, fact: Mapping[str, object], path: Path) -> list[str]:
         """Return the look lines for one fact while the report path is the given file."""
-        with mock.patch.object(trigger, "LOOK_UPTIME_REPORT_PATH", str(path)):
+        with (
+            mock.patch.object(trigger, "LOOK_UPTIME_REPORT_PATH", str(path)),
+            mock.patch.object(trigger, "LOOK_UPTIME_SAMPLES_DIR", str(self.samples)),
+        ):
             parsed = trigger.parse_look(declaration(with_fact(fact, path=str(path))), self.roots)
             tools = trigger.Tools(systemctl=fake_systemctl(self.bin, "active"))
             return trigger.Looker(tools, threading.Event(), self.roots, 60.0).lines(parsed, PLAY)
@@ -1314,6 +1454,67 @@ class UptimeReportTests(unittest.TestCase):
                 self.write(json.dumps(report))
                 self.assertIn("result=not-report", self.lines_for(UPTIME_FACT, self.report)[0])
 
+    def test_a_figure_the_samples_do_not_agree_with_gives_count_mismatch(self) -> None:
+        # One extra failed sample on disk: the report still says 75.0 over four samples.
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        self.write_samples(
+            uptime_report(),
+            test_test=[f"{generated - 60 * n}\t{1 if n <= 3 else 0}" for n in range(1, 6)],
+        )
+        self.write(json.dumps(uptime_report()))
+        self.assertIn("result=count-mismatch", self.lines_for(UPTIME_FACT, self.report)[0])
+
+    def test_a_tampered_figure_the_count_does_not_give_gives_count_mismatch(self) -> None:
+        report = uptime_report()
+        report["endpoints"][0]["uptime_percent"] = 80.0  # type: ignore[index]
+        self.write(json.dumps(report))
+        self.assertIn("result=count-mismatch", self.lines_for(UPTIME_FACT, self.report)[0])
+
+    def test_a_samples_file_that_is_missing_or_malformed_gives_not_counted(self) -> None:
+        (self.samples / "test_test.tsv").unlink()
+        self.write(json.dumps(uptime_report()))
+        self.assertIn("result=not-counted", self.lines_for(UPTIME_FACT, self.report)[0])
+        self.write_samples(uptime_report(), test_test=["SECRET-SAMPLE\t1"])
+        line = self.lines_for(UPTIME_FACT, self.report)[0]
+        self.assertIn("result=not-counted", line)
+        self.assertNotIn("SECRET-SAMPLE", line)
+
+    def test_samples_outside_the_ninety_day_window_are_not_counted(self) -> None:
+        # Ninety-one days old is out, the window's start is out, and a sample after the report's
+        # time is out: the counts still agree and the figure prints.
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        old = [f"{generated - 91 * 86400}\t0", f"{generated - 90 * 86400}\t0"]
+        later = [f"{generated + 60}\t0"]
+        self.write_samples(
+            uptime_report(),
+            test_test=old
+            + [f"{generated - 60 * n}\t{1 if n <= 3 else 0}" for n in range(1, 5)]
+            + later,
+        )
+        self.write(json.dumps(uptime_report()))
+        line = self.lines_for(UPTIME_FACT, self.report)[0]
+        self.assertIn("result=sites_example-site=100.0000 test_test=75.0000", line)
+
+    def test_a_seeded_gap_of_known_length_drops_the_printed_figure(self) -> None:
+        # A control: 100 probes with a 10-probe outage print 90.0000; the same 100 with the outage
+        # removed print 100.0000. The report and the samples are built from the same lines.
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        for passed_flags, expected in (
+            ([0 if n <= 10 else 1 for n in range(1, 101)], "90.0000"),
+            ([1 for n in range(1, 101)], "100.0000"),
+        ):
+            with self.subTest(expected=expected):
+                lines = [f"{generated - 60 * n}\t{flag}" for n, flag in enumerate(passed_flags, 1)]
+                self.write_samples(uptime_report(), test_test=lines)
+                report = uptime_report()
+                report["endpoints"][0].update(  # type: ignore[index]
+                    samples=100,
+                    successes=sum(passed_flags),
+                    uptime_percent=sum(passed_flags),
+                )
+                self.write(json.dumps(report))
+                self.assertIn(f"test_test={expected}", self.lines_for(UPTIME_FACT, self.report)[0])
+
     def test_a_400_digit_integer_figure_gives_not_report_and_the_other_facts_stand(self) -> None:
         report = uptime_report()
         report["endpoints"][0]["uptime_percent"] = 10**399  # type: ignore[index]
@@ -1335,8 +1536,11 @@ class UptimeReportTests(unittest.TestCase):
 
     def test_a_negative_zero_figure_prints_as_zero(self) -> None:
         report = uptime_report()
-        report["endpoints"][0]["uptime_percent"] = -0.0  # type: ignore[index]
+        report["endpoints"][0].update(  # type: ignore[index]
+            successes=0, uptime_percent=-0.0
+        )
         self.write(json.dumps(report))
+        self.write_samples(report)
         line = self.lines_for(UPTIME_FACT, self.report)[0]
         self.assertIn(f"result=sites_example-site=100.0000 test_test=0.0000 {GENERATED}", line)
         self.assertNotIn("-0", line)

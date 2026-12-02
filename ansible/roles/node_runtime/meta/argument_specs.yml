@@ -1,0 +1,15 @@
+---
+argument_specs:
+  main:
+    short_description: Install the pinned Node runtime and link it onto PATH
+    description: >-
+      Installs one pinned Node release for programs that start with an env line naming node. It
+      downloads the tarball nodejs.org publishes for the host's machine, refuses it unless its
+      sha256 matches the pin, unpacks it into a root-owned directory named for the version, and
+      points /usr/local/bin/node at that directory's node. It reads no input: the version, the
+      digests, the download address and the paths are constants of the role (vars/main.yml), so a
+      caller's variable cannot move them. A host that already runs the pinned version is left alone,
+      a host with another version gets the pinned one beside it and the link moved, and an older
+      directory is never removed. It starts no service and opens no port. None of the values is a secret.
+    author: branchLeft
+    options: {}

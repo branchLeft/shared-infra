@@ -1,0 +1,31 @@
+[Unit]
+Description=Collect which Ghost sites run on this host, from the container runtime, read only
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/branchleft-probe-reader collect --docker-socket /var/run/docker.sock --output /var/lib/branchleft/probe-reader/snapshot.json
+# This process may ask the container runtime and nothing else: no network at all, no
+# capability (it owns the socket and the state directory, so it needs none), one writable path.
+PrivateNetwork=true
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/branchleft/probe-reader
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0027

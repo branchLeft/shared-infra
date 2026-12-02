@@ -84,8 +84,9 @@
       holds a pg_hba.conf that differs from {{ control_plane_db_hba_file }}. The stack mounts the file's
       directory into the container, so the container sees a delivered file at once: a difference means the
       apply that delivers the stack has not run on this host yet, or the container still has the old single-file
-      mount from before the directory mount. Ask for the control_plane apply (it recreates the db container once
-      on the new mount and reloads the server); do not restart or recreate the container by hand.
+      mount from before the directory mount.
+      Route: a PR removing control_plane_app_image from ansible/owner_vars/ops1.yml,
+      so the next gated apply keeps the running image. Do not restart or recreate the container by hand.
   when: not ansible_check_mode
 
 - name: Ask the running server whether it has loaded the delivered rules
@@ -114,6 +115,7 @@
       REFUSED: the control-plane database ({{ control_plane_db_hba_container }}) has not loaded the rules
       delivered to {{ control_plane_db_hba_file }}: {{ control_plane_db_hba_loaded.stderr | default('') | trim }}
       The container sees the delivered file, but the server enforces what it last reloaded, so a
-      provision now could create the logins and then be refused its own proof. Ask for the
-      control_plane apply, which reloads the server; do not reload or restart it by hand.
+      provision now could create the logins and then be refused its own proof.
+      Route: a PR removing control_plane_app_image from ansible/owner_vars/ops1.yml,
+      so the next gated apply keeps the running image. Do not reload or restart the server by hand.
   when: not ansible_check_mode
