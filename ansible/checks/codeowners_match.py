@@ -103,6 +103,16 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("hetzner/projectGuard.test.ts", "guard: the project guard test", True),
     Sample("ovh/copy2/configGuard.test.ts", "guard: a config guard test", True),
     Sample("ansible/roles/status_page/tests/unit/test_status_page_drop_guard.py", "guard", True),
+    # The never-list paths: DNS, mx1 and mail provisioning (owner ruling 1 Dec: the point is a
+    # managed path, not a secret an agent reaches). The documents beside them stay released.
+    Sample("hetzner/dns/zone.json", "never: zone data", True),
+    Sample("hetzner/dns/zonecheck.py", "never: the DNS checker", True),
+    Sample("mail/provision/provision_mailboxes.py", "never: a program run on mx1", True),
+    Sample("mail/provision/provision_sending_domain.py", "never: a script run on mx1", True),
+    Sample("ansible/playbooks/mx1.yml", "never: the mx1 playbook", True),
+    Sample("ansible/owner_vars/mx1.yml", "never: the mx1 variables, should the file be made", True),
+    # Interim, until repo-level secrets move into environments.
+    Sample(".github/workflows/ghost-pin-lag.yml", "rule: a workflow, until secrets move", True),
     # Human-facing documents and the owner's words.
     Sample("README.md", "doc: the readme", True),
     Sample("LICENSE", "doc: the licence", True),
@@ -120,9 +130,6 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("hetzner/package.json", "released: a package manifest", False),
     Sample("hetzner/pnpm-workspace.yaml", "released: install-time allowBuilds", False),
     Sample("ovh/copy2/stack.ts", "released: object storage", False),
-    Sample("hetzner/dns/zone.json", "released: zone data", False),
-    Sample("mail/provision/provision_mailboxes.py", "released: a program run on mx1", False),
-    Sample("ansible/playbooks/mx1.yml", "released: the mx1 playbook", False),
     Sample("ansible/inventories/production/hosts.yml", "released: the host inventory", False),
     Sample("ansible/owner_vars/edge1.yml", "released: host values", False),
     Sample("ansible/roles/ci_jump/tasks/main.yml", "released: ssh key options", False),
@@ -143,7 +150,12 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("hetzner/estate.test.ts", "released: a Pulumi program test", False),
     Sample("ansible/checks/test_edge_single_home.py", "released: an agreement test", False),
     Sample(".github/dependabot.yml", "released: update settings", False),
-    Sample("hetzner/dns/zonecheck.py", "released: a checker", False),
+    Sample(".github/workflows/ci.md", "released: a document in the workflows directory", False),
+    Sample("hetzner/dns/zonecheck.md", "released: a document in a never-list directory", False),
+    Sample(
+        "mail/provision/configure_stalwart.md", "released: a document in a never-list one", False
+    ),
+    Sample("mail/index.ts", "released: a Pulumi program (credential reach is no guardrail)", False),
     Sample("hetzner/scripts/probe-object-storage.py", "released: a probe", False),
     Sample("hetzner/scripts/check-address-plan-drift.py", "released: a read-only checker", False),
 )
