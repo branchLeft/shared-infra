@@ -1,7 +1,7 @@
 {
   "entries": [
     {
-      "tenantId": "demo-tenant",
+      "tenantId": "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61",
       "mediaFolder": "demo-tenant",
       "stateFolder": "f3a9c1d27b4e86a05d19c7e2",
       "mediaBucket": "branchleft-media-demo-tenant",

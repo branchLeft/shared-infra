@@ -95,20 +95,6 @@ UNATTESTED_STACK_IMAGES: dict[str, frozenset[str]] = {
     "mail-spool": frozenset({"ghcr.io/branchleft/mailgun-shim"}),
 }
 
-# Temporary exact-digest exemptions (owner's ruling): a running image published before its workflow attested.
-# test_branchleft_deploy_digest_exemption.py fails once the host moves off the digest; remove the entry then.
-UNATTESTED_STACK_DIGESTS: dict[str, frozenset[str]] = {
-    # The portal image ops1 runs: built from ghost-platform main by portal-apps-image.yml
-    # on 11 Oct 2026, before that workflow attested its images.
-    "control-plane": frozenset(
-        {
-            "ghcr.io/branchleft/portal-apps@sha256:"
-            "2231a370a0d7e7746778e502ad70963e5c322bfae0de427e3ed2021d80ac0f7b"
-        }
-    ),
-}
-
-
 # The directory the pinned gh binary is installed into, by the deploy_verifier
 # role, and the empty root-only directory the verifier's gh reads its config from.
 # Neither is on the general PATH, and the home is empty so that root's own
@@ -320,8 +306,20 @@ def verify_attestation_offline(image: str, signer: str, *, run=subprocess.run) -
 def verify_attestation(image: str, *, stack: str, run=subprocess.run) -> bool:
     """Verify a registered image's attestation before anything touches the host.
 
-    Returns False only for a reviewed exemption; raises DeployError when verification fails.
-    Fail-closed: no argument or setting skips this, and nothing falls back to an unverified deploy."""
+    Returns True for a registered image the verifier accepted, and False for an
+    image that a reviewed exemption list names for this stack (not verified):
+    UNATTESTED_STACK_IMAGES, by name.
+    Raises DeployError for an image in neither place, and when a registered image
+    cannot be verified, for any reason: refused, unknown digest, or the verifier
+    missing. There is no argument, environment variable or stack setting that
+    skips this.
+
+    The design is fail-closed. The host holds no GitHub API credential and the
+    verifier needs none (see branchleft_deploy.md). A gh that still asks for a
+    login is refused with the credential message, a registry that will not serve
+    the image is refused with a message that names the registry read key, and
+    nothing falls back to an unverified deploy.
+    """
     name = attested_name(image)
     signer = ATTESTED_IMAGES.get(name)
     if signer is None:
@@ -336,13 +334,6 @@ def verify_attestation(image: str, *, stack: str, run=subprocess.run) -> bool:
     # The verifier takes registry/name@digest only, so it is given the register
     # name and the digest, however the image was spelled.
     canonical = f"{name}@{image.partition('@')[2]}"
-    if canonical in UNATTESTED_STACK_DIGESTS.get(stack, frozenset()):
-        print(
-            f"branchleft-deploy: {stack}: {canonical} is deployed unattested by its "
-            "digest's exemption (UNATTESTED_STACK_DIGESTS)",
-            file=sys.stderr,
-        )
-        return False
     if os.path.lexists(OFFLINE_TRUSTED_ROOT):
         verify_attestation_offline(canonical, signer, run=run)
         return True

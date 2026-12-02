@@ -120,6 +120,8 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "broker_tunnel_client_demo1_address",
         "broker_tunnel_client_demo1_host_key",
         "control_plane_portal_support_smtp_password",
+        "provisioning_controller_host_edge1_jump_user",
+        "provisioning_controller_host_edget_jump_user",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -150,6 +152,8 @@ SET_ONLY: Final = frozenset(
     {
         "broker_tunnel_client_demo1_address",
         "broker_tunnel_client_demo1_host_key",
+        "provisioning_controller_host_edge1_jump_user",
+        "provisioning_controller_host_edget_jump_user",
     }
 )
 
@@ -244,6 +248,10 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # pager's server config must list it. It has no live file the role does not itself write.
     "ntfy_pager_mx1_token": (Source(TYPED, ""),),
     "mx1_abuse_page_token": (Source(TYPED, ""),),
+    # The two jump account names of the provisioning controller: each exists on no live file, and
+    # is typed once with --set (held out of the repository and of every log).
+    "provisioning_controller_host_edge1_jump_user": (Source(TYPED, ""),),
+    "provisioning_controller_host_edget_jump_user": (Source(TYPED, ""),),
     # The broker tunnel's two inputs have no live file: the owner types each once with --set.
     "broker_tunnel_client_demo1_address": (Source(TYPED, ""),),
     "broker_tunnel_client_demo1_host_key": (Source(TYPED, ""),),

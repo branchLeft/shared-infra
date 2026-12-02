@@ -330,6 +330,8 @@ class RealTree(unittest.TestCase):
                     "broker_tunnel_client_demo1_address",
                     "broker_tunnel_client_demo1_host_key",
                     "control_plane_portal_support_smtp_password",
+                    "provisioning_controller_host_edge1_jump_user",
+                    "provisioning_controller_host_edget_jump_user",
                 ],
                 "db1": [
                     "db1_stack_exporter_password",
@@ -366,6 +368,8 @@ class RealTree(unittest.TestCase):
                     "broker_tunnel_client_demo1_address",
                     "broker_tunnel_client_demo1_host_key",
                     "control_plane_portal_support_smtp_password",
+                    "provisioning_controller_host_edge1_jump_user",
+                    "provisioning_controller_host_edget_jump_user",
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],
                 "mx1": ["mx1_abuse_page_token"],
@@ -432,6 +436,7 @@ class Mutations(unittest.TestCase):
             "mx1_abuse_page",
             "broker_deploy",
             "broker_tunnel_client",
+            "provisioning_controller_host",
         ):
             shutil.copytree(real / "roles" / role, self.ansible / "roles" / role, ignore=leave_out)
         (self.ansible / "checks").mkdir()

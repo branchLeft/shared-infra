@@ -16,6 +16,7 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
+    CONTROL_PLANE_PROVISIONING_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     JUMP_HOSTS,
@@ -1634,7 +1635,7 @@ class Sabotage(unittest.TestCase):
     # ops1's owner_vars file holds the step allow-list and the applications image the steps run
     # and nothing else. The positive control first: the real file passes, and it
     # is the two keys, so a check that refused every ops1 file would not pass for a strict one.
-    def test_r10_ops1_owner_vars_holds_only_the_step_allowlist_the_image_and_the_ring_inputs(
+    def test_r10_ops1_owner_vars_holds_only_the_step_allowlist_the_images_and_the_ring_inputs(
         self,
     ) -> None:
         self.assertEqual(check(self.root), [])
@@ -1646,7 +1647,9 @@ class Sabotage(unittest.TestCase):
                 [
                     "ci_step_login_from",
                     "ci_step_login_key",
+                    "control_plane_app_image",
                     "control_plane_db_apps_image",
+                    CONTROL_PLANE_PROVISIONING_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1754,11 +1757,25 @@ class Sabotage(unittest.TestCase):
         self.assertEqual(check(self.root), [])
         self.assertEqual(
             {
-                "ops1": frozenset(("control_plane_app_image",)) | MAIL_COLLECTOR_KEYS,
+                "ops1": frozenset(("control_plane_app_image", CONTROL_PLANE_PROVISIONING_KEY))
+                | MAIL_COLLECTOR_KEYS,
                 "edget": SPOOL_JUMP_VARS,
             },
             dict(OPTIONAL_OWNER_KEYS),
         )
+        # ops1 sets the pin (the portal image the control plane deploys); the check still allows a
+        # file that leaves it out, and refuses it on any other host.
+        self.assertIn("control_plane_app_image", self._ops1_keys())
+        path = self.ansible / "owner_vars" / "ops1.yml"
+        text = path.read_text(encoding="utf-8")
+        kept = "".join(
+            line
+            for line in text.splitlines(keepends=True)
+            if not line.startswith("control_plane_app_image:")
+        )
+        self.assertNotEqual(text, kept, "the sabotage removed nothing")
+        path.write_text(kept, encoding="utf-8")
+        self.assertEqual(check(self.root), [])
         self.assertNotIn("control_plane_app_image", self._ops1_keys())
         self._edit(
             "owner_vars/ops1.yml",
@@ -1767,9 +1784,70 @@ class Sabotage(unittest.TestCase):
         )
         self.assertEqual(check(self.root), [])
 
-    # The mail collector's eight inputs are ops1's owner values; each is optional, as an absent key
-    # leaves the role's inert default. A file that sets all eight must pass, and without the keys in
-    # the allowed set it is refused as an inexact key set.
+    # The provisioning switch is an optional bool on ops1: the control_plane role turns the
+    # API's scale on from it, and an absent key keeps the API off. The positive controls come
+    # first: the real file passes without the key, and passes with it as true and as false, so a
+    # check that refused the key would not pass for a strict one.
+    def test_r10_ops1_provisioning_switch_is_an_optional_bool_on_ops1_alone(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self.assertIn(CONTROL_PLANE_PROVISIONING_KEY, self._ops1_keys())
+        for value in ("true", "false"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    f"{CONTROL_PLANE_PROVISIONING_KEY}: true\n",
+                    f"{CONTROL_PLANE_PROVISIONING_KEY}: {value}\n",
+                )
+                self.assertEqual(check(self.root), [])
+        with self.subTest(absent=True):
+            self._reset()
+            self._edit(
+                "owner_vars/ops1.yml",
+                f"{CONTROL_PLANE_PROVISIONING_KEY}: true\n",
+                "",
+            )
+            self.assertEqual(check(self.root), [])
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                path.write_text(
+                    path.read_text(encoding="utf-8") + f"{CONTROL_PLANE_PROVISIONING_KEY}: true\n",
+                    encoding="utf-8",
+                )
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    def test_r10_ops1_provisioning_switch_must_be_a_bool(self) -> None:
+        for value in ("'true'", "1", "'no'", "[true]"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    "ring_controller_host_bundle_url: ''\n"
+                    f"{CONTROL_PLANE_PROVISIONING_KEY}: {value}\n",
+                )
+                self._assert_one(
+                    f"R10 owner_vars/ops1.yml: {CONTROL_PLANE_PROVISIONING_KEY} must be a bool"
+                )
+
+    def test_r10_ops1_other_unknown_keys_are_still_refused(self) -> None:
+        for key in ("control_plane_provisioning_scale", "control_plane_provisioning_enable"):
+            with self.subTest(key=key):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    f"ring_controller_host_bundle_url: ''\n{key}: true\n",
+                )
+                self._assert_one("R10 owner_vars/ops1.yml: must hold exactly")
+
+    # The mail collector role's eight inputs are ops1's owner values: the owner sets the
+    # image, the sending host, the demo domain and the drained hosts there. Each is optional, as
+    # an absent key leaves the role's own inert default. The positive control: a file that sets
+    # all eight passes. Without the keys in the allowed set it is refused as an inexact key set,
+    # which is the red the runbook's P2 reads for.
     MAIL_COLLECTOR_LINES = (
         "mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:" + "a" * 64 + "'\n"
         "mail_collector_smtp_host: 'smtp.example.test'\n"
