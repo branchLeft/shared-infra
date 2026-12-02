@@ -5,8 +5,10 @@ codeowners_match.py). The owner reviews GitHub workflows, actions and settings (
 the trust roots (the pull-signer allowlists and signer include, the image verifier and its trusted
 root), mail (all of /mail/, with its mx1 playbook and variables), Hetzner DNS, the scan and
 standards exemptions, every CLAUDE.md and .claude/, and the documents aimed at people (README,
-the licences, the launch page copy). Everything else merges on the reviewer App's approval and
-green CI. The standards template's lines are the file's final lines (SYNC-1).
+the licences, the launch page copy). The Markdown under /mail/, hetzner/dns/, ansible/trust/
+and .github/, and the Dependabot settings, are released again, so owning those directories adds no
+gate to what merged on the reviewer App before. Everything else merges on the reviewer App's
+approval and green CI. The standards template's lines are the file's final lines (SYNC-1).
 """
 
 from __future__ import annotations
@@ -45,7 +47,6 @@ STANDARDS_TEMPLATE = [
 # STANDS_FOR_MORE names it.
 GITHUB_PATHS = [
     ".github/CODEOWNERS",
-    ".github/dependabot.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/ansible-delivery.yml",
     ".github/workflows/standards.yml",
@@ -84,11 +85,11 @@ TRUST_PATHS = [
 NEVER_LIST_PATHS = [
     "hetzner/dns/zone.json",
     "hetzner/dns/zonecheck.py",
-    "hetzner/dns/zonecheck.md",
     "mail/index.ts",
+    "mail/package.json",
+    "mail/.nvmrc",
     "mail/provision/provision_mailboxes.py",
     "mail/provision/provision_sending_domain.py",
-    "mail/provision/configure_stalwart.md",
     "mail/a_new_program.py",
     "ansible/playbooks/mx1.yml",
     "ansible/owner_vars/mx1.yml",
@@ -106,6 +107,14 @@ DOCUMENT_PATHS = [
 # scripts and their tests, the guard tests, the apply-gate allowlists, and application and
 # infrastructure source. CI checks them, and the gated apply stands between a merge and a host.
 RELEASED_PATHS = [
+    ".github/dependabot.yml",
+    ".github/workflows/ci.md",
+    "ansible/trust/README.md",
+    "hetzner/dns/zonecheck.md",
+    "hetzner/dns/RUNBOOK-dns-cutover.md",
+    "mail/provision/configure_stalwart.md",
+    "mail/RUNBOOK-mx1-reboot.md",
+    "mail/a_new_runbook.md",
     ".pre-commit-config.yaml",
     ".prettierignore",
     ".ansible-lint",
@@ -178,12 +187,16 @@ STANDS_FOR_MORE = {
     ".github/workflows/a_new_workflow.yml",
     ".github/actions/a_new_action/action.yml",
     "mail/a_new_program.py",
+    "mail/a_new_runbook.md",
     # Named by the owner's lines; the file or directory is not in the repository yet.
     "ansible/owner_vars/mx1.yml",
     "hetzner/edge/publicpress/index.html",
 }
 
-# The directories CODEOWNERS owns whole, so that every document in them is owned too.
+# The directories whose Markdown CODEOWNERS releases again after owning the directory whole.
+RELEASED_DIRECTORIES = (".github/", "ansible/trust/", "hetzner/dns/", "mail/")
+
+# The directories CODEOWNERS owns whole.
 OWNED_DIRECTORIES = (
     ".claude/",
     ".github/",
@@ -252,8 +265,14 @@ class CodeownersTests(unittest.TestCase):
         self.assert_owned(GITHUB_PATHS)
 
     def test_every_file_under_github_is_owned(self) -> None:
-        # Derived from the checkout, so a new workflow, action or script needs no line here.
-        files = [f for f in repository_files() if f.startswith(".github/")]
+        # Derived from the checkout, so a new workflow, action or script needs no line here. The
+        # Markdown and the Dependabot settings are released, and have their own test.
+        released = {".github/dependabot.yml"}
+        files = [
+            f
+            for f in repository_files()
+            if f.startswith(".github/") and not f.endswith(".md") and f not in released
+        ]
         self.assertGreaterEqual(len(files), 10)
         self.assert_owned(files)
 
@@ -267,7 +286,7 @@ class CodeownersTests(unittest.TestCase):
         self.assert_owned(TRUST_PATHS)
 
     def test_a_new_file_in_a_trust_directory_is_owned_before_it_is_listed(self) -> None:
-        self.assert_owned(["ansible/trust/newhost.yml", "ansible/trust/README.md"])
+        self.assert_owned(["ansible/trust/newhost.yml"])
 
     def test_dns_and_mail_are_owned_whole(self) -> None:
         # Live mail is the owner's: every file under /mail/, the mx1 playbook and variables, and
@@ -296,15 +315,15 @@ class CodeownersTests(unittest.TestCase):
 
     def test_documents_are_the_owners_only_where_they_are_listed(self) -> None:
         # Every tracked markdown file, derived from the checkout so a new document needs no line
-        # here. The owned ones are the top README, every CLAUDE.md, and what sits in a directory
-        # CODEOWNERS owns whole.
+        # here. The owned ones are the top README, every CLAUDE.md, and what sits in .claude/.
+        # The Markdown under the other owned directories is released (see the release test).
         documents = [
             f
             for f in repository_files()
             if f.endswith(".md")
             and f != "README.md"
             and os.path.basename(f) != "CLAUDE.md"
-            and not f.startswith(OWNED_DIRECTORIES)
+            and not f.startswith(".claude/")
         ]
         self.assertGreaterEqual(len(documents), 100)
         self.assert_unowned(documents)
@@ -321,23 +340,42 @@ class CodeownersTests(unittest.TestCase):
         self.assertGreaterEqual(len(pins), 10)
         self.assert_unowned(pins)
 
-    def test_no_row_releases_a_path(self) -> None:
-        # A row with no owner un-owns what it matches, and this file lists only what is the
-        # owner's, so every row names the owner.
-        for pattern, owners in self.rules:
-            with self.subTest(pattern=pattern):
-                self.assertEqual([OWNER], owners)
+    def test_a_release_is_markdown_under_an_owned_directory_or_the_dependabot_settings(
+        self,
+    ) -> None:
+        # A row with no owner un-owns what it matches. Owning a directory must not add a gate to
+        # the Markdown there that merged on the reviewer App before, so each release is
+        # `/DIRECTORY/**/*.md` for one of RELEASED_DIRECTORIES, or the Dependabot settings.
+        released = [pattern for pattern, owners in self.rules if not owners]
+        expected = [f"/{d}**/*.md" for d in RELEASED_DIRECTORIES] + [".github/dependabot.yml"]
+        self.assertEqual(sorted(f"/{p.lstrip('/')}" for p in expected), sorted(released))
+
+    def test_every_markdown_file_that_was_released_before_the_trim_stays_released(self) -> None:
+        # Derived from the checkout: Markdown under /mail/, /hetzner/dns/, /ansible/trust/ and
+        # /.github/ has no owner, and every other file under /mail/ has one.
+        files = repository_files()
+        markdown = [f for f in files if f.endswith(".md") and f.startswith(RELEASED_DIRECTORIES)]
+        self.assertGreaterEqual(len(markdown), 20)
+        self.assert_unowned(markdown)
+        other_mail = [f for f in files if f.startswith("mail/") and not f.endswith(".md")]
+        self.assertGreaterEqual(len(other_mail), 10)
+        self.assert_owned(other_mail)
 
     def test_every_row_is_in_a_sorted_block(self) -> None:
         # Rows in one block are in order of their patterns, so two changes that add rows at
         # different places in a block do not edit the same lines. The last block is the standards
         # template, whose order SYNC-1 fixes.
         blocks = [[row.split()[0] for row in block] for block in blocks_of(self._text())]
-        self.assertGreaterEqual(len(blocks), 2)
+        self.assertGreaterEqual(len(blocks), 3)
         for block in blocks[:-1]:
             with self.subTest(first=block[0]):
                 self.assertEqual(sorted(block), block)
         self.assertEqual([p for p, _ in STANDARDS_TEMPLATE], blocks[-1])
+
+    def test_a_block_does_not_mix_owned_and_released_rows(self) -> None:
+        # What makes the order inside a block free: no block holds rows with and without an owner.
+        for block in blocks_of(self._text()):
+            self.assertEqual(1, len({len(row.split()) > 1 for row in block}))
 
     def test_a_change_that_drops_an_owner_is_found(self) -> None:
         # The comparison the owner reads with `codeowners_match.py --against OLD`: a file that

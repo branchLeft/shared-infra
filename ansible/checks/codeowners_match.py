@@ -85,7 +85,7 @@ SAMPLES: tuple[Sample, ...] = (
     Sample(".github/actions/ci-skip/action.yml", "github: an action", True),
     Sample(".github/workflows/ghost-pin-lag.yml", "github: a workflow", True),
     Sample(".github/scripts/secret_alert_pager.py", "github: run by the secret pager", True),
-    Sample(".github/dependabot.yml", "github: update settings", True),
+    Sample(".github/scripts/test_secret_alert_pager.py", "github: a script test", True),
     # Scan and standards exemptions.
     Sample(".image-scan-exemptions.json", "scan: an exemption file", True),
     Sample(".docs-lint.mode", "scan: the docs-lint setting", True),
@@ -106,10 +106,9 @@ SAMPLES: tuple[Sample, ...] = (
     # The never-list: DNS and mail (all of /mail/, and the mx1 playbook and variables).
     Sample("hetzner/dns/zone.json", "never: zone data", True),
     Sample("hetzner/dns/zonecheck.py", "never: the DNS checker", True),
-    Sample("hetzner/dns/zonecheck.md", "never: a document in the DNS directory", True),
     Sample("mail/index.ts", "never: the mail stack program", True),
     Sample("mail/provision/provision_mailboxes.py", "never: a program run on mx1", True),
-    Sample("mail/provision/configure_stalwart.md", "never: a document under mail", True),
+    Sample("mail/package.json", "never: a non-Markdown file under mail", True),
     Sample("ansible/playbooks/mx1.yml", "never: the mx1 playbook", True),
     Sample("ansible/owner_vars/mx1.yml", "never: the mx1 variables, should the file be made", True),
     # Human-facing documents and the owner's words.
@@ -136,6 +135,13 @@ SAMPLES: tuple[Sample, ...] = (
     Sample(".prettierignore", "released: a format exclusion", False),
     Sample("ansible/pyproject.toml", "released: lint and type settings", False),
     Sample("tools/floors.tsv", "released: the floors file", False),
+    Sample(".github/dependabot.yml", "released: update settings", False),
+    Sample(".github/workflows/ci.md", "released: a document under .github", False),
+    Sample("ansible/trust/README.md", "released: a document in the trust directory", False),
+    Sample("hetzner/dns/zonecheck.md", "released: a document in the DNS directory", False),
+    Sample("mail/provision/configure_stalwart.md", "released: a mail document", False),
+    Sample("mail/RUNBOOK-mx1-reboot.md", "released: a mail runbook", False),
+    Sample("mail/a/b/c/anything.md", "released: Markdown at any depth under mail", False),
     Sample("sites.ts", "released: the hostname registry", False),
     Sample("hetzner/edge/render.ts", "released: the edge renderer", False),
     Sample("hetzner/edge/render.test.ts", "released: the test that holds the Caddyfile", False),
@@ -165,7 +171,12 @@ SAMPLES: tuple[Sample, ...] = (
 
 # Samples that stand for a file the repository does not hold, so they are not looked up on disk.
 PENDING: frozenset[str] = frozenset(
-    {"ansible/library/x.py", "ansible/roles/x/CLAUDE.md", "hetzner/edge/publicpress/index.html"}
+    {
+        "ansible/library/x.py",
+        "ansible/roles/x/CLAUDE.md",
+        "hetzner/edge/publicpress/index.html",
+        "mail/a/b/c/anything.md",
+    }
 )
 
 

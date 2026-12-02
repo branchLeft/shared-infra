@@ -15,8 +15,8 @@
 #   (f) This file, in the shared set below.
 # Lint, format, type and test configuration, the floors, the gate scripts and their tests, the
 # guard tests, the apply-gate allowlists and all application and infrastructure source are not
-# listed: CI checks them. The last matching line wins and there is no catch-all, and no line
-# releases a path. The shared standards lines are last (SYNC-1). `codeowners_match.py --against OLD`
+# listed: CI checks them. The last matching line wins and there is no catch-all, and the only
+# releases are the ownerless rows after the owned block. The shared standards lines are last (SYNC-1). `codeowners_match.py --against OLD`
 # lists every tracked file that lost or gained an owner.
 
 **/CLAUDE.md                                                 @branchLeft/branchleft-admin
@@ -35,6 +35,16 @@
 /hetzner/edge/publicpress/                                   @branchLeft/branchleft-admin
 /mail/                                                       @branchLeft/branchleft-admin
 branchleft-verify-image*                                     @branchLeft/branchleft-admin
+
+# Released, with no owner: the Markdown in the owned directories that merged on the reviewer App's
+# approval before this file was trimmed (the runbooks under mail/ and hetzner/dns/, the workflows'
+# document, the trust README), and the Dependabot settings. Owning a directory must not add a gate
+# to what was agent-mergeable. Non-Markdown files under /mail/ are the owner's.
+/.github/**/*.md
+/.github/dependabot.yml
+/ansible/trust/**/*.md
+/hetzner/dns/**/*.md
+/mail/**/*.md
 
 # The shared set from branchLeft/standards templates/codeowners at the tag the Standards job is pinned to (SYNC-1), copied unchanged, in order, as the final lines of this file: GitHub applies the last matching pattern, so nothing may follow them. It covers the standards mode and ignore files, the docs-lint settings, the standards tooling pin, this file, and the standards and docs-lint callers, which are the required Standards gates and docs-lint checks.
 /.standardsignore        @branchLeft/branchleft-admin
