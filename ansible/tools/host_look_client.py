@@ -100,8 +100,13 @@ def build_ssh(
         chain = "jump_hop"
         masks += [jump, jump.partition("@")[2]]
         jump2, jump2_key = env.get("JUMP2_HOST", ""), env.get("JUMP2_KEY", "")
-        second = {line.strip() for line in env.get("JUMP2_HOSTS", "").splitlines() if line.strip()}
-        if jump2 and target in second:
+        # The list holds user@address lines; the match is on the address alone.
+        second = {
+            line.strip().partition("@")[2]
+            for line in env.get("JUMP2_HOSTS", "").splitlines()
+            if line.strip()
+        }
+        if jump2 and target.partition("@")[2] in second:
             if not TARGET.fullmatch(jump2) or not jump2_key:
                 raise Refused("the-second-hop-or-its-key-is-not-usable")
             jump2_file = directory / "jump2_id"

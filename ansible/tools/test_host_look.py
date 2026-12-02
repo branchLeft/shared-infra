@@ -779,6 +779,34 @@ class ClientTests(unittest.TestCase):
         client.look_at({**env, "HOST": "app1"}, other)
         self.assertIn("ProxyJump=jump_hop", other.calls[0])
 
+    def test_the_second_hop_list_matches_the_address_not_the_user(self) -> None:
+        env = {
+            **self.ENV,
+            "TARGETS": json.dumps({"ops1": "ansible-look@198.51.100.7"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-ci@198.51.100.7\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop,jump_hop2", argv)
+        self.assertEqual(argv[-2], "ansible-look@198.51.100.7")
+
+    def test_a_different_address_in_the_second_hop_list_takes_one_hop(self) -> None:
+        env = {
+            **self.ENV,
+            "TARGETS": json.dumps({"ops1": "ansible-look@198.51.100.8"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-ci@198.51.100.7\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop", argv)
+        self.assertNotIn("ProxyJump=jump_hop,jump_hop2", argv)
+
     def test_the_key_files_are_private_and_gone_after(self) -> None:
         seen: list[Path] = []
 
