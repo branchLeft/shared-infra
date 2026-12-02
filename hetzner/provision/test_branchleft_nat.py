@@ -32,8 +32,7 @@ for arg in "$@"; do
         addr) printf '%s\\n' "$FAKE_IP_ADDR"; exit 0 ;;
     esac
 done
-exit 0
-"""
+exit 0\n"""
 
 FAKE_IPTABLES = """#!/usr/bin/env bash
 args="$*"
@@ -46,8 +45,7 @@ case "$args" in
         exit "${FAKE_IPTABLES_CHECK_EXIT:-1}" ;;
     *" -I "*) exit "${FAKE_IPTABLES_INSERT_EXIT:-0}" ;;
 esac
-exit 0
-"""
+exit 0\n"""
 
 FAKE_SYSCTL = """#!/usr/bin/env bash
 case "$*" in
@@ -56,8 +54,7 @@ case "$*" in
         printf '%s\\n' "${FAKE_SYSCTL_FORWARDING:-0}"; exit 0 ;;
 esac
 printf '%s\\n' "$*" >> "$FAKE_SYSCTL_LOG"
-exit 0
-"""
+exit 0\n"""
 
 # `nft list table ip branchleft_edge_nat`: the edge_firewall role's table. FAKE_NFT_TABLE is what
 # it prints; a missing table exits 1 with nothing on stdout, as the real program does.
@@ -69,8 +66,7 @@ case "$*" in
         if [[ -z "${FAKE_NFT_TABLE:-}" ]]; then exit 1; fi
         printf '%s\\n' "$FAKE_NFT_TABLE"; exit 0 ;;
 esac
-exit 1
-"""
+exit 1\n"""
 
 # What the role's table prints when it holds the masquerade, and when it was loaded without one.
 ROLE_NAT_TABLE_LISTING = (
@@ -89,8 +85,7 @@ case "$*" in
         if [[ -n "${FAKE_SYSTEMCTL_HANG:-}" ]]; then exec sleep 40; fi
         exit "${FAKE_SYSTEMCTL_DOCKER_ACTIVE_EXIT:-1}" ;;
 esac
-exit 0
-"""
+exit 0\n"""
 
 # `ip -4 route show default` on a host whose default route leaves through the
 # public interface, and `ip -4 -o addr show scope global` on the same host.
@@ -696,16 +691,14 @@ case "$*" in
         ;;
     "restart docker.service") exit 0 ;;
 esac
-exit 0
-"""
+exit 0\n"""
 
 FAKE_IPTABLES_SHOW = """#!/usr/bin/env bash
 case "$*" in
     "-t nat -S POSTROUTING") printf '%s' "$NAT_POSTROUTING_SHOW"; exit 0 ;;
     "-t filter -S DOCKER-USER") printf '%s' "$DOCKER_USER_SHOW"; exit 0 ;;
 esac
-exit 1
-"""
+exit 1\n"""
 
 
 class RunbookRestartCheckExecutionTests(unittest.TestCase):

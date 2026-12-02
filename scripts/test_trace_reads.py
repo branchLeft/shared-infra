@@ -60,8 +60,7 @@ class TraceTests(unittest.TestCase):
             import os
             open("mail/a.txt").read()
             os.listdir("mail")
-            open({str(self.outside)!r}).read()
-            """,
+            open({str(self.outside)!r}).read()\n            """,
         )
         result = self.trace(script)
         self.assertEqual(0, result.returncode, result.stderr)
@@ -97,8 +96,7 @@ class TraceTests(unittest.TestCase):
             try:
                 subprocess.run(["git", "ls-files"], capture_output=True)
             except OSError:
-                pass
-            """,
+                pass\n            """,
         )
         result = self.trace(script)
         self.assertNotEqual(0, result.returncode)
@@ -112,8 +110,7 @@ class TraceTests(unittest.TestCase):
             try:
                 subprocess.run(["git", "--version"], capture_output=True)
             except OSError:
-                pass
-            """,
+                pass\n            """,
         )
         self.assertEqual(0, self.trace(script).returncode)
 

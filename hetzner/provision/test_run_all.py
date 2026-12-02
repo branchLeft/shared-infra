@@ -28,8 +28,7 @@ echo "$name" >> "$FAKE_CALL_LOG"
 if [[ "$name" == "${FAIL_AT:-}" ]]; then
     exit "${FAIL_CODE:-1}"
 fi
-exit 0
-"""
+exit 0\n"""
 
 
 class RunAllTests(unittest.TestCase):

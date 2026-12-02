@@ -20,18 +20,15 @@ SUDOERS = "/etc/sudoers.d/50-branchleft-deploy"
 # failure for the install calls.
 INSTALL_STUB = """#!/usr/bin/env bash
 echo "install $*" >> "$FAKE_CALL_LOG"
-exit "${FAKE_INSTALL_EXIT:-0}"
-"""
+exit "${FAKE_INSTALL_EXIT:-0}"\n"""
 
 SYSTEMCTL_STUB = """#!/usr/bin/env bash
 echo "systemctl $*" >> "$FAKE_CALL_LOG"
-exit 0
-"""
+exit 0\n"""
 
 VISUDO_STUB = """#!/usr/bin/env bash
 echo "visudo $*" >> "$FAKE_CALL_LOG"
-exit 0
-"""
+exit 0\n"""
 
 
 def _stub(path, body):

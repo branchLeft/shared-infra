@@ -26,17 +26,14 @@ while [[ $# -gt 0 ]]; do
         *) shift ;;
     esac
 done
-cp "$FAKE_KEY_PATH" "$out"
-"""
+cp "$FAKE_KEY_PATH" "$out"\n"""
 
 LOGGING_STUB = """#!/usr/bin/env bash
 echo "$(basename "$0") $*" >> "$FAKE_CALL_LOG"
-exit 0
-"""
+exit 0\n"""
 
 STUB_GPG = """#!/usr/bin/env bash
-printf '%s\\n' "$FAKE_GPG_LISTING"
-"""
+printf '%s\\n' "$FAKE_GPG_LISTING"\n"""
 
 
 def _stub(path, body):
