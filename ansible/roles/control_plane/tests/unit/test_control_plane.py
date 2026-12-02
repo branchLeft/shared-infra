@@ -645,12 +645,12 @@ class FirstApplyWindowTests(unittest.TestCase):
 PROVISIONING_REFUSALS = ("Refuse enabling the provisioning API with no image pin given",)
 PROVISIONING_CODES = ("provisioning-image-missing",)
 OWNER_STAT = "Look at the owner credential before anything is written"
-TENANT_STAT = "Look at the tenant credentials before anything is written"
-TENANT_IDS = "Read the test tenants from the repository's register of demos"
+TENANT_STAT = "Look at the estate tenant key before anything is written"
 OWNER_GEN = "Generate the owner credential on the host, once, when its file is absent"
 OWNER_WRITE = "Write the owner credential once, root:1000 mode 0440, never over a placed file"
-TENANT_GEN = "Generate each tenant's credential on the host, once, when the tenant file is absent"
-TENANT_WRITE = "Write the tenant credentials once, one line per tenant, root:1000 mode 0440"
+TENANT_GEN = "Generate the estate tenant key on the host, once, when its file is absent"
+TENANT_WRITE = "Write the estate tenant key once, root:1000 mode 0440, never over a placed file"
+OLD_FILE_REMOVE = "Remove the per-tenant credentials file the estate tenant key replaces"
 WRITE_ENV = "Write the stack's interpolation file from whether the provisioning API is enabled"
 SET_INPUT_ATTRIBUTES = "Set the owner, group and mode of the provisioning API's input files"
 
@@ -718,9 +718,9 @@ class ProvisioningApiTests(unittest.TestCase):
             TENANT_STAT,
             OWNER_GEN,
             OWNER_WRITE,
-            TENANT_IDS,
             TENANT_GEN,
             TENANT_WRITE,
+            OLD_FILE_REMOVE,
             SET_INPUT_ATTRIBUTES,
         ]
         positions = [self.names.index(name) for name in order]
@@ -745,12 +745,47 @@ class ProvisioningApiTests(unittest.TestCase):
                 "debug" in task and "_generated" in str(task["debug"]), task.get("name")
             )
 
-    def test_the_tenant_lines_are_one_per_tenant_of_the_repository_register(self) -> None:
-        ids = _section(self.by_name[TENANT_IDS], "ansible.builtin.set_fact")
-        self.assertIn("demos.json", str(ids["control_plane_provisioning_tenant_ids"]))
-        self.assertIn("tenantId", str(ids["control_plane_provisioning_tenant_ids"]))
-        content = str(_section(self.by_name[TENANT_WRITE], "ansible.builtin.copy")["content"])
-        self.assertIn("{{ result.item }}={{ result.stdout }}", content)
+    def test_there_is_one_estate_key_and_no_per_tenant_value_is_made_or_placed(self) -> None:
+        paths = {entry["path"] for entry in _vars_entries("control_plane_provisioning_input_files")}
+        self.assertIn("/etc/branchleft/control-plane/provisioning/tenant/key", paths)
+        self.assertNotIn("/etc/branchleft/control-plane/provisioning/tenant/credentials", paths)
+        for name in (TENANT_GEN, TENANT_WRITE):
+            text = str(self.by_name[name])
+            self.assertNotIn("loop", self.by_name[name], name)
+            self.assertNotIn("demos.json", text, name)
+        copy = _section(self.by_name[TENANT_WRITE], "ansible.builtin.copy")
+        self.assertEqual(copy["dest"], "/etc/branchleft/control-plane/provisioning/tenant/key")
+        self.assertNotIn("=", str(copy["content"]))
+        self.assertNotIn(
+            "Read the test tenants from the repository's register of demos", self.names
+        )
+
+    def test_the_file_the_key_replaces_is_removed_only_when_enabled(self) -> None:
+        task = self.by_name[OLD_FILE_REMOVE]
+        file_module = _section(task, "ansible.builtin.file")
+        self.assertEqual(file_module["state"], "absent")
+        self.assertEqual(
+            file_module["path"], "/etc/branchleft/control-plane/provisioning/tenant/credentials"
+        )
+        self.assertEqual(
+            _conditions(task), ["control_plane_provisioning_enabled | ansible.builtin.bool"]
+        )
+
+    def test_the_compose_file_and_the_env_file_use_the_key_names_ghost_platform_reads(self) -> None:
+        provisioning = self.services["provisioning"]["environment"]
+        self.assertEqual(
+            provisioning["PROVISIONING_TENANT_KEY_FILE"], "/run/provisioning/tenant/key"
+        )
+        self.assertNotIn("PROVISIONING_TENANT_CREDENTIALS_FILE", provisioning)
+        portal = self.services["portal"]["environment"]
+        self.assertEqual(
+            portal["PORTAL_PROVISIONING_TENANT_KEY_FILE"],
+            "${PORTAL_PROVISIONING_TENANT_KEY_FILE:-}",
+        )
+        self.assertNotIn("PORTAL_PROVISIONING_CREDENTIALS_FILE", portal)
+        enabled = str(_vars()["control_plane_project_env_enabled"])
+        self.assertIn("PORTAL_PROVISIONING_TENANT_KEY_FILE=/run/provisioning/tenant/key\n", enabled)
+        self.assertNotIn("CREDENTIALS_FILE", enabled)
 
     def test_the_interpolation_file_is_written_from_the_switch_and_holds_no_secret(self) -> None:
         task = self.by_name[WRITE_ENV]
@@ -769,7 +804,7 @@ class ProvisioningApiTests(unittest.TestCase):
         )
         enabled = str(_vars()["control_plane_project_env_enabled"])
         disabled = str(_vars()["control_plane_project_env_disabled"])
-        self.assertNotRegex(enabled + disabled, r"(?i)password|secret|token|key")
+        self.assertNotRegex(enabled + disabled, r"(?i)password|secret|token|=[0-9a-f]{32,}")
         self.assertIn("PROVISIONING_SCALE=1", enabled)
         self.assertIn("PROVISIONING_SCALE=0", disabled)
         self.assertNotIn("PROVISIONING_URL", disabled)
@@ -817,7 +852,7 @@ class ProvisioningApiTests(unittest.TestCase):
         # The owner places the two credentials; the register and the seed are delivered by the role.
         wanted = {
             environment["PROVISIONING_OWNER_CREDENTIAL_FILE"],
-            environment["PROVISIONING_TENANT_CREDENTIALS_FILE"],
+            environment["PROVISIONING_TENANT_KEY_FILE"],
         }
         delivered = set()
         for entry in _vars_entries("control_plane_provisioning_delivered_files"):
@@ -867,7 +902,7 @@ class ProvisioningApiTests(unittest.TestCase):
 
 
 INPUT_STAT = "Look at each provisioning API input file before its owner, group and mode are set"
-TENANT_WRITE = "Write the tenant credentials once, one line per tenant, root:1000 mode 0440"
+TENANT_WRITE = "Write the estate tenant key once, root:1000 mode 0440, never over a placed file"
 
 
 class FreshHostCheckModeTests(unittest.TestCase):
