@@ -30,6 +30,7 @@
 /.github/workflows/ansible.yml                               @branchLeft/branchleft-admin
 /.github/workflows/ci-config-validate.yml                    @branchLeft/branchleft-admin
 /.github/workflows/ci.yml                                    @branchLeft/branchleft-admin
+/.github/workflows/copy-secrets-to-environments.yml          @branchLeft/branchleft-admin
 /.github/workflows/crowdsec-hub-pin-check.yml                @branchLeft/branchleft-admin
 /.github/workflows/ovh-copy2-probe.yml                       @branchLeft/branchleft-admin
 /.github/workflows/publish-edge-caddy.yml                    @branchLeft/branchleft-admin
@@ -106,7 +107,7 @@ test_branchleft_verify_image.py                              @branchLeft/branchl
 
 # Owned again after the releases: the instructions, the hook directory, the licences, the README and the launch page.
 /.claude/                                                    @branchLeft/branchleft-admin
-/LICENSE                                                     @branchLeft/branchleft-admin
+/LICENSE                                                   @branchLeft/branchleft-admin
 /README.md                                                   @branchLeft/branchleft-admin
 /hetzner-host/LICENSE                                        @branchLeft/branchleft-admin
 /hetzner/edge/publicpress/                                   @branchLeft/branchleft-admin

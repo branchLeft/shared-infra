@@ -2,7 +2,7 @@
 """Tests for copy_secrets_to_environments and the workflow that runs it.
 
 The GitHub API is a fake held in memory and nothing reaches the network. The values are
-synthetic sentinels. The cases are listed in copy_secrets_to_environments.md.
+synthetic sentinels. The cases are listed in .github/workflows/copy-secrets-to-environments.md.
 """
 
 from __future__ import annotations
@@ -346,6 +346,14 @@ class CreatesAndNeverWeakens(unittest.TestCase):
             self.assertEqual(code, 1, policies)
             self.assertIn("environment production-free: REFUSED", out)
             self.assertEqual(api.environments["production-free"].secrets, {})
+
+    def test_a_tag_policy_named_main_is_refused(self) -> None:
+        # The name alone is not enough: a tag called main lets a tag, not the branch, deploy.
+        api = all_environments(production=FakeEnvironment(policies=[{"name": "main", "type": "tag"}]))
+        code, out = run_main([], run_environ(), api)
+        self.assertEqual(code, 1)
+        self.assertIn("environment production: REFUSED (branch policy allows more than main)", out)
+        self.assertEqual(api.environments["production"].secrets, {})
 
     def test_no_call_other_than_a_get_touches_a_refused_environment(self) -> None:
         api = all_environments(production=FakeEnvironment(policies=None))

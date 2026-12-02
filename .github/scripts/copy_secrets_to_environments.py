@@ -2,7 +2,7 @@
 """One-off: copy this repository's Actions secrets into main-only environments.
 
 Run by `copy-secrets-to-environments.yml`; both are deleted together once the owner has checked
-the result. Rules, inputs and the exit codes are in copy_secrets_to_environments.md.
+the result. Rules, inputs and the exit codes are in .github/workflows/copy-secrets-to-environments.md.
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ replace them, so the owner does not paste each value by hand. GitHub never retur
 value and has no copy call, so the only copier is a run that reads each value as
 `${{ secrets.NAME }}` and writes it back under the environment. The workflow
 `copy-secrets-to-environments.yml` runs it. The removal pull request deletes both, this
-file, the test, the requirements file and the CI workflow that tests them.
+file, the test, the requirements file, the CI workflow that tests them and the CODEOWNERS line the workflow needs.
 
 ## What it does
 
@@ -69,7 +69,7 @@ missing name), 2 refused to run, 3 a value was about to be printed.
   round trips when PyNaCl is installed;
 - a dry run makes only GET calls, and only the word `false` turns writing on;
 - a missing environment is created with `main` alone; an existing one is never PUT; an
-  environment without a main-only policy is refused and gets no secret;
+  environment without a main-only policy, or with a tag policy named main, is refused and gets no secret;
 - the run is refused off main, off dispatch, in another repository, without the token;
 - sentinel values never reach the captured output of a live run, a dry run, a verify or a
   failing run, and the reporter refuses a line holding one;
