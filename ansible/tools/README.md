@@ -332,3 +332,39 @@ chosen, not that CI built them: the owner's verify step above is what ties the d
 release workflow. `test_carry_broker_release` runs the role's own `_release_pin.yml` with
 ansible-playbook against what the tool wrote, and holds the path rule, the entry point and the
 two placeholder lines to the role.
+
+## The host look (`host_look.py`, `host_look_client.py`, `.github/workflows/host-look.yml`)
+
+The read-only look at one host, on request, for an agent that never opens a connection and holds no
+key. The agent dispatches the workflow `host-look.yml` on `main` with two choices, a host and a
+check. The job sends one word, the check name, over the look key; the host's forced command is
+`sudo /usr/local/sbin/host-look`, which looks the name up in its own closed table and runs only that
+check's fixed steps, then prints them redacted. The answer is in the job log.
+
+**One home.** `host_look.py` holds the list of hosts (`app1`, `appt1`, `db1`, `dbt1`, `demo1`,
+`ops1`; never `mx1`, and `edge1` only as the jump), the table of checks and the redaction. It is the
+program on the host and the list the workflow's two menus must equal (a test holds them equal).
+
+**What a step is.** One of five typed kinds: a command as an argument list (`systemctl is-active` and
+`status` of named units, `docker ps` and `docker image ls`, `journalctl -u UNIT -n N` or `-t IDENT -n
+N` bounded to 500 lines, `ss -ltn`), a per-container `docker inspect` with one fixed format that
+prints image, id, state, health and restarts and never the environment, the last lines of two
+pull-trigger files, the SHA-256 of named delivered files, and the names, types and modes of the
+entries of `/etc/branchleft` and two of its subdirectories (never a file's content, never
+`break-glass`). No shell is used. Before any check runs, every step of it is held to the read-only
+rules; a step that could write, or names a unit, file or format outside the lists, stops the check
+and nothing runs.
+
+**What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
+look key can run nothing else as root, and the program accepts one check name and nothing else
+(`parse_request`). The workflow's menus are a convenience in front of that, not the control.
+
+**Owner steps, once.** Create the environment `host-look` (deployment branches: `main` only; no
+required reviewer), with the secrets `HOST_LOOK_KEY` (the look private key) and `HOST_LOOK_TARGETS`
+(one JSON object, host name to `user@address`). The jump and known-hosts secrets are the repository
+secrets the delivery already uses. On each host, the pipeline account gets the grant and a third key
+line with `KEY_OPTIONS`, and the program is delivered to `/usr/local/sbin/host-look`; both are the
+`ci_login` change that follows this one.
+
+**Sabotage.** `test_host_look.py` runs each refusal against a stand-in with the guard removed (the
+write or the outside input goes through, red) and against the real guard (refused, green).

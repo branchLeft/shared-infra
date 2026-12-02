@@ -31,6 +31,7 @@
 /.github/workflows/ci-config-validate.yml                    @branchLeft/branchleft-admin
 /.github/workflows/ci.yml                                    @branchLeft/branchleft-admin
 /.github/workflows/crowdsec-hub-pin-check.yml                @branchLeft/branchleft-admin
+/.github/workflows/host-look.yml                             @branchLeft/branchleft-admin
 /.github/workflows/ovh-copy2-probe.yml                       @branchLeft/branchleft-admin
 /.github/workflows/publish-edge-caddy.yml                    @branchLeft/branchleft-admin
 /.github/workflows/publish-hetzner-host.yml                  @branchLeft/branchleft-admin
@@ -48,6 +49,9 @@
 /ansible/pyproject.toml                                      @branchLeft/branchleft-admin
 /ansible/roles/deploy_verifier/files/trusted_root.jsonl      @branchLeft/branchleft-admin
 /ansible/roles/status_page/tests/unit/test_status_page_drop_guard.py @branchLeft/branchleft-admin
+/ansible/tools/host_look.py                                  @branchLeft/branchleft-admin
+/ansible/tools/host_look_client.py                           @branchLeft/branchleft-admin
+/ansible/tools/test_host_look.py                             @branchLeft/branchleft-admin
 /ansible/trust/                                              @branchLeft/branchleft-admin
 /hetzner/*.guard.test.ts                                     @branchLeft/branchleft-admin
 /hetzner/projectGuard.test.ts                                @branchLeft/branchleft-admin
