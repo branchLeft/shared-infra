@@ -7,6 +7,7 @@
 - demo1_build
 - demo1_egress_spool
 - spool_path_account
+- host_look
 # host_tls_identity makes demo1's own key and self-signed certificate and pins edge1's client certificate
 # as the one its exporter trusts. It goes before any role that reads those files.
 - host_tls_identity

@@ -1,0 +1,144 @@
+---
+# What a host the role has configured, with the key declared, looks like. Included by verify.yml
+# after the converge and again after every run that must leave it so. The tasks that read a key
+# file carry no_log: true, so that the log scan in verify.yml sees only the role's own output.
+- name: Look at the installed program
+  ansible.builtin.stat:
+    path: '{{ scenario_program }}'
+    follow: false
+  register: host_look_assert_program
+
+- name: Assert the program is a regular file, root's, with mode 0755
+  ansible.builtin.assert:
+    that:
+      - host_look_assert_program.stat.exists
+      - host_look_assert_program.stat.isreg
+      - host_look_assert_program.stat.pw_name == 'root'
+      - host_look_assert_program.stat.gr_name == 'root'
+      - host_look_assert_program.stat.mode == '0755'
+    quiet: true
+
+- name: Read the installed program
+  ansible.builtin.slurp:
+    src: '{{ scenario_program }}'
+  register: host_look_assert_content
+
+- name: Assert the installed program is the checkout's, byte for byte
+  ansible.builtin.assert:
+    that:
+      - >-
+        (host_look_assert_content.content | ansible.builtin.b64decode)
+        == lookup('ansible.builtin.file', playbook_dir ~ '/../../../../tools/host_look.py', rstrip=False)
+    quiet: true
+
+- name: Read the look account
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ scenario_user }}'
+  register: host_look_assert_passwd
+
+- name: Read the password field of the look account
+  ansible.builtin.getent:
+    database: shadow
+    key: '{{ scenario_user }}'
+  register: host_look_assert_shadow
+  no_log: true
+
+- name: Keep only the first character of the password field
+  ansible.builtin.set_fact:
+    host_look_assert_lock: '{{ host_look_assert_shadow.ansible_facts.getent_shadow[scenario_user][0][:1] }}'
+  no_log: true
+
+- name: Assert the account is a system account with a home, a real shell and a locked password
+  ansible.builtin.assert:
+    that:
+      - host_look_assert_passwd.ansible_facts.getent_passwd[scenario_user][1] | int < 1000
+      - host_look_assert_passwd.ansible_facts.getent_passwd[scenario_user][4] == scenario_home
+      - host_look_assert_passwd.ansible_facts.getent_passwd[scenario_user][5] == '/bin/bash'
+      - host_look_assert_lock == '!'
+    quiet: true
+
+- name: Look at the sudoers file
+  ansible.builtin.stat:
+    path: '{{ scenario_sudoers_path }}'
+  register: host_look_assert_sudoers
+
+- name: Assert the sudoers file is root's, mode 0440
+  ansible.builtin.assert:
+    that:
+      - host_look_assert_sudoers.stat.exists
+      - host_look_assert_sudoers.stat.pw_name == 'root'
+      - host_look_assert_sudoers.stat.gr_name == 'root'
+      - host_look_assert_sudoers.stat.mode == '0440'
+    quiet: true
+
+- name: Read the lines of the sudoers file
+  ansible.builtin.command:
+    argv:
+      - cat
+      - '{{ scenario_sudoers_path }}'
+  register: host_look_assert_lines
+  changed_when: false
+  check_mode: false
+
+- name: Assert the sudoers file holds exactly the one program, with no argument, and nothing else
+  ansible.builtin.assert:
+    that:
+      - host_look_assert_lines.stdout_lines == scenario_sudoers_lines
+    quiet: true
+
+- name: Have sudo check every sudoers file strictly
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/visudo
+      - -cs
+  changed_when: false
+  check_mode: false
+
+# What sudo itself says the account may run: one line, the program, and "" for its arguments.
+- name: Ask sudo what the look account may run
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -l
+      - -U
+      - '{{ scenario_user }}'
+  register: host_look_assert_sudo_list
+  changed_when: false
+  check_mode: false
+
+- name: Assert sudo lists the one program, the empty argument list and no other command
+  ansible.builtin.assert:
+    that:
+      - host_look_assert_sudo_list.stdout_lines | select('match', '^\s+\(') | list | length == 1
+      - host_look_assert_sudo_list.stdout_lines | select('search', 'NOPASSWD: /usr/local/sbin/host-look') | list | length == 1
+      - "'ALL' not in (host_look_assert_sudo_list.stdout_lines | select('match', '^\\s+\\(') | first | split(':') | last | trim)"
+    quiet: true
+
+- name: Read the account's authorised keys
+  ansible.builtin.command:
+    argv:
+      - cat
+      - '{{ scenario_home }}/.ssh/authorized_keys'
+  register: host_look_assert_keys
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert the authorised keys are exactly the one forced-command line
+  ansible.builtin.assert:
+    that:
+      - host_look_assert_keys.stdout_lines == [scenario_key_line]
+    quiet: true
+
+- name: Look at the key file
+  ansible.builtin.stat:
+    path: '{{ scenario_home }}/.ssh/authorized_keys'
+  register: host_look_assert_key_file
+
+- name: Assert the key file is the account's and private
+  ansible.builtin.assert:
+    that:
+      - host_look_assert_key_file.stat.pw_name == scenario_user
+      - host_look_assert_key_file.stat.mode == '0600'
+    quiet: true

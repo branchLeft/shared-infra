@@ -1,0 +1,44 @@
+---
+# Applies the role with the key made bad and requires that the role stops at the task named in
+# refused_task. Naming the task matters: a refusal for some other reason must not count as the
+# refusal under test.
+- name: Apply the role with input it must refuse
+  block:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.host_look
+      vars:
+        host_look_public_key: '{{ refused_key }}'
+
+    - name: Record that the role accepted the input
+      ansible.builtin.set_fact:
+        host_look_refused_by: 'NOTHING: the role accepted the input'
+  rescue:
+    - name: Record which task refused the input
+      ansible.builtin.set_fact:
+        host_look_refused_by: '{{ ansible_failed_task.name }}'
+
+# The key file must be exactly what the converge left, so a check that lets a bad key through
+# fails here, with the key file as the evidence.
+- name: Read the account's authorised keys after the refusal
+  ansible.builtin.command:
+    argv:
+      - cat
+      - '{{ scenario_home }}/.ssh/authorized_keys'
+  register: host_look_refused_keys_after
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert the keys are as the converge left them
+  ansible.builtin.assert:
+    that:
+      - host_look_refused_keys_after.stdout_lines == [scenario_key_line]
+    quiet: true
+
+- name: Assert the role stopped at the expected task
+  ansible.builtin.assert:
+    that:
+      - host_look_refused_by == refused_task
+    fail_msg: 'Expected the role to stop at "{{ refused_task }}"; it stopped at "{{ host_look_refused_by }}".'
+    quiet: true

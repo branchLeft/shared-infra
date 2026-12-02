@@ -1,0 +1,169 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_look_body: "{{ scenario_look_public.split(' ')[1] }}"
+    verify_other_body: "{{ scenario_other_public.split(' ')[1] }}"
+    verify_truncated_body: '{{ verify_look_body[:40] }}'
+    verify_refusal: Refuse a key that is not one ed25519 public key on one line
+  tasks:
+    - name: Assert the host is configured
+      ansible.builtin.include_tasks: tasks/assert_state.yml
+
+    # The forced command itself needs an SSH server, which the image has not, so the key line is
+    # reviewed and pinned by checks/test_host_look_pins.py. What this scenario proves is the other
+    # half: as the look account, through sudo, the one program runs, and nothing else does.
+    - name: Run the program as the look account with a request that is not a check name
+      ansible.builtin.command:
+        argv:
+          - su
+          - -s
+          - /bin/bash
+          - '{{ scenario_user }}'
+          - -c
+          - 'SSH_ORIGINAL_COMMAND="units;id" sudo -n {{ scenario_program }}'
+      register: host_look_verify_bad_request
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Assert the program refused the request, exit 20
+      ansible.builtin.assert:
+        that:
+          - host_look_verify_bad_request.rc == 20
+          - "'refused reason=bad-request' in host_look_verify_bad_request.stdout"
+        quiet: true
+
+    - name: Run the program as the look account with a check name
+      ansible.builtin.command:
+        argv:
+          - su
+          - -s
+          - /bin/bash
+          - '{{ scenario_user }}'
+          - -c
+          - 'SSH_ORIGINAL_COMMAND=delivery sudo -n {{ scenario_program }}'
+      register: host_look_verify_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Assert the check ran, as root, and redacted nothing it should keep
+      ansible.builtin.assert:
+        that:
+          - host_look_verify_check.rc == 0
+          - "'host-look check=delivery' in host_look_verify_check.stdout"
+          - "'sha256 /usr/local/sbin/host-look' in host_look_verify_check.stdout"
+        quiet: true
+
+    # What sudo refuses for the look account: the program with an argument, the program in another
+    # way, another program, and a shell. Each is refused by sudo itself, before the program runs.
+    - name: Try what the look account must not be able to run as root
+      ansible.builtin.command:
+        argv:
+          - su
+          - -s
+          - /bin/bash
+          - '{{ scenario_user }}'
+          - -c
+          - '{{ item }}'
+      loop:
+        - 'sudo -n {{ scenario_program }} units'
+        - 'sudo -n {{ scenario_program }} --help'
+        - 'sudo -n /bin/true'
+        - 'sudo -n /bin/sh -c id'
+        - 'sudo -n -u root /bin/cat /etc/shadow'
+        - 'sudo -n -i'
+        - 'sudo -n -s'
+        - 'sudo -n /usr/bin/env SSH_ORIGINAL_COMMAND=units {{ scenario_program }} x'
+      register: host_look_verify_refused
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Assert sudo refused every one of them
+      ansible.builtin.assert:
+        that:
+          - host_look_verify_refused.results | map(attribute='rc') | select('equalto', 0) | list | length == 0
+          - host_look_verify_refused.results | map(attribute='stdout') | select('search', 'root:') | list | length == 0
+        quiet: true
+
+    - name: Refuse a key with options of its own in front
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        refused_task: '{{ verify_refusal }}'
+        refused_key: 'command="/bin/EXAMPLE_COMMAND" {{ scenario_other_public }}'
+
+    - name: Refuse a key whose body was cut short
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        refused_task: '{{ verify_refusal }}'
+        refused_key: 'ssh-ed25519 {{ verify_truncated_body }} PLACEHOLDER_comment'
+
+    - name: Refuse a key of another type
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        refused_task: '{{ verify_refusal }}'
+        refused_key: 'ssh-rsa {{ verify_other_body }} PLACEHOLDER_comment'
+
+    - name: Refuse a key that ends in a line break
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        refused_task: '{{ verify_refusal }}'
+        refused_key: "{{ scenario_other_public }}{{ '%c' | format(10) }}"
+
+    - name: Refuse a valid key with a second key behind a line break
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        refused_task: '{{ verify_refusal }}'
+        refused_key: '{{ scenario_other_public }}{{ ''%c'' | format(10) }}command="/bin/EXAMPLE_COMMAND" {{ scenario_look_public }}'
+
+    # A key left on the account that the role was not given is removed by the next run: the file
+    # is exactly the one declared line.
+    - name: Add a second key line, as a hand edit would
+      ansible.posix.authorized_key:
+        user: '{{ scenario_user }}'
+        key: '{{ scenario_other_public }}'
+        manage_dir: true
+      no_log: true
+      diff: false
+
+    - name: Apply the role again with the key declared
+      ansible.builtin.include_role:
+        name: branchleft.host_look
+      vars:
+        host_look_public_key: '{{ scenario_look_public }}'
+
+    - name: Assert the extra key is gone and the host is as the converge left it
+      ansible.builtin.include_tasks: tasks/assert_state.yml
+
+    # ANS-16. The scenario sets verbosity 1 and a log path (molecule.yml), so a task that handles
+    # key material without no_log prints it into this log. The sudoers task has no no_log on
+    # purpose: the gated plan shows the owner its diff, so the sudoers lines must be in this log
+    # through that diff. The canary shows the scan reads the output of the converge, so "nothing
+    # found" cannot mean "nothing read".
+    - name: Read the log of this scenario's Ansible runs
+      ansible.builtin.set_fact:
+        host_look_verify_log: "{{ lookup('ansible.builtin.file', scenario_log_path) }}"
+      no_log: true
+
+    - name: Assert the log holds the converge output
+      ansible.builtin.assert:
+        that:
+          - "'SCENARIO_LOG_CANARY' in host_look_verify_log"
+          - "'Install the sudoers file of the look account' in host_look_verify_log"
+          - "'Make the authorised keys of the look account exactly the one declared key' in host_look_verify_log"
+        quiet: true
+
+    - name: Assert the sudoers lines reached the log through the diff of the sudoers task
+      ansible.builtin.assert:
+        that:
+          - "'NOPASSWD: /usr/local/sbin/host-look' in host_look_verify_log"
+        quiet: true
+
+    - name: Assert no key body reached the log
+      ansible.builtin.assert:
+        that:
+          - "[verify_look_body, verify_other_body, verify_truncated_body] | select('in', host_look_verify_log) | list | length == 0"
+        quiet: true
