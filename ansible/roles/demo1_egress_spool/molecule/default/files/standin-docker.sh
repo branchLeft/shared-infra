@@ -33,7 +33,17 @@ case $1 in
     case $2 in
       inspect)
         # An empty name is refused first: grep -x would match it against any blank line.
-        if [ -z "$3" ] || ! grep -qxF -- "$3" "$state/images" 2>/dev/null; then
+        # A tag beside a digest does not name the image: docker looks the image up by the
+        # digest under the repository, so name:tag@digest finds what name@digest finds. This
+        # models that (the role's design rests on it; demo1's own docker is the real read).
+        bare=$3
+        case $3 in
+          *@sha256:*)
+            bare=${3%%@*}
+            bare=${bare%%:*}@${3#*@}
+            ;;
+        esac
+        if [ -z "$3" ] || ! { grep -qxF -- "$3" "$state/images" 2>/dev/null || grep -qxF -- "$bare" "$state/images" 2>/dev/null; }; then
           echo "Error: No such image: $3" >&2
           exit 1
         fi
@@ -50,7 +60,15 @@ case $1 in
             digests="$digests${digests:+,}\"$line\""
           done < "$state/image-digests"
         else
-          case $3 in *@sha256:*) digests="\"$3\"" ;; esac
+          # Real docker lists a digest under the repository alone, never under a tag, so a
+          # name:tag@digest asked for lists name@digest.
+          case $3 in
+            *@sha256:*)
+              repo=${3%%@*}
+              repo=${repo%%:*}
+              digests="\"$repo@${3#*@}\""
+              ;;
+          esac
         fi
         count=$(sed -n 's/^count=//p' "$state/image-count" 2>/dev/null)
         count=${count:-1}
