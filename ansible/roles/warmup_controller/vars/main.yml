@@ -15,6 +15,9 @@ warmup_controller_current_dir: /opt/branchleft/warmup-controller/current
 warmup_controller_state_dir: /var/lib/branchleft/warmup-controller
 
 warmup_controller_unit_dir: /etc/systemd/system
+
+# The owner's heartbeat config lives here: a curl config line naming the dead-man's-switch URL.
+warmup_controller_config_dir: /etc/branchleft/warmup-controller
 warmup_controller_service_unit: warmup-controller.service
 warmup_controller_timer_unit: warmup-controller.timer
 warmup_controller_units:

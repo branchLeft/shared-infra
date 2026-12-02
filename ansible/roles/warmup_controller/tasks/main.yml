@@ -58,6 +58,16 @@
     group: '{{ warmup_controller_account }}'
     mode: '0700'
 
+# The unit's ExecStartPost runs as the service account, so the owner's heartbeat config must be
+# readable by its group. The directory is made here, the file is the owner's, placed 0640 root:account.
+- name: Make the heartbeat config directory, private to root and the service group
+  ansible.builtin.file:
+    path: '{{ warmup_controller_config_dir }}'
+    state: directory
+    owner: root
+    group: '{{ warmup_controller_account }}'
+    mode: '0750'
+
 - name: Install the controller's service and timer units
   ansible.builtin.copy:
     src: '{{ item }}'
