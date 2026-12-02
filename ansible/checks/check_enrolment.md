@@ -75,10 +75,9 @@ for it, because a fail-closed rule would refuse real Markdown READMEs.
 What stops such a README from running is not this check. The controls are: the pull runs
 only the derived `HOST.yml` path (R3), so a README under `playbooks/` or `trust/` is never
 the file it runs; the gated workflows; and the owner's deploy approval of the gated apply.
-Ownership is the same for both. CODEOWNERS releases every Markdown file except `CLAUDE.md` and
-the files under `.github/`, which stay the owner's, so the reviewer App
-may merge an edit to `trust/README.md` or to `playbooks/README.md` alone. The trust files beside
-`trust/README.md` stay the owner's merge (`/ansible/trust/` in CODEOWNERS).
+Ownership differs. The reviewer App may merge an edit to `playbooks/README.md` alone, because
+CODEOWNERS lists no Markdown file there. `trust/README.md` and the trust files beside it are the
+owner's merge (`/ansible/trust/` in CODEOWNERS).
 
 Out of scope: a case-insensitive filesystem. On macOS Ansible can find
 `group_vars/all.YML` under the name `all.yml`, and R6 reads only the exact suffix. This is
@@ -132,9 +131,8 @@ is not loaded there.
   for a valid host name, or whose list is malformed, is a finding and gives that host no listed
   roles, so its playbook may apply the two pull roles only; a host with no file has none either.
   One file per host, not one list, so a pull request that gives one host a role does not meet
-  another host's on a line. The directory is in `ansible/checks/`, which CODEOWNERS gives to the
-  owner whole, so a new host's file is owned without a new CODEOWNERS line, and adding a role to a
-  host is the owner's merge. The check reads names, not directories: a role may be listed
+  another host's on a line. The directory is in `ansible/checks/`, which CODEOWNERS no longer lists, so
+  adding a role to a host merges on the reviewer App's approval and this check. The check reads names, not directories: a role may be listed
   before its directory merges, and until then it runs nothing. Order after the pull roles
   is free, except for the loader (R11), and a listed role need not be applied.
 - **R10** `owner_vars/` holds the owner's values for a host's roles. It is flat, and a name
@@ -189,8 +187,9 @@ is not loaded there.
   word may look like are the program's rules alone, and `test_step_allowlist.py` feeds the
   real file through the program's own `parse_config`. `control_plane_db_step` is never an owner
   key: it is the role's second key and only the pull sets it. A host with no allowed keys may
-  have no file. The check does not judge a key's text; the `ci_login` and `ci_jump` roles do. The directory is the
-  owner's (`/ansible/owner_vars/` in CODEOWNERS), so filling in the keys is the owner's merge.
+  have no file. The check does not judge a key's text; the `ci_login` and `ci_jump` roles do. CODEOWNERS lists only
+  `ansible/owner_vars/mx1.yml` there, so filling in another host's keys merges on the reviewer
+  App's approval and this check.
 - **R11** When a host applies `host_inputs`, the loader of the host's private role inputs
   (owner ruling, option A), it is the first role after the two
   pull roles, so no role runs before the inputs are loaded or refused. A host that does not
