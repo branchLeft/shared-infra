@@ -52,8 +52,9 @@ constants in [`vars/main.yml`](vars/main.yml), so a play or an inventory cannot 
 constants are held equal to `ansible/tools/host_look.py` by `checks/test_host_look_pins.py`. The
 owner sets the key by changing the default in a reviewed change once the key pair exists; it is a
 public key, not a secret, but every task that handles it sets `no_log: true` and `diff: false`
-(ANS-16). The program's own task hides its diff (the program holds the patterns that redact a
-secret, which read like an assignment to the plan scan; owner ruling, choice A on the plan scan).
+(ANS-16). The program's own task hides its diff (the program holds the sudoers grant text, whose
+`NOPASSWD: ` beside the program path reads like an assignment to the plan scan; owner ruling,
+choice A on the plan scan).
 The sudoers task shows its diff on purpose: it holds command paths, so the plan shows the owner the
 grant line by line, and the pins test fails if `no_log` or `diff: false` returns on it.
 

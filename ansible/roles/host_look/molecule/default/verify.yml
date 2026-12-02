@@ -49,12 +49,13 @@
       failed_when: false
       check_mode: false
 
-    - name: Assert the check ran, as root, and redacted nothing it should keep
+    - name: Assert the check ran, as root, and printed only its named fields
       ansible.builtin.assert:
         that:
           - host_look_verify_check.rc == 0
           - "'host-look check=delivery' in host_look_verify_check.stdout"
-          - "'sha256 /usr/local/sbin/host-look' in host_look_verify_check.stdout"
+          - "'sha256_host_look: ' in host_look_verify_check.stdout"
+          - "host_look_verify_check.stdout_lines[1:] | reject('match', '^[a-z][a-z0-9_]*: [A-Za-z0-9:_.-]+$') | list | length == 0"
         quiet: true
 
     # What sudo refuses for the look account: the program with an argument, the program in another

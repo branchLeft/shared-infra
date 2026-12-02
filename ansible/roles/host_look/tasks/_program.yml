@@ -2,10 +2,10 @@
 # A plain copy from the checkout, never from a hand copy, so a delivery replaces a stale or
 # wrong-mode file. Check mode shows it as a change when the installed file differs.
 # ANS-16 and the owner's ruling on the plan scan (choice A, the plan-diff secret scan): the diff of
-# this task is hidden because the program holds the patterns that redact a secret (words such as
-# token and password beside an equals sign), which read like an assignment to the scan. They are
-# patterns, never values, and the program is not rewritten to suit the scan. Check mode still
-# shows the task as changed.
+# this task is hidden because the program holds the sudoers grant text it is pinned to, whose
+# `NOPASSWD: ` beside the program path reads like an assignment to the scan. It is a constant,
+# never a value, and the program is not rewritten to suit the scan. Check mode still shows the
+# task as changed.
 - name: Install the look program, root-owned, at its one fixed path
   ansible.builtin.copy:
     src: '{{ host_look_program_src }}'
