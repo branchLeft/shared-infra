@@ -1,0 +1,41 @@
+---
+# Internal to the role, not part of its interface. The unit files name these paths in
+# their own lines (WorkingDirectory, ExecStart, the Condition lines), so a caller that
+# could change them would run a program the units do not name.
+warmup_controller_program_dir: /opt/branchleft/warmup-controller
+warmup_controller_package_dir: /opt/branchleft/warmup-controller/warmup_controller
+warmup_controller_state_dir: /var/lib/branchleft/warmup-controller
+warmup_controller_config_dir: /etc/branchleft/warmup-controller
+warmup_controller_unit_dir: /etc/systemd/system
+
+# The controller is fetched at install time from ghost-platform at one pinned commit, the
+# full 40-character sha, and each module is checked against the digest below. The role
+# holds no copy of the program: ghost-platform is its one home.
+warmup_controller_ghost_commit: 438dd99b918b6342c75ec6571f975951b9657060
+warmup_controller_ghost_raw_base: 'https://raw.githubusercontent.com/branchLeft/ghost-platform/{{ warmup_controller_ghost_commit }}'
+
+warmup_controller_modules:
+  - __init__.py
+  - __main__.py
+  - decide.py
+  - model.py
+  - rules.py
+  - runner.py
+  - shell.py
+  - stages.py
+  - store.py
+
+warmup_controller_module_sha256:
+  __init__.py: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  __main__.py: 47d1df1874d2dcca6943a6e061c0ca77cd52868bb99d11f1e5d49527117b7187
+  decide.py: 87cc78136d8a17284e76c61231f6cb513570ff2eccfb4b952e314ca00f484f34
+  model.py: 9a112da7fae082207404e33f1c45879ba2a02d15945278e2c62fa8d8ca1320f3
+  rules.py: 0688bbf98dd27c055faf23365aacefe5245fa66b4ebbdf47e596713e2bac0409
+  runner.py: 20d68bc7f4539fcae4ce0213ea82aa6a0bf1181dd3f7ee184282d83e089c902c
+  shell.py: 28938007780637f44aa14748b3e72d2b3318decc4796693cfb826e7cbdb75f4e
+  stages.py: d32e502c6a54edf33217c7e480c55d899dde40fff706c53808dceb9979ecf22e
+  store.py: c0a4a0491745f0806dd077148a273bf229013e49d3ee5ec26b3068ba92eb5af8
+
+warmup_controller_units:
+  - warmup-controller.service
+  - warmup-controller.timer

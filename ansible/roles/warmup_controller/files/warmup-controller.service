@@ -1,0 +1,18 @@
+[Unit]
+Description=IP2 warm-up stage controller: one daily decision, then a dead-man's-switch ping
+# Each condition holds the unit inactive, not failed, until the owner has placed the program,
+# the heartbeat config and the day's evidence file. With any one missing nothing runs and no
+# ping is sent, so the switch fires and the owner is told.
+ConditionPathExists=/opt/branchleft/warmup-controller/warmup_controller/__main__.py
+ConditionPathExists=/etc/branchleft/warmup-controller/heartbeat.curlrc
+ConditionPathExists=/var/lib/branchleft/warmup-controller/evidence.json
+
+[Service]
+Type=oneshot
+# Runs from the program directory so that python3 -m finds the package.
+WorkingDirectory=/opt/branchleft/warmup-controller
+ExecStart=/usr/bin/python3 -m warmup_controller --evidence /var/lib/branchleft/warmup-controller/evidence.json --controller-state /var/lib/branchleft/warmup-controller/controller-state.json --published-state /var/lib/branchleft/warmup-controller/published-state.json --ledger /var/lib/branchleft/warmup-controller/ledger.jsonl
+# Runs only when ExecStart exited 0 (decided). A refusal (exit 2) or a ledger fault (exit 3)
+# sends no ping, so the switch goes quiet and fires. The URL is read from a root-only config
+# file, so no secret appears in argv or in this unit.
+ExecStartPost=/usr/bin/curl --fail --silent --show-error --max-time 20 --config /etc/branchleft/warmup-controller/heartbeat.curlrc

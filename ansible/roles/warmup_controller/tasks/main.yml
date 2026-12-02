@@ -1,0 +1,88 @@
+---
+# Directories first, each explicit: root owns the program, the state directory is root's
+# and the config directory is root's and private, because the heartbeat file in it is a
+# secret the owner places.
+- name: Create the program directories
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - '{{ warmup_controller_program_dir }}'
+    - '{{ warmup_controller_package_dir }}'
+    - '{{ warmup_controller_state_dir }}'
+
+- name: Create the config directory, private to root
+  ansible.builtin.file:
+    path: '{{ warmup_controller_config_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+# Fetched as they are at the pinned ghost-platform commit, never copied into the role, and
+# each fetch is checked against its pinned digest. Check mode creates no directory, so the
+# fetches run only for real, as db1_backup_timers does.
+- name: Fetch the controller modules from ghost-platform
+  ansible.builtin.get_url:
+    url: '{{ warmup_controller_ghost_raw_base }}/services/warmup-controller/warmup_controller/{{ item }}'
+    dest: '{{ warmup_controller_package_dir }}/{{ item }}'
+    checksum: 'sha256:{{ warmup_controller_module_sha256[item] }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop: '{{ warmup_controller_modules }}'
+  when: not ansible_check_mode
+
+# Check mode fetches nothing, so the plan would show no module on a fresh host or on a host
+# whose pinned bytes have moved. These tasks report what a real run would fetch, change
+# nothing, and read the host as a real run does (ANS-10).
+- name: Look at each module a real run would fetch
+  ansible.builtin.stat:
+    path: '{{ warmup_controller_package_dir }}/{{ item }}'
+    follow: false
+    checksum_algorithm: sha256
+    get_mime: false
+    get_attributes: false
+  loop: '{{ warmup_controller_modules }}'
+  register: warmup_controller_fetch_stat
+  when: ansible_check_mode
+
+- name: Report each module a real run would fetch
+  ansible.builtin.debug:
+    msg: >-
+      warmup_controller, {{ item.item }}:
+      {{ 'would fetch it, it is not on the host' if not item.stat.exists
+      else ('would fetch it, the bytes on the host are not the pinned ones'
+      if item.stat.checksum != warmup_controller_module_sha256[item.item] else 'on the host with the pinned bytes') }}.
+  loop: '{{ warmup_controller_fetch_stat.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  changed_when: (not item.stat.exists) or item.stat.checksum != warmup_controller_module_sha256[item.item]
+  when: ansible_check_mode
+
+- name: Deliver the service and timer units
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ warmup_controller_unit_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop: '{{ warmup_controller_units }}'
+  notify: Reload systemd manager
+
+# Queued handlers run here, before the timer is enabled, so the enable starts it with the unit
+# file as it now is on disk.
+- name: Load queued unit changes before the timer is enabled
+  ansible.builtin.meta: flush_handlers
+
+# The timer is enabled and started. Its service is held inactive by its own Condition lines
+# until the owner has placed the heartbeat config, the controller and the evidence file, so
+# landing this role changes nothing about what the stage lane does.
+- name: Enable and start the warm-up timer
+  ansible.builtin.systemd_service:
+    name: warmup-controller.timer
+    enabled: true
+    state: started

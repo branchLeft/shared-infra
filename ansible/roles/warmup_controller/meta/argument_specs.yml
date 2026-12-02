@@ -1,0 +1,13 @@
+---
+argument_specs:
+  main:
+    short_description: Deliver the warm-up stage controller and enable its daily timer
+    description: >-
+      Fetches the controller's modules from ghost-platform at one pinned commit, checks each
+      against its pinned digest, and writes them under /opt/branchleft/warmup-controller. Copies
+      the service and timer units into /etc/systemd/system and enables the timer. The timer's
+      service does nothing until the owner has placed the heartbeat config and the day's evidence
+      file: its unit conditions hold it inactive, not failed, until then. No secret is written
+      here.
+    author: branchLeft
+    options: {}

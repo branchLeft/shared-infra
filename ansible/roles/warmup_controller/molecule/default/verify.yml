@@ -1,0 +1,44 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read each module the role fetched
+      ansible.builtin.stat:
+        path: /opt/branchleft/warmup-controller/warmup_controller/{{ item }}
+        checksum_algorithm: sha256
+      loop: '{{ warmup_controller_modules }}'
+      register: warmup_controller_verify_modules
+      vars:
+        warmup_controller_modules:
+          - __init__.py
+          - __main__.py
+          - decide.py
+          - model.py
+          - rules.py
+          - runner.py
+          - shell.py
+          - stages.py
+          - store.py
+
+    - name: Assert each module is on the host with mode 0644 and root's owner
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0644'
+          - item.stat.pw_name == 'root'
+        quiet: true
+      loop: '{{ warmup_controller_verify_modules.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Read the timer unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/warmup-controller.timer
+      register: warmup_controller_verify_timer
+
+    - name: Assert the timer unit is on the host
+      ansible.builtin.assert:
+        that:
+          - warmup_controller_verify_timer.stat.exists
+        success_msg: The warm-up timer unit was delivered.

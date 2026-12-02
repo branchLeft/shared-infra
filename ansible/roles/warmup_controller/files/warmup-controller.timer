@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily IP2 warm-up stage decision, after the UTC day it reads has closed
+
+[Timer]
+# The controller reads the complete UTC days before its own, so it runs after 00:00 UTC.
+OnCalendar=*-*-* 00:20:00 UTC
+Persistent=true
+Unit=warmup-controller.service
+
+[Install]
+WantedBy=timers.target
