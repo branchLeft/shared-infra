@@ -138,13 +138,31 @@ DOCUMENT_PATHS = [
     "hetzner/edge/publicpress/index.html",
 ]
 
+# The never-list paths the owner keeps (Hetzner DNS, mx1 and mail provisioning), and every
+# workflow and action: until repo-level secrets move into environments
+# any workflow can read them, so none is released yet. Each is a file
+# in the repository unless STANDS_FOR_MORE names it.
+NEVER_LIST_PATHS = [
+    "hetzner/dns/zone.json",
+    "hetzner/dns/zonecheck.py",
+    "hetzner/dns/test_zonecheck.py",
+    "mail/provision/provision_mailboxes.py",
+    "mail/provision/provision_sending_domain.py",
+    "mail/provision/test_check_dkim_signature_scope.py",
+    "ansible/playbooks/mx1.yml",
+    "ansible/trust/mx1.yml",
+    "ansible/owner_vars/mx1.yml",
+    ".github/workflows/ansible-offline.yml",
+    ".github/workflows/ghost-pin-lag.yml",
+    ".github/workflows/a_new_workflow.yml",
+    ".github/actions/a_new_action/action.yml",
+]
+
 # Paths released to agents: the owner has extended trust here, and the gated apply still stands
 # between a merge and a host. Each is a file in the repository.
 RELEASED_PATHS = [
     ".github/dependabot.yml",
     ".github/workflows/ci.md",
-    ".github/workflows/ansible-offline.yml",
-    ".github/workflows/ghost-pin-lag.yml",
     "sites.ts",
     "hetzner/edge/render.ts",
     "hetzner/edge/render.test.ts",
@@ -154,12 +172,12 @@ RELEASED_PATHS = [
     "hetzner/estate.ts",
     "hetzner/Pulumi.production.yaml",
     "hetzner/package.json",
-    "hetzner/dns/zone.json",
     "hetzner-host/firewalls.ts",
     "hetzner-host/cloudInit.test.ts",
     "ovh/copy2/stack.ts",
-    "mail/provision/provision_mailboxes.py",
-    "ansible/playbooks/mx1.yml",
+    "mail/index.ts",
+    "hetzner/dns/zonecheck.md",
+    "mail/provision/configure_stalwart.md",
     "ansible/playbooks/edge1.yml",
     "ansible/inventories/production/hosts.yml",
     "ansible/owner_vars/edge1.yml",
@@ -175,7 +193,6 @@ RELEASED_PATHS = [
     "hetzner/provision/branchleft_promote.py",
     "hetzner/control-plane/stack/postgres/pg_hba.conf",
     "hetzner/estate.test.ts",
-    "hetzner/dns/zonecheck.py",
     "hetzner/scripts/probe-object-storage.py",
     "hetzner/scripts/check-address-plan-drift.py",
     "ansible/checks/test_edge_single_home.py",
@@ -193,6 +210,10 @@ STANDS_FOR_MORE = {
     # Named by the standards template; a repository that has no floors or ignore file yet has none.
     "tools/floors.tsv",
     ".standardsignore",
+    # Named to be owned before the file exists.
+    "ansible/owner_vars/mx1.yml",
+    ".github/workflows/a_new_workflow.yml",
+    ".github/actions/a_new_action/action.yml",
 }
 
 
@@ -285,6 +306,19 @@ class CodeownersTests(unittest.TestCase):
     def test_the_guardrail_files_are_owned_by_the_owner(self) -> None:
         self.assert_owned(GUARDRAIL_PATHS)
 
+    def test_the_never_list_paths_and_every_workflow_are_owned_by_the_owner(self) -> None:
+        self.assert_owned(NEVER_LIST_PATHS)
+
+    def test_the_documents_beside_the_never_list_paths_stay_released(self) -> None:
+        # A directory line owns its documents too; the *.md release after it takes them back.
+        self.assert_unowned(
+            [
+                ".github/workflows/ci.md",
+                "hetzner/dns/zonecheck.md",
+                "mail/provision/configure_stalwart.md",
+            ]
+        )
+
     def test_the_human_facing_documents_are_owned_by_the_owner(self) -> None:
         self.assert_owned(DOCUMENT_PATHS)
 
@@ -314,7 +348,6 @@ class CodeownersTests(unittest.TestCase):
                 "ansible/roles/a_new_role/tasks/main.yml",
                 "ansible/roles/a_new_role/library/a_new_module.py",
                 "mail/a_new_program.py",
-                ".github/workflows/a_new_workflow.yml",
             ]
         )
 

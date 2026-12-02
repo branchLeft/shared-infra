@@ -2,12 +2,19 @@
 # App's approval and green CI, and a host change that merges still reaches a host only through the
 # gated apply. The owner has extended trust to agents on the edge, Caddy, firewall, mail host,
 # Ansible roles and playbooks, inventories, Pulumi programs, hetzner/ and ovh/ code, ssh and sudoers
-# roles, and secrets handling code, so none of those is listed.
+# roles, and secrets handling code, so none of those is listed, except the never-list paths below
+# (Hetzner DNS, mx1 and mail provisioning), which are the owner's. Credential reach is not a
+# guardrail (owner ruling 1 Dec): the Pulumi programs, mail/index.ts and the like, the Ansible
+# loader directories, ansible.cfg and the rest of the loaded code stay released.
 #   (a) Guardrails: a path whose silent weakening would stop an agent guardrail or a required check
 #       protecting us: this file and its proof (ansible/checks/test_codeowners.py and
-#       codeowners_match.py), CLAUDE.md, .claude/, the workflows that enforce a required check or
-#       gate a deploy, hold a secret or grant a write permission, and the actions they call (named
-#       below, and docs-lint and standards by the standards lines), the gate scripts and tests
+#       codeowners_match.py), CLAUDE.md, .claude/, every workflow and action (a directory line
+#       each: interim, because repo-level secrets are readable by any workflow until they move into
+#       environments; the lines that name a workflow stay so that
+#       removing the directory line then releases only the workflows that attach no environment),
+#       the never-list paths (hetzner/dns/, mail/provision/, the mx1 playbook and its variables;
+#       the mx1 host has no owner_vars file, and ansible/trust/mx1.yml is under ansible/trust/),
+#       the gate scripts and tests
 #       those checks run (ansible/checks/, ansible/harness/, scripts/ and the named
 #       hetzner/scripts checks), the
 #       apply-gate allowlists (ansible/checks/host_roles/, ansible/trust/, the signer include), the
@@ -24,6 +31,7 @@
 /.ansible-lint                                               @branchLeft/branchleft-admin
 /.github/actions/                                            @branchLeft/branchleft-admin
 /.github/scripts/                                            @branchLeft/branchleft-admin
+/.github/workflows/                                           @branchLeft/branchleft-admin
 /.github/workflows/ansible-delivery.yml                      @branchLeft/branchleft-admin
 /.github/workflows/ansible-drift-check.yml                   @branchLeft/branchleft-admin
 /.github/workflows/ansible-environment-probe.yml             @branchLeft/branchleft-admin
@@ -45,7 +53,9 @@
 /.yamllint                                                   @branchLeft/branchleft-admin
 /ansible/checks/                                             @branchLeft/branchleft-admin
 /ansible/harness/                                            @branchLeft/branchleft-admin
+/ansible/owner_vars/mx1.yml                                  @branchLeft/branchleft-admin
 /ansible/playbooks/includes/require_signers.yml              @branchLeft/branchleft-admin
+/ansible/playbooks/mx1.yml                                  @branchLeft/branchleft-admin
 /ansible/pyproject.toml                                      @branchLeft/branchleft-admin
 /ansible/roles/deploy_verifier/files/trusted_root.jsonl      @branchLeft/branchleft-admin
 /ansible/roles/status_page/tests/unit/test_status_page_drop_guard.py @branchLeft/branchleft-admin
@@ -54,6 +64,7 @@
 /ansible/tools/test_host_look.py                             @branchLeft/branchleft-admin
 /ansible/trust/                                              @branchLeft/branchleft-admin
 /hetzner/*.guard.test.ts                                     @branchLeft/branchleft-admin
+/hetzner/dns/                                                @branchLeft/branchleft-admin
 /hetzner/projectGuard.test.ts                                @branchLeft/branchleft-admin
 /hetzner/projectGuard.ts                                     @branchLeft/branchleft-admin
 /hetzner/provision/stack_keys_check.py                       @branchLeft/branchleft-admin
@@ -67,6 +78,7 @@
 /hetzner/scripts/test_check_crowdsec_hub_pin.py              @branchLeft/branchleft-admin
 /hetzner/scripts/test_check_hetzner_*                        @branchLeft/branchleft-admin
 /hetzner/scripts/test_proof_harness.py                       @branchLeft/branchleft-admin
+/mail/provision/                                             @branchLeft/branchleft-admin
 /ovh/copy2/configGuard*                                      @branchLeft/branchleft-admin
 /ovh/copy2/projectGuard*                                     @branchLeft/branchleft-admin
 /scripts/                                                    @branchLeft/branchleft-admin
@@ -74,8 +86,9 @@
 branchleft-verify-image*                                     @branchLeft/branchleft-admin
 test_branchleft_verify_image.py                              @branchLeft/branchleft-admin
 
-# Released, with no owner: documents, the workflows that hold no secret and no write permission
-# (the offline render, the ghost pin lag), the Dependabot settings, and the checks that guard no
+# Released, with no owner: documents (those under the never-list directories and the workflows
+# directory included, taken back by *.md), the Dependabot settings (.github/dependabot.yml, no
+# line, so no owner), and the checks that guard no
 # gate: the agreement tests and probes in ansible/checks/ run in the required lint's checks and
 # slow legs, but they hold a host role or a stack to its siblings and do not judge a merge or a
 # deploy.
