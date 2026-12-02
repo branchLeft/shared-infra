@@ -3,13 +3,17 @@ name: Ansible drift check
 # The nightly check that the Ansible hosts still match the default branch. It calls the
 # check-only reusable workflow of branchLeft/github-workflows at an exact tag. That workflow
 # asks each host in check mode what an apply would change, goes red on drift or on a refusal,
-# and opens or comments on one issue. It applies nothing: this caller passes no apply key and
-# names no environment.
+# and opens or comments on one issue. It applies nothing: this caller passes no apply key, and
+# its one environment, ansible-plan, has no reviewer.
 #
-# The tag is an exact vMAJOR.MINOR.PATCH (CI-5, checked by test_drift_caller.py). The ten
-# secrets are repository secrets, named one by one: `secrets: inherit` would pass all. The
-# second jump hop (SSH_JUMP2_HOST, SSH_JUMP2_KEY, ANSIBLE_JUMP2_HOSTS) is all three or none. The
-# push list, ANSIBLE_PUSH_HOSTS, is optional: empty means every host is pulled.
+# The tag is an exact vMAJOR.MINOR.PATCH (CI-5, checked by test_drift_caller.py). The call
+# passes no secret: the ten secrets the check reads (SSH_HOSTS, SSH_KNOWN_HOSTS, SSH_CHECK_KEY,
+# SSH_HOST_CHECK_KEYS, SSH_PUSH_HOSTS, SSH_JUMP_HOST, SSH_JUMP_KEY, SSH_JUMP2_HOST, SSH_JUMP2_KEY,
+# SSH_JUMP2_HOSTS) are secrets of the ansible-plan environment, which the drift job of the
+# reusable workflow runs in. The environment has deployment branches limited to main, so a job on
+# any other branch cannot read them. The second jump hop (SSH_JUMP2_HOST, SSH_JUMP2_KEY,
+# SSH_JUMP2_HOSTS) is all three or none. The push list, SSH_PUSH_HOSTS, is optional: empty means
+# every host is pulled. The same environment holds the plan job's secrets of ansible-delivery.yml.
 # The job grants actions: read to the drift job and issues: write to the alert job, and
 # contents: read, which the reusable workflow's own top-level permission also carries.
 
@@ -25,18 +29,8 @@ permissions:
 
 jobs:
   drift-check:
-    uses: branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@v1.2.2
+    uses: branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@v1.4.0
     with:
+      environment: ansible-plan
       host-label: ansible-estate
       push-playbook: ansible/playbooks/demo1.yml
-    secrets:
-      ssh_hosts: ${{ secrets.ANSIBLE_HOSTS }}
-      ssh_known_hosts: ${{ secrets.ANSIBLE_KNOWN_HOSTS }}
-      ssh_check_key: ${{ secrets.ANSIBLE_CHECK_KEY }}
-      ssh_host_check_keys: ${{ secrets.ANSIBLE_HOST_CHECK_KEYS }}
-      ssh_push_hosts: ${{ secrets.ANSIBLE_PUSH_HOSTS }}
-      ssh_jump_host: ${{ secrets.SSH_JUMP_HOST }}
-      ssh_jump_key: ${{ secrets.SSH_JUMP_KEY }}
-      ssh_jump2_host: ${{ secrets.SSH_JUMP2_HOST }}
-      ssh_jump2_key: ${{ secrets.SSH_JUMP2_KEY }}
-      ssh_jump2_hosts: ${{ secrets.ANSIBLE_JUMP2_HOSTS }}
