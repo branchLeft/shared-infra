@@ -26,12 +26,20 @@ class BrokerPathsError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message; always raises BrokerPathsError carrying it."""
+    """Stop the check with a message; always raises BrokerPathsError carrying it.
+
+    Raises:
+        BrokerPathsError: always, carrying the message.
+    """
     raise BrokerPathsError(message)
 
 
 def yaml_of(path: Path) -> object:
-    """Return the parsed YAML of a file; raises BrokerPathsError when it is not readable YAML."""
+    """Return the parsed YAML of a file; raises BrokerPathsError when it is not readable YAML.
+
+    Raises:
+        BrokerPathsError: when the file cannot be read as YAML.
+    """
     document, problem = load_yaml(path)
     if problem is not None:
         raise BrokerPathsError(problem)
@@ -39,7 +47,11 @@ def yaml_of(path: Path) -> object:
 
 
 def mapping_of(value: object) -> dict[str, object]:
-    """Return a YAML mapping; raises BrokerPathsError when the value is not one."""
+    """Return a YAML mapping; raises BrokerPathsError when the value is not one.
+
+    Raises:
+        BrokerPathsError: when the value is not a mapping.
+    """
     if not isinstance(value, dict):
         refuse("expected a YAML mapping")
     return cast("dict[str, object]", value)

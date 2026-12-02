@@ -182,6 +182,9 @@ def read_jobs(api: Api, run_id: int) -> list[object]:
     """Return every job of the latest attempt of a run, across pages.
 
     See delivery_select.comments.md, block 4.
+
+    Raises:
+        SelectionError: the answer is not the list of jobs GitHub documents, or is too long to read.
     """
     jobs: list[object] = []
     for page in range(1, MAX_PAGES + 1):
@@ -209,6 +212,9 @@ def run_tested(api: Api, sha: str) -> bool:
     """Return whether a delivery run of ``sha`` finished its lint and shards green.
 
     See delivery_select.comments.md, block 5.
+
+    Raises:
+        SelectionError: a run list or a job list cannot be read.
     """
     answer = as_mapping(
         api("actions/workflows/ansible-delivery.yml/runs", {"head_sha": sha, "per_page": "30"})
@@ -235,6 +241,9 @@ def tested_base(api: Api, history: Sequence[str]) -> str | None:
     """Return the first commit of ``history`` whose delivery checks passed, else None.
 
     See delivery_select.comments.md, block 6.
+
+    Raises:
+        SelectionError: a run list or a job list cannot be read.
     """
     for sha in history[:MAX_WALK]:
         if is_commit(sha) and run_tested(api, sha):
@@ -246,6 +255,9 @@ def git(root: Path, *args: str) -> bytes:
     """Return the standard output of one git command in ``root``.
 
     See delivery_select.comments.md, block 7.
+
+    Raises:
+        SelectionError: git exits with an error.
     """
     done = subprocess.run(  # noqa: S603
         ["git", "-C", str(root), *args],  # noqa: S607
@@ -290,6 +302,9 @@ def history_of(root: Path, before: str) -> list[str]:
     """Return ``before`` and its first-parent ancestors, newest first, up to the walk limit.
 
     See delivery_select.comments.md, block 8.
+
+    Raises:
+        SelectionError: ``before`` is not a commit this checkout holds.
     """
     if not is_commit(before):
         message = "the previous tip is not a commit id"
@@ -302,6 +317,9 @@ def changed_since(root: Path, base: str, sha: str) -> list[str]:
     """Return the files that differ between two commits, renames shown as a delete and an add.
 
     See delivery_select.comments.md, block 9.
+
+    Raises:
+        SelectionError: git cannot diff the two commits.
     """
     raw = git(root, "diff", "--name-only", "-z", "--no-renames", base, sha)
     return [name for name in raw.decode("utf-8").split("\0") if name]
@@ -311,6 +329,9 @@ def listed_shards(root: Path) -> list[dict[str, str]]:
     """Return the shards of the tree, listed by the program the workflows run.
 
     See delivery_select.comments.md, block 10.
+
+    Raises:
+        SelectionError: the list is empty or malformed.
     """
     done = subprocess.run(  # noqa: S603
         [sys.executable, str(root / "ansible" / "harness" / "list_shards.py")],

@@ -63,6 +63,9 @@ def load_program(path: Path = PROGRAM) -> ModuleType:
     """Import the slot program from its file, without putting its directory on the path.
 
     See test_deploy_slot_keys_single_home.comments.md, block 3.
+
+    Raises:
+        ImportError: the file cannot be loaded as a module.
     """
     spec = importlib.util.spec_from_file_location("slot_program_under_check", path)
     if spec is None or spec.loader is None:

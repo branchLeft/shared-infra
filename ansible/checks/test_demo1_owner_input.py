@@ -21,6 +21,9 @@ def _mapping(value: object) -> dict[str, object]:
     """Return a YAML mapping as a dict, or fail the test when it is not one.
 
     See test_demo1_owner_input.comments.md, block 2.
+
+    Raises:
+        TypeError: the value is not a mapping.
     """
     if not isinstance(value, dict):
         message = f"expected a mapping, got {type(value).__name__}"
@@ -32,6 +35,9 @@ def _names(value: object) -> dict[str, list[str]]:
     """Return a host-to-names mapping of the loader, with each name list as strings.
 
     See test_demo1_owner_input.comments.md, block 3.
+
+    Raises:
+        TypeError: a host's value is not a list.
     """
     found: dict[str, list[str]] = {}
     for host, names in _mapping(value).items():
@@ -50,6 +56,9 @@ def _play_roles(path: Path) -> list[object]:
     """Return the roles of a host playbook's one play.
 
     See test_demo1_owner_input.comments.md, block 4.
+
+    Raises:
+        TypeError: the playbook holds no play.
     """
     plays = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(plays, list) or not plays:

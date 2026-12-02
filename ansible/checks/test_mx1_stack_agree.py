@@ -60,12 +60,20 @@ class Mx1AgreeError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message, always by raising Mx1AgreeError."""
+    """Stop the check with a message, always by raising Mx1AgreeError.
+
+    Raises:
+        Mx1AgreeError: always, carrying the message.
+    """
     raise Mx1AgreeError(message)
 
 
 def yaml_of(path: Path) -> object:
-    """Return the parsed YAML of a file; raises Mx1AgreeError when it cannot be read as YAML."""
+    """Return the parsed YAML of a file; raises Mx1AgreeError when it cannot be read as YAML.
+
+    Raises:
+        Mx1AgreeError: when the file cannot be read as YAML.
+    """
     document, problem = load_yaml(path)
     if problem is not None:
         raise Mx1AgreeError(problem)
@@ -73,14 +81,22 @@ def yaml_of(path: Path) -> object:
 
 
 def mapping_of(value: object) -> dict[str, object]:
-    """Return a YAML mapping; raises Mx1AgreeError when the value is not a mapping."""
+    """Return a YAML mapping; raises Mx1AgreeError when the value is not a mapping.
+
+    Raises:
+        Mx1AgreeError: when the value is not a mapping.
+    """
     if not isinstance(value, dict):
         refuse("expected a YAML mapping")
     return cast("dict[str, object]", value)
 
 
 def list_of(value: object) -> list[object]:
-    """Return a YAML list; raises Mx1AgreeError when the value is not a list."""
+    """Return a YAML list; raises Mx1AgreeError when the value is not a list.
+
+    Raises:
+        Mx1AgreeError: when the value is not a list.
+    """
     if not isinstance(value, list):
         refuse("expected a YAML list")
     return cast("list[object]", value)
@@ -115,7 +131,11 @@ def load_module(name: str, path: Path) -> types.ModuleType:
 
 
 def json_of(path: Path) -> dict[str, object]:
-    """Return the parsed JSON object of a file; raises Mx1AgreeError if it is not one."""
+    """Return the parsed JSON object of a file; raises Mx1AgreeError if it is not one.
+
+    Raises:
+        Mx1AgreeError: when the file cannot be read as a JSON object.
+    """
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

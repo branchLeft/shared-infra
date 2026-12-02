@@ -64,6 +64,9 @@ def _load_module(root: Path) -> types.ModuleType:
     """Import the role's module from the tree under root, as a new module each time.
 
     See test_ci_jump_pins.comments.md, block 2.
+
+    Raises:
+        ImportError: when the file cannot be loaded as a module.
     """
     name = f"ci_jump_pins_{len(sys.modules)}"
     spec = importlib.util.spec_from_file_location(name, root / MODULE)

@@ -115,6 +115,9 @@ def failing(path: str, fields: dict[str, str]) -> object:
     """Stand in for GitHub when it cannot be reached.
 
     See test_delivery_select.comments.md, block 2.
+
+    Raises:
+        SelectionError: always.
     """
     message = f"gh api {path} failed {fields}"
     raise delivery_select.SelectionError(message)
@@ -220,6 +223,9 @@ class SabotageTest(unittest.TestCase):
         """The guard: a role change must select that role.
 
         See test_delivery_select.comments.md, block 3.
+
+        Raises:
+            AssertionError: the role change selected nothing.
         """
         shards = real_shards()
         selection = delivery_select.choose([ROLE_FILE], shards, ROOT)

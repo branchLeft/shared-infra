@@ -158,6 +158,9 @@ def _assert_refuses(case: dict[str, object], drop: str | None = None) -> bool:
     """Return whether the role's ignoreip assert would refuse, evaluated by Ansible's templar.
 
     See test_host_baseline_matches_scripts.comments.md, block 2.
+
+    Raises:
+        AssertionError: the task file holds no ignoreip assert, or more than one.
     """
     defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text(encoding="utf-8"))
     variables = {**defaults, **case}

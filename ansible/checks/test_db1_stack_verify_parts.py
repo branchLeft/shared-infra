@@ -22,6 +22,9 @@ def listed_parts() -> list[str]:
     """Return the names in verify_parts, in verify.yml.
 
     See test_db1_stack_verify_parts.comments.md, block 2.
+
+    Raises:
+        VerifyPartsError: verify.yml has no verify_parts list.
     """
     text = VERIFY.read_text(encoding="utf-8")
     block = re.search(r"^ {4}verify_parts:\n((?: {6}- \S+\n)+)", text, re.MULTILINE)

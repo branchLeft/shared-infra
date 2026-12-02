@@ -36,6 +36,9 @@ def real_shards() -> list[dict[str, str]]:
     """Return the shards of the real tree, listed by the program the workflow runs.
 
     See test_ci_select.comments.md, block 2.
+
+    Raises:
+        AssertionError: list_shards.py cannot be loaded.
     """
     spec = importlib.util.spec_from_file_location("list_shards_under_test", LIST_SHARDS)
     if spec is None or spec.loader is None:

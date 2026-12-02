@@ -203,6 +203,9 @@ def merge_variables(*sources: tuple[str, dict[str, object]]) -> dict[str, object
     """Merge variable files that must not overlap.
 
     Ansible would let one outrank another; this role's files set different names, so a repeat is refused, not resolved. Raises BootstrapError if a name is set in two files.
+
+    Raises:
+        BootstrapError: A name is set in two files.
     """
     merged: dict[str, object] = {}
     owner: dict[str, str] = {}
@@ -272,6 +275,9 @@ def source_of(expression: object, variables: Mapping[str, object]) -> dict[str, 
     """Return what the role merges into the configuration to name the host's source.
 
     Only the role's own expression is read: a host in the bundle list gets a ``source`` key, which ``check_config`` refuses. Raises BootstrapError if the expression is not the role's, or the bundle list is not a list of names.
+
+    Raises:
+        BootstrapError: The expression is not the role's, or the bundle list is not a list of names.
     """
     if expression != SOURCE_EXPRESSION:
         message = f"{SOURCE_VARIABLE} is not the expression this tool reads"
@@ -287,6 +293,9 @@ def fill(key: str, value: object, variables: Mapping[str, object]) -> object:
     """Return a variable's value with the plain ``{{ name }}`` references inside it filled.
 
     Follows references up to FILL_DEPTH, since a value may name a variable that names another; other templates are refused, not passed on. Raises BootstrapError if a reference names no variable or a template remains.
+
+    Raises:
+        BootstrapError: A reference names no variable, or a template remains after filling.
     """
     if isinstance(value, list):
         return [fill(key, item, variables) for item in value]
@@ -385,6 +394,9 @@ def check_playbook(playbook_text: str) -> None:
     """Refuse an edge1 playbook that does not load the variable files this tool reads.
 
     Each file must be named by exactly its current entry, and one play must set ``enrolled_host`` to the host's name. Raises BootstrapError if no play does.
+
+    Raises:
+        BootstrapError: The playbook has no play that loads them as that host.
     """
     plays = sequence(parse_yaml(playbook_text, PLAYBOOK_PATH), PLAYBOOK_PATH)
     for play in plays:
@@ -424,6 +436,9 @@ def main_tip(repo: Path) -> str:
     """Fetch ``main`` from ``origin`` afresh and return the commit it points at.
 
     A stale remote-tracking branch must not stand in for the real one, so the remote is asked each time. Raises BootstrapError if the fetch fails.
+
+    Raises:
+        BootstrapError: The fetch fails, so there is no main to bind a pin to.
     """
     git(repo, "fetch", "--quiet", REMOTE, f"refs/heads/{MAIN_BRANCH}")
     tip = git(repo, "rev-parse", "FETCH_HEAD").stdout.decode().strip()
@@ -437,6 +452,9 @@ def refuse_shallow(repo: Path) -> None:
     """Refuse a repository that does not hold the whole history.
 
     In a shallow clone every file's last commit reads as HEAD, so every pin would be the tip and the stale-pin check would pass vacuously. Raises BootstrapError unless git plainly answers ``false``.
+
+    Raises:
+        BootstrapError: The repository is shallow, or git does not say that it is not.
     """
     answer = git(repo, "rev-parse", "--is-shallow-repository").stdout.decode().strip()
     if answer != "false":
@@ -451,6 +469,9 @@ def checked_out_tip(repo: Path, rule: str) -> str:
     """Return the freshly fetched tip of ``main``, which the repository must have checked out.
 
     Pins and rendered files come from HEAD, so they are main's only when HEAD is main's tip. Raises BootstrapError if the repository is shallow, the fetch fails, or HEAD is not that tip.
+
+    Raises:
+        BootstrapError: The repository is shallow, the fetch fails, or HEAD is not that tip.
     """
     refuse_shallow(repo)
     tip = main_tip(repo)

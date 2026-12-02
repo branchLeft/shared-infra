@@ -88,6 +88,9 @@ def _render(variables: dict[str, object], name: str, **extra: object) -> str:
     """One variable of the role's vars, with the names it holds filled in from the same file.
 
     See test_ci_step_login_pins.comments.md, block 2.
+
+    Raises:
+        TypeError: the variable is not text.
     """
     value = variables[name]
     if not isinstance(value, str):

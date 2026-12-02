@@ -88,6 +88,9 @@ def refuse(message: str) -> NoReturn:
     """Stop the check with a message.
 
     See test_demo1_no_github_fetch.comments.md, block 2.
+
+    Raises:
+        DemoFetchError: always, carrying the message.
     """
     raise DemoFetchError(message)
 
@@ -271,6 +274,9 @@ def playbook_roles(root: Path) -> list[str]:
     """Return the names of the roles the demo1 playbook applies.
 
     See test_demo1_no_github_fetch.comments.md, block 5.
+
+    Raises:
+        DemoFetchError: when the playbook is not one play with a role list.
     """
     document, problem = load_yaml(root / PLAYBOOK)
     if problem is not None:
@@ -298,6 +304,9 @@ def pinned_files(root: Path, role: str) -> dict[str, str]:
     """Return the path and sha256 of each file the role pins.
 
     See test_demo1_no_github_fetch.comments.md, block 6.
+
+    Raises:
+        DemoFetchError: when the role's defaults do not hold a list of path and sha256 pairs.
     """
     document, problem = load_yaml(root / ROLES / role / "defaults" / "main.yml")
     if problem is not None:
@@ -339,6 +348,9 @@ def include_order(root: Path, role: str) -> list[str]:
     """Return the tasks files a role's main.yml includes, in order.
 
     See test_demo1_no_github_fetch.comments.md, block 7.
+
+    Raises:
+        DemoFetchError: when main.yml is not a list of tasks.
     """
     document, problem = load_yaml(root / ROLES / role / "tasks" / "main.yml")
     if problem is not None:
@@ -388,6 +400,9 @@ def get_url_findings_after(relative: str, edit: Callable[[str], str]) -> list[st
     """Edit one file of a copy of broker_deploy and return the get_url findings that result.
 
     See test_demo1_no_github_fetch.comments.md, block 8.
+
+    Raises:
+        DemoFetchError: when the edit changes nothing, so the case would prove nothing.
     """
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp)

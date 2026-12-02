@@ -326,8 +326,7 @@ services:
         read_only: true
       - type: bind
         source: {self.records}
-        target: /records
-""",
+        target: /records""",
             encoding="utf-8",
         )
 

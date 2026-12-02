@@ -33,6 +33,9 @@ def read_list(path: Path = LIST_FILE) -> list[str]:
     """Return the blocking shard ids in the file, in file order.
 
     See blocking_shards.comments.md, block 2.
+
+    Raises:
+        ListError: The file is missing, is not JSON, or does not hold exactly one key.
     """
     try:
         document: object = json.loads(path.read_text(encoding="utf-8"))
@@ -64,6 +67,9 @@ def parse_matrix(text: str) -> list[dict[str, str]]:
     """Return the entries of a matrix document ({"include": [...]}).
 
     See blocking_shards.comments.md, block 3.
+
+    Raises:
+        ListError: The text is not a matrix of string-valued entries.
     """
     try:
         document: object = json.loads(text)
@@ -104,6 +110,9 @@ def selected_from(selection: str) -> list[dict[str, str]]:
     """Return the shards ci_select.py chose, from the output lines it printed.
 
     See blocking_shards.comments.md, block 4.
+
+    Raises:
+        ListError: The output has no ``matrix=`` line.
     """
     for line in selection.splitlines():
         if line.startswith("matrix="):

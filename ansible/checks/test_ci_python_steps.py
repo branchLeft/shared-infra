@@ -27,6 +27,9 @@ def selector_pattern() -> re.Pattern[str]:
     """Return the pattern the workflow's role program step greps each pyproject.toml for.
 
     See test_ci_python_steps.comments.md, block 2.
+
+    Raises:
+        AssertionError: The workflow has no such step.
     """
     selector = SELECTOR.search(WORKFLOW)
     if selector is None:

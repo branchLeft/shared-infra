@@ -49,7 +49,11 @@ class Target:
 
 
 def load_vars(role: Path = ROLE) -> dict[str, object]:
-    """Return the top-level mapping of `vars/main.yml`; raise RoleVarsError if it is not one."""
+    """Return the top-level mapping of `vars/main.yml`; raise RoleVarsError if it is not one.
+
+    Raises:
+        RoleVarsError: the file is not a mapping.
+    """
     document: object = YAML(typ="safe").load((role / "vars" / "main.yml").read_text("utf-8"))
     if not isinstance(document, dict):
         message = "vars/main.yml is not a mapping"
@@ -79,7 +83,11 @@ def _text(entry: dict[object, object], key: str, variables: dict[str, object]) -
 
 
 def targets(variables: dict[str, object]) -> list[Target]:
-    """Return every target of the three lists, path resolved; raise RoleVarsError on a bad shape."""
+    """Return every target of the three lists, path resolved; raise RoleVarsError on a bad shape.
+
+    Raises:
+        RoleVarsError: a list or an entry of it is not the shape the role declares.
+    """
     found: list[Target] = []
     for group in TARGET_LISTS:
         entries = variables.get(group)
@@ -109,6 +117,9 @@ def file_targets_for_class(variables: dict[str, object], host_class: str) -> lis
     """Return the file targets a host of ``host_class`` gets, in the role's list order.
 
     Class app also gets the policy program and unit. Raises RoleVarsError for an unknown class.
+
+    Raises:
+        RoleVarsError: the class is not one the role takes.
     """
     if host_class not in HOST_CLASSES:
         message = f"{host_class!r} is not a host class the role takes"

@@ -33,6 +33,9 @@ def refuse(message: str) -> NoReturn:
     """Stop the check with a message.
 
     See check_vendored_ghost_platform.comments.md, block 2.
+
+    Raises:
+        VendoredCheckError: always, carrying the message.
     """
     raise VendoredCheckError(message)
 
@@ -41,6 +44,9 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
     """Run git in ``repo`` and return the completed process, whatever its status.
 
     See check_vendored_ghost_platform.comments.md, block 3.
+
+    Raises:
+        VendoredCheckError: git cannot be run or does not finish.
     """
     try:
         return subprocess.run(  # noqa: S603 - fixed program, arguments are not shell-parsed
@@ -62,6 +68,9 @@ def read_pin(role_dir: Path, role: str) -> str:
     """Return the commit ``<role>_source_sha`` names in the role's defaults.
 
     See check_vendored_ghost_platform.comments.md, block 4.
+
+    Raises:
+        VendoredCheckError: the defaults are missing or do not hold exactly one 40-hex pin.
     """
     path = role_dir / "defaults" / "main.yml"
     try:
@@ -111,6 +120,9 @@ def fetch_commit(sha: str, url: str, into: Path) -> Path:
     """Fetch the one commit ``sha`` from ``url`` into a new repository in ``into`` and return it.
 
     See check_vendored_ghost_platform.comments.md, block 5.
+
+    Raises:
+        VendoredCheckError: the commit cannot be fetched.
     """
     into.mkdir(parents=True, exist_ok=True)
     for args in (("init", "--quiet"), ("fetch", "--quiet", "--depth", "1", url, sha)):
@@ -141,6 +153,9 @@ def parse_upstream(values: Sequence[str]) -> dict[str, Path]:
     """Parse ``ROLE=DIR`` arguments.
 
     See check_vendored_ghost_platform.comments.md, block 6.
+
+    Raises:
+        VendoredCheckError: an argument is not ROLE=DIR for one of the two roles.
     """
     parsed: dict[str, Path] = {}
     for value in values:

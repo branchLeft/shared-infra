@@ -46,7 +46,11 @@ def all_modules(directory: Path = CHECKS) -> list[str]:
 
 
 def modules_of(part: str, directory: Path = CHECKS) -> list[str]:
-    """The test module file names that `part` runs; raises ValueError for a part not in PARTS."""
+    """The test module file names that `part` runs; raises ValueError for a part not in PARTS.
+
+    Raises:
+        ValueError: `part` is not one of PARTS.
+    """
     if part not in PARTS:
         message = f"part must be one of {PARTS}, not {part!r}"
         raise ValueError(message)

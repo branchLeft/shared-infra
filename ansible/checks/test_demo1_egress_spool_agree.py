@@ -59,6 +59,9 @@ def refuse(message: str) -> NoReturn:
     """Stop the check with a message.
 
     See test_demo1_egress_spool_agree.comments.md, block 2.
+
+    Raises:
+        SpoolAgreeError: always, carrying the message.
     """
     raise SpoolAgreeError(message)
 
@@ -67,6 +70,9 @@ def yaml_of(path: Path) -> object:
     """Return the parsed YAML of a file.
 
     See test_demo1_egress_spool_agree.comments.md, block 3.
+
+    Raises:
+        SpoolAgreeError: when the file cannot be read as YAML.
     """
     document, problem = load_yaml(path)
     if problem is not None:
@@ -78,6 +84,9 @@ def mapping_of(value: object) -> dict[str, object]:
     """Return a YAML mapping.
 
     See test_demo1_egress_spool_agree.comments.md, block 4.
+
+    Raises:
+        SpoolAgreeError: when the value is not a mapping.
     """
     if not isinstance(value, dict):
         refuse("expected a YAML mapping")
@@ -110,6 +119,9 @@ def slot_names(build_defaults: dict[str, object]) -> list[str]:
     """Return the slot names demo1_build defaults to.
 
     See test_demo1_egress_spool_agree.comments.md, block 6.
+
+    Raises:
+        SpoolAgreeError: when the default is not a list of bare digit strings.
     """
     expression = str(build_defaults["demo1_build_slot_names"])
     found = SLOT_NAMES.search(expression)
@@ -125,6 +137,9 @@ def playbook_roles(root: Path = ROOT) -> list[str]:
     """Return the names of the roles demo1's playbook applies, in order.
 
     See test_demo1_egress_spool_agree.comments.md, block 7.
+
+    Raises:
+        SpoolAgreeError: when the playbook is not one play with a role list.
     """
     document = yaml_of(root / PLAYBOOK.relative_to(ROOT))
     plays = document if isinstance(document, list) else []
@@ -140,6 +155,9 @@ def facts(root: Path = ROOT) -> dict[str, object]:
     """Read every fact the roles and the playbook state about the spool and the egress policy.
 
     See test_demo1_egress_spool_agree.comments.md, block 8.
+
+    Raises:
+        SpoolAgreeError: when a file the check reads is not in the expected shape.
     """
     roles = root / ROLES.relative_to(ROOT)
     spool_vars = mapping_of(yaml_of(roles / ROLE / "vars" / "main.yml"))

@@ -62,6 +62,9 @@ def pinned_pip() -> str:
     """Return the pip version that pip-requirements.txt pins, the one this oracle was written for.
 
     See test_lock_reader_parity.comments.md, block 1.
+
+    Raises:
+        OracleUnavailable: The file is not exactly one pip pin.
     """
     version, findings = check_pins.read_pip_pin(PIP_PIN)
     if version is None:
@@ -74,6 +77,10 @@ def load_oracle() -> ModuleType:
     """Return pip's req_file module, after checking that it is the pinned pip.
 
     See test_lock_reader_parity.comments.md, block 2.
+
+    Raises:
+        OracleUnavailable: The pip is not the pinned one, or the module, or a function this
+            file calls in it, is not there.
     """
     pinned = pinned_pip()
     try:

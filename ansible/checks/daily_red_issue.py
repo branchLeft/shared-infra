@@ -87,6 +87,9 @@ class LiveIssues:
         """Send a JSON request to the repository and return the decoded answer.
 
         See daily_red_issue.comments.md, block 2.
+
+        Raises:
+            ApiError: The request failed.
         """
         url = f"{API}/repos/{self.source.repository}/{path}"
         request = urllib.request.Request(  # noqa: S310 - the host is the fixed https API host
@@ -111,6 +114,9 @@ class LiveIssues:
         """Create the label; a label that already exists (HTTP 422) is the normal case.
 
         See daily_red_issue.comments.md, block 3.
+
+        Raises:
+            ApiError: The request failed for any reason but the label existing.
         """
         try:
             self.call(

@@ -45,7 +45,11 @@ class Tree:
         shutil.copy(pulumi, self.dir / "hetzner" / "estate" / pulumi.name)
 
     def edit(self, relative: str, old: str, new: str) -> None:
-        """Replace ``old`` with ``new`` in the copy; AssertionError if ``old`` is absent."""
+        """Replace ``old`` with ``new`` in the copy; AssertionError if ``old`` is absent.
+
+        Raises:
+            AssertionError: ``old`` is not in the file, so nothing was sabotaged.
+        """
         path = self.dir / relative
         text = path.read_text(encoding="utf-8")
         if old not in text:

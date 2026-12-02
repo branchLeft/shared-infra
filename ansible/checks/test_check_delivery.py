@@ -24,14 +24,22 @@ GOOD_TAG = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.ym
 
 
 def mutable(value: object) -> dict[str, object]:
-    """Return ``value`` itself, not a copy, when it is a mapping; raises TypeError otherwise."""
+    """Return ``value`` itself, not a copy, when it is a mapping; raises TypeError otherwise.
+
+    Raises:
+        TypeError: ``value`` is not a mapping.
+    """
     if not isinstance(value, dict):
         raise TypeError(type(value).__name__)
     return value
 
 
 def committed() -> dict[str, object]:
-    """Return a fresh copy of the caller as committed; raises OSError if it is not readable YAML."""
+    """Return a fresh copy of the caller as committed; raises OSError if it is not readable YAML.
+
+    Raises:
+        OSError: the caller cannot be read as YAML.
+    """
     document, problem = load_yaml(ROOT / check_delivery.CALLER)
     if problem is not None:
         raise OSError(problem)

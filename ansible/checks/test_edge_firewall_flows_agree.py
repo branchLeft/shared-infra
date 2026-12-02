@@ -26,6 +26,10 @@ def _caddyfile_path() -> pathlib.Path:
     """The Caddyfile the edge stack mounts, read from the caddy service's /etc/caddy bind mount.
 
     See test_edge_firewall_flows_agree.comments.md, block 2.
+
+    Raises:
+        LookupError: the edge compose file has no /etc/caddy bind mount, or the mount has no
+            Caddyfile.
     """
     compose = _mapping(yaml.safe_load(COMPOSE_FILES[0].read_text(encoding="utf-8")))
     caddy = _mapping(_mapping(compose["services"])["caddy"])

@@ -57,6 +57,9 @@ class Parser(argparse.ArgumentParser):
         """Refuse without showing the message, which may quote a mistyped value.
 
         Raises UsageError, always.
+
+        Raises:
+            UsageError: always.
         """
         raise UsageError
 
@@ -144,6 +147,9 @@ def read_block(lines: list[str]) -> tuple[str, dict[str, str]]:
     """Return the version and pins that lines written by pins_block hold.
 
     Only the exact shape pins_block writes is accepted. Raises RefusedError otherwise, or if the release keys disagree.
+
+    Raises:
+        RefusedError: a line is not of that shape, or the release keys disagree.
     """
     if len(lines) < 3 or lines[1] != BLOCK_PINS_HEAD:
         raise RefusedError("defaults_do_not_read_back")
@@ -310,6 +316,9 @@ def carry(role: Path, version: str, tarball: Path, digest: str, *, write: bool) 
     """Check a release and, when asked, carry it; return the lines to print.
 
     Every check runs before anything is written. Raises RefusedError if any check fails.
+
+    Raises:
+        RefusedError: any check fails.
     """
     if not VERSION_PATTERN.match(version):
         raise RefusedError("version_not_major_minor_patch")

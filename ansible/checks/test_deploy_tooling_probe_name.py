@@ -23,6 +23,10 @@ def mention_shapes(provision: Path) -> tuple[re.Pattern[str], ...]:
     """Return every written shape that names one instance, with a name class that is wide.
 
     See test_deploy_tooling_probe_name.comments.md, block 2.
+
+    Raises:
+        RuntimeError: the contract scan cannot be loaded as a module.
+        TypeError: its shapes are not a tuple of compiled patterns.
     """
     path = provision / "test_compose_unit_contract.py"
     spec = importlib.util.spec_from_file_location("compose_unit_contract_for_probe_check", path)
@@ -47,6 +51,10 @@ def wrapper_rule(provision: Path) -> re.Pattern[str]:
     """Return the stack-name rule the deploy wrapper applies, read from the wrapper itself.
 
     See test_deploy_tooling_probe_name.comments.md, block 3.
+
+    Raises:
+        RuntimeError: the wrapper cannot be loaded as a module.
+        TypeError: the wrapper's rule is not a compiled pattern.
     """
     spec = importlib.util.spec_from_file_location(
         "branchleft_deploy_for_probe_check", provision / "branchleft_deploy.py"

@@ -107,7 +107,11 @@ def sequence(value: object) -> list[object]:
 
 @functools.cache
 def load_mapping(path: Path) -> Env:
-    """Return the YAML mapping in ``path``; raise ToolError if unreadable or not a mapping."""
+    """Return the YAML mapping in ``path``; raise ToolError if unreadable or not a mapping.
+
+    Raises:
+        ToolError: The file cannot be read or is not a mapping.
+    """
     document, problem = load_yaml(path)
     if problem is not None or not isinstance(document, dict):
         message = f"{path.name} is not a readable YAML mapping"

@@ -30,6 +30,9 @@ def load_runtime_program() -> ModuleType:
     """Load install_runtime.py by path under its own name and return the module.
 
     See check_pins.comments.md, block 1.
+
+    Raises:
+        ImportError: The file cannot be loaded as a module.
     """
     spec = importlib.util.spec_from_file_location("install_runtime", RUNTIME_PROGRAM)
     if spec is None or spec.loader is None:
