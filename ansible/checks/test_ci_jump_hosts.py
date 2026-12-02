@@ -692,7 +692,8 @@ class Sabotage(unittest.TestCase):
         self._expect(f"{DELIVERY} does not pass the secret SSH_HOST_APPLY_KEYS")
 
     def test_an_environment_secret_the_delivery_no_longer_names_is_red(self) -> None:
-        for _ in range((self.root / DELIVERY).read_text(encoding="utf-8").count("SSH_HOST_CHECK_KEYS")):
+        text = (self.root / DELIVERY).read_text(encoding="utf-8")
+        for _ in range(text.count("SSH_HOST_CHECK_KEYS")):
             self._edit(DELIVERY, "SSH_HOST_CHECK_KEYS", "SSH_HOST_KEYS")
         self._expect(f"{DELIVERY} does not name the environment secret SSH_HOST_CHECK_KEYS")
 

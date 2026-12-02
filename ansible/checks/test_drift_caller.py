@@ -1,8 +1,9 @@
 """Structure tests for the nightly drift-check caller (.github/workflows/ansible-drift-check.yml).
 
 The caller runs the check-only reusable workflow of branchLeft/github-workflows at an exact
-tag, in the main-only ansible-plan environment, and passes it no secret. The committed caller must pass ``caller_findings``, and each weakening of it must be
-named by it, so a check that has gone blind fails here and not in a review. The live proof
+tag, in the main-only ansible-plan environment, and passes it no secret. The committed
+caller must pass ``caller_findings``, and each weakening of it must be named by it, so a
+check that has gone blind fails here and not in a review. The live proof
 (a manual run, a scheduled run, a pinned-tag run and a drifted host) is the owner's and is
 not a test here.
 """
@@ -204,7 +205,7 @@ class DriftCallerTests(unittest.TestCase):
         for name in MOVED_SECRETS:
 
             def pass_secret(doc: dict[str, object], name: str = name) -> None:
-                self.job(doc)["secrets"] = {name: "${{ secrets.%s }}" % name.upper()}
+                self.job(doc)["secrets"] = {name: "${{ secrets." + name.upper() + " }}"}
 
             pass_secret.__name__ = f"pass_{name}"
             changes.append(pass_secret)
@@ -271,7 +272,13 @@ class DriftCallerTests(unittest.TestCase):
     def test_host_label_is_an_input(self) -> None:
         findings = self.weakened(
             lambda doc: self.job(doc).update(
-                {"with": {"environment": PLAN_ENVIRONMENT, "host-label": "other", "push-playbook": PUSH_PLAYBOOK}}
+                {
+                    "with": {
+                        "environment": PLAN_ENVIRONMENT,
+                        "host-label": "other",
+                        "push-playbook": PUSH_PLAYBOOK,
+                    }
+                }
             )
         )
         self.assertTrue(any("host-label" in f for f in findings), findings)

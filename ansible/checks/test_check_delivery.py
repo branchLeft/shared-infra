@@ -275,12 +275,23 @@ class CallerTests(unittest.TestCase):
         # Never the apply's environment (its approval would hold the plan, with the plan's secrets
         # behind it), never a Pulumi one, and never an expression or a missing input (the call
         # fails on GitHub, as the input is required).
-        for value in ("ansible-hosts", "Ansible-Hosts", "production", "production-free", "", None, "Ansible-Plan"):
+        values = (
+            "ansible-hosts",
+            "Ansible-Hosts",
+            "production",
+            "production-free",
+            "",
+            None,
+            "Ansible-Plan",
+        )
+        for value in values:
 
             def set_value(document: dict[str, object], value: object = value) -> None:
                 section(job_of(document), "with")[check_delivery.PLAN_ENVIRONMENT_INPUT] = value
 
-            self.assert_names(self.weakened(set_value), "with.plan-environment must be ansible-plan")
+            self.assert_names(
+                self.weakened(set_value), "with.plan-environment must be ansible-plan"
+            )
 
         def drop_input(document: dict[str, object]) -> None:
             del section(job_of(document), "with")[check_delivery.PLAN_ENVIRONMENT_INPUT]
@@ -315,7 +326,8 @@ class CallerTests(unittest.TestCase):
         for name in moved:
 
             def pass_secret(document: dict[str, object], name: str = name) -> None:
-                section(job_of(document), "secrets")[name] = "${{ secrets.%s }}" % name.upper()
+                expression = "${{ secrets." + name.upper() + " }}"
+                section(job_of(document), "secrets")[name] = expression
 
             self.assert_names(self.weakened(pass_secret), f"secrets passes {name}")
 
@@ -382,7 +394,8 @@ class CallerTests(unittest.TestCase):
             section(job_of(document), "secrets")["extra"] = "${{ secrets.OTHER }}"
 
         def swap_secret(document: dict[str, object]) -> None:
-            section(job_of(document), "secrets")["ssh_apply_key"] = "${{ secrets.ANSIBLE_CHECK_KEY }}"
+            wrong = "${{ secrets.ANSIBLE_CHECK_KEY }}"
+            section(job_of(document), "secrets")["ssh_apply_key"] = wrong
 
         self.assert_names(self.weakened(add_secret), "secrets passes extra")
         self.assert_names(self.weakened(swap_secret), "secrets.ssh_apply_key must be")

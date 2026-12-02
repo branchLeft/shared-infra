@@ -216,14 +216,15 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
     plan_environment = given.get(PLAN_ENVIRONMENT_INPUT)
     if plan_environment != PLAN_ENVIRONMENT:
         findings.append(
-            f"with.{PLAN_ENVIRONMENT_INPUT} must be {PLAN_ENVIRONMENT}, the main-only environment with "
-            f"no reviewer that holds the plan's secrets, got {plan_environment!r}"
+            f"with.{PLAN_ENVIRONMENT_INPUT} must be {PLAN_ENVIRONMENT}, the main-only "
+            f"environment with no reviewer that holds the plan's secrets, got {plan_environment!r}"
         )
     if isinstance(plan_environment, str) and isinstance(environment, str):
         if plan_environment.casefold() == environment.casefold():
             findings.append(
-                f"with.{PLAN_ENVIRONMENT_INPUT} {plan_environment} is the environment of the apply, "
-                "so its approval would hold the plan and the plan's secrets would sit behind it"
+                f"with.{PLAN_ENVIRONMENT_INPUT} {plan_environment} is the environment of the "
+                "apply, so its approval would hold the plan and the plan's secrets would sit "
+                "behind it"
             )
     directories = given.get("role-directories")
     if not isinstance(directories, str) or directories.split() != ROLE_DIRECTORIES:
