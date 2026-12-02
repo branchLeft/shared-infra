@@ -111,7 +111,7 @@
   ansible.builtin.assert:
     that:
       - host_look_assert_sudo_list.stdout_lines | select('match', '^\s+\(') | list | length == 1
-      - host_look_assert_sudo_list.stdout_lines | select('search', 'NOPASSWD: /usr/local/sbin/host-look') | list | length == 1
+      - host_look_assert_sudo_list.stdout_lines | select('search', 'NOPASSWD:\s/usr/local/sbin/host-look') | list | length == 1
       - "'ALL' not in (host_look_assert_sudo_list.stdout_lines | select('match', '^\\s+\\(') | first | split(':') | last | trim)"
     quiet: true
 
