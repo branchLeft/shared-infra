@@ -58,6 +58,57 @@
     group: '{{ warmup_controller_account }}'
     mode: '0700'
 
+# The package the unit runs: its modules are fetched from ghost-platform at one pinned commit and
+# each is checked against its pinned digest, so the working directory is the controller and nothing
+# else. The role holds no copy of the program.
+- name: Make the package directories, root's and readable by the service account
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - '{{ warmup_controller_current_dir }}'
+    - '{{ warmup_controller_current_dir }}/warmup_controller'
+
+- name: Fetch the controller modules from ghost-platform
+  ansible.builtin.get_url:
+    url: '{{ warmup_controller_ghost_raw_base }}/services/warmup-controller/warmup_controller/{{ item }}'
+    dest: '{{ warmup_controller_current_dir }}/warmup_controller/{{ item }}'
+    checksum: 'sha256:{{ warmup_controller_module_sha256[item] }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop: '{{ warmup_controller_modules }}'
+  when: not ansible_check_mode
+
+# Check mode fetches nothing, so the plan would show no module on a fresh host or where the pinned bytes
+# have moved. These tasks report what a real run would fetch and change nothing (ANS-10).
+- name: Look at each module a real run would fetch
+  ansible.builtin.stat:
+    path: '{{ warmup_controller_current_dir }}/warmup_controller/{{ item }}'
+    follow: false
+    checksum_algorithm: sha256
+    get_mime: false
+    get_attributes: false
+  loop: '{{ warmup_controller_modules }}'
+  register: warmup_controller_fetch_stat
+  when: ansible_check_mode
+
+- name: Report each module a real run would fetch
+  ansible.builtin.debug:
+    msg: >-
+      warmup_controller, {{ item.item }}:
+      {{ 'would fetch it, it is not on the host' if not item.stat.exists
+      else ('would fetch it, the bytes on the host are not the pinned ones'
+      if item.stat.checksum != warmup_controller_module_sha256[item.item] else 'on the host with the pinned bytes') }}.
+  loop: '{{ warmup_controller_fetch_stat.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  changed_when: (not item.stat.exists) or item.stat.checksum != warmup_controller_module_sha256[item.item]
+  when: ansible_check_mode
+
 # The unit's ExecStartPost runs as the service account, so the owner's heartbeat config must be
 # readable by its group. The directory is made here, the file is the owner's, placed 0640 root:account.
 - name: Make the heartbeat config directory, private to root and the service group

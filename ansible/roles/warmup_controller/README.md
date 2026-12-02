@@ -14,7 +14,7 @@ state, the published state file and one ledger row. It refuses unreadable input 
 - The playbook entry and the `checks/host_roles/ops1.yml` line. Both are the owner's merge: the check
   (R9) reads the host list, and `ansible/checks/` is owner-owned.
 - The evidence file's producers (the readers), and the cards file's writer.
-- The package install into `/opt/branchleft/warmup-controller/current`.
+- The package fetch into `/opt/branchleft/warmup-controller/current/warmup_controller`: nine modules from ghost-platform at one pinned commit, each checked against its pinned SHA-256.
 - Pointing the mail collector's `COLLECTOR_IP2_STATE_PATH` at the published file, which is the
   collector's own mount and is not set here.
 - Turning the timer on, by changing the default in `defaults/main.yml` in a reviewed change.
