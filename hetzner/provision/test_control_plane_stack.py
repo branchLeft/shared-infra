@@ -40,6 +40,15 @@ COMPOSE_DEFAULT_FILES = frozenset(
 
 OPS1_PRIVATE_IP = "10.20.1.50"
 
+# ops1 is a cx23 (2 vCPU, hetzner/estate/Pulumi.production.yaml). Docker refuses a `cpus` ceiling
+# above the host's cores, so no service may ask for more.
+OPS1_VCPUS = 2
+
+# What postgres's entrypoint needs after `cap_drop: [ALL]`: it chowns its data directory and then
+# switches to the postgres user. Measured off-host: without SETUID the container exits with
+# "failed switching to 'postgres': operation not permitted".
+DATABASE_CAPABILITIES = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
+
 # The edge's private address as ops1 sees it, read from its one home rather than copied here.
 ADDRESS_PLAN = REPOSITORY / "hetzner-host" / "addressPlan.ts"
 EDGE_PRIVATE_IP_PATTERN = re.compile(r"\bedge1:\s*'(\d{1,3}(?:\.\d{1,3}){3})'")
@@ -282,12 +291,46 @@ class ControlPlaneStackTests(unittest.TestCase):
 
     def test_no_service_shares_the_host_namespaces_or_runs_privileged(self):
         forbidden = re.compile(
-            r"\A    (network_mode|pid|ipc|uts|userns_mode|privileged|cap_add|devices|security_opt):"
+            r"\A    (network_mode|pid|ipc|uts|userns_mode|privileged|devices):"
         )
         for name, block in service_blocks(compose_text()).items():
             for line in block:
                 with self.subTest(service=name, line=line):
                     self.assertIsNone(forbidden.match(line))
+
+    def test_every_service_is_locked_down_at_runtime(self):
+        """CON-5, CON-6 and CON-10: read-only, no capability, no new privilege, bounded."""
+        services = yaml.safe_load(compose_text())["services"]
+        self.assertEqual(set(services), SERVICES)
+        for name, service in services.items():
+            with self.subTest(service=name):
+                self.assertIs(service.get("read_only"), True)
+                self.assertEqual(service.get("cap_drop"), ["ALL"])
+                self.assertEqual(service.get("security_opt"), ["no-new-privileges:true"])
+                pids = service.get("pids_limit")
+                self.assertTrue(isinstance(pids, int) and 0 < pids <= 1024, pids)
+                cpus = service.get("cpus")
+                # ops1 is a cx23 with 2 vCPU, and Docker refuses a ceiling above the host's cores.
+                self.assertTrue(isinstance(cpus, (int, float)) and 0 < cpus <= OPS1_VCPUS, cpus)
+
+    def test_only_the_database_is_given_capabilities_back_and_only_the_five_it_needs(self):
+        services = yaml.safe_load(compose_text())["services"]
+        for name, service in services.items():
+            with self.subTest(service=name):
+                if name == "db":
+                    self.assertEqual(sorted(service["cap_add"]), DATABASE_CAPABILITIES)
+                else:
+                    self.assertNotIn("cap_add", service)
+
+    def test_the_database_has_writable_scratch_paths_and_its_data_volume_stays_writable(self):
+        db = yaml.safe_load(compose_text())["services"]["db"]
+        self.assertEqual(sorted(db["tmpfs"]), ["/tmp", "/var/run/postgresql"])
+        data = [entry for entry in db["volumes"] if entry.endswith(":/var/lib/postgresql/data")]
+        self.assertEqual(data, ["db-data:/var/lib/postgresql/data"])
+
+    def test_the_sign_in_service_image_names_its_tag_beside_the_digest(self):
+        image = yaml.safe_load(compose_text())["services"]["zitadel"]["image"]
+        self.assertRegex(image, r"\Aghcr\.io/zitadel/zitadel:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}\Z")
 
     def test_every_service_is_first_in_line_for_an_out_of_memory_kill(self):
         for name, block in service_blocks(compose_text()).items():

@@ -22,20 +22,25 @@ MASTER_KEY_FILE_PATH = "/run/secrets/zitadel-masterkey"
 # Every service key the stack files carry today. A new key is added here on
 # purpose, with the reason it cannot bring in another file's values.
 ALLOWED_SERVICE_KEYS = {
+    "cap_add": "capabilities given back after cap_drop; names no file, and the tests pin which service holds which",
+    "cap_drop": "capabilities removed; carries no value",
     "command": "the phase the runtime runs; names no file",
     "cpu_shares": "scheduler weight; carries no value",
+    "cpus": "a CPU ceiling; a number",
     "depends_on": "start order between the stack's own services",
     "environment": "named variables only; the checker refuses a master-key variable by name and the tests pin the named variables",
     "healthcheck": "the probe command; carries no value",
     "image": "the image reference, pinned by digest and checked by the tests",
     "mem_limit": "memory cap, checked against the measured budget",
     "oom_score_adj": "kill priority, checked by the tests",
+    "pids_limit": "a process-count ceiling; a number",
     "ports": "published addresses, checked by the tests",
     "profiles": "gates the application services behind the apps profile",
     "read_only": "a read-only root file system; carries no value",
     "restart": "restart policy; carries no value",
     "scale": "how many instances; a number from a variable the project's .env sets, and 0 keeps an unenabled service off",
     "secrets": "secrets mounted as files from the top-level secrets block",
+    "security_opt": "no-new-privileges only, pinned by the tests; carries no value",
     "tmpfs": "an in-memory scratch mount; names no file",
     "volumes": "bind mounts and named volumes, checked by the tests",
 }
