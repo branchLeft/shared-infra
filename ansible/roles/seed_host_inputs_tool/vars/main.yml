@@ -1,0 +1,17 @@
+---
+# Constants of the role, not inputs: role variables outrank a play or an inventory value, and the
+# pull route has no -e, so a caller cannot move the tool or loosen its mode.
+
+# Where the tool is read from: ansible/tools/ of the checkout the playbook runs from, the single
+# home of the file. The role holds no copy of it. role_path is this role's own directory, two
+# levels below ansible/.
+seed_host_inputs_tool_src: '{{ role_path }}/../../tools/seed_host_inputs.py'
+
+# Where it is installed, and who may run it. The owner's bootstrap (playbooks/bootstrap/HOST.yml,
+# pinned by checks/check_enrolment.py R12) installs the same file at the same path with the same
+# mode; the unit tests of the pull_trigger role (test_pull_trigger_look.py) fail when the three
+# disagree: this path, the bootstrap's dest, and the path the look declares for the host.
+seed_host_inputs_tool_dest: /usr/local/sbin/seed_host_inputs.py
+seed_host_inputs_tool_owner: root
+seed_host_inputs_tool_group: root
+seed_host_inputs_tool_mode: '0700'

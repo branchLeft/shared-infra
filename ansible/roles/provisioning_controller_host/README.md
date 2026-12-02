@@ -21,8 +21,9 @@ from a ledger and runs the steps that make a tenant: it reaches the tenant host 
 jump hosts, and calls three small programs for the steps that have no product code of their own.
 This role puts `ops1` in the state the controller needs. It does not build the controller, does not
 run it by hand, and has no agent in the loop. It does not give the key any network reach: the
-per-key jump lists are separate work. It does not make the ledger (the approval portal writes it), the
-secrets file or the stack file (the controller's own inputs), and it does not rotate the key.
+per-key jump lists are separate work. It does not make the ledger (the approvals relay copies the
+provisioning API's approvals into it, see "The approval relay"), the secrets file or the stack file
+(the controller's own inputs), and it does not rotate the key.
 
 The role:
 
@@ -44,22 +45,36 @@ The role:
 
 ## Interface
 
-[`meta/argument_specs.yml`](meta/argument_specs.yml) declares eight inputs, all public values (no
-secret, so no `host_inputs` entry). All default to empty. The owner's values live in
-`ansible/owner_vars/ops1.yml`, a file only the owner merges.
+[`meta/argument_specs.yml`](meta/argument_specs.yml) declares eight inputs. Six are public values
+that the owner sets in `ansible/owner_vars/ops1.yml`, a file only the owner merges: the bundle
+digest and URL, and the four pinned host keys. All six default to empty.
 
-| Variable (prefix `provisioning_controller_host_`) | Meaning                                                          |
-| ------------------------------------------------- | ---------------------------------------------------------------- |
-| `bundle_sha256`                                   | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off  |
-| `bundle_url`                                      | The https URL the bundle is fetched from, with no credential     |
-| `edge1_jump_user`, `edget_jump_user`              | The user to log in as on the two jump hosts                      |
-| `edge1_host_key`, `edget_host_key`                | Pinned ssh-ed25519 host key of each jump host                    |
-| `app_t1_host_key`, `db_t1_host_key`               | Pinned ssh-ed25519 host key of the tenant app and database hosts |
+The other two, the jump account names (`edge1_jump_user`, `edget_jump_user`), are **host inputs**:
+the account names are held out of this repository and every log, so they reach the role only through
+ops1's private inputs file, read by the `host_inputs` loader before this role runs (the same way
+`ci_jump_user` reaches edge1 and edge-t). They have no default and are not required. The loader sets
+each only when the owner has seeded it; until then the role reads it as unset (empty). Both are
+listed in `host_inputs_optional_by_host` for ops1 in `roles/host_inputs/vars/main.yml`, and the
+owner seeds them with `seed_host_inputs.py` (see `ansible/tools/README.md`).
 
-The six route inputs are all set or all empty: some but not all stops the run, naming the input and
-never its value. A digest needs all six (a bundle that could not reach the tenant host would have
-nothing to run for). Each input has its own check, and the patterns are in `vars/main.yml`. The
-paths, names, modes and addresses are constants in `vars/main.yml`, not inputs.
+| Variable (prefix `provisioning_controller_host_`) | Where it comes from                                | Meaning                                                          |
+| ------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------- |
+| `bundle_sha256`                                   | `owner_vars/ops1.yml`                              | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off  |
+| `bundle_url`                                      | `owner_vars/ops1.yml`                              | The https URL the bundle is fetched from, with no credential     |
+| `edge1_jump_user`, `edget_jump_user`              | host input of ops1 (private inputs file, optional) | The user to log in as on the two jump hosts; never shown         |
+| `edge1_host_key`, `edget_host_key`                | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of each jump host                    |
+| `app_t1_host_key`, `db_t1_host_key`               | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts |
+
+The six route inputs (the four host keys and the two names) are all set or all empty: some but not
+all stops the run, naming the input and never its value. A digest needs all six (a bundle that could
+not reach the tenant host would have nothing to run for). A digest set while any of the six is unset
+is refused, and the refusal names the two host inputs and the owner_vars keys without showing a value.
+The route is ops1 to edge1 (`10.20.1.10`), then edge-t at its public address `94.130.108.53` (the
+address edge1's controller key permits; edge-t's private `10.20.1.210` is not reachable from edge1),
+then app-t1 (`10.20.1.201`) or db-t1 (`10.20.1.200`), which edge-t's controller key permits.
+`checks/test_ci_jump_hosts.py` fails if any hop is not in the previous hop's permitted destinations.
+Each input has its own check, and the patterns are in `vars/main.yml`. The paths, names, modes and
+addresses are constants in `vars/main.yml`, not inputs.
 
 ## Requirements
 
@@ -89,10 +104,25 @@ paths, names, modes and addresses are constants in `vars/main.yml`, not inputs.
 
 Nothing else. A canary test holds that no path outside these changes.
 
+## The approval relay
+
+The provisioning API writes its recorded approvals into its own state directory
+(`/var/lib/branchleft/control-plane/provisioning/approvals.json`), which only its container can enter.
+`provisioning-controller-relay.path` starts `provisioning-controller-relay.service` when that file
+changes, and the service also runs once at boot. The service runs the relay program as root, which
+reads the API's file without following a link, refuses a file another uid owns or a malformed entry,
+and adds the entries the controller's ledger does not yet hold. The ledger is replaced by a temporary
+file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger only gains
+entries; an id held with different content is refused and nothing is written. The relay is on whatever
+the controller's digest says, because it only copies; the controller's pass stays held until the digest
+is set. Its tests are `tests/unit/test_provisioning_controller_relay.py` and
+`test_provisioning_controller_relay_units.py`.
+
 ## The approval trigger
 
 The controller's executor takes one approval id per run. The ledger of approvals is
-`approvals.json` in the state directory (the portal writes it); the executor writes `run-state.jsonl`
+`approvals.json` in the state directory (the approvals relay writes it, from the provisioning API's own
+ledger); the executor writes `run-state.jsonl`
 beside it and records `run-complete` for an approval that has finished.
 
 `provisioning-controller.service` is a oneshot that runs the pass program

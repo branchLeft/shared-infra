@@ -81,10 +81,13 @@ provisioning_controller_host_ssh_key_runtime_path: /run/credentials/provisioning
 
 # The route to the tenant hosts, from the estate's design: ops1 to edge1's jump account to edge-t's
 # jump account to the entry accounts on app-t1 and db-t1. The addresses are the estate's private
-# addresses. The jump accounts' names are inputs, never here. Held equal to the hosts' own roles'
-# values by tests where the estate has them.
+# addresses, except edge-t: the second hop is edge-t's public address, the one edge1's controller key
+# permits (owner_vars/edge1.yml) and the one the CI jump path reaches edge-t by. edge1 is on another
+# network from the tenants, so edge-t's private address is not reachable from it. The jump accounts'
+# names are inputs, never here. Held equal to the hosts' own roles' values by tests where the estate
+# has them; checks/test_ci_jump_hosts.py holds each hop to the previous hop's permitted destinations.
 provisioning_controller_host_edge1_address: 10.20.1.10
-provisioning_controller_host_edget_address: 10.20.1.210
+provisioning_controller_host_edget_address: 94.130.108.53
 provisioning_controller_host_app_t1_address: 10.20.1.201
 provisioning_controller_host_db_t1_address: 10.20.1.200
 provisioning_controller_host_app_entry_user: tenant-entry
@@ -97,10 +100,19 @@ provisioning_controller_host_unit_path: /usr/local/sbin:/usr/local/bin:/usr/sbin
 provisioning_controller_host_service_unit: provisioning-controller.service
 provisioning_controller_host_path_unit: provisioning-controller.path
 provisioning_controller_host_timer_unit: provisioning-controller.timer
+# The approvals relay: a root-run program that copies the provisioning API's recorded approvals into
+# the controller's ledger. Its path unit is on whether or not the controller's digest is set, and
+# its service is enabled to run once at boot. Root's program, installed from files/.
+provisioning_controller_host_relay_program: /opt/branchleft/provisioning-controller/provisioning-controller-relay
+provisioning_controller_host_relay_source: provisioning_controller_relay.py
+provisioning_controller_host_relay_path_unit: provisioning-controller-relay.path
+provisioning_controller_host_relay_service_unit: provisioning-controller-relay.service
 provisioning_controller_host_units:
   - '{{ provisioning_controller_host_service_unit }}'
   - '{{ provisioning_controller_host_path_unit }}'
   - '{{ provisioning_controller_host_timer_unit }}'
+  - '{{ provisioning_controller_host_relay_path_unit }}'
+  - '{{ provisioning_controller_host_relay_service_unit }}'
 # The units whose diff the plan does not show: the service unit names the ssh key to systemd with a
 # directive whose name the plan's secret scan reads as a credential assignment, and the directive
 # cannot be reworded (ANS-16, owner ruling: choice A). The other two units are delivered by a task

@@ -82,9 +82,9 @@ control_plane_masterkey_secret: >-
 control_plane_project_dir: /opt/branchleft/control-plane
 
 # ----- The provisioning API, off until the owner enables it -----
-# The three files the owner places before enabling it (the role never makes or reads them: it only
-# refuses to enable without them, and sets their owner, group and mode). The credentials are
-# read by the container user through the group, never writable; the demo register is not secret.
+# The two credential files: the role makes each one on the host when it is absent (tasks/main.yml), and
+# sets their owner, group and mode on every run. The credentials are
+# read by the container user through the group, never writable.
 control_plane_provisioning_input_files:
   - path: /etc/branchleft/control-plane/provisioning/tenant/credentials
     owner: root
@@ -94,7 +94,16 @@ control_plane_provisioning_input_files:
     owner: root
     group: '1000'
     mode: '0440'
-  - path: /etc/branchleft/control-plane/provisioning/demos/demos.json
+# The register of demos and the seed are the repository's, for the synthetic test tenant only
+# (files/provisioning/README.md). The role delivers them; the owner places neither.
+control_plane_provisioning_delivered_files:
+  - src: provisioning/demos.json
+    path: /etc/branchleft/control-plane/provisioning/demos/demos.json
+    owner: root
+    group: root
+    mode: '0644'
+  - src: provisioning/seed.json
+    path: /etc/branchleft/control-plane/provisioning/demos/seed.json
     owner: root
     group: root
     mode: '0644'
