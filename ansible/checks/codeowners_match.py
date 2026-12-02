@@ -125,8 +125,8 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("mail/provision/10-harden-updates-fail2ban.sh", "never: a script run on mx1", True),
     Sample("ansible/playbooks/mx1.yml", "never: the mx1 playbook", True),
     Sample("ansible/owner_vars/mx1.yml", "never: the mx1 variables, should the file be made", True),
-    # Interim, until repo-level secrets move into environments (branchLeft/workspace#4559).
-    Sample(".github/workflows/ghost-pin-lag.yml", "rule: a workflow, until #4559", True),
+    # Interim, until repo-level secrets move into environments.
+    Sample(".github/workflows/ghost-pin-lag.yml", "rule: a workflow, until secrets move", True),
     # Human-facing documents and the owner's words.
     Sample("README.md", "doc: the readme", True),
     Sample("LICENSE", "doc: the licence", True),

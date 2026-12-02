@@ -136,7 +136,7 @@ DOCUMENT_PATHS = [
 
 # The never-list paths the owner keeps (Hetzner DNS, mx1 and mail provisioning), and every
 # workflow and action: until repo-level secrets move into environments
-# (branchLeft/workspace#4559) any workflow can read them, so none is released yet. Each is a file
+# any workflow can read them, so none is released yet. Each is a file
 # in the repository unless STANDS_FOR_MORE names it.
 NEVER_LIST_PATHS = [
     "hetzner/dns/zone.json",

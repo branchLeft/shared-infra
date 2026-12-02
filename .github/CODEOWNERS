@@ -10,7 +10,7 @@
 #       protecting us: this file and its proof (ansible/checks/test_codeowners.py and
 #       codeowners_match.py), CLAUDE.md, .claude/, every workflow and action (a directory line
 #       each: interim, because repo-level secrets are readable by any workflow until they move into
-#       environments, branchLeft/workspace#4559; the lines that name a workflow stay so that
+#       environments; the lines that name a workflow stay so that
 #       removing the directory line then releases only the workflows that attach no environment),
 #       the never-list paths (hetzner/dns/, mail/provision/, the mx1 playbook and its variables;
 #       the mx1 host has no owner_vars file, and ansible/trust/mx1.yml is under ansible/trust/),
