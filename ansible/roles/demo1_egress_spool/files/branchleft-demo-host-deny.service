@@ -1,0 +1,14 @@
+# Refuses the demo host's own outbound traffic to GitHub and its container registry.
+# Run at boot and again by its timer, so an address GitHub moves a name to is refused
+# within the hour. Not RemainAfterExit: the timer counts from the unit going inactive.
+[Unit]
+Description=branchLeft demo host: refuse outbound to GitHub and its registry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/branchleft-demo-host-deny load
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,3 @@
+---
+# The role takes no input (meta/argument_specs.yml). Its version, digests and paths are
+# constants in vars/main.yml, because a caller that moved one could put an unpinned runtime on PATH.

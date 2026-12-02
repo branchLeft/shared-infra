@@ -446,8 +446,8 @@ wrong source. To add a secret option, add its row here.
 | `ntfy_pager`                   | `ntfy_pager_owner_password_hash`               | host_inputs: edge1        |
 | `ntfy_pager`                   | `ntfy_pager_pager_token`                       | host_inputs: edge1        |
 | `ntfy_pager`                   | `ntfy_pager_watcher_token`                     | host_inputs: edge1        |
-| `provisioning_controller_host` | `provisioning_controller_host_edge1_jump_user` | none                      |
-| `provisioning_controller_host` | `provisioning_controller_host_edget_jump_user` | none                      |
+| `provisioning_controller_host` | `provisioning_controller_host_edge1_jump_user` | host_inputs: ops1         |
+| `provisioning_controller_host` | `provisioning_controller_host_edget_jump_user` | host_inputs: ops1         |
 | `publicpress_website_app1`     | `publicpress_website_app1_smtp_password`       | none                      |
 | `typed_module`                 | `typed_module_token`                           | none                      |
 | `website_app1`                 | `website_app1_smtp_password`                   | host_inputs: app1         |

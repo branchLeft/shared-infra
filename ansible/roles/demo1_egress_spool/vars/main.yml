@@ -50,6 +50,19 @@ demo1_egress_spool_revert_dest: /usr/local/sbin/branchleft-demo-egress-revert
 demo1_egress_spool_revert_state_dir: /var/lib/branchleft-demo-egress-revert
 demo1_egress_spool_revert_record: /var/lib/branchleft-demo-egress-revert/state
 
+# The host's own outbound refusal of GitHub and its container registry. The pinned egress program
+# above denies the containers only; this is the role's own program (not a pinned one), which
+# keeps one chain in OUTPUT. Its unit runs it at boot, its timer again every hour so a moved
+# address stays refused. The program's own copy of the chain name is held equal by a test.
+demo1_egress_spool_host_deny_src: demo_host_deny.py
+demo1_egress_spool_host_deny_dest: /usr/local/sbin/branchleft-demo-host-deny
+demo1_egress_spool_host_deny_unit_src: branchleft-demo-host-deny.service
+demo1_egress_spool_host_deny_unit_dest: /etc/systemd/system/branchleft-demo-host-deny.service
+demo1_egress_spool_host_deny_timer_src: branchleft-demo-host-deny.timer
+demo1_egress_spool_host_deny_timer_dest: /etc/systemd/system/branchleft-demo-host-deny.timer
+demo1_egress_spool_host_deny_timer_name: branchleft-demo-host-deny.timer
+demo1_egress_spool_host_deny_chain: BRANCHLEFT-DEMO-HOST-DENY
+
 # The mail spool. One Compose stack named mail-spool, run by the shared
 # Compose template unit, which this role asserts and never writes.
 demo1_egress_spool_project_dir: /opt/branchleft/mail-spool
@@ -112,8 +125,8 @@ demo1_egress_spool_slot_networks:
 # Shapes. \Z, not $, so a trailing newline does not pass.
 demo1_egress_spool_sha_pattern: '^[0-9a-f]{40}\Z'
 demo1_egress_spool_checksum_pattern: '^[0-9a-f]{64}\Z'
-demo1_egress_spool_image_pattern: '^[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}\Z'
-demo1_egress_spool_image_env_pattern: '^IMAGE=[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}\Z'
+demo1_egress_spool_image_pattern: '^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}\Z'
+demo1_egress_spool_image_env_pattern: '^IMAGE=[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}\Z'
 demo1_egress_spool_volume_path_pattern: '^/var/lib/docker/volumes/branchleft-mail-spool-data/_data\Z'
 demo1_egress_spool_token_line_pattern: '^SHIM_DRAIN_TOKEN=.+'
 demo1_egress_spool_token_interpolation_pattern: '^\$\{SHIM_DRAIN_TOKEN:\?[^}]*\}\Z'

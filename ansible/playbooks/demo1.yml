@@ -17,8 +17,10 @@
 # anything is written. Its inputs
 # are role defaults, because a playbook entry carries no variables (R2). Its Node runtime is
 # fetched from nodejs.org, pinned by its sha256: the one download the no-fetch test above lets
-# through. That test holds the roles' text to this one host; it does not read or set the host's
-# own egress rules, which nothing in this repository enforces.
+# through. That test holds the roles' text to this one host; it does not read the host's own
+# firewall. demo1_egress_spool refuses the host's own outbound to GitHub and its registry (a chain
+# in OUTPUT, README "The host's outbound to GitHub"); the rest of the host's egress is not
+# restricted by this repository.
 
 # host_baseline is not applied here. The egress role needs Docker's DOCKER-USER
 # chain and refuses the host, by name, when Docker is not running; the host's

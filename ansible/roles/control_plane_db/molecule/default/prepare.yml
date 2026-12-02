@@ -73,3 +73,12 @@
         owner: root
         group: root
         mode: '0755'
+
+    - name: Give the stand-in db container the administrator's password it holds in its environment
+      ansible.builtin.copy:
+        content: 'ADMINSECRET-{{ scenario_run }}'
+        dest: /var/tmp/fake-docker/admin-password
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
