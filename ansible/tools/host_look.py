@@ -78,9 +78,12 @@ UNITS: Final[tuple[str, ...]] = (
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
 IDENTS: Final[tuple[str, ...]] = ("branchleft-tenant-entry", "branchleft-tenant-db-entry")
 
-# Delivered files whose digest may be read: programs and unit files, never anything that holds a
-# secret (a digest of a short secret can be guessed).
-# Each path has the field name its digest is printed under (`sha256_<name>`).
+# Delivered files whose digest may be read: programs, unit files and compose files, never anything
+# that holds a secret (a digest of a short secret can be guessed).
+# Each path has the field name its digest is printed under (`sha256_<name>`). An agent compares a
+# digest with `git show <commit>:<path in the repo> | shasum -a 256` of the commit that was applied
+# or hand-delivered, so a file that a role renders from a template is not listed here: its digest
+# equals no file on main.
 DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/usr/local/sbin/pull-trigger": "pull_trigger",
     "/usr/local/sbin/host-look": "host_look",
@@ -90,8 +93,31 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/etc/systemd/system/branchleft-broker.service": "unit_file_broker",
     "/etc/systemd/system/provisioning-controller.service": "unit_file_provisioning_controller",
     "/etc/systemd/system/ring-controller.service": "unit_file_ring_controller",
+    # db1: ghost-platform `db/provision/`, staged by `db1_backup_timers` (its pinned programs) or by
+    # hand (anything else in the directory). `absent` where nothing put the file.
+    "/opt/branchleft/db/provision/bounded_snapshot.py": "db_bounded_snapshot",
+    "/opt/branchleft/db/provision/rewrite_media_links.py": "db_rewrite_media_links",
+    # app1: the website repository's `deploy/compose.yml`, copied by `website_app1`.
+    "/opt/branchleft/website/compose.yml": "website_compose",
 }
 DIGEST_PATHS: Final[tuple[str, ...]] = tuple(DIGEST_FIELDS)
+# The only directories a digested file may sit in, and the file names never digested whatever the
+# directory: a credential, an environment file, a key. `assert_read_only` holds every digest step to
+# both, so a path added to `DIGEST_FIELDS` by mistake stops the program and no check runs.
+DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
+    {
+        "/usr/local/sbin",
+        "/etc/pull-trigger",
+        "/etc/sudoers.d",
+        "/etc/systemd/system",
+        "/opt/branchleft/db/provision",
+        "/opt/branchleft/website",
+    }
+)
+SECRET_FILE_NAME: Final = re.compile(
+    r"secret|passw|token|credential|private|\.env\Z|\.pem\Z|\.key\Z|\Aid_|authorized_keys",
+    re.IGNORECASE,
+)
 # Directories whose entries may be counted (the count, kinds, modes and owners; never a name or any
 # content). Never `break-glass`, which is not here and which a listing of the top level shows only
 # as a count.
@@ -277,6 +303,7 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Digest):
         if step.path not in DIGEST_PATHS:
             raise NotReadOnly("digest-path-not-allowed")
+        assert_digest_path(step.path)
     elif isinstance(step, Names):
         if step.directory not in LIST_DIRECTORIES:
             raise NotReadOnly("directory-not-allowed")
@@ -341,6 +368,19 @@ def _assert_journalctl(args: Sequence[str]) -> None:
     for word in args[4:]:
         if word not in _JOURNAL_FLAGS:
             raise NotReadOnly("journalctl-flag-not-allowed")
+
+
+def assert_digest_path(path: str) -> None:
+    """Refuse a digest path outside the listed directories or named like a secret.
+
+    Raises:
+        NotReadOnly: for a path that is not an absolute file name directly in a listed directory.
+    """
+    directory, _, name = path.rpartition("/")
+    if directory not in DIGEST_DIRECTORIES or not name or name in (".", ".."):
+        raise NotReadOnly("digest-path-outside-the-listed-directories")
+    if SECRET_FILE_NAME.search(name):
+        raise NotReadOnly("digest-path-named-like-a-secret")
 
 
 def validate_table() -> None:

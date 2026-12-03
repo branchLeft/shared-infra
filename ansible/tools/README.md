@@ -384,6 +384,18 @@ database host's, `db_entry_created`, `db_entry_created_undelivered` and `db_entr
 approvals relay, `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and
 `relay_runs_refused`. A line of another verb or result is counted nowhere.
 
+**Digests of delivered files.** `files-sha256` and `delivery` print `sha256_<name>` for each file in
+`DIGEST_FIELDS`: a 64-digit digest, or `absent`, `not-regular`, `too-large` or `unreadable`. To show a
+delivery, compute `git show <commit>:<path in the repository> | shasum -a 256` for the commit that was
+applied (or hand-delivered) and compare. Three are for ghost-platform and website files that no
+gated apply renders: `sha256_db_bounded_snapshot` and `sha256_db_rewrite_media_links` (db1,
+`/opt/branchleft/db/provision/`, the file `db/provision/` holds on `main`) and `sha256_website_compose`
+(app1, `deploy/compose.yml` of the website repository). A file that a role renders from a template (db1's
+`compose.yml`) is not listed: its digest equals no file on `main`. A listed file must sit directly in
+one of `DIGEST_DIRECTORIES` and must not be named like a secret (`SECRET_FILE_NAME`), checked by
+`assert_digest_path` on every digest step; a path outside both stops the check before any file is
+opened. Adding a file is a row in `DIGEST_FIELDS`, and a directory is a row in `DIGEST_DIRECTORIES`.
+
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
 look account can run nothing else as root, and the program accepts one check name and nothing else
 (`parse_request`). The workflow's menus are a convenience in front of that, not the control.
