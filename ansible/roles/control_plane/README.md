@@ -218,6 +218,10 @@ shows a refusal:
    volumes (name, creation time, mount point, project) and Compose project. A figure the module
    cannot read is a refusal (`memory-unreadable`, `disk-unreadable`, `docker-unreadable`), never
    a pass.
+   The same snapshot refuses unless Nextcloud is running and every one of its containers reports
+   health `healthy` (`nextcloud-unhealthy`). This is the runbook's STOP before a deploy on a host
+   it shares, now enforced here: the health is read from the host's own `docker inspect`, not from
+   a request made from outside. The compare does not judge health, as before.
 3. **The comparison, last of all.** The record is taken again and the run fails
    (`nextcloud-changed`) if any container or volume of Nextcloud's is gone, new or differs in any
    field above except health, or if its containers' Compose project differs. Health is recorded
