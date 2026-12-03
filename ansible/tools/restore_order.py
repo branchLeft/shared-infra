@@ -139,7 +139,7 @@ def parse_dumps(document: object) -> tuple[Dump, ...]:
     dumps: list[Dump] = []
     for row in _rows(document, "the dump listing"):
         key = _text(row, "key")
-        if not KEY_PATTERN.match(key) or ".." in key or key.startswith("/"):
+        if not KEY_PATTERN.match(key) or ".." in key or key.startswith(("/", "-")):
             raise RestoreOrderError("a dump key is not a plain object key")
         dumps.append(Dump(slug=_slug(row), key=key, taken_at=parse_time(_text(row, "taken_at"))))
     return tuple(dumps)
@@ -153,7 +153,8 @@ def build_plan(
 ) -> Plan:
     """Professional sites first, then the rest, each group by slug.
 
-    A site's dump is the newest one taken inside the window and not after `now`. A site with none
+    A site's dump is the newest one taken inside the window and not after `now`, a tie on the time
+    going to the greater key. A site with none
     is listed as unrestorable, never dropped."""
     window = parse_window_days(window_days)
     oldest = now - timedelta(days=window)
@@ -164,7 +165,7 @@ def build_plan(
         if not usable:
             missing.append(Unrestorable(tenant.slug, f"no dump in the last {window} days"))
             continue
-        steps.append(Step(tenant, max(usable, key=lambda d: d.taken_at)))
+        steps.append(Step(tenant, max(usable, key=lambda d: (d.taken_at, d.key))))
     steps.sort(key=lambda step: (not step.tenant.professional, step.tenant.slug))
     missing.sort(key=lambda row: row.slug)
     return Plan(window_days=window, steps=tuple(steps), unrestorable=tuple(missing))

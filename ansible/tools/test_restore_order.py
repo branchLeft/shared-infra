@@ -16,6 +16,7 @@ import unittest
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 import restore_order as tool
 
@@ -163,6 +164,7 @@ class InputTests(unittest.TestCase):
             ("duplicate", lambda: tool.parse_tenants([{"slug": "a", "plan": "x"}] * 2)),
             ("key with dots", lambda: tool.parse_dumps([dump("a", 1, "dumps/../x")])),
             ("absolute key", lambda: tool.parse_dumps([dump("a", 1, "/etc/passwd")])),
+            ("key with leading dash", lambda: tool.parse_dumps([dump("a", 1, "-x")])),
             ("key with space", lambda: tool.parse_dumps([dump("a", 1, "dumps/a b")])),
             ("time without zone", lambda: tool.parse_time("2026-12-01T00:00:00")),
             ("time not a time", lambda: tool.parse_time("yesterday")),
@@ -207,6 +209,27 @@ class DriveTests(unittest.TestCase):
             tool.command_for(["restore", "--site={slug}", "{dump_key}"], step),
             ["restore", "--site=zulu-pro-test", "dumps/k.age"],
         )
+
+
+    def test_a_tie_on_the_time_goes_to_the_greater_key_whatever_the_listing_order(self) -> None:
+        rows = [dump("zulu-pro-test", 2, "dumps/a.age"), dump("zulu-pro-test", 2, "dumps/b.age")]
+        tenants = tool.parse_tenants([RECORDS[2]])
+        for ordering in (rows, list(reversed(rows))):
+            with self.subTest(first=ordering[0]["key"]):
+                plan = tool.build_plan(tenants, tool.parse_dumps(ordering), NOW)
+                self.assertEqual(plan.steps[0].dump.key, "dumps/b.age")
+
+
+class CommandRestorerTests(unittest.TestCase):
+    def test_the_command_runs_as_an_argument_list_with_no_shell(self) -> None:
+        step = tool.build_plan(
+            tool.parse_tenants([RECORDS[2]]),
+            tool.parse_dumps([dump("zulu-pro-test", 1, "dumps/k.age")]),
+            NOW,
+        ).steps[0]
+        with mock.patch.object(tool.subprocess, "run") as run:
+            tool.command_restorer(["restore", "--site={slug}"])(step)
+        run.assert_called_once_with(["restore", "--site=zulu-pro-test"], check=True, shell=False)
 
 
 class CommandLineTests(unittest.TestCase):
@@ -284,6 +307,16 @@ class CommandLineTests(unittest.TestCase):
             )
         self.assertEqual(code, 1)
         self.assertEqual(out.count("FAILED"), 4)
+
+    def test_a_window_outside_the_range_is_refused_at_the_command_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            files = self.files(Path(tmp))
+            for value in ("0", "366"):
+                with self.subTest(value=value):
+                    code, out, err = self.run_cli(["plan", *files, "--window-days", value])
+                    self.assertEqual(code, 2)
+                    self.assertEqual(out, "")
+                    self.assertIn("window_days must be from 1 to 365", err)
 
     def test_run_needs_a_command_and_a_bad_argument_is_not_echoed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
