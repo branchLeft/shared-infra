@@ -1,0 +1,135 @@
+---
+# Order: read the machine, hold it to a pin, read what the host already runs, then (only when the pinned
+# version is not there) the download, the unpack and the link, and last the proof that the link runs.
+
+# A read, so it runs in check mode too (ANS-10): the command module otherwise skips itself
+# under --check and the machine would read as empty.
+- name: Read which machine this host is
+  ansible.builtin.command:
+    argv: [/usr/bin/uname, -m]
+  register: node_runtime_machine
+  changed_when: false
+  check_mode: false
+
+- name: Refuse a machine that has no pinned Node build
+  ansible.builtin.assert:
+    that:
+      - node_runtime_machine.stdout in node_runtime_arch_by_machine
+      - node_runtime_checksums[node_runtime_arch_by_machine[node_runtime_machine.stdout]] is match('^sha256:[0-9a-f]{64}\Z')
+    quiet: true
+    fail_msg: >-
+      Node is pinned for {{ node_runtime_arch_by_machine.keys() | list | join(' and ') }} only,
+      with a published sha256 each.
+
+- name: Name the directory the pinned release unpacks into
+  ansible.builtin.set_fact:
+    node_runtime_arch: '{{ node_runtime_arch_by_machine[node_runtime_machine.stdout] }}'
+    node_runtime_dir: '{{ node_runtime_install_root }}/node-{{ node_runtime_version }}-linux-{{ node_runtime_arch_by_machine[node_runtime_machine.stdout] }}'
+
+- name: Read the Node this host already has in that directory
+  ansible.builtin.stat:
+    path: '{{ node_runtime_dir }}/bin/node'
+    get_checksum: false
+  register: node_runtime_bin
+
+# A read, so it runs in check mode too (ANS-10): a configured host would otherwise be planned for a
+# download on every check. A partly unpacked directory has a node that will not run, so it reads as
+# another version and is unpacked again.
+- name: Ask that Node its version when it is there
+  ansible.builtin.command:
+    argv: ['{{ node_runtime_dir }}/bin/node', --version]
+  register: node_runtime_version_out
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: node_runtime_bin.stat.exists
+
+- name: Decide whether the pinned Node has to be unpacked
+  ansible.builtin.set_fact:
+    node_runtime_needed: >-
+      {{ not node_runtime_bin.stat.exists
+      or (node_runtime_version_out.stdout | default('')) != node_runtime_version }}
+
+# The tarball is .tar.xz and unarchive needs xz. A package install, so it is the same in a plan.
+- name: Install xz, which unpacks the Node tarball
+  ansible.builtin.apt:
+    name: xz-utils
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: node_runtime_needed
+
+- name: Make the directory that holds the Node releases
+  ansible.builtin.file:
+    path: '{{ node_runtime_install_root }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Make the directory of the pinned release
+  ansible.builtin.file:
+    path: '{{ node_runtime_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: node_runtime_needed
+
+- name: Download the Node tarball and check its published digest
+  ansible.builtin.get_url:
+    url: '{{ node_runtime_base_url }}/{{ node_runtime_version }}/node-{{ node_runtime_version }}-linux-{{ node_runtime_arch }}.tar.xz'
+    dest: '{{ node_runtime_tarball }}'
+    checksum: '{{ node_runtime_checksums[node_runtime_arch] }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: node_runtime_needed
+
+# Skipped in check mode (ANS-10), for a reason of the module and not of the role: unarchive requires
+# its src and dest to exist before it reports anything, even under --check, and on a host the role has
+# not touched the tarball above is only reported as to be fetched. The download and the directory above
+# are still reported as changes, so a plan shows the install. A configured host does not reach this task.
+- name: Unpack the checked Node tarball into the release directory
+  ansible.builtin.unarchive:
+    src: '{{ node_runtime_tarball }}'
+    dest: '{{ node_runtime_dir }}'
+    remote_src: true
+    extra_opts:
+      - --strip-components=1
+      - --no-same-owner
+  when: node_runtime_needed and not ansible_check_mode
+
+- name: Remove the Node tarball once it is unpacked
+  ansible.builtin.file:
+    path: '{{ node_runtime_tarball }}'
+    state: absent
+  when: node_runtime_needed
+
+# The link is what a program's env line finds. A regular file at the link's place is not replaced: the
+# task fails and the host keeps what it had. In a plan on a host with no release yet, the release the link
+# names is not there, so force lets the plan show the link; a real run has unpacked it by then.
+- name: Point the node link at the pinned release
+  ansible.builtin.file:
+    src: '{{ node_runtime_dir }}/bin/node'
+    dest: '{{ node_runtime_link }}'
+    state: link
+    owner: root
+    group: root
+    force: '{{ ansible_check_mode }}'
+
+# A read of the result, not a change. In a plan on a host with no release yet there is nothing to run.
+- name: Ask the linked Node its version
+  ansible.builtin.command:
+    argv: ['{{ node_runtime_link }}', --version]
+  register: node_runtime_linked
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert the linked Node is the pinned version
+  ansible.builtin.assert:
+    that:
+      - node_runtime_linked.stdout == node_runtime_version
+    quiet: true
+    fail_msg: The node on PATH at {{ node_runtime_link }} does not report the pinned version {{ node_runtime_version }}.
+  when: not ansible_check_mode

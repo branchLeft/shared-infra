@@ -2,8 +2,12 @@
 
 This role makes the deploy account's per-stack SSH keys exactly a declared list. Each
 **slot** is one public key that may run one stack's deploy command and nothing else: its
-`authorized_keys` line carries a forced command that names the stack, so a tenant's CI key
-cannot deploy another tenant's stack, open a shell, copy a file or forward a port. The role
+`authorized_keys` line carries a forced command that names the stack, so one repository's CI key
+cannot deploy another stack, open a shell, copy a file or forward a port.
+
+No new tenant slot is granted: a tenant is placed on the tenant ring by the ring controller on
+`ops1`, and no tenant repository deploys to a host. Slots remain for platform stacks, and for the
+branchLeft blog's repository until the blog moves to the tenant ring. The role
 installs the existing slot program from `hetzner/provision/` and calls it through one typed
 module, so the rules about what a slot is stay in the program and the role only decides
 which slots the host holds.
@@ -29,7 +33,8 @@ writable by the account; a register of slots is kept in `/etc/branchleft/deploy-
 and a stack that already exists on the host is refused unless the entry adopts it.
 
 The role does not make a key pair. A person mints the private half, which goes to the
-tenant repository's production environment secret; the role only ever sees the public
+production environment secret of the repository whose CI deploys that stack; the role only
+ever sees the public
 half. It does not install the deploy wrapper or the sudoers grant (those belong to
 `deploy_tooling`, which must have run first), and it does not create the `deploy` account.
 On a host enrolled by first-boot configuration there is no such account, and the module
@@ -64,7 +69,7 @@ Each entry:
 - `adopt_existing`: `false` unless the stack already runs on the host and the entry takes
   it over.
 
-The list holds tenant stack names and public keys, which are private. It is supplied at
+The list holds stack names and public keys, which are private. It is supplied at
 run time (on a pulled host, from the host's own root-only inputs file through the `host_inputs`
 loader, which is the only route there) and is never committed to this
 repository (ANS-16). Everything else the role uses is fixed in
@@ -131,7 +136,7 @@ that role installs). The slot list for a real host is supplied at run time: the 
 in the host's `/etc/branchleft/host-inputs.json` under `deploy_slot_keys_slots`, and the
 `host_inputs` loader sets it, so the pull has no extra variable. The loader refuses an empty
 list, so a pull on the host stops until the file holds at least one slot. How the owner records a
-tenant's key and what to check on the host afterwards is in the private ghost-platform-docs
+slot's key and what to check on the host afterwards is in the private ghost-platform-docs
 repository, not here.
 
 ## How to change it safely

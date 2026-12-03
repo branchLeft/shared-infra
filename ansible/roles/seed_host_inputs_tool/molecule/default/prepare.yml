@@ -1,0 +1,23 @@
+---
+# Test setup only, never part of the role. It puts the host in the state a tenant host was left
+# in by a hand copy of an older tool: a file at the fixed path with other text, and a mode and an
+# owner that are not the role's. The first converge must replace all three.
+- name: Prepare the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create the directory the tool lives in
+      ansible.builtin.file:
+        path: /usr/local/sbin
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Place a stale copy of the tool, as an old hand copy left it
+      ansible.builtin.copy:
+        content: "# a stale copy\n"
+        dest: /usr/local/sbin/seed_host_inputs.py
+        owner: nobody
+        group: nogroup
+        mode: '0644'

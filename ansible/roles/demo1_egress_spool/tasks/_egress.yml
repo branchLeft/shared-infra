@@ -38,6 +38,10 @@
     group: root
     mode: '0755'
   register: demo1_egress_spool_script
+  # The program is public, and a variable named `token` in it (parsing dockerd's
+  # command line) reads as a secret to the plan's scan. The file is the pinned
+  # copy and cannot be reworded here, so the plan does not print its diff.
+  diff: false
 
 - name: Install the egress unit
   ansible.builtin.copy:

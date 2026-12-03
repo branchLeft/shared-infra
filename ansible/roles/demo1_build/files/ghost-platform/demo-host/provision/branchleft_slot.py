@@ -116,6 +116,31 @@ _SIDECAR_PIN_LINE = re.compile(
     rf"{SIDECAR_IMAGE_VARIABLE}={re.escape(SIDECAR_IMAGE_NAME)}@(sha256:[0-9a-f]{{64}})"
 )
 
+# The mail spool's image (`ghcr.io/branchleft/mailgun-shim`), the name the
+# signed spool push pins it under (`SPOOL_IMAGE_REF` in
+# `services/broker/src/controlPlaneSpoolImagePush.ts`, which a test reads to
+# keep the two equal). The spool runs the one image its Compose file pins, by
+# digest, with `pull_policy: never`, from the image pin file the shared Compose
+# unit loads. `load` gives a loaded image the spool's name when, and only when,
+# its id is the digest the root-owned Compose file pins, then points the pin
+# file at that reference and restarts the spool's unit on it. The digest is the
+# signed commit's, never the broker's. Reasons:
+# branchleft_slot.md#a-loaded-spool-image-is-named-pinned-and-started.
+SPOOL_IMAGE_NAME = "ghcr.io/branchleft/mailgun-shim"
+SPOOL_COMPOSE_PATH = "/opt/branchleft/mail-spool/compose.yml"
+SPOOL_IMAGE_ENV_PATH = "/etc/branchleft/mail-spool.image.env"
+SPOOL_UNIT = "branchleft-compose@mail-spool.service"
+# The longest the spool's unit may take to restart, inside the broker's own
+# 300 s wrapper timeout with room for the load before it.
+SPOOL_RESTART_TIMEOUT_SECONDS = 120
+_SPOOL_COMPOSE_READ_BYTES = 65536
+_SPOOL_IMAGE_LINE = re.compile(r"^[ \t]*image:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
+_QUOTED = re.compile(r"""(['"])(.*)\1""")
+# `name`, then nothing or a plain Docker tag, then `@sha256:<64 lowercase hex>`.
+_SPOOL_IMAGE_REFERENCE = re.compile(
+    rf"{re.escape(SPOOL_IMAGE_NAME)}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{{0,127}})?@(sha256:[0-9a-f]{{64}})"
+)
+
 # Where a slot's own management state lives, and the systemd unit name
 # shape LLD-2 §02 names directly ("systemctl start|stop the corresponding
 # unit"). The *contents* of that unit -- what it runs to bring one colour of
@@ -709,18 +734,15 @@ def _loaded_image_id(printed: bytes) -> str:
     return matches[0].group(1)
 
 
-def _pinned_sidecar_id(path: str) -> str | None:
-    """The digest the host pins for the drain sidecar, or None.
+def _read_root_owned_text(path: str, limit: int) -> str | None:
+    """The text of the host file at `path`, or None when it cannot be believed.
 
-    Reads `path` (always `SIDECAR_IMAGE_ENV_PATH`) the way `load_image` reads
-    the archive: `O_NOFOLLOW | O_NONBLOCK`, `fstat` on the open descriptor,
-    and only a regular file, owned by
-    `SIDECAR_IMAGE_ENV_OWNER_UID` and writable by no one else, is believed; at
-    most `_SIDECAR_IMAGE_ENV_READ_BYTES` of it are read. Its
-    one line must be exactly `DEMO_SIDECAR_IMAGE=SIDECAR_IMAGE_NAME@sha256:<64
-    lowercase hex>`. A missing file, or any other shape, answers None: the
-    image is then tagged as a slot image, as it was before this pin existed,
-    and the colour unit refuses to start without a resolvable sidecar.
+    Opened `O_NOFOLLOW | O_NONBLOCK`, `fstat`ed on the open descriptor, and only
+    a regular file owned by `SIDECAR_IMAGE_ENV_OWNER_UID` (root) and writable by
+    neither group nor others is believed. At most `limit` bytes are read; a
+    longer file, a file that is not UTF-8, or any error answers None. The two
+    callers, the sidecar's pin file and the spool's Compose file, are both
+    written by the host's own root-run roles, never by the broker.
     """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -734,24 +756,74 @@ def _pinned_sidecar_id(path: str) -> str | None:
             or info.st_mode & 0o022
         ):
             return None
-        data = os.read(fd, _SIDECAR_IMAGE_ENV_READ_BYTES + 1)
+        data = os.read(fd, limit + 1)
     except OSError:
         return None
     finally:
         os.close(fd)
+    if len(data) > limit:
+        return None
     try:
-        text = data.decode("utf-8")
+        return data.decode("utf-8")
     except UnicodeDecodeError:
+        return None
+
+
+def _pinned_sidecar_id(path: str) -> str | None:
+    """The digest the host pins for the drain sidecar, or None.
+
+    Reads `path` (always `SIDECAR_IMAGE_ENV_PATH`) with `_read_root_owned_text`,
+    at most `_SIDECAR_IMAGE_ENV_READ_BYTES` of it. Its
+    one line must be exactly `DEMO_SIDECAR_IMAGE=SIDECAR_IMAGE_NAME@sha256:<64
+    lowercase hex>`. A missing file, or any other shape, answers None: the
+    image is then tagged as a slot image, as it was before this pin existed,
+    and the colour unit refuses to start without a resolvable sidecar.
+    """
+    text = _read_root_owned_text(path, _SIDECAR_IMAGE_ENV_READ_BYTES)
+    if text is None:
         return None
     match = _SIDECAR_PIN_LINE.fullmatch(text.removesuffix("\n"))
     return match.group(1) if match else None
 
 
+@dataclass(frozen=True)
+class PinnedSpoolImage:
+    """The one image the spool's Compose file names: `reference` as written
+    (`name[:tag]@sha256:<digest>`, quotes removed) and its `digest`."""
+
+    reference: str
+    digest: str
+
+
+def _pinned_spool_image(path: str) -> PinnedSpoolImage | None:
+    """The image the host's spool Compose file pins, or None.
+
+    Reads `path` (always `SPOOL_COMPOSE_PATH`) with `_read_root_owned_text`. The
+    file must hold exactly one `image:` line and it must be `SPOOL_IMAGE_NAME`,
+    optionally with a plain tag, by a sha256 digest. Anything else, a missing
+    file included, answers None, and a loaded image is then not the spool's.
+    """
+    text = _read_root_owned_text(path, _SPOOL_COMPOSE_READ_BYTES)
+    if text is None:
+        return None
+    lines = _SPOOL_IMAGE_LINE.findall(text)
+    if len(lines) != 1:
+        return None
+    quoted = _QUOTED.fullmatch(lines[0])
+    reference = quoted.group(2) if quoted else lines[0]
+    match = _SPOOL_IMAGE_REFERENCE.fullmatch(reference)
+    return PinnedSpoolImage(reference, match.group(1)) if match else None
+
+
 def _name_for_loaded_image(image_id: str) -> str:
     """The name a loaded image is given: the sidecar's when its id is the
-    digest the host pins for the sidecar, the slot image's otherwise."""
+    digest the host pins for the sidecar, the spool's when its id is the digest
+    the host's spool Compose file pins, the slot image's otherwise."""
     if _pinned_sidecar_id(SIDECAR_IMAGE_ENV_PATH) == image_id:
         return SIDECAR_IMAGE_NAME
+    spool = _pinned_spool_image(SPOOL_COMPOSE_PATH)
+    if spool is not None and spool.digest == image_id:
+        return SPOOL_IMAGE_NAME
     return SLOT_IMAGE_NAME
 
 
@@ -785,6 +857,98 @@ def _tag_loaded_image(image_id: str) -> str:
         timeout=IMAGE_INSPECT_TIMEOUT_SECONDS,
     )
     return tag
+
+
+class SpoolRestartFailed(RuntimeError):
+    """The spool's unit did not come back on the image its Compose file pins.
+    The pin file has been put back as it was."""
+
+
+def _write_spool_pin(line: str) -> None:
+    """Writes `line` as the whole of `SPOOL_IMAGE_ENV_PATH`, atomically: a new
+    file made exclusively beside it (root, `0600`, as the role creates it),
+    flushed, then renamed over it. A reader sees the old file or the new one."""
+    temporary = f"{SPOOL_IMAGE_ENV_PATH}.new"
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        _write_all(fd, line.encode("ascii"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, SPOOL_IMAGE_ENV_PATH)
+
+
+def _read_spool_pin() -> str | None:
+    try:
+        with open(SPOOL_IMAGE_ENV_PATH, "r", encoding="ascii") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+def _restore_spool_pin(previous: str | None) -> None:
+    if previous is None:
+        try:
+            os.unlink(SPOOL_IMAGE_ENV_PATH)
+        except FileNotFoundError:
+            pass
+    else:
+        _write_spool_pin(previous)
+
+
+def _adopt_pinned_spool_image(image_id: str) -> None:
+    """Puts the spool on the image just loaded and tagged under its name.
+
+    Checks first that the reference the Compose file pins resolves, by
+    `docker image inspect`, to an image whose own id is `image_id`: a classic
+    image store, or any other mismatch, stops here with the pin file untouched.
+    Then writes `IMAGE=<reference>` to `SPOOL_IMAGE_ENV_PATH` and restarts
+    `SPOOL_UNIT`, which Compose answers by recreating the container on the new
+    image (the override takes the image from that file, and never pulls). If
+    the restart fails the pin file is put back as it was and `SpoolRestartFailed`
+    is raised, as `branchleft-deploy` does for the stacks it owns.
+
+    Raises:
+        RefusedImage: the pinned reference does not resolve to the loaded image.
+        SpoolRestartFailed: the unit did not restart.
+        subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError:
+            the engine could not answer.
+    """
+    pinned = _pinned_spool_image(SPOOL_COMPOSE_PATH)
+    if pinned is None or pinned.digest != image_id:
+        raise RefusedImage(
+            f"refused: the spool's Compose file no longer pins the loaded image {image_id[:19]}"
+        )
+    shown = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", pinned.reference],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=IMAGE_INSPECT_TIMEOUT_SECONDS,
+    )
+    if shown.returncode != 0 or shown.stdout.strip() != image_id:
+        raise RefusedImage(
+            f"refused: {pinned.reference} does not resolve to the loaded image {image_id[:19]}; "
+            "the spool's pin file was not changed"
+        )
+    previous = _read_spool_pin()
+    _write_spool_pin(f"IMAGE={pinned.reference}\n")
+    try:
+        subprocess.run(
+            ["systemctl", "restart", SPOOL_UNIT],
+            check=True,
+            timeout=SPOOL_RESTART_TIMEOUT_SECONDS,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        _restore_spool_pin(previous)
+        raise SpoolRestartFailed(
+            f"{SPOOL_UNIT} did not restart on {pinned.reference} ({exc}); "
+            f"{SPOOL_IMAGE_ENV_PATH} was put back as it was"
+        ) from exc
 
 
 def _write_checked_bytes(
@@ -911,7 +1075,10 @@ class RealSlotOps:
         # reads the `Loaded image ID:` line from it.
         sys.stdout.write(printed.decode("utf-8", errors="replace"))
         sys.stdout.flush()
-        _tag_loaded_image(_loaded_image_id(printed))
+        image_id = _loaded_image_id(printed)
+        tag = _tag_loaded_image(image_id)
+        if tag.startswith(f"{SPOOL_IMAGE_NAME}:"):
+            _adopt_pinned_spool_image(image_id)
 
     @staticmethod
     def _read_compose_text(slot_dir: str) -> str | None:

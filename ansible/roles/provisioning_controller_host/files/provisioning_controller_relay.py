@@ -1,0 +1,255 @@
+#!/usr/bin/python3
+"""Relay the provisioning API's recorded approvals into the controller's ledger on ops1.
+
+The provisioning API writes `approvals.json` into its own state directory, which is owned by its
+container's uid and closed to everyone else. The controller reads its ledger from its own state
+directory, owned by the controller's account, and refuses a ledger another user owns. Nothing
+moved one to the other until this program: it runs as root (the only user who may read the API's
+directory), reads the API's file without following a link, checks each entry's shape, and adds
+the entries the ledger does not yet hold. The ledger is replaced by a temporary file renamed into
+place, owned by the controller's account with mode 0644, so the controller's pass accepts it.
+
+The ledger only gains entries. An approval already in the ledger is never removed, and an approval
+id that comes back with different content is refused with nothing written. When no entry is new,
+nothing is written at all, so the controller's own path unit does not fire for nothing.
+
+It holds no secret. It prints fixed codes and counts, never a file's content.
+
+Exit status: 0 when the ledger is up to date (or the API has written no ledger yet), 3 when an
+input is refused, 4 when the ledger cannot be written.
+"""
+
+import argparse
+import contextlib
+import errno
+import json
+import os
+import pwd
+import re
+import stat
+import sys
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+EXIT_OK = 0
+EXIT_REFUSED = 3
+EXIT_WRITE_FAILED = 4
+
+API_SOURCE = "/var/lib/branchleft/control-plane/provisioning/approvals.json"
+LEDGER = "/var/lib/branchleft/provisioning-controller/approvals.json"
+ACCOUNT = "provisioning-controller"
+# The API's container runs as this uid, and the directory it writes is 1000:1000 mode 0700
+# (hetzner/control-plane/stack/compose.yml). A source another uid owns is refused.
+SOURCE_OWNER_UID = 1000
+LEDGER_MODE = 0o644
+# The controller's own pattern for an approval id (provisioning_controller_pass.py): a relayed id
+# the controller would refuse is refused here first.
+APPROVAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+SCOPES = frozenset({"setup", "web-address", "first-deploy"})
+FIELDS = ("approvalId", "tenantId", "approvedAt", "scopes")
+MAX_FILE_BYTES = 4_194_304
+
+
+class RefusalError(Exception):
+    """An input is not fit to relay. It holds a fixed code and a path, never content."""
+
+    def __init__(self, code: str, path: str) -> None:
+        """Hold the code and the path."""
+        super().__init__(f"{code}: {path}")
+        self.code = code
+        self.path = path
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What one relay did: how many entries it added and how many the ledger already held."""
+
+    added: int
+    held: int
+
+
+def account_ids(account: str) -> tuple[int, int]:
+    """Return the uid and gid of the controller's account.
+
+    Raises:
+        RefusalError: E-ACCOUNT when the account does not exist on this host.
+    """
+    try:
+        entry = pwd.getpwnam(account)
+    except KeyError as error:
+        raise RefusalError("E-ACCOUNT", account) from error
+    return entry.pw_uid, entry.pw_gid
+
+
+def read_document(path: str, owner_uid: int) -> object | None:
+    """Return the parsed JSON of a file the given uid owns, or None when the file does not exist.
+
+    The checks are made on the open descriptor, so nothing swapped in afterwards is read.
+
+    Raises:
+        RefusalError: E-SYMLINK for a link, E-OPEN when it cannot be opened, E-NOT-REGULAR for a
+            file that is not regular, E-OWNER for one another uid owns, E-SIZE for one too big,
+            E-FORM for text that is not JSON.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        code = "E-SYMLINK" if error.errno == errno.ELOOP else "E-OPEN"
+        raise RefusalError(code, path) from error
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise RefusalError("E-NOT-REGULAR", path)
+        if info.st_uid != owner_uid:
+            raise RefusalError("E-OWNER", path)
+        if info.st_size > MAX_FILE_BYTES:
+            raise RefusalError("E-SIZE", path)
+        data = os.read(fd, MAX_FILE_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(data) > MAX_FILE_BYTES:
+        raise RefusalError("E-SIZE", path)
+    document: object
+    try:
+        document = json.loads(data)
+    except ValueError as error:
+        raise RefusalError("E-FORM", path) from error
+    return document
+
+
+def parse_entries(document: object, path: str) -> list[dict[str, object]]:
+    """Return the approvals of a ledger, each checked for shape, in the file's order.
+
+    Raises:
+        RefusalError: E-FORM when there is no `approvals` list, E-ENTRY for an entry of the wrong
+            shape, E-DUPLICATE when an approval id appears twice.
+    """
+    entries = document.get("approvals") if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        raise RefusalError("E-FORM", path)
+    seen: set[str] = set()
+    parsed: list[dict[str, object]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise RefusalError("E-ENTRY", path)
+        approval_id = entry.get("approvalId")
+        tenant_id = entry.get("tenantId")
+        approved_at = entry.get("approvedAt")
+        scopes = entry.get("scopes")
+        if not (
+            isinstance(approval_id, str)
+            and APPROVAL_ID.match(approval_id)
+            and isinstance(tenant_id, str)
+            and tenant_id
+            and isinstance(approved_at, str)
+            and approved_at
+            and isinstance(scopes, list)
+            and all(isinstance(scope, str) and scope in SCOPES for scope in scopes)
+        ):
+            raise RefusalError("E-ENTRY", path)
+        if approval_id in seen:
+            raise RefusalError("E-DUPLICATE", path)
+        seen.add(approval_id)
+        parsed.append(entry)
+    return parsed
+
+
+def same_record(held: dict[str, object], incoming: dict[str, object]) -> bool:
+    """Return whether two entries agree on every field the controller reads."""
+    return all(held.get(field) == incoming.get(field) for field in FIELDS)
+
+
+def merge(
+    existing: list[dict[str, object]], incoming: list[dict[str, object]], ledger: str
+) -> list[dict[str, object]]:
+    """Return the ledger's entries followed by the incoming entries it does not hold.
+
+    Raises:
+        RefusalError: E-CHANGED when an incoming id is held with different content.
+    """
+    held = {str(entry["approvalId"]): entry for entry in existing}
+    added: list[dict[str, object]] = []
+    for entry in incoming:
+        known = held.get(str(entry["approvalId"]))
+        if known is None:
+            added.append(entry)
+        elif not same_record(known, entry):
+            raise RefusalError("E-CHANGED", ledger)
+    return [*existing, *added]
+
+
+def write_ledger(path: str, entries: list[dict[str, object]], uid: int, gid: int) -> None:
+    """Replace the ledger atomically: a temporary file in its directory, owned as given, renamed.
+
+    Raises:
+        RefusalError: E-WRITE when any step fails. The ledger is then unchanged.
+    """
+    body = (json.dumps({"approvals": entries}, indent=2) + "\n").encode("utf-8")
+    try:
+        fd, temp = tempfile.mkstemp(prefix=".approvals-", suffix=".tmp", dir=os.path.dirname(path))
+    except OSError as error:
+        raise RefusalError("E-WRITE", path) from error
+    try:
+        os.fchown(fd, uid, gid)
+        os.fchmod(fd, LEDGER_MODE)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(body)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except OSError as error:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+        raise RefusalError("E-WRITE", path) from error
+    directory = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def relay(source: str, ledger: str, account: str, source_uid: int) -> Outcome:
+    """Copy the API's approvals the ledger does not hold into the ledger, owned by the account.
+
+    Raises:
+        RefusalError: for any refused input or a ledger that cannot be written.
+    """
+    uid, gid = account_ids(account)
+    document = read_document(source, source_uid)
+    if document is None:
+        return Outcome(added=0, held=0)
+    incoming = parse_entries(document, source)
+    existing_document = read_document(ledger, uid)
+    existing = [] if existing_document is None else parse_entries(existing_document, ledger)
+    merged = merge(existing, incoming, ledger)
+    added = len(merged) - len(existing)
+    if added:
+        write_ledger(ledger, merged, uid, gid)
+    return Outcome(added=added, held=len(existing))
+
+
+def main(argv: Sequence[str]) -> int:
+    """Run one relay and print a fixed line: its counts, or the refusal's code and path."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser.add_argument("--source", default=API_SOURCE)
+    parser.add_argument("--ledger", default=LEDGER)
+    parser.add_argument("--account", default=ACCOUNT)
+    parser.add_argument("--source-uid", type=int, default=SOURCE_OWNER_UID)
+    args = parser.parse_args(list(argv))
+    try:
+        outcome = relay(args.source, args.ledger, args.account, args.source_uid)
+    except RefusalError as error:
+        print(f"relay refused: {error}", file=sys.stderr)
+        return EXIT_WRITE_FAILED if error.code == "E-WRITE" else EXIT_REFUSED
+    if outcome.added == 0:
+        print(f"relay: ledger up to date, {outcome.held} approval(s) held")
+    else:
+        print(f"relay: {outcome.added} new approval(s) added, {outcome.held} already held")
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

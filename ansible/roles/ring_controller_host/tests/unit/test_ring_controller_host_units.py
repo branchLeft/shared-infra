@@ -26,6 +26,15 @@ SERVICE = ROLE / "files" / "ring-controller.service"
 TIMER = ROLE / "files" / "ring-controller.timer"
 ENV_TEMPLATE = ROLE / "templates" / "ring-controller.env.j2"
 DIGEST = "a" * 64
+# The controller's own numbers (ghost-platform, services/ring-controller:
+# `TICK_UNIT_TIMEOUT_SECONDS`, `longestTickStepMs()` and `TICK_TIMEOUT_MARGIN`).
+# One bump is its 60-minute deadline. The longest step is a bake pass over a full ring of 6 with
+# a probe and a revert each, plus its hold. The controller's test holds its constant above its
+# bound; this one holds the unit's value to the same.
+TICK_UNIT_TIMEOUT_SECONDS = 5400
+ONE_BUMP_SECONDS = 3600
+LONGEST_TICK_STEP_SECONDS = 4020
+TICK_TIMEOUT_MARGIN = 1.25
 
 # The names the environment file may hold, exactly. They avoid the words the plan-diff scan reads
 # as a credential, and they are the proposed contract with the controller's entrypoint.
@@ -293,7 +302,15 @@ class UnitFileTests(unittest.TestCase):
 
     def test_the_tick_and_the_timeout_are_the_constants_the_controller_is_told(self) -> None:
         self.assertIn("OnUnitInactiveSec=5min", self.timer)
-        self.assertEqual(self.values("TimeoutStartSec"), ["1800"])
+        self.assertEqual(self.values("TimeoutStartSec"), [str(TICK_UNIT_TIMEOUT_SECONDS)])
+
+    def test_the_timeout_is_above_the_longest_step_one_tick_takes_with_margin(self) -> None:
+        """A tick is one bounded step; the unit must outlast the slowest one."""
+        timeout = int(self.values("TimeoutStartSec")[0])
+        self.assertGreater(timeout, ONE_BUMP_SECONDS)
+        self.assertGreaterEqual(timeout, LONGEST_TICK_STEP_SECONDS * TICK_TIMEOUT_MARGIN)
+        # The old value, shorter than one bump, is the one that killed a release halfway.
+        self.assertGreater(timeout, 1800)
 
     def test_the_key_reaches_the_account_by_one_systemd_load_and_nothing_else(self) -> None:
         """The key wiring: systemd (root) reads the 0400 file and hands the account a copy."""

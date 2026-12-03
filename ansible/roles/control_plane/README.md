@@ -146,18 +146,26 @@ service is never asked to start it.
 
 - **Off (the default).** The role writes `.env` with `PROVISIONING_SCALE=0`. The portal and the
   console read empty provisioning variables and show no demo, request or approval screen.
-- **On.** Before it writes anything the role refuses, naming the path or the input and never a
-  value, unless all three files the owner places exist and are not empty
-  (`control_plane[provisioning-input-missing]`) and `control_plane_app_image` was given
-  (`control_plane[provisioning-image-missing]`): the tenants' credentials
-  (`/etc/branchleft/control-plane/provisioning/tenant/credentials`, lines of `<tenant uuid>=<credential>`),
-  the owner's (`.../owner/credential`) and the register of demos (`.../demos/demos.json`). The role
-  never makes, reads or prints one: where a secret comes from is the owner's decision. Each run sets
-  the three files' owner, group and mode (credentials `root:1000 0440`, the register `root:root 0644`)
-  and nothing else about them. It then writes `.env` with `PROVISIONING_SCALE=1` and the five
-  variables the portal and the console read.
+- **On.** Before it writes anything the role refuses, naming the input and never a value, unless
+  `control_plane_app_image` was given (`control_plane[provisioning-image-missing]`): the image the
+  stack runs may predate the service. It then makes the owner credential and the estate tenant key on the host when their
+  files are absent, and never rewrites a file that exists: the owner's (`.../owner/credential`, one
+  value) and the estate tenant key (`.../tenant/key`, one value). Each value is `openssl rand -hex 32`
+  (64 lower-case hex characters, the length the API's start-up check requires), generated with
+  `no_log` and printed nowhere. Nobody types, places or holds either value, so there is no Proton Pass
+  entry for them; the credential register records them as made by the apply. A tenant's credential is
+  not stored anywhere: the portal and the API each work it out as `HMAC-SHA256(key, tenant uuid)`
+  (lower-case hex), so a tenant added later needs no file line, no restart and no apply. Each run sets
+  the two files' owner, group and mode (`root:1000 0440`) and nothing else about them, and removes the
+  per-tenant `.../tenant/credentials` file an earlier version made, which no image now reads. A
+  second apply changes nothing for them. Rotating the key is deleting the file and applying again (the
+  stack restarts in the same apply); every tenant's credential changes with it. The image that reads the key
+  (the ghost-platform change that computes tenant credentials from the key) must be the pinned one in the same delivery: an image
+  without it reads neither the key nor the removed file. The role then delivers the register of demos
+  and the seed of the test tenant from `files/provisioning/` (`root:root 0644`), and writes `.env`
+  with `PROVISIONING_SCALE=1` and the five variables the portal and the console read.
 - **Who sees which file.** Each file is in a directory of its own, and a mount is a directory: the
-  portal is mounted the tenants' directory alone, the console the owner's alone, and the service all
+  portal is mounted the estate tenant key's directory alone, the console the owner's alone, and the service all
   three plus its own state directory (`/var/lib/branchleft/control-plane/provisioning`, `1000:1000 0700`).
   A unit test holds that no application is given the other's directory.
 - **State.** The service writes `state.json` and `approvals.json` there. A `docker compose down -v`

@@ -1,9 +1,11 @@
 ---
 # appt1: the logical name of the tenant app host app-t1 (HOST_NAME allows [a-z][a-z0-9]*; the
-# server and its hostname keep the hyphen). Under the gated pull. Twelve roles, in order: the
+# server and its hostname keep the hyphen). Under the gated pull. Thirteen roles, in order: the
 # Ansible toolchain the host runs this playbook with, the trigger that runs it, the loader of the
 # host's private inputs (host_inputs: the controller's key and source addresses for the tenant
-# entry point), the host baseline (sshd drop-in, unattended upgrades, fail2ban, Docker CE), the
+# entry point), the seeding tool of those inputs (seed_host_inputs_tool: it keeps the tool at its
+# one root-only path, so a delivery replaces a stale copy), the host baseline (sshd drop-in,
+# unattended upgrades, fail2ban, Docker CE), the
 # host egress reconciler (egress_nat, with the gateway switch left at its default, off: this host
 # is no NAT gateway), the pipeline account and its sudoers rule (ci_login: its key lines stay
 # off until the owner sets them in an owner_vars file), the deploy verifier (deploy_verifier), the deploy wrapper and compose unit
@@ -44,7 +46,9 @@
         ansible_runtime_requirements_src: '{{ playbook_dir }}/../requirements.txt'
     - role: ../roles/pull_trigger # noqa: role-name[path]
     - role: ../roles/host_inputs # noqa: role-name[path]
+    - role: ../roles/seed_host_inputs_tool # noqa: role-name[path]
     - role: ../roles/host_baseline # noqa: role-name[path]
+    - role: ../roles/host_look # noqa: role-name[path]
     - role: ../roles/egress_nat # noqa: role-name[path]
     - role: ../roles/ci_login # noqa: role-name[path]
     - role: ../roles/deploy_verifier # noqa: role-name[path]

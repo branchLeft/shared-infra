@@ -1,0 +1,17 @@
+---
+# The seeding tool is read from the checkout and never from a hand copy, so a delivery replaces a
+# copy that is stale or has the wrong owner or mode. It is a plain copy: check mode shows it as a
+# change when the installed file differs, and a second run reports none. It reads no file of the
+# host's inputs and sets no fact, so it needs nothing the loader needs and holds nothing back.
+# ANS-16 and the owner's ruling on the plan scan (choice A, the plan-diff secret scan): the diff of
+# this task is hidden because a line of the tool is a table of input names, one of which reads like
+# an assignment to the scan (a name, never a value), and the tool is a program this role does not
+# rewrite to suit the scan. Check mode still shows the task as changed.
+- name: Install the host-inputs seeding tool, root-only, at its one fixed path
+  ansible.builtin.copy:
+    src: '{{ seed_host_inputs_tool_src }}'
+    dest: '{{ seed_host_inputs_tool_dest }}'
+    owner: '{{ seed_host_inputs_tool_owner }}'
+    group: '{{ seed_host_inputs_tool_group }}'
+    mode: '{{ seed_host_inputs_tool_mode }}'
+  diff: false

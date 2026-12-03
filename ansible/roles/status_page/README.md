@@ -56,7 +56,10 @@ with this page's names, its template and its two configuration files. A role may
 another role (ANS-12), so a change to the recipe is carried here by hand. The parts that differ
 on purpose are:
 
-- The endpoint check is always on, and its URL is fixed to the page's `/health` on loopback. The
+- The endpoint check is always on, and its URL is the page's `/health` on the listen address
+  (`status_page_listen_address`: `10.20.1.50` by default, `127.0.0.1` only in the Molecule scenario
+  or an SSH tunnel). A request to loopback gets nothing by default, because the page does not listen
+  there. The
   pattern's check is optional and is skipped when its URL is empty.
 - Its delay is the role's constant, floored at one second, so a delay of 0 retries without a
   division by zero. The pattern's `compose_stack_http_check_delay` has no floor.
