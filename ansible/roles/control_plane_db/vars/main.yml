@@ -51,6 +51,19 @@ control_plane_db_provisioner_password_file: '{{ control_plane_db_input_dir }}/{{
 control_plane_db_migrator_password_file: '{{ control_plane_db_input_dir }}/{{ control_plane_db_migrator_password_name }}'
 control_plane_db_migrator_url_file: '{{ control_plane_db_input_dir }}/{{ control_plane_db_migrator_url_name }}'
 
+# The migration login's standing credential, made by the delivery (control_plane_db_login): a connection
+# URL, root:root 0600, in the configuration directory. It is never mounted into a container. A migrate
+# is given a copy staged at control_plane_db_migrator_url_file for the run, which is removed on every
+# exit (C11, C25). Owner's ruling 27 Nov 2026, which supersedes "no standing credential" for this login.
+control_plane_db_migrator_credential_name: migrator-database-url
+control_plane_db_migrator_credential_file: '{{ control_plane_db_config_dir }}/{{ control_plane_db_migrator_credential_name }}'
+
+# The image the control plane deploys this apply: the one the control_plane role gives the deploy
+# wrapper, set in the host's owner file, or empty when the host pins none (the role then keeps the
+# running image). The delivery migrates only when it is the migration image. A constant, so an
+# inventory cannot point it elsewhere; a play variable of this name is the control_plane role's input.
+control_plane_db_delivery_image: "{{ control_plane_app_image | default('', true) }}"
+
 # The input files' owner, group and mode. The group is the applications image's
 # user, which reads them through a read-only mount and nothing else can.
 control_plane_db_input_owner: root
@@ -73,6 +86,24 @@ control_plane_db_provisioner_login: portal_provisioner_login
 # as it. The program's manifest is its single home; the role holds the name only, to look for
 # its rule in the access file, and the program refuses a URL that does not name it.
 control_plane_db_migrator_login: portal_migrator_login
+# The two logins the principals mode creates when a host's database lacks them (_principals.yml), each
+# with the credential the delivery keeps (control_plane_db_new_login): a connection URL, root:root 0600,
+# in the configuration directory, and never mounted into a container. The password is staged for the
+# program under the name below, in the input directory but not at the full provision's own names, so a
+# delivery never touches a file the owner placed for a provision. Nothing deployed connects as either login
+# yet; the credential exists so that the first thing that does need none of the owner's hands.
+control_plane_db_prospect_login: portal_prospect_login
+control_plane_db_new_logins:
+  - login: '{{ control_plane_db_provisioner_login }}'
+    credential: '{{ control_plane_db_config_dir }}/provisioner-database-url'
+    staged_name: provisioner-new-password
+    staged: '{{ control_plane_db_input_dir }}/provisioner-new-password'
+    env: PORTAL_PROVISIONER_PASSWORD_FILE
+  - login: '{{ control_plane_db_prospect_login }}'
+    credential: '{{ control_plane_db_config_dir }}/prospect-database-url'
+    staged_name: prospect-new-password
+    staged: '{{ control_plane_db_input_dir }}/prospect-new-password'
+    env: PORTAL_PROSPECT_PASSWORD_FILE
 control_plane_db_database_host: db
 control_plane_db_database_name: portal
 

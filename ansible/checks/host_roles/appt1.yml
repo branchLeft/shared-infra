@@ -4,9 +4,13 @@
 # tenant entry role reads. egress_nat is applied bare with its gateway switch unset: this host is no
 # gateway. deploy_tooling (class internal) installs the deploy wrapper the tenant stack role will
 # use, so it follows deploy_verifier. deploy_slot_keys and tenant_onboarding install the programs
-# tenant_entry calls, so both come before it; node_exporter stays last.
+# tenant_entry calls, so both come before it; node_exporter stays last. seed_host_inputs_tool follows
+# the loader and reads nothing the loader reads: it keeps the seeding tool at its one root-only path,
+# so a delivery replaces a stale hand copy.
 - host_inputs
+- seed_host_inputs_tool
 - host_baseline
+- host_look
 - egress_nat
 - ci_login
 - deploy_verifier

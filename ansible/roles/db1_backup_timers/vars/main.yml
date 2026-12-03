@@ -11,7 +11,7 @@ db1_backup_timers_unit_dir: /etc/systemd/system
 # ghost-platform at one pinned commit, the full 40-character sha, so a branch or tag
 # cannot move under the role. Each fetch is checked against the digest below. Keeping
 # one home for a program (ghost-platform) is the reuse rule; the role only names it.
-db1_backup_timers_ghost_commit: 01afa64bb98822116f6824573943304baafe2849
+db1_backup_timers_ghost_commit: ab87e94c230e1f168ac8ad109d45bf90f11344de
 db1_backup_timers_ghost_raw_base: 'https://raw.githubusercontent.com/branchLeft/ghost-platform/{{ db1_backup_timers_ghost_commit }}'
 
 # The programs the units run, and the modules they import from the same
@@ -42,7 +42,7 @@ db1_backup_timers_recovery_files:
 # The sha256 of each program at the pinned commit, read from the git blob of the
 # file at that commit. A fetch whose bytes differ fails, and verify checks the same.
 db1_backup_timers_program_sha256:
-  bounded_snapshot.py: a66a53701630bba56e4b886ddb26bdfb8d011a3b93d256ec31cd14c330c4aced
+  bounded_snapshot.py: b7d64424cc578b36cb624ff5e2ddf13d87c9d0b9f32bdbb953fbbe9c4e17b3a9
   dump_nightly.py: d65b5f4135a1d07d5334ab8c6d8e92790ee90b88fe7f2bf3b55b953a4e5c0326
   dump_tenant.py: d87c3b5f11b6dd82fbeb84919cdbf486ff8b39b906faece2fdfb027cf1777bc4
   extract_tenant_binlog.py: 5432e12a6915c5d7ce5c5e8fc5078a3ed63aea88492a9619b39910b816e22fa8

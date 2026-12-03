@@ -36,8 +36,10 @@ The program refuses, and changes and prints nothing:
   `no-command`, `request-too-long`; exit 2);
 - a name that fails the tenant-name rule, or has a character outside lower-case letters, digits
   and hyphens, such as a quote (reason `bad-name` or `bad-command`; exit 2);
-- a name whose database or account already exists (reason `exists`; exit 3). A second request
-  cannot read, reset or take over an existing tenant;
+- a name whose database or account already exists (reason `exists`; exit 3), except a marked
+  account whose database is absent or holds nothing (see "Named limits"). A second request cannot
+  read, reset or take over an existing tenant: once a table, routine or event is in its database,
+  or if the account is not the one this program made, it is refused;
 - a request made while another is running (`busy`; exit 4), and one made when the database
   container is not found or a statement fails (`no-database`, `sql-failed`; exit 5).
 
@@ -116,7 +118,9 @@ Decisions a reviewer should know the reasons for:
 - **Create, never ensure.** The by-hand program (`provision_tenant_db.py` in ghost-platform, which
   `db1_grants` and `db1_backup_timers` pin for `db1`) leaves an existing account in place and
   re-applies its grant. This program refuses an existing name, so a request can never touch a
-  tenant that already runs. The statements use no `IF NOT EXISTS`.
+  tenant that already runs. The one exception is a marked account whose database is absent or holds
+  nothing, which a stopped or undelivered request left: it is given a new password and completed
+  rather than refused. The statements use no `IF NOT EXISTS`.
 - **One host for the account.** The account connects from the application host's private address
   (`10.20.1.201`, `TENANTS_HOST_IPS.appT1` in `hetzner-host/addressPlan.ts`, held by a test), not the
   subnet, so no other host of the project can use a tenant's password.
@@ -195,14 +199,40 @@ every later task is not gated on anything that does not yet exist.
 - **The application host's side is not built.** The password goes to standard output. The
   controller, the channel that carries it into the application host's secrets file and the entry
   point on that host are other work. Until they exist nothing calls this program.
-- **A delivery failure leaves an account with no known password.** If the password cannot be
-  written (the client went away after the account was made), the program exits 5 with
-  `reason=undelivered`. A retry is refused as `exists`, so someone with root on the host removes the
-  tenant's database and account by hand before asking again. The program never reprints a password.
-- **A failed statement can leave a half-made tenant.** The database is created before the account.
-  If the server fails between the two, the name exists and is refused on retry until removed by hand.
-  The program does not roll back, because a rollback that dropped a database it did not make would
-  be worse.
+- **A password nobody holds is replaced by the next request, with no hand step.** The account is
+  created first, marked with an attribute that says this program made it, then the grant, then the
+  database. A stop before the database leaves a marked account with no database. A delivery failure
+  (the client went away after the statements ran, the exit is 5 with `reason=undelivered`) leaves a
+  marked account and an empty database. A retry finds either and re-keys it: the account is locked
+  (`ACCOUNT LOCK`), every open session of it is ended, then one `ALTER USER` sets a new password
+  (the first was never held) and unlocks it, and the grant and the database are completed. The new
+  password is printed only after no session is left.
+  A database with no account is never left by this program, so it is always refused as `exists`.
+  The program does not roll back, because a rollback that dropped an object it did not make would
+  be worse. The marker needs MySQL 8.0.21 or later; on an older server the first statement is
+  refused and nothing is made.
+- **Empty is the line between a half-made tenant and a tenant.** The existence query counts the
+  tables (views included), routines and events in the database. Only the exact rows `0 0 0 0`
+  (free), `1 1 0 0` (marked, no database) and `1 1 1 0` (marked, empty database) are served; every
+  other answer is refused as `exists`. A tenant's first migration is the point after which a
+  password is no longer replaceable by a request. Before it, the controller holds the only
+  credential it will ever use, so a request for a name it has already served is its own mistake,
+  and a new password with the old sessions ended costs the app a reconnect and no data. A table
+  that appears between the question and the `ALTER USER` is the one window left: the account is
+  re-keyed and its sessions ended, and nothing is deleted.
+- **Open sessions are ended, and proven ended.** `ALTER USER` does not close a session that is
+  already open, and a departed tenant's app, or one that dropped its own database, could still be
+  connected when its name is made again. Such a session can also set its own account's password,
+  which needs no privilege. So the account is locked first: a locked account takes no new
+  connection under any password. The program then lists the account's sessions from
+  `information_schema.PROCESSLIST`, issues `KILL CONNECTION` for each id (read from the server and
+  matched to digits only), and lists again, up to three times. A session still listed after that
+  refuses the request (`sessions-open`, exit 5), leaves the account locked and prints nothing; the
+  next request tries again. Only once the list is empty does one `ALTER USER … ACCOUNT UNLOCK` set
+  the new password, so it is the last password set and the one printed. A stop between the lock and
+  that statement leaves a locked marked account, which the next request re-keys and unlocks.
+  `PROCESSLIST`, `ACCOUNT LOCK` and the `ATTRIBUTE` syntax are first run against the real server
+  on the host.
 - **The account's host part is a decision still open.** `10.20.1.201` assumes the application host
   connects over the private network. If the tunnel makes connections arrive from the loopback
   address instead, the account must be made for that address; change the constant and its test in

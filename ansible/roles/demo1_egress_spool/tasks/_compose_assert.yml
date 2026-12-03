@@ -48,7 +48,7 @@
       - demo1_egress_spool_compose_doc.services[demo1_egress_spool_service].image is match(demo1_egress_spool_image_pattern)
     quiet: true
     fail_msg: >-
-      The spool's image in the Compose file is not pinned by digest (name@sha256 and 64 hex digits).
+      The spool's image in the Compose file is not pinned by digest (name@sha256 or name:tag@sha256, and 64 hex digits).
 
 # The drain endpoint is the one way queued mail leaves, and its only caller is
 # the ops host over a tunnel it dials, so it listens on this host's loopback

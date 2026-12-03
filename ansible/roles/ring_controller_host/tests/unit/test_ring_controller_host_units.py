@@ -26,6 +26,15 @@ SERVICE = ROLE / "files" / "ring-controller.service"
 TIMER = ROLE / "files" / "ring-controller.timer"
 ENV_TEMPLATE = ROLE / "templates" / "ring-controller.env.j2"
 DIGEST = "a" * 64
+# The controller's own numbers (ghost-platform, services/ring-controller:
+# `TICK_UNIT_TIMEOUT_SECONDS`, `longestTickStepMs()` and `TICK_TIMEOUT_MARGIN`).
+# One bump is its 60-minute deadline. The longest step is a bake pass over a full ring of 6 with
+# a probe and a revert each, plus its hold. The controller's test holds its constant above its
+# bound; this one holds the unit's value to the same.
+TICK_UNIT_TIMEOUT_SECONDS = 5400
+ONE_BUMP_SECONDS = 3600
+LONGEST_TICK_STEP_SECONDS = 4020
+TICK_TIMEOUT_MARGIN = 1.25
 
 # The names the environment file may hold, exactly. They avoid the words the plan-diff scan reads
 # as a credential, and they are the proposed contract with the controller's entrypoint.
@@ -33,6 +42,10 @@ ENV_ALLOW_LIST = [
     "RING_CONTROLLER_RECORD_SIGNING_KEY_NAME",
     "RING_CONTROLLER_RECORD_PUBLIC_KEY_FILE",
     "RING_CONTROLLER_STATE_DIR",
+    "RING_CONTROLLER_HOLD_GAUGE_DIR",
+    "RING_CONTROLLER_HOLD_APP_ID",
+    "RING_CONTROLLER_HOLD_APP_INSTALLATION_ID",
+    "RING_CONTROLLER_HOLD_APP_KEY_FILE",
 ]
 # The one input the role used to take that nothing read. The old name is refused, never ignored.
 RETIRED_INPUT = "ring_controller_host_ledger_url"
@@ -245,8 +258,21 @@ class UnitFileTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(self.values(key), [value])
         self.assertEqual(
-            self.values("ReadWritePaths"), [role_vars()["ring_controller_host_state_dir"]]
+            self.values("ReadWritePaths"),
+            [
+                role_vars()["ring_controller_host_state_dir"],
+                role_vars()["ring_controller_host_hold_gauge_dir"],
+            ],
         )
+
+    def test_the_gauge_file_is_readable_by_node_exporter_under_the_units_umask(self) -> None:
+        # The sink writes the textfile gauge at 0644 and the unit's umask applies on top.
+        # node-exporter is another account, so group and other read must survive the mask.
+        # Without it the textfile collector drops the file and no hold alert can fire on ops1.
+        (umask,) = self.values("UMask")
+        mode = 0o644 & ~int(umask, 8) & 0o777
+        message = f"the gauge would be {mode:04o} under UMask={umask}, unreadable by node-exporter"
+        self.assertEqual(mode & 0o044, 0o044, message)
 
     def test_the_unit_does_not_set_a_private_network_because_the_lock_lives_there(self) -> None:
         # processLock.ts binds an abstract-namespace socket in the network namespace. A private
@@ -293,7 +319,15 @@ class UnitFileTests(unittest.TestCase):
 
     def test_the_tick_and_the_timeout_are_the_constants_the_controller_is_told(self) -> None:
         self.assertIn("OnUnitInactiveSec=5min", self.timer)
-        self.assertEqual(self.values("TimeoutStartSec"), ["1800"])
+        self.assertEqual(self.values("TimeoutStartSec"), [str(TICK_UNIT_TIMEOUT_SECONDS)])
+
+    def test_the_timeout_is_above_the_longest_step_one_tick_takes_with_margin(self) -> None:
+        """A tick is one bounded step; the unit must outlast the slowest one."""
+        timeout = int(self.values("TimeoutStartSec")[0])
+        self.assertGreater(timeout, ONE_BUMP_SECONDS)
+        self.assertGreaterEqual(timeout, LONGEST_TICK_STEP_SECONDS * TICK_TIMEOUT_MARGIN)
+        # The old value, shorter than one bump, is the one that killed a release halfway.
+        self.assertGreater(timeout, 1800)
 
     def test_the_key_reaches_the_account_by_one_systemd_load_and_nothing_else(self) -> None:
         """The key wiring: systemd (root) reads the 0400 file and hands the account a copy."""

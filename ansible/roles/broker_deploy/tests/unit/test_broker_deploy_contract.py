@@ -213,6 +213,14 @@ class MoleculeRelease(unittest.TestCase):
 class Agreements(unittest.TestCase):
     """The few values the role holds in two files."""
 
+    def test_the_wrapper_timeout_is_set_and_inside_the_releases_bounds(self) -> None:
+        # The release (0.2.1) reads BROKER_WRAPPER_TIMEOUT_MS as a whole number from 1 to
+        # 300000 and refuses anything else at start-up. The 30 s default cut docker load short.
+        template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")
+        values = re.findall(r"^BROKER_WRAPPER_TIMEOUT_MS=([0-9]+)$", template, re.MULTILINE)
+        self.assertEqual(len(values), 1)
+        self.assertTrue(30_000 < int(values[0]) <= 300_000)
+
     def test_the_readiness_port_is_the_environment_files_port(self) -> None:
         constants = mapping(ROLE / "vars" / "main.yml")
         template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")

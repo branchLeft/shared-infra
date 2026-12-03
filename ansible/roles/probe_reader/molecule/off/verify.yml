@@ -1,0 +1,38 @@
+---
+# The role with its defaults installs nothing: no program, no unit, no account, no directory.
+- name: Verify the role is off by default
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look for everything the role installs when it is on
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /usr/local/sbin/branchleft-probe-reader
+        - /etc/default/branchleft-probe-reader
+        - /etc/systemd/system/branchleft-probe-collect.service
+        - /etc/systemd/system/branchleft-probe-collect.timer
+        - /etc/systemd/system/branchleft-probe-reader.service
+        - /var/lib/branchleft/probe-reader
+      register: probe_reader_verify_off
+
+    - name: Assert none of it exists
+      ansible.builtin.assert:
+        that:
+          - probe_reader_verify_off.results | map(attribute='stat.exists') | select | list | length == 0
+        quiet: true
+        fail_msg: The role installed something while it was off.
+
+    - name: Look for the reader's account
+      ansible.builtin.getent:
+        database: passwd
+        key: branchleft-probe
+        fail_key: false
+      register: probe_reader_verify_account
+
+    - name: Assert there is no account
+      ansible.builtin.assert:
+        that:
+          - probe_reader_verify_account.ansible_facts.getent_passwd['branchleft-probe'] is none
+        quiet: true
+        fail_msg: The role made an account while it was off.
