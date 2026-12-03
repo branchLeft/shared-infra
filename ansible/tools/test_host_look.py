@@ -275,6 +275,27 @@ SSH_MESSAGES = (
     f"Invalid user {LOGIN} from {IP} port 10",
     f"Connection closed by {IP} port 11",
 )
+ENTRY_MESSAGES = (
+    f"verb=claim slug={TENANT} result=done",
+    f"verb=owner slug={TENANT} result=done",
+    f"verb=owner slug={TENANT} result=failed step=owner",
+    f"verb=secrets slug={TENANT} result=refused reason={SECRET_FILE}",
+    f"verb=rm-rf slug={TENANT} result=done",
+    f"verb=claim slug={TENANT} result=busy",
+)
+DB_ENTRY_MESSAGES = (
+    f"created database={TENANT}",
+    f"created database={TENANT}",
+    f"created-undelivered database={TENANT}",
+    f"refused reason={SECRET_FILE}",
+    f"connection refused by {IP}",
+)
+RELAY_MESSAGES = (
+    "relay: 2 new approval(s) added, 1 already held",
+    "relay: 0 new approval(s) added, 3 already held",
+    "relay: ledger up to date, 3 approval(s) held",
+    f"relay refused: E-OWNER: {SECRET_PATH}",
+)
 RUN_COMPLETE = {
     "status": "complete",
     "approvalId": "a1",
@@ -342,7 +363,13 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, SS_OUT
     ident = rest[1]
     if rest[0] == "-t":
-        return 0, _journal_text(ident, GENERIC_MESSAGES)
+        by_ident = {
+            "branchleft-tenant-entry": ENTRY_MESSAGES,
+            "branchleft-tenant-db-entry": DB_ENTRY_MESSAGES,
+        }
+        return 0, _journal_text(ident, by_ident.get(ident, GENERIC_MESSAGES))
+    if ident == "provisioning-controller-relay.service":
+        return 0, _journal_text(ident, RELAY_MESSAGES)
     if ident == "provisioning-controller.service":
         return 0, _journal_text(ident, CONTROLLER_MESSAGES)
     if ident == "ssh.service":
@@ -590,6 +617,26 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(got["controller_errors_run_config"], "1")
         self.assertEqual(got["controller_errors_other"], "1")
         self.assertEqual(got["journal_ssh_accepted"], "1")
+
+    def test_the_entry_points_results_are_counted_by_verb_and_never_name_a_tenant(self) -> None:
+        got = self.fields("controller-pass")
+        self.assertEqual(got["entry_verb_claim_done"], "1")
+        self.assertEqual(got["entry_verb_owner_done"], "1")
+        self.assertEqual(got["entry_verb_owner_failed"], "1")
+        self.assertEqual(got["entry_verb_secrets_refused"], "1")
+        # A verb outside the closed list and a result outside the three are counted nowhere.
+        self.assertEqual(sum(int(v) for k, v in got.items() if k.startswith("entry_verb_")), 4)
+        self.assertEqual(got["db_entry_created"], "2")
+        self.assertEqual(got["db_entry_created_undelivered"], "1")
+        # Only the entry point's own refusal line counts, not a line that merely says "refused".
+        self.assertEqual(got["db_entry_refused"], "1")
+
+    def test_the_relay_runs_are_counted_by_what_they_did(self) -> None:
+        got = self.fields("controller-pass")
+        self.assertEqual(got["relay_runs_added"], "1")
+        self.assertEqual(got["relay_approvals_added"], "2")
+        self.assertEqual(got["relay_runs_unchanged"], "1")
+        self.assertEqual(got["relay_runs_refused"], "1")
 
     def test_a_long_list_is_cut_to_the_limit_and_the_rest_counted(self) -> None:
         def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:

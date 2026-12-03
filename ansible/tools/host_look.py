@@ -421,6 +421,10 @@ LOG_REASON: Final = (
     "playbook-failed", "no-recap", "internal-error",
 )  # fmt: skip
 RUN_STATUS: Final = ("complete", "stopped")
+# The verbs of the app host's entry point (`STEPS` in branchleft_tenant_entry.py) and the three
+# results a request line ends in. A line of any other verb or result is not counted.
+ENTRY_VERBS: Final = ("status", "claim", "secrets", "stack", "enable", "key", "owner", "restack")
+ENTRY_RESULTS: Final = ("done", "failed", "refused")
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 DIR_STATE: Final = ("present", "absent", "unreadable")
 OTHER: Final = "other"
@@ -584,6 +588,19 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "controller_run_#_not_applicable": _INT,
             "controller_run_#_report_failures": _INT,
             "controller_run_#_stop_reason": _enum(*STOP_REASON),
+            # The results the two entry points and the approvals relay logged, as counts.
+            **{
+                f"entry_verb_{verb}_{result}": _INT
+                for verb in ENTRY_VERBS
+                for result in ENTRY_RESULTS
+            },
+            "db_entry_created": _INT,
+            "db_entry_created_undelivered": _INT,
+            "db_entry_refused": _INT,
+            "relay_runs_added": _INT,
+            "relay_approvals_added": _INT,
+            "relay_runs_unchanged": _INT,
+            "relay_runs_refused": _INT,
         },
     ),
 }
@@ -1086,10 +1103,51 @@ def _controller(out: Out, raw: Raw) -> None:
         out.put(f"controller_errors_{kind}", kinds.count(kind))
 
 
+_ENTRY_RESULT: Final = re.compile(
+    r"\bverb=(" + "|".join(ENTRY_VERBS) + r") slug=\S+ result=(" + "|".join(ENTRY_RESULTS) + r")\b"
+)
+_DB_ENTRY_RESULT: Final = re.compile(r"\]: (created-undelivered|created|refused)(?: |\Z)")
+_RELAY_ADDED: Final = re.compile(r"\brelay: (\d{1,9}) new approval\(s\) added")
+_RELAY_UNCHANGED: Final = re.compile(r"\brelay: ledger up to date")
+_RELAY_REFUSED: Final = re.compile(r"\brelay refused:")
+
+
+def _entry_results(out: Out, raw: Raw) -> None:
+    """Count the app host entry point's result lines by verb and result: never a slug."""
+    counts = dict.fromkeys(((verb, result) for verb in ENTRY_VERBS for result in ENTRY_RESULTS), 0)
+    for _, text in _journal_entries(raw):
+        match = _ENTRY_RESULT.search(text)
+        if match:
+            counts[(match[1], match[2])] += 1
+    for (verb, result), count in counts.items():
+        out.put(f"entry_verb_{verb}_{result}", count)
+
+
+def _db_entry_results(out: Out, raw: Raw) -> None:
+    """Count the database host entry point's outcomes: never a database name or a reason."""
+    words = [m[1] for _, text in _journal_entries(raw) if (m := _DB_ENTRY_RESULT.search(text))]
+    out.put("db_entry_created", words.count("created"))
+    out.put("db_entry_created_undelivered", words.count("created-undelivered"))
+    out.put("db_entry_refused", words.count("refused"))
+
+
+def _relay_results(out: Out, raw: Raw) -> None:
+    """Count the approvals relay's runs: those that added approvals, changed nothing, refused."""
+    texts = [text for _, text in _journal_entries(raw)]
+    added = [int(m[1]) for text in texts if (m := _RELAY_ADDED.search(text))]
+    out.put("relay_runs_added", sum(1 for number in added if number > 0))
+    out.put("relay_approvals_added", sum(added))
+    out.put("relay_runs_unchanged", sum(1 for text in texts if _RELAY_UNCHANGED.search(text)))
+    out.put("relay_runs_refused", sum(1 for text in texts if _RELAY_REFUSED.search(text)))
+
+
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
     unit, relay, entry, db_entry, ssh = results
     _controller(out, unit)
+    _relay_results(out, relay)
+    _entry_results(out, entry)
+    _db_entry_results(out, db_entry)
     _journal(out, "journal_controller", unit)
     _journal(out, "journal_relay", relay)
     _journal(out, "journal_entry", entry)
