@@ -1117,6 +1117,22 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            access to branchLeft/workspace. The hold itself is still recorded and still',
     '            open. Read journalctl -u ring-controller.service on ops1 for the failure code.',
     '',
+    // The gauge's own age, from node_exporter's textfile collector. The hold sink rewrites the gauge each
+    // tick; when it stops, or its timer is held off, the file keeps its last values, so an open hold would
+    // read as current for ever. The rule fires only while a hold is open, so a host with no hold does not
+    // alert on a frozen gauge. Warning, never paging; no `for:`, as for the other hold rules.
+    '      - alert: RingControllerHoldGaugeStale',
+    '        expr: (time() - node_textfile_mtime_seconds{file="ring_controller_holds.prom"} > 1800) and on() (sum(ring_controller_hold_open) > 0)',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The ring controller hold gauge on ops1 has not been written for 30 minutes while a hold is open."',
+    '          description: >-',
+    '            A hold is open, but the gauge file the hold sink writes on ops1 has not been rewritten for',
+    '            30 minutes, so the open-hold and unfiled-age figures are frozen at their last values. Read',
+    '            systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the',
+    '            timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.',
+    '',
     // A hold record file on ops1 that cannot be read. The hold sink counts these in the gauge; each
     // one needs its own look, so the alert is warning and waits ten minutes before it fires.
     '      - alert: RingControllerHoldRecordsUnreadable',
