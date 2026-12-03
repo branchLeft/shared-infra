@@ -5,9 +5,11 @@
 # second hop of the pipeline's route (ws#2899); ci_login and deploy_tooling follow with the
 # edge-t server, and the edge stack as a later change. tenant_scrape_tunnel is edge-t's half of
 # the restricted tunnel that edge1's Prometheus scrapes the tenant node exporters through.
+# host_look is the read-only look's account, program and key, as on the six other hosts it may be asked of.
 - host_inputs
 - host_baseline
 - egress_nat
 - ci_jump
+- host_look
 - tenant_scrape_tunnel
 - node_exporter

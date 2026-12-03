@@ -8,7 +8,8 @@
 # R11), which reads the one root-only file the owner places on the host and stops the run if it is
 # missing or unsafe, the host baseline, then the NAT gateway (egress_nat, with
 # egress_nat_gateway_enabled on), then the jump account's key options (ci_jump; it only reports
-# until the owner turns it on in owner_vars/edget.yml). The gateway follows the baseline because its
+# until the owner turns it on in owner_vars/edget.yml), then the read-only look (host_look: its own
+# locked account, one program, one forced-command key). The gateway follows the baseline because its
 # reconciler needs Docker and iptables from it. edget is the gateway of the tenants network, which is
 # not the estate's network (a network does not span hcloud projects), so the switch is on here and
 # on edge1 and nowhere else: one gateway per network, pinned in checks/check_enrolment.py and
@@ -60,5 +61,6 @@
     - role: ../roles/host_baseline # noqa: role-name[path]
     - role: ../roles/egress_nat # noqa: role-name[path]
     - role: ../roles/ci_jump # noqa: role-name[path]
+    - role: ../roles/host_look # noqa: role-name[path]
     - role: ../roles/tenant_scrape_tunnel # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]

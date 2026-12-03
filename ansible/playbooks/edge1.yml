@@ -7,8 +7,9 @@
 # the host baseline, then the host firewall (edge_firewall, monitor mode; its two values are pinned
 # to edge1 in checks/check_enrolment.py), then the NAT gateway (egress_nat, with egress_nat_gateway_enabled on; pinned there too),
 # the pipeline account the trigger is reached through, then the jump account's key options (ci_jump;
-# it only reports until the owner turns it on), then the deploy
-# tooling (as class gateway, which installs the common targets only), then the edge stack. The
+# it only reports until the owner turns it on), then the read-only look (host_look: its own
+# locked account, one program, one forced-command key; it changes nothing the edge delivery reads),
+# then the deploy tooling (as class gateway, which installs the common targets only), then the edge stack. The
 # gateway follows the baseline because its reconciler needs Docker and iptables from it. The
 # edge stack needs Docker from the baseline and the compose unit and deploy wrapper from the deploy
 # tooling. After it come the three monitoring roles, so a failure in them cannot hold the edge
@@ -64,6 +65,7 @@
     - role: ../roles/egress_nat # noqa: role-name[path]
     - role: ../roles/ci_login # noqa: role-name[path]
     - role: ../roles/ci_jump # noqa: role-name[path]
+    - role: ../roles/host_look # noqa: role-name[path]
     - role: ../roles/deploy_verifier # noqa: role-name[path]
     - role: ../roles/deploy_tooling # noqa: role-name[path]
     - role: ../roles/edge_stack # noqa: role-name[path]

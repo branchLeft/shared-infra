@@ -5,6 +5,7 @@
 - egress_nat
 - ci_login
 - ci_jump
+- host_look
 - deploy_verifier
 - deploy_tooling
 - edge_stack
