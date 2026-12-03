@@ -1,6 +1,6 @@
 ---
 # The Ansible lint floor (ANS-5). A pull request does not loosen this file to
-# make its own gate pass: it is an exemption file, and CODEOWNERS covers it.
+# make its own gate pass; the reviewer reads any change to it.
 profile: production
 strict: true
 warn_list:

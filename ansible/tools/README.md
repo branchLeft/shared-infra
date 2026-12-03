@@ -204,7 +204,8 @@ interpreter of the pinned worktree's virtual environment in isolated mode:
 corpus of bad inputs that must be refused with their own reason code, runs the same corpus against
 a stand-in that accepts everything to show each case would go red without the guard, runs the exact
 command line, and plants sentinels to prove nothing leaks. CI runs them in the `Test the tools`
-step. The tools, their tests and the captured output in `fixtures/` are the owner's in CODEOWNERS.
+step. The tools, their tests and the captured output in `fixtures/` merge on the reviewer App's
+approval and the `Test the tools` step.
 
 ### pubkey_only.py: a file that is one public key and nothing else
 
