@@ -478,8 +478,9 @@ def judge_nextcloud_health(record: Record, *, allow_unhealthy: bool = False) -> 
     Compose file (app, db, redis); each must be present, in state running, and report health
     "healthy". A stopped container keeps its last health, so the state is judged as well.
 
-    ``allow_unhealthy`` is the explicit recovery opt-out (``control_plane_allow_unhealthy_nextcloud``,
-    off by default): a recovery apply that must repair an unhealthy Nextcloud passes this check. The
+    ``allow_unhealthy`` is the explicit recovery opt-out
+    (``control_plane_allow_unhealthy_nextcloud``, off by default): a recovery apply that must
+    repair an unhealthy Nextcloud passes this check. The
     record says so, so the plan shows it, and nothing else is relaxed.
 
     Raises:
@@ -638,7 +639,9 @@ def main() -> None:
                     int(params["min_free_disk_mib"]),
                 ),
             )
-            judge_nextcloud_health(record, allow_unhealthy=bool(params["allow_unhealthy_nextcloud"]))
+            judge_nextcloud_health(
+                record, allow_unhealthy=bool(params["allow_unhealthy_nextcloud"])
+            )
             if params["allow_unhealthy_nextcloud"]:
                 module.warn(
                     "control_plane_allow_unhealthy_nextcloud is true: the Nextcloud health "

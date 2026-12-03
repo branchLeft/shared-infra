@@ -532,7 +532,7 @@ def stopped(name: str) -> Fields:
 
 
 class HealthStateAndSetTests(unittest.TestCase):
-    """Gap 1 and gap 2: a stopped container is not healthy, and all three expected containers count."""
+    """Gap 1 and gap 2: a stopped container is not healthy; all three expected containers count."""
 
     def test_a_stopped_container_that_was_healthy_is_refused(self) -> None:
         """Gap 1, red: the last health of an exited container must not pass."""
@@ -552,7 +552,7 @@ class HealthStateAndSetTests(unittest.TestCase):
 
 
 class RecoveryOverrideTests(unittest.TestCase):
-    """Gap 3, red: an explicit, default-off opt-out lets a recovery apply run on an unhealthy Nextcloud."""
+    """Gap 3: a default-off opt-out lets a recovery apply run on an unhealthy Nextcloud."""
 
     def test_the_override_is_off_by_default(self) -> None:
         """Without the opt-out an unhealthy Nextcloud is still refused."""
