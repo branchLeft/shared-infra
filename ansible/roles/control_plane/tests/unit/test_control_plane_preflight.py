@@ -526,6 +526,52 @@ class NextcloudHealthTests(unittest.TestCase):
         self.assertIn("[nextcloud-unhealthy]", str(document["msg"]))
 
 
+def stopped(name: str) -> Fields:
+    """Return a Nextcloud container that has stopped but keeps its last health: exited, healthy."""
+    return container(name, "nextcloud1", status="exited", health="healthy")
+
+
+class HealthStateAndSetTests(unittest.TestCase):
+    """Gap 1 and gap 2: a stopped container is not healthy, and all three expected containers count."""
+
+    def test_a_stopped_container_that_was_healthy_is_refused(self) -> None:
+        """Gap 1, red: the last health of an exited container must not pass."""
+        containers = nextcloud_containers()
+        containers[1] = stopped("nextcloud1-db-1")
+        error = refusal_of(lambda: judge_health(FakeDocker(containers)))
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+        self.assertIn("nextcloud1-db-1", str(error))
+
+    def test_only_one_healthy_container_is_refused_when_three_are_expected(self) -> None:
+        """Gap 2, red: one healthy container of the three expected is a refusal."""
+        error = refusal_of(
+            lambda: judge_health(FakeDocker([container("nextcloud1-app-1", "nextcloud1")]))
+        )
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+        self.assertIn("nextcloud1-db-1", str(error))
+
+
+class RecoveryOverrideTests(unittest.TestCase):
+    """Gap 3, red: an explicit, default-off opt-out lets a recovery apply run on an unhealthy Nextcloud."""
+
+    def test_the_override_is_off_by_default(self) -> None:
+        """Without the opt-out an unhealthy Nextcloud is still refused."""
+        error = refusal_of(
+            lambda: judge_health(FakeDocker(health_of("healthy", "unhealthy", "healthy")))
+        )
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+
+    def test_the_override_lets_the_snapshot_pass_and_logs_it(self) -> None:
+        """Red until the module takes allow_unhealthy_nextcloud: it passes and says so loudly."""
+        unhealthy = FakeDocker(health_of("healthy", "unhealthy", "healthy"))
+        with proc_with(3009) as proc:
+            record = preflight.host_record(
+                unhealthy, "docker", STACK_PROJECT, proc, statvfs_for({"/": 27316, ROOT_DIR: 27316})
+            )
+        preflight.judge_nextcloud_health(record, allow_unhealthy=True)
+        self.assertTrue(record["nextcloud_health_override"])
+
+
 class RecordTests(unittest.TestCase):
     """Nextcloud's record before and after: any change of its own fails the deploy."""
 

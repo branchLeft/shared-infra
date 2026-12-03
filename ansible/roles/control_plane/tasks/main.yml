@@ -25,6 +25,7 @@
     min_available_memory_fresh_mib: '{{ control_plane_min_available_memory_fresh_mib }}'
     min_available_memory_running_mib: '{{ control_plane_min_available_memory_running_mib }}'
     min_free_disk_mib: '{{ control_plane_min_free_disk_mib }}'
+    allow_unhealthy_nextcloud: '{{ control_plane_allow_unhealthy_nextcloud | bool }}'
   register: control_plane_preflight_before
   when: control_plane_preflight_reads_host | ansible.builtin.bool
 
