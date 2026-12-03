@@ -359,6 +359,12 @@ def params_from_mapping(values: Mapping[str, object]) -> Params:
 def validate(params: Params) -> None:
     """Refuse a value that has the right type and is still not acceptable.
 
+    Raises:
+        CountOutOfRangeError: when the count is outside the allowed range.
+        NameNotAllowedError: when the name is not one plain word.
+        ModeNotAllowedError: when the mode is not four octal digits.
+        TokenEmptyError: when a token is given with no content.
+
     See typed_module_record.comments.md, block 1.
     """
     if not COUNT_MIN <= params.count <= COUNT_MAX:
@@ -447,7 +453,8 @@ def run(params: Params, *, check_mode: bool) -> Plan:
     """Validate, decide and, unless in check mode, apply. Return the plan.
 
     Raises:
-        DirectoryMissingError: when the directory of a present file does not exist, in either mode."""
+        DirectoryMissingError: when the directory of a present file does not exist, in either
+        mode."""
     validate(params)
     if params.state == "present" and not params.path.parent.is_dir():
         raise DirectoryMissingError(params.path.parent)
