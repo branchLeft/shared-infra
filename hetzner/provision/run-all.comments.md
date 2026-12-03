@@ -1,4 +1,4 @@
-# Comment narrative for `run-all.sh`
+# Comment narrative for the base run sequence
 
 The source keeps a pointer to each block here.
 
@@ -13,13 +13,13 @@ This is the host *base*, common to every role. Role-specific provisioning
 stack on the monitoring host) runs after this and lives with the stack that
 owns that role.
 
-05-configure-host-egress.sh runs ahead of 10-harden-updates-fail2ban.sh
+The configure-host-egress step (05) runs ahead of the harden-updates step (10)
 deliberately: that is the first script in the set that needs apt, and apt
 is exactly what a private-only host cannot reach without it. Unlike
-nat-gateway.sh below, it belongs in this set -- it no-ops cleanly on any
+the gateway step below, it belongs in this set -- it no-ops cleanly on any
 host with a public interface, so every role can run it unconditionally.
 
-nat-gateway.sh is the one script in this directory that is neither base nor
+The gateway step is the one script in this directory that is neither base nor
 role-specific, and it is not called below. Exactly one host in the estate is
 the gateway, and a second one masquerading the subnet builds a path nothing
 routes to -- which no guard in either script catches. The closing notice is

@@ -9,9 +9,10 @@ Read a CODEOWNERS file the way GitHub does, and say who owns a path.
 
 This is the one home of the matcher that ansible/checks/test_codeowners.py and the command line
 below share. The last line that matches a path wins, a line with no owner un-owns what it
-matches, and there is no catch-all line. SAMPLES is a fixed table of paths, each in the class of
-change it stands for, with the answer the repository's CODEOWNERS must give: every class the owner
-keeps is owned, and every class that merges on the reviewer App's approval is not.
+matches (this repository's file has no such line), and there is no catch-all line. SAMPLES is a
+fixed table of paths, each in the class of change it stands for, with the answer the repository's
+CODEOWNERS must give: every class the owner keeps is owned, and every class that merges on the
+reviewer App's approval is not.
 
     codeowners_match.py                    check SAMPLES against .github/CODEOWNERS
     codeowners_match.py --file PATH        the same against any CODEOWNERS file

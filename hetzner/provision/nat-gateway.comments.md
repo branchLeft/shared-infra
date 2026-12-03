@@ -1,4 +1,4 @@
-# Comment narrative for `nat-gateway.sh`
+# Comment narrative for the gateway step
 
 The source keeps a pointer to each block here.
 
@@ -8,7 +8,7 @@ The source keeps a pointer to each block here.
 Turns this host into the estate's NAT gateway: installs the rule reconciler
 and the unit that reasserts it at boot, then runs it once.
 
-Deliberately outside run-all.sh, which is the base every role gets. Exactly
+Deliberately outside the base run sequence, which every role gets. Exactly
 one host in the estate is the gateway -- the address the network stack's
 default route names -- and running this anywhere else either fails the
 reconciler's own guard or, on a second public host, quietly builds a path

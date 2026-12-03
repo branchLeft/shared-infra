@@ -13,11 +13,11 @@ real mail. Parameterised via SEND_AS_LOCAL / CREDENTIAL_LABEL /
 APP_PASSWORD_DESCRIPTION (environment variables, defaults below) so the same
 logic provisions every submission-only credential this platform needs --
 currently the website contact form (send-as info@,
-wired up by 60-provision-website-submission-credential.sh), the blog's
+wired up by the website step 60), the blog's
 transactional mail (send-as blog@, wired up by
-61-provision-blog-submission-credential.sh), the Mailgun shim (send-as blog@,
-62-provision-shim-submission-credential.sh) and Alertmanager (send-as alerts@,
-64-provision-alerting-submission-credential.sh).
+the blog step 61), the Mailgun shim (send-as blog@,
+the shim step 62) and Alertmanager (send-as alerts@,
+the alerting step 64).
 
 Narrative, usage notes and rationale: see `provision_website_submission_credential.md` next to this file.
 ```

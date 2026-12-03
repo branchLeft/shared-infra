@@ -1,4 +1,4 @@
-# Comment narrative for `branchleft_host_egress.sh`
+# Comment narrative for the private-host egress script
 
 The source keeps a pointer to each block here.
 
@@ -9,7 +9,7 @@ Gives a private-only host (no public interface) a default route via the
 estate's private network gateway, plus Hetzner's own recursive resolvers.
 
 Installed as /usr/local/sbin/branchleft-host-egress by
-05-configure-host-egress.sh and re-run at every boot by
+the configure-host-egress step and re-run at every boot by
 branchleft-host-egress.service. Neither the route nor the resolver config
 survives a reboot on its own -- the route is kernel state nothing persists,
 and cloud-init's own first-boot fix for the resolver (see
@@ -21,7 +21,7 @@ interface: nothing here is meant to touch such a host's routing at all.
 
 This is only the host half. The network half is the default route declared
 for the estate's private network (hetzner/egress.ts), and the far end is
-`provision/branchleft_nat.sh` on the gateway host.
+the NAT host half on the gateway host.
 ```
 
 ## Block 2 (source lines 67-82)

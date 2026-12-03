@@ -6,7 +6,7 @@ The source keeps a pointer to each block here.
 
 ```text
 This is the check that decides whether a freshly created host is considered
-hardened, and a false failure here aborts `run-all.sh` before the three
+hardened, and a false failure here aborts the base run sequence before the three
 scripts that install unattended upgrades, fail2ban, Docker and the deploy
 tooling ever run -- so its pass/fail behaviour is covered directly rather
 than only smoke-tested by a real provisioning run.

@@ -57,78 +57,84 @@ def owners_of(path: str, rules: list[Rule]) -> list[str]:
 
 
 # What the owner keeps (owned) and what merges on the reviewer App's approval (released). Each
-# kept class has a path here, and so has each released class, so that a matcher or a file that
+# kept class has a path here, and so has the released side, so that a matcher or a file that
 # called everything owned, or nothing, is seen. Paths that name a file the repository does not
 # hold yet are in PENDING.
 SAMPLES: tuple[Sample, ...] = (
-    # Guardrails: the review rule, instructions, hooks, workflows and the gates they run.
+    # GitHub workflows, actions, scripts and settings, and the review rule itself.
     Sample(".github/CODEOWNERS", "rule: the review rule itself", True),
-    Sample("ansible/checks/test_codeowners.py", "rule: the review rule's proof", True),
-    Sample("ansible/checks/codeowners_match.py", "rule: the review rule's matcher", True),
-    Sample(".github/workflows/ci.yml", "rule: a workflow with required checks", True),
-    Sample(".github/workflows/ansible-delivery.yml", "rule: the deploy workflow", True),
+    Sample(".github/workflows/ci.yml", "github: a workflow with required checks", True),
+    Sample(".github/workflows/ansible-delivery.yml", "github: the deploy workflow", True),
     Sample(".github/workflows/standards.yml", "rule: the required Standards gates", True),
     Sample(".github/workflows/docs-lint.yml", "rule: the required docs-lint", True),
-    Sample(".github/actions/ci-skip/action.yml", "rule: an action", True),
-    Sample(".github/workflows/ansible-drift-check.yml", "rule: holds secrets and a write", True),
-    Sample(".github/workflows/secret-alert-pager.yml", "rule: holds a secret", True),
-    Sample(".github/scripts/secret_alert_pager.py", "rule: run by the secret pager", True),
-    Sample("CLAUDE.md", "rule: the repository's instructions", True),
-    Sample(".claude/.gitignore", "rule: the agent hook directory", True),
-    Sample(".pre-commit-config.yaml", "rule: the hook set", True),
-    Sample(".ansible-lint", "rule: a lint floor", True),
-    Sample(".image-scan-exemptions.json", "rule: an exemption file", True),
-    Sample(".docs-lint.mode", "rule: the docs-lint setting", True),
-    Sample("tools/floors.tsv", "rule: the floors file", True),
-    Sample("ansible/checks/check_delivery.py", "gate: a CI gate check", True),
-    Sample("ansible/checks/check_enrolment.py", "gate: the host-role check", True),
-    Sample("ansible/checks/host_roles/edge1.yml", "gate: a host's role allowlist", True),
-    Sample("ansible/checks/test_check_delivery.py", "gate: a kept gate's test", True),
-    Sample("ansible/harness/run_harness.py", "gate: the Ansible harness", True),
-    Sample("scripts/assert-no-hetzner-deletes.py", "gate: the delete guard a secret job", True),
-    Sample("scripts/choose-apply-environment.py", "gate: the apply approval routing", True),
-    Sample("hetzner/scripts/check-crowdsec-hub-pin.py", "gate: a script gating a write step", True),
-    Sample("hetzner/scripts/test_check_crowdsec_hub_pin.py", "gate: that script's test", True),
-    Sample("hetzner/provision/test_suite_size.py", "gate: the suite-size floor", True),
-    Sample("hetzner/provision/test_counts/test_suite_size.txt", "gate: a suite-size floor", True),
-    Sample("ansible/trust/mx1.yml", "gate: a pull signer allowlist", True),
-    Sample("ansible/playbooks/includes/require_signers.yml", "gate: the signer requirement", True),
-    Sample("ansible/roles/deploy_verifier/files/trusted_root.jsonl", "gate: verifier trust", True),
+    Sample(".github/actions/ci-skip/action.yml", "github: an action", True),
+    Sample(".github/workflows/ghost-pin-lag.yml", "github: a workflow", True),
+    Sample(".github/scripts/secret_alert_pager.py", "github: run by the secret pager", True),
+    Sample(".github/scripts/test_secret_alert_pager.py", "github: a script test", True),
+    # Scan and standards exemptions.
+    Sample(".image-scan-exemptions.json", "scan: an exemption file", True),
+    Sample(".docs-lint.mode", "scan: the docs-lint setting", True),
+    Sample(".standards.mode", "scan: the standards mode", True),
+    # Agent instructions.
+    Sample("CLAUDE.md", "agent: the repository's instructions", True),
+    Sample("ansible/roles/x/CLAUDE.md", "agent: instructions at any depth", True),
+    Sample(".claude/.gitignore", "agent: the agent hook directory", True),
+    # Trust roots: what decides what is trusted or deployed with no later check.
+    Sample("ansible/trust/mx1.yml", "trust: a pull signer allowlist", True),
+    Sample("ansible/playbooks/includes/require_signers.yml", "trust: the signer include", True),
+    Sample("ansible/roles/deploy_verifier/files/trusted_root.jsonl", "trust: verifier root", True),
     Sample(
-        "ansible/roles/deploy_verifier/files/branchleft-verify-image.py", "gate: the verifier", True
+        "ansible/roles/deploy_verifier/files/branchleft-verify-image.py",
+        "trust: the verifier",
+        True,
     ),
-    Sample("hetzner/scripts/lib/proof_harness.py", "gate: what the owned proofs import", True),
-    Sample("hetzner/estate.guard.test.ts", "guard: a Pulumi guard test", True),
-    Sample("hetzner/projectGuard.ts", "guard: the project guard", True),
-    Sample("hetzner/projectGuard.test.ts", "guard: the project guard test", True),
-    Sample("ovh/copy2/configGuard.test.ts", "guard: a config guard test", True),
-    Sample("ansible/roles/status_page/tests/unit/test_status_page_drop_guard.py", "guard", True),
-    # The never-list paths: DNS, mx1 and mail provisioning (owner ruling 1 Dec: the point is a
-    # managed path, not a secret an agent reaches). The documents beside them stay released.
+    # The never-list: DNS and mail (all of /mail/, and the mx1 playbook and variables).
     Sample("hetzner/dns/zone.json", "never: zone data", True),
     Sample("hetzner/dns/zonecheck.py", "never: the DNS checker", True),
+    Sample("mail/index.ts", "never: the mail stack program", True),
     Sample("mail/provision/provision_mailboxes.py", "never: a program run on mx1", True),
-    Sample("mail/provision/provision_sending_domain.py", "never: a script run on mx1", True),
+    Sample("mail/package.json", "never: a non-Markdown file under mail", True),
     Sample("ansible/playbooks/mx1.yml", "never: the mx1 playbook", True),
     Sample("ansible/owner_vars/mx1.yml", "never: the mx1 variables, should the file be made", True),
-    # Interim, until repo-level secrets move into environments.
-    Sample(".github/workflows/ghost-pin-lag.yml", "rule: a workflow, until secrets move", True),
     # Human-facing documents and the owner's words.
     Sample("README.md", "doc: the readme", True),
     Sample("LICENSE", "doc: the licence", True),
     Sample("hetzner-host/LICENSE", "doc: a licence", True),
     Sample("hetzner/edge/publicpress/index.html", "doc: the launch page", True),
-    # Released: trust extended to agents on sensitive code, merged on reviewer approval.
+    # Released: lint, format, type and test configuration, floors, gate scripts and their tests,
+    # guard tests, allowlists that CI checks, and application and infrastructure source.
+    Sample("ansible/checks/test_codeowners.py", "released: the review rule's proof", False),
+    Sample("ansible/checks/codeowners_match.py", "released: the review rule's matcher", False),
+    Sample("ansible/checks/check_delivery.py", "released: a CI gate check", False),
+    Sample("ansible/checks/host_roles/edge1.yml", "released: a host's role allowlist", False),
+    Sample("ansible/harness/run_harness.py", "released: the Ansible harness", False),
+    Sample("scripts/assert-no-hetzner-deletes.py", "released: the delete guard", False),
+    Sample("hetzner/scripts/check-crowdsec-hub-pin.py", "released: a gate script", False),
+    Sample("hetzner/provision/test_suite_size.py", "released: the suite-size floor", False),
+    Sample("hetzner/estate.guard.test.ts", "released: a Pulumi guard test", False),
+    Sample("hetzner/projectGuard.ts", "released: the project guard", False),
+    Sample("ovh/copy2/configGuard.test.ts", "released: a config guard test", False),
+    Sample(".pre-commit-config.yaml", "released: the hook set", False),
+    Sample(".ansible-lint", "released: a lint setting", False),
+    Sample(".yamllint", "released: a lint setting", False),
+    Sample(".prettierignore", "released: a format exclusion", False),
+    Sample("ansible/pyproject.toml", "released: lint and type settings", False),
+    Sample("tools/floors.tsv", "released: the floors file", False),
+    Sample(".github/dependabot.yml", "released: update settings", False),
+    Sample(".github/workflows/ci.md", "released: a document under .github", False),
+    Sample("ansible/trust/README.md", "released: a document in the trust directory", False),
+    Sample("hetzner/dns/zonecheck.md", "released: a document in the DNS directory", False),
+    Sample("mail/provision/configure_stalwart.md", "released: a mail document", False),
+    Sample("mail/RUNBOOK-mx1-reboot.md", "released: a mail runbook", False),
+    Sample("mail/a/b/c/anything.md", "released: Markdown at any depth under mail", False),
     Sample("sites.ts", "released: the hostname registry", False),
     Sample("hetzner/edge/render.ts", "released: the edge renderer", False),
     Sample("hetzner/edge/render.test.ts", "released: the test that holds the Caddyfile", False),
     Sample("hetzner/edge/stack/caddy/Caddyfile", "released: the committed Caddyfile", False),
-    Sample("hetzner/edge/validation/Caddyfile.enforcing", "released: enforcing Caddyfile", False),
     Sample("hetzner/estate.ts", "released: a Pulumi program", False),
     Sample("hetzner-host/firewalls.ts", "released: the firewall", False),
     Sample("hetzner/Pulumi.production.yaml", "released: a stack file", False),
     Sample("hetzner/package.json", "released: a package manifest", False),
-    Sample("hetzner/pnpm-workspace.yaml", "released: install-time allowBuilds", False),
     Sample("ovh/copy2/stack.ts", "released: object storage", False),
     Sample("ansible/inventories/production/hosts.yml", "released: the host inventory", False),
     Sample("ansible/owner_vars/edge1.yml", "released: host values", False),
@@ -136,10 +142,8 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("ansible/roles/ci_login/tasks/_sudoers.yml", "released: sudoers", False),
     Sample("ansible/roles/host_baseline/tasks/_ssh.yml", "released: sshd", False),
     Sample("ansible/roles/pull_trigger/tasks/main.yml", "released: a pull role", False),
-    Sample("ansible/roles/backup_worker/defaults/main.yml", "released: a backup role", False),
     Sample("hetzner/provision/branchleft_deploy.py", "released: the deploy account command", False),
     Sample("hetzner/control-plane/stack/postgres/pg_hba.conf", "released: database access", False),
-    Sample("ansible/roles/edge_stack/tasks/main.yml", "released: host configuration", False),
     Sample("ansible/playbooks/edge1.yml", "released: a host playbook", False),
     Sample("ansible/library/x.py", "released: a loader directory", False),
     Sample("ansible/roles/ci_jump/README.md", "released: an engineering document", False),
@@ -147,21 +151,18 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("pnpm-lock.yaml", "released: a lockfile", False),
     Sample("hetzner/pnpm-lock.yaml", "released: a lockfile", False),
     Sample("ansible/requirements.txt", "released: a hash-locked pin", False),
-    Sample("hetzner/estate.test.ts", "released: a Pulumi program test", False),
-    Sample("ansible/checks/test_edge_single_home.py", "released: an agreement test", False),
-    Sample(".github/dependabot.yml", "released: update settings", False),
-    Sample(".github/workflows/ci.md", "released: a document in the workflows directory", False),
-    Sample("hetzner/dns/zonecheck.md", "released: a document in a never-list directory", False),
-    Sample(
-        "mail/provision/configure_stalwart.md", "released: a document in a never-list one", False
-    ),
-    Sample("mail/index.ts", "released: a Pulumi program (credential reach is no guardrail)", False),
     Sample("hetzner/scripts/probe-object-storage.py", "released: a probe", False),
-    Sample("hetzner/scripts/check-address-plan-drift.py", "released: a read-only checker", False),
 )
 
 # Samples that stand for a file the repository does not hold, so they are not looked up on disk.
-PENDING: frozenset[str] = frozenset({"ansible/library/x.py", "hetzner/edge/publicpress/index.html"})
+PENDING: frozenset[str] = frozenset(
+    {
+        "ansible/library/x.py",
+        "ansible/roles/x/CLAUDE.md",
+        "hetzner/edge/publicpress/index.html",
+        "mail/a/b/c/anything.md",
+    }
+)
 
 
 def mismatches(rules: list[Rule], samples: Sequence[Sample] = SAMPLES) -> list[Sample]:

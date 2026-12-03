@@ -1,4 +1,4 @@
-# Comment narrative for `run-all.sh`
+# Comment narrative for the mail base run sequence
 
 The source keeps a pointer to each block here.
 

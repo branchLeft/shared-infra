@@ -245,7 +245,7 @@ class SabotageTests(unittest.TestCase):
         env = {
             "HOST": "mx1",
             "CHECK": "units",
-            "TARGETS": json.dumps({"mx1": "ansible-ci@192.0.2.9"}),
+            "TARGETS": json.dumps({"mx1": "ansible-look@192.0.2.9"}),
         }
         # Red: the enum removed from the module lets the host through to a target.
         with mock.patch.object(look, "HOSTS", ("mx1", *look.HOSTS)):
@@ -718,7 +718,7 @@ class ClientTests(unittest.TestCase):
         "HOST": "ops1",
         "CHECK": "units",
         "TARGETS": json.dumps(
-            {"ops1": "ansible-ci@198.51.100.7", "app1": "ansible-ci@198.51.100.8"}
+            {"ops1": "ansible-look@198.51.100.7", "app1": "ansible-look@198.51.100.8"}
         ),
         "KEY": "KEYBODY",
         "KNOWN_HOSTS": "198.51.100.7 ssh-ed25519 AAAA",
@@ -743,7 +743,7 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(recorder.calls, [])
 
     def test_a_target_that_is_not_a_plain_user_at_address_is_refused(self) -> None:
-        for target in ("-oProxyCommand=id", "a b@c", "ansible-ci@h;id", "ansible-ci@", ""):
+        for target in ("-oProxyCommand=id", "a b@c", "ansible-look@h;id", "ansible-look@", ""):
             env = {**self.ENV, "TARGETS": json.dumps({"ops1": target})}
             code, _ = client.look_at(env, Recorder())
             self.assertEqual(code, 2, target)
@@ -754,7 +754,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(code, 0)
         (argv,) = recorder.calls
         self.assertEqual(argv[0], "ssh")
-        self.assertEqual(argv[-3:], ("--", "ansible-ci@198.51.100.7", "units"))
+        self.assertEqual(argv[-3:], ("--", "ansible-look@198.51.100.7", "units"))
         self.assertIn("ProxyJump=jump_hop", argv)
         self.assertTrue(text.startswith("host-look host=ops1 check=units exit=0\n"))
 
@@ -770,7 +770,7 @@ class ClientTests(unittest.TestCase):
             **self.ENV,
             "JUMP2_HOST": "hop@203.0.113.2",
             "JUMP2_KEY": "K2",
-            "JUMP2_HOSTS": "ansible-ci@198.51.100.7\n",
+            "JUMP2_HOSTS": "ansible-look@198.51.100.7\n",
         }
         recorder = Recorder()
         client.look_at(env, recorder)
@@ -827,7 +827,7 @@ class ClientTests(unittest.TestCase):
             mock.patch("sys.stdout", out),
         ):
             client.main()
-        self.assertTrue(out.getvalue().startswith("::add-mask::ansible-ci@198.51.100.7\n"))
+        self.assertTrue(out.getvalue().startswith("::add-mask::ansible-look@198.51.100.7\n"))
 
 
 class WorkflowTests(unittest.TestCase):

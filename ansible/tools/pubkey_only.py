@@ -1,6 +1,7 @@
 """Check that a file holds exactly one SSH public key and nothing else.
 
-Prints a verdict and the fingerprint, never file text, so a private key handed in by mistake is not echoed.
+Prints a verdict and the fingerprint, never file text, so a private key handed in by mistake is
+not echoed.
 What it refuses is in ansible/tools/README.md."""
 
 from __future__ import annotations

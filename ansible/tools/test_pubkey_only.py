@@ -1,6 +1,8 @@
 """Tests for the public-key-only check that guards a CI account's key files.
 
-Each bad input must be refused with its own reason code, and a stand-in that accepts everything must go red on the same corpus. Also covers the runbook's invocation, a private-key leak test, and constants held to the ci_login role.
+Each bad input must be refused with its own reason code, and a stand-in that accepts everything
+must go red on the same corpus. Also covers the runbook's invocation, a private-key leak test, and
+constants held to the ci_login role.
 """
 
 from __future__ import annotations

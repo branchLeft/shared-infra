@@ -7,7 +7,7 @@ The source keeps a pointer to each block here.
 ```text
 Renders /etc/mailgun-shim/env for the shim image shim-compose.yml pins.
 
-Run by 63-deploy-mailgun-shim.sh on every deploy. The contract table, the two
+Run by the shim deploy step (63) on every deploy. The contract table, the two
 kinds of secret and every refusal are explained in render_shim_env.md beside
 this file. Never prints a secret, or any string containing it, to stdout or stderr.
 ```

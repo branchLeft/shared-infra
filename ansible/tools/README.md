@@ -163,8 +163,12 @@ and claim rules equal its module's.
 
 Usage, on the host as root:
 
-    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1 [--replace]
-    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1 --set KEY
+    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1|demo1 [--replace]
+    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1|demo1 --set KEY
+
+On demo1 the key `export_bundler_controller_key` is set only: the fill never asks for it, and
+`--set export_bundler_controller_key` types it once, hidden, as one `ssh-ed25519` public key line
+with no option and no comment (the public half of the key ops1 holds for demo1's export route).
 
 The one seed command per host that this change adds, run as root on that host:
 
@@ -200,7 +204,8 @@ interpreter of the pinned worktree's virtual environment in isolated mode:
 corpus of bad inputs that must be refused with their own reason code, runs the same corpus against
 a stand-in that accepts everything to show each case would go red without the guard, runs the exact
 command line, and plants sentinels to prove nothing leaks. CI runs them in the `Test the tools`
-step. The tools, their tests and the captured output in `fixtures/` are the owner's in CODEOWNERS.
+step. The tools, their tests and the captured output in `fixtures/` merge on the reviewer App's
+approval and the `Test the tools` step.
 
 ### pubkey_only.py: a file that is one public key and nothing else
 
@@ -374,15 +379,17 @@ listening addresses and ports, the names of files under `/etc/branchleft`) needs
 which is the owner's decision.
 
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
-look key can run nothing else as root, and the program accepts one check name and nothing else
+look account can run nothing else as root, and the program accepts one check name and nothing else
 (`parse_request`). The workflow's menus are a convenience in front of that, not the control.
 
 **Owner steps, once.** Create the environment `host-look` (deployment branches: `main` only; no
 required reviewer), with the secrets `HOST_LOOK_KEY` (the look private key) and `HOST_LOOK_TARGETS`
 (one JSON object, host name to `user@address`). The jump and known-hosts secrets are the repository
-secrets the delivery already uses. On each host, the pipeline account gets the grant and a third key
-line with `KEY_OPTIONS`, and the program is delivered to `/usr/local/sbin/host-look`; both are the
-`ci_login` change that follows this one.
+secrets the delivery already uses. On each host the `host_look` role makes the look account `ansible-look`
+(its own account, never the pipeline account, so the look key can never run a check or an apply), its
+one-program sudoers grant (`SUDOERS_LINES`), its one key line (`KEY_OPTIONS`, once the owner puts the
+public key into the role's `host_look_public_key` default), and delivers the program to
+`/usr/local/sbin/host-look`. The `HOST_LOOK_TARGETS` addresses name `ansible-look@address`.
 
 **Sabotage.** `test_host_look.py` runs each refusal against a stand-in with the guard removed (the
 write or the outside input goes through, red) and against the real guard (refused, green); the same

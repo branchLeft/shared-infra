@@ -1,6 +1,9 @@
 """Tests for the builder and verifier of a CI account's two forced-command key lines.
 
-The verifier must refuse each deviation from the two built lines, including another host's stop-gap shared key; a stand-in that accepts everything must go red on each. Also covers the runbook's invocations, a private-key leak test, and constants held to the ci_login and pull_trigger roles.
+The verifier must refuse each deviation from the two built lines, including another host's
+stop-gap shared key; a stand-in that accepts everything must go red on each. Also covers the
+runbook's invocations, a private-key leak test, and constants held to the ci_login and
+pull_trigger roles.
 """
 
 from __future__ import annotations

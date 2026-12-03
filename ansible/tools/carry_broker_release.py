@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
 """Carry one verified broker release into the broker_deploy role: its files and pins.
 
-Run by the owner on a workstation, never on a host. Prints only a verdict and a reason code; see ansible/tools/README.md."""
+Run by the owner on a workstation, never on a host. Prints only a verdict and a reason code;
+see ansible/tools/README.md."""
 
 from __future__ import annotations
 
@@ -92,7 +93,8 @@ def read_members(data: bytes) -> dict[str, bytes]:
     """Return the regular files of the tarball by path; tarfile never extracts anything.
 
     Raises:
-        RefusedError: for a non-gzip tar, a link, a device, an unplain path, a repeat, a file that is also a directory, too much, or no entry point.
+        RefusedError: for a non-gzip tar, a link, a device, an unplain path, a repeat, a file that
+        is also a directory, too much, or no entry point.
     """
     files: dict[str, bytes] = {}
     directories: set[str] = set()
@@ -146,7 +148,8 @@ def pins_block(version: str, pins: dict[str, str]) -> str:
 def read_block(lines: list[str]) -> tuple[str, dict[str, str]]:
     """Return the version and pins that lines written by pins_block hold.
 
-    Only the exact shape pins_block writes is accepted. Raises RefusedError otherwise, or if the release keys disagree.
+    Only the exact shape pins_block writes is accepted. Raises RefusedError otherwise, or if the
+    release keys disagree.
 
     Raises:
         RefusedError: a line is not of that shape, or the release keys disagree.
@@ -227,7 +230,8 @@ def new_defaults(text: str, version: str, pins: dict[str, str]) -> str:
     """Return the role defaults with the release set, after reading the block back.
 
     Raises:
-        RefusedError: unless the defaults are the placeholders or a carried block that reads back as the version and pins.
+        RefusedError: unless the defaults are the placeholders or a carried block that reads back as
+        the version and pins.
     """
     lines = text.split("\n")
     if lines.count(VERSION_LINE) != 1 or lines.count(PINS_LINE) != 1:

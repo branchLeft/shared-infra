@@ -9,7 +9,7 @@ Rotates the Stalwart admin password via x:AccountPassword/set and
 verifies the swap (old credential dead, new one live) without ever
 printing either value -- run this any time the admin credential in
 STALWART_CREDENTIALS_PATH needs rotating (compromise, routine hygiene,
-handover). Not part of run-all.sh: rotation is a deliberate one-off
+handover). Not part of the base run sequence: rotation is a deliberate one-off
 action, not a state to reconcile towards on every re-run.
 
 Usage: python3 rotate_admin_credential.py
