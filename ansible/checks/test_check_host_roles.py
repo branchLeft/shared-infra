@@ -178,6 +178,7 @@ APPLIED_ON_MAIN = {
         "host_look",
         "host_tls_identity",
         "node_exporter_public",
+        "export_bundler",
     ],
 }
 # The play-vars lines a playbook on main carries after enrolled_host (HOST_PLAY_VARS).
@@ -658,6 +659,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_look",
                 "host_tls_identity",
                 "node_exporter_public",
+                "export_bundler",
             ],
         )
         # The account's read-back of the drain port needs the spool running, so it follows the role
