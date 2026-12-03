@@ -374,15 +374,17 @@ listening addresses and ports, the names of files under `/etc/branchleft`) needs
 which is the owner's decision.
 
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
-look key can run nothing else as root, and the program accepts one check name and nothing else
+look account can run nothing else as root, and the program accepts one check name and nothing else
 (`parse_request`). The workflow's menus are a convenience in front of that, not the control.
 
 **Owner steps, once.** Create the environment `host-look` (deployment branches: `main` only; no
 required reviewer), with the secrets `HOST_LOOK_KEY` (the look private key) and `HOST_LOOK_TARGETS`
 (one JSON object, host name to `user@address`). The jump and known-hosts secrets are the repository
-secrets the delivery already uses. On each host, the pipeline account gets the grant and a third key
-line with `KEY_OPTIONS`, and the program is delivered to `/usr/local/sbin/host-look`; both are the
-`ci_login` change that follows this one.
+secrets the delivery already uses. On each host the `host_look` role makes the look account `ansible-look`
+(its own account, never the pipeline account, so the look key can never run a check or an apply), its
+one-program sudoers grant (`SUDOERS_LINES`), its one key line (`KEY_OPTIONS`, once the owner puts the
+public key into the role's `host_look_public_key` default), and delivers the program to
+`/usr/local/sbin/host-look`. The `HOST_LOOK_TARGETS` addresses name `ansible-look@address`.
 
 **Sabotage.** `test_host_look.py` runs each refusal against a stand-in with the guard removed (the
 write or the outside input goes through, red) and against the real guard (refused, green); the same

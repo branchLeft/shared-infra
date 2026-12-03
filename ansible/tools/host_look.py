@@ -39,12 +39,13 @@ NEVER_HOSTS: Final[tuple[str, ...]] = ("mx1", "edge1", "edget")
 
 PROGRAM_PATH: Final = "/usr/local/sbin/host-look"
 PATH_ENV: Final = "/usr/sbin:/usr/bin:/sbin:/bin"
-# What the host holds for this route, written by the owner's change to the pipeline account's
-# role: the one grant (this program and no argument: the empty `""` allows no argument) and the
-# look key's options. A test holds them to PROGRAM_PATH.
+# What the host holds for this route, written by the `host_look` role: its own account, never the
+# pipeline account, the one grant (this program and no argument: the empty `""` allows no argument)
+# and the look key's options. A test holds the role's copies of them to these.
+LOOK_USER: Final = "ansible-look"
 SUDOERS_LINES: Final[tuple[str, ...]] = (
     f'Defaults!{PROGRAM_PATH} env_keep += "SSH_ORIGINAL_COMMAND"',
-    f'ansible-ci ALL=(root) NOPASSWD: {PROGRAM_PATH} ""',
+    f'{LOOK_USER} ALL=(root) NOPASSWD: {PROGRAM_PATH} ""',
 )
 KEY_OPTIONS: Final = f'restrict,command="sudo {PROGRAM_PATH}"'
 
@@ -85,6 +86,7 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/usr/local/sbin/host-look": "host_look",
     "/etc/pull-trigger/config.json": "pull_trigger_config",
     "/etc/sudoers.d/ansible-ci": "sudoers_ansible_ci",
+    "/etc/sudoers.d/ansible-look": "sudoers_ansible_look",
     "/etc/systemd/system/branchleft-broker.service": "unit_file_broker",
     "/etc/systemd/system/provisioning-controller.service": "unit_file_provisioning_controller",
     "/etc/systemd/system/ring-controller.service": "unit_file_ring_controller",

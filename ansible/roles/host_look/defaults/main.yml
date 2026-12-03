@@ -1,0 +1,4 @@
+---
+# The owner sets this in a reviewed change once the look key exists (ssh-keygen -t ed25519). Empty
+# writes no key line, and the account then has none.
+host_look_public_key: ''
