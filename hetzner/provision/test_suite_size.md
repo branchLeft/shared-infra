@@ -27,7 +27,7 @@ unrelated pull requests collided on it; one file per module means two pull
 requests adding tests to different modules touch different files. The test
 fails on a test module with no count file, a count file with no module (the
 module was deleted or failed to import), and a module whose count differs.
-`test_counts/` is owned by the same CODEOWNERS owner as this file.
+`test_counts/` is checked by this test and the required lint.
 
 This can only guard the rest of the directory, never itself: a test that
 vanished along with this file would leave nothing here to notice the drop.

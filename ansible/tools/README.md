@@ -122,6 +122,19 @@ The broker tunnel's two ops1 inputs (`broker_tunnel_client_demo1_address`,
 `broker_tunnel_client_demo1_host_key`) are optional and set-only: the fill never asks for them,
 and the owner adds each once with `--host ops1 --set KEY` when the tunnel is turned on.
 
+The provisioning controller's two jump account names on ops1
+(`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) and
+the address of the demo tenant's Ghost owner (`provisioning_controller_host_demo_tenant_owner_email`)
+are optional and set-only in the same way. The fill never asks for them; each is typed once, at a hidden
+prompt, with `--host ops1 --set KEY` (run as root on ops1, after the apply that delivers this tool and
+the loader row). Each name is never printed. Run them one at a time:
+
+```text
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edge1_jump_user
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edget_jump_user
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_demo_tenant_owner_email
+```
+
 `--set tenant_compose_stacks`, on a host whose row holds the key (none does yet, so today it is
 refused as `bad-key`), is the one `--set` that asks nothing: it reads the stacks from the
 live files exactly as the fill does, and changes that key only. Every other key of the existing
@@ -152,8 +165,12 @@ and claim rules equal its module's.
 
 Usage, on the host as root:
 
-    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1 [--replace]
-    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1 --set KEY
+    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1|demo1 [--replace]
+    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1|demo1 --set KEY
+
+On demo1 the key `export_bundler_controller_key` is set only: the fill never asks for it, and
+`--set export_bundler_controller_key` types it once, hidden, as one `ssh-ed25519` public key line
+with no option and no comment (the public half of the key ops1 holds for demo1's export route).
 
 The one seed command per host that this change adds, run as root on that host:
 
@@ -165,6 +182,17 @@ holds it has been applied on the host. On `appt1` and `dbt1` the owner's bootstr
 (`playbooks/bootstrap/HOST.yml`, `checks/check_enrolment.md` R12) also installs it, root-only (`0700`),
 at `/usr/local/sbin/seed_host_inputs.py`, because a plan runs in check mode and never replaces `current`:
 the host is seeded from that path before it joins the gated list, and no hand copy is made.
+
+Once the host is under the gated pull, the `seed_host_inputs_tool` role (the fourth role of both playbooks, right after
+the loader) installs the same file at the same path with the same mode, so a delivery replaces a stale copy; it
+reads no inputs file. The other hosts' copies stay a hand step.
+
+A check run on `appt1` and `dbt1` shows the installed tool's digest in the look
+(`seed-tool-appt1`, `seed-tool-dbt1` in `look/facts.json`, see "The look" in
+`roles/pull_trigger/README.md`). It equals `sha256sum ansible/tools/seed_host_inputs.py` at the
+checked commit when the host holds that commit's tool. The seed command's `written:` line is not
+a look fact: the inputs file is outside every place a file fact may read, because it holds
+secrets.
 
 ## The three guards of the demo1 root bootstrap
 
@@ -178,7 +206,8 @@ interpreter of the pinned worktree's virtual environment in isolated mode:
 corpus of bad inputs that must be refused with their own reason code, runs the same corpus against
 a stand-in that accepts everything to show each case would go red without the guard, runs the exact
 command line, and plants sentinels to prove nothing leaks. CI runs them in the `Test the tools`
-step. The tools, their tests and the captured output in `fixtures/` are the owner's in CODEOWNERS.
+step. The tools, their tests and the captured output in `fixtures/` merge on the reviewer App's
+approval and the `Test the tools` step.
 
 ### pubkey_only.py: a file that is one public key and nothing else
 
@@ -225,7 +254,7 @@ tests.
 
 `ref` prints the digest-pinned image the host would run. Where the host has its pin file
 `/etc/branchleft/mail-spool.image.env`, the runbook reads it over ssh into a file and passes
-`--pin-file`: the file must be exactly one `IMAGE=<name>@sha256:<64 hex digits>` line (the role's
+`--pin-file`: the file must be exactly one `IMAGE=<name>[:<tag>]@sha256:<64 hex digits>` line (the role's
 own pattern), and the printed image is that one, not the Compose file's. Anything else is refused
 on stderr as `ref=REFUSED reason=CODE`: `pin_old_form` (the older `MAIL_SPOOL_IMAGE=` form),
 `pin_malformed` (any other text, a second line, carriage returns, quotes, over 4 KiB) or
@@ -295,9 +324,13 @@ and their digests.
 The tool never extracts with `tarfile`: it reads each regular file's bytes, writes it with an
 exclusive create that does not follow a link, mode 0644, and reads it back. The role's defaults
 are edited only where they are the two placeholder lines (`broker_deploy_release_version: ''` and
-`broker_deploy_release_pins: {}`, each exactly once), so a tree that already pins a release is
-changed by hand. The block the tool writes is read back by a strict line reader that accepts only
-the shape it writes (no YAML library is used), and it must equal the version and pins. Every path
+`broker_deploy_release_pins: {}`, each exactly once), or where they are a block this tool already
+wrote. A later release is carried beside the ones pinned there: its version line is set to the new
+release, its pins go in as the first release of the mapping, and every other line of the defaults
+and of the earlier releases is kept as it was (a test holds their release files byte-identical). A
+release already pinned is refused with `release_already_carried`. The block is read back by a
+strict line reader that accepts only the shape it writes (no YAML library is used), and it must
+equal the version and pins. Every path
 and digest is quoted, so a path such as `true` or a digest of digits stays text. If the defaults
 cannot be replaced, the release directory is removed again.
 
@@ -306,3 +339,96 @@ chosen, not that CI built them: the owner's verify step above is what ties the d
 release workflow. `test_carry_broker_release` runs the role's own `_release_pin.yml` with
 ansible-playbook against what the tool wrote, and holds the path rule, the entry point and the
 two placeholder lines to the role.
+
+## The host look (`host_look.py`, `host_look_client.py`, `.github/workflows/host-look.yml`)
+
+The read-only look at one host, on request, for an agent that never opens a connection and holds no
+key. The agent dispatches the workflow `host-look.yml` on `main` with two choices, a host and a
+check. The job sends one word, the check name, over the look key; the host's forced command is
+`sudo /usr/local/sbin/host-look`, which looks the name up in its own closed table and runs only that
+check's fixed steps, then prints named fields from them. The answer is in the job log, which is
+world-readable because this repository is public, so it holds fixed fields and nothing else (below).
+
+**One home.** `host_look.py` holds the list of hosts (`app1`, `appt1`, `db1`, `dbt1`, `demo1`,
+`ops1`; never `mx1`, and `edge1` only as the jump), the table of checks and the schema of the fields
+each may print. It is the
+program on the host and the list the workflow's two menus must equal (a test holds them equal).
+
+**What a step is.** One of five typed kinds: a command as an argument list (`systemctl is-active` and
+`show` of named properties of named units, `docker ps` and `docker image ls`, `journalctl -u UNIT -n
+N` or `-t IDENT -n N` bounded to 500 lines, `ss -ltn`), a per-container `docker inspect` with one
+fixed format that reads image id, state, health, restarts and start time and never the environment,
+a name or an image name, the last lines of two pull-trigger files, the SHA-256 of named delivered
+files, and the kinds, modes and owners of the entries of `/etc/branchleft` and two of its
+subdirectories (never a name, a file's content, or `break-glass`). No shell is used. Before any check runs, every step of it is held to the read-only
+rules; a step that could write, or names a unit, file or format outside the lists, stops the check
+and nothing runs.
+
+**What it prints.** Each check has a formatter that reads the raw output on the host and prints only
+`name: value` lines. The name must be in the check's schema (`SCHEMAS`) and the value of its type: a
+count, a boolean (`secrets_dir_root_only: true`), a status word from a closed set, a UTC timestamp,
+or a digest. Never a name, an id, an address, a port, a path or a line of free text. An error is an
+exit code (`containers_exit: 1`) or a word from a closed set, never its message. A tenant is a
+position, never its id (`controller_run_2_status: stopped`, `controller_run_2_stop_reason:
+step-failed`, `controller_run_2_stopped_step: render-host-secrets`: a step name only from the
+controller's closed list of plan steps, else `other`), the journal checks print counts of lines by class (`error`, `timeout`, `denied`, and
+for ssh the accepted and failed logins) and the first and last time, and the file checks print
+`secrets_dir_files: 7`. A value that does not fit is not printed and is counted in `fields_rejected`.
+`host_look_client.py` keeps a line only if it is a field of the check's schema with a value of its
+type (so an ssh error with an address is dropped and counted in `lines_dropped`). The sabotage tests
+plant a tenant id, addresses, a secret path and a login in the input of every check and hold that
+none reaches the output. What the job log no longer shows (journal text, container and image names,
+listening addresses and ports, the names of files under `/etc/branchleft`) needs a private channel,
+which is the owner's decision.
+
+**Counts of the entry points' results.** `controller-pass` also prints counts, never a name: for the app
+host's entry point, `entry_verb_<verb>_<done|failed|refused>` for each of its eight verbs; for the
+database host's, `db_entry_created`, `db_entry_created_undelivered` and `db_entry_refused`; for the
+approvals relay, `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and
+`relay_runs_refused`. A line of another verb or result is counted nowhere.
+
+**What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
+look account can run nothing else as root, and the program accepts one check name and nothing else
+(`parse_request`). The workflow's menus are a convenience in front of that, not the control.
+
+**Owner steps, once.** Create the environment `host-look` (deployment branches: `main` only; no
+required reviewer), with the secrets `HOST_LOOK_KEY` (the look private key) and `HOST_LOOK_TARGETS`
+(one JSON object, host name to `user@address`). The jump and known-hosts secrets are the repository
+secrets the delivery already uses. On each host the `host_look` role makes the look account `ansible-look`
+(its own account, never the pipeline account, so the look key can never run a check or an apply), its
+one-program sudoers grant (`SUDOERS_LINES`), its one key line (`KEY_OPTIONS`, once the owner puts the
+public key into the role's `host_look_public_key` default), and delivers the program to
+`/usr/local/sbin/host-look`. The `HOST_LOOK_TARGETS` addresses name `ansible-look@address`.
+
+**Sabotage.** `test_host_look.py` runs each refusal against a stand-in with the guard removed (the
+write or the outside input goes through, red) and against the real guard (refused, green); the same
+for the field schema and the client's filter, with a planted tenant id, address and secret path.
+
+## restore_order.py: the order of a restore of many sites
+
+    restore_order.py plan --tenants FILE --dumps FILE [--window-days N] [--now TIME]
+    restore_order.py run  --tenants FILE --dumps FILE --command-json WORDS [--window-days N] --execute
+
+For a host or database loss. `--tenants` is a JSON list of `{slug, plan}` read from the tenant
+records; `--dumps` is a JSON list of `{slug, key, taken_at}` from the bucket listing. Each site's
+dump is its newest one taken inside the restore window and not after now. The plan lists
+Professional sites first, then every other plan, each group by slug, so the order never follows the
+input order. A plan the tool does not know restores after Professional. A site with no dump in the
+window is printed as `unrestorable`, never dropped, and the exit is 1.
+
+**The window is a parameter.** `--window-days` takes 1 to 365 and defaults to
+`DEFAULT_WINDOW_DAYS`, 7, the point-in-time promise that runs today. A longer window for
+Professional is the owner's to decide; when it is decided it is passed here, not edited into the
+tool.
+
+**What it does not do.** It restores nothing itself, reads no tenant record, no bucket and no
+secret, and opens no network connection. `run` without `--execute` prints the plan and stops. With
+`--execute` it runs the operator's command once per site in plan order, with `{slug}` and
+`{dump_key}` filled in one word at a time and no shell. A site whose command fails is reported
+(`FAILED`, the exception's class only) and the next site still runs; the exit is then 1. The command
+is the one-site restore (`db/recovery/restore_drained.py` in `branchLeft/ghost-platform`, staged by
+the `backup_worker` role); wiring a host to call this tool is a separate change.
+
+**Sabotage.** `test_restore_order.py` runs the ordering test against a stand-in that sorts by slug
+alone (the Professional site is not first, red) and against the tool (first, green). The tests also
+hold the default window to 7 and a wider window to be a parameter, not a constant.

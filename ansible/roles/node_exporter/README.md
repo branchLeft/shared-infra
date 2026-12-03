@@ -43,7 +43,9 @@ It runs in this order, and each step changes only what it names.
    run so a rebuilt host does not keep a stale address.
 8. Installs `node-exporter.service` as `/etc/systemd/system/node_exporter.service`,
    the same unit file on every host. Changing the binary, the environment file or
-   the unit restarts the exporter once; systemd is reloaded first.
+   the unit restarts the exporter once; systemd is reloaded first. The unit gained a
+   third textfile flag for the hold gauge directory (`/var/lib/branchleft/ring-controller-exporter`),
+   so each host that applies this role restarts the exporter once on the first run after that change.
 9. Enables `node_exporter.service` and starts it.
 
 ## Where the files come from

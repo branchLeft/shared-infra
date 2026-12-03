@@ -35,7 +35,7 @@ EnvironmentFile=/etc/default/node-exporter
 # no backslash because ExecStart= reads escapes: [.] is the literal dot. It is anchored by
 # the exporter, so it names no other unit. The exporter reads the system bus as its own
 # unprivileged user, which systemd allows for these read-only queries.
-ExecStart=/usr/local/bin/node_exporter --web.listen-address=${NODE_EXPORTER_LISTEN_ADDRESS}:9100 --collector.textfile.directory=/var/lib/branchleft/backup-worker-exporter --collector.textfile.directory=/var/lib/branchleft/support-access-exporter --collector.systemd --collector.systemd.unit-include=branchleft-compose@[^.]+[.]service --collector.systemd.enable-restarts-metrics
+ExecStart=/usr/local/bin/node_exporter --web.listen-address=${NODE_EXPORTER_LISTEN_ADDRESS}:9100 --collector.textfile.directory=/var/lib/branchleft/backup-worker-exporter --collector.textfile.directory=/var/lib/branchleft/support-access-exporter --collector.textfile.directory=/var/lib/branchleft/ring-controller-exporter --collector.systemd --collector.systemd.unit-include=branchleft-compose@[^.]+[.]service --collector.systemd.enable-restarts-metrics
 Restart=always
 RestartSec=5
 User=node-exporter

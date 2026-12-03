@@ -26,6 +26,11 @@
 - name: Read the egress policy back
   ansible.builtin.include_tasks: _readback_egress.yml
 
+# The host's own outbound to GitHub and its registry. After the container policy is read back and
+# before the spool: it touches OUTPUT only, so it cannot affect the spool or the drain port.
+- name: Refuse the host's own outbound to GitHub and its registry
+  ansible.builtin.include_tasks: _host_deny.yml
+
 - name: Deliver the mail spool
   ansible.builtin.include_tasks: _spool.yml
 

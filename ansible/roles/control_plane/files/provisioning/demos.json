@@ -1,0 +1,11 @@
+{
+  "demos": [
+    {
+      "tenantId": "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61",
+      "demoId": "3b8e0d7a-5c1f-4a92-9e6d-7f2a4c8b1e05",
+      "address": "demo-tenant.example.test",
+      "state": "LIVE",
+      "expiresAt": null
+    }
+  ]
+}

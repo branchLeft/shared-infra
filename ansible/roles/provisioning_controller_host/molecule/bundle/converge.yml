@@ -120,3 +120,4 @@
         provisioning_controller_host_bundle_url_pattern: '{{ scenario_url_pattern }}'
         provisioning_controller_host_bundle_sha256: '{{ provisioning_controller_host_good_digest }}'
         provisioning_controller_host_bundle_url: '{{ scenario_good_url }}'
+        provisioning_controller_host_demo_tenant_owner_email: '{{ scenario_owner_email }}'

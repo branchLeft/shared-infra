@@ -58,7 +58,7 @@ starts with a code, so that a test can tell one from another:
 
 `host_inputs_optional_by_host` (in `vars/main.yml`) names inputs of a host's row that the
 file may leave out. Today that is `ci_jump_user` (edge1 and edget), `ntfy_pager_mx1_token` (edge1),
-`mx1_abuse_page_token` (mx1), `ci_jump_spool_user` (edget) and the two `broker_tunnel_client_demo1_*` inputs (ops1), and nothing else. (dbt1 had two optional registry inputs until 26 Nov 2026; its image is public and pulled with no login, so the inputs and the code that read them are gone.) An
+`mx1_abuse_page_token` (mx1), `ci_jump_spool_user` (edget), the two `broker_tunnel_client_demo1_*` inputs and `export_bundler_controller_key` (demo1: ops1's public key, one `ssh-ed25519` line, for the restricted export account), and the two `provisioning_controller_host_*_jump_user` names (ops1), and nothing else. (dbt1 had two optional registry inputs until 26 Nov 2026; its image is public and pulled with no login, so the inputs and the code that read them are gone.) An
 absent optional input is not set, which leaves its role's argument unset, and the play goes
 on. A host whose every input in its row is optional (demo1 today, and edget, whose two inputs are
 `ci_jump_user` and `ci_jump_spool_user`) runs without the file at all: no file loads as an empty set of inputs and the
@@ -188,6 +188,14 @@ are strings:
 A value
 is set exactly as the file gave it: a string stays a string, a list stays a list, and
 braces or `{%` in a string are not evaluated a second time.
+
+ops1's file may also hold three optional keys, `provisioning_controller_host_edge1_jump_user`,
+`provisioning_controller_host_edget_jump_user` (the names of the two jump accounts the provisioning
+controller logs in as) and `provisioning_controller_host_demo_tenant_owner_email` (the address of the
+person who owns the demo tenant's Ghost, which the controller's secrets file carries). They are optional: a file without them is complete, and the controller's role
+stays unconfigured. They are never in the repository or in a log. The owner adds each once with
+`seed_host_inputs.py --host ops1 --set KEY` (see `ansible/tools/README.md`), and the role that takes
+them delivers the value at the next gated apply.
 
 ## Requirements
 

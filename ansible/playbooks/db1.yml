@@ -1,10 +1,12 @@
 ---
-# db1: the database host under the gated pull. Eight roles, in order: the Ansible
+# db1: the database host under the gated pull. Nine roles, in order: the Ansible
 # toolchain the host runs this playbook with, the trigger that runs it, the loader
 # of the host's private inputs (host_inputs), which reads the one root-only file
 # the owner places on the host and stops the run if it is missing or unsafe, the
-# host baseline, the deploy tooling (deploy_tooling, class internal: the wrapper and the
-# compose unit, no firewall policy), the database stack (db1_stack), which takes its input from what
+# host baseline, the host egress reconciler (egress_nat, with the gateway switch left at its
+# default, off: this host has no public address and is no NAT gateway), the deploy tooling
+# (deploy_tooling, class internal: the wrapper and the compose unit, no firewall policy), the
+# database stack (db1_stack), which takes its input from what
 # the loader sets, the backup timers (db1_backup_timers), which take no input, the
 # node exporter (node_exporter), which refuses to install when a mount is at the
 # disk stop, and the database grants (db1_grants), which take their two inputs from
@@ -42,6 +44,8 @@
     - role: ../roles/pull_trigger # noqa: role-name[path]
     - role: ../roles/host_inputs # noqa: role-name[path]
     - role: ../roles/host_baseline # noqa: role-name[path]
+    - role: ../roles/egress_nat # noqa: role-name[path]
+    - role: ../roles/host_look # noqa: role-name[path]
     - role: ../roles/deploy_verifier # noqa: role-name[path]
     - role: ../roles/deploy_tooling # noqa: role-name[path]
     - role: ../roles/db1_stack # noqa: role-name[path]

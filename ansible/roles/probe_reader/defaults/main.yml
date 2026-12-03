@@ -1,0 +1,9 @@
+---
+# The reader is off until a host's play turns it on. Off, the role changes nothing and removes
+# nothing: it names itself in the log and stops.
+probe_reader_enabled: false
+
+# The estate subnet the reader must listen in. The role takes the first address of this host in
+# it, and refuses to install when there is none, so the reader never listens on a public
+# interface. Molecule overrides it, because a container has no address in the estate subnet.
+probe_reader_subnet_prefix: '10.20.1.'

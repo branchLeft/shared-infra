@@ -10,6 +10,7 @@ fails the test.
 
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 import unittest
@@ -84,15 +85,19 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # app1's export_bundler, then the node exporter (last of all, so a disk refusal holds nothing else
 # back),
 
-# db1's host_baseline, db1_stack, db1_backup_timers and db1_grants (after the loader, which goes
-# first; db1_grants follows the timers that deliver the dump programs it checks), ops1's host_inputs
-# (first), ci_step_login right after host_baseline, control_plane, then the status page (it binds
-# the private address, so it follows the drop's role), nextcloud_stack, backup_worker and
-# backup_restore (the restore reads the worker's variables, so it follows), then control_plane_db
-# (it asserts the directory control_plane makes), the node exporter, mail_collector_inputs (it only
-# reads), mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host,
-# then broker_tunnel_client last of all (inert until the owner seeds it), and demo1's
-# broker_deploy (first: demo1_build reads what it leaves behind), two build roles and
+# db1's host_baseline, egress_nat (bare: the host has no public address), host_look, db1_stack,
+# db1_backup_timers and db1_grants (after the loader, which goes first; db1_grants follows the
+# timers that deliver the dump programs it checks), ops1's host_inputs (first), ci_step_login
+# right after host_baseline, egress_nat (bare) right after it, host_look, control_plane_db (its
+# delivery migrates the image before control_plane's deploy wrapper moves the stack onto it),
+# nextcloud_stack (before control_plane: its first snapshot stops the run on an unhealthy
+# Nextcloud, so the repairing role runs first), control_plane, then the status page (it binds the
+# private address, so it follows the drop's role), backup_worker and backup_restore (the restore
+# reads the worker's
+# variables, so it follows), then the node exporter, mail_collector_inputs (it only reads),
+# mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host, then
+# broker_tunnel_client last of all (inert until the owner seeds it), and demo1's broker_deploy
+# (first: demo1_build reads what it leaves behind), two build roles and
 # spool_path_account. ops1 and db1 also apply
 # deploy_tooling (class internal) straight after deploy_verifier, before the deploy wrapper roles.
 # One test holds the real playbooks to exactly these; the fixtures start from the pull roles alone.
@@ -120,21 +125,24 @@ APPLIED_ON_MAIN = {
         "host_inputs",
         "host_baseline",
         "ci_step_login",
+        "egress_nat",
+        "host_look",
         "breakglass_mint_host",
         "safety_service",
         "safety_channel_key",
         "deploy_verifier",
         "deploy_tooling",
+        "control_plane_db",
+        "nextcloud_stack",
         "control_plane",
         "status_page",
-        "nextcloud_stack",
         "backup_worker",
         "backup_restore",
-        "control_plane_db",
         "node_exporter",
         "mail_collector_inputs",
         "mail_collector",
         "spool_paths",
+        "node_runtime",
         "ring_controller_host",
         "provisioning_controller_host",
         "broker_tunnel_client",
@@ -142,6 +150,7 @@ APPLIED_ON_MAIN = {
     "app1": [
         "host_inputs",
         "host_baseline",
+        "host_look",
         "breakglass_grant_host",
         "deploy_verifier",
         "website_app1",
@@ -157,6 +166,8 @@ APPLIED_ON_MAIN = {
     "db1": [
         "host_inputs",
         "host_baseline",
+        "egress_nat",
+        "host_look",
         "deploy_verifier",
         "deploy_tooling",
         "db1_stack",
@@ -170,8 +181,10 @@ APPLIED_ON_MAIN = {
         "demo1_build",
         "demo1_egress_spool",
         "spool_path_account",
+        "host_look",
         "host_tls_identity",
         "node_exporter_public",
+        "export_bundler",
     ],
 }
 # The play-vars lines a playbook on main carries after enrolled_host (HOST_PLAY_VARS).
@@ -446,6 +459,8 @@ class HostRoleLists(unittest.TestCase):
                 "pull_trigger",
                 "host_inputs",
                 "host_baseline",
+                "egress_nat",
+                "host_look",
                 "deploy_verifier",
                 "deploy_tooling",
                 "db1_stack",
@@ -519,9 +534,9 @@ class HostRoleLists(unittest.TestCase):
     # control_plane, which installs the drop for its port), then the roles that take the loader's
     # inputs or adopt a hand copy, last, so their failure holds nothing else back. The restore
     # reads the worker's variables in the same play, so it follows the worker. The database role
-    # is last: it asserts the directory control_plane makes and holds nothing else back. Red when
-    # any role moves or is dropped, green with the roles named in this order. The node exporter
-    # is last, so its disk check cannot hold any other role back.
+    # precedes control_plane, so the image's migrations are done before the stack moves onto it.
+    # Red when any role moves or is dropped, green with the roles named in this order. The node
+    # exporter is last, so its disk check cannot hold any other role back.
     def test_ops1_applies_the_loader_first_and_the_backup_restore_after_the_backup_worker(
         self,
     ) -> None:
@@ -535,21 +550,24 @@ class HostRoleLists(unittest.TestCase):
                 "host_inputs",
                 "host_baseline",
                 "ci_step_login",
+                "egress_nat",
+                "host_look",
                 "breakglass_mint_host",
                 "safety_service",
                 "safety_channel_key",
                 "deploy_verifier",
                 "deploy_tooling",
+                "control_plane_db",
+                "nextcloud_stack",
                 "control_plane",
                 "status_page",
-                "nextcloud_stack",
                 "backup_worker",
                 "backup_restore",
-                "control_plane_db",
                 "node_exporter",
                 "mail_collector_inputs",
                 "mail_collector",
                 "spool_paths",
+                "node_runtime",
                 "ring_controller_host",
                 "provisioning_controller_host",
                 "broker_tunnel_client",
@@ -562,10 +580,77 @@ class HostRoleLists(unittest.TestCase):
         # The paths role reads the descriptors the collector role writes, so it follows that role.
         self.assertLess(names.index("mail_collector"), names.index("spool_paths"))
         self.assertLess(names.index("backup_worker"), names.index("backup_restore"))
-        # The database role asserts the directory the control plane makes, so it follows it.
-        self.assertLess(names.index("control_plane"), names.index("control_plane_db"))
+        # The database role migrates the image before the control plane's deploy wrapper moves the
+        # stack onto it, so it precedes that role; on a host the control plane has not reached it
+        # waits for the directory that role makes.
+        self.assertLess(names.index("control_plane_db"), names.index("control_plane"))
+        # The Nextcloud stack's role precedes the control plane, whose first snapshot stops the run
+        # while Nextcloud is unhealthy: the repair has to run before that stop is read.
+        self.assertLess(names.index("nextcloud_stack"), names.index("control_plane"))
         self.assertEqual(names[2], "host_inputs")
         self.assertEqual(check(ROOT), [])
+
+    # Safety class: ops1 shares its host with Nextcloud, whose data has no other copy. The
+    # nextcloud_stack role runs before control_plane, so the control plane's Nextcloud health stop
+    # judges a stack the repairing role has already run on. That order is safe only while the
+    # stack's role takes nothing from the control plane. This holds each fact it could take:
+    # its tasks, handlers, templates, variables and metadata never name the control plane; the
+    # shared Compose unit it enables is installed by deploy_tooling, which runs before both; and
+    # the one port its stack publishes is not among the ports the control plane's DOCKER-USER
+    # drop protects.
+    # Red on the old order (the stack's role after the control plane) and when any one fact stops
+    # holding, green on the new order.
+    def test_ops1_runs_nextcloud_stack_before_control_plane_and_it_needs_nothing_from_it(
+        self,
+    ) -> None:
+        text = (ROOT / "ansible" / "playbooks" / "ops1.yml").read_text(encoding="utf-8")
+        names = [Path(entry["role"]).name for entry in yaml.safe_load(text)[0]["roles"]]
+        self.assertLess(names.index("nextcloud_stack"), names.index("control_plane"))
+        # Both stay after the roles that make what the stack's unit is built from.
+        self.assertLess(names.index("deploy_tooling"), names.index("nextcloud_stack"))
+        # The role holds no reference to the control plane in any file the run reads.
+        role = ROOT / "ansible" / "roles" / "nextcloud_stack"
+        read_by_the_run = [
+            path
+            for directory in ("tasks", "handlers", "templates", "vars", "defaults", "meta")
+            for path in sorted((role / directory).rglob("*"))
+            if path.is_file()
+        ]
+        self.assertTrue(read_by_the_run)
+        for path in read_by_the_run:
+            with self.subTest(file=path.name):
+                self.assertNotRegex(
+                    path.read_text(encoding="utf-8").lower(),
+                    r"control[_-]plane",
+                    f"{path} names the control plane, so the role may need it first",
+                )
+        # The shared Compose unit the stack enables is installed by deploy_tooling, not by the
+        # control plane.
+        unit = "/etc/systemd/system/branchleft-compose@.service"
+        tooling = (ROOT / "ansible" / "roles" / "deploy_tooling" / "vars" / "main.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(unit, tooling)
+        control_plane_tasks = (
+            ROOT / "ansible" / "roles" / "control_plane" / "tasks" / "main.yml"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(f"dest: {unit}", control_plane_tasks)
+        # The stack's published port is not one the control plane's drop protects.
+        compose = yaml.safe_load(
+            (ROOT / "hetzner" / "nextcloud1" / "stack" / "compose.yml").read_text(encoding="utf-8")
+        )
+        published = {
+            str(port).rsplit(":", 2)[-2]
+            for service in compose["services"].values()
+            for port in service.get("ports", [])
+        }
+        self.assertEqual(published, {"11000"})
+        policy_path = ROOT / "ansible" / "roles" / "deploy_tooling" / "files"
+        policy = (policy_path / "branchleft_docker_user_policy.py").read_text(encoding="utf-8")
+        match = re.search(r'DEFAULT_PROTECTED_PORTS = "([^"]*)"', policy)
+        if match is None:
+            self.fail("the isolation reconciler no longer names its protected ports")
+        self.assertTrue(published.isdisjoint(match.group(1).split()))
 
     # Safety class: app1 applies the deploy tooling, which installs the sudo-run deploy wrapper and
     # the Docker firewall policy, then the deploy slot keys, which grant SSH keys to the deploy
@@ -590,6 +675,7 @@ class HostRoleLists(unittest.TestCase):
                 "pull_trigger",
                 "host_inputs",
                 "host_baseline",
+                "host_look",
                 "breakglass_grant_host",
                 "deploy_verifier",
                 "website_app1",
@@ -643,8 +729,10 @@ class HostRoleLists(unittest.TestCase):
                 "demo1_build",
                 "demo1_egress_spool",
                 "spool_path_account",
+                "host_look",
                 "host_tls_identity",
                 "node_exporter_public",
+                "export_bundler",
             ],
         )
         # The account's read-back of the drain port needs the spool running, so it follows the role
@@ -888,7 +976,7 @@ class HostRoleLists(unittest.TestCase):
             ("app1", "control_plane"),
             ("ops1", "db1_stack"),
             ("db1", "control_plane"),
-            ("db1", "egress_nat"),
+            ("db1", "status_page"),
             ("demo1", "host_baseline"),
             ("demo1", "control_plane"),
         )
@@ -902,7 +990,7 @@ class HostRoleLists(unittest.TestCase):
     # fixtures above cut the real file after pull_trigger, so this is the case that keeps the
     # real wired tail under test: the whole real file, plus one role from another host's list.
     def test_an_off_list_role_after_the_wired_roles_is_refused(self) -> None:
-        cases = (("ops1", "egress_nat"), ("edge1", "tunnel_account"), ("app1", "control_plane"))
+        cases = (("ops1", "tunnel_account"), ("edge1", "tunnel_account"), ("app1", "control_plane"))
         for host, name in cases:
             with self.subTest(host=host, role=name):
                 self.assertNotIn(name, self.listed[host], "the case is not another host's role")
