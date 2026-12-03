@@ -1094,6 +1094,21 @@ class UnitTemplateAssumptionTests(unittest.TestCase):
     def test_the_secrets_file_is_still_optional(self):
         self.assertIn("EnvironmentFile=-/etc/branchleft/%i.env", self.lines)
 
+    def test_the_pull_skips_an_image_the_host_already_holds(self):
+        """A restart must not need the registry for an image already present.
+
+        `--policy missing` makes Compose skip a digest-pinned image the host
+        already holds, so a ghcr outage cannot stop a restart or a reboot.
+        A bare `pull` always asks the registry, and a failed pull fails the
+        start because the line has no leading dash.
+        """
+        self.assertIn(
+            "ExecStartPre=/usr/bin/docker compose pull --quiet --policy missing",
+            self.lines,
+            "the unit's pull contacts the registry on every start: a restart "
+            "during a registry outage fails before the stack starts.",
+        )
+
     def test_the_start_still_waits(self):
         """Without `--wait` the healthchecks above are diagnostic and nothing more."""
         self.assertIn(
