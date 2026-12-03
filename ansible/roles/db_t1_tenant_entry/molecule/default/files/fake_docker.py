@@ -47,23 +47,39 @@ def main(argv: list[str]) -> int:
         record("sql.log", statements + "\n--\n")
         state = load()
         query = re.search(
-            r"WHERE User = '([a-z0-9_]+)'.*SCHEMA_NAME = '([a-z0-9_]+)'", statements, re.DOTALL
+            r"WHERE User = '([a-z0-9_]+)'.*HOST = '([0-9.]+)'.*SCHEMA_NAME = '([a-z0-9_]+)'",
+            statements,
+            re.DOTALL,
         )
         if query is not None:
-            users = int(query.group(1) in state["users"])
-            databases = int(query.group(2) in state["databases"])
-            sys.stdout.write(f"{users}\t{databases}\n")
+            name = query.group(1)
+            users = int(name in state["users"])
+            marked = int(f"{name}@{query.group(2)}" in state.get("marked", []))
+            databases = int(query.group(3) in state["databases"])
+            sys.stdout.write(f"{users}\t{marked}\t{databases}\n")
             return 0
         database = re.search(r"CREATE DATABASE `([a-z0-9_]+)`", statements)
         account = re.search(r"CREATE USER '([a-z0-9_]+)'@'([0-9.]+)'", statements)
-        if database is None or account is None:
+        finish = re.search(r"ALTER USER '([a-z0-9_]+)'@'([0-9.]+)'", statements)
+        if database is None or (account is None and finish is None):
             sys.stderr.write("ERROR 1064: statements this stand-in does not know\n")
             return 1
+        if finish is not None:
+            # A finish: the marked account is there and the database is not.
+            if finish.group(1) not in state["users"] or database.group(1) in state["databases"]:
+                sys.stderr.write("ERROR 1007: exists\n")
+                return 1
+            state["databases"].append(database.group(1))
+            STATE.write_text(json.dumps(state), encoding="utf-8")
+            record("creates.log", f"finished {database.group(1)} {finish.group(2)}\n")
+            return 0
         if database.group(1) in state["databases"] or account.group(1) in state["users"]:
             sys.stderr.write("ERROR 1007: exists\n")
             return 1
         state["databases"].append(database.group(1))
         state["users"].append(account.group(1))
+        if "ATTRIBUTE" in statements:
+            state.setdefault("marked", []).append(f"{account.group(1)}@{account.group(2)}")
         STATE.write_text(json.dumps(state), encoding="utf-8")
         record("creates.log", f"{database.group(1)} {account.group(2)}\n")
         return 0
