@@ -26,8 +26,10 @@ it), so a change to it alone selects none.
   reads their text at the base and at the pushed commit, and drops the file from the changed
   list only when the two differ in full-line comments and blank lines alone. Any other
   difference, a file that appears or disappears, text git cannot read, a block scalar and a
-  line with an odd number of quote marks (where a `#` line could be content) all leave the file
-  in the list, so every shard runs. Without this, a one-line comment edit queued about 80
+  line with an odd number of quote marks or a backslash in a double-quoted string (where a `#` line
+  could be content), a blank or comment line before a deeper-indented continuation line (a plain
+  scalar, where a blank line is a newline in the value) and an edit of indentation all leave the
+  file in the list, so every shard runs. Without this, a one-line comment edit queued about 80
   container jobs (3 Dec 2026, `.ansible-lint` in #1227), and every push after it queued 80
   more until a delivery finished green.
 - **A failure selects every shard, never none.** Any error in the program (git, GitHub, the

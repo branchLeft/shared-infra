@@ -360,19 +360,38 @@ def read_blob(root: Path, revision: str, path: str) -> str:
     return git(root, "show", f"{revision}:{path}").decode("utf-8")
 
 
+def indent(line: str) -> int:
+    """Return the number of leading whitespace characters of ``line``."""
+    return len(line) - len(line.lstrip())
+
+
 def settings_lines(text: str) -> list[str] | None:
     """Return the lines of a YAML settings file that are not blank and not full-line comments.
 
-    None when the text cannot be shown to hold only plain settings: a block scalar or a line with
-    an odd number of quote marks may carry a ``#`` line as content, so the comparison is refused.
+    None when the text cannot be shown to hold only plain settings: a block scalar, a line with
+    an odd number of quote marks or a backslash in a double-quoted string, and a plain scalar's
+    continuation after a blank or comment line may carry a ``#`` line or a blank line as content,
+    so the comparison is refused.
     """
     kept: list[str] = []
-    for line in text.splitlines():
+    skipped = False  # a blank or comment line lies between the last kept line and this one
+    for line in text.split("\n"):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
+            skipped = True
             continue
-        if BLOCK_SCALAR.search(stripped) or stripped.count('"') % 2 or stripped.count("'") % 2:
+        if (
+            BLOCK_SCALAR.search(stripped)
+            or stripped.count('"') % 2
+            or stripped.count("'") % 2
+            or ("\\" in stripped and '"' in stripped)
+        ):
             return None
+        # A line indented deeper than a line that opens no block, with a blank line between, is a
+        # plain scalar's continuation, where the blank line is a newline in the value.
+        if skipped and kept and indent(line) > indent(kept[-1]) and not kept[-1].endswith(":"):
+            return None
+        skipped = False
         kept.append(line.rstrip())
     return kept
 

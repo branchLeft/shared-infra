@@ -636,6 +636,50 @@ class CommentOnlyEditTest(unittest.TestCase):
         quoted = "key: 'one\n# content\n  two'\n"
         self.assertFalse(self.judged(quoted, quoted.replace("# content", "# other")))
 
+    def test_an_indentation_edit_is_a_change(self) -> None:
+        nested = "rules:\n  line-length:\n    max: 160\n"
+        self.assertFalse(self.judged(nested, nested.replace("    max", "      max")))
+        self.assertFalse(self.judged(nested, nested.replace("    max", "\tmax")))
+
+    def test_an_open_double_quote_or_escaped_quote_counts_as_a_change(self) -> None:
+        opened = 'key: "one\n# content\n  two"\n'
+        self.assertFalse(self.judged(opened, opened.replace("# content", "# other")))
+        escaped = 'key: "a\\"b\n# content\n  c\\""\n'
+        self.assertFalse(self.judged(escaped, escaped.replace("# content", "# other")))
+
+    def test_each_quote_guard_refuses_on_its_own(self) -> None:
+        # Same indentation on every line, so the plain-scalar rule cannot be what refuses.
+        cases = {
+            "odd double quote": 'a: "one\nb: two"\n',
+            "odd single quote": "a: 'one\nb: two'\n",
+            "escaped double quote that balances the count": 'a: "p\\"q\nb: r\\""\n',
+        }
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                self.assertIsNone(delivery_select.settings_lines(text))
+
+    def test_plain_settings_are_read_without_comments_or_blank_lines(self) -> None:
+        text = "# c\n\nrules:\n  # d\n  line-length:\n    max: 160  \n"
+        expected = ["rules:", "  line-length:", "    max: 160"]
+        self.assertEqual(expected, delivery_select.settings_lines(text))
+
+    def test_a_blank_line_inside_a_plain_scalar_is_a_change(self) -> None:
+        plain = "key: one\n  two\n"
+        self.assertFalse(self.judged(plain, "key: one\n\n  two\n"))
+        self.assertFalse(self.judged(plain, "key: one\n# note\n  two\n"))
+
+    def test_text_that_is_not_utf8_counts_as_a_change(self) -> None:
+        base = self.commit(self.PLAIN)
+        (self.root / ".ansible-lint").write_bytes(b"strict: true\n# \xfe\n")
+        self.git("add", "-A")
+        self.git(
+            "-c", "user.name=t", "-c", "user.email=t@example.test",
+            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "bad",
+        )  # fmt: skip
+        sha = self.git("rev-parse", "HEAD").strip()
+        name = ".ansible-lint"
+        self.assertFalse(delivery_select.is_comment_only_edit(self.root, base, sha, name))
+
     def test_only_the_two_lint_settings_are_judged(self) -> None:
         other = "ansible/harness/run_harness.py"
         changed = [".ansible-lint", other]
