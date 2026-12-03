@@ -1,0 +1,19 @@
+---
+argument_specs:
+  main:
+    short_description: Keep the read-only look program, its account, its one-program sudoers file and its one forced-command key line
+    description: >-
+      Installs ansible/tools/host_look.py at /usr/local/sbin/host-look (root, mode 0755), makes sure
+      the look account exists with a locked password and a real shell, installs its sudoers file (one
+      program, no argument, nothing else) and, when host_look_public_key is set, makes the account's
+      authorised keys exactly one line: that key, restricted, bound to the program.
+    author: branchLeft
+    options:
+      host_look_public_key:
+        type: str
+        default: ''
+        description: >-
+          The look key's public half, one ed25519 public key on one line as ssh-keygen writes it,
+          with no options in front. Empty (the default) writes no key, so the account can be logged
+          into by nobody. Any other key type, a body of the wrong length, options in front and a
+          second line are refused. Public, but treated as sensitive: no task prints it.

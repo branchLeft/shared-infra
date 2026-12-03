@@ -1,0 +1,12 @@
+---
+# No password argument and password_lock true: the account's password field is locked, so only
+# a key can log it in, and the key is bound to one program. The role owns this account, so it
+# keeps it in this state on every run.
+- name: Make the look account, locked, with a real shell and a home
+  ansible.builtin.user:
+    name: '{{ host_look_user }}'
+    system: true
+    create_home: true
+    shell: '{{ host_look_shell }}'
+    password_lock: true
+    state: present

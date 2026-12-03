@@ -10,6 +10,7 @@
 - host_inputs
 - seed_host_inputs_tool
 - host_baseline
+- host_look
 - egress_nat
 - ci_login
 - deploy_verifier

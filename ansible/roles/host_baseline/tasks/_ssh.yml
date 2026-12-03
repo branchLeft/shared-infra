@@ -38,6 +38,33 @@
   register: host_baseline_sshd_dropin
   notify: Reload sshd
 
+# The post-quantum key exchange has its own drop-in so that the key-only file above stays the
+# bytes the provisioning script wrote, and so that a host that keeps its exchange simply has no
+# second file. It sorts after 01- and is checked alone before it lands, like the first. The
+# line is written only where host_baseline_kex_skip_reason is empty: not on a host the owner
+# keeps out (the mail host) and not where the installed OpenSSH is older than 9.9, which would
+# not know the new name and would refuse to start. Nothing removes the file from a host that
+# later falls outside: the role never had it there. validate does not run in check mode (ANS-10),
+# so the plan shows the change and sshd -t proves it at the apply.
+- name: Pin a post-quantum key exchange in its own sshd drop-in
+  ansible.builtin.copy:
+    content: "KexAlgorithms {{ host_baseline_kex_algorithms | ansible.builtin.join(',') }}\n"
+    dest: /etc/ssh/sshd_config.d/02-branchleft-kex.conf
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/sbin/sshd -t -f %s
+  register: host_baseline_sshd_kex_dropin
+  notify: Reload sshd
+  when: host_baseline_kex_skip_reason == ''
+
+# The plan and the apply output are what the owner reads, so a host that keeps its exchange is
+# named there, with the reason.
+- name: Name the host that keeps its current key exchange
+  ansible.builtin.debug:
+    msg: 'key exchange not pinned on this host: {{ host_baseline_kex_skip_reason }}'
+  when: host_baseline_kex_skip_reason != ''
+
 - name: Refuse to reload sshd when its configuration is invalid
   ansible.builtin.command:
     argv: [/usr/sbin/sshd, -t, -f, /etc/ssh/sshd_config]
@@ -78,11 +105,15 @@
       effective {{ item.key }} is '{{ host_baseline_sshd_got | ansible.builtin.default('unset', true) }}', expected '{{ item.value }}':
       another drop-in in /etc/ssh/sshd_config.d/ outranks /etc/ssh/sshd_config.d/01-branchleft-hardening.conf
   vars:
+    # The key exchange is read back only where it was pinned, so a host that keeps its own is
+    # not asked for a setting the role never wrote.
+    host_baseline_sshd_kex_expected: >-
+      {{ {'kexalgorithms': host_baseline_kex_algorithms | ansible.builtin.join(',')} if host_baseline_kex_skip_reason == '' else {} }}
     host_baseline_sshd_got: >-
       {{ host_baseline_sshd_resolved.stdout_lines | ansible.builtin.select('match', '^' ~ item.key ~ ' ') | ansible.builtin.first
       | ansible.builtin.default(item.key ~ ' ') | ansible.builtin.split(' ', 1) | ansible.builtin.last
       | ansible.builtin.replace('without-password', 'prohibit-password') }}
-  loop: '{{ host_baseline_sshd_expected | ansible.builtin.dict2items }}'
+  loop: '{{ (host_baseline_sshd_expected | ansible.builtin.combine(host_baseline_sshd_kex_expected)) | ansible.builtin.dict2items }}'
   loop_control:
     label: '{{ item.key }}'
-  when: not ansible_check_mode or not host_baseline_sshd_dropin.changed
+  when: not ansible_check_mode or not (host_baseline_sshd_dropin.changed or (host_baseline_sshd_kex_dropin.changed | ansible.builtin.default(false)))

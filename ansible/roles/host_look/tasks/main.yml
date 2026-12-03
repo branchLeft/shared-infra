@@ -1,0 +1,14 @@
+---
+- name: Install the look program
+  ansible.builtin.import_tasks: _program.yml
+
+- name: Make sure the look account exists, locked, with a real shell
+  ansible.builtin.import_tasks: _account.yml
+
+- name: Install the sudoers file of the look account
+  ansible.builtin.import_tasks: _sudoers.yml
+
+# With no key declared nothing is read, checked or written.
+- name: Keep the one key line of the look account
+  ansible.builtin.import_tasks: _keys.yml
+  when: host_look_public_key | length > 0

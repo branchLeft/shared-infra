@@ -584,7 +584,7 @@ class ClaimTests(EntryTestCase):
         self.assertIn("failed: marker\n", err)
         self.assertEqual([c.argv for c in self.host.calls if "--uid" in c.argv], [])
         self.assertEqual(
-            list(self.host.entry.iterdir()),
+            sorted(self.host.entry.iterdir()),
             [self.host.entry / ".lock", self.host.entry / entry.BIND_ADDRESS_FILE],
         )
         self.host.claim()
@@ -606,7 +606,7 @@ class ClaimTests(EntryTestCase):
                 code, out, err = self.host.request(f"claim {SLUG}")
                 self.assertEqual((code, out, err), (entry.EXIT_FAILED, "", "failed: terminated\n"))
                 self.assertEqual(
-                    list(self.host.entry.iterdir()),
+                    sorted(self.host.entry.iterdir()),
                     [self.host.entry / ".lock", self.host.entry / entry.BIND_ADDRESS_FILE],
                 )
                 self.assertIsNot(signal.getsignal(number), entry.on_termination)
