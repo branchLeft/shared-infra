@@ -34,7 +34,11 @@ the difference is named under "What is different, and why" below.
    named volume root-owned, and a volume made before the image's mount point was node-owned stays
    so, which made the app's counter write fail with EACCES. It changes ownership only when it is
    wrong, so a second run reports nothing. It is skipped where there is no Docker socket or no
-   volume yet.
+   volume yet. It refuses any directory that is not exactly `/var/lib/docker/volumes/<volume>/_data`,
+   and it does not follow links, because the app writes in that directory as uid 1000.
+   In a plan the read of the volume (`docker volume inspect`, read-only) runs for real, so the plan
+   shows the change when the owner is wrong; before the first deploy there is no volume and the plan
+   shows nothing for this step.
 
 It never writes an image reference of its own, never writes `/etc/branchleft/website.image.env`
 (the deploy program does), and never removes a volume. It changes the owner of the counter

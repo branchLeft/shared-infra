@@ -147,6 +147,9 @@
     path: /var/run/docker.sock
   register: website_app1_docker_socket
 
+# check_mode: false (ANS-10): this reads and changes nothing. In a plan the command
+# module is otherwise skipped with rc 0 and empty output, the ownership task below
+# then fails parsing it, and the plan could not show a wrong owner.
 - name: Read the counter volume of the stack
   ansible.builtin.command:
     argv:
@@ -159,14 +162,35 @@
     website_app1_counter_volume_inspect.rc != 0
     and 'No such volume' not in website_app1_counter_volume_inspect.stderr
   changed_when: false
+  check_mode: false
   when: website_app1_docker_socket.stat.exists
 
+# The path comes from Docker, and the next task changes owners as root. It is
+# refused unless it is exactly the volume's own directory under the Docker volumes root.
+- name: Refuse a volume directory that is not the stack's own under the Docker volumes root
+  ansible.builtin.assert:
+    that:
+      - >-
+        (website_app1_counter_volume_inspect.stdout | ansible.builtin.from_json)[0].Mountpoint
+        == website_app1_docker_volumes_root ~ '/' ~ website_app1_counter_volume ~ '/_data'
+    quiet: true
+    fail_msg: >-
+      The counter volume's directory is not the volume's own directory under the Docker
+      volumes root, so its owner is not changed.
+  when:
+    - website_app1_docker_socket.stat.exists
+    - website_app1_counter_volume_inspect.rc | default(-1) == 0
+
+# follow: false, because the app writes in this directory as uid 1000 and could leave a
+# link in it. The default follows a link and changes the owner of what it points to,
+# outside the volume, as root.
 - name: Give the app's user ownership of the counter volume
   ansible.builtin.file:
     path: '{{ (website_app1_counter_volume_inspect.stdout | ansible.builtin.from_json)[0].Mountpoint }}'
     owner: '{{ website_app1_app_uid }}'
     group: '{{ website_app1_app_uid }}'
     recurse: true
+    follow: false
   when:
     - website_app1_docker_socket.stat.exists
     - website_app1_counter_volume_inspect.rc | default(-1) == 0
