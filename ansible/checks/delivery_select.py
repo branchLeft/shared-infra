@@ -54,6 +54,14 @@ EVERY_SHARD = (
     "ansible/checks/delivery_select.py",
     "ansible/checks/delivery_prepare.py",
 )
+# The two lint settings every shard reads (ci_select.EVERY_SHARD names them). A change to one that
+# only adds, removes or edits full-line comments and blank lines changes no result of any shard,
+# so the delivery does not count it (``without_comment_only_edits``). Any other change to them
+# still runs every shard.
+LINT_SETTINGS = (".ansible-lint", ".yamllint")
+# A line that ends a YAML block scalar header (``|``, ``>``, with a chomping or indent mark): the
+# lines below it are text where a ``#`` line is content, not a comment.
+BLOCK_SCALAR = re.compile(r"[|>][+-]?[0-9]?[+-]?\s*(?:#.*)?$")
 # How many first-parent commits back from the previous tip are searched for a tested base.
 MAX_WALK = 40
 SHA_LENGTH = 40
@@ -343,6 +351,54 @@ def changed_since(root: Path, base: str, sha: str) -> list[str]:
     return [name for name in raw.decode("utf-8").split("\0") if name]
 
 
+def read_blob(root: Path, revision: str, path: str) -> str:
+    """Return the text of ``path`` at ``revision``.
+
+    Raises:
+        SelectionError: git cannot read it (the file is absent at that commit, say).
+    """
+    return git(root, "show", f"{revision}:{path}").decode("utf-8")
+
+
+def settings_lines(text: str) -> list[str] | None:
+    """Return the lines of a YAML settings file that are not blank and not full-line comments.
+
+    None when the text cannot be shown to hold only plain settings: a block scalar or a line with
+    an odd number of quote marks may carry a ``#`` line as content, so the comparison is refused.
+    """
+    kept: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if BLOCK_SCALAR.search(stripped) or stripped.count('"') % 2 or stripped.count("'") % 2:
+            return None
+        kept.append(line.rstrip())
+    return kept
+
+
+def is_comment_only_edit(root: Path, base: str, sha: str, path: str) -> bool:
+    """Return whether ``path`` differs between the commits in nothing but comments and blank lines.
+
+    Anything that cannot be read or shown is False: the file then still counts as changed.
+    """
+    try:
+        before = settings_lines(read_blob(root, base, path))
+        after = settings_lines(read_blob(root, sha, path))
+    except (SelectionError, UnicodeDecodeError):
+        return False
+    return before is not None and before == after
+
+
+def without_comment_only_edits(root: Path, base: str, sha: str, changed: list[str]) -> list[str]:
+    """Return ``changed`` without the lint settings that only had comments or blank lines edited."""
+    return [
+        path
+        for path in changed
+        if path not in LINT_SETTINGS or not is_comment_only_edit(root, base, sha, path)
+    ]
+
+
 def listed_shards(root: Path) -> list[dict[str, str]]:
     """Return the shards of the tree, listed by the program the workflows run.
 
@@ -371,7 +427,8 @@ def select_delivery(root: Path, before: str, sha: str, api: Api) -> Selection:
         base = tested_base(api, history_of(root, before))
         if base is None:
             return full(f"no delivery of the last {MAX_WALK} commits finished its checks green")
-        selection = choose(changed_since(root, base, sha), listed_shards(root), root)
+        changed = without_comment_only_edits(root, base, sha, changed_since(root, base, sha))
+        selection = choose(changed, listed_shards(root), root)
     except Exception as error:  # noqa: BLE001 - whatever goes wrong, the answer is everything
         return full(f"the selection failed ({type(error).__name__}: {error})")
     return Selection(

@@ -21,6 +21,15 @@ it), so a change to it alone selects none.
   on a run that tested its own tree). A cancelled, failed, running or missing job, or a
   confirm step that is skipped, failed, missing or unreadable on a skipped-lint run, is no
   pass. No such commit within reach selects every shard.
+- **A comment-only edit of a lint setting is not a change.** `.ansible-lint` and `.yamllint` are
+  read by every shard, so `ci_select.py` runs every shard for any change to them. A delivery
+  reads their text at the base and at the pushed commit, and drops the file from the changed
+  list only when the two differ in full-line comments and blank lines alone. Any other
+  difference, a file that appears or disappears, text git cannot read, a block scalar and a
+  line with an odd number of quote marks (where a `#` line could be content) all leave the file
+  in the list, so every shard runs. Without this, a one-line comment edit queued about 80
+  container jobs (3 Dec 2026, `.ansible-lint` in #1227), and every push after it queued 80
+  more until a delivery finished green.
 - **A failure selects every shard, never none.** Any error in the program (git, GitHub, the
   shard list, the rules, a bad argument) prints every role and pattern and exits 0. If
   `delivery_prepare.py` cannot run at all, or prints an answer without both its `shards` and
