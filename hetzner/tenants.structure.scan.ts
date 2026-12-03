@@ -1,5 +1,5 @@
 // typescript-5 is an alias of typescript 5.9.3: TypeScript 7 no longer exports this
-// compiler API. See branchLeft/workspace#4684.
+// compiler API.
 import * as ts from 'typescript-5';
 
 export type ReasonCode =
