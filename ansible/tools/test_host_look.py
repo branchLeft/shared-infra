@@ -571,8 +571,9 @@ class FieldTests(unittest.TestCase):
 
     def test_files_sha256_has_one_named_field_per_delivered_file(self) -> None:
         got = self.fields("files-sha256")
-        self.assertEqual(len(got), len(look.DIGEST_FIELDS))
+        self.assertEqual(len(got), len(look.DIGEST_FIELDS) + len(look.EXPORT_DIGEST_FIELDS))
         self.assertEqual(got["sha256_sudoers_ansible_ci"], DIGEST_A)
+        self.assertEqual(got["sha256_export_bundler_cli"], DIGEST_A)
 
     def test_etc_branchleft_gives_counts_and_a_root_only_boolean(self) -> None:
         got = self.fields("etc-branchleft")
@@ -982,6 +983,45 @@ class WorkflowTests(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit(self) -> None:
         for uses in re.findall(r"uses:\s*(\S+)", self.text):
             self.assertRegex(uses, r"@[0-9a-f]{40}\Z")
+
+
+class ExportDigestTests(unittest.TestCase):
+    """The files-sha256 check prints the export bundler's files as the role ships them, only those.
+
+    The table in host_look.py is the one place the program names them (it cannot read the role at
+    run time), so a test holds it equal to the role's own lists. A file the role ships and the table
+    lacks is a file no look can show; a table entry the role does not ship is a look of nothing.
+    """
+
+    @staticmethod
+    def _yaml(path: str) -> dict[str, object]:
+        document = yaml.safe_load((ROOT / "ansible/roles/export_bundler" / path).read_text("utf-8"))
+        return document if isinstance(document, dict) else {}
+
+    def test_table_is_the_role_release_list_plus_commit_and_entry_program(self) -> None:
+        defaults = self._yaml("defaults/main.yml")
+        vars_ = self._yaml("vars/main.yml")
+        bundler = str(defaults["export_bundler_dir"])
+        release = defaults["export_bundler_release_files"]
+        self.assertIsInstance(release, list)
+        expected = {f"{bundler}/{entry['path']}" for entry in release}
+        expected.add(f"{bundler}/COMMIT")
+        expected.add(str(vars_["export_bundler_entry_program_path"]))
+        self.assertEqual(set(look.EXPORT_DIGEST_FIELDS), expected)
+        self.assertEqual(len(look.EXPORT_DIGEST_FIELDS), 31)
+
+    def test_field_names_are_unique_and_do_not_collide_with_the_delivery_fields(self) -> None:
+        names = list(look.EXPORT_DIGEST_FIELDS.values())
+        self.assertEqual(len(set(names)), len(names))
+        self.assertFalse(set(names) & set(look.DIGEST_FIELDS.values()))
+
+    def test_the_guard_allows_the_export_files_and_nothing_else(self) -> None:
+        for path in look.EXPORT_DIGEST_PATHS:
+            look.assert_read_only(look.Digest(path))
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Digest("/root/export-bundler-state/out/anything"))
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Digest("/root/export-bundler/dist/unlisted.js"))
 
 
 if __name__ == "__main__":

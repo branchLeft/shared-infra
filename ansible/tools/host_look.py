@@ -92,6 +92,45 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/etc/systemd/system/ring-controller.service": "unit_file_ring_controller",
 }
 DIGEST_PATHS: Final[tuple[str, ...]] = tuple(DIGEST_FIELDS)
+# The export code the export_bundler role ships to app1 and demo1: the bundler's package.json, its
+# COMMIT, its 28 compiled files under dist/, and the export entry program (demo1 only, where the
+# controller key is seeded; absent elsewhere). Printed by the files-sha256 check under
+# `sha256_<name>`. A test holds this table equal to the role's own list (test_host_look.py).
+EXPORT_DIGEST_FIELDS: Final[Mapping[str, str]] = {
+    "/root/export-bundler/package.json": "export_bundler_package_json",
+    "/root/export-bundler/COMMIT": "export_bundler_commit",
+    "/usr/local/sbin/branchleft-export-entry": "export_entry_program",
+    "/root/export-bundler/dist/ageEncryption.js": "export_bundler_age_encryption",
+    "/root/export-bundler/dist/archive.js": "export_bundler_archive",
+    "/root/export-bundler/dist/auditLog.js": "export_bundler_audit_log",
+    "/root/export-bundler/dist/bundleReader.js": "export_bundler_bundle_reader",
+    "/root/export-bundler/dist/cleanup.js": "export_bundler_cleanup",
+    "/root/export-bundler/dist/cli.js": "export_bundler_cli",
+    "/root/export-bundler/dist/colourIsolation.js": "export_bundler_colour_isolation",
+    "/root/export-bundler/dist/containerRunner.js": "export_bundler_container_runner",
+    "/root/export-bundler/dist/drainFlag.js": "export_bundler_drain_flag",
+    "/root/export-bundler/dist/drainFlagStore.js": "export_bundler_drain_flag_store",
+    "/root/export-bundler/dist/drainGate.js": "export_bundler_drain_gate",
+    "/root/export-bundler/dist/entryNames.js": "export_bundler_entry_names",
+    "/root/export-bundler/dist/envFile.js": "export_bundler_env_file",
+    "/root/export-bundler/dist/exportRunner.js": "export_bundler_export_runner",
+    "/root/export-bundler/dist/extensions.js": "export_bundler_extensions",
+    "/root/export-bundler/dist/ghostExportClient.js": "export_bundler_ghost_export_client",
+    "/root/export-bundler/dist/ghostProbe.js": "export_bundler_ghost_probe",
+    "/root/export-bundler/dist/manifest.js": "export_bundler_manifest",
+    "/root/export-bundler/dist/mediaManifest.js": "export_bundler_media_manifest",
+    "/root/export-bundler/dist/mediaSource.js": "export_bundler_media_source",
+    "/root/export-bundler/dist/mediaTree.js": "export_bundler_media_tree",
+    "/root/export-bundler/dist/operatorToken.js": "export_bundler_operator_token",
+    "/root/export-bundler/dist/promotionImport.js": "export_bundler_promotion_import",
+    "/root/export-bundler/dist/promotionRewrite.js": "export_bundler_promotion_rewrite",
+    "/root/export-bundler/dist/scratchDatabase.js": "export_bundler_scratch_database",
+    "/root/export-bundler/dist/supportAccountProbe.js": "export_bundler_support_account_probe",
+    "/root/export-bundler/dist/supportGrant.js": "export_bundler_support_grant",
+    "/root/export-bundler/dist/tenantConfig.js": "export_bundler_tenant_config",
+}
+EXPORT_DIGEST_PATHS: Final[tuple[str, ...]] = tuple(EXPORT_DIGEST_FIELDS)
+_ALL_DIGEST_FIELDS: Final[Mapping[str, str]] = {**DIGEST_FIELDS, **EXPORT_DIGEST_FIELDS}
 # Directories whose entries may be counted (the count, kinds, modes and owners; never a name or any
 # content). Never `break-glass`, which is not here and which a listing of the top level shows only
 # as a count.
@@ -202,7 +241,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "image-digests": (
         Run((DOCKER, "image", "ls", "--digests", "--no-trunc", "--format", IMAGE_FORMAT)),
     ),
-    "files-sha256": tuple(Digest(path) for path in DIGEST_PATHS),
+    "files-sha256": tuple(Digest(path) for path in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)),
     "etc-branchleft": tuple(Names(directory) for directory in LIST_DIRECTORIES),
     "listeners": (Run((SS, "-H", "-l", "-t", "-n")),),
     # `journalctl -u UNIT -n N` of the units whose lines the Town 1 evidence is read from.
@@ -275,7 +314,7 @@ def assert_read_only(step: Step) -> None:
         if step.path not in TAIL_PATHS:
             raise NotReadOnly("tail-path-not-allowed")
     elif isinstance(step, Digest):
-        if step.path not in DIGEST_PATHS:
+        if step.path not in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS):
             raise NotReadOnly("digest-path-not-allowed")
     elif isinstance(step, Names):
         if step.directory not in LIST_DIRECTORIES:
@@ -506,6 +545,7 @@ def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
 
 
 _DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in DIGEST_FIELDS.values()}
+_EXPORT_DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in EXPORT_DIGEST_FIELDS.values()}
 _CONTROLLER_STEP_SLUGS: Final = tuple(_slug(step) for step in CONTROLLER_STEPS)
 _CONTROLLER_FAILURE_WORDS: Final = (*(word for word, _ in STEP_FAILURE_WORDS), OTHER)
 _CONTROLLER_ERRORS: Final[Mapping[str, str]] = {
@@ -583,7 +623,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "image_#_id": _SHA256,
         }
     ),
-    "files-sha256": _schema(_DIGEST_SCHEMA),
+    "files-sha256": _schema(_DIGEST_SCHEMA, _EXPORT_DIGEST_SCHEMA),
     "etc-branchleft": _schema(
         _dir_schema("etc_branchleft"), _dir_schema("secrets_dir"), _dir_schema("control_plane")
     ),
@@ -901,7 +941,7 @@ def _digest_value(raw: Raw) -> str:
 
 def _put_digests(out: Out, results: Sequence[Raw], paths: Sequence[str]) -> None:
     for path, raw in zip(paths, results, strict=True):
-        out.put(f"sha256_{DIGEST_FIELDS[path]}", _digest_value(raw))
+        out.put(f"sha256_{_ALL_DIGEST_FIELDS[path]}", _digest_value(raw))
 
 
 def _commit(raw: Raw) -> str:
@@ -1043,8 +1083,8 @@ def fmt_image_digests(out: Out, results: Sequence[Raw]) -> None:
 
 
 def fmt_files_sha256(out: Out, results: Sequence[Raw]) -> None:
-    """The digest of each delivered file, under a fixed field name."""
-    _put_digests(out, results, DIGEST_PATHS)
+    """The digest of each delivered file and each export-bundler file, under a fixed field name."""
+    _put_digests(out, results, (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS))
 
 
 def _directory(out: Out, prefix: str, raw: Raw) -> None:
