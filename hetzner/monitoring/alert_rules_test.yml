@@ -3432,18 +3432,31 @@ tests:
         eval_time: 5m
         exp_samples: []
 
-  # RingControllerHoldGaugeStale: an open hold with a gauge file not rewritten for over 30 minutes
-  # fires the warning. At 40 minutes the file, last written at minute 0, is 2400 s old: fires. A file
-  # written 400 s before the evaluation is fresh: does not fire. No open hold: does not fire.
+  # RingControllerHoldGaugeStale: an open hold with a gauge file not rewritten for over two hours
+  # (7200 s) fires the warning. The longest tick runs 67 to 90 minutes and refreshes the gauge only at
+  # its start and end, so a gauge 85 minutes old during a healthy long tick must not fire. At 125
+  # minutes the file, last written at minute 0, is 7500 s old: fires. No open hold: does not fire,
+  # even when the gauge is 125 minutes old. A file written 400 s before the evaluation is fresh.
   - interval: 1m
     input_series:
       - series: 'ring_controller_hold_open{job="node", instance="10.20.1.50:9100", host="ops1", reason="rollout-blocked", ring="canary"}'
-        values: '1x50'
+        values: '1x130'
       - series: 'node_textfile_mtime_seconds{job="node", instance="10.20.1.50:9100", host="ops1", file="ring_controller_holds.prom"}'
-        values: '0x50'
+        values: '0x130'
     promql_expr_test:
       - expr: ALERTS{alertname="RingControllerHoldGaugeStale", alertstate="firing"}
-        eval_time: 40m
+        eval_time: 85m
+        exp_samples: []
+
+  - interval: 1m
+    input_series:
+      - series: 'ring_controller_hold_open{job="node", instance="10.20.1.50:9100", host="ops1", reason="rollout-blocked", ring="canary"}'
+        values: '1x130'
+      - series: 'node_textfile_mtime_seconds{job="node", instance="10.20.1.50:9100", host="ops1", file="ring_controller_holds.prom"}'
+        values: '0x130'
+    promql_expr_test:
+      - expr: ALERTS{alertname="RingControllerHoldGaugeStale", alertstate="firing"}
+        eval_time: 125m
         exp_samples:
           - labels: 'ALERTS{alertname="RingControllerHoldGaugeStale", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", file="ring_controller_holds.prom"}'
             value: 1
@@ -3462,12 +3475,12 @@ tests:
   - interval: 1m
     input_series:
       - series: 'ring_controller_hold_open{job="node", instance="10.20.1.50:9100", host="ops1", reason="rollout-blocked", ring="canary"}'
-        values: '0x50'
+        values: '0x130'
       - series: 'node_textfile_mtime_seconds{job="node", instance="10.20.1.50:9100", host="ops1", file="ring_controller_holds.prom"}'
-        values: '0x50'
+        values: '0x130'
     promql_expr_test:
       - expr: ALERTS{alertname="RingControllerHoldGaugeStale", alertstate="firing"}
-        eval_time: 40m
+        eval_time: 125m
         exp_samples: []
 
   # RingControllerHoldRecordsUnreadable: an unreadable hold record fires the warning only after ten
