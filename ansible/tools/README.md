@@ -378,6 +378,12 @@ none reaches the output. What the job log no longer shows (journal text, contain
 listening addresses and ports, the names of files under `/etc/branchleft`) needs a private channel,
 which is the owner's decision.
 
+**Counts of the entry points' results.** `controller-pass` also prints counts, never a name: for the app
+host's entry point, `entry_verb_<verb>_<done|failed|refused>` for each of its eight verbs; for the
+database host's, `db_entry_created`, `db_entry_created_undelivered` and `db_entry_refused`; for the
+approvals relay, `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and
+`relay_runs_refused`. A line of another verb or result is counted nowhere.
+
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
 look account can run nothing else as root, and the program accepts one check name and nothing else
 (`parse_request`). The workflow's menus are a convenience in front of that, not the control.
