@@ -368,7 +368,8 @@ count, a boolean (`secrets_dir_root_only: true`), a status word from a closed se
 or a digest. Never a name, an id, an address, a port, a path or a line of free text. An error is an
 exit code (`containers_exit: 1`) or a word from a closed set, never its message. A tenant is a
 position, never its id (`controller_run_2_status: stopped`, `controller_run_2_stop_reason:
-step-failed`), the journal checks print counts of lines by class (`error`, `timeout`, `denied`, and
+step-failed`, `controller_run_2_stopped_step: render-host-secrets`: a step name only from the
+controller's closed list of plan steps, else `other`), the journal checks print counts of lines by class (`error`, `timeout`, `denied`, and
 for ssh the accepted and failed logins) and the first and last time, and the file checks print
 `secrets_dir_files: 7`. A value that does not fit is not printed and is counted in `fields_rejected`.
 `host_look_client.py` keeps a line only if it is a field of the check's schema with a value of its
