@@ -265,6 +265,18 @@ class UnitFileTests(unittest.TestCase):
             ],
         )
 
+    def test_the_gauge_file_is_readable_by_node_exporter_under_the_units_umask(self) -> None:
+        # The sink writes the textfile gauge at 0644 and the unit's umask is applied on top. node-exporter
+        # is another account with no group of the controller's, so group and other read must survive the
+        # mask, or the textfile collector drops the file and no hold alert can fire on ops1.
+        (umask,) = self.values("UMask")
+        mode = 0o644 & ~int(umask, 8) & 0o777
+        self.assertEqual(
+            mode & 0o044,
+            0o044,
+            f"the gauge file would be {mode:04o} under UMask={umask}, which node-exporter cannot read",
+        )
+
     def test_the_unit_does_not_set_a_private_network_because_the_lock_lives_there(self) -> None:
         # processLock.ts binds an abstract-namespace socket in the network namespace. A private
         # namespace would hide it from a second copy started by hand, so the single-instance
