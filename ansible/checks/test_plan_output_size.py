@@ -67,7 +67,7 @@ ANSIBLE_DIFF_LIMIT = 104448
 # real bump of the bundler to 664ef25f, the largest so far, shows 110,155 bytes of diff.
 SHOWN_DIFF_BUDGET = 300_000
 # A delivery may change this many of the host's other roles in the same plan, beside the guarded
-# files (review gap 1, issue branchLeft/workspace#4641). The bump plan counts the two largest.
+# files (a review gap of the budget's model). The bump plan counts the two largest.
 OTHER_ROLES_IN_A_BUMP = 2
 # A near-total rewrite of a guarded file shows the old text and the new text, and the host holds
 # the old copy, so the shown diff is about twice the file (review gap 2). Counted for the guarded
