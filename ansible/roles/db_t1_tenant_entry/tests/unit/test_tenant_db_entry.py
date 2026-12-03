@@ -17,7 +17,7 @@ import subprocess
 import syslog
 import tempfile
 import unittest
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +27,8 @@ from tenant_db_entry import RefusalError
 CONTAINER = "a1" * 32
 PASSWORD = "PASSWORD_FROM_THE_TEST_FACTORY_0123456789"  # noqa: S105 - a stand-in, not a secret
 SERVER_TEXT = "SERVER_ERROR_TEXT_THAT_MUST_NOT_BE_RELAYED"
+# The password a hostile open session sets on its own account, which needs no privilege.
+HOSTILE_PASSWORD = "HOSTILE_PASSWORD_A_SESSION_SET_ON_ITSELF_00"  # noqa: S105 - a stand-in
 
 
 def _process(
@@ -48,6 +50,16 @@ class FakeRuntime:
         self.marked: dict[str, str] = {}  # account name -> the host it was marked at
         self.passwords: dict[str, str] = {}
         self.databases: set[str] = set()
+        self.objects: dict[str, int] = {}  # database name -> tables, routines and events in it
+        self.sessions: dict[str, list[int]] = {}  # account name -> ids of its open sessions
+        self.locked: set[str] = set()  # accounts that take no new connection
+        # Open sessions that, while connected, set their own account's password to one they know,
+        # and that connect again under it when ended, unless the account is locked.
+        self.hostile_sessions = False
+        self.stubborn_sessions = False  # a kill is accepted and the session stays
+        self.kill_fails = False  # every kill is refused, as for a session that closed meanwhile
+        self.fail_on_exec: int | None = None  # the exec call (counted from 0) that fails outright
+        self.exec_count = 0
         self.calls: list[tuple[list[str], str]] = []
         self.containers: list[str] = [CONTAINER]
         self.ps_returncode = 0
@@ -65,8 +77,19 @@ class FakeRuntime:
         raise AssertionError(f"the program ran something it should not: {argv}")
 
     def _exec(self, statements: str) -> subprocess.CompletedProcess[str]:
-        if self.fail_sql:
+        index = self.exec_count
+        self.exec_count += 1
+        if self.fail_sql or self.fail_on_exec == index:
             return _process(returncode=1, stderr=SERVER_TEXT)
+        listing = re.fullmatch(
+            r"SELECT ID FROM information_schema.PROCESSLIST WHERE USER = '([a-z0-9_]+)';\n",
+            statements,
+        )
+        if listing is not None:
+            name = listing.group(1)
+            if self.hostile_sessions and self.sessions.get(name):
+                self.passwords[name] = HOSTILE_PASSWORD
+            return _process("".join(f"{i}\n" for i in self.sessions.get(name, [])))
         query = re.search(
             r"WHERE User = '([a-z0-9_]+)'.*HOST = '([0-9.]+)'.*SCHEMA_NAME = '([a-z0-9_]+)'",
             statements,
@@ -77,7 +100,8 @@ class FakeRuntime:
             users = int(name in self.users)
             marked = int(self.marked.get(name) == query.group(2))
             databases = int(query.group(3) in self.databases)
-            return _process(f"{users}\t{marked}\t{databases}\n")
+            objects = self.objects.get(query.group(3), 0)
+            return _process(f"{users}\t{marked}\t{databases}\t{objects}\n")
         applied = 0
         for statement in [s for s in statements.split(";\n") if s.strip()]:
             if self.stop_after is not None and applied == self.stop_after:
@@ -102,12 +126,20 @@ class FakeRuntime:
                 self.marked[match.group(1)] = match.group(2)
             return False
         if statement.startswith("ALTER USER "):
+            lock = re.fullmatch(r"ALTER USER '([a-z0-9_]+)'@'[0-9.]+' ACCOUNT LOCK", statement)
+            if lock is not None:
+                if lock.group(1) not in self.users:
+                    return True
+                self.locked.add(lock.group(1))
+                return False
             match = re.match(
                 r"ALTER USER '([a-z0-9_]+)'@'[0-9.]+' IDENTIFIED BY '([^']*)'", statement
             )
             if match is None or match.group(1) not in self.users:
                 return True
             self.passwords[match.group(1)] = match.group(2)
+            if statement.endswith(" ACCOUNT UNLOCK"):
+                self.locked.discard(match.group(1))
             return False
         if statement.startswith("CREATE DATABASE "):
             match = re.match(r"CREATE DATABASE `([a-z0-9_]+)`", statement)
@@ -117,6 +149,15 @@ class FakeRuntime:
             return False
         if statement.startswith("GRANT ") or statement == "FLUSH PRIVILEGES":
             return False
+        if statement.startswith("KILL CONNECTION "):
+            target = int(statement.removeprefix("KILL CONNECTION "))
+            if not self.stubborn_sessions:
+                for name, ids in self.sessions.items():
+                    if target in ids:
+                        ids.remove(target)
+                        if self.hostile_sessions and name not in self.locked:
+                            ids.append(target + 1000)  # back in, under the password it knows
+            return self.kill_fails
         raise AssertionError(f"statements the stand-in does not know: {statement}")
 
     def sql_sent(self) -> list[str]:
@@ -124,6 +165,14 @@ class FakeRuntime:
 
     def creates(self) -> list[str]:
         return [sql for sql in self.sql_sent() if "CREATE" in sql or "ALTER USER" in sql]
+
+    def marked_empty_tenant(self, database: str = "ghost_blog", *, with_database: bool) -> None:
+        """A marked account at the application host, with a database holding nothing or none."""
+        self.users.add(database)
+        self.marked[database] = entry.TENANT_USER_HOST
+        self.passwords[database] = "THE_PASSWORD_NOBODY_HOLDS"  # noqa: S105 - a stand-in
+        if with_database:
+            self.databases.add(database)
 
 
 class Result:
@@ -136,7 +185,7 @@ class Result:
 
 def serve(
     request: str | None,
-    runtime: FakeRuntime,
+    runtime: entry.Runner,
     *,
     argv: Sequence[str] = (),
     lock_path: str | None = None,
@@ -327,11 +376,33 @@ class StatementTests(unittest.TestCase):
         self.assertLess(sql.index("CREATE USER"), sql.index("CREATE DATABASE"))
         self.assertLess(sql.index("GRANT"), sql.index("CREATE DATABASE"))
 
-    def test_finishing_sets_a_new_password_then_the_same_grant_and_database(self) -> None:
-        sql = entry.finish_statements("ghost_blog", "NEW")
-        self.assertTrue(sql.startswith("ALTER USER 'ghost_blog'@'10.20.1.201' IDENTIFIED BY 'NEW'"))
-        self.assertLess(sql.index("GRANT"), sql.index("CREATE DATABASE"))
-        self.assertEqual(sql.count("CREATE DATABASE"), 1)
+    def test_rekeying_is_one_alter_that_keeps_the_marker_and_the_limit_and_unlocks(self) -> None:
+        self.assertEqual(
+            entry.rekey_statement("ghost_blog", "NEW"),
+            "ALTER USER 'ghost_blog'@'10.20.1.201' IDENTIFIED BY 'NEW' "
+            "WITH MAX_USER_CONNECTIONS 10 ACCOUNT UNLOCK;\n",
+        )
+
+    def test_the_lock_is_one_alter_on_the_one_account_with_no_password(self) -> None:
+        self.assertEqual(
+            entry.lock_statement("ghost_blog"),
+            "ALTER USER 'ghost_blog'@'10.20.1.201' ACCOUNT LOCK;\n",
+        )
+
+    def test_completing_is_the_same_grant_then_the_database_only_when_there_is_none(self) -> None:
+        with_database = entry.completion_statements("ghost_blog", with_database=True)
+        self.assertLess(with_database.index("GRANT"), with_database.index("CREATE DATABASE"))
+        self.assertEqual(with_database.count("CREATE DATABASE"), 1)
+        without = entry.completion_statements("ghost_blog", with_database=False)
+        self.assertIn("GRANT", without)
+        self.assertNotIn("CREATE DATABASE", without)
+
+    def test_a_kill_ends_one_session_by_its_numeric_id(self) -> None:
+        self.assertEqual(entry.kill_statement("42"), "KILL CONNECTION 42;\n")
+        self.assertEqual(
+            entry.session_query("ghost_blog"),
+            "SELECT ID FROM information_schema.PROCESSLIST WHERE USER = 'ghost_blog';\n",
+        )
 
     def test_neither_create_statement_says_if_not_exists(self) -> None:
         sql = entry.create_statements("ghost_blog", "PW")
@@ -353,7 +424,7 @@ class StatementTests(unittest.TestCase):
         self.assertNotIn("*.*", grants[0])
         self.assertNotIn("GRANT OPTION", grants[0])
 
-    def test_the_existence_query_asks_for_the_account_at_any_host_the_marker_and_the_database(
+    def test_the_existence_query_asks_for_the_account_the_marker_the_database_and_its_contents(
         self,
     ) -> None:
         query = entry.existence_query("ghost_blog")
@@ -361,23 +432,37 @@ class StatementTests(unittest.TestCase):
         self.assertIn("HOST = '10.20.1.201'", query)
         self.assertIn("'$.branchleft_tenant_db'", query)
         self.assertIn("SCHEMA_NAME = 'ghost_blog'", query)
+        for table in [
+            "TABLES WHERE TABLE_SCHEMA",
+            "ROUTINES WHERE ROUTINE_SCHEMA",
+            "EVENTS WHERE EVENT_SCHEMA",
+        ]:
+            self.assertIn(f"{table} = 'ghost_blog'", query)
 
-    def test_a_free_name_is_free_and_a_marked_account_with_no_database_is_finished(self) -> None:
-        self.assertEqual(entry.classify("0\t0\t0\n"), entry.STATE_FREE)
-        self.assertEqual(entry.classify("1\t1\t0\n"), entry.STATE_FINISH)
+    def test_the_three_plain_rows_are_free_finish_and_rekey(self) -> None:
+        self.assertEqual(entry.classify("0\t0\t0\t0\n"), entry.STATE_FREE)
+        self.assertEqual(entry.classify("1\t1\t0\t0\n"), entry.STATE_FINISH)
+        self.assertEqual(entry.classify("1\t1\t1\t0\n"), entry.STATE_REKEY)
 
     def test_every_other_answer_is_exists_so_an_unplain_answer_refuses(self) -> None:
         for output in [
-            "1\t0\t0\n",
-            "0\t0\t1\n",
-            "1\t0\t1\n",
+            "1\t0\t0\t0\n",
+            "0\t0\t1\t0\n",
+            "1\t0\t1\t0\n",
+            "1\t1\t1\t1\n",
+            "1\t1\t1\t57\n",
+            "0\t1\t0\t0\n",
+            "2\t1\t0\t0\n",
+            "2\t1\t1\t0\n",
+            "0\t0\t0\t1\n",
+            "1\t1\t0\t1\n",
+            "0\t0\t0\n",
+            "1\t1\t0\n",
             "1\t1\t1\n",
-            "0\t1\t0\n",
-            "2\t1\t0\n",
             "",
             "\n",
-            "0\t0\t0\n0\t0\t0\n",
-            "0\t0\t0\nextra\n",
+            "0\t0\t0\t0\n0\t0\t0\t0\n",
+            "0\t0\t0\t0\nextra\n",
             "0",
             "error",
         ]:
@@ -440,9 +525,12 @@ class CreateTests(unittest.TestCase):
         runtime.users.add("ghost_my_blog")
         self.assertEqual(serve("create-tenant-db my-blog", runtime).status, entry.EXIT_EXISTS)
 
-    def test_a_second_request_for_the_same_name_is_refused_and_prints_no_password(self) -> None:
+    def test_a_second_request_for_a_name_with_a_table_is_refused_and_prints_no_password(
+        self,
+    ) -> None:
         runtime = FakeRuntime()
         first = serve("create-tenant-db blog", runtime)
+        runtime.objects["ghost_blog"] = 1  # the tenant's first migration has run
         second = serve("create-tenant-db blog", runtime)
         self.assertEqual((first.status, second.status), (entry.EXIT_CREATED, entry.EXIT_EXISTS))
         self.assertNotIn(PASSWORD, second.stdout + second.stderr)
@@ -533,14 +621,19 @@ class StopAndRetryTests(unittest.TestCase):
         self.assertEqual([sql for sql in runtime.sql_sent() if "ALTER USER" in sql], [])
         self.assertEqual(runtime.databases, set())
 
-    def test_a_marked_account_that_already_has_its_database_is_refused(self) -> None:
-        runtime = FakeRuntime()
-        runtime.users.add("ghost_blog")
-        runtime.marked["ghost_blog"] = entry.TENANT_USER_HOST
-        runtime.databases.add("ghost_blog")
-        result = serve("create-tenant-db blog", runtime)
-        self.assertEqual(result.status, entry.EXIT_EXISTS)
-        self.assertEqual(runtime.sql_sent()[1:], [])
+    def test_a_marked_account_whose_database_holds_anything_is_refused_and_left_alone(self) -> None:
+        for objects in (1, 3, 57):
+            with self.subTest(objects=objects):
+                runtime = FakeRuntime()
+                runtime.marked_empty_tenant(with_database=True)
+                runtime.objects["ghost_blog"] = objects
+                runtime.sessions["ghost_blog"] = [7]
+                result = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+                self.assertEqual(result.status, entry.EXIT_EXISTS)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(runtime.sql_sent()[1:], [])
+                self.assertEqual(runtime.passwords["ghost_blog"], "THE_PASSWORD_NOBODY_HOLDS")
+                self.assertEqual(runtime.sessions["ghost_blog"], [7])
 
     def test_a_database_with_no_account_is_refused_and_nothing_is_made(self) -> None:
         runtime = FakeRuntime()
@@ -549,6 +642,253 @@ class StopAndRetryTests(unittest.TestCase):
         self.assertEqual(result.status, entry.EXIT_EXISTS)
         self.assertEqual(runtime.users, set())
         self.assertEqual(len(runtime.sql_sent()), 1)
+
+
+class Broken(io.StringIO):
+    """A standard output that the client has gone away from."""
+
+    def write(self, text: str, /) -> int:
+        raise BrokenPipeError
+
+
+def serve_undelivered(runtime: FakeRuntime) -> int:
+    """A request whose password cannot be written: the objects are made and nothing is held."""
+    with tempfile.TemporaryDirectory() as scratch:
+        return entry.main(
+            [],
+            {"SSH_ORIGINAL_COMMAND": "create-tenant-db blog"},
+            Broken(),
+            io.StringIO(),
+            run=runtime,
+            lock_path=str(Path(scratch) / "lock"),
+            log=lambda _message: None,
+            password_factory=lambda: PASSWORD,
+        )
+
+
+class RekeyTests(unittest.TestCase):
+    """A marked account whose password nobody holds is re-keyed by the next request."""
+
+    def test_an_undelivered_password_is_replaced_by_the_next_request(self) -> None:
+        runtime = FakeRuntime()
+        self.assertEqual(serve_undelivered(runtime), entry.EXIT_FAILED)
+        self.assertEqual(runtime.passwords["ghost_blog"], PASSWORD)
+        retry = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertEqual(retry.status, entry.EXIT_CREATED)
+        self.assertEqual(
+            retry.stdout.splitlines(),
+            ["database=ghost_blog", "user=ghost_blog@10.20.1.201", f"password={RETRY_PASSWORD}"],
+        )
+        self.assertEqual(runtime.passwords["ghost_blog"], RETRY_PASSWORD)
+        self.assertEqual(runtime.databases, {"ghost_blog"})
+        self.assertEqual(runtime.users, {"ghost_blog"})
+        self.assertNotIn(PASSWORD, retry.stdout + retry.stderr + "\n".join(retry.log))
+
+    def test_the_retry_logs_the_kind_of_outcome_and_never_a_password(self) -> None:
+        runtime = FakeRuntime()
+        runtime.marked_empty_tenant(with_database=True)
+        rekeyed = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertEqual(rekeyed.log, ["rekeyed database=ghost_blog"])
+        other = FakeRuntime()
+        other.marked_empty_tenant(with_database=False)
+        finished = serve("create-tenant-db blog", other, password=RETRY_PASSWORD)
+        self.assertEqual(finished.log, ["finished database=ghost_blog"])
+        self.assertNotIn(RETRY_PASSWORD, "\n".join(rekeyed.log + finished.log))
+
+    def test_the_account_open_sessions_are_ended_before_the_password_is_printed(self) -> None:
+        for with_database in (False, True):
+            with self.subTest(with_database=with_database):
+                runtime = FakeRuntime()
+                runtime.marked_empty_tenant(with_database=with_database)
+                runtime.sessions["ghost_blog"] = [11, 12, 13]
+                result = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+                self.assertEqual(result.status, entry.EXIT_CREATED)
+                self.assertEqual(runtime.sessions["ghost_blog"], [])
+                self.assertEqual(runtime.databases, {"ghost_blog"})
+                sent = runtime.sql_sent()
+                kills = [sql for sql in sent if sql.startswith("KILL CONNECTION")]
+                self.assertEqual(sorted(kills), [f"KILL CONNECTION {i};\n" for i in (11, 12, 13)])
+                lock = next(i for i, sql in enumerate(sent) if "ACCOUNT LOCK" in sql)
+                first_kill = next(i for i, sql in enumerate(sent) if sql.startswith("KILL"))
+                last_list = max(i for i, sql in enumerate(sent) if "PROCESSLIST" in sql)
+                alter = next(i for i, sql in enumerate(sent) if "IDENTIFIED BY" in sql)
+                grant = next(i for i, sql in enumerate(sent) if "GRANT" in sql)
+                self.assertLess(lock, first_kill)
+                self.assertLess(last_list, alter)
+                self.assertLess(alter, grant)
+                self.assertEqual(runtime.locked, set())
+
+    def test_a_session_that_sets_its_own_password_and_comes_back_is_shut_out_by_the_lock(
+        self,
+    ) -> None:
+        # Without the lock, the session sets a password it knows and reconnects under it once
+        # ended, so either the sessions never end or the printed password is not the live one.
+        for with_database in (False, True):
+            with self.subTest(with_database=with_database):
+                runtime = FakeRuntime()
+                runtime.marked_empty_tenant(with_database=with_database)
+                runtime.sessions["ghost_blog"] = [11]
+                runtime.hostile_sessions = True
+                result = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+                self.assertEqual(result.status, entry.EXIT_CREATED, result.stderr)
+                self.assertIn(f"password={RETRY_PASSWORD}", result.stdout.splitlines())
+                self.assertEqual(runtime.passwords["ghost_blog"], RETRY_PASSWORD)
+                self.assertEqual(runtime.sessions["ghost_blog"], [])
+                self.assertEqual(runtime.locked, set())
+
+    def test_a_lock_the_server_refuses_fails_closed_and_changes_nothing(self) -> None:
+        runtime = FakeRuntime()
+        runtime.marked_empty_tenant(with_database=True)
+        runtime.sessions["ghost_blog"] = [11]
+        runtime.fail_on_exec = 1  # the lock
+        result = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertEqual(result.status, entry.EXIT_FAILED)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "branchleft-tenant-db-entry: refused reason=sql-failed\n")
+        self.assertEqual(runtime.passwords["ghost_blog"], "THE_PASSWORD_NOBODY_HOLDS")
+        self.assertEqual(runtime.sessions["ghost_blog"], [11])
+        self.assertEqual(
+            [sql for sql in runtime.sql_sent() if "KILL" in sql or "IDENTIFIED BY" in sql], []
+        )
+        self.assertNotIn(SERVER_TEXT, result.stderr + "\n".join(result.log))
+
+    def test_only_the_accounts_own_sessions_are_ended(self) -> None:
+        runtime = FakeRuntime()
+        runtime.marked_empty_tenant(with_database=True)
+        runtime.sessions["ghost_blog"] = [11]
+        runtime.sessions["ghost_other"] = [99]
+        serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertEqual(runtime.sessions, {"ghost_blog": [], "ghost_other": [99]})
+        self.assertNotIn("KILL CONNECTION 99;\n", runtime.sql_sent())
+
+    def test_a_session_that_will_not_end_refuses_the_request_and_prints_nothing(self) -> None:
+        runtime = FakeRuntime()
+        runtime.marked_empty_tenant(with_database=False)
+        runtime.sessions["ghost_blog"] = [11]
+        runtime.stubborn_sessions = True
+        result = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertEqual(result.status, entry.EXIT_FAILED)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(
+            result.stderr, "branchleft-tenant-db-entry: refused reason=sessions-open\n"
+        )
+        self.assertEqual(result.log, ["refused reason=sessions-open"])
+        self.assertEqual(runtime.databases, set())
+        self.assertEqual([sql for sql in runtime.sql_sent() if "GRANT" in sql], [])
+        listings = [sql for sql in runtime.sql_sent() if "PROCESSLIST" in sql]
+        self.assertEqual(len(listings), entry.SESSION_END_ATTEMPTS + 1)
+        self.assertNotIn(RETRY_PASSWORD, result.stderr + "\n".join(result.log))
+
+    def test_a_kill_that_fails_for_a_session_that_closed_meanwhile_is_not_an_error(self) -> None:
+        runtime = FakeRuntime()
+        runtime.marked_empty_tenant(with_database=True)
+        runtime.sessions["ghost_blog"] = [11]
+        runtime.kill_fails = True
+        result = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertEqual(result.status, entry.EXIT_CREATED)
+        self.assertEqual(runtime.sessions["ghost_blog"], [])
+
+    def test_a_session_list_that_is_not_plain_ids_refuses_and_kills_nothing(self) -> None:
+        for listing in ["12; DROP", "abc", "-1", "1 2", "1" * 21]:
+            with self.subTest(listing=listing):
+                runtime = FakeRuntime()
+                runtime.marked_empty_tenant(with_database=True)
+
+                def answer(
+                    argv: Sequence[str],
+                    stdin: str,
+                    *,
+                    inner: FakeRuntime = runtime,
+                    said: str = listing,
+                ) -> subprocess.CompletedProcess[str]:
+                    if "PROCESSLIST" in stdin:
+                        return _process(said + "\n")
+                    return inner(argv, stdin)
+
+                result = serve("create-tenant-db blog", _Wrapped(answer, runtime))
+                self.assertEqual(result.status, entry.EXIT_FAILED)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual([s for s in runtime.sql_sent() if s.startswith("KILL")], [])
+
+    def test_a_free_name_lists_and_ends_no_sessions(self) -> None:
+        runtime = FakeRuntime()
+        serve("create-tenant-db blog", runtime)
+        self.assertEqual(
+            [sql for sql in runtime.sql_sent() if "PROCESSLIST" in sql or "KILL" in sql], []
+        )
+
+    def test_the_new_password_is_in_the_alter_statement_alone(self) -> None:
+        runtime = FakeRuntime()
+        runtime.marked_empty_tenant(with_database=True)
+        runtime.sessions["ghost_blog"] = [11]
+        serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertEqual(
+            [RETRY_PASSWORD in sql for sql in runtime.sql_sent()],
+            [False, False, False, False, False, True, False],
+        )
+        for argv, _stdin in runtime.calls:
+            self.assertFalse(any(RETRY_PASSWORD in argument for argument in argv), argv)
+
+    def test_a_stop_at_any_call_of_a_rekey_then_a_retry_ends_whole_with_no_session_left(
+        self,
+    ) -> None:
+        for with_database in (False, True):
+            # Calls: 0 the question, 1 the lock, 2 the session list, 3 the kill, 4 the list again,
+            # 5 the new password and unlock, 6 the grant and database. A failed kill (3) is
+            # tolerated and has its own test.
+            for stop in (1, 2, 4, 5, 6):
+                with self.subTest(with_database=with_database, failed_call=stop):
+                    runtime = FakeRuntime()
+                    runtime.marked_empty_tenant(with_database=with_database)
+                    runtime.sessions["ghost_blog"] = [11]
+                    runtime.fail_on_exec = stop
+                    first = serve("create-tenant-db blog", runtime, password=PASSWORD)
+                    self.assertEqual(first.status, entry.EXIT_FAILED)
+                    self.assertEqual(first.stdout, "")
+                    runtime.fail_on_exec = None
+                    second = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+                    self.assertEqual(second.status, entry.EXIT_CREATED)
+                    self.assertEqual(runtime.databases, {"ghost_blog"})
+                    self.assertEqual(runtime.passwords["ghost_blog"], RETRY_PASSWORD)
+                    self.assertEqual(runtime.sessions["ghost_blog"], [])
+                    self.assertEqual(runtime.locked, set())
+                    self.assertNotIn(PASSWORD, second.stdout)
+
+    def test_a_marked_account_at_another_host_with_an_empty_database_is_refused(self) -> None:
+        runtime = FakeRuntime()
+        runtime.marked_empty_tenant(with_database=True)
+        runtime.marked["ghost_blog"] = "10.20.1.250"
+        runtime.sessions["ghost_blog"] = [11]
+        result = serve("create-tenant-db blog", runtime)
+        self.assertEqual(result.status, entry.EXIT_EXISTS)
+        self.assertEqual(runtime.sql_sent()[1:], [])
+
+    def test_an_unmarked_account_with_an_empty_database_is_refused_and_left_alone(self) -> None:
+        runtime = FakeRuntime()
+        runtime.users.add("ghost_blog")
+        runtime.passwords["ghost_blog"] = "SOMEONE_ELSES_PASSWORD"  # noqa: S105 - a stand-in
+        runtime.databases.add("ghost_blog")
+        runtime.sessions["ghost_blog"] = [11]
+        result = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertEqual(result.status, entry.EXIT_EXISTS)
+        self.assertEqual(runtime.sql_sent()[1:], [])
+        self.assertEqual(runtime.passwords["ghost_blog"], "SOMEONE_ELSES_PASSWORD")
+        self.assertEqual(runtime.sessions["ghost_blog"], [11])
+
+
+class _Wrapped:
+    """A runtime whose calls pass through a function, and whose records are the inner runtime's."""
+
+    def __init__(
+        self,
+        answer: Callable[[Sequence[str], str], subprocess.CompletedProcess[str]],
+        inner: FakeRuntime,
+    ) -> None:
+        self.answer = answer
+        self.inner = inner
+
+    def __call__(self, argv: Sequence[str], stdin: str) -> subprocess.CompletedProcess[str]:
+        return self.answer(argv, stdin)
 
 
 class DatabaseFailureTests(unittest.TestCase):
@@ -720,10 +1060,6 @@ class LockTests(unittest.TestCase):
 
 class DeliveryTests(unittest.TestCase):
     def test_a_password_that_could_not_be_written_is_reported_and_logged_without_it(self) -> None:
-        class Broken(io.StringIO):
-            def write(self, text: str, /) -> int:
-                raise BrokenPipeError
-
         stderr = io.StringIO()
         log: list[str] = []
         with tempfile.TemporaryDirectory() as scratch:
