@@ -400,3 +400,32 @@ public key into the role's `host_look_public_key` default), and delivers the pro
 **Sabotage.** `test_host_look.py` runs each refusal against a stand-in with the guard removed (the
 write or the outside input goes through, red) and against the real guard (refused, green); the same
 for the field schema and the client's filter, with a planted tenant id, address and secret path.
+
+## restore_order.py: the order of a restore of many sites
+
+    restore_order.py plan --tenants FILE --dumps FILE [--window-days N] [--now TIME]
+    restore_order.py run  --tenants FILE --dumps FILE --command-json WORDS [--window-days N] --execute
+
+For a host or database loss. `--tenants` is a JSON list of `{slug, plan}` read from the tenant
+records; `--dumps` is a JSON list of `{slug, key, taken_at}` from the bucket listing. Each site's
+dump is its newest one taken inside the restore window and not after now. The plan lists
+Professional sites first, then every other plan, each group by slug, so the order never follows the
+input order. A plan the tool does not know restores after Professional. A site with no dump in the
+window is printed as `unrestorable`, never dropped, and the exit is 1.
+
+**The window is a parameter.** `--window-days` takes 1 to 365 and defaults to
+`DEFAULT_WINDOW_DAYS`, 7, the point-in-time promise that runs today. A longer window for
+Professional is the owner's to decide; when it is decided it is passed here, not edited into the
+tool.
+
+**What it does not do.** It restores nothing itself, reads no tenant record, no bucket and no
+secret, and opens no network connection. `run` without `--execute` prints the plan and stops. With
+`--execute` it runs the operator's command once per site in plan order, with `{slug}` and
+`{dump_key}` filled in one word at a time and no shell. A site whose command fails is reported
+(`FAILED`, the exception's class only) and the next site still runs; the exit is then 1. The command
+is the one-site restore (`db/recovery/restore_drained.py` in `branchLeft/ghost-platform`, staged by
+the `backup_worker` role); wiring a host to call this tool is a separate change.
+
+**Sabotage.** `test_restore_order.py` runs the ordering test against a stand-in that sorts by slug
+alone (the Professional site is not first, red) and against the tool (first, green). The tests also
+hold the default window to 7 and a wider window to be a parameter, not a constant.
