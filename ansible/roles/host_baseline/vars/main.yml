@@ -39,7 +39,7 @@ host_baseline_kex_min_openssh: '9.9'
 
 # Hosts that keep the exchange they have. The mail host is the owner's: a change to how it
 # negotiates is the owner's to make, so the pin is not written there. A play names its host in
-# enrolled_host; a run with no such variable (the role's own test) is not excluded.
+# enrolled_host; a run with no such variable gets no pin at all (fail closed, see the skip reason).
 host_baseline_kex_excluded_hosts:
   - mx1
 
@@ -58,11 +58,13 @@ host_baseline_openssh_server: >-
 # Why the pin is not written on this host, or empty when it is. Read by the tasks, never set by
 # them, so a plan and an apply decide alike.
 host_baseline_kex_skip_reason: >-
-  {{ ('excluded host ' ~ enrolled_host)
-  if (enrolled_host | ansible.builtin.default('')) in host_baseline_kex_excluded_hosts
+  {{ ('enrolled_host is not set, so the mail host cannot be ruled out')
+  if (enrolled_host | ansible.builtin.default('', true)) == ''
+  else (('excluded host ' ~ enrolled_host)
+  if enrolled_host in host_baseline_kex_excluded_hosts
   else (('OpenSSH ' ~ (host_baseline_openssh_server | ansible.builtin.default('unknown', true)) ~ ' is not ' ~ host_baseline_kex_min_openssh ~ ' or later')
   if (host_baseline_openssh_server == '' or host_baseline_openssh_server is not ansible.builtin.version(host_baseline_kex_min_openssh, '>='))
-  else '') }}
+  else '')) }}
 
 # The packages the update and ban-list half installs, and the packages of
 # Docker's own apt repository.
