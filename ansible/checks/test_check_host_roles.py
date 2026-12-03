@@ -84,16 +84,17 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # app1's export_bundler, then the node exporter (last of all, so a disk refusal holds nothing else
 # back),
 
-# db1's host_baseline, db1_stack, db1_backup_timers and db1_grants (after the loader, which goes
-# first; db1_grants follows the timers that deliver the dump programs it checks), ops1's host_inputs
-# (first), ci_step_login right after host_baseline, control_plane_db (its delivery migrates the
-# image before control_plane's deploy wrapper moves the stack onto it), control_plane, then the
-# status page (it binds the private address, so it follows the drop's role), nextcloud_stack,
-# backup_worker and backup_restore (the restore reads the worker's variables, so it follows), then
-# the node exporter, mail_collector_inputs (it only reads), mail_collector, spool_paths (it reads
-# mail_collector's descriptors), ring_controller_host, then broker_tunnel_client last of all (inert
-# until the owner seeds it), and demo1's broker_deploy (first: demo1_build reads what it leaves
-# behind), two build roles and
+# db1's host_baseline, egress_nat (bare: the host has no public address), host_look, db1_stack,
+# db1_backup_timers and db1_grants (after the loader, which goes first; db1_grants follows the
+# timers that deliver the dump programs it checks), ops1's host_inputs (first), ci_step_login
+# right after host_baseline, egress_nat (bare) right after it, host_look, control_plane_db (its
+# delivery migrates the image before control_plane's deploy wrapper moves the stack onto it),
+# control_plane, then the status page (it binds the private address, so it follows the drop's
+# role), nextcloud_stack, backup_worker and backup_restore (the restore reads the worker's
+# variables, so it follows), then the node exporter, mail_collector_inputs (it only reads),
+# mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host, then
+# broker_tunnel_client last of all (inert until the owner seeds it), and demo1's broker_deploy
+# (first: demo1_build reads what it leaves behind), two build roles and
 # spool_path_account. ops1 and db1 also apply
 # deploy_tooling (class internal) straight after deploy_verifier, before the deploy wrapper roles.
 # One test holds the real playbooks to exactly these; the fixtures start from the pull roles alone.
@@ -121,6 +122,7 @@ APPLIED_ON_MAIN = {
         "host_inputs",
         "host_baseline",
         "ci_step_login",
+        "egress_nat",
         "host_look",
         "breakglass_mint_host",
         "safety_service",
@@ -161,6 +163,7 @@ APPLIED_ON_MAIN = {
     "db1": [
         "host_inputs",
         "host_baseline",
+        "egress_nat",
         "host_look",
         "deploy_verifier",
         "deploy_tooling",
@@ -453,6 +456,7 @@ class HostRoleLists(unittest.TestCase):
                 "pull_trigger",
                 "host_inputs",
                 "host_baseline",
+                "egress_nat",
                 "host_look",
                 "deploy_verifier",
                 "deploy_tooling",
@@ -543,6 +547,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_inputs",
                 "host_baseline",
                 "ci_step_login",
+                "egress_nat",
                 "host_look",
                 "breakglass_mint_host",
                 "safety_service",

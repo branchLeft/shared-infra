@@ -25,6 +25,8 @@ It does what two shell scripts did, in the same order:
    `hetzner/provision/branchleft_nat.sh`, is still installed by the hand installer
    `nat-gateway.sh` until that installer is removed. Running the installer on a host where
    the role applies would replace the Python program with the bash one, so it must not be run there.
+   The same holds for `hetzner/provision/05-configure-host-egress.sh` on a host where the role applies:
+   run after the role, it swaps the host egress reconciler back to the bash one, so it must not be run there.
 
 The two reconcilers themselves are programs that stay as code. The role installs them and
 rewrites none. The host egress reconciler, `branchleft_host_egress.py`, its unit and its timer
@@ -267,19 +269,23 @@ Delivery to a host is ANS-17: only the gated workflow, run against `main` after 
 approval of its protected environment. A plan job shows the host's diff in check mode
 first; after the approval the host pulls that exact commit of `main` and applies it, and
 a second run must report zero changes. Nothing is applied from a laptop. The role is
-wired into four playbooks, each after `host_baseline` (Docker and `iptables` come from
+wired into six playbooks, each after `host_baseline` (Docker and `iptables` come from
 there): `ansible/playbooks/edge1.yml` (before `ci_login`), `ansible/playbooks/edget.yml`
-(before `ci_jump`), `ansible/playbooks/dbt1.yml` and `ansible/playbooks/appt1.yml` (each before
-`deploy_verifier`), and no other.
+(before `ci_jump`), `ansible/playbooks/dbt1.yml`, `ansible/playbooks/appt1.yml` and
+`ansible/playbooks/db1.yml` (each before `deploy_verifier`), and `ansible/playbooks/ops1.yml`
+(after `ci_step_login`, so a refusal here holds back no route a step is sent over), and no other.
 edge1 and edget are the two gateways. Their switch `egress_nat_gateway_enabled` is set in
 their play vars, not in an inventory (the inventory trees load no group variables), and the
 enrolment checker pins it to exactly those two hosts in `HOST_PLAY_VARS` (R2), so no other
-host can become a second gateway. dbt1 and appt1 apply the role bare with the switch unset, which
+host can become a second gateway. dbt1, appt1, db1 and ops1 apply the role bare with the switch unset, which
 installs the host egress half only: the reconciler and unit that give a host with no public
 address its default route and resolver, and nothing that forwards traffic.
 `ansible/checks/test_egress_nat_single_gateway.py` holds all of that. The provisioning
 runbook's gateway step points at this role. The hand step `05-configure-host-egress.sh` stays
-for a host that no playbook applies this role to yet.
+for a host that no playbook applies this role to yet (app1, mx1 and demo1 have a public
+interface or are held off by their own lists), and for a new private-only host's first boot,
+before its first gated apply: the script is removed only once the gated delivery has converged
+every live host that depends on it.
 
 ## How to change it safely
 
