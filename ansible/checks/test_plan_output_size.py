@@ -17,9 +17,8 @@ is over 300,000 bytes (900,000 in all) or matches the secret scan. demo1's plan 
   `diff: false` shows none, so only the rest is counted, once per loop item. A copy that runs only
   on a host that already holds its files (PRESENCE_GUARDS) is skipped in the plan of a fresh host,
   so its bytes and a fresh host's other bytes never meet in one plan (see worst_plan_bytes).
-- the vendored, built files of a guarded role (export_bundler's bundler, 130,866 bytes) show no
-  diff at all: each is copied with `diff: false` and shown by its size and sha256, one line per
-  file (DIGEST_LINE_BYTES). Shown whole, a rewrite of them took two stress plans over the cap.
+- the vendored, built files of a guarded role (the bundler's 130,866 bytes) show no diff: each is
+  copied with `diff: false` and shown by size and sha256, one line each (DIGEST_LINE_BYTES).
 
 See README.md, "test_plan_output_size.py".
 """
