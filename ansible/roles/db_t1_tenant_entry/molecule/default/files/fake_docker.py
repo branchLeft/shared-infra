@@ -46,6 +46,11 @@ def main(argv: list[str]) -> int:
         statements = sys.stdin.read()
         record("sql.log", statements + "\n--\n")
         state = load()
+        if re.fullmatch(
+            r"SELECT ID FROM information_schema.PROCESSLIST WHERE USER = '[a-z0-9_]+';\n",
+            statements,
+        ):
+            return 0  # the stand-in holds no open sessions
         query = re.search(
             r"WHERE User = '([a-z0-9_]+)'.*HOST = '([0-9.]+)'.*SCHEMA_NAME = '([a-z0-9_]+)'",
             statements,
@@ -56,23 +61,29 @@ def main(argv: list[str]) -> int:
             users = int(name in state["users"])
             marked = int(f"{name}@{query.group(2)}" in state.get("marked", []))
             databases = int(query.group(3) in state["databases"])
-            sys.stdout.write(f"{users}\t{marked}\t{databases}\n")
+            objects = state.get("objects", {}).get(query.group(3), 0)
+            sys.stdout.write(f"{users}\t{marked}\t{databases}\t{objects}\n")
             return 0
         database = re.search(r"CREATE DATABASE `([a-z0-9_]+)`", statements)
         account = re.search(r"CREATE USER '([a-z0-9_]+)'@'([0-9.]+)'", statements)
         finish = re.search(r"ALTER USER '([a-z0-9_]+)'@'([0-9.]+)'", statements)
-        if database is None or (account is None and finish is None):
+        if finish is not None and database is None and "GRANT" not in statements:
+            # A re-key: the marked account is there, and the new password is all that changes.
+            if finish.group(1) not in state["users"]:
+                sys.stderr.write("ERROR 1396: no such account\n")
+                return 1
+            record("creates.log", f"rekeyed {finish.group(1)} {finish.group(2)}\n")
+            return 0
+        if finish is None and account is None and "GRANT" in statements:
+            # The grant again, and the database when there is none.
+            if database is not None and database.group(1) not in state["databases"]:
+                state["databases"].append(database.group(1))
+                STATE.write_text(json.dumps(state), encoding="utf-8")
+                record("creates.log", f"finished {database.group(1)}\n")
+            return 0
+        if database is None or account is None:
             sys.stderr.write("ERROR 1064: statements this stand-in does not know\n")
             return 1
-        if finish is not None:
-            # A finish: the marked account is there and the database is not.
-            if finish.group(1) not in state["users"] or database.group(1) in state["databases"]:
-                sys.stderr.write("ERROR 1007: exists\n")
-                return 1
-            state["databases"].append(database.group(1))
-            STATE.write_text(json.dumps(state), encoding="utf-8")
-            record("creates.log", f"finished {database.group(1)} {finish.group(2)}\n")
-            return 0
         if database.group(1) in state["databases"] or account.group(1) in state["users"]:
             sys.stderr.write("ERROR 1007: exists\n")
             return 1
