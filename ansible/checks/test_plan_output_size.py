@@ -17,6 +17,9 @@ is over 300,000 bytes (900,000 in all) or matches the secret scan. demo1's plan 
   `diff: false` shows none, so only the rest is counted, once per loop item. A copy that runs only
   on a host that already holds its files (PRESENCE_GUARDS) is skipped in the plan of a fresh host,
   so its bytes and a fresh host's other bytes never meet in one plan (see worst_plan_bytes).
+- the vendored, built files of a guarded role (export_bundler's bundler, 130,866 bytes) show no
+  diff at all: each is copied with `diff: false` and shown by its size and sha256, one line per
+  file (DIGEST_LINE_BYTES). Shown whole, a rewrite of them took two stress plans over the cap.
 
 See README.md, "test_plan_output_size.py".
 """
@@ -32,7 +35,9 @@ from pathlib import Path
 from check_pins import load_yaml
 from test_plan_diff_scan import (
     COPIERS,
+    CREDENTIAL_ASSIGNMENT,
     ROOT,
+    Env,
     _including_environments,
     _loop_environments,
     _module_args,
@@ -59,17 +64,17 @@ ANSIBLE_DIFF_LIMIT = 104448
 # - a bump of the guarded files on a host that already holds them, with OTHER_ROLES_IN_A_BUMP of
 #   the host's other roles changed in the same plan: the guarded files shown as new (an upper bound
 #   for a diff that shows hunks) and the largest other role's copies.
-# Two stress plans are measured as well (STRESS_PLANS), and are not held to the budget. They are
-# bounds no delivery has produced: the real bump of the bundler to 664ef25f, the largest so far,
-# changed 22 files and shows 110,155 bytes of diff, and that bump is the reason they are over: it
-# took the guarded files from 69,099 to 130,866 bytes.
+# Two stress plans are held to the budget as well, though no delivery has produced them:
 # - a bump with STRESS_OTHER_ROLES of the host's other roles changed in the same plan;
 # - a rewrite of the guarded files, each shown at REWRITE_FACTOR times its size, since the old and
 #   the new text are both in the diff, with the largest other role's copies.
-# Which stress plans pass the budget is recorded in STRESS_OVER_BUDGET, per host, and the record
-# can only change by the owner's decision: a stress plan that grows over the budget is a red, and
-# so is one that falls under it (remove it from the record). Not modelled: a rewrite together
-# with two other roles, and a rewrite of any non-guarded role's files, which the plans count once.
+# The guarded files are the vendored, built files of the bundler and nobody reads them in a plan,
+# so they show no diff: only their lines of size and sha256 (DIGEST_LINE_BYTES) are counted. When
+# they were diffed whole, the bump of the bundler to 664ef25f took them from 69,099 to 130,866
+# bytes, and a rewrite of them with one other role was 401,217 bytes on app1 and 389,868 on demo1,
+# and a bump with two other roles 310,011 on app1: all over the cap, so withheld from the approver.
+# Not modelled: a rewrite together with two other roles, and a rewrite of any non-guarded role's
+# files, which the plans count once.
 SHOWN_DIFF_BUDGET = 300_000
 # The plan job's cap per host, in bytes: the gated apply withholds a host's plan over it. Its one
 # home is the gated-apply workflow, which is not in this checkout and cannot be read here, so the
@@ -83,18 +88,10 @@ STRESS_OTHER_ROLES = 2
 # the old copy, so the shown diff is about twice the file. Counted for the guarded files with one
 # other role beside them: the stress rewrite.
 REWRITE_FACTOR = 2
-# The stress plans, by host, that are over SHOWN_DIFF_BUDGET today. A plan over the cap is withheld
-# from the approver, so each is a decision for the owner about what the plan shows (for instance
-# the diff of the vendored, built bundler files, which no one reads), not a number to raise.
-STRESS_OVER_BUDGET: dict[str, frozenset[str]] = {
-    "demo1": frozenset({"a rewrite of the guarded files with one other role"}),
-    "app1": frozenset(
-        {
-            f"a bump of the guarded files with {STRESS_OTHER_ROLES} other roles",
-            "a rewrite of the guarded files with one other role",
-        }
-    ),
-}
+# One line of the plan's report of a vendored file by its size and sha256 (tasks/_bundler.yml), in
+# bytes, as the plan prints it: the host and the label, then the message with the path, the size and
+# the 64-digit digest. Counted by hand at about 230 for the longest path; held at this.
+DIGEST_LINE_BYTES = 300
 # A loop over a list a command or a find makes on the host. Each is a task file and a task name, and
 # why the list has a few items at most. None is added for a scan: a list that grows with the host
 # is collected in one expression and not looped.
@@ -173,21 +170,21 @@ def _guarded_by(task: dict[str, object], condition: str | None) -> bool:
     return condition is not None and condition in held
 
 
-def shown_diff_sources(
+def copy_sources(
     root: Path, names: list[str], guards: dict[str, str]
-) -> list[tuple[int, str, bool]]:
-    """Return (size, role:source, guarded) of each copied file whose diff the plan would show."""
+) -> list[tuple[int, str, bool, bool]]:
+    """Return (size, role:source, guarded, diff_is_off) of each file a role copies from its tree."""
     roles_dir = root / "ansible" / "roles"
     every = {role.name: role_variables(role) for role in sorted(roles_dir.glob("*"))}
     fallback = {k: v for variables in every.values() for k, v in variables.items()}
-    sized: list[tuple[int, str, bool]] = []
+    sized: list[tuple[int, str, bool, bool]] = []
     for name in names:
         role = roles_dir / name
         base = {**fallback, **every[name], "role_path": str(role)}
         for path, task, diff_is_off in tasks_of(role):
             used = _module_args(task, COPIERS)
             args = used[1] if used else None
-            if used is None or not isinstance(args, dict) or diff_is_off:
+            if used is None or not isinstance(args, dict):
                 continue
             src = args.get("src")
             if "content" in args or args.get("remote_src") or not isinstance(src, str):
@@ -199,11 +196,29 @@ def shown_diff_sources(
                     if "{{" in text:
                         continue
                     for source in _source_files(role, used[0], text):
-                        size = source.stat().st_size
-                        if size <= ANSIBLE_DIFF_LIMIT:
-                            where = f"{name}:{source.relative_to(root).as_posix()}"
-                            sized.append((size, where, guarded))
+                        where = f"{name}:{source.relative_to(root).as_posix()}"
+                        sized.append((source.stat().st_size, where, guarded, diff_is_off))
     return sized
+
+
+def shown_diff_sources(
+    root: Path, names: list[str], guards: dict[str, str]
+) -> list[tuple[int, str, bool]]:
+    """Return (size, role:source, guarded) of each copied file whose diff the plan would show."""
+    return [
+        (size, where, guarded)
+        for size, where, guarded, diff_is_off in copy_sources(root, names, guards)
+        if not diff_is_off and size <= ANSIBLE_DIFF_LIMIT
+    ]
+
+
+def digest_lines(root: Path, names: list[str], guards: dict[str, str]) -> int:
+    """Return how many vendored files of the guarded roles the plan shows by size and sha256."""
+    return sum(
+        1
+        for _size, where, _guarded, diff_is_off in copy_sources(root, names, guards)
+        if diff_is_off and VENDORED_TREE in where and where.split(":", 1)[0] in guards
+    )
 
 
 def shown_diff_bytes(root: Path, names: list[str]) -> tuple[int, list[tuple[int, str]]]:
@@ -221,14 +236,15 @@ def plan_models(
 ) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[tuple[int, str]]]:
     """Return (held plans, stress plans, per-source sizes), each plan as (bytes, which plan).
 
-    The held plans are held to the budget:
+    Both kinds are held to the budget (the stress plans are the ones no delivery has produced):
     - a fresh host's first plan: every copy shown as new, the guarded ones skipped;
-    - a bump of the guarded files, with OTHER_ROLES_IN_A_BUMP other roles changed as well.
-    The stress plans are only measured:
-    - a bump with STRESS_OTHER_ROLES other roles changed;
-    - a rewrite of the guarded files (REWRITE_FACTOR times their size), with one other role.
+    - a bump of the guarded files, with OTHER_ROLES_IN_A_BUMP other roles changed as well;
+    - a bump with STRESS_OTHER_ROLES other roles changed (stress);
+    - a rewrite of the guarded files (REWRITE_FACTOR times their size) with one other role (stress).
+    Each plan carries the report lines of the vendored files shown by digest (DIGEST_LINE_BYTES).
     """
     sources = shown_diff_sources(root, names, guards)
+    report = DIGEST_LINE_BYTES * digest_lines(root, names, guards)
     fresh = [(size, where) for size, where, guarded in sources if not guarded]
     guarded = [(size, where) for size, where, is_guarded in sources if is_guarded]
     per_role: dict[str, int] = {}
@@ -237,19 +253,19 @@ def plan_models(
     largest_roles = sorted(per_role.values(), reverse=True)
     guarded_bytes = sum(size for size, _ in guarded)
     held = [
-        (sum(size for size, _ in fresh), "a fresh host's first plan"),
+        (sum(size for size, _ in fresh) + report, "a fresh host's first plan"),
         (
-            guarded_bytes + sum(largest_roles[:OTHER_ROLES_IN_A_BUMP]),
+            guarded_bytes + report + sum(largest_roles[:OTHER_ROLES_IN_A_BUMP]),
             f"a bump of the guarded files with {OTHER_ROLES_IN_A_BUMP} other role",
         ),
     ]
     stress = [
         (
-            guarded_bytes + sum(largest_roles[:STRESS_OTHER_ROLES]),
+            guarded_bytes + report + sum(largest_roles[:STRESS_OTHER_ROLES]),
             f"a bump of the guarded files with {STRESS_OTHER_ROLES} other roles",
         ),
         (
-            REWRITE_FACTOR * guarded_bytes + sum(largest_roles[:1]),
+            REWRITE_FACTOR * guarded_bytes + report + sum(largest_roles[:1]),
             "a rewrite of the guarded files with one other role",
         ),
     ]
@@ -273,6 +289,58 @@ def stress_over_budget(
     return frozenset(which for total, which in stress if total > budget)
 
 
+def vendored_diffed_in_full(root: Path, names: list[str], guards: dict[str, str]) -> list[str]:
+    """Return each file of a guarded role's vendored tree that a copy shows the diff of."""
+    return sorted(
+        {
+            where
+            for _size, where, _guarded, diff_is_off in copy_sources(root, names, guards)
+            if not diff_is_off and VENDORED_TREE in where and where.split(":", 1)[0] in guards
+        }
+    )
+
+
+def digest_report_problems(root: Path, role: str) -> list[str]:
+    """Return what is wrong with the role's report of its vendored files by size and sha256.
+
+    The role must have a debug task whose message holds a file's size and sha256, the line it makes
+    for each vendored file must not match the plan's secret scan (a file is named operatorToken.js,
+    and a `:` or `=` after it reads as an assignment), and one printed line must weigh no more than
+    DIGEST_LINE_BYTES.
+    """
+    role_dir = root / "ansible" / "roles" / role
+    messages = [
+        args.get("msg")
+        for _path, task, _off in tasks_of(role_dir)
+        for used in [_module_args(task, frozenset(("debug",)))]
+        for args in [used[1] if used else None]
+        if isinstance(args, dict)
+    ]
+    reports = [m for m in messages if isinstance(m, str) and ".stat.size" in m and ".sha256" in m]
+    if not reports:
+        return [f"{role}: no debug task shows a vendored file by its size and sha256"]
+    problems: list[str] = []
+    for report in reports:
+        tree = role_dir / "files" / "ghost-platform"
+        for file in sorted(f for f in tree.rglob("*") if f.is_file()):
+            name = file.relative_to(tree).as_posix()
+            env: Env = {
+                "item": {
+                    "item": {"path": name, "sha256": "f" * 64},
+                    "stat": {"size": str(file.stat().st_size)},
+                }
+            }
+            line = render(report, env)
+            printed = f'ok: [demo1] => (item={name}) => {{\n    "msg": "{line}"\n}}'
+            if "{{" in line:
+                problems.append(f"{role}: the report line of {name} is not made: {line}")
+            elif CREDENTIAL_ASSIGNMENT.search(printed):
+                problems.append(f"{role}: the report line of {name} matches the secret scan")
+            elif len(printed) > DIGEST_LINE_BYTES:
+                problems.append(f"{role}: the report line of {name} is {len(printed)} bytes")
+    return problems
+
+
 def _synthetic_roles(root: Path, specs: tuple[tuple[str, int, str | None], ...]) -> Path:
     """Write roles that copy a directory of the given size, each with an optional `when` guard."""
     for role, size, guard in specs:
@@ -286,6 +354,23 @@ def _synthetic_roles(root: Path, specs: tuple[tuple[str, int, str | None], ...])
         (tasks / "main.yml").write_text(
             "---\n- name: Copy\n  ansible.builtin.copy:\n    src: files/\n    dest: /x\n" + when
         )
+    return root
+
+
+def _vendored_role(root: Path, diff: str, report: str | None = None, name: str = "a.js") -> Path:
+    """Write a role `kept` that copies a vendored file, with the given `diff:` line and report."""
+    tree = root / "ansible" / "roles" / "kept" / "files" / "ghost-platform"
+    tree.mkdir(parents=True)
+    (tree / name).write_text("x" * 12345)
+    tasks = root / "ansible" / "roles" / "kept" / "tasks"
+    tasks.mkdir()
+    text = (
+        "---\n- name: Copy\n  ansible.builtin.copy:\n    src: files/ghost-platform/\n"
+        "    dest: /x\n" + diff
+    )
+    if report is not None:
+        text += f"- name: Report\n  ansible.builtin.debug:\n    msg: {report}\n"
+    (tasks / "main.yml").write_text(text)
     return root
 
 
@@ -352,30 +437,62 @@ class PlanOutputSizeCase(unittest.TestCase):
 
     def test_each_guarded_role_has_its_copies_guarded_and_listed(self) -> None:
         names = demo1_role_names()
-        sources = shown_diff_sources(ROOT, names, PRESENCE_GUARDS)
+        sources = copy_sources(ROOT, names, PRESENCE_GUARDS)
         for role, condition in PRESENCE_GUARDS.items():
             self.assertIn(role, names)
             vendored = [
                 (where, guarded)
-                for _size, where, guarded in sources
+                for _size, where, guarded, _off in sources
                 if where.startswith(f"{role}:") and VENDORED_TREE in where
             ]
-            self.assertTrue(vendored, f"{role} copies no vendored file with its diff shown")
+            self.assertTrue(vendored, f"{role} copies no vendored file")
             unguarded = [where for where, guarded in vendored if not guarded]
             self.assertEqual([], unguarded, f"not held by `when: {condition}`")
 
-    def test_a_guard_that_is_missing_counts_the_role_as_a_fresh_copy(self) -> None:
-        names = demo1_role_names()
-        # The same tree with no guard declared: every byte is a fresh host's, the model that failed.
-        every, _plan, _sized = worst_plan_bytes(ROOT, names, {})
-        self.assertEqual(shown_diff_bytes(ROOT, names)[0], every)
-        # With the guard, the guarded copies leave a fresh host's first plan.
-        fresh_with_guard = sum(
-            size
-            for size, _where, guarded in shown_diff_sources(ROOT, names, PRESENCE_GUARDS)
-            if not guarded
-        )
-        self.assertLess(fresh_with_guard, every)
+    def test_a_vendored_file_is_shown_by_its_digest_and_never_by_its_diff(self) -> None:
+        for host, playbook in (("demo1", DEMO1), ("app1", APP1)):
+            names = playbook_role_names(playbook)
+            self.assertEqual(
+                [],
+                vendored_diffed_in_full(ROOT, names, PRESENCE_GUARDS),
+                f"{host}: a vendored file is copied with its diff shown, and the plan is the "
+                "size of the file twice over: set diff: false, and show it by size and sha256",
+            )
+            self.assertGreater(digest_lines(ROOT, names, PRESENCE_GUARDS), 20)
+        for role in PRESENCE_GUARDS:
+            self.assertEqual([], digest_report_problems(ROOT, role))
+
+    def test_a_vendored_file_copied_with_its_diff_shown_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            for diff, expected in (
+                ("  diff: false\n", []),
+                ("", ["kept:ansible/roles/kept/files/ghost-platform/a.js"]),
+            ):
+                root = _vendored_role(Path(raw).resolve() / f"d{len(diff)}", diff)
+                self.assertEqual(expected, vendored_diffed_in_full(root, ["kept"], {"kept": "x"}))
+
+    def test_a_report_that_is_missing_or_reads_as_a_secret_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            fine = "'{{ item.item.path }} {{ item.stat.size }} bytes sha256 {{ item.item.sha256 }}'"
+            cases = {
+                "good": (fine, 0),
+                "none": (None, 1),
+                "a colon after the file": (
+                    "'{{ item.item.path }}: {{ item.stat.size }} sha256 {{ item.item.sha256 }}'",
+                    1,
+                ),
+                "an equals sign": (
+                    "'{{ item.item.path }}={{ item.stat.size }} sha256 {{ item.item.sha256 }}'",
+                    1,
+                ),
+            }
+            for name, (msg, count) in cases.items():
+                with self.subTest(case=name):
+                    role = _vendored_role(
+                        root / name.replace(" ", "_"), "", msg, "operatorToken.js"
+                    )
+                    self.assertEqual(count, len(digest_report_problems(role, "kept")))
 
     def test_the_held_plans_and_the_stress_plans_are_counted_by_their_own_rules(self) -> None:
         # guarded 20,000; other roles 60,000 and 40,000. Held: first plan 100,000, bump with the
@@ -412,12 +529,11 @@ class PlanOutputSizeCase(unittest.TestCase):
                 stress_over_budget(root, ["big", "kept"], guards, 250_000),
             )
 
-    def test_the_stress_plans_over_the_budget_are_the_recorded_ones(self) -> None:
-        # Held at the set, not at a size: a stress plan that grows over the budget, or one that
-        # falls under it, changes the set and fails here until the owner decides (see the header).
+    def test_no_stress_plan_is_over_the_budget(self) -> None:
+        # A plan over the cap is withheld from the approver: the stress plans are held as well.
         for host, playbook in (("demo1", DEMO1), ("app1", APP1)):
             over = stress_over_budget(ROOT, playbook_role_names(playbook), PRESENCE_GUARDS)
-            self.assertEqual(STRESS_OVER_BUDGET[host], over, f"{host}: the stress plans over it")
+            self.assertEqual(frozenset(), over, f"{host}: the stress plans over the cap")
 
     def test_a_rewrite_of_a_non_guarded_role_is_counted_once(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -448,7 +564,7 @@ class PlanOutputSizeCase(unittest.TestCase):
         self.assertNotIn("deploy_verifier", demo1_role_names())
         guarded = [
             where
-            for _size, where, is_guarded in shown_diff_sources(ROOT, names, PRESENCE_GUARDS)
+            for _size, where, is_guarded, _off in copy_sources(ROOT, names, PRESENCE_GUARDS)
             if is_guarded
         ]
         self.assertTrue(any(where.startswith("export_bundler:") for where in guarded))
