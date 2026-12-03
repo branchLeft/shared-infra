@@ -161,7 +161,7 @@
     - name: Require the environment file to hold exactly the allowed names and no model key
       ansible.builtin.assert:
         that:
-          - ring_controller_host_v_env_names == scenario_env_names
+          - ring_controller_host_v_env_names == (scenario_env_names | sort)
           - ring_controller_host_v_env_names | select('search', '_API_KEY$|^ANTHROPIC_') | list | length == 0
         quiet: true
 
