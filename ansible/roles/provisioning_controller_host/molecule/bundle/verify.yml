@@ -66,7 +66,7 @@
           - provisioning_controller_host_v_config.sshEntry.sshConfigFile == scenario_config_dir ~ '/ssh_config'
           - provisioning_controller_host_v_config.sshEntry.jumpHops | length == 2
           - "provisioning_controller_host_v_config.sshEntry.jumpHops[0] == {'user': scenario_edge1_user, 'host': '10.20.1.10'}"
-          - "provisioning_controller_host_v_config.sshEntry.jumpHops[1] == {'user': scenario_edget_user, 'host': '10.20.1.210'}"
+          - "provisioning_controller_host_v_config.sshEntry.jumpHops[1] == {'user': scenario_edget_user, 'host': '94.130.108.53'}"
           - "provisioning_controller_host_v_config.sshEntry.target == {'user': 'tenant-entry', 'host': '10.20.1.201'}"
           - provisioning_controller_host_v_config.hosts.controller.argv[0] == scenario_steps_program
           - provisioning_controller_host_v_config.hosts.controller.argv[2] == scenario_register
@@ -88,7 +88,7 @@
         that:
           - >-
             (provisioning_controller_host_v_ssh_files.results[0].content | b64decode).splitlines()
-            | select('match', '^10[.]20[.]1[.](10|210|201|200) ssh-ed25519 ') | list | length == 4
+            | select('match', '^(10[.]20[.]1[.](10|201|200)|94[.]130[.]108[.]53) ssh-ed25519 ') | list | length == 4
           - "'StrictHostKeyChecking yes' in (provisioning_controller_host_v_ssh_files.results[1].content | b64decode)"
           - "'BatchMode yes' in (provisioning_controller_host_v_ssh_files.results[1].content | b64decode)"
           - "('IdentityFile ' ~ scenario_key_runtime_path) in (provisioning_controller_host_v_ssh_files.results[1].content | b64decode)"

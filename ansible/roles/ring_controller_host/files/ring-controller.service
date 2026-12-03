@@ -29,7 +29,11 @@ EnvironmentFile=/etc/branchleft/ring-controller/ring-controller.env
 LoadCredential=record-signing:/etc/branchleft/ring-controller/record-signing/record-signing.key
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 ExecStart=/opt/branchleft/ring-controller/current/bin/ring-controller
-TimeoutStartSec=1800
+# Longer than the slowest step one tick can take, with margin. A tick is one step of a release, not
+# a whole release: the controller saves its progress and exits, and the timer starts the next. The
+# slowest step is one tenant's bump (60 minutes, plus its abort save and a hold) or a bake pass over
+# a full ring with reverts (67 minutes); the controller's own test holds this number above that.
+TimeoutStartSec=5400
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict

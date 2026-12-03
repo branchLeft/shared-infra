@@ -294,6 +294,16 @@ demo1_build_socket_dirs: |-
   {%- endfor -%}
   {{ out }}
 
+# The slot directories, one per slot. The slot wrapper's reset makes a missing one as root;
+# _slot_dirs.yml makes each first, root:broker 0770, so the broker can write within it.
+demo1_build_slot_dir_base: /opt/branchleft
+demo1_build_slot_dirs: |-
+  {%- set out = [] -%}
+  {%- for slot in demo1_build_slots -%}
+  {%- set _ = out.append(demo1_build_slot_dir_base ~ '/demo-' ~ slot) -%}
+  {%- endfor -%}
+  {{ out }}
+
 # One drain flag per slot and colour, named as the broker and the sidecar name it.
 demo1_build_flag_files: |-
   {%- set out = [] -%}

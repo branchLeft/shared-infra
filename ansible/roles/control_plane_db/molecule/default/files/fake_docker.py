@@ -4,18 +4,32 @@
 It records every call as one JSON line, with the state of each file the call mounts
 at the moment of the call, and it answers the way the applications image's programs
 do: the lines the real ones print, read from the files they are told about. The mode
-file picks a behaviour: ok, fail, leak, drift, no-flag, no-network, stale-hba, not-reloaded or no-db. It never
-starts a container and never opens a network connection.
+file picks a behaviour: ok, fail, leak, drift, no-flag, no-network, stale-hba, not-reloaded, no-db,
+stopped, sql-leak, no-principals-mode (an image without --add-principals), principals-fail (the program
+refuses) or no-admin-password (the db container holds none). It never starts a container and never opens a network connection.
+
+It also stands in for the database's psql, for the delivery's login module. The state of that
+database is one file (pg.json): whether the migration login exists and the verifier it holds, who owns
+the portal database, and how many objects the administrator still owns in it. The statements the module
+sends change that file the way the real ones change the server, and the file is all the test reads.
+
+The database container also answers the one exec that reads its administrator's password, from a file
+the scenario's prepare step wrote (admin-password). The principals program is given the administrator's
+URL on standard input; the log records only whether what arrived is that URL, never the URL.
 """
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 STATE = Path("/var/tmp/fake-docker")  # noqa: S108 - the test container's own scratch directory
 LOG = STATE / "calls.jsonl"
 MODE = STATE / "mode"
+PG = STATE / "pg.json"
+# The administrator's password the stand-in db container "holds" in POSTGRES_PASSWORD.
+ADMIN_PASSWORD = STATE / "admin-password"
 # The file the stack delivered, which the stand-in database "holds" as its access rules.
 DELIVERED_HBA = Path("/opt/branchleft/control-plane/postgres/pg_hba.conf")
 MIGRATE_LINES = [
@@ -36,6 +50,32 @@ VALUE_FLAGS = frozenset(
         "--add-host",
     }
 )
+# The server before the delivery: no migration login, the portal database the administrator's, and
+# three objects in it that the administrator owns.
+PG_START: dict[str, object] = {
+    "verifier": None,
+    "owner": "postgres",
+    "left": 3,
+    "writes": [],
+    # Principals the image's manifest names that the database lacks, as a host provisioned before
+    # they existed has; the principals program creates them and a second run finds none.
+    "principals": "absent",
+    "principals_runs": 0,
+}
+PRINCIPALS_ADDED = [
+    "pre-check passed: no difference from the manifest but the absent principals",
+    "created portal_provisioner, portal_prospect",
+    "granted what the manifest gives the created principals on what exists",
+    "post-check passed: the server matches the manifest",
+    "no password held for the created logins: they were not smoke-tested",
+    "portal principals complete",
+]
+# The logins the principals program can be given a password file for, and the login each names.
+GIVABLE = {
+    "PORTAL_PROVISIONER_PASSWORD_FILE": "portal_provisioner_login",
+    "PORTAL_PROSPECT_PASSWORD_FILE": "portal_prospect_login",
+}
+PRINCIPALS_NONE = ["no principal is absent", "portal principals complete"]
 PROVISION_LINES = [
     "pre-check passed: no difference from the manifest",
     "created role portal_owner",
@@ -67,10 +107,10 @@ def snapshot(path: str) -> dict[str, object]:
     }
 
 
-def record(argv: list[str], mounts: dict[str, str]) -> None:
-    """Append the call to the log."""
+def record(argv: list[str], mounts: dict[str, str], stdin_is_admin_url: bool | None = None) -> None:
+    """Append the call to the log. `stdin_is_admin_url` is set only for a call that kept standard input open."""
     STATE.mkdir(parents=True, exist_ok=True)
-    entry = {
+    entry: dict[str, object] = {
         "argv": argv,
         "mounts": {host: snapshot(host) for host in mounts.values()},
         "config": {
@@ -79,6 +119,8 @@ def record(argv: list[str], mounts: dict[str, str]) -> None:
             if (Path(host) / "config.json").is_file()
         },
     }
+    if stdin_is_admin_url is not None:
+        entry["stdin_is_admin_url"] = stdin_is_admin_url
     with LOG.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry) + "\n")
 
@@ -106,9 +148,13 @@ def parse_run(args: list[str]) -> tuple[dict[str, str], dict[str, str], list[str
     return mounts, env, []
 
 
-def read_input(mounts: dict[str, str], env: dict[str, str], name: str) -> str | None:
+def read_input(
+    mounts: dict[str, str], env: dict[str, str], name: str, stdin: str = ""
+) -> str | None:
     """Read the file an environment variable names, through the mounts, as the program does."""
     container = env.get(name)
+    if container == "/dev/stdin":
+        return stdin.rstrip("\n") or None
     host = mounts.get(container or "")
     if host is None:
         return None
@@ -118,12 +164,70 @@ def read_input(mounts: dict[str, str], env: dict[str, str], name: str) -> str | 
         return None
 
 
-def run_program(command: list[str], mounts: dict[str, str], env: dict[str, str]) -> int:
+def run_principals(mounts: dict[str, str], env: dict[str, str], stdin: str) -> int:
+    """Answer the principals mode: it reads the administrator's URL and the migrator's URL, no password."""
+    for name in ("PORTAL_ADMIN_URL_FILE", "PORTAL_MIGRATOR_URL_FILE"):
+        if read_input(mounts, env, name, stdin) is None:
+            print(f"provision failed: {name}: cannot read the file", file=sys.stderr)
+            return 1
+    # The program reads a password file for the two logins it can create, and for no other.
+    given = [name for name in env if name.endswith("_PASSWORD_FILE")]
+    if any(name not in GIVABLE for name in given):
+        print(
+            "provision failed: a password file was named for a login this mode does not make",
+            file=sys.stderr,
+        )
+        return 1
+    for name in given:
+        if read_input(mounts, env, name) is None:
+            print(f"provision failed: {name}: cannot read the file", file=sys.stderr)
+            return 1
+    if mode() == "principals-fail":
+        print(
+            "provision failed: add-principals refused: database portal is absent, not provisioned",
+            file=sys.stderr,
+        )
+        return 1
+    state = pg_read()
+    state["principals_runs"] = int(str(state.get("principals_runs", 0))) + 1
+    absent = state.get("principals", "absent") == "absent"
+    state["principals"] = "present"
+    if absent:
+        # The program creates both logins, each with the password in the file it was given, and the
+        # server then has them: the test reads which were given a file from this record.
+        state["new_logins"] = sorted(GIVABLE.values())
+        state["given"] = sorted(GIVABLE[name] for name in given)
+        # What each given file held, so the test can compare it with the credential the delivery kept.
+        state["given_passwords"] = {GIVABLE[name]: read_input(mounts, env, name) for name in given}
+    pg_write(state)
+    lines = list(PRINCIPALS_ADDED) if absent else list(PRINCIPALS_NONE)
+    if absent:
+        for name in given:
+            lines.insert(-1, f"{GIVABLE[name]} created with the password it was given")
+    print("\n".join(lines))
+    return 0
+
+
+def run_program(
+    command: list[str], mounts: dict[str, str], env: dict[str, str], stdin: str = ""
+) -> int:
     """Answer the programs of the applications image."""
     behaviour = mode()
     if command[:2] == ["node", "-e"]:
-        print("false" if behaviour == "no-flag" else "true")
+        wanted = (
+            "--add-principals" in command[2]
+            or "created with the password it was given" in command[2]
+        )
+        print(
+            "false"
+            if behaviour == "no-flag" or (wanted and behaviour == "no-principals-mode")
+            else "true"
+        )
         return 0
+    if command[:2] == ["node", "dist/provision/provisionMain.js"] and command[2:] == [
+        "--add-principals"
+    ]:
+        return run_principals(mounts, env, stdin)
     provisioning = command[:2] == ["node", "dist/provision/provisionMain.js"]
     if provisioning:
         migrating = command[2:] == ["--migrate-only"]
@@ -167,6 +271,74 @@ def run_program(command: list[str], mounts: dict[str, str], env: dict[str, str])
     return 2
 
 
+def pg_read() -> dict[str, object]:
+    """Read the stand-in database's state, or its starting state when it has none."""
+    try:
+        state: dict[str, object] = json.loads(PG.read_text(encoding="utf-8"))
+    except OSError:
+        return dict(PG_START, writes=[])
+    return state
+
+
+def pg_write(state: dict[str, object]) -> None:
+    """Keep the stand-in database's state."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    PG.write_text(json.dumps(state), encoding="utf-8")
+
+
+def run_psql(args: list[str]) -> int:
+    """Answer the exec the login module makes: `-i <db> sh -c <script> sh <database> <login> <portal>`.
+
+    The SQL arrives on standard input. The answers are the rows psql prints with the module's
+    flags (tuples only, unaligned, separated by a bar). A statement that writes changes the state,
+    and the sql-leak mode makes a write fail with the statement quoted back on standard error, as a
+    server that echoes its statement would, to show that the module does not print it.
+    """
+    sql = sys.stdin.read()
+    login = args[-1] if args[-2] == "sh" else args[-2]
+    state = pg_read()
+    writes = state["writes"]
+    assert isinstance(writes, list)  # noqa: S101 - the test's own state file
+    if "select count(*) from pg_catalog.pg_roles where rolname = :'login'" in sql:
+        # The exec the new-login module makes: `-i <db> sh -c <script> sh <login>`, one count back.
+        present = state.get("new_logins", [])
+        assert isinstance(present, list)  # noqa: S101 - the test's own state file
+        print(1 if args[-1] in present else 0)
+        return 0
+    if "pg_catalog.pg_authid" in sql:
+        verifier = state["verifier"]
+        if verifier is not None:
+            print(f"f|f|f|f|f|t|f|{verifier}|0")
+        return 0
+    if "pg_get_userbyid(datdba)" in sql:
+        print(state["owner"])
+        return 0
+    if "select count(*) from owned" in sql:
+        print(state["left"])
+        return 0
+    if mode() == "sql-leak":
+        print(f"ERROR: could not run: {sql}", file=sys.stderr)
+        return 1
+    match = re.search(r"password '([^']+)'", sql)
+    if sql.startswith(("create role", "alter role")):
+        if match:
+            state["verifier"] = match.group(1)
+        elif state["verifier"] is None:
+            state["verifier"] = ""
+        writes.append("role")
+    elif sql.startswith("alter database"):
+        state["owner"] = login
+        writes.append("database")
+    elif "\\gexec" in sql:
+        state["left"] = 0
+        writes.append("objects")
+    else:
+        print(f"fake docker: unknown SQL {sql[:60]!r}", file=sys.stderr)
+        return 2
+    pg_write(state)
+    return 0
+
+
 def run_server_check(args: list[str]) -> int:
     """Answer the exec that asks the server what it has loaded: `-i <db> sh -s -- <rules file>`.
 
@@ -188,7 +360,9 @@ def run_server_check(args: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
-    print("server_loaded_hba: the server reloaded after the rules file last changed, and the file parses")
+    print(
+        "server_loaded_hba: the server reloaded after the rules file last changed, and the file parses"
+    )
     return 0
 
 
@@ -206,6 +380,14 @@ def run_exec(args: list[str]) -> int:
     if mode() == "no-db":
         print(f"Error response from daemon: No such container: {args[0]}", file=sys.stderr)
         return 1
+    if not asking and args[1:3] == ["sh", "-c"] and "POSTGRES_PASSWORD" in args[3]:
+        if mode() == "no-admin-password":
+            print("sh: POSTGRES_PASSWORD is not set in the db container", file=sys.stderr)
+            return 1
+        sys.stdout.write(ADMIN_PASSWORD.read_text(encoding="utf-8"))
+        return 0
+    if asking and args[1:3] == ["sh", "-c"]:
+        return run_psql(args)
     if asking:
         return run_server_check(args)
     if args[1:] != ["cat", "/etc/postgresql-hba/pg_hba.conf"]:
@@ -217,7 +399,9 @@ def run_exec(args: list[str]) -> int:
         print("cat: /etc/postgresql-hba/pg_hba.conf: No such file or directory", file=sys.stderr)
         return 1
     if mode() == "stale-hba":
-        text = "".join(line for line in text.splitlines(keepends=True) if "portal_migrator_login" not in line)
+        text = "".join(
+            line for line in text.splitlines(keepends=True) if "portal_migrator_login" not in line
+        )
     sys.stdout.write(text)
     return 0
 
@@ -236,13 +420,26 @@ def main() -> int:
             return 1
         print("[]")
         return 0
+    if argv[:1] == ["inspect"]:
+        record(argv, {})
+        if mode() == "no-db":
+            print(f"Error: No such object: {argv[-1]}", file=sys.stderr)
+            return 1
+        print("false" if mode() == "stopped" else "true")
+        return 0
     if argv[:1] == ["exec"]:
         record(argv, {})
         return run_exec(argv[1:])
     if argv[:1] == ["run"]:
         mounts, env, command = parse_run(argv[1:])
-        record(argv, mounts)
-        return run_program(command, mounts, env)
+        # Only a run that keeps standard input open is given any; the others never read it.
+        stdin = sys.stdin.read() if "-i" in argv else ""
+        shape = None
+        if "-i" in argv:
+            expected = f"postgres://postgres:{ADMIN_PASSWORD.read_text(encoding='utf-8')}@db:5432/postgres\n"
+            shape = stdin == expected
+        record(argv, mounts, shape)
+        return run_program(command, mounts, env, stdin)
     record(argv, {})
     print(f"fake docker: unknown call {argv}", file=sys.stderr)
     return 2

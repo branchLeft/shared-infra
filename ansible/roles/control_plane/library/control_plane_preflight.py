@@ -462,6 +462,34 @@ def judge_floors(record: Record, floors: Floors) -> None:
             )
 
 
+def judge_nextcloud_health(record: Record) -> None:
+    """Refuse a snapshot unless Nextcloud is running and every one of its containers is healthy.
+
+    This is the runbook's STOP before a deploy on a host it shares: a Nextcloud that is not
+    already healthy is not delivered on top of. The compare after the deploy does not judge
+    health (it moves with load), so this check is the snapshot's alone.
+
+    Raises:
+        PreflightError: no Nextcloud container, or one whose health is not "healthy".
+    """
+    nextcloud = record.get("nextcloud")
+    containers = _entries(nextcloud, "containers") if isinstance(nextcloud, Mapping) else []
+    if not containers:
+        raise PreflightError(
+            "nextcloud-unhealthy",
+            "no container of Nextcloud's is present. Nothing was started.",
+            record,
+        )
+    for entry in containers:
+        if entry.get("health") != "healthy":
+            raise PreflightError(
+                "nextcloud-unhealthy",
+                f"Nextcloud's container {entry.get('name')} reports health "
+                f"'{entry.get('health')}', not 'healthy'. Nothing was started.",
+                record,
+            )
+
+
 def differences(before: Mapping[str, object], after: Mapping[str, object]) -> list[str]:
     """Return what differs between two records of Nextcloud, naming each container or volume."""
     found: list[str] = []
@@ -582,6 +610,7 @@ def main() -> None:
                     int(params["min_free_disk_mib"]),
                 ),
             )
+            judge_nextcloud_health(record)
         else:
             record = compare(
                 params["before"],

@@ -1,7 +1,7 @@
 ---
 # What the role expects to find on a host before it runs: the account whose
 # keys it manages. Prepare also puts in place what the verify play compares
-# against: a key the role must remove, and a copy of the main sudoers file the
+# against: a key the role must remove, a key the rotation proof swaps in, and a copy of the main sudoers file the
 # role must never change.
 - name: Make the throwaway keys on the controller
   hosts: localhost
@@ -33,6 +33,7 @@
         - forced
         - interactive
         - stale
+        - rotated
 
 - name: Prepare the instance
   hosts: all

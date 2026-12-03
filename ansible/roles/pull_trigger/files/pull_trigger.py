@@ -268,6 +268,12 @@ LOOK_MAX_REPORT_BYTES: Final = 1_048_576
 LOOK_UPTIME_WINDOW_DAYS: Final = 90
 # The most endpoints one report may hold for a line; more is refused as not-report.
 LOOK_UPTIME_MAX_ENDPOINTS: Final = 64
+# The directory the collector appends its probe samples to: one `<key>.tsv` per endpoint, each
+# line `<unix time><TAB><1 or 0>`. The look counts these itself, without the collector's code, and
+# prints a figure only when its count agrees with the report's; a file it cannot count gives a word.
+LOOK_UPTIME_SAMPLES_DIR: Final = "/var/lib/branchleft/status-uptime/samples"
+LOOK_UPTIME_SAMPLE_WINDOW_SECONDS: Final = LOOK_UPTIME_WINDOW_DAYS * 86_400
+LOOK_MAX_SAMPLE_BYTES: Final = 16_777_216
 LOOK_REPORT_KEY: Final = r"[a-z0-9_-]{1,64}"
 LOOK_REPORT_KEY_RE: Final = re.compile(LOOK_REPORT_KEY)
 LOOK_UPTIME_FIGURE: Final = r"[0-9]{1,3}\.[0-9]{4}"
@@ -283,6 +289,49 @@ LOOK_LINE: Final = re.compile(
 )
 
 Clock = Callable[[], datetime]
+
+
+def _count_samples(key: str, now: int) -> tuple[int, int] | None:
+    """Return the samples held for one endpoint in the window ending at `now`: (held, passed).
+
+    The file is opened without following a link and read whole, up to a size cap. A line that is
+    not `<unix time><TAB><1 or 0>`, a missing or unreadable file, or one over the cap gives None.
+    Only a sample after `now - window` and up to and including `now` is counted.
+    """
+    if LOOK_REPORT_KEY_RE.fullmatch(key) is None:
+        return None
+    try:
+        descriptor = os.open(
+            f"{LOOK_UPTIME_SAMPLES_DIR}/{key}.tsv",
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        )
+    except OSError:
+        return None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > LOOK_MAX_SAMPLE_BYTES:
+            return None
+        raw = os.read(descriptor, LOOK_MAX_SAMPLE_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(descriptor)
+    if len(raw) > LOOK_MAX_SAMPLE_BYTES:
+        return None
+    held = 0
+    passed = 0
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    for line in text.splitlines():
+        when, _, flag = line.partition("\t")
+        if not when.isdigit() or flag not in {"0", "1"}:
+            return None
+        if now - LOOK_UPTIME_SAMPLE_WINDOW_SECONDS < int(when) <= now:
+            held += 1
+            passed += 1 if flag == "1" else 0
+    return held, passed
 
 
 class Exit(enum.IntEnum):
@@ -2577,6 +2626,9 @@ class Looker:
             return "not-report"
         if len(endpoints) > LOOK_UPTIME_MAX_ENDPOINTS:
             return "not-report"
+        generated_at = int(
+            datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
+        )
         pairs: dict[str, str] = {}
         for item in endpoints:
             if not isinstance(item, dict):
@@ -2595,6 +2647,14 @@ class Looker:
                 return "not-report"
             if not 0 <= figure <= 100:
                 return "not-report"
+            counted = _count_samples(key, generated_at)
+            if counted is None:
+                return "not-counted"
+            held, passed = counted
+            if held == 0 or held != item.get("samples") or passed != item.get("successes"):
+                return "count-mismatch"
+            if round(100 * passed / held, 4) != round(float(figure), 4):
+                return "count-mismatch"
             pairs[key] = f"{key}={float(figure) + 0.0:.4f}"
         return " ".join([*(pairs[key] for key in sorted(pairs)), generated])
 

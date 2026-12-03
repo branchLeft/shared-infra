@@ -129,6 +129,17 @@
           content: "IMAGE=ghcr.io/branchleft/mailgun-shim:latest\n"
       expect: 'is not exactly one IMAGE='
 
+- name: Refuse a pin file whose tag is not a plain tag
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the image pin file's tag holds a slash beside the digest
+      tasks_from: _readback_spool.yml
+      files:
+        - path: /etc/branchleft/mail-spool.image.env
+          content: "IMAGE=ghcr.io/branchleft/mailgun-shim:a/b@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+      expect: 'is not exactly one IMAGE='
+
 # The pin file is the one source of the image. The control is the accepted case above: the
 # container runs the image the file names. A container on another image is refused whichever
 # of the two moved.
@@ -743,8 +754,58 @@
       tasks_from: _compose_assert.yml
       edits:
         - path: /opt/branchleft/mail-spool/compose.yml
-          regexp: "(image: 'ghcr\\.io/branchleft/mailgun-shim)@sha256:[0-9a-f]{64}'"
+          regexp: "(image: 'ghcr\\.io/branchleft/mailgun-shim)(:[^@']+)?@sha256:[0-9a-f]{64}'"
           replace: "\\1:latest'"
+      expect: 'is not pinned by digest'
+
+# The pin may be name@sha256 or name:tag@sha256 (the golden is the second, so the control above
+# is the tagged form). The digest alone is what the host trusts; the tag must be a plain tag.
+- name: Accept an image pinned by digest alone
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the image names no tag beside its digest
+      tasks_from: _compose_assert.yml
+      edits:
+        - path: /opt/branchleft/mail-spool/compose.yml
+          regexp: "(image: 'ghcr\\.io/branchleft/mailgun-shim):[^@']+(@sha256:[0-9a-f]{64}')"
+          replace: "\\1\\2"
+      accepted: true
+
+- name: Refuse a tag with a slash beside the digest
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the image's tag holds a slash
+      tasks_from: _compose_assert.yml
+      edits:
+        - path: /opt/branchleft/mail-spool/compose.yml
+          regexp: "(image: 'ghcr\\.io/branchleft/mailgun-shim):[^@']+(@sha256:[0-9a-f]{64}')"
+          replace: "\\1:a/b\\2"
+      expect: 'is not pinned by digest'
+
+- name: Refuse a tag that starts with a dot beside the digest
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the image's tag starts with a dot
+      tasks_from: _compose_assert.yml
+      edits:
+        - path: /opt/branchleft/mail-spool/compose.yml
+          regexp: "(image: 'ghcr\\.io/branchleft/mailgun-shim):[^@']+(@sha256:[0-9a-f]{64}')"
+          replace: "\\1:.v1\\2"
+      expect: 'is not pinned by digest'
+
+- name: Refuse an empty tag beside the digest
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the image has a colon and no tag
+      tasks_from: _compose_assert.yml
+      edits:
+        - path: /opt/branchleft/mail-spool/compose.yml
+          regexp: "(image: 'ghcr\\.io/branchleft/mailgun-shim):[^@']+(@sha256:[0-9a-f]{64}')"
+          replace: "\\1:\\2"
       expect: 'is not pinned by digest'
 
 - name: Refuse a Compose file without the spool's service

@@ -74,7 +74,8 @@
   changed_when: false
 
 # The 50-cloud-init.conf the test image carries allows passwords and sorts
-# after the role's 01- drop-in, so only the drop-in being first makes these hold.
+# after the role's 01- drop-in, so only the drop-in being first makes these hold. The key
+# exchange is the second drop-in's line, and the stand-in's own default is a different one.
 - name: Assert the resolved settings are the hardened ones
   ansible.builtin.assert:
     that:
@@ -82,6 +83,7 @@
       - "'kbdinteractiveauthentication no' in host_baseline_assert_state_resolved.stdout_lines"
       - "'pubkeyauthentication yes' in host_baseline_assert_state_resolved.stdout_lines"
       - "'permitrootlogin without-password' in host_baseline_assert_state_resolved.stdout_lines"
+      - (('kexalgorithms ' ~ (verify_kex_algorithms | ansible.builtin.join(','))) in host_baseline_assert_state_resolved.stdout_lines)
     quiet: true
     fail_msg: 'sshd resolves to: {{ host_baseline_assert_state_resolved.stdout_lines }}'
 
