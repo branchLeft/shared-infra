@@ -29,9 +29,16 @@ the difference is named under "What is different, and why" below.
    until it returns 200.
 7. Records a stamp file (root, `0600`) only after step 6 has passed, so a run that fails
    part-way deploys again on the next run.
+8. Gives the directory of the failure-counter volume (`website_contact-metrics`) to uid and gid
+   1000, the `node` user the app runs as, on every run, after the deploy step. Docker creates a
+   named volume root-owned, and a volume made before the image's mount point was node-owned stays
+   so, which made the app's counter write fail with EACCES. It changes ownership only when it is
+   wrong, so a second run reports nothing. It is skipped where there is no Docker socket or no
+   volume yet.
 
 It never writes an image reference of its own, never writes `/etc/branchleft/website.image.env`
-(the deploy program does), and never removes a volume.
+(the deploy program does), and never removes a volume. It changes the owner of the counter
+volume's contents (step 8), and nothing else about a volume.
 
 ## Inputs
 

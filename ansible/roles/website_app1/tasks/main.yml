@@ -134,6 +134,43 @@
   when: website_app1_deploy_needed | ansible.builtin.bool
   changed_when: true
 
+# The failure counter is written by the app, which runs as node (uid 1000). Docker
+# creates a named volume owned by root, and a volume made before the image's mount
+# point was node-owned stays root-owned, so the write fails with EACCES and is only
+# logged. This gives the volume's directory to the app's user on every run. It
+# changes only what is wrong, so a second run reports nothing. It runs after the
+# deploy step so a first deploy, which creates the volume, is covered in the same
+# run. The app writes at call time, so it needs no restart. No Docker socket (the
+# Molecule container) or no volume yet (before the first deploy) means nothing to do.
+- name: Look for the Docker socket
+  ansible.builtin.stat:
+    path: /var/run/docker.sock
+  register: website_app1_docker_socket
+
+- name: Read the counter volume of the stack
+  ansible.builtin.command:
+    argv:
+      - docker
+      - volume
+      - inspect
+      - '{{ website_app1_counter_volume }}'
+  register: website_app1_counter_volume_inspect
+  failed_when: >-
+    website_app1_counter_volume_inspect.rc != 0
+    and 'No such volume' not in website_app1_counter_volume_inspect.stderr
+  changed_when: false
+  when: website_app1_docker_socket.stat.exists
+
+- name: Give the app's user ownership of the counter volume
+  ansible.builtin.file:
+    path: '{{ (website_app1_counter_volume_inspect.stdout | ansible.builtin.from_json)[0].Mountpoint }}'
+    owner: '{{ website_app1_app_uid }}'
+    group: '{{ website_app1_app_uid }}'
+    recurse: true
+  when:
+    - website_app1_docker_socket.stat.exists
+    - website_app1_counter_volume_inspect.rc | default(-1) == 0
+
 # Run from the host itself, because the app port is bound to the private address
 # only. Each path is retried while the stack starts.
 - name: Smoke test the deployed app over the private address
