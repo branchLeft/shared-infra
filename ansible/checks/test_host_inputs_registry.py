@@ -405,6 +405,7 @@ class RealTree(unittest.TestCase):
                 "pull_trigger",
                 LOADER,
                 "host_baseline",
+                "host_look",
                 "breakglass_grant_host",
                 "deploy_verifier",
                 "website_app1",

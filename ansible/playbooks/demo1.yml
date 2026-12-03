@@ -76,6 +76,7 @@
     - role: ../roles/demo1_build # noqa: role-name[path]
     - role: ../roles/demo1_egress_spool # noqa: role-name[path]
     - role: ../roles/spool_path_account # noqa: role-name[path]
+    - role: ../roles/host_look # noqa: role-name[path]
     - role: ../roles/host_tls_identity # noqa: role-name[path]
     - role: ../roles/node_exporter_public # noqa: role-name[path]
     - role: ../roles/export_bundler # noqa: role-name[path]

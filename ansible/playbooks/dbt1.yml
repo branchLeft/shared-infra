@@ -47,6 +47,7 @@
     - role: ../roles/host_inputs # noqa: role-name[path]
     - role: ../roles/seed_host_inputs_tool # noqa: role-name[path]
     - role: ../roles/host_baseline # noqa: role-name[path]
+    - role: ../roles/host_look # noqa: role-name[path]
     - role: ../roles/egress_nat # noqa: role-name[path]
     - role: ../roles/ci_login # noqa: role-name[path]
     - role: ../roles/deploy_verifier # noqa: role-name[path]

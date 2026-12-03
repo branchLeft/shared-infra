@@ -567,6 +567,7 @@ class NoGithubFetchTest(unittest.TestCase):
                 "demo1_build",
                 "demo1_egress_spool",
                 "spool_path_account",
+                "host_look",
                 "host_tls_identity",
                 "node_exporter_public",
                 "export_bundler",
