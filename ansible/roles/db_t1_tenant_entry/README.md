@@ -203,9 +203,10 @@ every later task is not gated on anything that does not yet exist.
   created first, marked with an attribute that says this program made it, then the grant, then the
   database. A stop before the database leaves a marked account with no database. A delivery failure
   (the client went away after the statements ran, the exit is 5 with `reason=undelivered`) leaves a
-  marked account and an empty database. A retry finds either and re-keys it: `ALTER USER` sets a
-  new password (the first was never held), every open session of the account is ended, and the
-  grant and the database are completed. The new password is printed only after no session is left.
+  marked account and an empty database. A retry finds either and re-keys it: the account is locked
+  (`ACCOUNT LOCK`), every open session of it is ended, then one `ALTER USER` sets a new password
+  (the first was never held) and unlocks it, and the grant and the database are completed. The new
+  password is printed only after no session is left.
   A database with no account is never left by this program, so it is always refused as `exists`.
   The program does not roll back, because a rollback that dropped an object it did not make would
   be worse. The marker needs MySQL 8.0.21 or later; on an older server the first statement is
@@ -221,12 +222,17 @@ every later task is not gated on anything that does not yet exist.
   re-keyed and its sessions ended, and nothing is deleted.
 - **Open sessions are ended, and proven ended.** `ALTER USER` does not close a session that is
   already open, and a departed tenant's app, or one that dropped its own database, could still be
-  connected when its name is made again. After the new password is set, no new session can open
-  under the old one; the program lists the account's sessions from
+  connected when its name is made again. Such a session can also set its own account's password,
+  which needs no privilege. So the account is locked first: a locked account takes no new
+  connection under any password. The program then lists the account's sessions from
   `information_schema.PROCESSLIST`, issues `KILL CONNECTION` for each id (read from the server and
   matched to digits only), and lists again, up to three times. A session still listed after that
-  refuses the request (`sessions-open`, exit 5) and prints nothing; the next request tries again.
-  `PROCESSLIST` and the `ATTRIBUTE` syntax are first run against the real server on the host.
+  refuses the request (`sessions-open`, exit 5), leaves the account locked and prints nothing; the
+  next request tries again. Only once the list is empty does one `ALTER USER … ACCOUNT UNLOCK` set
+  the new password, so it is the last password set and the one printed. A stop between the lock and
+  that statement leaves a locked marked account, which the next request re-keys and unlocks.
+  `PROCESSLIST`, `ACCOUNT LOCK` and the `ATTRIBUTE` syntax are first run against the real server
+  on the host.
 - **The account's host part is a decision still open.** `10.20.1.201` assumes the application host
   connects over the private network. If the tunnel makes connections arrive from the loopback
   address instead, the account must be made for that address; change the constant and its test in

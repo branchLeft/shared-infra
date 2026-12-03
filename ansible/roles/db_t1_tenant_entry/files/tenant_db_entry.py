@@ -13,7 +13,8 @@ the password to standard output once, the delivery channel, never to a file, jou
 
 An account the program did not make is refused, and so is any database that holds a table,
 routine or event. A marked account with no database or an empty one is a stopped or undelivered
-request: a retry sets a new password, ends the account's open sessions, and completes the rest.
+request: a retry locks the account, ends its open sessions, then sets a new password and unlocks
+it in one statement, and completes the rest.
 The root value is not read here: the container's own client takes it from its environment.
 
 Standard error carries one line, `branchleft-tenant-db-entry: <outcome> reason=<code>`, built from
@@ -234,16 +235,28 @@ def create_statements(database: str, password: str) -> str:
     )
 
 
-def rekey_statement(database: str, password: str) -> str:
-    """The statement that sets a new password on a marked account, because the first was never held.
+def lock_statement(database: str) -> str:
+    """The statement that locks a marked account before its sessions are ended.
 
-    The account keeps its marker. Sessions open under the old password are ended after it.
+    A locked account takes no new connection under any password, so a session ended after this
+    cannot come back, and a password a session set on its own account is never usable again.
+    """
+    # `database` is a validated tenant name, never request text.
+    return f"ALTER USER '{database}'@'{TENANT_USER_HOST}' ACCOUNT LOCK;\n"
+
+
+def rekey_statement(database: str, password: str) -> str:
+    """The statement that sets a new password on a locked marked account and unlocks it, in one.
+
+    It runs only once no session of the account is left, so the password it sets is the last one
+    set and the one printed: a session that changed its own password earlier has no say in it. The
+    account keeps its marker.
     """
     account = f"'{database}'@'{TENANT_USER_HOST}'"
     # `database` is a validated tenant name and `password` a generated URL-safe token.
     return (  # noqa: S608
         f"ALTER USER {account} IDENTIFIED BY '{password}' "
-        f"WITH MAX_USER_CONNECTIONS {MAX_USER_CONNECTIONS};\n"
+        f"WITH MAX_USER_CONNECTIONS {MAX_USER_CONNECTIONS} ACCOUNT UNLOCK;\n"
     )
 
 
@@ -333,9 +346,9 @@ def run_sql(run: Runner, container: str, statements: str) -> str:
 def end_sessions(run: Runner, container: str, database: str) -> None:
     """End every open session of the account, and read the list again to prove none is left.
 
-    The account's password was just changed, so no new session can open under the old one. A kill
-    that fails is not an error by itself, because the session may have closed since it was listed;
-    only a session still listed after the last attempt is.
+    The account was just locked, so no session can open again while this runs. A kill that fails
+    is not an error by itself, because the session may have closed since it was listed; only a
+    session still listed after the last attempt is.
 
     Raises:
         RefusalError: a session is still open after every attempt, or the list is not plain ids.
@@ -365,8 +378,9 @@ def create_tenant_database(
     """Make one tenant's database: create it when the name is free, complete it when this program
     left a marked account with no database or an empty one, and refuse anything else.
 
-    A completed account gets a new password and loses its open sessions before anything else is
-    done, so nothing that held the old password is connected when the new one is printed.
+    A completed account is locked, loses its open sessions, and only then gets a new password and
+    is unlocked, so nothing that held an old password is connected or can connect when the new one
+    is printed, and no session can have set a password of its own after the printed one.
 
     Raises:
         RefusalError: the container is not found, the name exists, a statement failed, or a
@@ -382,8 +396,9 @@ def create_tenant_database(
         run_sql(run, container, create_statements(database, password))
         outcome = "created"
     else:
-        run_sql(run, container, rekey_statement(database, password))
+        run_sql(run, container, lock_statement(database))
         end_sessions(run, container, database)
+        run_sql(run, container, rekey_statement(database, password))
         run_sql(
             run,
             container,

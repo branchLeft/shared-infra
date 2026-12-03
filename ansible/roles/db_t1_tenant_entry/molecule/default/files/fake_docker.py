@@ -67,6 +67,16 @@ def main(argv: list[str]) -> int:
         database = re.search(r"CREATE DATABASE `([a-z0-9_]+)`", statements)
         account = re.search(r"CREATE USER '([a-z0-9_]+)'@'([0-9.]+)'", statements)
         finish = re.search(r"ALTER USER '([a-z0-9_]+)'@'([0-9.]+)'", statements)
+        if (
+            finish is not None
+            and statements.strip().endswith(" ACCOUNT LOCK;")
+            and "IDENTIFIED" not in statements
+        ):
+            # The lock before a re-key: the account must be there; it changes nothing recorded.
+            if finish.group(1) not in state["users"]:
+                sys.stderr.write("ERROR 1396: no such account\n")
+                return 1
+            return 0
         if finish is not None and database is None and "GRANT" not in statements:
             # A re-key: the marked account is there, and the new password is all that changes.
             if finish.group(1) not in state["users"]:

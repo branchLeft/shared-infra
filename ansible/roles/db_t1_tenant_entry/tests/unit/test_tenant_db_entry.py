@@ -27,6 +27,8 @@ from tenant_db_entry import RefusalError
 CONTAINER = "a1" * 32
 PASSWORD = "PASSWORD_FROM_THE_TEST_FACTORY_0123456789"  # noqa: S105 - a stand-in, not a secret
 SERVER_TEXT = "SERVER_ERROR_TEXT_THAT_MUST_NOT_BE_RELAYED"
+# The password a hostile open session sets on its own account, which needs no privilege.
+HOSTILE_PASSWORD = "HOSTILE_PASSWORD_A_SESSION_SET_ON_ITSELF_00"  # noqa: S105 - a stand-in
 
 
 def _process(
@@ -50,6 +52,10 @@ class FakeRuntime:
         self.databases: set[str] = set()
         self.objects: dict[str, int] = {}  # database name -> tables, routines and events in it
         self.sessions: dict[str, list[int]] = {}  # account name -> ids of its open sessions
+        self.locked: set[str] = set()  # accounts that take no new connection
+        # Open sessions that, while connected, set their own account's password to one they know,
+        # and that connect again under it when ended, unless the account is locked.
+        self.hostile_sessions = False
         self.stubborn_sessions = False  # a kill is accepted and the session stays
         self.kill_fails = False  # every kill is refused, as for a session that closed meanwhile
         self.fail_on_exec: int | None = None  # the exec call (counted from 0) that fails outright
@@ -80,7 +86,10 @@ class FakeRuntime:
             statements,
         )
         if listing is not None:
-            return _process("".join(f"{i}\n" for i in self.sessions.get(listing.group(1), [])))
+            name = listing.group(1)
+            if self.hostile_sessions and self.sessions.get(name):
+                self.passwords[name] = HOSTILE_PASSWORD
+            return _process("".join(f"{i}\n" for i in self.sessions.get(name, [])))
         query = re.search(
             r"WHERE User = '([a-z0-9_]+)'.*HOST = '([0-9.]+)'.*SCHEMA_NAME = '([a-z0-9_]+)'",
             statements,
@@ -117,12 +126,20 @@ class FakeRuntime:
                 self.marked[match.group(1)] = match.group(2)
             return False
         if statement.startswith("ALTER USER "):
+            lock = re.fullmatch(r"ALTER USER '([a-z0-9_]+)'@'[0-9.]+' ACCOUNT LOCK", statement)
+            if lock is not None:
+                if lock.group(1) not in self.users:
+                    return True
+                self.locked.add(lock.group(1))
+                return False
             match = re.match(
                 r"ALTER USER '([a-z0-9_]+)'@'[0-9.]+' IDENTIFIED BY '([^']*)'", statement
             )
             if match is None or match.group(1) not in self.users:
                 return True
             self.passwords[match.group(1)] = match.group(2)
+            if statement.endswith(" ACCOUNT UNLOCK"):
+                self.locked.discard(match.group(1))
             return False
         if statement.startswith("CREATE DATABASE "):
             match = re.match(r"CREATE DATABASE `([a-z0-9_]+)`", statement)
@@ -135,9 +152,11 @@ class FakeRuntime:
         if statement.startswith("KILL CONNECTION "):
             target = int(statement.removeprefix("KILL CONNECTION "))
             if not self.stubborn_sessions:
-                for ids in self.sessions.values():
+                for name, ids in self.sessions.items():
                     if target in ids:
                         ids.remove(target)
+                        if self.hostile_sessions and name not in self.locked:
+                            ids.append(target + 1000)  # back in, under the password it knows
             return self.kill_fails
         raise AssertionError(f"statements the stand-in does not know: {statement}")
 
@@ -357,11 +376,17 @@ class StatementTests(unittest.TestCase):
         self.assertLess(sql.index("CREATE USER"), sql.index("CREATE DATABASE"))
         self.assertLess(sql.index("GRANT"), sql.index("CREATE DATABASE"))
 
-    def test_rekeying_is_one_alter_that_keeps_the_marker_and_the_connection_limit(self) -> None:
+    def test_rekeying_is_one_alter_that_keeps_the_marker_and_the_limit_and_unlocks(self) -> None:
         self.assertEqual(
             entry.rekey_statement("ghost_blog", "NEW"),
             "ALTER USER 'ghost_blog'@'10.20.1.201' IDENTIFIED BY 'NEW' "
-            "WITH MAX_USER_CONNECTIONS 10;\n",
+            "WITH MAX_USER_CONNECTIONS 10 ACCOUNT UNLOCK;\n",
+        )
+
+    def test_the_lock_is_one_alter_on_the_one_account_with_no_password(self) -> None:
+        self.assertEqual(
+            entry.lock_statement("ghost_blog"),
+            "ALTER USER 'ghost_blog'@'10.20.1.201' ACCOUNT LOCK;\n",
         )
 
     def test_completing_is_the_same_grant_then_the_database_only_when_there_is_none(self) -> None:
@@ -683,11 +708,49 @@ class RekeyTests(unittest.TestCase):
                 sent = runtime.sql_sent()
                 kills = [sql for sql in sent if sql.startswith("KILL CONNECTION")]
                 self.assertEqual(sorted(kills), [f"KILL CONNECTION {i};\n" for i in (11, 12, 13)])
-                alter = next(i for i, sql in enumerate(sent) if "ALTER USER" in sql)
+                lock = next(i for i, sql in enumerate(sent) if "ACCOUNT LOCK" in sql)
                 first_kill = next(i for i, sql in enumerate(sent) if sql.startswith("KILL"))
+                last_list = max(i for i, sql in enumerate(sent) if "PROCESSLIST" in sql)
+                alter = next(i for i, sql in enumerate(sent) if "IDENTIFIED BY" in sql)
                 grant = next(i for i, sql in enumerate(sent) if "GRANT" in sql)
-                self.assertLess(alter, first_kill)
-                self.assertLess(first_kill, grant)
+                self.assertLess(lock, first_kill)
+                self.assertLess(last_list, alter)
+                self.assertLess(alter, grant)
+                self.assertEqual(runtime.locked, set())
+
+    def test_a_session_that_sets_its_own_password_and_comes_back_is_shut_out_by_the_lock(
+        self,
+    ) -> None:
+        # Without the lock, the session sets a password it knows and reconnects under it once
+        # ended, so either the sessions never end or the printed password is not the live one.
+        for with_database in (False, True):
+            with self.subTest(with_database=with_database):
+                runtime = FakeRuntime()
+                runtime.marked_empty_tenant(with_database=with_database)
+                runtime.sessions["ghost_blog"] = [11]
+                runtime.hostile_sessions = True
+                result = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+                self.assertEqual(result.status, entry.EXIT_CREATED, result.stderr)
+                self.assertIn(f"password={RETRY_PASSWORD}", result.stdout.splitlines())
+                self.assertEqual(runtime.passwords["ghost_blog"], RETRY_PASSWORD)
+                self.assertEqual(runtime.sessions["ghost_blog"], [])
+                self.assertEqual(runtime.locked, set())
+
+    def test_a_lock_the_server_refuses_fails_closed_and_changes_nothing(self) -> None:
+        runtime = FakeRuntime()
+        runtime.marked_empty_tenant(with_database=True)
+        runtime.sessions["ghost_blog"] = [11]
+        runtime.fail_on_exec = 1  # the lock
+        result = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertEqual(result.status, entry.EXIT_FAILED)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "branchleft-tenant-db-entry: refused reason=sql-failed\n")
+        self.assertEqual(runtime.passwords["ghost_blog"], "THE_PASSWORD_NOBODY_HOLDS")
+        self.assertEqual(runtime.sessions["ghost_blog"], [11])
+        self.assertEqual(
+            [sql for sql in runtime.sql_sent() if "KILL" in sql or "IDENTIFIED BY" in sql], []
+        )
+        self.assertNotIn(SERVER_TEXT, result.stderr + "\n".join(result.log))
 
     def test_only_the_accounts_own_sessions_are_ended(self) -> None:
         runtime = FakeRuntime()
@@ -761,7 +824,7 @@ class RekeyTests(unittest.TestCase):
         serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
         self.assertEqual(
             [RETRY_PASSWORD in sql for sql in runtime.sql_sent()],
-            [False, True, False, False, False, False],
+            [False, False, False, False, False, True, False],
         )
         for argv, _stdin in runtime.calls:
             self.assertFalse(any(RETRY_PASSWORD in argument for argument in argv), argv)
@@ -770,9 +833,10 @@ class RekeyTests(unittest.TestCase):
         self,
     ) -> None:
         for with_database in (False, True):
-            # Calls: 0 the question, 1 the new password, 2 the session list, 3 the kill, 4 the list
-            # again, 5 the grant and database. A failed kill (3) is tolerated and has its own test.
-            for stop in (1, 2, 4, 5):
+            # Calls: 0 the question, 1 the lock, 2 the session list, 3 the kill, 4 the list again,
+            # 5 the new password and unlock, 6 the grant and database. A failed kill (3) is
+            # tolerated and has its own test.
+            for stop in (1, 2, 4, 5, 6):
                 with self.subTest(with_database=with_database, failed_call=stop):
                     runtime = FakeRuntime()
                     runtime.marked_empty_tenant(with_database=with_database)
@@ -787,6 +851,7 @@ class RekeyTests(unittest.TestCase):
                     self.assertEqual(runtime.databases, {"ghost_blog"})
                     self.assertEqual(runtime.passwords["ghost_blog"], RETRY_PASSWORD)
                     self.assertEqual(runtime.sessions["ghost_blog"], [])
+                    self.assertEqual(runtime.locked, set())
                     self.assertNotIn(PASSWORD, second.stdout)
 
     def test_a_marked_account_at_another_host_with_an_empty_database_is_refused(self) -> None:
