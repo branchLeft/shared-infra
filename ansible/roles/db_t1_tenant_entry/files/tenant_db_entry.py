@@ -8,10 +8,8 @@ rule. Anything else is refused before the database is contacted.
 
 For a valid, free name the program makes one account that may connect only from the application
 host, carrying a marker that says this program made it, then one grant on the database name alone,
-then the database `ghost_NAME` last. The account comes first so that a stop part way never leaves a
-database with no account, which nothing could clear but a hand drop. It writes the generated
-password to standard output once, which is the delivery channel, and never to a file, the journal
-or an argument.
+then the database `ghost_NAME` last, so a stop never leaves a database with no account. It writes
+the password to standard output once, the delivery channel, never to a file, journal or argument.
 
 A name whose database exists is refused, and so is an account the program did not make. A marked
 account at the application host with no database is a half-made tenant from a stopped request: a
