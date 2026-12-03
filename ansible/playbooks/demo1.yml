@@ -17,8 +17,10 @@
 # anything is written. Its inputs
 # are role defaults, because a playbook entry carries no variables (R2). Its Node runtime is
 # fetched from nodejs.org, pinned by its sha256: the one download the no-fetch test above lets
-# through. That test holds the roles' text to this one host; it does not read or set the host's
-# own egress rules, which nothing in this repository enforces.
+# through. That test holds the roles' text to this one host; it does not read the host's own
+# firewall. demo1_egress_spool refuses the host's own outbound to GitHub and its registry (a chain
+# in OUTPUT, README "The host's outbound to GitHub"); the rest of the host's egress is not
+# restricted by this repository.
 
 # host_baseline is not applied here. The egress role needs Docker's DOCKER-USER
 # chain and refuses the host, by name, when Docker is not running; the host's
@@ -40,6 +42,11 @@
 # private network with the monitoring host. The role waits, changing nothing, until the owner has
 # placed the CA, certificate and key files (roles/node_exporter_public/README.md).
 #
+# export_bundler is last of all. It carries the pinned export bundler that a demo's promotion runs
+# (a root-only copy under /root/export-bundler, no fetch) and, once the owner has seeded ops1's public
+# key as the host input export_bundler_controller_key, the one restricted account that key logs in as.
+# It refuses a Docker older than 28 only when that key is seeded, and it is last so that refusal holds
+# nothing else back.
 # The roles have no secret and no required input. The variables files are the shared pull values,
 # the host's trust file, which holds the signer list and nothing else, and the owner's public
 # certificate value. The inventory has no entry for the host: a playbook and its trust file enrol it.
@@ -69,5 +76,7 @@
     - role: ../roles/demo1_build # noqa: role-name[path]
     - role: ../roles/demo1_egress_spool # noqa: role-name[path]
     - role: ../roles/spool_path_account # noqa: role-name[path]
+    - role: ../roles/host_look # noqa: role-name[path]
     - role: ../roles/host_tls_identity # noqa: role-name[path]
     - role: ../roles/node_exporter_public # noqa: role-name[path]
+    - role: ../roles/export_bundler # noqa: role-name[path]

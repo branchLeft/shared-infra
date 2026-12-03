@@ -114,6 +114,12 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "demo-host/provision and never committed as a Compose file at all, so "
         "there is no file here for any static check to read."
     ),
+    "warmup-controller": (
+        "branchLeft/shared-infra's ansible/roles/warmup_controller installs a "
+        "systemd service and timer on ops1 under their own account. It is not a "
+        "Compose stack, no Compose file for it is committed, and so there is no "
+        "health signal for this contract to read."
+    ),
     "demo-0-a": (
         "One named instance of the same demo family, slot 0 colour a, which the "
         "ansible/roles/demo1_build role's test watches by path. Provisioned by "

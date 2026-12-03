@@ -63,7 +63,8 @@ Usage:
                             [--require-migrated] [--json]
 
 `--root` is the multi-repo workspace directory containing `shared-infra`,
-`website`, `ghost-platform` and the tenant repos.
+`website` and `ghost-platform`, and `ghost-tenant-blog` until the blog moves to
+the tenant ring.
 
 ## Attestations versus files
 

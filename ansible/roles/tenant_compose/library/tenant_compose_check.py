@@ -479,6 +479,37 @@ def _compose_refusals(params: Params, document: object) -> list[str]:
     refusals.extend(_volume_refusals(document.get("volumes")))
     if params.profile == SPOOL:
         refusals.extend(_spool_refusals(document, services))
+    if params.profile == TENANT:
+        refusals.extend(_one_colour_refusals(services))
+    return refusals
+
+
+def _one_colour_refusals(services: Mapping[object, object]) -> list[str]:
+    """Return the rule that a tenant runs one Ghost colour at a time (Mode A).
+
+    Two Ghosts on one database both resume an interrupted send and both poll for welcome mail,
+    and the stack's unit starts every service in the file. A name proves nothing, so the count is
+    by what a service is: the verdict host end is the one service that mounts the slot's verdict
+    volume writable, and every other service runs Ghost (each must be on the pin variable, which
+    the service rules already hold). More than one Ghost, or more than one host end, is refused
+    whatever the services are called.
+    """
+    ghosts: list[str] = []
+    host_ends: list[str] = []
+    for name, service in services.items():
+        writes = isinstance(service, Mapping) and any(
+            not read_only for _, read_only in _verdict_mounts(service)
+        )
+        (host_ends if writes else ghosts).append(str(name))
+    refusals: list[str] = []
+    if len(ghosts) > 1:
+        names = ", ".join(sorted(ghosts))
+        refusals.append(
+            f"compose runs more than one Ghost service ({names}); a tenant runs one colour"
+        )
+    if len(host_ends) > 1:
+        names = ", ".join(sorted(host_ends))
+        refusals.append(f"compose has more than one verdict host end ({names})")
     return refusals
 
 

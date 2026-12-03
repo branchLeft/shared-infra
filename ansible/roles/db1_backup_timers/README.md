@@ -72,8 +72,12 @@ because the unit files fix the paths they run.
   fetched over the network from raw.githubusercontent.com at the pinned commit, so
   the container needs that network. The verify play checks each program against its
   pinned digest, and each unit byte for byte against the role's own copy. The verify
-  play reads no clock: each timer must be loaded, enabled, active, with `Result=success`,
-  and trigger its own service. `prepare.yml` installs a placeholder for the shared
+  play first waits until the binlog-ship timer has fired once (its
+  `LastTriggerUSecMonotonic` is above 0, at most ten minutes), so a run that reaches
+  verify before the five-minute mark is held past it: the run that proves the timer
+  survives its first elapse is every run, not a slow one. Its assertions then read no
+  clock: each timer must be loaded, enabled, active, with `Result=success`, and
+  trigger its own service. `prepare.yml` installs a placeholder for the shared
   Compose unit template, because without a unit of that name systemd cannot queue the
   binlog-ship service when its timer first elapses (five minutes after boot) and the
   timer fails with `Result=resources`, which made a run longer than five minutes fail

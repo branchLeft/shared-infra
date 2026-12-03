@@ -85,6 +85,10 @@ APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # NAME@sha256: and 64 hex digits is the role's pattern (control_plane_image_pattern), which
 # test_step_allowlist.py reads by name.
 CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
+# The owner's switch for the provisioning API on ops1. It is a bool the control_plane role
+# turns into the API's scale: absent or false keeps the API at scale 0. The role holds its default
+# (false), so only the type is read here. It is optional, since the role's default is the off state.
+CONTROL_PLANE_PROVISIONING_KEY = "control_plane_provisioning_enabled"
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -135,18 +139,19 @@ MAIL_COLLECTOR_KEYS = (
 )
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
-    "ops1": frozenset((CONTROL_PLANE_IMAGE_KEY,)) | MAIL_COLLECTOR_KEYS,
+    "ops1": frozenset((CONTROL_PLANE_IMAGE_KEY, CONTROL_PLANE_PROVISIONING_KEY))
+    | MAIL_COLLECTOR_KEYS,
     **{host: SPOOL_JUMP_VARS for host in SPOOL_JUMP_HOSTS},
 }
 # The eight inputs of the provisioning_controller_host role. Each is public text that is empty
 # until the owner sets it; the role holds the shapes (its vars/main.yml patterns), so only the type
-# is read here.
+# is read here. The two jump account names are not among them: they are host inputs (the host_inputs
+# row of ops1, names held out of the repository), so an owner_vars file that holds one is refused as
+# an unknown key.
 PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
     (
         "provisioning_controller_host_bundle_sha256",
         "provisioning_controller_host_bundle_url",
-        "provisioning_controller_host_edge1_jump_user",
-        "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_edge1_host_key",
         "provisioning_controller_host_edget_host_key",
         "provisioning_controller_host_app_t1_host_key",
@@ -155,7 +160,14 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
 )
 _BASE_OWNER_KEYS = {
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS,
-    "ops1": frozenset(("pull_trigger_steps", APPS_IMAGE_KEY, CONTROL_PLANE_IMAGE_KEY))
+    "ops1": frozenset(
+        (
+            "pull_trigger_steps",
+            APPS_IMAGE_KEY,
+            CONTROL_PLANE_IMAGE_KEY,
+            CONTROL_PLANE_PROVISIONING_KEY,
+        )
+    )
     | STEP_LOGIN_VARS
     | RING_CONTROLLER_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
@@ -1055,6 +1067,11 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{APPS_IMAGE_KEY} must be text")
     if CONTROL_PLANE_IMAGE_KEY in doc and not isinstance(doc[CONTROL_PLANE_IMAGE_KEY], str):
         problems.append(f"{CONTROL_PLANE_IMAGE_KEY} must be text")
+    # A bool is an int in Python, but the role reads this one as a switch: only true or false.
+    if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
+        doc[CONTROL_PLANE_PROVISIONING_KEY], bool
+    ):
+        problems.append(f"{CONTROL_PLANE_PROVISIONING_KEY} must be a bool")
     problems.extend(
         f"{key} must be text"
         for key in sorted(RING_CONTROLLER_TEXT_KEYS | PROVISIONING_CONTROLLER_TEXT_KEYS)

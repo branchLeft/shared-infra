@@ -1,7 +1,8 @@
 # demo1_egress_spool
 
-This role gives the demo host (demo1) two things the demo cannot run safely without: a firewall
-policy that stops every demo container opening a connection of its own, and the one mail spool
+This role gives the demo host (demo1) three things the demo cannot run safely without: a firewall
+policy that stops every demo container opening a connection of its own, a refusal of the host's
+own outbound traffic to GitHub and its container registry, and the one mail spool
 that holds the mail the demo sites try to send. It installs the policy from the files that
 `branchLeft/ghost-platform` publishes for it, places the spool's Compose file, starts the spool,
 and then reads the firewall and the running container back from the host and refuses to finish
@@ -35,7 +36,10 @@ In this order, and it stops at the first refusal:
    unit, and runs the program again only when either file changed, or when an earlier run left
    an apply unconfirmed. Before it runs the program it arms the revert timer (below). Then reads
    the loaded rules back, in both families (the table below says what is asserted).
-4. **The spool.** Checks the drain token file, copies the Compose file and places the override
+4. **The host's own outbound.** Installs the host deny program, its unit and its timer, loads
+   the chain when a file changed or the live chain is not whole, and reads it back (see
+   "The host's outbound to GitHub", below).
+5. **The spool.** Checks the drain token file, copies the Compose file and places the override
    that takes the image from the pin file and sets `pull_policy: never`, checks their posture,
    creates the image pin file once, **checks that the image the pin file names is already on the
    host and that docker lists the pinned digest for it** (`_image.yml`; an image that arrived
@@ -43,7 +47,7 @@ In this order, and it stops at the first refusal:
    `_image_carry.yml`, only if its own id is the pinned digest), creates the queue volume and gives it to the spool's account, orders the
    spool's unit after the egress unit with a drop-in, enables and starts the spool's unit. Then
    reads the running container back, and its image against the pin file.
-5. **The confirm.** The last task. It saves the table now loaded as the last known-good one, stops
+6. **The confirm.** The last task. It saves the table now loaded as the last known-good one, stops
    the revert timer and clears the record of an unconfirmed apply (below).
 
 The role makes no request to the network. The host has no route to GitHub or to the container
@@ -68,8 +72,8 @@ What it does **not** do, each on purpose:
   missing.
 - It does not install Docker (`host_baseline` does, and `ansible/playbooks/demo1.yml` does not
   apply that role: demo1's baseline is its own step), create `/etc/branchleft` or `/opt/branchleft`,
-  open a port, add a firewall rule of its own, or reboot the host. The only rules on the host are
-  the ones the pinned egress program builds.
+  open a port or reboot the host. The only rules on the host are the ones the pinned egress program
+  builds and the one chain of the host deny program (below).
 - It does not apply `egress_nat`. The demo containers must not reach the network, and a NAT rule
   would give them a way. `ansible/checks/test_demo1_egress_spool_agree.py` holds that
   `ansible/playbooks/demo1.yml` never lists it.
@@ -80,6 +84,51 @@ This role is the only pin of the egress program and its unit in this repository.
 does not pin or install either of them (its README marks the program as not a role step), and
 the agree test fails if `demo1_build` ever names them. There is therefore nothing to keep in step
 with another role: to bump them, change the pin below and nothing else.
+
+### The host's outbound to GitHub
+
+The pinned egress program denies the demo containers any connection they open and leaves the host
+its own egress. The host has no registry credential and needs no registry: its commit arrives by
+push and its images by the broker's signed load. A live read on 30 Nov found the
+host's own route to `ghcr.io` and `raw.githubusercontent.com` open all the same, so this role
+closes it.
+
+`files/demo_host_deny.py`, installed as `/usr/local/sbin/branchleft-demo-host-deny` (`root:root`
+`0755`, standard library only), keeps one chain, `BRANCHLEFT-DEMO-HOST-DENY`, in the filter table
+of both families, with one `REJECT` rule per destination, and keeps one jump to it as the first
+rule of `OUTPUT`. A connection to a refused destination fails at once (curl reports `000`). The
+destinations are the blocks GitHub itself owns (`140.82.112.0/20`, `143.55.64.0/20`,
+`185.199.108.0/22`, `192.30.252.0/22`, `2606:50c0::/32`, `2a0a:a440::/29`, from the `web`, `api`
+and `git` lists of `api.github.com/meta`) and every global address that `ghcr.io`, `github.com`,
+`api.github.com`, `codeload.github.com`, `uploads.github.com`, `raw.githubusercontent.com`,
+`objects.githubusercontent.com`, `pkg-containers.githubusercontent.com` and
+`release-assets.githubusercontent.com` resolve to when it runs. A lookup that fails leaves the
+static blocks in force; an address that is not globally routable is never refused, so a name
+pointed at a loopback or a private address cannot cut the host off from itself.
+
+- **Targeted, not default-deny.** What the host legitimately reaches is named by host, not by
+  address: Debian mirrors and the PyPI files host sit behind CDNs, `nodejs.org` is fetched once by
+  `broker_deploy`, and nothing in this repository resolves such names into a firewall set. An
+  address allowlist would cut package installs the first time a CDN moved. DNS, NTP, those hosts,
+  SSH from the owner's route, the broker's inbound traffic and the exporter are untouched: none of
+  them is in the list. A default-deny allowlist needs a name-aware set that refreshes, which is a
+  separate piece of work.
+- **Boot and refresh.** `branchleft-demo-host-deny.service` (oneshot, after `network-online.target`)
+  loads it at boot, and `branchleft-demo-host-deny.timer` loads it again five minutes after boot and
+  an hour after each run, so an address GitHub moves a name to is refused within the hour. No saved
+  ruleset is written.
+- **Load and read-back.** The role runs `load` when a file changed or `check` finds the live chain
+  not whole, then runs `check`, which exits non-zero, naming each problem, unless both families
+  hold a `REJECT` for every static block and no other kind of rule, and `OUTPUT`'s first rule is
+  the jump. Resolved addresses are not part of the check: DNS moves them.
+- **Containers.** Forwarded traffic is the pinned program's: a container is refused every
+  connection it opens, GitHub included. The host deny chain is on `OUTPUT`, which a container's
+  packets do not pass.
+- **Not covered by the revert timer.** The chain refuses only GitHub's destinations, so it cannot
+  cut the owner's route, the broker or the spool's drain, and it is not part of the known-good
+  table the timer restores.
+- **The check on the host.** After the apply, `curl -s -o /dev/null -w '%{http_code}' https://ghcr.io/v2/`
+  and the same for `https://raw.githubusercontent.com/` return `000` on demo1.
 
 ### The revert timer
 
@@ -174,7 +223,7 @@ the networks, the patterns). A caller cannot override them.
 ### The pin
 
 The files are copies of the ones in `branchLeft/ghost-platform` at commit
-`c23ffbd4609e37a55cb9a49cf907cda3de3c84d2`, carried under `files/ghost-platform` at the paths they
+`7237c6609f2e567076075959d0f82cc05f28db65`, carried under `files/ghost-platform` at the paths they
 have there. The Compose file is the committed golden of the renderer in that repository, so the
 image digest, the networks and the one published port are written there and nowhere else here.
 Each file is held to its sha256 on the machine that runs the role before anything is written, so a
@@ -228,6 +277,9 @@ text it reads for the same reason.
   `root:root` `0644`. The unit is enabled for boot, and active.
 - The rules the program builds: the two policy chains in both families, the jump in
   `DOCKER-USER` and the jumps in `INPUT`. The role itself writes no rule.
+- `/usr/local/sbin/branchleft-demo-host-deny`: `root:root` `0755`. `/etc/systemd/system/branchleft-demo-host-deny.service`
+  and `.timer`: `root:root` `0644`. The unit is enabled for boot; the timer is enabled and active.
+  The chain `BRANCHLEFT-DEMO-HOST-DENY` in both families and the first jump in `OUTPUT`.
 - `/usr/local/sbin/branchleft-demo-egress-revert`: `root:root` `0755`, the revert program.
   `/var/lib/branchleft-demo-egress-revert/`: `root:root` `0700`, holding the lock, the record of
   an unconfirmed apply and the last known-good table of each family. While an apply is
@@ -255,7 +307,7 @@ source: a bump written to the pin file would change nothing that runs. The role 
 over the literal. The literal is then only the first value: the role writes it into the pin file
 once, with `force: false`, so a later converge never puts the golden's image back over a bump the
 wrapper made. The read-back holds three things together: the pin file is exactly one line,
-`IMAGE=<name>@sha256:<64 hex digits>`; the override is exactly the text the role writes (lists such
+`IMAGE=<name>[:<tag>]@sha256:<64 hex digits>`; the override is exactly the text the role writes (lists such
 as `ports` and `networks` add up when Compose merges, so an override that said more could publish a
 port); and the running container's image (`docker inspect`, `Config.Image`) equals the one in the
 pin file. A container left on the old image after a bump, or started without the override, is
@@ -304,6 +356,8 @@ hand), from the role's directory,
 cd ansible/roles/demo1_egress_spool && PYTHONPATH=files python3 -m unittest discover -b -s tests/unit
 ```
 
+(`test_demo_host_deny.py` there runs the host deny program against a fake table.)
+
 the agree test and the contract tests,
 
 ```text
@@ -323,7 +377,11 @@ on any change.
 and the first rule with `-L`, each file's owner and mode, the token file unchanged, the bumped
 pin file untouched, the Compose file carrying the golden's image and port, the volume owned by
 31000, one listener on `127.0.0.1`, a `401` from the drain endpoint, and in the stand-in's call
-log the volume made once, the spool started once and never taken down.
+log the volume made once, the spool started once and never taken down. It also reads the host
+deny chain with `iptables -C` (the jump in both families, each static block refused), asserts the
+jump is rule 1 of `OUTPUT`, asks systemd about the unit and timer, and connects to an address inside
+a refused block (the host's own kernel must answer "refused") and to one outside every block (which
+must not be refused).
 
 ### What `revert` proves
 

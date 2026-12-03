@@ -25,6 +25,7 @@
     min_available_memory_fresh_mib: '{{ control_plane_min_available_memory_fresh_mib }}'
     min_available_memory_running_mib: '{{ control_plane_min_available_memory_running_mib }}'
     min_free_disk_mib: '{{ control_plane_min_free_disk_mib }}'
+    allow_unhealthy_nextcloud: '{{ control_plane_allow_unhealthy_nextcloud | bool }}'
   register: control_plane_preflight_before
   when: control_plane_preflight_reads_host | ansible.builtin.bool
 
@@ -207,35 +208,10 @@
 
 # ----- The provisioning API, settled before anything is written -----
 # Enabling it points the portal and the console at a service that must start with the stack, so
-# the run stops here, with nothing written, if what it needs is not there. The files are the
-# owner's: the role refuses without them and never makes, reads or prints one. The image must be
-# given because the one the stack runs now may predate the service, and a service that cannot
-# start fails the whole stack's start. Off, none of this runs.
-- name: Look at the provisioning API's input files before anything is written
-  ansible.builtin.stat:
-    path: '{{ item.path }}'
-    get_checksum: false
-  loop: '{{ control_plane_provisioning_input_files }}'
-  register: control_plane_provisioning_input_stats
-  loop_control:
-    label: '{{ item.path }}'
-  when: control_plane_provisioning_enabled | ansible.builtin.bool
-
-- name: Refuse enabling the provisioning API while an input file is absent or empty
-  ansible.builtin.assert:
-    that:
-      - item.stat.exists
-      - item.stat.size > 0
-    quiet: true
-    fail_msg: >-
-      control_plane[provisioning-input-missing]: control_plane_provisioning_enabled is set but
-      {{ item.item.path }} is absent or empty on this host. Nothing was written. The owner
-      places this file before enabling the API; the role never makes it.
-  loop: '{{ control_plane_provisioning_input_stats.results }}'
-  loop_control:
-    label: '{{ item.item.path }}'
-  when: control_plane_provisioning_enabled | ansible.builtin.bool
-
+# the run stops here, with nothing written, if the image that carries the service is not given:
+# the one the stack runs now may predate the service, and a service that cannot start fails the
+# whole stack's start. The owner credential and the estate tenant key are made on the host by the tasks further down, once,
+# when absent (never rewritten). Off, none of this runs.
 - name: Refuse enabling the provisioning API with no image pin given
   ansible.builtin.assert:
     that:
@@ -409,17 +385,143 @@
     group: root
     mode: '0644'
 
-# The owner places the three files; the role puts their owner, group and mode right on every run so
-# a file placed as root alone is readable by the container user and never writable. Attributes
-# only, never content. Enabled alone: a host that has not enabled the API has none to set.
+# The owner credential and the estate tenant key are service-to-service secrets that no person types or holds. The apply makes
+# each one on the host, once, when its file is absent (openssl rand -hex 32, as nextcloud_stack does
+# for its env file); a file that exists is never rewritten, so a second apply changes nothing. Every
+# task that touches a value is no_log and prints nothing. Enabled alone: a host that has not enabled
+# the API generates nothing.
+- name: Look at the owner credential before anything is written
+  ansible.builtin.stat:
+    path: /etc/branchleft/control-plane/provisioning/owner/credential
+    get_checksum: false
+  register: control_plane_provisioning_owner_stat
+  when: control_plane_provisioning_enabled | ansible.builtin.bool
+
+- name: Look at the estate tenant key before anything is written
+  ansible.builtin.stat:
+    path: /etc/branchleft/control-plane/provisioning/tenant/key
+    get_checksum: false
+  register: control_plane_provisioning_tenant_stat
+  when: control_plane_provisioning_enabled | ansible.builtin.bool
+
+- name: Generate the owner credential on the host, once, when its file is absent
+  ansible.builtin.command:
+    argv: ['openssl', 'rand', '-hex', '32']
+  register: control_plane_provisioning_owner_generated
+  changed_when: true
+  # Runs in check mode too so the write task has a value to render; check mode writes nothing.
+  check_mode: false
+  when:
+    - control_plane_provisioning_enabled | ansible.builtin.bool
+    - not control_plane_provisioning_owner_stat.stat.exists
+  no_log: true
+
+- name: Write the owner credential once, root:1000 mode 0440, never over a placed file
+  ansible.builtin.copy:
+    content: '{{ control_plane_provisioning_owner_generated.stdout }}'
+    dest: /etc/branchleft/control-plane/provisioning/owner/credential
+    owner: root
+    group: '1000'
+    mode: '0440'
+    force: false
+  when:
+    - control_plane_provisioning_enabled | ansible.builtin.bool
+    - not control_plane_provisioning_owner_stat.stat.exists
+  no_log: true
+
+# One estate tenant key, and no per-tenant value: a tenant's credential is worked out from the key
+# and the tenant's uuid (HMAC-SHA256, lower-case hex) by the portal and by the API, so a tenant that
+# signs up needs no file line, no restart and no apply. The key is 32 random bytes as 64 lower-case
+# hex characters, the length the API's start-up check requires. A key that exists is never rewritten:
+# a new one would turn every credential the portal holds into a refusal at once.
+- name: Generate the estate tenant key on the host, once, when its file is absent
+  ansible.builtin.command:
+    argv: ['openssl', 'rand', '-hex', '32']
+  register: control_plane_provisioning_tenant_key_generated
+  changed_when: true
+  check_mode: false
+  when:
+    - control_plane_provisioning_enabled | ansible.builtin.bool
+    - not control_plane_provisioning_tenant_stat.stat.exists
+  no_log: true
+
+- name: Write the estate tenant key once, root:1000 mode 0440, never over a placed file
+  ansible.builtin.copy:
+    content: '{{ control_plane_provisioning_tenant_key_generated.stdout }}'
+    dest: /etc/branchleft/control-plane/provisioning/tenant/key
+    owner: root
+    group: '1000'
+    mode: '0440'
+    force: false
+  when:
+    - control_plane_provisioning_enabled | ansible.builtin.bool
+    - not control_plane_provisioning_tenant_stat.stat.exists
+  no_log: true
+
+# The per-tenant file the key replaces. The portal is mounted the tenant directory, so a file left
+# there would sit readable by it, and no image reads it any more. It holds only values the role made
+# from chance, none of which any person holds, so nothing is lost; an image that predates the key
+# would find no file, which is why the image pin moves in the same delivery.
+- name: Remove the per-tenant credentials file the estate tenant key replaces
+  ansible.builtin.file:
+    path: /etc/branchleft/control-plane/provisioning/tenant/credentials
+    state: absent
+  when: control_plane_provisioning_enabled | ansible.builtin.bool
+
+# The credentials are made above; the role puts their owner, group and mode right on every run so a
+# file made as root alone is readable by the container user and never writable. Attributes only,
+# never content. Enabled alone: a host that has not enabled the API has none to set.
+# The stat comes first because check mode writes nothing: on a fresh host the credentials above are
+# still absent in a check run, so an absent file is skipped there, the same as the secret files
+# above. In a real run every file has been made by then, so an absent file fails here.
+- name: Look at each provisioning API input file before its owner, group and mode are set
+  ansible.builtin.stat:
+    path: '{{ item.path }}'
+    get_checksum: false
+  loop: '{{ control_plane_provisioning_input_files }}'
+  register: control_plane_provisioning_input_stats
+  loop_control:
+    label: '{{ item.path }}'
+  when: control_plane_provisioning_enabled | ansible.builtin.bool
+
 - name: Set the owner, group and mode of the provisioning API's input files
   ansible.builtin.file:
-    path: '{{ item.path }}'
+    path: '{{ item.item.path }}'
     state: file
+    owner: '{{ item.item.owner }}'
+    group: '{{ item.item.group }}'
+    mode: '{{ item.item.mode }}'
+  loop: '{{ control_plane_provisioning_input_stats.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'
+  when:
+    - control_plane_provisioning_enabled | ansible.builtin.bool
+    - not ansible_check_mode or item.stat.exists
+
+# The register of demos and the seed are the repository's (files/provisioning/README.md): copied
+# on every enabled run, so a changed fixture lands and a second run changes nothing. Off, none.
+- name: Deliver the provisioning API's register of demos and its seed from the repository
+  ansible.builtin.copy:
+    src: '{{ item.src }}'
+    dest: '{{ item.path }}'
     owner: '{{ item.owner }}'
     group: '{{ item.group }}'
     mode: '{{ item.mode }}'
-  loop: '{{ control_plane_provisioning_input_files }}'
+  loop: '{{ control_plane_provisioning_delivered_files }}'
+  loop_control:
+    label: '{{ item.path }}'
+  when: control_plane_provisioning_enabled | ansible.builtin.bool
+
+# The register of demos and the seed are the repository's (files/provisioning/README.md): copied
+# on every enabled run, so a changed fixture lands and a second run changes nothing. Off, none.
+- name: Deliver the provisioning API's register of demos and its seed from the repository
+  ansible.builtin.copy:
+    src: '{{ item.src }}'
+    dest: '{{ item.path }}'
+    owner: '{{ item.owner }}'
+    group: '{{ item.group }}'
+    mode: '{{ item.mode }}'
+  loop: '{{ control_plane_provisioning_delivered_files }}'
   loop_control:
     label: '{{ item.path }}'
   when: control_plane_provisioning_enabled | ansible.builtin.bool

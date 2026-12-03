@@ -1,0 +1,10 @@
+---
+# The role has no state to assert yet. This play runs after converge so the scenario
+# proves the role loads and converges; it checks nothing on the container.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Report that there is nothing to verify yet
+      ansible.builtin.debug:
+        msg: activitypub_db_t1 has no managed state yet; there is nothing to assert.

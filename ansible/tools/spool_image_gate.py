@@ -17,7 +17,11 @@ from typing import Final
 
 SERVICE: Final = "mail-spool"
 # Held equal to the demo1_egress_spool role's demo1_egress_spool_image_pattern by a test.
-IMAGE_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}\Z")
+# The image is `name@sha256:<64 hex>` or `name:<tag>@sha256:<64 hex>`; the tag is a plain Docker
+# tag and the digest is what is checked.
+IMAGE_PATTERN: Final = re.compile(
+    r"[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}\Z"
+)
 # The host's pin file, which the role prefers to the Compose file once it exists: exactly one
 # line. Held equal to the role's demo1_egress_spool_image_env_pattern by a test.
 PIN_PATTERN: Final = re.compile("IMAGE=" + IMAGE_PATTERN.pattern)
@@ -63,8 +67,8 @@ def compose_ref(text: str) -> tuple[str, str]:
 def pin_ref(text: str) -> tuple[str, str]:
     """The image the pin file names and an empty reason, or an empty image and the reason.
 
-    The file is exactly one `IMAGE=<name>@sha256:<64 hex>` line, with or without its final line
-    break. The older `MAIL_SPOOL_IMAGE=` form is refused, as is anything else."""
+    The file is exactly one `IMAGE=<name>[:<tag>]@sha256:<64 hex>` line, with or without its
+    final line break. The older `MAIL_SPOOL_IMAGE=` form is refused, as is anything else."""
     line = text[:-1] if text.endswith("\n") else text
     if line.startswith(OLD_PIN_PREFIX):
         return "", "pin_old_form"

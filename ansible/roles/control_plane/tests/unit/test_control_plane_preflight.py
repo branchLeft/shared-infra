@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import cast
+from unittest import mock
 
 import control_plane_preflight as preflight
 from ansible.module_utils.testing import patch_module_args
@@ -436,6 +437,139 @@ class FloorTests(unittest.TestCase):
                 )
         self.assertTrue(failed)
         self.assertIn("[docker-unreadable]", str(document["msg"]))
+
+
+def health_of(*statuses: str) -> list[Fields]:
+    """Return Nextcloud's containers with the given health, one each, in order."""
+    names = ("app", "db", "redis")
+    return [
+        container(f"nextcloud1-{names[index]}-1", "nextcloud1", health=status)
+        for index, status in enumerate(statuses)
+    ]
+
+
+def judge_health(docker: FakeDocker) -> preflight.Record:
+    """Take a record of the host and judge Nextcloud's health, as the snapshot does."""
+    with proc_with(3009) as proc:
+        record = preflight.host_record(
+            docker, "docker", STACK_PROJECT, proc, statvfs_for({"/": 27316, ROOT_DIR: 27316})
+        )
+    preflight.judge_nextcloud_health(record)
+    return record
+
+
+class NextcloudHealthTests(unittest.TestCase):
+    """The runbook's step 2 STOP: a snapshot refuses unless every Nextcloud container is healthy."""
+
+    def test_three_healthy_containers_pass(self) -> None:
+        """The control case: the runbook's expected reading passes."""
+        record = judge_health(FakeDocker(health_of("healthy", "healthy", "healthy")))
+        self.assertIn("nextcloud", record)
+
+    def test_one_unhealthy_container_is_refused_with_the_record(self) -> None:
+        """Sabotage: delete the health judgement and this goes red."""
+        error = refusal_of(
+            lambda: judge_health(FakeDocker(health_of("healthy", "unhealthy", "healthy")))
+        )
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+        self.assertIsNotNone(error.record)
+
+    def test_a_container_still_starting_is_refused(self) -> None:
+        """Only healthy passes: starting is not healthy."""
+        error = refusal_of(
+            lambda: judge_health(FakeDocker(health_of("healthy", "starting", "healthy")))
+        )
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+
+    def test_a_container_with_no_health_check_is_refused(self) -> None:
+        """A container that declares no health check cannot show it is healthy: refused."""
+        error = refusal_of(
+            lambda: judge_health(FakeDocker(health_of("none", "healthy", "healthy")))
+        )
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+
+    def test_no_nextcloud_container_at_all_is_refused(self) -> None:
+        """Nothing running for Nextcloud is not a healthy Nextcloud."""
+        error = refusal_of(lambda: judge_health(FakeDocker([])))
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+
+    def test_the_snapshot_module_refuses_an_unhealthy_nextcloud_through_ansible(self) -> None:
+        """The wiring: the snapshot action calls the health judgement, so Ansible sees a failure.
+
+        Sabotage: remove the call in main and this goes red, the floors passing on their own.
+        """
+        unhealthy = FakeDocker(health_of("healthy", "unhealthy", "healthy"))
+        with proc_with(3009) as proc:
+            record = preflight.host_record(
+                unhealthy, "docker", STACK_PROJECT, proc, statvfs_for({"/": 27316, ROOT_DIR: 27316})
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory, "docker")
+            fake.write_text(f"#!{sys.executable}\nraise SystemExit(0)\n", encoding="utf-8")
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            with (
+                environment(PATH=directory),
+                mock.patch.object(preflight, "host_record", return_value=record),
+                proc_with(3009) as proc,
+            ):
+                failed, document = run_module(
+                    {
+                        "action": "snapshot",
+                        "stack_project": STACK_PROJECT,
+                        "min_available_memory_fresh_mib": 2792,
+                        "min_available_memory_running_mib": 1000,
+                        "min_free_disk_mib": 5120,
+                        "proc_root": proc,
+                    }
+                )
+        self.assertTrue(failed)
+        self.assertIn("[nextcloud-unhealthy]", str(document["msg"]))
+
+
+def stopped(name: str) -> Fields:
+    """Return a Nextcloud container that has stopped but keeps its last health: exited, healthy."""
+    return container(name, "nextcloud1", status="exited", health="healthy")
+
+
+class HealthStateAndSetTests(unittest.TestCase):
+    """Gap 1 and gap 2: a stopped container is not healthy; all three expected containers count."""
+
+    def test_a_stopped_container_that_was_healthy_is_refused(self) -> None:
+        """Gap 1, red: the last health of an exited container must not pass."""
+        containers = nextcloud_containers()
+        containers[1] = stopped("nextcloud1-db-1")
+        error = refusal_of(lambda: judge_health(FakeDocker(containers)))
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+        self.assertIn("nextcloud1-db-1", str(error))
+
+    def test_only_one_healthy_container_is_refused_when_three_are_expected(self) -> None:
+        """Gap 2, red: one healthy container of the three expected is a refusal."""
+        error = refusal_of(
+            lambda: judge_health(FakeDocker([container("nextcloud1-app-1", "nextcloud1")]))
+        )
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+        self.assertIn("nextcloud1-db-1", str(error))
+
+
+class RecoveryOverrideTests(unittest.TestCase):
+    """Gap 3: a default-off opt-out lets a recovery apply run on an unhealthy Nextcloud."""
+
+    def test_the_override_is_off_by_default(self) -> None:
+        """Without the opt-out an unhealthy Nextcloud is still refused."""
+        error = refusal_of(
+            lambda: judge_health(FakeDocker(health_of("healthy", "unhealthy", "healthy")))
+        )
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+
+    def test_the_override_lets_the_snapshot_pass_and_logs_it(self) -> None:
+        """Red until the module takes allow_unhealthy_nextcloud: it passes and says so loudly."""
+        unhealthy = FakeDocker(health_of("healthy", "unhealthy", "healthy"))
+        with proc_with(3009) as proc:
+            record = preflight.host_record(
+                unhealthy, "docker", STACK_PROJECT, proc, statvfs_for({"/": 27316, ROOT_DIR: 27316})
+            )
+        preflight.judge_nextcloud_health(record, allow_unhealthy=True)
+        self.assertTrue(record["nextcloud_health_override"])
 
 
 class RecordTests(unittest.TestCase):

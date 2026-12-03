@@ -12,9 +12,11 @@ is over 300,000 bytes (900,000 in all) or matches the secret scan. demo1's plan 
 - the refusal of the host scan (roles/demo1_build/tasks/_holder_scan.yml) names a bounded part of
   the unlisted paths. A host once held thousands, and a message naming every one was 486,151 bytes,
   printed twice, in front of the credential scan.
-- the files the roles copy, with their diffs shown, add up to less than SHOWN_DIFF_BUDGET bytes.
-  Ansible skips the diff of a source over 104,448 bytes, and a task that sets `diff: false` shows
-  none, so only the rest is counted, once per loop item.
+- the files the roles copy, with their diffs shown, add up to less than SHOWN_DIFF_BUDGET bytes in
+  the worst single plan. Ansible skips the diff of a source over 104,448 bytes, and a task that sets
+  `diff: false` shows none, so only the rest is counted, once per loop item. A copy that runs only
+  on a host that already holds its files (PRESENCE_GUARDS) is skipped in the plan of a fresh host,
+  so its bytes and a fresh host's other bytes never meet in one plan (see worst_plan_bytes).
 
 See README.md, "test_plan_output_size.py".
 """
@@ -22,6 +24,7 @@ See README.md, "test_plan_output_size.py".
 from __future__ import annotations
 
 import re
+import tempfile
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
@@ -43,9 +46,21 @@ PLAYBOOKS = ROOT / "ansible" / "playbooks"
 DEMO1 = PLAYBOOKS / "demo1.yml"
 # Ansible shows no diff for a source over this size (MAX_FILE_SIZE_FOR_DIFF).
 ANSIBLE_DIFF_LIMIT = 104448
-# The shown diff of the files demo1's roles copy, in bytes. The plan's cap per host is 300,000 and
-# the rest of the output (task lines, results, failures) needs room, so the files get two thirds.
-SHOWN_DIFF_BUDGET = 200_000
+# The shown diff of the files demo1's roles copy, in bytes, for the worst single plan. The plan's
+# cap per host is 300,000, and this is not an estimate of a plan: Ansible shows a diff only for a
+# file that changes, and the plans measured on 27 Nov for hosts that were not changing were 35,000
+# to 134,000 bytes in all. Two plans bound the rest, and worst_plan_bytes takes the larger:
+# - a fresh host's first plan shows every copied file as new, except the files a presence-guarded
+#   copy would write (PRESENCE_GUARDS): those copies are skipped there, because the directory they
+#   write into does not exist in check mode (export_bundler README "Check mode", proven by its
+#   `plan` scenario). Counted as if every other file were new.
+# - a bump of the guarded files on a host that already holds them: all of them shown as new (an
+#   upper bound for a diff that shows hunks), and, in case a role was added in the same delivery,
+#   the largest single role's other files as well. The guarded role comes last of the host's
+#   roles, so a host that holds its files has had every role listed before it.
+# Summing the two, as this test once did, gave 313,417 bytes for a plan no host can produce. The
+# real bump of the bundler to 664ef25f, the largest so far, shows 110,155 bytes of diff.
+SHOWN_DIFF_BUDGET = 300_000
 # A loop over a list a command or a find makes on the host. Each is a task file and a task name, and
 # why the list has a few items at most. None is added for a scan: a list that grows with the host
 # is collected in one expression and not looped.
@@ -54,7 +69,19 @@ BOUNDED_HOST_LOOPS: dict[tuple[str, str], str] = {
         "ansible/roles/demo1_build/tasks/_candidate.yml",
         "Remove the superseded per-slot candidates",
     ): "one file per slot of the slot table, left by an earlier version of the role",
+    (
+        "ansible/roles/export_bundler/tasks/_bundler.yml",
+        "Remove what the pinned release does not hold from dist",
+    ): "files an earlier release left in the bundler's dist directory, none once converged",
 }
+# A role whose copies are skipped in the plan of a fresh host, with the `when` that does it: the
+# role's copy tasks must carry exactly this condition, or the role is counted as if it were not
+# guarded. The condition is the existence of the directory the copies write into, which check mode
+# does not make.
+PRESENCE_GUARDS: dict[str, str] = {"export_bundler": "export_bundler_dist_stat.stat.exists"}
+# The vendored files are the ones a guard covers; the role's other copies (its own scripts and
+# templates) are written on a fresh host too and are counted as new.
+VENDORED_TREE = "/files/ghost-platform/"
 HOST_LISTS = re.compile(r"\.(stdout_lines|stdout|files|content)\b")
 LOOP_KEYS = ("loop", "with_items", "with_list", "with_dict", "with_fileglob", "with_lines")
 
@@ -100,12 +127,21 @@ def host_loops(root: Path, names: list[str]) -> Iterator[tuple[str, str, str]]:
                     yield path.relative_to(root).as_posix(), str(task.get("name", "")), spec
 
 
-def shown_diff_bytes(root: Path, names: list[str]) -> tuple[int, list[tuple[int, str]]]:
-    """Return (total, per-source sizes) of the copied files whose diff the plan would show."""
+def _guarded_by(task: dict[str, object], condition: str | None) -> bool:
+    """Return whether the task's `when` holds the presence condition."""
+    when = task.get("when")
+    held = [when] if isinstance(when, str) else when if isinstance(when, list) else []
+    return condition is not None and condition in held
+
+
+def shown_diff_sources(
+    root: Path, names: list[str], guards: dict[str, str]
+) -> list[tuple[int, str, bool]]:
+    """Return (size, role:source, guarded) of each copied file whose diff the plan would show."""
     roles_dir = root / "ansible" / "roles"
     every = {role.name: role_variables(role) for role in sorted(roles_dir.glob("*"))}
     fallback = {k: v for variables in every.values() for k, v in variables.items()}
-    sized: list[tuple[int, str]] = []
+    sized: list[tuple[int, str, bool]] = []
     for name in names:
         role = roles_dir / name
         base = {**fallback, **every[name], "role_path": str(role)}
@@ -117,6 +153,7 @@ def shown_diff_bytes(root: Path, names: list[str]) -> tuple[int, list[tuple[int,
             src = args.get("src")
             if "content" in args or args.get("remote_src") or not isinstance(src, str):
                 continue
+            guarded = _guarded_by(task, guards.get(name))
             for outer in _including_environments(role, path, base):
                 for env in _loop_environments(task, outer):
                     text = render(src, env)
@@ -125,8 +162,37 @@ def shown_diff_bytes(root: Path, names: list[str]) -> tuple[int, list[tuple[int,
                     for source in _source_files(role, used[0], text):
                         size = source.stat().st_size
                         if size <= ANSIBLE_DIFF_LIMIT:
-                            sized.append((size, f"{name}:{source.relative_to(root).as_posix()}"))
+                            where = f"{name}:{source.relative_to(root).as_posix()}"
+                            sized.append((size, where, guarded))
+    return sized
+
+
+def shown_diff_bytes(root: Path, names: list[str]) -> tuple[int, list[tuple[int, str]]]:
+    """Return (total, per-source sizes) of the copied files whose diff the plan would show.
+
+    Every file is counted as new and the presence guards are ignored: the most a plan could show if
+    nothing were skipped.
+    """
+    sized = [(size, where) for size, where, _guarded in shown_diff_sources(root, names, {})]
     return sum(size for size, _ in sized), sorted(sized, reverse=True)
+
+
+def worst_plan_bytes(
+    root: Path, names: list[str], guards: dict[str, str]
+) -> tuple[int, str, list[tuple[int, str]]]:
+    """Return (bytes, which plan, per-source sizes) of the largest single plan's shown diff."""
+    sources = shown_diff_sources(root, names, guards)
+    fresh = [(size, where) for size, where, guarded in sources if not guarded]
+    guarded = [(size, where) for size, where, is_guarded in sources if is_guarded]
+    per_role: dict[str, int] = {}
+    for size, where in fresh:
+        per_role[where.split(":", 1)[0]] = per_role.get(where.split(":", 1)[0], 0) + size
+    first = sum(size for size, _ in fresh)
+    bump = sum(size for size, _ in guarded) + max(per_role.values(), default=0)
+    ranked = sorted(fresh + guarded, reverse=True)
+    if first >= bump:
+        return first, "a fresh host's first plan", ranked
+    return bump, "a bump of the guarded files with one new role", ranked
 
 
 class PlanOutputSizeCase(unittest.TestCase):
@@ -181,12 +247,58 @@ class PlanOutputSizeCase(unittest.TestCase):
         self.assertEqual(["x_shown"], JOIN_OF.findall("{{ x_shown | join(', ') }}"))
 
     def test_the_shown_diff_of_the_copied_files_is_inside_the_budget(self) -> None:
-        total, sized = shown_diff_bytes(ROOT, demo1_role_names())
+        total, plan, sized = worst_plan_bytes(ROOT, demo1_role_names(), PRESENCE_GUARDS)
         largest = "\n".join(f"{size:>8} {where}" for size, where in sized[:8])
         self.assertGreater(len(sized), 5, "the walk found no copied file")
         self.assertLessEqual(
-            total, SHOWN_DIFF_BUDGET, f"{total} bytes of diff are shown; the largest:\n{largest}"
+            total,
+            SHOWN_DIFF_BUDGET,
+            f"{total} bytes of diff are shown in {plan}; the largest:\n{largest}",
         )
+
+    def test_each_guarded_role_has_its_copies_guarded_and_listed(self) -> None:
+        names = demo1_role_names()
+        sources = shown_diff_sources(ROOT, names, PRESENCE_GUARDS)
+        for role, condition in PRESENCE_GUARDS.items():
+            self.assertIn(role, names)
+            vendored = [
+                (where, guarded)
+                for _size, where, guarded in sources
+                if where.startswith(f"{role}:") and VENDORED_TREE in where
+            ]
+            self.assertTrue(vendored, f"{role} copies no vendored file with its diff shown")
+            unguarded = [where for where, guarded in vendored if not guarded]
+            self.assertEqual([], unguarded, f"not held by `when: {condition}`")
+
+    def test_a_guard_that_is_missing_counts_the_role_as_a_fresh_copy(self) -> None:
+        names = demo1_role_names()
+        # The same tree with no guard declared: every byte is a fresh host's, the model that failed.
+        every, _plan, _sized = worst_plan_bytes(ROOT, names, {})
+        guarded, _plan, _sized = worst_plan_bytes(ROOT, names, PRESENCE_GUARDS)
+        self.assertGreater(every, guarded)
+        self.assertEqual(shown_diff_bytes(ROOT, names)[0], every)
+
+    def test_a_bump_is_counted_with_the_largest_other_role_and_a_fresh_host_without_the_guarded(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            for role, size, guard in (("big", 120_000, None), ("kept", 80_000, "kept_dir.exists")):
+                files = root / "ansible" / "roles" / role / "files"
+                files.mkdir(parents=True)
+                for index in range(size // 20_000):
+                    (files / f"{index}.txt").write_bytes(b"x" * 20_000)
+                tasks = root / "ansible" / "roles" / role / "tasks"
+                tasks.mkdir()
+                when = f"  when: {guard}\n" if guard else ""
+                (tasks / "main.yml").write_text(
+                    "---\n- name: Copy\n  ansible.builtin.copy:\n    src: files/\n"
+                    "    dest: /x\n" + when
+                )
+            plan = worst_plan_bytes(root, ["big", "kept"], {"kept": "kept_dir.exists"})
+            self.assertEqual((200_000, "a bump of the guarded files with one new role"), plan[:2])
+            # The same two roles, the guard not declared: both fresh, and 200,000 again.
+            self.assertEqual(200_000, worst_plan_bytes(root, ["big", "kept"], {})[0])
 
     def test_a_source_over_the_ansible_limit_is_not_counted(self) -> None:
         _total, sized = shown_diff_bytes(ROOT, demo1_role_names())

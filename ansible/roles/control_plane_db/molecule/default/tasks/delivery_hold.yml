@@ -1,0 +1,53 @@
+---
+# One case of a delivery that cannot complete: put the stand-in in the mode, optionally remove the
+# configuration directory, request a plain apply that deploys the migration image, and assert that the
+# apply REFUSED (stopped the play before the stack moves), named the reason, and made nothing, migrated
+# nothing, and wrote no marker. Takes hold: mode (the stand-in's mode), refused (text the refusal must
+# name), and optionally remove_config_dir (true to make the control_plane role's directory absent).
+- name: 'Start from a clean slate: {{ hold.mode }}'
+  ansible.builtin.import_tasks: tasks/reset.yml
+
+- name: 'Put the stand-in in the mode: {{ hold.mode }}'
+  ansible.builtin.copy:
+    content: "{{ hold.mode }}\n"
+    dest: /var/tmp/fake-docker/mode
+    mode: '0644'
+
+- name: 'Remove the configuration directory: {{ hold.mode }}'
+  ansible.builtin.file:
+    path: /etc/branchleft/control-plane
+    state: absent
+  when: hold.remove_config_dir | default(false)
+
+- name: 'Request the plain apply: {{ hold.mode }}'
+  ansible.builtin.import_tasks: tasks/ask.yml
+  vars:
+    ask_name: 'delivery refused: {{ hold.mode }}'
+    ask_extra: { control_plane_app_image: '{{ scenario_deliver_image }}' }
+
+- name: 'Read the calls and the state: {{ hold.mode }}'
+  ansible.builtin.import_tasks: tasks/calls.yml
+
+- name: 'Read the database state: {{ hold.mode }}'
+  ansible.builtin.import_tasks: tasks/pg.yml
+
+- name: 'Look at the credential and the marker: {{ hold.mode }}'
+  ansible.builtin.stat:
+    path: '{{ item }}'
+  loop:
+    - /etc/branchleft/control-plane/migrator-database-url
+    - '{{ verify_state }}/migrate-{{ verify_digest_one }}'
+  register: control_plane_db_verify_hold_case_stats
+
+- name: 'Assert the refusal stopped the play, named its reason, and made and migrated nothing: {{ hold.mode }}'
+  ansible.builtin.assert:
+    that:
+      - control_plane_db_ask_result.rc != 0
+      - (control_plane_db_ask_result.stdout ~ control_plane_db_ask_result.stderr) is search(hold.refused)
+      - control_plane_db_verify_pg.writes == []
+      - control_plane_db_verify_calls | selectattr('argv.0', 'equalto', 'run') | list | length == 0
+      - control_plane_db_verify_hold_case_stats.results | map(attribute='stat') | map(attribute='exists') | select | list | length == 0
+    quiet: true
+    fail_msg: >-
+      A delivery that cannot complete ({{ hold.mode }}) did not refuse by its reason, or wrote to the
+      server, made a credential or a marker, or started a program.

@@ -1,0 +1,11 @@
+---
+argument_specs:
+  main:
+    short_description: Keep the host-inputs seeding tool installed, root-only, at its one fixed path
+    description: >-
+      Copies ansible/tools/seed_host_inputs.py from the signed checkout to the fixed path the
+      owner's bootstrap installs it at, owned by root with mode 0700, so that any gated delivery
+      replaces a stale copy. The role has no input of its own: the path, owner and mode are
+      constants in vars/main.yml. It reads no host-inputs file and sets no fact.
+    author: branchLeft
+    options: {}

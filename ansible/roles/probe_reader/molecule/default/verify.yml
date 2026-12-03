@@ -1,0 +1,187 @@
+---
+# Read what the role installed on the instance itself, then ask the running reader. The
+# container has no Docker daemon, so no snapshot is ever made: the reader must answer that it
+# cannot tell, and must never answer for a site.
+- name: Verify the probe reader
+  hosts: all
+  gather_facts: true
+  vars:
+    verify_port: 9473
+    verify_state_dir: /var/lib/branchleft/probe-reader
+  tasks:
+    - name: Read each installed file on the instance
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /usr/local/sbin/branchleft-probe-reader
+        - /etc/default/branchleft-probe-reader
+        - /etc/systemd/system/branchleft-probe-collect.service
+        - /etc/systemd/system/branchleft-probe-collect.timer
+        - /etc/systemd/system/branchleft-probe-reader.service
+        - '{{ verify_state_dir }}'
+      register: probe_reader_verify_installed
+
+    - name: Assert the owners and modes the role sets
+      ansible.builtin.assert:
+        that:
+          - probe_reader_verify_installed.results[0].stat.pw_name == 'root'
+          - probe_reader_verify_installed.results[0].stat.mode == '0755'
+          - probe_reader_verify_installed.results[1].stat.pw_name == 'root'
+          - probe_reader_verify_installed.results[1].stat.mode == '0644'
+          - probe_reader_verify_installed.results[2].stat.exists
+          - probe_reader_verify_installed.results[3].stat.exists
+          - probe_reader_verify_installed.results[4].stat.exists
+          - probe_reader_verify_installed.results[5].stat.isdir
+          - probe_reader_verify_installed.results[5].stat.pw_name == 'root'
+          - probe_reader_verify_installed.results[5].stat.gr_name == 'branchleft-probe'
+          - probe_reader_verify_installed.results[5].stat.mode == '0750'
+        quiet: true
+        fail_msg: A file is missing or not owned as the role owns it.
+
+    - name: Read the reader's account
+      ansible.builtin.getent:
+        database: passwd
+        key: branchleft-probe
+      register: probe_reader_verify_account
+
+    - name: Look for the account's home directory
+      ansible.builtin.stat:
+        path: "{{ probe_reader_verify_account.ansible_facts.getent_passwd['branchleft-probe'][4] }}"
+      register: probe_reader_verify_home
+
+    - name: Assert the account has no login shell and no home directory
+      ansible.builtin.assert:
+        that:
+          - probe_reader_verify_account.ansible_facts.getent_passwd['branchleft-probe'][5] in ['/usr/sbin/nologin', '/sbin/nologin']
+          - not probe_reader_verify_home.stat.exists
+        quiet: true
+        fail_msg: The reader's account can log in or has a home directory.
+
+    - name: Read the reader's installed unit file, not the test drop-in
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/branchleft-probe-reader.service
+      register: probe_reader_verify_unit_file
+
+    - name: Assert the installed unit still empties the capability set
+      ansible.builtin.assert:
+        that:
+          - probe_reader_verify_unit_file.content | b64decode is search('(?m)^CapabilityBoundingSet=$')
+          - probe_reader_verify_unit_file.content | b64decode is search('(?m)^IPAddressDeny=any$')
+          - probe_reader_verify_unit_file.content | b64decode is search('(?m)^User=branchleft-probe$')
+        quiet: true
+        fail_msg: The installed reader unit lost its account, capability or address hardening.
+
+    - name: Read the listen address the role wrote
+      ansible.builtin.slurp:
+        src: /etc/default/branchleft-probe-reader
+      register: probe_reader_verify_env
+
+    - name: Assert the reader listens on the container's own bridge address, and on nothing wider
+      ansible.builtin.assert:
+        that:
+          - >-
+            (probe_reader_verify_env.content | b64decode | trim)
+            == 'PROBE_READER_LISTEN_ADDRESS=' ~ (ansible_all_ipv4_addresses | select('match', '^172[.]') | first)
+        quiet: true
+        fail_msg: The reader is not set to listen on the container's own address.
+
+    # The test container cannot run the reader's unit: its capability bounding set lacks
+    # CAP_SYS_ADMIN, which systemd must keep while it sets up a sandbox once the unit empties
+    # the set (status 217). The installed unit is not changed to suit it. The test asks systemd
+    # only that the units are enabled, and starts the same program by hand as the reader's account.
+    - name: Ask systemd for the reader and the collector timer
+      ansible.builtin.systemd_service:
+        name: '{{ item }}'
+      loop:
+        - branchleft-probe-reader.service
+        - branchleft-probe-collect.timer
+      register: probe_reader_verify_units
+
+    - name: Assert both are enabled and the timer is active
+      ansible.builtin.assert:
+        that:
+          - probe_reader_verify_units.results[0].status.UnitFileState == 'enabled'
+          - probe_reader_verify_units.results[1].status.UnitFileState == 'enabled'
+          - probe_reader_verify_units.results[1].status.ActiveState == 'active'
+        quiet: true
+        fail_msg: A unit is not enabled, or the collector timer is not active.
+
+    - name: Start the reader's program as the reader's account
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - branchleft-probe
+          - --
+          - /usr/local/sbin/branchleft-probe-reader
+          - serve
+          - --listen-address
+          - "{{ ansible_all_ipv4_addresses | select('match', '^172[.]') | first }}"
+          - --port
+          - '{{ verify_port }}'
+          - --snapshot
+          - '{{ verify_state_dir }}/snapshot.json'
+      async: 120
+      poll: 0
+      changed_when: false
+
+    - name: Wait for the reader to listen on the container's own address
+      ansible.builtin.wait_for:
+        host: "{{ ansible_all_ipv4_addresses | select('match', '^172[.]') | first }}"
+        port: '{{ verify_port }}'
+        timeout: 20
+
+    - name: Ask the reader for a site, with no snapshot made
+      ansible.builtin.uri:
+        url: 'http://{{ ansible_all_ipv4_addresses | select("match", "^172[.]") | first }}:{{ verify_port }}/v1/sites/30001'
+        status_code: [503]
+        return_content: true
+      register: probe_reader_verify_answer
+
+    - name: Assert it says it cannot tell, and says nothing about the site
+      ansible.builtin.assert:
+        that:
+          - probe_reader_verify_answer.json.error == 'snapshot-unavailable'
+          - "'healthy' not in probe_reader_verify_answer.json"
+          - "'errors' not in probe_reader_verify_answer.json"
+        quiet: true
+        fail_msg: The reader answered for a site that it cannot know.
+
+    - name: Ask the same port on loopback
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1:{{ verify_port }}/v1/status'
+        timeout: 3
+      register: probe_reader_verify_loopback
+      failed_when: false
+
+    - name: Assert nothing answers on loopback, so the reader holds one address only
+      ansible.builtin.assert:
+        that:
+          - probe_reader_verify_loopback.status | default(-1) == -1
+        quiet: true
+        fail_msg: The reader answers on an address other than the one it was given.
+
+    - name: Run the collector with no Docker socket
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/branchleft-probe-reader
+          - collect
+          - --docker-socket
+          - /nonexistent/docker.sock
+          - --output
+          - /tmp/branchleft-probe-verify.json
+      register: probe_reader_verify_collect
+      failed_when: probe_reader_verify_collect.rc != 1
+      changed_when: false
+
+    - name: Look for a snapshot the failed collection must not have made
+      ansible.builtin.stat:
+        path: /tmp/branchleft-probe-verify.json
+      register: probe_reader_verify_snapshot
+
+    - name: Assert a failed collection writes nothing
+      ansible.builtin.assert:
+        that:
+          - not probe_reader_verify_snapshot.stat.exists
+        quiet: true
+        fail_msg: A collection that could not read the container runtime wrote a snapshot.
