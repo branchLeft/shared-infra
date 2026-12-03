@@ -1003,7 +1003,8 @@ class ExportDigestTests(unittest.TestCase):
         vars_ = self._yaml("vars/main.yml")
         bundler = str(defaults["export_bundler_dir"])
         release = defaults["export_bundler_release_files"]
-        self.assertIsInstance(release, list)
+        if not isinstance(release, list):
+            self.fail("the role's release files are not a list")
         expected = {f"{bundler}/{entry['path']}" for entry in release}
         expected.add(f"{bundler}/COMMIT")
         expected.add(str(vars_["export_bundler_entry_program_path"]))
