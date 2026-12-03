@@ -16,6 +16,9 @@ node_exporter_textfile_dir: /var/lib/branchleft/backup-worker-exporter
 # (breakglass_grant_host). Made here too, empty, so the exporter on a host without the
 # writer reads an empty directory and not a missing one.
 node_exporter_support_access_textfile_dir: /var/lib/branchleft/support-access-exporter
+# The third textfile directory the unit names: the ring controller's hold gauge. The ring_controller_host
+# role owns it; this role makes it without an owner, so the two never change each other's mode.
+node_exporter_hold_textfile_dir: /var/lib/branchleft/ring-controller-exporter
 
 # Mount types the disk check ignores: none of them is a disk the volume check is
 # about.

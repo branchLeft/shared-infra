@@ -405,6 +405,57 @@ groups:
             drill run by hand with systemctl start does the same. Until then
             nothing has shown that the latest backup restores.
 
+      - alert: RingControllerHoldOpen
+        expr: ring_controller_hold_open > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The ring controller holds a release for {{ $labels.reason }} at ring {{ $labels.ring }}."
+          description: >-
+            The ring controller stopped a release from rolling out and wrote a hold
+            record on ops1. A hold does not page, and it is an incident: each hold is
+            filed as an incident-labelled issue in branchLeft/workspace, which stays open
+            until its entry is in the incident log. The gauge counts open holds by reason
+            and ring; it clears when the release moves on and the hold is resolved.
+
+      - alert: RingControllerHoldUnfiled
+        expr: ring_controller_hold_unfiled_age_seconds > 3600
+        labels:
+          severity: warning
+        annotations:
+          summary: "A ring controller hold has had no filed incident item for over an hour."
+          description: >-
+            The oldest hold on ops1 with no filed incident issue is more than an hour
+            old. The filer retries each tick, so this means it is refused: the GitHub App
+            key is not placed at RING_CONTROLLER_HOLD_APP_KEY_FILE, or the App lacks
+            access to branchLeft/workspace. The hold itself is still recorded and still
+            open. Read journalctl -u ring-controller.service on ops1 for the failure code.
+
+      - alert: RingControllerHoldGaugeStale
+        expr: (time() - node_textfile_mtime_seconds{file="ring_controller_holds.prom"} > 7200) and on() (sum(ring_controller_hold_open) > 0)
+        labels:
+          severity: warning
+        annotations:
+          summary: "The ring controller hold gauge on ops1 has not been written for two hours while a hold is open."
+          description: >-
+            A hold is open, but the gauge file the hold sink writes on ops1 has not been rewritten for
+            two hours, so the open-hold and unfiled-age figures are frozen at their last values. Read
+            systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the
+            timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.
+
+      - alert: RingControllerHoldRecordsUnreadable
+        expr: ring_controller_hold_records_unreadable > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A ring controller hold record on ops1 cannot be read."
+          description: >-
+            A hold record file under the ring controller state directory on ops1 is
+            unreadable, so the hold it records is not counted as open or filed. Read the
+            file names and their owner and mode on ops1, and journalctl -u
+            ring-controller.service for the failure. The hold is not cleared by this alert.
+
       - alert: BackupLockWaitHigh
         expr: backup_worker_lock_wait_seconds > 1
         labels:

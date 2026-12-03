@@ -1,6 +1,8 @@
 - host_inputs
 - host_baseline
 - ci_step_login
+- egress_nat
+- host_look
 - breakglass_mint_host
 - safety_service
 - safety_channel_key
@@ -16,6 +18,7 @@
 - mail_collector_inputs
 - mail_collector
 - spool_paths
+- node_runtime
 - ring_controller_host
 - provisioning_controller_host
 - broker_tunnel_client

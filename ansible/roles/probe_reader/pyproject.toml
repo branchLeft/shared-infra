@@ -1,0 +1,15 @@
+[project]
+name = "probe-reader-role"
+version = "0.0.0"
+# The oldest interpreter any machine that runs these tests provides: the repository's floor.
+requires-python = ">=3.12"
+
+[tool.mypy]
+strict = true
+mypy_path = "$MYPY_CONFIG_FILE_DIR/files"
+disallow_any_explicit = true
+python_version = "3.12"
+
+[tool.ruff]
+# The repository's ruff policy (ansible/pyproject.toml).
+extend = "../../pyproject.toml"

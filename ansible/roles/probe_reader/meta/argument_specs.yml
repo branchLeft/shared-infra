@@ -1,0 +1,22 @@
+---
+argument_specs:
+  main:
+    short_description: Install the probe reader, which answers a host's Ghost sites' health, version and image on one private address
+    description: >-
+      Off unless probe_reader_enabled is true. When on, installs a typed program, a root collector
+      with no network that reads the container runtime read only on a ten-second timer, and an
+      unprivileged server with no container runtime that answers on the host's one address in the
+      estate subnet. Refuses to install when the host has no address in the estate subnet. No
+      value is a secret.
+    author: branchLeft
+    options:
+      probe_reader_enabled:
+        type: bool
+        description: Install and start the reader. The role does nothing when this is false.
+        default: false
+      probe_reader_subnet_prefix:
+        type: str
+        description: >-
+          The estate subnet, as a prefix ending in a dot. The reader listens on the first address
+          of the host that starts with it, and the role refuses to install when there is none.
+        default: '10.20.1.'

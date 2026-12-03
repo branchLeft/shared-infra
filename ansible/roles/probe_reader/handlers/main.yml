@@ -1,0 +1,13 @@
+---
+# Runs at the end of the play, or where meta: flush_handlers asks for it.
+- name: Reload systemd manager
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# Check mode writes no unit, so on a fresh host there is nothing to restart: the restart is
+# skipped there with this stated reason (ANS-10). A real run always restarts on a change.
+- name: Restart the probe reader
+  ansible.builtin.systemd_service:
+    name: branchleft-probe-reader.service
+    state: restarted
+  when: not ansible_check_mode

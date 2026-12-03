@@ -46,6 +46,18 @@ ring_controller_host_record_public_mode: '0444'
 # test. The controller reads the key from that directory, never from the path above.
 ring_controller_host_record_key_id: record-signing
 
+# The hold sink (services/ring-controller). The gauge directory is the textfile directory node_exporter
+# reads on this host; the role makes it owned by the service account so the controller can write the
+# gauge in it, and the unit names it as writable. node_exporter's role names it too (its unit's
+# second flag set). The App key is a path only: the owner places the key file there, owned by the
+# service account and mode 0400. The role never creates, reads or copies it.
+ring_controller_host_hold_gauge_dir: /var/lib/branchleft/ring-controller-exporter
+ring_controller_host_hold_app_key_file: /etc/branchleft/ring-controller/hold-app-key.pem
+# The hold sink's GitHub App ids: public numbers, set by the owner once the App exists, with the key
+# placement. Empty means the sink cannot file and each hold stays unfiled. Digits only (tasks/main.yml).
+ring_controller_host_hold_app_id: ''
+ring_controller_host_hold_installation_id: ''
+
 ring_controller_host_unit_dir: /etc/systemd/system
 ring_controller_host_service_unit: ring-controller.service
 ring_controller_host_timer_unit: ring-controller.timer

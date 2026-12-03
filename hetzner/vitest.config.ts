@@ -14,6 +14,7 @@ export default defineConfig(
       'network.ts',
       'estate.ts',
       'media.ts',
+      'releaseRecords.ts',
       'dns.ts',
     ],
   })

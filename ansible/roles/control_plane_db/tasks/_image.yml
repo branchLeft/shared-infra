@@ -1,7 +1,9 @@
 ---
 # Pull the pinned image and check that its compiled program carries the text the
 # step needs, so an image that predates the step fails here, early, and not at the
-# program's own refusal. The importing file sets control_plane_db_image_needle.
+# program's own refusal. The importing file sets control_plane_db_image_needle. A step that
+# only uses what the image has sets control_plane_db_image_optional, and then reads the answer
+# in control_plane_db_image_check.stdout instead of being refused.
 # A command is skipped in check mode, so nothing here runs in one.
 
 - name: Pull the pinned image
@@ -35,4 +37,6 @@
       - control_plane_db_image_check.stdout | ansible.builtin.trim == 'true'
     quiet: true
     fail_msg: 'REFUSED: the image does not carry {{ control_plane_db_image_needle }}, so it predates this step. Pin a newer image.'
-  when: not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - not (control_plane_db_image_optional | default(false) | ansible.builtin.bool)

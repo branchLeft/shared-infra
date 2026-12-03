@@ -27,18 +27,25 @@ argument_specs:
           name, query or fragment. The download must have the digest above or the role stops.
       provisioning_controller_host_edge1_jump_user:
         type: str
-        default: ''
         no_log: true
         description: >-
-          The name of the jump account on edge1 the controller's key logs in as. Held out of the
-          repository by the owner's ruling, so it arrives through the host inputs loader. Set
-          together with the other five inputs of this group, or all empty.
+          The name of the jump account on edge1 the controller's key logs in as. A host input of
+          ops1 (the private inputs file, optional): it has no default and is unset until the owner
+          seeds it. Held out of the repository by the owner's ruling. Set together with the other
+          five route inputs, or all unset.
       provisioning_controller_host_edget_jump_user:
         type: str
-        default: ''
         no_log: true
         description: >-
-          The name of the jump account on edge-t, as above.
+          The name of the jump account on edge-t, as above, a host input of ops1 with no default.
+      provisioning_controller_host_demo_tenant_owner_email:
+        type: str
+        no_log: true
+        description: >-
+          The address of the person who owns the demo tenant's Ghost: the one value in the
+          controller's secrets file that no program can make. A host input of ops1 (the private
+          inputs file, optional) with no default, set once for the estate and never per tenant. While
+          it is unset the role writes the stack file and not the secrets file, and says so.
       provisioning_controller_host_edge1_host_key:
         type: str
         default: ''
@@ -49,7 +56,7 @@ argument_specs:
         type: str
         default: ''
         description: >-
-          edge-t's ssh host key, as above. Pinned for the address 10.20.1.210.
+          edge-t's ssh host key, as above. Pinned for the address 94.130.108.53.
       provisioning_controller_host_app_t1_host_key:
         type: str
         default: ''

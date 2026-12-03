@@ -48,13 +48,16 @@
     quiet: true
     fail_msg: provisioning_controller_host_bundle_url is empty while provisioning_controller_host_bundle_sha256 is set.
 
+# The two jump account names are host inputs: the loader sets each only when the owner has seeded it,
+# so an unset name is undefined here and is read as empty (the default filter), which is the
+# unconfigured state. A value that is set is checked for shape, and its value is never shown.
 - name: Refuse an edge1 jump account name that is set and is not a plain account name
   ansible.builtin.assert:
     that:
-      - provisioning_controller_host_edge1_jump_user is string
+      - (provisioning_controller_host_edge1_jump_user | default('')) is string
       - >-
-        provisioning_controller_host_edge1_jump_user | length == 0
-        or provisioning_controller_host_edge1_jump_user is match(provisioning_controller_host_user_pattern)
+        (provisioning_controller_host_edge1_jump_user | default('')) | length == 0
+        or (provisioning_controller_host_edge1_jump_user | default('')) is match(provisioning_controller_host_user_pattern)
     quiet: true
     fail_msg: provisioning_controller_host_edge1_jump_user must be empty or a lowercase account name. It is not shown here.
   no_log: true
@@ -62,10 +65,10 @@
 - name: Refuse an edge-t jump account name that is set and is not a plain account name
   ansible.builtin.assert:
     that:
-      - provisioning_controller_host_edget_jump_user is string
+      - (provisioning_controller_host_edget_jump_user | default('')) is string
       - >-
-        provisioning_controller_host_edget_jump_user | length == 0
-        or provisioning_controller_host_edget_jump_user is match(provisioning_controller_host_user_pattern)
+        (provisioning_controller_host_edget_jump_user | default('')) | length == 0
+        or (provisioning_controller_host_edget_jump_user | default('')) is match(provisioning_controller_host_user_pattern)
     quiet: true
     fail_msg: provisioning_controller_host_edget_jump_user must be empty or a lowercase account name. It is not shown here.
   no_log: true
@@ -110,13 +113,27 @@
     quiet: true
     fail_msg: provisioning_controller_host_db_t1_host_key must be empty or 'ssh-ed25519 <base64>', one line, no comment.
 
+# The demo tenant's owner address is a host input too: unset is the stated skip below, and a value
+# that is set is checked for shape and never shown. One plain address: no space, quote, backslash
+# or angle bracket (the controller sends it on standard input to the host's owner script).
+- name: Refuse an owner address that is set and is not one plain address
+  ansible.builtin.assert:
+    that:
+      - (provisioning_controller_host_demo_tenant_owner_email | default('')) is string
+      - >-
+        (provisioning_controller_host_demo_tenant_owner_email | default('')) | length == 0
+        or (provisioning_controller_host_demo_tenant_owner_email | default('')) is match(provisioning_controller_host_email_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_demo_tenant_owner_email must be empty or one plain address. It is not shown here.
+  no_log: true
+
 # How many of the six route inputs are set. Only the count is held, never a value.
 - name: Count the route inputs that are set
   ansible.builtin.set_fact:
     provisioning_controller_host_route_inputs_set: >-
       {{ [
-        provisioning_controller_host_edge1_jump_user,
-        provisioning_controller_host_edget_jump_user,
+        provisioning_controller_host_edge1_jump_user | default(''),
+        provisioning_controller_host_edget_jump_user | default(''),
         provisioning_controller_host_edge1_host_key,
         provisioning_controller_host_edget_host_key,
         provisioning_controller_host_app_t1_host_key,
@@ -141,7 +158,10 @@
   ansible.builtin.assert:
     that: provisioning_controller_host_bundle_sha256 | length == 0 or provisioning_controller_host_configured
     quiet: true
-    fail_msg: provisioning_controller_host_bundle_sha256 is set while the jump account names and host keys are not. Seed them first.
+    fail_msg: >-
+      provisioning_controller_host_bundle_sha256 is set while the route is not configured. The two jump
+      account names are host inputs of ops1 (seed them with seed_host_inputs.py) and the four host keys
+      are owner_vars. Seed or set them first. No value is shown.
 
 # --- What the role stands on. It asserts these and never makes or changes them.
 - name: Look at the parent directories
@@ -394,6 +414,8 @@
       dest: '{{ provisioning_controller_host_pass_program }}'
     - src: '{{ provisioning_controller_host_steps_source }}'
       dest: '{{ provisioning_controller_host_steps_program }}'
+    - src: '{{ provisioning_controller_host_relay_source }}'
+      dest: '{{ provisioning_controller_host_relay_program }}'
   loop_control:
     label: '{{ item.dest }}'
 
@@ -431,6 +453,47 @@
     group: '{{ provisioning_controller_host_account }}'
     mode: '0644'
   when: provisioning_controller_host_account_present
+
+# --- The two files the controller reads before it sends the secrets and stack verbs, and stops the
+# run without (sshEntry.inputs in config.json). Both are the account's, which the controller's
+# trusted-file rule requires, and closed to everyone else. The stack file is public: the slot's
+# size, mail flag and Ghost environment, with each secret as a reference to a key of the secrets
+# template. The secrets file holds the template (key names, no value) and one literal, the owner's
+# address, which is a host input and is in no file of this repository: so its task is hidden with
+# its diff off (ANS-16) and runs only when the address is set. With it unset the role says so, a
+# stated skip, and the controller stops at the secrets step as it does without the file.
+- name: Write the stack parameters the controller sends the app host, owned by the account
+  ansible.builtin.copy:
+    src: stack.json
+    dest: '{{ provisioning_controller_host_stack_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0600'
+  # The file holds no value: its lines that read as a credential are the controller's own reference
+  # key naming a secrets-file key, which cannot be reworded (ANS-16, owner ruling: choice A).
+  diff: false
+  when: provisioning_controller_host_account_present
+
+- name: Say that the controller's secrets file is NOT written while the owner address is unset
+  ansible.builtin.debug:
+    msg: >-
+      Controller secrets file NOT written: provisioning_controller_host_demo_tenant_owner_email is
+      unset in ops1's private inputs file. The controller stops at the secrets step until the owner
+      seeds it. This is a stated skip, not a pass.
+  when: (provisioning_controller_host_demo_tenant_owner_email | default('')) | length == 0
+
+- name: Write the controller's secrets file, closed to everyone but the account
+  ansible.builtin.template:
+    src: secrets.json.j2
+    dest: '{{ provisioning_controller_host_secrets_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0600'
+  no_log: true
+  diff: false
+  when:
+    - (provisioning_controller_host_demo_tenant_owner_email | default('')) | length > 0
+    - provisioning_controller_host_account_present
 
 - name: Write the ssh client file
   ansible.builtin.template:
@@ -504,3 +567,31 @@
   loop_control:
     label: '{{ item.item }}'
   when: item.stat.exists
+
+# The approvals relay is on whatever the digest says: it only copies the API's recorded approvals
+# into the ledger, and the controller's pass stays held until the digest is set. Its path unit is
+# started; its service is enabled, so it runs once at boot, and is not started here. A fresh host
+# in check mode has no unit file yet and is skipped (the same stat guard as above).
+- name: Look at the installed relay units
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_unit_dir }}/{{ item }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - '{{ provisioning_controller_host_relay_path_unit }}'
+    - '{{ provisioning_controller_host_relay_service_unit }}'
+  register: provisioning_controller_host_relay_stats
+
+- name: Start the approvals relay's path unit
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_relay_path_unit }}'
+    enabled: true
+    state: started
+  when: provisioning_controller_host_relay_stats.results[0].stat.exists
+
+- name: Enable the approvals relay's service to run once at boot
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_relay_service_unit }}'
+    enabled: true
+  when: provisioning_controller_host_relay_stats.results[1].stat.exists

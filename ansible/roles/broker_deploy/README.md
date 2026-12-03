@@ -84,6 +84,25 @@ changed. It skips two things, each for a stated reason: the start of a unit that
 the host yet (the module would fail to find it), and the status request (a plan starts
 nothing).
 
+## The unit's sandbox and the slot wrapper
+
+The unit runs the broker under `ProtectSystem=strict`. `sudo -n` keeps the unit's mount
+namespace, so the slot wrapper, though it runs as root, can write only the paths under
+`ReadWritePaths=`: `/opt/branchleft`, `/etc/branchleft`, the slots directory, and two that the
+wrapper needs and nothing else does. `/run/branchleft` is where every start, stop and reset takes
+its per-slot lock, and `/var/lib/docker/volumes` is what a reset empties. Without the first, a
+start fails with `[Errno 30] Read-only file system` (found on demo1, 30 Nov). `/run` and
+`/var/lib/docker` stay read-only, and file permissions still stop the broker's own process
+writing either directory.
+
+The lock directory must exist before the unit's namespace is built, and must be root's: the
+wrapper opens a lock file in it for writing, as root, so a directory the broker owned would let
+the broker plant a link. The unit makes it with `ExecStartPre=+`, which runs outside the
+sandbox. `RuntimeDirectory=` is not used, because it would make the directory the broker's.
+`/var/lib/docker/volumes` must exist, as Docker makes it; a host without it fails the unit at
+start with status 226, as the upstream unit documents. `tests/unit/test_broker_deploy_sandbox.py`
+holds the list, its parents, and the wrapper's own two constants.
+
 ## Inputs
 
 Every input has a default, because a playbook entry for this role carries no variables. The
@@ -185,7 +204,8 @@ download are only reported, not made.
 - The Node runtime is downloaded from nodejs.org, over https on the default port, so a host's
   egress must allow that one host besides the package mirrors, for this download alone. The
   owner decided it: the pinned Node version, its sha256 as the get_url `checksum`, no other
-  host. The allowlist is the host's, not this repository's. The check that holds demo1's roles
+  host. There is no allowlist in this repository: `demo1_egress_spool` refuses the host's outbound to
+  GitHub and its registry only, and leaves nodejs.org and the package mirrors reachable. The check that holds demo1's roles
   to no fetch (`ansible/checks/test_demo1_no_github_fetch.py`) lets through this one `get_url`
   and refuses any other: a download with no checksum, from another host (a suffix of
   nodejs.org included, or GitHub), from another role or another file of this role, a second

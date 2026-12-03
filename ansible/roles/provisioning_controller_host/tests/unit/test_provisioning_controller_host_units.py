@@ -20,6 +20,7 @@ from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
+ROOT = ROLE.parents[1]
 SERVICE = ROLE / "files" / "provisioning-controller.service"
 PATH_UNIT = ROLE / "files" / "provisioning-controller.path"
 TIMER = ROLE / "files" / "provisioning-controller.timer"
@@ -28,6 +29,12 @@ CONFIG_TEMPLATE = ROLE / "templates" / "config.json.j2"
 SSH_CONFIG_TEMPLATE = ROLE / "templates" / "ssh_config.j2"
 KNOWN_HOSTS_TEMPLATE = ROLE / "templates" / "known_hosts.j2"
 PREFIX = "provisioning_controller_host_"
+# The two jump account names and the demo tenant's owner address: host inputs, not defaults.
+HOST_INPUT_NAMES = (
+    PREFIX + "edge1_jump_user",
+    PREFIX + "edget_jump_user",
+    PREFIX + "demo_tenant_owner_email",
+)
 
 # The keys the controller's run configuration accepts, copied from `runConfig.ts` and
 # `sshEntryConfig.ts` in branchLeft/ghost-platform (services/provisioning-controller). The
@@ -60,6 +67,8 @@ ALLOWED_PREFIXES = (
     "/var/lib/branchleft/provisioning-controller",
     "/opt/branchleft/provisioning-controller",
     "/etc/systemd/system/provisioning-controller.",
+    # The approvals relay's own units (test_provisioning_controller_relay_units.py).
+    "/etc/systemd/system/provisioning-controller-relay.",
 )
 # The words a model key or an agent program would bring. The unit and the programs hold none.
 AGENT_WORDS = ("ANTHROPIC", "OPENAI", "claude", "codex", "API_KEY")
@@ -356,9 +365,11 @@ class InterfaceTests(unittest.TestCase):
         )
         return document["argument_specs"]["main"]["options"]
 
-    def test_every_default_is_an_option_and_every_option_has_a_default(self) -> None:
+    def test_every_default_is_an_option_and_every_option_has_a_default_but_the_host_inputs(
+        self,
+    ) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
-        self.assertEqual(set(defaults), set(self.spec()))
+        self.assertEqual(set(defaults), set(self.spec()) - set(HOST_INPUT_NAMES))
 
     def test_the_defaults_pass_the_spec_and_are_all_empty(self) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
@@ -366,9 +377,32 @@ class InterfaceTests(unittest.TestCase):
         result = ArgumentSpecValidator(self.spec()).validate(defaults)
         self.assertFalse(result.error_messages)
 
+    def test_the_two_account_names_are_host_inputs_with_no_default_and_no_requirement(
+        self,
+    ) -> None:
+        # A default here would make the role run with a value the owner never gave, and a required
+        # option would stop the play when the owner has not seeded the input yet (the host_inputs
+        # registry holds the same rule).
+        defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
+        for name in HOST_INPUT_NAMES:
+            with self.subTest(name):
+                self.assertNotIn(name, defaults)
+                option = self.spec()[name]
+                self.assertNotIn("default", option)
+                self.assertIsNot(option.get("required"), True)
+
     def test_the_two_account_names_are_held_out_of_logs(self) -> None:
-        for name in ("edge1_jump_user", "edget_jump_user"):
-            self.assertIs(self.spec()[PREFIX + name].get("no_log"), True)
+        for name in HOST_INPUT_NAMES:
+            self.assertIs(self.spec()[name].get("no_log"), True)
+
+    def test_the_account_names_are_not_read_from_owner_vars(self) -> None:
+        # The names live in ops1's private inputs file, never in the repository: no owner_vars file
+        # may name them, so an edit that moved one back would show here.
+        for path in (ROOT / "owner_vars").glob("*.yml"):
+            text = path.read_text(encoding="utf-8")
+            for name in HOST_INPUT_NAMES:
+                with self.subTest(path=path.name, name=name):
+                    self.assertNotIn(name, text)
 
     def test_the_patterns_accept_what_they_should_and_refuse_what_they_should_not(self) -> None:
         values = role_vars()
@@ -451,7 +485,10 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertEqual(
             ssh["jumpHops"],
-            [{"user": "jumpone", "host": "10.20.1.10"}, {"user": "jumptwo", "host": "10.20.1.210"}],
+            [
+                {"user": "jumpone", "host": "10.20.1.10"},
+                {"user": "jumptwo", "host": "94.130.108.53"},
+            ],
         )
         self.assertEqual(ssh["target"], {"user": "tenant-entry", "host": "10.20.1.201"})
 
@@ -546,7 +583,7 @@ class RegisterTests(unittest.TestCase):
 
     def test_it_is_the_private_demo_tenant_with_nothing_public(self) -> None:
         entry = self.entry()
-        self.assertEqual(entry["tenantId"], "demo-tenant")
+        self.assertEqual(entry["tenantId"], "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61")
         self.assertEqual(entry["appHostSlot"], "demo-tenant")
         self.assertEqual(entry["hostnames"], [])
         self.assertIs(entry["mail"], False)
@@ -581,7 +618,7 @@ class SshClientFileTests(unittest.TestCase):
             values = self.values(directory)
             config = directory / "ssh_config"
             config.write_text(render(SSH_CONFIG_TEMPLATE, values), encoding="utf-8")
-            for address in ("10.20.1.10", "10.20.1.210"):
+            for address in ("10.20.1.10", "94.130.108.53"):
                 shown = subprocess.run(  # noqa: S603 - the client named above, a file of this test
                     [str(ssh), "-G", "-F", str(config), "-l", "jumpone", address],
                     capture_output=True, text=True, check=True,
@@ -629,7 +666,7 @@ class SshClientFileTests(unittest.TestCase):
             lines,
             [
                 "10.20.1.10 ssh-ed25519 AAAA1",
-                "10.20.1.210 ssh-ed25519 AAAA2",
+                "94.130.108.53 ssh-ed25519 AAAA2",
                 "10.20.1.201 ssh-ed25519 AAAA3",
                 "10.20.1.200 ssh-ed25519 AAAA4",
             ],

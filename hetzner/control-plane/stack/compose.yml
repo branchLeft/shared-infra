@@ -82,9 +82,22 @@ services:
     oom_score_adj: 500
     mem_limit: 512m
     cpu_shares: 512
+    # Runtime lock-down (CON-5, CON-6, CON-10): a read-only root file system with the writable
+    # paths named, every capability dropped and only the named ones given back, no gaining of
+    # privilege, and process and CPU ceilings above what the service reaches at rest and under
+    # load. ops1 is a cx23 (2 vCPU), so no `cpus` value exceeds its cores.
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ['no-new-privileges:true']
+    pids_limit: 256
+    cpus: 2
 
   zitadel:
-    image: ghcr.io/zitadel/zitadel@sha256:90a3045b80a2b5b395e1e770302076906af3a5911225af7c464b4f3bd00d0a1b
+    image: ghcr.io/zitadel/zitadel:v4.19.4@sha256:90a3045b80a2b5b395e1e770302076906af3a5911225af7c464b4f3bd00d0a1b
     restart: unless-stopped
     # `external`: the edge terminates TLS for id.publicpress.co.uk and proxies
     # plain HTTP to the private listener below. start-from-setup is idempotent:
@@ -151,6 +164,17 @@ services:
     oom_score_adj: 500
     mem_limit: 640m
     cpu_shares: 768
+    # Runtime lock-down (CON-5, CON-6, CON-10): a read-only root file system with the writable
+    # paths named, every capability dropped and only the named ones given back, no gaining of
+    # privilege, and process and CPU ceilings above what the service reaches at rest and under
+    # load. ops1 is a cx23 (2 vCPU), so no `cpus` value exceeds its cores.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    pids_limit: 512
+    cpus: 2
 
   portal:
     image: ${IMAGE}
@@ -173,9 +197,9 @@ services:
       PORTAL_TRUSTED_PROXIES: *edge_private_address
       # The provisioning API, off until /opt/branchleft/control-plane/.env sets these (the
       # control_plane role writes it when the owner enables the API): both empty is no demo
-      # screen and no request screens. The tenant credentials are the one directory below.
+      # screen and no request screens. The estate tenant key is the one directory below.
       PORTAL_PROVISIONING_URL: ${PORTAL_PROVISIONING_URL:-}
-      PORTAL_PROVISIONING_CREDENTIALS_FILE: ${PORTAL_PROVISIONING_CREDENTIALS_FILE:-}
+      PORTAL_PROVISIONING_TENANT_KEY_FILE: ${PORTAL_PROVISIONING_TENANT_KEY_FILE:-}
       # The Professional enquiry mail (ghost-platform portal/apps, supportConfig.ts). The addresses
       # and the host are written here, so the plan shows them. The password is a file the owner
       # places in the directory mounted below, and never an environment value. Any one of these
@@ -212,6 +236,17 @@ services:
     oom_score_adj: 500
     mem_limit: 256m
     cpu_shares: 256
+    # Runtime lock-down (CON-5, CON-6, CON-10): a read-only root file system with the writable
+    # paths named, every capability dropped and only the named ones given back, no gaining of
+    # privilege, and process and CPU ceilings above what the service reaches at rest and under
+    # load. ops1 is a cx23 (2 vCPU), so no `cpus` value exceeds its cores.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    pids_limit: 256
+    cpus: 1
 
   console:
     image: ${IMAGE}
@@ -259,12 +294,23 @@ services:
     oom_score_adj: 500
     mem_limit: 256m
     cpu_shares: 256
+    # Runtime lock-down (CON-5, CON-6, CON-10): a read-only root file system with the writable
+    # paths named, every capability dropped and only the named ones given back, no gaining of
+    # privilege, and process and CPU ceilings above what the service reaches at rest and under
+    # load. ops1 is a cx23 (2 vCPU), so no `cpus` value exceeds its cores.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    pids_limit: 256
+    cpus: 1
 
   # The provisioning API (services/provisioning-controller in ghost-platform), the contract the
   # portal's Ask and the console's Approve call. It publishes nothing: the portal and the
   # console reach it as http://provisioning:8095 on this project's own network, and the edge
   # routes nothing to it. It holds no database login and no secret in its environment: its
-  # credentials are three read-only directories of files the owner places, and its state is one
+  # inputs are three read-only directories of files the apply makes or delivers, and its state is one
   # host directory it alone writes. Its scale is 0 until the control_plane role writes
   # PROVISIONING_SCALE=1 into .env, so a host that has not enabled it runs the stack as before
   # and an image that does not carry the service is never asked to start it.
@@ -281,7 +327,7 @@ services:
       PORT: '8095'
       LISTEN_HOST: 0.0.0.0
       PROVISIONING_OWNER_CREDENTIAL_FILE: /run/provisioning/owner/credential
-      PROVISIONING_TENANT_CREDENTIALS_FILE: /run/provisioning/tenant/credentials
+      PROVISIONING_TENANT_KEY_FILE: /run/provisioning/tenant/key
       PROVISIONING_DEMOS_FILE: /run/provisioning/demos/demos.json
       PROVISIONING_STATE_DIR: /var/lib/provisioning
       NODE_OPTIONS: --max-old-space-size=96
@@ -307,6 +353,14 @@ services:
     oom_score_adj: 500
     mem_limit: 128m
     cpu_shares: 128
+    # Runtime lock-down (CON-5, CON-6, CON-10): a read-only root file system with the writable
+    # paths named, every capability dropped and only the named ones given back, no gaining of
+    # privilege, and process and CPU ceilings above what the service reaches at rest and under
+    # load. ops1 is a cx23 (2 vCPU), so no `cpus` value exceeds its cores.
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    pids_limit: 128
+    cpus: 1
 
 # Placed on the host by the runbook, root-owned, mode 0600 through 0640 as it
 # states; never committed. The two database URLs are for logins that are

@@ -7,4 +7,6 @@
 - db1_grants
 - tunnel_account
 - host_baseline
+- egress_nat
+- host_look
 - node_exporter

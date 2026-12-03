@@ -291,6 +291,54 @@ def _second_hop_findings(root: Path) -> list[str]:
     return found
 
 
+ROLE_VARS = "ansible/roles/provisioning_controller_host/vars/main.yml"
+CONTROLLER_HOPS = (
+    "provisioning_controller_host_edge1_address",
+    "provisioning_controller_host_edget_address",
+)
+CONTROLLER_TARGETS = (
+    "provisioning_controller_host_app_t1_address",
+    "provisioning_controller_host_db_t1_address",
+)
+
+
+def _controller_destinations(values: dict[str, object]) -> list[str]:
+    """The destinations of the ops1 controller's key in a host's owner file. Empty when the key
+    is absent or holds none."""
+    keys = values.get("ci_jump_keys")
+    for entry in keys if isinstance(keys, list) else []:
+        item = _mapping(entry)
+        if str(item.get("key", "")).startswith(CONTROLLER_KEY_PREFIX):
+            return _text_list(item.get("destinations"))
+    return []
+
+
+def _controller_route_findings(root: Path) -> list[str]:
+    """Each hop of the ops1 controller's route is one the previous hop's controller key permits:
+    edge1 permits the controller's hop 2 (edge-t) and edge-t permits its hop 3 (app-t1, db-t1).
+    The addresses are the role's vars, its one home for the route."""
+    role = _mapping(_document(root / ROLE_VARS))
+    hops = [str(role.get(name) or "") for name in CONTROLLER_HOPS]
+    targets = [str(role.get(name) or "") for name in CONTROLLER_TARGETS]
+    if not all((*hops, *targets)):
+        return [f"{ROLE_VARS}: the controller route's addresses are missing or unreadable"]
+    edge1_permits = _controller_destinations(_owner_values(root, "edge1"))
+    edget_permits = _controller_destinations(_owner_values(root, "edget"))
+    found: list[str] = []
+    if hops[1] not in edge1_permits:
+        found.append(
+            f"controller route: hop 2 is {hops[1]}, which edge1's controller key does not "
+            f"permit ({edge1_permits}): the first run fails at hop 2"
+        )
+    for target in targets:
+        if target not in edget_permits:
+            found.append(
+                f"controller route: hop 3 is {target}, which edge-t's controller key does not "
+                f"permit ({edget_permits})"
+            )
+    return found
+
+
 def bundle_hosts(root: Path) -> list[str]:
     """The pull_trigger role's bundle hosts under root. Empty when they cannot be read."""
     return _text_list(_mapping(_document(root / PULL_TRIGGER_VARS)).get(BUNDLE_HOSTS))
@@ -347,6 +395,7 @@ def problems(root: Path, jump_hosts: frozenset[str] = JUMP_HOSTS) -> list[str]:
     found.extend(_data_findings(root))
     found.extend(_controller_key_findings(root))
     found.extend(_second_hop_findings(root))
+    found.extend(_controller_route_findings(root))
     found.extend(_push_host_findings(root, jump_hosts))
     found.extend(_secret_findings(root))
     return found
@@ -396,6 +445,8 @@ class Sabotage(unittest.TestCase):
         shutil.copy(ROOT / PULL_TRIGGER_VARS, self.root / PULL_TRIGGER_VARS)
         (self.root / DELIVERY).parent.mkdir(parents=True)
         shutil.copy(ROOT / DELIVERY, self.root / DELIVERY)
+        (self.root / ROLE_VARS).parent.mkdir(parents=True)
+        shutil.copy(ROOT / ROLE_VARS, self.root / ROLE_VARS)
 
     def _edit(self, relative: str, old: str, new: str) -> None:
         path = self.root / relative
@@ -494,6 +545,23 @@ class Sabotage(unittest.TestCase):
             "      - '94.130.108.53'\n      - '94.130.108.53'\n",
         )
         self._expect("the controller key's own list is not edge-t's public address")
+
+    def test_the_controller_second_hop_on_edge_ts_private_address_is_red(self) -> None:
+        # edge1's controller key permits only edge-t's public address: the private one is refused.
+        self._edit(
+            ROLE_VARS,
+            "provisioning_controller_host_edget_address: 94.130.108.53",
+            "provisioning_controller_host_edget_address: 10.20.1.210",
+        )
+        self._expect("hop 2 is 10.20.1.210, which edge1's controller key does not permit")
+
+    def test_the_controller_third_hop_to_an_unpermitted_target_is_red(self) -> None:
+        self._edit(
+            ROLE_VARS,
+            "provisioning_controller_host_app_t1_address: 10.20.1.201",
+            "provisioning_controller_host_app_t1_address: 10.20.1.202",
+        )
+        self._expect("hop 3 is 10.20.1.202")
 
     def test_dropping_the_role_from_edget_is_red(self) -> None:
         self._edit(

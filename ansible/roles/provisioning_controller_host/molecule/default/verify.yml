@@ -129,6 +129,27 @@
           - provisioning_controller_host_v_route_files.results | map(attribute='stat') | map(attribute='exists') | select | list | length == 0
         quiet: true
 
+    # --- The owner address is unset, so the stack file is delivered and the secrets file, which
+    # would carry that address, is not.
+    - name: Look at the two input files
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ scenario_stack_file }}'
+        - '{{ scenario_secrets_file }}'
+      register: provisioning_controller_host_v_input_files
+
+    - name: Require the stack file, closed and the account's, and no secrets file
+      ansible.builtin.assert:
+        that:
+          - provisioning_controller_host_v_input_files.results[0].stat.exists
+          - provisioning_controller_host_v_input_files.results[0].stat.mode == '0600'
+          - provisioning_controller_host_v_input_files.results[0].stat.pw_name == scenario_account
+          - not provisioning_controller_host_v_input_files.results[1].stat.exists
+        quiet: true
+        fail_msg: The stack file is missing or open, or a secrets file exists with no owner address to put in it.
+
     # --- Inert: no digest means no link, no release, and units held off.
     - name: Look for the current link and any release
       ansible.builtin.find:
