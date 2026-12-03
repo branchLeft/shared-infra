@@ -431,6 +431,19 @@ groups:
             access to branchLeft/workspace. The hold itself is still recorded and still
             open. Read journalctl -u ring-controller.service on ops1 for the failure code.
 
+      - alert: RingControllerHoldRecordsUnreadable
+        expr: ring_controller_hold_records_unreadable > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A ring controller hold record on ops1 cannot be read."
+          description: >-
+            A hold record file under the ring controller state directory on ops1 is
+            unreadable, so the hold it records is not counted as open or filed. Read the
+            file names and their owner and mode on ops1, and journalctl -u
+            ring-controller.service for the failure. The hold is not cleared by this alert.
+
       - alert: BackupLockWaitHigh
         expr: backup_worker_lock_wait_seconds > 1
         labels:

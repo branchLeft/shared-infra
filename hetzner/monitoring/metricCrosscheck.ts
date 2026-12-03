@@ -306,6 +306,8 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
   ring_controller_hold_unfiled_age_seconds:
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
+  ring_controller_hold_records_unreadable:
+    'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
   // db1's own dump and binlog shipper, written by the two scripts named
   // here to the textfile directory db1's node_exporter reads. The source
   // is branchLeft/ghost-platform's db/provision, not scannable from here.

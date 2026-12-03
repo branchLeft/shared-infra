@@ -1117,6 +1117,21 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            access to branchLeft/workspace. The hold itself is still recorded and still',
     '            open. Read journalctl -u ring-controller.service on ops1 for the failure code.',
     '',
+    // A hold record file on ops1 that cannot be read. The hold sink counts these in the gauge; each
+    // one needs its own look, so the alert is warning and waits ten minutes before it fires.
+    '      - alert: RingControllerHoldRecordsUnreadable',
+    '        expr: ring_controller_hold_records_unreadable > 0',
+    '        for: 10m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A ring controller hold record on ops1 cannot be read."',
+    '          description: >-',
+    '            A hold record file under the ring controller state directory on ops1 is',
+    '            unreadable, so the hold it records is not counted as open or filed. Read the',
+    '            file names and their owner and mode on ops1, and journalctl -u',
+    '            ring-controller.service for the failure. The hold is not cleared by this alert.',
+    '',
     // Not `notify: on-host`: unlike an SNDS or mail-deferral alert, nothing
     // about this signal depends on a route that avoids mx1.
     //
