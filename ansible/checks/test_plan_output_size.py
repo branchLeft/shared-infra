@@ -71,6 +71,10 @@ ANSIBLE_DIFF_LIMIT = 104448
 # so is one that falls under it (remove it from the record). Not modelled: a rewrite together
 # with two other roles, and a rewrite of any non-guarded role's files, which the plans count once.
 SHOWN_DIFF_BUDGET = 300_000
+# The plan job's cap per host, in bytes: the gated apply withholds a host's plan over it. Its one home
+# is the gated-apply workflow, which is not in this checkout and cannot be read here, so the value is
+# mirrored and SHOWN_DIFF_BUDGET is held to it. A change to the cap there is a change here.
+PLAN_JOB_CAP_BYTES = 300_000
 # A delivery may change this many of the host's other roles in the same plan, beside the guarded
 # files. The bump plan counts the largest. The stress bump counts STRESS_OTHER_ROLES.
 OTHER_ROLES_IN_A_BUMP = 1
@@ -415,6 +419,18 @@ class PlanOutputSizeCase(unittest.TestCase):
             over = stress_over_budget(ROOT, playbook_role_names(playbook), PRESENCE_GUARDS)
             self.assertEqual(STRESS_OVER_BUDGET[host], over, f"{host}: the stress plans over it")
 
+    def test_a_rewrite_of_a_non_guarded_role_is_counted_once(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = _synthetic_roles(
+                Path(raw).resolve(), (("big", 60_000, None), ("mid", 40_000, None))
+            )
+            sources = shown_diff_sources(root, ["big", "mid"], {})
+            # Five files of 20,000 bytes, each counted once: not once per plan model.
+            self.assertEqual(5, len(sources))
+            total, which, _sized = worst_plan_bytes(root, ["big", "mid"], {})
+            self.assertEqual(100_000, total)
+            self.assertEqual("a fresh host's first plan", which)
+
     def test_a_fresh_host_without_the_guard_counts_every_copy_as_new(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = _synthetic_roles(
@@ -427,6 +443,9 @@ class PlanOutputSizeCase(unittest.TestCase):
     def test_app1_runs_the_same_bundler_and_its_plan_is_inside_the_budget(self) -> None:
         names = playbook_role_names(APP1)
         self.assertIn("export_bundler", names)
+        # A role only app1 lists proves the walk reads app1's playbook, not demo1's.
+        self.assertIn("deploy_verifier", names)
+        self.assertNotIn("deploy_verifier", demo1_role_names())
         guarded = [
             where
             for _size, where, is_guarded in shown_diff_sources(ROOT, names, PRESENCE_GUARDS)
@@ -441,8 +460,22 @@ class PlanOutputSizeCase(unittest.TestCase):
             f"app1: {total} bytes of diff are shown in {plan}; the largest:\n{largest}",
         )
 
+    def test_the_budget_is_the_plan_job_cap(self) -> None:
+        # A budget above the cap lets a plan pass here that the gated apply withholds.
+        self.assertEqual(
+            PLAN_JOB_CAP_BYTES,
+            SHOWN_DIFF_BUDGET,
+            "SHOWN_DIFF_BUDGET must equal the plan job's cap per host",
+        )
+
     def test_export_bundler_is_the_last_role_demo1_lists(self) -> None:
-        # The guard and the budget's model read demo1 with the bundler last (review gap 3).
+        """Order is asserted for demo1 only.
+
+        demo1.yml gives the reason: export_bundler is last of all, after the roles that place the
+        files its promotion runs. The guard and the budget's model read demo1 with the bundler last.
+        app1 lists the bundler 14th of 16 and nothing here shows it needs a place, so app1's order
+        is not asserted and this test does not claim one.
+        """
         self.assertEqual("export_bundler", demo1_role_names()[-1])
 
     def test_a_source_over_the_ansible_limit_is_not_counted(self) -> None:
