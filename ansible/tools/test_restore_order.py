@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable, Sequence
@@ -210,7 +211,6 @@ class DriveTests(unittest.TestCase):
             ["restore", "--site=zulu-pro-test", "dumps/k.age"],
         )
 
-
     def test_a_tie_on_the_time_goes_to_the_greater_key_whatever_the_listing_order(self) -> None:
         rows = [dump("zulu-pro-test", 2, "dumps/a.age"), dump("zulu-pro-test", 2, "dumps/b.age")]
         tenants = tool.parse_tenants([RECORDS[2]])
@@ -227,7 +227,7 @@ class CommandRestorerTests(unittest.TestCase):
             tool.parse_dumps([dump("zulu-pro-test", 1, "dumps/k.age")]),
             NOW,
         ).steps[0]
-        with mock.patch.object(tool.subprocess, "run") as run:
+        with mock.patch.object(subprocess, "run") as run:
             tool.command_restorer(["restore", "--site={slug}"])(step)
         run.assert_called_once_with(["restore", "--site=zulu-pro-test"], check=True, shell=False)
 
