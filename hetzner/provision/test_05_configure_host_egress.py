@@ -180,5 +180,67 @@ class EgressProvisionTests(unittest.TestCase):
         self.assertNotIn("05-configure-host-egress: done", result.stdout)
 
 
+PY_RECONCILER_HEAD = "#!/usr/bin/python3 -I\n# the egress_nat role's program\n"
+BASH_RECONCILER_HEAD = "#!/usr/bin/env bash\n# the hand installer's program\n"
+
+
+class ReplacesPythonReconcilerTests(unittest.TestCase):
+    """The guard refuses a host whose reconciler is the role's Python program.
+
+    The script's reconciler path is fixed, so each test runs a copy of it whose
+    RECONCILER line points into a temp dir. Only the copy's path changes; the guard
+    text, and everything after it, run unchanged.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = self.tmp.name
+        self.bin = os.path.join(root, "bin")
+        os.mkdir(self.bin)
+        self.reconciler = os.path.join(root, "branchleft-host-egress")
+        self.call_log = os.path.join(root, "calls.log")
+        open(self.call_log, "w").close()
+        self.script = os.path.join(root, "05-configure-host-egress.sh")
+        with open(SCRIPT) as fh:
+            body = fh.read()
+        line = f"RECONCILER={RECONCILER}\n"
+        self.assertEqual(body.count(line), 1, "RECONCILER line moved; update this test")
+        with open(self.script, "w") as fh:
+            fh.write(body.replace(line, f"RECONCILER={self.reconciler}\n"))
+        _stub(os.path.join(self.bin, "install"), LOGGING_STUB)
+        _stub(os.path.join(self.bin, "systemctl"), LOGGING_STUB)
+        _stub(os.path.join(self.bin, "cmp"), LOGGING_STUB)
+
+    def run_with(self, head):
+        with open(self.reconciler, "w") as fh:
+            fh.write(head)
+        env = {
+            "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
+            "FAKE_CALL_LOG": self.call_log,
+            "FAKE_FAIL_DST": "",
+            "HOME": self.tmp.name,
+        }
+        result = subprocess.run(
+            ["bash", self.script], check=False, env=env, capture_output=True, text=True, timeout=60
+        )
+        with open(self.call_log) as fh:
+            calls = [line.rstrip("\n") for line in fh if line.strip()]
+        return result, calls
+
+    def test_the_python_reconciler_is_refused_before_anything_is_written(self):
+        result, calls = self.run_with(PY_RECONCILER_HEAD)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("egress_nat role", result.stderr)
+        self.assertEqual([], calls, "no install or systemctl may run on refusal")
+        self.assertNotIn("05-configure-host-egress: done", result.stdout)
+
+    def test_the_bash_reconciler_is_not_refused(self):
+        result, _calls = self.run_with(BASH_RECONCILER_HEAD)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("refusing", result.stderr)
+        self.assertIn("05-configure-host-egress: done", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

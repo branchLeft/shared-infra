@@ -60,6 +60,8 @@ provisioner:
         scenario_config_file: /etc/branchleft/provisioning-controller/config.json
         scenario_state_dir: /var/lib/branchleft/provisioning-controller
         scenario_inputs_dir: /var/lib/branchleft/provisioning-controller/inputs
+        scenario_stack_file: /var/lib/branchleft/provisioning-controller/inputs/stack.json
+        scenario_secrets_file: /var/lib/branchleft/provisioning-controller/inputs/secrets.json
         scenario_escrow_dir: /var/lib/branchleft/provisioning-controller/escrow
         scenario_steps_program: /opt/branchleft/provisioning-controller/provisioning-controller-steps
         scenario_base_dir: /opt/branchleft/provisioning-controller

@@ -76,6 +76,7 @@ host_inputs_required_by_host:
     - control_plane_portal_support_smtp_password
     - provisioning_controller_host_edge1_jump_user
     - provisioning_controller_host_edget_jump_user
+    - provisioning_controller_host_demo_tenant_owner_email
   db1:
     - db1_stack_exporter_password
     - db1_grants_tenants
@@ -115,6 +116,7 @@ host_inputs_optional_by_host:
     - control_plane_portal_support_smtp_password
     - provisioning_controller_host_edge1_jump_user
     - provisioning_controller_host_edget_jump_user
+    - provisioning_controller_host_demo_tenant_owner_email
   demo1:
     - broker_deploy_owner_due_diligence_email
     - export_bundler_controller_key

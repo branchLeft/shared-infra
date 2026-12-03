@@ -123,14 +123,16 @@ The broker tunnel's two ops1 inputs (`broker_tunnel_client_demo1_address`,
 and the owner adds each once with `--host ops1 --set KEY` when the tunnel is turned on.
 
 The provisioning controller's two jump account names on ops1
-(`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) are
-optional and set-only in the same way. The fill never asks for them; each is typed once, at a hidden
+(`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) and
+the address of the demo tenant's Ghost owner (`provisioning_controller_host_demo_tenant_owner_email`)
+are optional and set-only in the same way. The fill never asks for them; each is typed once, at a hidden
 prompt, with `--host ops1 --set KEY` (run as root on ops1, after the apply that delivers this tool and
 the loader row). Each name is never printed. Run them one at a time:
 
 ```text
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edge1_jump_user
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edget_jump_user
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_demo_tenant_owner_email
 ```
 
 `--set tenant_compose_stacks`, on a host whose row holds the key (none does yet, so today it is
@@ -368,7 +370,8 @@ count, a boolean (`secrets_dir_root_only: true`), a status word from a closed se
 or a digest. Never a name, an id, an address, a port, a path or a line of free text. An error is an
 exit code (`containers_exit: 1`) or a word from a closed set, never its message. A tenant is a
 position, never its id (`controller_run_2_status: stopped`, `controller_run_2_stop_reason:
-step-failed`), the journal checks print counts of lines by class (`error`, `timeout`, `denied`, and
+step-failed`, `controller_run_2_stopped_step: render-host-secrets`: a step name only from the
+controller's closed list of plan steps, else `other`), the journal checks print counts of lines by class (`error`, `timeout`, `denied`, and
 for ssh the accepted and failed logins) and the first and last time, and the file checks print
 `secrets_dir_files: 7`. A value that does not fit is not printed and is counted in `fields_rejected`.
 `host_look_client.py` keeps a line only if it is a field of the check's schema with a value of its
@@ -400,3 +403,32 @@ public key into the role's `host_look_public_key` default), and delivers the pro
 **Sabotage.** `test_host_look.py` runs each refusal against a stand-in with the guard removed (the
 write or the outside input goes through, red) and against the real guard (refused, green); the same
 for the field schema and the client's filter, with a planted tenant id, address and secret path.
+
+## restore_order.py: the order of a restore of many sites
+
+    restore_order.py plan --tenants FILE --dumps FILE [--window-days N] [--now TIME]
+    restore_order.py run  --tenants FILE --dumps FILE --command-json WORDS [--window-days N] --execute
+
+For a host or database loss. `--tenants` is a JSON list of `{slug, plan}` read from the tenant
+records; `--dumps` is a JSON list of `{slug, key, taken_at}` from the bucket listing. Each site's
+dump is its newest one taken inside the restore window and not after now. The plan lists
+Professional sites first, then every other plan, each group by slug, so the order never follows the
+input order. A plan the tool does not know restores after Professional. A site with no dump in the
+window is printed as `unrestorable`, never dropped, and the exit is 1.
+
+**The window is a parameter.** `--window-days` takes 1 to 365 and defaults to
+`DEFAULT_WINDOW_DAYS`, 7, the point-in-time promise that runs today. A longer window for
+Professional is the owner's to decide; when it is decided it is passed here, not edited into the
+tool.
+
+**What it does not do.** It restores nothing itself, reads no tenant record, no bucket and no
+secret, and opens no network connection. `run` without `--execute` prints the plan and stops. With
+`--execute` it runs the operator's command once per site in plan order, with `{slug}` and
+`{dump_key}` filled in one word at a time and no shell. A site whose command fails is reported
+(`FAILED`, the exception's class only) and the next site still runs; the exit is then 1. The command
+is the one-site restore (`db/recovery/restore_drained.py` in `branchLeft/ghost-platform`, staged by
+the `backup_worker` role); wiring a host to call this tool is a separate change.
+
+**Sabotage.** `test_restore_order.py` runs the ordering test against a stand-in that sorts by slug
+alone (the Professional site is not first, red) and against the tool (first, green). The tests also
+hold the default window to 7 and a wider window to be a parameter, not a constant.

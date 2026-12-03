@@ -1,0 +1,88 @@
+{
+  "demo-tenant": {
+    "size": "standard",
+    "mail": false,
+    "environment": {
+      "url": "https://demo-tenant.sites.publicpress.co.uk",
+      "database__client": "mysql",
+      "database__connection__host": "10.20.1.200",
+      "database__connection__port": 3306,
+      "database__connection__database": "ghost_demo_tenant",
+      "database__connection__user": "ghost_demo_tenant",
+      "database__connection__ssl__rejectUnauthorized": false,
+      "storage__images__adapter": "ScanningStorageAdapter",
+      "storage__images__wraps": "S3Storage",
+      "storage__images__quarantinePath": "/var/lib/ghost/content/quarantine",
+      "storage__images__metricsTextfilePath": "/var/lib/ghost/metrics/scanner.prom",
+      "storage__images__metricsTenant": "demo-tenant",
+      "storage__images__wrappedConfig__bucket": "branchleft-media-demo-tenant",
+      "storage__images__wrappedConfig__region": "hel1",
+      "storage__images__wrappedConfig__endpoint": "https://hel1.your-objectstorage.com",
+      "storage__images__wrappedConfig__forcePathStyle": true,
+      "storage__images__wrappedConfig__staticFileURLPrefix": "content/images",
+      "storage__images__wrappedConfig__cdnUrl": "https://hel1.your-objectstorage.com/branchleft-media-demo-tenant",
+      "storage__images__wrappedConfig__multipartUploadThresholdBytes": 10485760,
+      "storage__images__wrappedConfig__multipartChunkSizeBytes": 5242880,
+      "storage__media__adapter": "ScanningStorageAdapter",
+      "storage__media__wraps": "S3Storage",
+      "storage__media__quarantinePath": "/var/lib/ghost/content/quarantine",
+      "storage__media__metricsTextfilePath": "/var/lib/ghost/metrics/scanner.prom",
+      "storage__media__metricsTenant": "demo-tenant",
+      "storage__media__wrappedConfig__bucket": "branchleft-media-demo-tenant",
+      "storage__media__wrappedConfig__region": "hel1",
+      "storage__media__wrappedConfig__endpoint": "https://hel1.your-objectstorage.com",
+      "storage__media__wrappedConfig__forcePathStyle": true,
+      "storage__media__wrappedConfig__staticFileURLPrefix": "content/media",
+      "storage__media__wrappedConfig__cdnUrl": "https://hel1.your-objectstorage.com/branchleft-media-demo-tenant",
+      "storage__media__wrappedConfig__multipartUploadThresholdBytes": 10485760,
+      "storage__media__wrappedConfig__multipartChunkSizeBytes": 5242880,
+      "storage__files__adapter": "ScanningStorageAdapter",
+      "storage__files__wraps": "S3Storage",
+      "storage__files__quarantinePath": "/var/lib/ghost/content/quarantine",
+      "storage__files__metricsTextfilePath": "/var/lib/ghost/metrics/scanner.prom",
+      "storage__files__metricsTenant": "demo-tenant",
+      "storage__files__wrappedConfig__bucket": "branchleft-media-demo-tenant",
+      "storage__files__wrappedConfig__region": "hel1",
+      "storage__files__wrappedConfig__endpoint": "https://hel1.your-objectstorage.com",
+      "storage__files__wrappedConfig__forcePathStyle": true,
+      "storage__files__wrappedConfig__staticFileURLPrefix": "content/files",
+      "storage__files__wrappedConfig__cdnUrl": "https://hel1.your-objectstorage.com/branchleft-media-demo-tenant",
+      "storage__files__wrappedConfig__multipartUploadThresholdBytes": 10485760,
+      "storage__files__wrappedConfig__multipartChunkSizeBytes": 5242880,
+      "mail__from": "hello@demo-tenant.branchleft.co.uk",
+      "security__allowWebhookInternalIPs": false,
+      "hostSettings__limits__limitSocialWeb__disabled": true,
+      "theme__uploadLimits__compressedBytes": 33554432,
+      "theme__uploadLimits__entryUncompressedBytes": 33554432,
+      "theme__uploadLimits__totalUncompressedBytes": 67108864,
+      "privacy__useUpdateCheck": false,
+      "privacy__useGravatar": false,
+      "logging__transports": "[\"stdout\"]",
+      "database__connection__password": {
+        "secret": "GHOST_DB_PASSWORD"
+      },
+      "storage__images__wrappedConfig__accessKeyId": {
+        "secret": "GHOST_S3_ACCESS_KEY_ID"
+      },
+      "storage__images__wrappedConfig__secretAccessKey": {
+        "secret": "GHOST_S3_SECRET_ACCESS_KEY"
+      },
+      "storage__media__wrappedConfig__accessKeyId": {
+        "secret": "GHOST_S3_ACCESS_KEY_ID"
+      },
+      "storage__media__wrappedConfig__secretAccessKey": {
+        "secret": "GHOST_S3_SECRET_ACCESS_KEY"
+      },
+      "storage__files__wrappedConfig__accessKeyId": {
+        "secret": "GHOST_S3_ACCESS_KEY_ID"
+      },
+      "storage__files__wrappedConfig__secretAccessKey": {
+        "secret": "GHOST_S3_SECRET_ACCESS_KEY"
+      }
+    },
+    "owner": {
+      "name": "Demo tenant owner",
+      "siteTitle": "Demo tenant"
+    }
+  }
+}

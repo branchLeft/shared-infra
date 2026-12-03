@@ -113,6 +113,20 @@
     quiet: true
     fail_msg: provisioning_controller_host_db_t1_host_key must be empty or 'ssh-ed25519 <base64>', one line, no comment.
 
+# The demo tenant's owner address is a host input too: unset is the stated skip below, and a value
+# that is set is checked for shape and never shown. One plain address: no space, quote, backslash
+# or angle bracket (the controller sends it on standard input to the host's owner script).
+- name: Refuse an owner address that is set and is not one plain address
+  ansible.builtin.assert:
+    that:
+      - (provisioning_controller_host_demo_tenant_owner_email | default('')) is string
+      - >-
+        (provisioning_controller_host_demo_tenant_owner_email | default('')) | length == 0
+        or (provisioning_controller_host_demo_tenant_owner_email | default('')) is match(provisioning_controller_host_email_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_demo_tenant_owner_email must be empty or one plain address. It is not shown here.
+  no_log: true
+
 # How many of the six route inputs are set. Only the count is held, never a value.
 - name: Count the route inputs that are set
   ansible.builtin.set_fact:
@@ -439,6 +453,47 @@
     group: '{{ provisioning_controller_host_account }}'
     mode: '0644'
   when: provisioning_controller_host_account_present
+
+# --- The two files the controller reads before it sends the secrets and stack verbs, and stops the
+# run without (sshEntry.inputs in config.json). Both are the account's, which the controller's
+# trusted-file rule requires, and closed to everyone else. The stack file is public: the slot's
+# size, mail flag and Ghost environment, with each secret as a reference to a key of the secrets
+# template. The secrets file holds the template (key names, no value) and one literal, the owner's
+# address, which is a host input and is in no file of this repository: so its task is hidden with
+# its diff off (ANS-16) and runs only when the address is set. With it unset the role says so, a
+# stated skip, and the controller stops at the secrets step as it does without the file.
+- name: Write the stack parameters the controller sends the app host, owned by the account
+  ansible.builtin.copy:
+    src: stack.json
+    dest: '{{ provisioning_controller_host_stack_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0600'
+  # The file holds no value: its lines that read as a credential are the controller's own reference
+  # key naming a secrets-file key, which cannot be reworded (ANS-16, owner ruling: choice A).
+  diff: false
+  when: provisioning_controller_host_account_present
+
+- name: Say that the controller's secrets file is NOT written while the owner address is unset
+  ansible.builtin.debug:
+    msg: >-
+      Controller secrets file NOT written: provisioning_controller_host_demo_tenant_owner_email is
+      unset in ops1's private inputs file. The controller stops at the secrets step until the owner
+      seeds it. This is a stated skip, not a pass.
+  when: (provisioning_controller_host_demo_tenant_owner_email | default('')) | length == 0
+
+- name: Write the controller's secrets file, closed to everyone but the account
+  ansible.builtin.template:
+    src: secrets.json.j2
+    dest: '{{ provisioning_controller_host_secrets_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0600'
+  no_log: true
+  diff: false
+  when:
+    - (provisioning_controller_host_demo_tenant_owner_email | default('')) | length > 0
+    - provisioning_controller_host_account_present
 
 - name: Write the ssh client file
   ansible.builtin.template:

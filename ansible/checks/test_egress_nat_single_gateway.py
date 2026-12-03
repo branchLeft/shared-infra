@@ -186,6 +186,24 @@ class EgressNatSingleGateway(unittest.TestCase):
         self.assertNotIn(SWITCH, _play_vars("appt1"))
         self.assertNotIn(SWITCH, HOST_PLAY_VARS.get("appt1", {}))
 
+    # The same positive case for the two private-only hosts of the estate network, db1 and ops1:
+    # the host egress half after host_baseline, and no gateway half. They are not gateways (edge1
+    # is the estate's one), so the switch stays off and out of their play vars and table rows.
+    def test_db1_and_ops1_apply_the_role_once_bare_after_host_baseline_and_set_no_switch(
+        self,
+    ) -> None:
+        for host in ("db1", "ops1"):
+            with self.subTest(host=host):
+                names = _role_names(host)
+                self.assertEqual(names.count(ROLE), 1)
+                self.assertLess(names.index("host_baseline"), names.index(ROLE))
+                roles = _play(host).get("roles")
+                role_list = roles if isinstance(roles, list) else []
+                self.assertIn({"role": f"../roles/{ROLE}"}, role_list)
+                self.assertNotIn(SWITCH, _play_vars(host))
+                self.assertNotIn(SWITCH, HOST_PLAY_VARS.get(host, {}))
+                self.assertEqual(_listed_roles()[host].count(ROLE), 1)
+
     def test_the_role_entry_is_bare_so_the_switch_cannot_hide_in_it(self) -> None:
         for host in GATEWAYS:
             with self.subTest(host=host):

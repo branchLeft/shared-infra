@@ -10,6 +10,18 @@ RECONCILER=/usr/local/sbin/branchleft-host-egress
 UNIT=/etc/systemd/system/branchleft-host-egress.service
 TIMER=/etc/systemd/system/branchleft-host-egress.timer
 
+# Refuse to replace the Python reconciler. The egress_nat role installs
+# files/branchleft_host_egress.py at this path; running this script on such a host
+# would put the bash program back, and the next gated plan would report the
+# reconciler changed. A host the role applies to needs nothing from this script.
+if [[ -f "$RECONCILER" ]]; then
+    IFS= read -r first_line < "$RECONCILER" || true
+    if [[ "$first_line" == *python* ]]; then
+        echo "05-configure-host-egress: $RECONCILER is the Python program from the egress_nat role (ansible/roles/egress_nat); refusing to replace it with the bash one" >&2
+        exit 1
+    fi
+fi
+
 # Mode 0755 with root ownership is load-bearing rather than conventional:
 # systemd runs this file as root at every boot, so a group- or world-writable
 # copy is a root shell for whoever can write it.

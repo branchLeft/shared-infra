@@ -55,6 +55,9 @@ provisioner:
         # ed25519 host key used for all four hosts.
         scenario_edge1_user: jumpone
         scenario_edget_user: jumptwo
+        scenario_owner_email: molecule-owner-sentinel@example.test
+        scenario_stack_file: /var/lib/branchleft/provisioning-controller/inputs/stack.json
+        scenario_secrets_file: /var/lib/branchleft/provisioning-controller/inputs/secrets.json
         scenario_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 verifier:
   name: ansible

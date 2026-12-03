@@ -312,10 +312,26 @@ RUN_STOPPED = {
     "ran": [],
     "notApplicable": [],
     "skipped": ["z", "w"],
-    "stoppedAt": {"key": SECRET_PATH, "reason": "step-failed"},
+    "stoppedAt": {"key": f"{TENANT}/render-host-secrets", "reason": "step-failed"},
     "reportFailures": 2,
 }
+STEP_FAILED_OPEN = {
+    "type": "step-failed",
+    "key": f"{TENANT}/render-host-secrets",
+    "attempt": 3,
+    "reason": f"TrustedFileError: {SECRET_PATH} cannot be trusted: it cannot be opened.",
+}
+STEP_FAILED_OTHER = {
+    "type": "step-failed",
+    "key": SECRET_PATH,
+    "attempt": 1,
+    "reason": f"Error: {TENANT} {IP} {BLOB}",
+}
+STEP_RETRYING = {**STEP_FAILED_OPEN, "type": "step-retrying", "attempt": 1}
 CONTROLLER_MESSAGES = (
+    json.dumps(STEP_RETRYING),
+    json.dumps(STEP_FAILED_OPEN),
+    json.dumps(STEP_FAILED_OTHER),
     json.dumps(RUN_COMPLETE),
     json.dumps(RUN_STOPPED),
     json.dumps({"error": "RunConfigError", "message": f"{TENANT} {IP} {SECRET_PATH}"}),
@@ -617,6 +633,32 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(got["controller_errors_run_config"], "1")
         self.assertEqual(got["controller_errors_other"], "1")
         self.assertEqual(got["journal_ssh_accepted"], "1")
+
+    def test_a_stopped_run_names_its_step_from_the_closed_list_and_nothing_else(self) -> None:
+        got = self.fields("controller-pass")
+        self.assertEqual(got["controller_run_1_stopped_step"], "none")
+        self.assertEqual(got["controller_run_2_stopped_step"], "render-host-secrets")
+
+    def test_a_stopped_key_that_is_not_a_known_step_is_other(self) -> None:
+        stopped = {**RUN_STOPPED, "stoppedAt": {"key": f"{TENANT}/{SECRET_FILE}", "reason": "x"}}
+        text = _journal_text("provisioning-controller.service", (json.dumps(stopped),))
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 0, text
+
+        got = dict(allowed_lines("controller-pass", look.run_check("controller-pass", runner)))
+        self.assertEqual(got["controller_run_1_stopped_step"], "other")
+        self.assertEqual(got["controller_run_1_stop_reason"], "none")
+
+    def test_the_failed_steps_are_counted_by_step_and_by_why_never_by_text(self) -> None:
+        got = self.fields("controller-pass")
+        # Two `step-failed` events; the `step-retrying` one is not counted.
+        self.assertEqual(got["controller_step_failed_render_host_secrets"], "1")
+        self.assertEqual(got["controller_step_failed_other"], "1")
+        self.assertEqual(got["controller_step_failed_create_database"], "0")
+        self.assertEqual(got["controller_step_failed_why_input_file_unopenable"], "1")
+        self.assertEqual(got["controller_step_failed_why_other"], "1")
+        self.assertEqual(got["controller_step_failed_why_no_database_credential"], "0")
 
     def test_the_entry_points_results_are_counted_by_verb_and_never_name_a_tenant(self) -> None:
         got = self.fields("controller-pass")

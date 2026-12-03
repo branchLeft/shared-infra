@@ -332,6 +332,7 @@ class RealTree(unittest.TestCase):
                     "control_plane_portal_support_smtp_password",
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
+                    "provisioning_controller_host_demo_tenant_owner_email",
                 ],
                 "db1": [
                     "db1_stack_exporter_password",
@@ -373,6 +374,7 @@ class RealTree(unittest.TestCase):
                     "control_plane_portal_support_smtp_password",
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
+                    "provisioning_controller_host_demo_tenant_owner_email",
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],
                 "mx1": ["mx1_abuse_page_token"],

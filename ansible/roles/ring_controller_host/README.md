@@ -105,8 +105,9 @@ value cannot move them.
 | `/etc/branchleft/ring-controller/record-signing`                    | root              | `0700` | Holds the key and nothing else            |
 | `/etc/branchleft/ring-controller/record-signing/record-signing.key` | root              | `0400` | The record-signing private key (Ed25519)  |
 | `/etc/branchleft/ring-controller/record-signing.pub`                | root              | `0444` | The public half, as an SPKI PEM           |
-| `/etc/branchleft/ring-controller/ring-controller.env`               | root              | `0644` | Public values, an exact list of 3 names   |
+| `/etc/branchleft/ring-controller/ring-controller.env`               | root              | `0644` | Public values, an exact list of 7 names   |
 | `/var/lib/branchleft/ring-controller`                               | `ring-controller` | `0700` | State directory                           |
+| `/var/lib/branchleft/ring-controller-exporter`                      | `ring-controller` | `0755` | Hold gauge, read by node_exporter         |
 | `/opt/branchleft/ring-controller`, `releases`                       | root              | `0755` | Base and releases directories             |
 | `/opt/branchleft/ring-controller/releases/<sha256>`                 | root              | `0755` | One release, only when a digest is set    |
 | `/opt/branchleft/ring-controller/current`                           | root              | link   | To the release, only when a digest is set |
@@ -326,3 +327,20 @@ host that verifies a signed record. The role does not place it anywhere else.
 ANS-2 and ANS-9 (a typed module, no shell), ANS-7 (defaults mirror the spec), ANS-10 (check mode),
 ANS-11 (idempotence), ANS-12 (no role imports another), ANS-14 (this README), ANS-15 (a container
 test), ANS-16 (`no_log` and `diff: false` where a key passes) and ANS-17 (the gated pull).
+
+## The hold sink's host side
+
+The controller's hold sink (`services/ring-controller` in ghost-platform) needs four environment names,
+written to the environment file: `RING_CONTROLLER_HOLD_GAUGE_DIR` (`/var/lib/branchleft/ring-controller-exporter`,
+made owned by the service account, read by node_exporter), `RING_CONTROLLER_HOLD_APP_ID` and
+`RING_CONTROLLER_HOLD_APP_INSTALLATION_ID` (constants in `vars/main.yml`, empty until the owner sets them
+with the key placement), and `RING_CONTROLLER_HOLD_APP_KEY_FILE`, a path only. The role never creates,
+reads or copies the App key. The owner places it at `/etc/branchleft/ring-controller/hold-app-key.pem`,
+owned by `ring-controller` and mode 0400. Until then the sink files nothing, and the
+`RingControllerHoldUnfiled` alert fires an hour after a hold is recorded with no filed item. With no
+hold recorded there is no series, so nothing fires.
+
+The hold alerts are four rules in `hetzner/monitoring/render.ts`: `RingControllerHoldOpen`,
+`RingControllerHoldUnfiled`, `RingControllerHoldRecordsUnreadable` (the host-side change added these three;
+its description said two), and `RingControllerHoldGaugeStale`, which fires when a hold is open and the gauge
+file has not been rewritten for two hours (the timer is held off, or the sink has stopped). The threshold sits above the longest tick, 90 minutes, which refreshes the gauge only at its start and end.

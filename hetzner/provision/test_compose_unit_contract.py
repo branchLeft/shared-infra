@@ -169,6 +169,15 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "unit, not an instance of the Compose template, and nothing here sees whether "
         "that repository declares a health signal for it."
     ),
+    "demo-tenant": (
+        "Not an instance of the template on this host: `demo-tenant` is the slot name of "
+        "the demo tenant, rendered by branchLeft/ghost-platform's render-core, whose "
+        "secrets template header names `/etc/branchleft/demo-tenant.env` on the app host. "
+        "The ansible/roles/provisioning_controller_host role of branchLeft/shared-infra "
+        "holds that template and the slot's stack parameters for the provisioning "
+        "controller. No Compose file for it is committed here, and nothing here sees "
+        "whether that repository declares a health signal for it."
+    ),
     "state-copy": (
         "branchLeft/ghost-platform commits the state copy's installer and its "
         "systemd units, and no Compose file for it. This repository names it only "

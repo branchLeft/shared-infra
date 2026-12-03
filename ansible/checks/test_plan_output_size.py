@@ -26,23 +26,57 @@ from test_plan_diff_scan import (
 
 PLAYBOOKS = ROOT / "ansible" / "playbooks"
 DEMO1 = PLAYBOOKS / "demo1.yml"
+APP1 = PLAYBOOKS / "app1.yml"
 # Ansible shows no diff for a source over this size (MAX_FILE_SIZE_FOR_DIFF).
 ANSIBLE_DIFF_LIMIT = 104448
-# The shown diff of the files demo1's roles copy, in bytes, for the worst single plan. The plan's
-# cap per host is 300,000, and this is not an estimate of a plan: Ansible shows a diff only for a
-# file that changes, and the plans measured on 27 Nov for hosts that were not changing were 35,000
-# to 134,000 bytes in all. Two plans bound the rest, and worst_plan_bytes takes the larger:
+# The shown diff of the files demo1's and app1's roles copy, in bytes, for the worst single plan.
+# The plan's cap per host is 300,000, and this is not an estimate of a plan: Ansible shows a diff
+# only for a file that changes, and the plans measured on 27 Nov for hosts that were not changing
+# were 35,000 to 134,000 bytes in all. Two plans are held to the budget, and worst_plan_bytes
+# takes the larger:
 # - a fresh host's first plan shows every copied file as new, except the files a presence-guarded
 #   copy would write (PRESENCE_GUARDS): those copies are skipped there, because the directory they
 #   write into does not exist in check mode (export_bundler README "Check mode", proven by its
 #   `plan` scenario). Counted as if every other file were new.
-# - a bump of the guarded files on a host that already holds them: all of them shown as new (an
-#   upper bound for a diff that shows hunks), and, in case a role was added in the same delivery,
-#   the largest single role's other files as well. The guarded role comes last of the host's
-#   roles, so a host that holds its files has had every role listed before it.
-# Summing the two, as this test once did, gave 313,417 bytes for a plan no host can produce. The
-# real bump of the bundler to 664ef25f, the largest so far, shows 110,155 bytes of diff.
+# - a bump of the guarded files on a host that already holds them, with OTHER_ROLES_IN_A_BUMP of
+#   the host's other roles changed in the same plan: the guarded files shown as new (an upper bound
+#   for a diff that shows hunks) and the largest other role's copies.
+# Two stress plans are measured as well (STRESS_PLANS), and are not held to the budget. They are
+# bounds no delivery has produced: the real bump of the bundler to 664ef25f, the largest so far,
+# changed 22 files and shows 110,155 bytes of diff, and that bump is the reason they are over: it
+# took the guarded files from 69,099 to 130,866 bytes.
+# - a bump with STRESS_OTHER_ROLES of the host's other roles changed in the same plan;
+# - a rewrite of the guarded files, each shown at REWRITE_FACTOR times its size, since the old and
+#   the new text are both in the diff, with the largest other role's copies.
+# Which stress plans pass the budget is recorded in STRESS_OVER_BUDGET, per host, and the record
+# can only change by the owner's decision: a stress plan that grows over the budget is a red, and
+# so is one that falls under it (remove it from the record). Not modelled: a rewrite together
+# with two other roles, and a rewrite of any non-guarded role's files, which the plans count once.
 SHOWN_DIFF_BUDGET = 300_000
+# The plan job's cap per host, in bytes: the gated apply withholds a host's plan over it. Its one
+# home is the gated-apply workflow, which is not in this checkout and cannot be read here, so the
+# value is mirrored and SHOWN_DIFF_BUDGET is held to it. A change to the cap there is a change here.
+PLAN_JOB_CAP_BYTES = 300_000
+# A delivery may change this many of the host's other roles in the same plan, beside the guarded
+# files. The bump plan counts the largest. The stress bump counts STRESS_OTHER_ROLES.
+OTHER_ROLES_IN_A_BUMP = 1
+STRESS_OTHER_ROLES = 2
+# A near-total rewrite of a guarded file shows the old text and the new text, and the host holds
+# the old copy, so the shown diff is about twice the file. Counted for the guarded files with one
+# other role beside them: the stress rewrite.
+REWRITE_FACTOR = 2
+# The stress plans, by host, that are over SHOWN_DIFF_BUDGET today. A plan over the cap is withheld
+# from the approver, so each is a decision for the owner about what the plan shows (for instance
+# the diff of the vendored, built bundler files, which no one reads), not a number to raise.
+STRESS_OVER_BUDGET: dict[str, frozenset[str]] = {
+    "demo1": frozenset({"a rewrite of the guarded files with one other role"}),
+    "app1": frozenset(
+        {
+            f"a bump of the guarded files with {STRESS_OTHER_ROLES} other roles",
+            "a rewrite of the guarded files with one other role",
+        }
+    ),
+}
 # A loop over a list a command or a find makes on the host. Each is a task file and a task name, and
 # why the list has a few items at most. None is added for a scan: a list that grows with the host
 # is collected in one expression and not looped.
@@ -90,8 +124,13 @@ def refusal_messages() -> Iterator[tuple[str, str]]:
 
 def demo1_role_names() -> list[str]:
     """Return the roles the demo1 playbook lists."""
+    return playbook_role_names(DEMO1)
+
+
+def playbook_role_names(playbook: Path) -> list[str]:
+    """Return the names of the roles a playbook lists, in order."""
     names: list[str] = []
-    document, _problem = load_yaml(DEMO1)
+    document, _problem = load_yaml(playbook)
     for play in document if isinstance(document, list) else []:
         for entry in play.get("roles", []) if isinstance(play, dict) else []:
             value = entry.get("role", entry.get("name")) if isinstance(entry, dict) else entry
@@ -159,22 +198,77 @@ def shown_diff_bytes(root: Path, names: list[str]) -> tuple[int, list[tuple[int,
     return sum(size for size, _ in sized), sorted(sized, reverse=True)
 
 
-def worst_plan_bytes(
+def plan_models(
     root: Path, names: list[str], guards: dict[str, str]
-) -> tuple[int, str, list[tuple[int, str]]]:
-    """Return (bytes, which plan, per-source sizes) of the largest single plan's shown diff."""
+) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[tuple[int, str]]]:
+    """Return (held plans, stress plans, per-source sizes), each plan as (bytes, which plan).
+
+    The held plans are held to the budget:
+    - a fresh host's first plan: every copy shown as new, the guarded ones skipped;
+    - a bump of the guarded files, with OTHER_ROLES_IN_A_BUMP other roles changed as well.
+    The stress plans are only measured:
+    - a bump with STRESS_OTHER_ROLES other roles changed;
+    - a rewrite of the guarded files (REWRITE_FACTOR times their size), with one other role.
+    """
     sources = shown_diff_sources(root, names, guards)
     fresh = [(size, where) for size, where, guarded in sources if not guarded]
     guarded = [(size, where) for size, where, is_guarded in sources if is_guarded]
     per_role: dict[str, int] = {}
     for size, where in fresh:
         per_role[where.split(":", 1)[0]] = per_role.get(where.split(":", 1)[0], 0) + size
-    first = sum(size for size, _ in fresh)
-    bump = sum(size for size, _ in guarded) + max(per_role.values(), default=0)
-    ranked = sorted(fresh + guarded, reverse=True)
-    if first >= bump:
-        return first, "a fresh host's first plan", ranked
-    return bump, "a bump of the guarded files with one new role", ranked
+    largest_roles = sorted(per_role.values(), reverse=True)
+    guarded_bytes = sum(size for size, _ in guarded)
+    held = [
+        (sum(size for size, _ in fresh), "a fresh host's first plan"),
+        (
+            guarded_bytes + sum(largest_roles[:OTHER_ROLES_IN_A_BUMP]),
+            f"a bump of the guarded files with {OTHER_ROLES_IN_A_BUMP} other role",
+        ),
+    ]
+    stress = [
+        (
+            guarded_bytes + sum(largest_roles[:STRESS_OTHER_ROLES]),
+            f"a bump of the guarded files with {STRESS_OTHER_ROLES} other roles",
+        ),
+        (
+            REWRITE_FACTOR * guarded_bytes + sum(largest_roles[:1]),
+            "a rewrite of the guarded files with one other role",
+        ),
+    ]
+    return held, stress, sorted(fresh + guarded, reverse=True)
+
+
+def worst_plan_bytes(
+    root: Path, names: list[str], guards: dict[str, str]
+) -> tuple[int, str, list[tuple[int, str]]]:
+    """Return (bytes, which plan, per-source sizes) of the largest held plan's shown diff."""
+    held, _stress, ranked = plan_models(root, names, guards)
+    total, which = max(held, key=lambda plan: plan[0])
+    return total, which, ranked
+
+
+def stress_over_budget(
+    root: Path, names: list[str], guards: dict[str, str], budget: int = SHOWN_DIFF_BUDGET
+) -> frozenset[str]:
+    """Return the stress plans whose shown diff is over the budget."""
+    _held, stress, _ranked = plan_models(root, names, guards)
+    return frozenset(which for total, which in stress if total > budget)
+
+
+def _synthetic_roles(root: Path, specs: tuple[tuple[str, int, str | None], ...]) -> Path:
+    """Write roles that copy a directory of the given size, each with an optional `when` guard."""
+    for role, size, guard in specs:
+        files = root / "ansible" / "roles" / role / "files"
+        files.mkdir(parents=True)
+        for index in range(size // 20_000):
+            (files / f"{index}.txt").write_bytes(b"x" * 20_000)
+        tasks = root / "ansible" / "roles" / role / "tasks"
+        tasks.mkdir()
+        when = f"  when: {guard}\n" if guard else ""
+        (tasks / "main.yml").write_text(
+            "---\n- name: Copy\n  ansible.builtin.copy:\n    src: files/\n    dest: /x\n" + when
+        )
+    return root
 
 
 class PlanOutputSizeCase(unittest.TestCase):
@@ -256,31 +350,115 @@ class PlanOutputSizeCase(unittest.TestCase):
         names = demo1_role_names()
         # The same tree with no guard declared: every byte is a fresh host's, the model that failed.
         every, _plan, _sized = worst_plan_bytes(ROOT, names, {})
-        guarded, _plan, _sized = worst_plan_bytes(ROOT, names, PRESENCE_GUARDS)
-        self.assertGreater(every, guarded)
         self.assertEqual(shown_diff_bytes(ROOT, names)[0], every)
+        # With the guard, the guarded copies leave a fresh host's first plan.
+        fresh_with_guard = sum(
+            size
+            for size, _where, guarded in shown_diff_sources(ROOT, names, PRESENCE_GUARDS)
+            if not guarded
+        )
+        self.assertLess(fresh_with_guard, every)
 
-    def test_a_bump_is_counted_with_the_largest_other_role_and_a_fresh_host_without_the_guarded(
-        self,
-    ) -> None:
+    def test_the_held_plans_and_the_stress_plans_are_counted_by_their_own_rules(self) -> None:
+        # guarded 20,000; other roles 60,000 and 40,000. Held: first plan 100,000, bump with the
+        # largest role 80,000. Stress: bump with the two largest 120,000, rewrite (double the
+        # guarded with the largest) 100,000.
         with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw).resolve()
-            for role, size, guard in (("big", 120_000, None), ("kept", 80_000, "kept_dir.exists")):
-                files = root / "ansible" / "roles" / role / "files"
-                files.mkdir(parents=True)
-                for index in range(size // 20_000):
-                    (files / f"{index}.txt").write_bytes(b"x" * 20_000)
-                tasks = root / "ansible" / "roles" / role / "tasks"
-                tasks.mkdir()
-                when = f"  when: {guard}\n" if guard else ""
-                (tasks / "main.yml").write_text(
-                    "---\n- name: Copy\n  ansible.builtin.copy:\n    src: files/\n"
-                    "    dest: /x\n" + when
-                )
-            plan = worst_plan_bytes(root, ["big", "kept"], {"kept": "kept_dir.exists"})
-            self.assertEqual((200_000, "a bump of the guarded files with one new role"), plan[:2])
-            # The same two roles, the guard not declared: both fresh, and 200,000 again.
+            root = _synthetic_roles(
+                Path(raw).resolve(),
+                (("big", 60_000, None), ("mid", 40_000, None), ("kept", 20_000, "kept_dir.exists")),
+            )
+            held, stress, _sized = plan_models(
+                root, ["big", "mid", "kept"], {"kept": "kept_dir.exists"}
+            )
+            self.assertEqual(
+                [100_000, 80_000], [size for size, _which in held], "the plans held to the budget"
+            )
+            self.assertEqual([120_000, 100_000], [size for size, _which in stress])
+
+    def test_a_rewrite_of_the_guarded_files_is_counted_at_twice_their_size(self) -> None:
+        # guarded 80,000 and one other role of 120,000: the stress rewrite is 2 x 80,000 + 120,000.
+        with tempfile.TemporaryDirectory() as raw:
+            root = _synthetic_roles(
+                Path(raw).resolve(),
+                (("big", 120_000, None), ("kept", 80_000, "kept_dir.exists")),
+            )
+            guards = {"kept": "kept_dir.exists"}
+            _held, stress, _sized = plan_models(root, ["big", "kept"], guards)
+            self.assertEqual(
+                (280_000, "a rewrite of the guarded files with one other role"), stress[1]
+            )
+            # Over the budget of 250,000, only the rewrite is a stress plan over it.
+            self.assertEqual(
+                frozenset({"a rewrite of the guarded files with one other role"}),
+                stress_over_budget(root, ["big", "kept"], guards, 250_000),
+            )
+
+    def test_the_stress_plans_over_the_budget_are_the_recorded_ones(self) -> None:
+        # Held at the set, not at a size: a stress plan that grows over the budget, or one that
+        # falls under it, changes the set and fails here until the owner decides (see the header).
+        for host, playbook in (("demo1", DEMO1), ("app1", APP1)):
+            over = stress_over_budget(ROOT, playbook_role_names(playbook), PRESENCE_GUARDS)
+            self.assertEqual(STRESS_OVER_BUDGET[host], over, f"{host}: the stress plans over it")
+
+    def test_a_rewrite_of_a_non_guarded_role_is_counted_once(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = _synthetic_roles(
+                Path(raw).resolve(), (("big", 60_000, None), ("mid", 40_000, None))
+            )
+            sources = shown_diff_sources(root, ["big", "mid"], {})
+            # Five files of 20,000 bytes, each counted once: not once per plan model.
+            self.assertEqual(5, len(sources))
+            total, which, _sized = worst_plan_bytes(root, ["big", "mid"], {})
+            self.assertEqual(100_000, total)
+            self.assertEqual("a fresh host's first plan", which)
+
+    def test_a_fresh_host_without_the_guard_counts_every_copy_as_new(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = _synthetic_roles(
+                Path(raw).resolve(),
+                (("big", 120_000, None), ("kept", 80_000, "kept_dir.exists")),
+            )
+            # The guard not declared: both roles are fresh, and the first plan is their sum.
             self.assertEqual(200_000, worst_plan_bytes(root, ["big", "kept"], {})[0])
+
+    def test_app1_runs_the_same_bundler_and_its_plan_is_inside_the_budget(self) -> None:
+        names = playbook_role_names(APP1)
+        self.assertIn("export_bundler", names)
+        # A role only app1 lists proves the walk reads app1's playbook, not demo1's.
+        self.assertIn("deploy_verifier", names)
+        self.assertNotIn("deploy_verifier", demo1_role_names())
+        guarded = [
+            where
+            for _size, where, is_guarded in shown_diff_sources(ROOT, names, PRESENCE_GUARDS)
+            if is_guarded
+        ]
+        self.assertTrue(any(where.startswith("export_bundler:") for where in guarded))
+        total, plan, sized = worst_plan_bytes(ROOT, names, PRESENCE_GUARDS)
+        largest = "\n".join(f"{size:>8} {where}" for size, where in sized[:8])
+        self.assertLessEqual(
+            total,
+            SHOWN_DIFF_BUDGET,
+            f"app1: {total} bytes of diff are shown in {plan}; the largest:\n{largest}",
+        )
+
+    def test_the_budget_is_the_plan_job_cap(self) -> None:
+        # A budget above the cap lets a plan pass here that the gated apply withholds.
+        self.assertEqual(
+            PLAN_JOB_CAP_BYTES,
+            SHOWN_DIFF_BUDGET,
+            "SHOWN_DIFF_BUDGET must equal the plan job's cap per host",
+        )
+
+    def test_export_bundler_is_the_last_role_demo1_lists(self) -> None:
+        """Order is asserted for demo1 only.
+
+        demo1.yml gives the reason: export_bundler is last of all, after the roles that place the
+        files its promotion runs. The guard and the budget's model read demo1 with the bundler last.
+        app1 lists the bundler 14th of 16 and nothing here shows it needs a place, so app1's order
+        is not asserted and this test does not claim one.
+        """
+        self.assertEqual("export_bundler", demo1_role_names()[-1])
 
     def test_a_source_over_the_ansible_limit_is_not_counted(self) -> None:
         _total, sized = shown_diff_bytes(ROOT, demo1_role_names())
