@@ -58,6 +58,8 @@ provisioner:
         scenario_public: /etc/branchleft/ring-controller/record-signing.pub
         scenario_env_file: /etc/branchleft/ring-controller/ring-controller.env
         scenario_state_dir: /var/lib/branchleft/ring-controller
+        # The hold gauge directory: the sink writes the textfile here and node_exporter, another account, reads it.
+        scenario_gauge_dir: /var/lib/branchleft/ring-controller-exporter
         scenario_current: /opt/branchleft/ring-controller/current
         scenario_service: /etc/systemd/system/ring-controller.service
         scenario_timer: /etc/systemd/system/ring-controller.timer

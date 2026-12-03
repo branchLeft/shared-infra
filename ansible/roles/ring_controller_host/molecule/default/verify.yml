@@ -19,6 +19,7 @@
         - '{{ scenario_key }}'
         - '{{ scenario_public }}'
         - '{{ scenario_state_dir }}'
+        - '{{ scenario_gauge_dir }}'
         - '{{ scenario_env_file }}'
         - '{{ scenario_service }}'
         - '{{ scenario_timer }}'
@@ -49,6 +50,10 @@
           - ring_controller_host_v_by_path[scenario_state_dir].isdir
           - ring_controller_host_v_by_path[scenario_state_dir].mode == '0700'
           - ring_controller_host_v_by_path[scenario_state_dir].pw_name == scenario_account
+          - ring_controller_host_v_by_path[scenario_gauge_dir].isdir
+          - ring_controller_host_v_by_path[scenario_gauge_dir].mode == '0755'
+          - ring_controller_host_v_by_path[scenario_gauge_dir].pw_name == scenario_account
+          - ring_controller_host_v_by_path[scenario_gauge_dir].gr_name == scenario_account
           - ring_controller_host_v_by_path[scenario_config_dir].mode == '0755'
           - ring_controller_host_v_by_path[scenario_config_dir].pw_name == 'root'
           - ring_controller_host_v_by_path[scenario_env_file].mode == '0644'
@@ -93,6 +98,23 @@
           - ring_controller_host_v_root_reads.rc == 0
         quiet: true
         fail_msg: The service account can read the record-signing key on disk, or the probe cannot tell.
+
+    # The gauge directory is read by node_exporter, which is another account. The probe runs as
+    # nobody, a stand-in for that account, and must be able to enter the directory to reach the gauge
+    # file the sink writes at 0644 inside it. A directory mode without the other-execute bit fails here.
+    - name: Try to enter the gauge directory as an account other than the controller's
+      ansible.builtin.command:
+        argv: [runuser, -u, nobody, --, test, -x, '{{ scenario_gauge_dir }}']
+      register: ring_controller_host_v_gauge_probe
+      changed_when: false
+      failed_when: false
+
+    - name: Require the gauge directory to be enterable by another account
+      ansible.builtin.assert:
+        that:
+          - ring_controller_host_v_gauge_probe.rc == 0
+        quiet: true
+        fail_msg: node_exporter cannot enter the hold gauge directory, so it cannot read the gauge.
 
     # --- Inert: no digest means no link, no release, a disabled and stopped timer.
     - name: Look for the current link and any release
