@@ -78,9 +78,9 @@ argument_specs:
         default: false
         description: >-
           Whether the provisioning API runs in the stack and the portal and the console are
-          pointed at it. On, the role refuses before it writes anything unless the three files
-          the owner places (the tenant credentials, the owner credential and the register of
-          demos, under /etc/branchleft/control-plane/provisioning) exist and are not empty and
+          pointed at it. On, the role makes the owner credential and the estate tenant key on the host when their files
+          are absent (never rewriting one), delivers the register of demos and the seed from the
+          repository for the test tenant, and refuses before it writes anything unless
           control_plane_app_image is given, because the applications image the stack already runs
           may not carry the service. Off, the role writes an interpolation file that keeps it at
           scale 0. Not a secret.

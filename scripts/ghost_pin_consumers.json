@@ -137,6 +137,22 @@
           "prefix": "adapters/sso/scripts/"
         }
       ]
+    },
+    {
+      "name": "warmup_controller",
+      "host": "ops1",
+      "commit": {
+        "file": "ansible/roles/warmup_controller/vars/main.yml",
+        "key": "warmup_controller_ghost_commit"
+      },
+      "sources": [
+        {
+          "file": "ansible/roles/warmup_controller/vars/main.yml",
+          "key": "warmup_controller_modules",
+          "shape": "strings",
+          "prefix": "services/warmup-controller/warmup_controller/"
+        }
+      ]
     }
   ]
 }

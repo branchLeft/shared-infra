@@ -121,6 +121,14 @@ overrides:
   provisioning_controller_host_db_t1_host_key:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10 offline-render-dummy
+  # The two jump account names are host inputs of ops1, so no owner_vars file carries them. The
+  # offline render needs a value for its templates; a throwaway name stands in.
+  provisioning_controller_host_edge1_jump_user:
+    type: str
+    value: offline-render-dummy
+  provisioning_controller_host_edget_jump_user:
+    type: str
+    value: offline-render-dummy
   # The tunnel role's two keys, which the role reads from its inputs. Throwaway public keys.
   tenant_scrape_tunnel_scraper_public_key:
     type: str
@@ -136,3 +144,8 @@ overrides:
   db_t1_tenant_entry_controller_address:
     type: str
     value: 192.0.2.20
+  # The export bundler's restricted login takes ops1's public key from the host's inputs: one
+  # throwaway key, no comment, as the role requires.
+  export_bundler_controller_key:
+    type: str
+    value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10

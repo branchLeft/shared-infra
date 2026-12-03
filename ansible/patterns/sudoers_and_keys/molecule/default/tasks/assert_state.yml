@@ -143,14 +143,17 @@
 # The expected lines are written out here and not built by the role's template,
 # so that dropping an option from the role fails this comparison. The forced
 # command key carries its source restriction and all four restrictive options.
+# The rotation proof in verify.yml sets assert_state_key_lines and
+# assert_state_gone_bodies for the rotated host; every other caller takes the
+# converged ones.
 - name: Assert the keys are exactly the declared ones, with their options
   ansible.builtin.assert:
     that:
-      - assert_state_keys.stdout_lines | sort == verify_expected_key_lines | sort
+      - assert_state_keys.stdout_lines | sort == (assert_state_key_lines | default(verify_expected_key_lines)) | sort
     quiet: true
 
 - name: Assert the key the role was given no mention of is gone
   ansible.builtin.assert:
     that:
-      - verify_stale_body not in assert_state_keys.stdout
+      - (assert_state_gone_bodies | default([verify_stale_body])) | select('in', assert_state_keys.stdout) | list | length == 0
     quiet: true

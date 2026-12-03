@@ -3,9 +3,9 @@
 # task named in refused_task. Naming the task matters: a refusal for some other
 # reason must not count as the refusal under test. The things that can be wrong
 # are role parameters, which outrank the role's own constants: a Docker key
-# digest (refused_key_sha256) and the table of apt architecture names
-# (refused_architectures). The state a case sets up is set up and undone by the
-# caller.
+# digest (refused_key_sha256), the table of apt architecture names
+# (refused_architectures) and the key exchange list (refused_kex_algorithms).
+# The state a case sets up is set up and undone by the caller.
 - name: Apply the role with a wrong input or a broken host
   block:
     - name: Apply the role
@@ -14,6 +14,7 @@
       vars:
         host_baseline_docker_key_sha256: '{{ refused_key_sha256 | ansible.builtin.default(verify_constants.host_baseline_docker_key_sha256) }}'
         host_baseline_dpkg_architectures: '{{ refused_architectures | ansible.builtin.default(verify_constants.host_baseline_dpkg_architectures) }}'
+        host_baseline_kex_algorithms: '{{ refused_kex_algorithms | ansible.builtin.default(verify_constants.host_baseline_kex_algorithms) }}'
 
     - name: Record that the role accepted the input
       ansible.builtin.set_fact:

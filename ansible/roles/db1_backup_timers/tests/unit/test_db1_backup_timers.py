@@ -80,6 +80,69 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(_unit_value("branchleft-db-binlog-ship.timer", "OnUnitActiveSec"), ["15min"])
 
 
+class VerifyHoldsPastFirstElapseTests(unittest.TestCase):
+    """The default scenario's verify must not pass before the binlog-ship timer has fired.
+
+    The timer fires five minutes after boot. A quick harness run reaches verify first
+    and never sees a timer that fails at its first elapse, so verify waits for the
+    timer's own record of having fired, before it asserts on the timers.
+    """
+
+    VERIFY = ROLE / "molecule" / "default" / "verify.yml"
+
+    def _tasks(self) -> list[dict[str, object]]:
+        play = yaml.safe_load(self.VERIFY.read_text(encoding="utf-8"))[0]
+        return list(play["tasks"])
+
+    def test_verify_waits_for_the_binlog_ship_timer_to_fire_before_asking_systemd_for_the_timers(self) -> None:
+        tasks = self._tasks()
+        names = [str(task.get("name")) for task in tasks]
+        wait = names.index("Wait until the binlog-ship timer has fired once")
+        ask = names.index("Ask systemd for each timer")
+        self.assertLess(wait, ask)
+        task = tasks[wait]
+        self.assertEqual(
+            task["ansible.builtin.systemd_service"], {"name": "branchleft-db-binlog-ship.timer"}
+        )
+        self.assertIn("LastTriggerUSecMonotonic", str(task["until"]))
+        # Retries times delay must cover the five minutes after boot with room to spare.
+        self.assertGreaterEqual(int(str(task["retries"])) * int(str(task["delay"])), 480)
+
+
+    def _until(self, status: dict[str, str]) -> object:
+        """Evaluate the wait's `until` on a timer status, as Ansible would."""
+        task = next(
+            task
+            for task in self._tasks()
+            if task.get("name") == "Wait until the binlog-ship timer has fired once"
+        )
+        condition = " ".join(str(task["until"]).split())
+        return jinja2.Environment().compile_expression(condition)(
+            db1_backup_timers_verify_first_fire={"status": status}
+        )
+
+    def test_the_wait_reads_the_value_systemd_gives_not_a_number(self) -> None:
+        # systemd gives a time span (seen in run 46159968444: "6min 435.801ms"), and a
+        # timer that has not fired gives the string "0". `| int` turns every span into 0.
+        self.assertTrue(
+            self._until({"ActiveState": "active", "LastTriggerUSecMonotonic": "6min 435.801ms"})
+        )
+        self.assertTrue(
+            self._until({"ActiveState": "active", "LastTriggerUSecMonotonic": "5min 12us"})
+        )
+
+    def test_the_wait_continues_while_an_active_timer_has_not_fired(self) -> None:
+        for unfired in ("0", "0us", ""):
+            self.assertFalse(
+                self._until({"ActiveState": "active", "LastTriggerUSecMonotonic": unfired}), unfired
+            )
+
+    def test_the_wait_ends_on_a_timer_that_is_no_longer_active(self) -> None:
+        self.assertTrue(
+            self._until({"ActiveState": "failed", "LastTriggerUSecMonotonic": "0"})
+        )
+
+
 class DeliveryTests(unittest.TestCase):
     def test_every_listed_unit_is_a_file_in_files_units(self) -> None:
         for unit in _list_under("db1_backup_timers_units"):

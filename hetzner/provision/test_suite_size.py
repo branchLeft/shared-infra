@@ -13,7 +13,7 @@ module's test count still meet, and they should.
 The control is the same, and finer: a module that failed to
 import or was deleted still turns the run red, and so does a test module with no
 count file, a count file with no module, or a module whose count differs. The
-directory test_counts/ is owned by the same CODEOWNERS owner as this file.
+directory test_counts/ is checked by this test and the required lint.
 """
 
 import collections

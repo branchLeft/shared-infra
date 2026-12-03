@@ -1,0 +1,135 @@
+---
+# Internal to the role. Installs the program that refuses the host's own outbound traffic to
+# GitHub and its container registry, with its unit and timer, loads it when anything changed or
+# the live table is not whole, and reads it back. The pinned egress program denies the demo
+# containers only and leaves the host its own egress; this closes the host's side so a registry
+# is out of reach of the host as well. It refuses only those destinations: DNS, NTP, package
+# mirrors, SSH and the broker's traffic are not in its list. Nothing here reads the network
+# beyond the program's own name lookups.
+
+# Mode 0755 and root ownership are load-bearing, as for the egress program: systemd runs it as root.
+- name: Install the host deny program
+  ansible.builtin.copy:
+    src: '{{ demo1_egress_spool_host_deny_src }}'
+    dest: '{{ demo1_egress_spool_host_deny_dest }}'
+    owner: root
+    group: root
+    mode: '0755'
+  register: demo1_egress_spool_host_deny_program
+
+- name: Install the host deny unit
+  ansible.builtin.copy:
+    src: '{{ demo1_egress_spool_host_deny_unit_src }}'
+    dest: '{{ demo1_egress_spool_host_deny_unit_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: demo1_egress_spool_host_deny_unit
+  notify: Reload systemd manager
+
+- name: Install the host deny timer
+  ansible.builtin.copy:
+    src: '{{ demo1_egress_spool_host_deny_timer_src }}'
+    dest: '{{ demo1_egress_spool_host_deny_timer_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: demo1_egress_spool_host_deny_timer
+  notify: Reload systemd manager
+
+- name: Make systemd read the host deny unit and timer before they are enabled
+  ansible.builtin.meta: flush_handlers
+
+# Check mode writes no file, so on a fresh host the program and the unit are not there and the
+# tasks below would fail. stat runs in check mode as in a real run, so they run whenever the files
+# are really on disk, and the skip on a fresh host is the stated reason (ANS-10).
+- name: Read back the host deny files
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop:
+    - '{{ demo1_egress_spool_host_deny_dest }}'
+    - '{{ demo1_egress_spool_host_deny_unit_dest }}'
+    - '{{ demo1_egress_spool_host_deny_timer_dest }}'
+  register: demo1_egress_spool_host_deny_files
+
+- name: Work out whether the host deny files are all on disk and whether they changed
+  ansible.builtin.set_fact:
+    demo1_egress_spool_host_deny_present: '{{ demo1_egress_spool_host_deny_files.results | map(attribute="stat.exists") | min }}'
+    demo1_egress_spool_host_deny_files_changed: >-
+      {{ demo1_egress_spool_host_deny_program.changed or demo1_egress_spool_host_deny_unit.changed
+      or demo1_egress_spool_host_deny_timer.changed }}
+
+# A read of the live tables, so it is run in check mode too (check_mode: false, read only: the
+# program's check command writes nothing). failed_when is off because a table that is not whole
+# is not a failure here: it is the reason the next task loads.
+- name: Read whether the host deny chain is whole now
+  ansible.builtin.command:
+    argv:
+      - '{{ demo1_egress_spool_host_deny_dest }}'
+      - check
+  register: demo1_egress_spool_host_deny_before
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: demo1_egress_spool_host_deny_present | bool
+
+- name: Work out whether this run loads the host deny chain
+  ansible.builtin.set_fact:
+    demo1_egress_spool_host_deny_pending: >-
+      {{ not (demo1_egress_spool_host_deny_present | bool)
+      or (demo1_egress_spool_host_deny_files_changed | bool)
+      or demo1_egress_spool_host_deny_before.rc | default(1) != 0 }}
+
+# A command is not run in check mode, so a plan would show nothing of the load. This says what the
+# apply will do, so the plan is not silent about it (ANS-10).
+- name: Say the plan would load the host deny chain
+  ansible.builtin.debug:
+    msg: >-
+      This plan would load the chain {{ demo1_egress_spool_host_deny_chain }} and make its jump the
+      first rule of OUTPUT, in both families, so the host's own outbound to GitHub and its registry
+      is refused.
+  when: ansible_check_mode and (demo1_egress_spool_host_deny_pending | bool)
+
+- name: Enable the host deny unit for boot
+  ansible.builtin.systemd_service:
+    name: branchleft-demo-host-deny.service
+    enabled: true
+  when: demo1_egress_spool_host_deny_present | bool
+
+- name: Enable and start the host deny timer
+  ansible.builtin.systemd_service:
+    name: '{{ demo1_egress_spool_host_deny_timer_name }}'
+    enabled: true
+    state: started
+  when: demo1_egress_spool_host_deny_present | bool
+
+# Run directly, not through the unit: the unit is a oneshot that is inactive after it runs, so a
+# start would report a change on every run (ANS-11). This runs only when a file changed or the
+# read above found the table not whole, so a second run changes nothing.
+- name: Load the host deny chain
+  ansible.builtin.command:
+    argv:
+      - '{{ demo1_egress_spool_host_deny_dest }}'
+      - load
+  register: demo1_egress_spool_host_deny_load
+  changed_when: true
+  when: demo1_egress_spool_host_deny_present | bool and (demo1_egress_spool_host_deny_pending | bool)
+
+- name: Say the host deny chain is NOT verified in a plan that would still load it
+  ansible.builtin.debug:
+    msg: >-
+      Host deny chain NOT verified: this plan would still install or load it, so the chain and its
+      jump are read only by a run that applies.
+  when: ansible_check_mode and (demo1_egress_spool_host_deny_pending | bool)
+
+# The read-back. The program exits non-zero, and names each problem, when the chain lacks a REJECT
+# for a block, holds any other rule, or is not jumped to first from OUTPUT, in either family.
+- name: Read the host deny chain back
+  ansible.builtin.command:
+    argv:
+      - '{{ demo1_egress_spool_host_deny_dest }}'
+      - check
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode or not (demo1_egress_spool_host_deny_pending | bool)
