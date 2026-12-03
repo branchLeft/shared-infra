@@ -12,7 +12,7 @@
   vars:
     verify_slots: ['0', '1', '2', '3', '4', '5', '6']
     verify_colours: [a, b]
-    verify_release: /opt/branchleft/demo-host/releases/0ca2b71214a6fdf617a3b22a00b154ca8729a288
+    verify_release: /opt/branchleft/demo-host/releases/226df8c1485cd934926cdd27fe2687ccc80c13ab
     verify_wrapper: /usr/local/sbin/branchleft-slot
     verify_sidecar: /usr/local/lib/branchleft/demo_sidecar.py
     verify_router: /usr/local/lib/branchleft/health_router.py
