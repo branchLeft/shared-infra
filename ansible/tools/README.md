@@ -163,8 +163,12 @@ and claim rules equal its module's.
 
 Usage, on the host as root:
 
-    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1 [--replace]
-    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1 --set KEY
+    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1|demo1 [--replace]
+    python3 -I seed_host_inputs.py --host edge1|edget|ops1|app1|appt1|dbt1|mx1|demo1 --set KEY
+
+On demo1 the key `export_bundler_controller_key` is set only: the fill never asks for it, and
+`--set export_bundler_controller_key` types it once, hidden, as one `ssh-ed25519` public key line
+with no option and no comment (the public half of the key ops1 holds for demo1's export route).
 
 The one seed command per host that this change adds, run as root on that host:
 
@@ -200,7 +204,8 @@ interpreter of the pinned worktree's virtual environment in isolated mode:
 corpus of bad inputs that must be refused with their own reason code, runs the same corpus against
 a stand-in that accepts everything to show each case would go red without the guard, runs the exact
 command line, and plants sentinels to prove nothing leaks. CI runs them in the `Test the tools`
-step. The tools, their tests and the captured output in `fixtures/` are the owner's in CODEOWNERS.
+step. The tools, their tests and the captured output in `fixtures/` merge on the reviewer App's
+approval and the `Test the tools` step.
 
 ### pubkey_only.py: a file that is one public key and nothing else
 
@@ -332,3 +337,60 @@ chosen, not that CI built them: the owner's verify step above is what ties the d
 release workflow. `test_carry_broker_release` runs the role's own `_release_pin.yml` with
 ansible-playbook against what the tool wrote, and holds the path rule, the entry point and the
 two placeholder lines to the role.
+
+## The host look (`host_look.py`, `host_look_client.py`, `.github/workflows/host-look.yml`)
+
+The read-only look at one host, on request, for an agent that never opens a connection and holds no
+key. The agent dispatches the workflow `host-look.yml` on `main` with two choices, a host and a
+check. The job sends one word, the check name, over the look key; the host's forced command is
+`sudo /usr/local/sbin/host-look`, which looks the name up in its own closed table and runs only that
+check's fixed steps, then prints named fields from them. The answer is in the job log, which is
+world-readable because this repository is public, so it holds fixed fields and nothing else (below).
+
+**One home.** `host_look.py` holds the list of hosts (`app1`, `appt1`, `db1`, `dbt1`, `demo1`,
+`ops1`; never `mx1`, and `edge1` only as the jump), the table of checks and the schema of the fields
+each may print. It is the
+program on the host and the list the workflow's two menus must equal (a test holds them equal).
+
+**What a step is.** One of five typed kinds: a command as an argument list (`systemctl is-active` and
+`show` of named properties of named units, `docker ps` and `docker image ls`, `journalctl -u UNIT -n
+N` or `-t IDENT -n N` bounded to 500 lines, `ss -ltn`), a per-container `docker inspect` with one
+fixed format that reads image id, state, health, restarts and start time and never the environment,
+a name or an image name, the last lines of two pull-trigger files, the SHA-256 of named delivered
+files, and the kinds, modes and owners of the entries of `/etc/branchleft` and two of its
+subdirectories (never a name, a file's content, or `break-glass`). No shell is used. Before any check runs, every step of it is held to the read-only
+rules; a step that could write, or names a unit, file or format outside the lists, stops the check
+and nothing runs.
+
+**What it prints.** Each check has a formatter that reads the raw output on the host and prints only
+`name: value` lines. The name must be in the check's schema (`SCHEMAS`) and the value of its type: a
+count, a boolean (`secrets_dir_root_only: true`), a status word from a closed set, a UTC timestamp,
+or a digest. Never a name, an id, an address, a port, a path or a line of free text. An error is an
+exit code (`containers_exit: 1`) or a word from a closed set, never its message. A tenant is a
+position, never its id (`controller_run_2_status: stopped`, `controller_run_2_stop_reason:
+step-failed`), the journal checks print counts of lines by class (`error`, `timeout`, `denied`, and
+for ssh the accepted and failed logins) and the first and last time, and the file checks print
+`secrets_dir_files: 7`. A value that does not fit is not printed and is counted in `fields_rejected`.
+`host_look_client.py` keeps a line only if it is a field of the check's schema with a value of its
+type (so an ssh error with an address is dropped and counted in `lines_dropped`). The sabotage tests
+plant a tenant id, addresses, a secret path and a login in the input of every check and hold that
+none reaches the output. What the job log no longer shows (journal text, container and image names,
+listening addresses and ports, the names of files under `/etc/branchleft`) needs a private channel,
+which is the owner's decision.
+
+**What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
+look account can run nothing else as root, and the program accepts one check name and nothing else
+(`parse_request`). The workflow's menus are a convenience in front of that, not the control.
+
+**Owner steps, once.** Create the environment `host-look` (deployment branches: `main` only; no
+required reviewer), with the secrets `HOST_LOOK_KEY` (the look private key) and `HOST_LOOK_TARGETS`
+(one JSON object, host name to `user@address`). The jump and known-hosts secrets are the repository
+secrets the delivery already uses. On each host the `host_look` role makes the look account `ansible-look`
+(its own account, never the pipeline account, so the look key can never run a check or an apply), its
+one-program sudoers grant (`SUDOERS_LINES`), its one key line (`KEY_OPTIONS`, once the owner puts the
+public key into the role's `host_look_public_key` default), and delivers the program to
+`/usr/local/sbin/host-look`. The `HOST_LOOK_TARGETS` addresses name `ansible-look@address`.
+
+**Sabotage.** `test_host_look.py` runs each refusal against a stand-in with the guard removed (the
+write or the outside input goes through, red) and against the real guard (refused, green); the same
+for the field schema and the client's filter, with a planted tenant id, address and secret path.

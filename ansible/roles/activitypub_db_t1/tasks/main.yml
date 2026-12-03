@@ -1,0 +1,10 @@
+---
+# The role manages nothing yet. The executor that sends the statements built by
+# files/activitypub_db_grants.py to db-t1 is a later part, and its playbook wiring
+# is owner-merged. This entry point exists so the role can be converged by the
+# harness; it changes nothing on any host.
+- name: Note that the ActivityPub database role has no executor yet
+  ansible.builtin.debug:
+    msg: >-
+      activitypub_db_t1 has no tasks yet; its statements are built by
+      files/activitypub_db_grants.py and nothing is applied to the database.

@@ -1,0 +1,122 @@
+---
+# The input is refused before any task changes the host. A refusal names the rule, never the value.
+- name: Refuse an input that is not in the shape the role takes
+  ansible.builtin.assert:
+    that:
+      - probe_reader_subnet_prefix is match('^([0-9]{1,3}[.]){1,3}\Z')
+    fail_msg: >-
+      probe_reader refused its input (rule: shape): an address prefix ending in a dot.
+    quiet: true
+
+# The play may run with gather_facts off (the pulled playbooks do), so the role asks for the one
+# fact it reads. It reports no change and runs under --check. The result lists this host's
+# addresses, so no_log (ANS-16).
+- name: Gather this host's network facts
+  ansible.builtin.setup:
+    gather_subset:
+      - '!all'
+      - '!min'
+      - network
+  no_log: true
+
+- name: Find the address of this host in the estate subnet
+  ansible.builtin.set_fact:
+    probe_reader_private_address: >-
+      {{ ansible_all_ipv4_addresses | default([])
+         | select('match', '^' ~ (probe_reader_subnet_prefix | regex_escape))
+         | list | first | default('') }}
+
+- name: Refuse to install when the host has no address in the estate subnet
+  ansible.builtin.assert:
+    that:
+      - probe_reader_private_address | length > 0
+    fail_msg: >-
+      probe_reader refused to install (rule: private address): this host holds no address in the
+      estate subnet, so the reader would listen on a public interface.
+    quiet: true
+
+- name: Make the reader's group and account, with no home and no login
+  ansible.builtin.group:
+    name: '{{ probe_reader_user }}'
+    system: true
+
+- name: Make the reader's account
+  ansible.builtin.user:
+    name: '{{ probe_reader_user }}'
+    group: '{{ probe_reader_user }}'
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+# The directory belongs to root, who writes the snapshot. Its group is the reader's, which may
+# list and read and nothing else, and no other account may enter it.
+- name: Make the state directory
+  ansible.builtin.file:
+    path: '{{ probe_reader_state_dir }}'
+    state: directory
+    owner: root
+    mode: '0750'
+
+# Check mode makes no group on a fresh host, so naming one here would fail the plan: this task
+# is skipped there with this stated reason (ANS-10). A real run always sets the group.
+- name: Give the state directory to the reader's group
+  ansible.builtin.file:
+    path: '{{ probe_reader_state_dir }}'
+    state: directory
+    group: '{{ probe_reader_user }}'
+    mode: '0750'
+  when: not ansible_check_mode
+
+- name: Install the program
+  ansible.builtin.copy:
+    src: branchleft_probe_reader.py
+    dest: '{{ probe_reader_program }}'
+    owner: root
+    group: root
+    mode: '0755'
+  notify:
+    - Restart the probe reader
+
+- name: Write the address the reader listens on
+  ansible.builtin.copy:
+    content: "PROBE_READER_LISTEN_ADDRESS={{ probe_reader_private_address }}\n"
+    dest: '{{ probe_reader_env_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Restart the probe reader
+
+- name: Install the service and timer units
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '/etc/systemd/system/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - branchleft-probe-collect.service
+    - branchleft-probe-collect.timer
+    - branchleft-probe-reader.service
+  notify:
+    - Reload systemd manager
+    - Restart the probe reader
+
+- name: Load the units before they are started
+  ansible.builtin.meta: flush_handlers
+
+# Check mode does not write the units, so it cannot enable them: the two enables are skipped
+# there with this stated reason (ANS-10). A real run always enables and starts both.
+- name: Enable and start the collector timer
+  ansible.builtin.systemd_service:
+    name: branchleft-probe-collect.timer
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Enable and start the reader
+  ansible.builtin.systemd_service:
+    name: branchleft-probe-reader.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode

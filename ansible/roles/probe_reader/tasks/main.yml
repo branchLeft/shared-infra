@@ -1,0 +1,11 @@
+---
+# Off by default. Off, nothing is installed, changed or removed: turning the reader off later is
+# its own change, so a play that forgets the switch can never take a running reader away.
+- name: Install the probe reader
+  ansible.builtin.include_tasks: _install.yml
+  when: probe_reader_enabled | bool
+
+- name: Say that the probe reader is off
+  ansible.builtin.debug:
+    msg: probe_reader is off on this host, so the role installed and changed nothing.
+  when: not (probe_reader_enabled | bool)

@@ -356,7 +356,10 @@ class RealTree(unittest.TestCase):
                     "db_t1_tenant_entry_controller_address",
                 ],
                 "mx1": ["mx1_abuse_page_token"],
-                "demo1": ["broker_deploy_owner_due_diligence_email"],
+                "demo1": [
+                    "broker_deploy_owner_due_diligence_email",
+                    "export_bundler_controller_key",
+                ],
             },
         )
 
@@ -378,7 +381,10 @@ class RealTree(unittest.TestCase):
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],
                 "mx1": ["mx1_abuse_page_token"],
-                "demo1": ["broker_deploy_owner_due_diligence_email"],
+                "demo1": [
+                    "broker_deploy_owner_due_diligence_email",
+                    "export_bundler_controller_key",
+                ],
             },
         )
 
@@ -399,6 +405,7 @@ class RealTree(unittest.TestCase):
                 "pull_trigger",
                 LOADER,
                 "host_baseline",
+                "host_look",
                 "breakglass_grant_host",
                 "deploy_verifier",
                 "website_app1",
@@ -447,6 +454,7 @@ class Mutations(unittest.TestCase):
             "mx1_abuse_page",
             "broker_deploy",
             "broker_tunnel_client",
+            "export_bundler",
             "provisioning_controller_host",
         ):
             shutil.copytree(real / "roles" / role, self.ansible / "roles" / role, ignore=leave_out)

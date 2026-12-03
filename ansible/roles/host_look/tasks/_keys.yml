@@ -1,0 +1,30 @@
+---
+# The key is checked before the key file is touched. The refusal never prints it.
+- name: Refuse a key that is not one ed25519 public key on one line
+  ansible.builtin.assert:
+    that:
+      - (host_look_public_key | regex_search(host_look_key_pattern) | default('', true)) | length > 0
+    quiet: true
+    fail_msg: >-
+      host_look_public_key is not one public key on one line: an ed25519 key, a base64 body of its
+      length, an optional comment of printable ASCII, and no options in front.
+
+- name: Look up the look account
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ host_look_user }}'
+    fail_key: false
+  register: host_look_account
+
+# exclusive: true makes the account's file exactly this one line, so a key left out is removed. The
+# key module needs the account, so a check-mode run on a host that has none yet skips it here;
+# the real run makes the account first.
+- name: Make the authorised keys of the look account exactly the one declared key
+  ansible.posix.authorized_key:
+    user: '{{ host_look_user }}'
+    key: "{{ lookup('ansible.builtin.template', 'authorized_keys.j2') }}"
+    exclusive: true
+    manage_dir: true
+  no_log: true
+  diff: false
+  when: host_look_account.ansible_facts.getent_passwd[host_look_user] is not none

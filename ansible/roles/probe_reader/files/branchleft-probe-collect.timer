@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect the Ghost sites on this host shortly after it is enabled, then every ten seconds
+
+[Timer]
+OnActiveSec=5s
+OnUnitActiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
