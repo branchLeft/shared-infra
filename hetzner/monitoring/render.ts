@@ -1085,6 +1085,53 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            drill run by hand with systemctl start does the same. Until then',
     '            nothing has shown that the latest backup restores.',
     '',
+    // The ring controller's hold gauges, a textfile node_exporter reads on ops1. A hold is an
+    // operational alert and an incident, never a page: both rules are warning and neither has a
+    // route beyond the off-host mailbox. RingControllerHoldOpen fires while any hold is open.
+    // RingControllerHoldUnfiled fires when the oldest hold with no filed incident item is over an
+    // hour old, which means the tracker has refused or the key is not placed. No `for:`, as for the
+    // restore drill: the gauge is rewritten at each change and is flat otherwise.
+    '      - alert: RingControllerHoldOpen',
+    '        expr: ring_controller_hold_open > 0',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The ring controller holds a release for {{ $labels.reason }} at ring {{ $labels.ring }}."',
+    '          description: >-',
+    '            The ring controller stopped a release from rolling out and wrote a hold',
+    '            record on ops1. A hold does not page, and it is an incident: each hold is',
+    '            filed as an incident-labelled issue in branchLeft/workspace, which stays open',
+    '            until its entry is in the incident log. The gauge counts open holds by reason',
+    '            and ring; it clears when the release moves on and the hold is resolved.',
+    '',
+    '      - alert: RingControllerHoldUnfiled',
+    '        expr: ring_controller_hold_unfiled_age_seconds > 3600',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A ring controller hold has had no filed incident item for over an hour."',
+    '          description: >-',
+    '            The oldest hold on ops1 with no filed incident issue is more than an hour',
+    '            old. The filer retries each tick, so this means it is refused: the GitHub App',
+    '            key is not placed at RING_CONTROLLER_HOLD_APP_KEY_FILE, or the App lacks',
+    '            access to branchLeft/workspace. The hold itself is still recorded and still',
+    '            open. Read journalctl -u ring-controller.service on ops1 for the failure code.',
+    '',
+    // A hold record file on ops1 that cannot be read. The hold sink counts these in the gauge; each
+    // one needs its own look, so the alert is warning and waits ten minutes before it fires.
+    '      - alert: RingControllerHoldRecordsUnreadable',
+    '        expr: ring_controller_hold_records_unreadable > 0',
+    '        for: 10m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A ring controller hold record on ops1 cannot be read."',
+    '          description: >-',
+    '            A hold record file under the ring controller state directory on ops1 is',
+    '            unreadable, so the hold it records is not counted as open or filed. Read the',
+    '            file names and their owner and mode on ops1, and journalctl -u',
+    '            ring-controller.service for the failure. The hold is not cleared by this alert.',
+    '',
     // Not `notify: on-host`: unlike an SNDS or mail-deferral alert, nothing
     // about this signal depends on a route that avoids mx1.
     //
