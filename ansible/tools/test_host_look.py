@@ -59,9 +59,14 @@ class TableTests(unittest.TestCase):
     def test_every_step_of_every_check_is_read_only(self) -> None:
         look.validate_table()
 
-    def test_mx1_edge1_and_the_second_hop_are_never_a_host(self) -> None:
+    def test_mx1_is_never_a_host(self) -> None:
+        self.assertEqual(look.NEVER_HOSTS, ("mx1",))
         for host in look.NEVER_HOSTS:
             self.assertNotIn(host, look.HOSTS)
+
+    def test_the_two_edge_hosts_are_hosts_by_the_owners_ruling(self) -> None:
+        self.assertIn("edge1", look.HOSTS)
+        self.assertIn("edget", look.HOSTS)
 
     def test_no_word_of_any_command_is_a_write_word(self) -> None:
         for steps in look.CHECKS.values():
@@ -818,8 +823,8 @@ class ClientTests(unittest.TestCase):
     def test_an_input_outside_the_lists_is_refused_before_any_connection(self) -> None:
         for host, check in (
             ("mx1", "units"),
-            ("edge1", "units"),
-            ("edget", "units"),
+            ("edge2", "units"),
+            ("edge1; id", "units"),
             ("ops1; id", "units"),
             ("ops1", "restart"),
             ("ops1", "units; id"),
@@ -867,6 +872,32 @@ class ClientTests(unittest.TestCase):
         other = Recorder()
         client.look_at({**env, "HOST": "app1"}, other)
         self.assertIn("ProxyJump=jump_hop", other.calls[0])
+
+    def test_the_edge_hosts_are_looked_at_and_edget_goes_through_both_hops(self) -> None:
+        env = {
+            **self.ENV,
+            "TARGETS": json.dumps(
+                {"edge1": "ansible-look@198.51.100.20", "edget": "ansible-look@198.51.100.21"}
+            ),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-ci@198.51.100.21\n",
+        }
+        # Red: with the two names out of the list (the list before the owner's ruling), both are
+        # refused before any connection.
+        before = tuple(host for host in look.HOSTS if host not in ("edge1", "edget"))
+        for host in ("edge1", "edget"):
+            refused = Recorder()
+            with mock.patch.object(look, "HOSTS", before):
+                code, _ = client.look_at({**env, "HOST": host}, refused)
+            self.assertEqual((code, refused.calls), (2, []), host)
+        # Green: with the real list each is asked, edget through the second hop and edge1 not.
+        first, second = Recorder(), Recorder()
+        self.assertEqual(client.look_at({**env, "HOST": "edge1"}, first)[0], 0)
+        self.assertEqual(client.look_at({**env, "HOST": "edget"}, second)[0], 0)
+        self.assertIn("ProxyJump=jump_hop", first.calls[0])
+        self.assertNotIn("ProxyJump=jump_hop,jump_hop2", first.calls[0])
+        self.assertIn("ProxyJump=jump_hop,jump_hop2", second.calls[0])
 
     def test_the_second_hop_list_matches_the_address_not_the_user(self) -> None:
         env = {
@@ -933,7 +964,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.inputs["check"]["options"], sorted(look.CHECKS))
         self.assertEqual({i["type"] for i in self.inputs.values()}, {"choice"})
 
-    def test_mx1_and_edge1_are_named_nowhere_as_a_choice(self) -> None:
+    def test_mx1_is_named_nowhere_as_a_choice(self) -> None:
         for name in look.NEVER_HOSTS:
             self.assertNotIn(name, self.inputs["host"]["options"])
 

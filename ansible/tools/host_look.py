@@ -32,10 +32,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
-# The hosts a look may be asked of. mx1 (live mail) and edge1 (transit only) are never here, and a
-# test holds both out; edget is the second hop and is not looked at either.
-HOSTS: Final[tuple[str, ...]] = ("app1", "appt1", "db1", "dbt1", "demo1", "ops1")
-NEVER_HOSTS: Final[tuple[str, ...]] = ("mx1", "edge1", "edget")
+# The hosts a look may be asked of. mx1 (live mail) is never here, and a test holds it out. edge1
+# and edget (the two internet-facing edge hosts) are here by the owner's ruling on the look.
+HOSTS: Final[tuple[str, ...]] = (
+    "app1",
+    "appt1",
+    "db1",
+    "dbt1",
+    "demo1",
+    "edge1",
+    "edget",
+    "ops1",
+)
+NEVER_HOSTS: Final[tuple[str, ...]] = ("mx1",)
 
 PROGRAM_PATH: Final = "/usr/local/sbin/host-look"
 PATH_ENV: Final = "/usr/sbin:/usr/bin:/sbin:/bin"

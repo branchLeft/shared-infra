@@ -17,10 +17,10 @@ name: Host look
 # digests, timestamps, booleans) and never a name, an id, an address, a port, a path or error text,
 # and the client drops any other line before it reaches the log.
 #
-# Never mx1, and edge1 only as transit (the jump): neither is a choice, and the key is on no other
-# host. The output goes to the job log, as those fields only. The owner creates the environment
-# `host-look` (deployment branches: main only; no required reviewer) and its secrets before the
-# first run; see the pull request that added this file for the list.
+# Never mx1: it is not a choice, and the key is on no host outside the menu below. edge1 and edget
+# are on it by the owner's ruling. The output goes to the job log, as those fields only. The owner
+# creates the environment `host-look` (deployment branches: main only; no required reviewer) and
+# its secrets before the first run; see the pull request that added this file for the list.
 
 on:
   workflow_dispatch:
@@ -35,6 +35,8 @@ on:
           - db1
           - dbt1
           - demo1
+          - edge1
+          - edget
           - ops1
       check:
         description: The read-only check to run.
