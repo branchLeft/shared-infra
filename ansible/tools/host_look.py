@@ -1114,9 +1114,7 @@ _RELAY_REFUSED: Final = re.compile(r"\brelay refused:")
 
 def _entry_results(out: Out, raw: Raw) -> None:
     """Count the app host entry point's result lines by verb and result: never a slug."""
-    counts = dict.fromkeys(
-        ((verb, result) for verb in ENTRY_VERBS for result in ENTRY_RESULTS), 0
-    )
+    counts = dict.fromkeys(((verb, result) for verb in ENTRY_VERBS for result in ENTRY_RESULTS), 0)
     for _, text in _journal_entries(raw):
         match = _ENTRY_RESULT.search(text)
         if match:
