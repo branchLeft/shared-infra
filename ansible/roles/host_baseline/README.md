@@ -184,14 +184,16 @@ already collects (`host_baseline_kex_min_openssh`), so a host on an older releas
 Debian 12 with 9.2, is not given a name its daemon refuses. A host it skips is named in the
 output ("key exchange not pinned on this host: ...") with the reason.
 
-The role skips two kinds of host:
+The role skips three kinds of host:
 
 - **The mail host (`mx1`).** Its sshd is the owner's, so the role leaves its exchange alone.
   The role cannot take this from a play variable: mx1's play variables are pinned in
   `checks/check_enrolment.py`, which a role change does not edit. It reads `enrolled_host`,
   which every pulled play already sets, against `host_baseline_kex_excluded_hosts` in
-  `vars/main.yml`. A run with no `enrolled_host` (the test, a lab) is not excluded.
+  `vars/main.yml`.
 - **A host whose OpenSSH is older than 9.9, or whose version the role cannot read.**
+- **A run that names no `enrolled_host`** (the test, a lab). The mail host cannot be ruled out,
+  so the role fails closed and writes no pin; the output gives the reason.
 
 The pin is a second drop-in, not a line in the first, for three reasons: the key-only file stays
 the bytes the provisioning script wrote (a test pins that), a skipped host simply has no second
