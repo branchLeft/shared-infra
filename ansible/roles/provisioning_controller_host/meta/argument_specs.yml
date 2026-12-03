@@ -38,6 +38,14 @@ argument_specs:
         no_log: true
         description: >-
           The name of the jump account on edge-t, as above, a host input of ops1 with no default.
+      provisioning_controller_host_demo_tenant_owner_email:
+        type: str
+        no_log: true
+        description: >-
+          The address of the person who owns the demo tenant's Ghost: the one value in the
+          controller's secrets file that no program can make. A host input of ops1 (the private
+          inputs file, optional) with no default, set once for the estate and never per tenant. While
+          it is unset the role writes the stack file and not the secrets file, and says so.
       provisioning_controller_host_edge1_host_key:
         type: str
         default: ''

@@ -129,6 +129,9 @@ overrides:
   provisioning_controller_host_edget_jump_user:
     type: str
     value: offline-render-dummy
+  provisioning_controller_host_demo_tenant_owner_email:
+    type: str
+    value: offline-render-dummy@example.invalid
   # The tunnel role's two keys, which the role reads from its inputs. Throwaway public keys.
   tenant_scrape_tunnel_scraper_public_key:
     type: str
