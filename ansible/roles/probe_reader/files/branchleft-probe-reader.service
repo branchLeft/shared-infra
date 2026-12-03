@@ -1,0 +1,40 @@
+[Unit]
+Description=Answer health, version and image reads for the Ghost sites on this host, on one private address
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The one private address of this host, written by the role from the estate subnet. The program
+# refuses a wildcard, a name, an IPv6 address and any public address before it opens a socket.
+EnvironmentFile=/etc/default/branchleft-probe-reader
+ExecStart=/usr/local/sbin/branchleft-probe-reader serve --listen-address ${PROBE_READER_LISTEN_ADDRESS} --port 9473 --snapshot /var/lib/branchleft/probe-reader/snapshot.json
+Restart=always
+RestartSec=5
+# This process may be asked over the network and may ask a site's own published port, and that
+# is all: no container runtime, no writable path, no capability, private ranges only.
+User=branchleft-probe
+Group=branchleft-probe
+InaccessiblePaths=-/run/docker.sock -/etc/branchleft
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

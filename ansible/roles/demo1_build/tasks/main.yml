@@ -55,6 +55,11 @@
 - name: Declare the socket tree and the drain-flag directory
   ansible.builtin.include_tasks: _dirs.yml
 
+# The slot directories the broker writes its artefacts into. After the broker group exists
+# (_accounts and broker_deploy), before the units that start from them.
+- name: Declare each slot directory, writable by the broker group
+  ansible.builtin.include_tasks: _slot_dirs.yml
+
 - name: Write the colour drop-ins and the router unit
   ansible.builtin.include_tasks: _units.yml
 

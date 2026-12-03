@@ -1,0 +1,273 @@
+"""Unit tests for the approvals relay: what it copies, how it writes, and what it refuses.
+
+Each control a test names was run red on a sabotaged copy and green on the file as shipped (the
+pull request records both). The relay is imported as a module and runs as the test's own user, so
+the ownership it hands the ledger to is that user's, and the source's owner is passed in.
+"""
+
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import provisioning_controller_relay as relay
+
+API_UID = 4242
+SCOPES = ["setup", "web-address"]
+
+
+def approval(
+    approval_id: str, tenant: str = "tenant-a", at: str = "2026-11-01T10:00:00Z"
+) -> dict[str, object]:
+    """Return one approval as the API records it."""
+    return {"approvalId": approval_id, "tenantId": tenant, "approvedAt": at, "scopes": SCOPES}
+
+
+class Case(unittest.TestCase):
+    """A source and a ledger in a directory of the test's own, and the account it runs as."""
+
+    def setUp(self) -> None:
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.root = Path(holder.name)
+        self.source = self.root / "approvals.json"
+        self.ledger = self.root / "ledger" / "approvals.json"
+        self.ledger.parent.mkdir()
+        self.uid = os.geteuid()
+        self.gid = os.getegid()
+
+    def write(self, path: Path, body: object, mode: int = 0o644) -> None:
+        """Write a JSON document (or raw text) and set its mode."""
+        text = body if isinstance(body, str) else json.dumps(body)
+        path.write_text(text, encoding="utf-8")
+        path.chmod(mode)
+
+    def run_relay(self, source_uid: int | None = None) -> relay.Outcome:
+        """Run one relay as this test's account, with the source owned by the API uid."""
+        with mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)):
+            return relay.relay(
+                str(self.source), str(self.ledger), "ignored", source_uid or self.uid
+            )
+
+    def ledger_ids(self) -> list[str]:
+        """Return the approval ids the ledger holds, in order."""
+        data = json.loads(self.ledger.read_text(encoding="utf-8"))
+        return [entry["approvalId"] for entry in data["approvals"]]
+
+
+class CopyTests(Case):
+    """Which approvals reach the ledger."""
+
+    def test_new_approvals_are_added_and_held_ones_are_kept(self) -> None:
+        self.write(self.ledger, {"approvals": [approval("a-1")]})
+        self.write(self.source, {"approvals": [approval("a-1"), approval("a-2")]})
+        outcome = self.run_relay()
+        self.assertEqual((outcome.added, outcome.held), (1, 1))
+        self.assertEqual(self.ledger_ids(), ["a-1", "a-2"])
+
+    def test_an_absent_source_is_no_approvals_and_writes_nothing(self) -> None:
+        self.assertEqual(self.run_relay(), relay.Outcome(added=0, held=0))
+        self.assertFalse(self.ledger.exists())
+
+    def test_nothing_new_writes_nothing_at_all(self) -> None:
+        """The ledger keeps its inode and bytes, so the controller's path unit does not fire."""
+        self.write(self.ledger, {"approvals": [approval("a-1")]})
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        before = self.ledger.stat().st_ino
+        text = self.ledger.read_text(encoding="utf-8")
+        self.assertEqual(self.run_relay().added, 0)
+        self.assertEqual(self.ledger.stat().st_ino, before)
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), text)
+
+    def test_an_approval_already_in_the_ledger_is_never_removed(self) -> None:
+        self.write(self.ledger, {"approvals": [approval("a-1"), approval("a-2")]})
+        self.write(self.source, {"approvals": [approval("a-2")]})
+        self.run_relay()
+        self.assertEqual(self.ledger_ids(), ["a-1", "a-2"])
+
+    def test_the_ledger_is_created_when_it_does_not_exist(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        self.assertEqual(self.run_relay().added, 1)
+        self.assertEqual(self.ledger_ids(), ["a-1"])
+
+
+class WriteTests(Case):
+    """How the ledger is written: atomically, owned by the account, mode the controller accepts."""
+
+    def test_the_written_ledger_is_owned_by_the_account_with_mode_0644(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        calls: list[tuple[int, int, int]] = []
+        real_chown = os.fchown
+
+        def record(fd: int, uid: int, gid: int) -> None:
+            calls.append((fd, uid, gid))
+            real_chown(fd, uid, gid)
+
+        with mock.patch.object(os, "fchown", side_effect=record):
+            self.run_relay()
+        self.assertEqual([(uid, gid) for _, uid, gid in calls], [(self.uid, self.gid)])
+        self.assertEqual(stat.S_IMODE(self.ledger.stat().st_mode), 0o644)
+
+    def test_a_failed_replace_leaves_the_ledger_as_it_was_and_no_temporary_file(self) -> None:
+        """Atomicity: the old ledger survives a failed rename, and no temporary file is left."""
+        self.write(self.ledger, {"approvals": [approval("a-1")]})
+        self.write(self.source, {"approvals": [approval("a-2")]})
+        before = self.ledger.read_text(encoding="utf-8")
+        with mock.patch.object(os, "replace", side_effect=OSError("disk gone")):
+            with self.assertRaises(relay.RefusalError) as caught:
+                self.run_relay()
+        self.assertEqual(caught.exception.code, "E-WRITE")
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), before)
+        self.assertEqual([p.name for p in self.ledger.parent.iterdir()], ["approvals.json"])
+
+    def test_the_ledger_is_written_whole_as_valid_json_the_controller_reads(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1"), approval("a-2")]})
+        self.run_relay()
+        data = json.loads(self.ledger.read_text(encoding="utf-8"))
+        self.assertEqual(data["approvals"][1]["tenantId"], "tenant-a")
+
+
+class RefusalTests(Case):
+    """Refused input writes nothing and names a fixed code."""
+
+    def assert_refused(self, code: str, source_uid: int | None = None) -> None:
+        before = self.ledger.read_text(encoding="utf-8") if self.ledger.exists() else None
+        with self.assertRaises(relay.RefusalError) as caught:
+            self.run_relay(source_uid)
+        self.assertEqual(caught.exception.code, code)
+        after = self.ledger.read_text(encoding="utf-8") if self.ledger.exists() else None
+        self.assertEqual(before, after)
+
+    def test_a_source_that_is_a_link_is_refused(self) -> None:
+        real = self.root / "real.json"
+        self.write(real, {"approvals": [approval("a-1")]})
+        self.source.symlink_to(real)
+        self.assert_refused("E-SYMLINK")
+
+    def test_a_source_that_is_not_a_regular_file_is_refused(self) -> None:
+        self.source.mkdir()
+        self.assert_refused("E-NOT-REGULAR")
+
+    def test_a_source_another_uid_owns_is_refused(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        self.assert_refused("E-OWNER", source_uid=API_UID)
+
+    def test_malformed_json_is_refused(self) -> None:
+        self.write(self.source, "{not json")
+        self.assert_refused("E-FORM")
+
+    def test_a_missing_approvals_list_is_refused(self) -> None:
+        self.write(self.source, {"approval": []})
+        self.assert_refused("E-FORM")
+
+    def test_an_id_the_controller_would_refuse_is_refused(self) -> None:
+        for bad in ("", "../x", "a b", "-lead", "x" * 129):
+            with self.subTest(bad):
+                self.write(self.source, {"approvals": [approval(bad)]})
+                self.assert_refused("E-ENTRY")
+
+    def test_an_entry_without_tenant_time_or_known_scopes_is_refused(self) -> None:
+        cases = [
+            {**approval("a-1"), "tenantId": ""},
+            {**approval("a-1"), "approvedAt": None},
+            {**approval("a-1"), "scopes": ["root-shell"]},
+            {**approval("a-1"), "scopes": "setup"},
+        ]
+        for entry in cases:
+            with self.subTest(entry):
+                self.write(self.source, {"approvals": [entry]})
+                self.assert_refused("E-ENTRY")
+
+    def test_a_duplicate_id_in_the_source_is_refused(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1"), approval("a-1")]})
+        self.assert_refused("E-DUPLICATE")
+
+    def test_an_id_held_with_different_content_is_refused_and_nothing_is_written(self) -> None:
+        self.write(self.ledger, {"approvals": [approval("a-1", tenant="tenant-a")]})
+        self.write(
+            self.source, {"approvals": [approval("a-2"), approval("a-1", tenant="tenant-b")]}
+        )
+        self.assert_refused("E-CHANGED")
+
+    def test_a_ledger_another_user_owns_is_refused(self) -> None:
+        self.write(self.ledger, {"approvals": []})
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        with mock.patch.object(relay, "account_ids", return_value=(self.uid + 1, self.gid)):
+            with self.assertRaises(relay.RefusalError) as caught:
+                relay.relay(str(self.source), str(self.ledger), "x", self.uid)
+        self.assertEqual(caught.exception.code, "E-OWNER")
+        self.assertFalse(
+            any(p.name.startswith(".approvals-") for p in self.ledger.parent.iterdir())
+        )
+
+    def test_an_unknown_account_is_refused(self) -> None:
+        with self.assertRaises(relay.RefusalError) as caught:
+            relay.account_ids("no-such-account-for-relay-tests")
+        self.assertEqual(caught.exception.code, "E-ACCOUNT")
+
+
+class ExitTests(Case):
+    """The exit status the unit's journal shows."""
+
+    def test_a_refusal_exits_3_and_a_failed_write_exits_4(self) -> None:
+        self.write(self.source, "{not json")
+        with mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)):
+            self.assertEqual(
+                relay.main(["--source", str(self.source), "--ledger", str(self.ledger)]),
+                relay.EXIT_REFUSED,
+            )
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        with (
+            mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)),
+            mock.patch.object(os, "replace", side_effect=OSError("disk gone")),
+        ):
+            self.assertEqual(
+                relay.main(
+                    [
+                        "--source",
+                        str(self.source),
+                        "--ledger",
+                        str(self.ledger),
+                        "--source-uid",
+                        str(self.uid),
+                    ]
+                ),
+                relay.EXIT_WRITE_FAILED,
+            )
+
+    def test_an_absent_source_exits_0(self) -> None:
+        with mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)):
+            self.assertEqual(
+                relay.main(
+                    [
+                        "--source",
+                        str(self.source),
+                        "--ledger",
+                        str(self.ledger),
+                        "--source-uid",
+                        str(self.uid),
+                    ]
+                ),
+                relay.EXIT_OK,
+            )
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_good_run_exits_0(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        with mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)):
+            self.assertEqual(
+                relay.main(
+                    [
+                        "--source",
+                        str(self.source),
+                        "--ledger",
+                        str(self.ledger),
+                        "--source-uid",
+                        str(self.uid),
+                    ]
+                ),
+                relay.EXIT_OK,
+            )

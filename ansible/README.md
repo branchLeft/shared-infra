@@ -25,11 +25,15 @@ values, see its README), then `roles/exporters_and_collectors`, then `roles/edge
 `playbooks/ops1.yml` adds `roles/ci_step_login` (the step account, its one-command sudoers file and
 its one forced-command key line; its key and source addresses are in `owner_vars/ops1.yml`), then
 `roles/breakglass_mint_host`, then
-`roles/control_plane`, then `roles/status_page` (after it, because the control plane installs the
-DOCKER-USER drop for the page's port), then `roles/nextcloud_stack`, then
+`roles/control_plane_db` (before the control plane: a plain apply makes one directory and, when the
+image the control plane deploys is the migration image, migrates it once per digest before the deploy
+wrapper moves the stack onto it; it needs the configuration directory the control plane made on an
+earlier apply), then `roles/nextcloud_stack` (before the control plane: the control plane's first
+snapshot stops the run on an unhealthy Nextcloud, so the role that repairs it runs first), then
+`roles/control_plane`, then `roles/status_page` (after it, because the control
+plane installs the DOCKER-USER drop for the page's port), then
 `roles/backup_worker` and `roles/backup_restore` (the restore follows the worker, whose variables it
-reads), then `roles/control_plane_db` last (it asserts the directory `roles/control_plane` makes; a
-plain apply makes one directory and runs no step). `owner_vars/ops1.yml` holds ops1's step
+reads). `owner_vars/ops1.yml` holds ops1's step
 allow-list (`pull_trigger_steps`) and the values of its other roles that R10 allows. `playbooks/app1.yml` applies the two pull roles, then
 `roles/host_inputs` (the loader of the host's private inputs, which goes first),
 `roles/host_baseline`, `roles/breakglass_grant_host`, `roles/website_app1`, `roles/publicpress_website_app1`, then
@@ -38,9 +42,10 @@ allow-list (`pull_trigger_steps`) and the values of its other roles that R10 all
 `playbooks/db1.yml` applies the two pull roles, then `roles/host_inputs`, the loader of
 the host's private inputs, then `roles/host_baseline`, then `roles/deploy_tooling` (as class internal), then `roles/db1_stack`, then
 `roles/db1_backup_timers`, then `roles/db1_grants` last; `roles/tunnel_account` is left out of it.
-`playbooks/demo1.yml` applies the two pull roles and then `roles/demo1_build` and
-`roles/demo1_egress_spool`, then `roles/node_exporter_public` last, and not
-`roles/host_baseline`, `roles/egress_nat` or `roles/broker_deploy`.
+`playbooks/demo1.yml` is pushed, not pulled: it applies `roles/ansible_runtime` and
+`roles/pull_trigger`, then `roles/host_inputs`, `roles/broker_deploy`, `roles/demo1_build`,
+`roles/demo1_egress_spool`, `roles/spool_path_account`, `roles/host_look`, `roles/host_tls_identity`,
+`roles/node_exporter_public`, and `roles/export_bundler` last, and not `roles/host_baseline` or `roles/egress_nat`.
 `playbooks/bootstrap/HOST.yml` (`dbt1`, `appt1`) is the owner's hand bootstrap of a host: the two pull
 roles and no other, plus the seeding tool of the host's inputs at one fixed root-only path, pinned by `checks/check_enrolment.py` (R12), so the first apply of every service role
 is the gated one.

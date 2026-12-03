@@ -1,0 +1,83 @@
+---
+# The expected values are written out here, not read from the role, so a changed pin fails the
+# comparison and the version is the one nodejs.org's digest names.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_version: v26.5.0
+    verify_root: /usr/local/lib/nodejs
+    verify_link: /usr/local/bin/node
+  tasks:
+    - name: Read which machine this is
+      ansible.builtin.command:
+        argv: [/usr/bin/uname, -m]
+      register: node_runtime_verify_machine
+      changed_when: false
+
+    - name: Name the release directory the machine's build unpacks into
+      ansible.builtin.set_fact:
+        node_runtime_verify_dir: >-
+          {{ verify_root }}/node-{{ verify_version }}-linux-{{ 'arm64' if node_runtime_verify_machine.stdout == 'aarch64' else 'x64' }}
+
+    - name: Look at the releases directory, the release directory and the link
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ verify_root }}'
+        - '{{ node_runtime_verify_dir }}'
+        - '{{ verify_link }}'
+      register: node_runtime_verify_stats
+
+    - name: Assert the directories are root-owned and closed to writers, and the link names the release
+      ansible.builtin.assert:
+        that:
+          - node_runtime_verify_stats.results[0].stat.isdir
+          - node_runtime_verify_stats.results[0].stat.pw_name == 'root'
+          - node_runtime_verify_stats.results[0].stat.mode == '0755'
+          - node_runtime_verify_stats.results[1].stat.isdir
+          - node_runtime_verify_stats.results[1].stat.pw_name == 'root'
+          - node_runtime_verify_stats.results[1].stat.mode == '0755'
+          - node_runtime_verify_stats.results[2].stat.islnk
+          - node_runtime_verify_stats.results[2].stat.lnk_source == node_runtime_verify_dir ~ '/bin/node'
+        quiet: true
+
+    - name: Look at the unpacked binary
+      ansible.builtin.stat:
+        path: '{{ node_runtime_verify_dir }}/bin/node'
+        get_checksum: false
+      register: node_runtime_verify_bin
+
+    - name: Assert nothing the tarball held is owned by another account or open to writers
+      ansible.builtin.assert:
+        that:
+          - node_runtime_verify_bin.stat.pw_name == 'root'
+          - node_runtime_verify_bin.stat.mode == '0755'
+        quiet: true
+
+    - name: Ask Node its version as an account that is not root, by the name a script's env line uses
+      ansible.builtin.command:
+        argv: [/usr/bin/env, node, --version]
+      become: true
+      become_user: nobody
+      register: node_runtime_verify_version
+      changed_when: false
+
+    - name: Assert Node 26, at the pinned release, is on the PATH of a plain account
+      ansible.builtin.assert:
+        that:
+          - node_runtime_verify_version.stdout == verify_version
+        quiet: true
+
+    - name: Look for what the install must not leave behind
+      ansible.builtin.stat:
+        path: /var/tmp/branchleft-node-runtime.tar.xz
+        get_checksum: false
+      register: node_runtime_verify_tarball
+
+    - name: Assert the tarball was removed
+      ansible.builtin.assert:
+        that:
+          - not node_runtime_verify_tarball.stat.exists
+        quiet: true

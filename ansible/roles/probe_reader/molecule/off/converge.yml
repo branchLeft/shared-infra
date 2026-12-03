@@ -1,0 +1,10 @@
+---
+# No variable is set: this is the role as a play that only names it applies it.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role with its defaults
+      ansible.builtin.include_role:
+        # Molecule links the role under its namespace and name, from meta/main.yml.
+        name: branchleft.probe_reader

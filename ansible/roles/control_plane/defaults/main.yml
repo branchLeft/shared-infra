@@ -9,3 +9,9 @@ control_plane_start_units: true
 # show no provisioning screen. The owner turns it on in owner_vars/ops1.yml, in the same change
 # that pins the applications image that carries it (control_plane_app_image).
 control_plane_provisioning_enabled: false
+
+# The recovery opt-out for the Nextcloud health refusal (the snapshot in control_plane_preflight).
+# Off, an unhealthy or incomplete Nextcloud stops the run before anything is started. A recovery
+# apply that must repair Nextcloud sets it true on the command line, for that one run only; the
+# pull route passes no extra variable, so it cannot set it. The plan prints a warning when it is on.
+control_plane_allow_unhealthy_nextcloud: false

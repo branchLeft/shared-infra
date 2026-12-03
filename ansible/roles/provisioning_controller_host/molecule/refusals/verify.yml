@@ -134,6 +134,12 @@
         expect: provisioning_controller_host_edget_jump_user must be empty or a lowercase account name. It is not shown here.
         forbidden:
           - 1jump
+      - name: an owner address with a space and a quote in it
+        vars:
+          provisioning_controller_host_demo_tenant_owner_email: 'someone with "space"@refusal.example.test'
+        expect: provisioning_controller_host_demo_tenant_owner_email must be empty or one plain address. It is not shown here.
+        forbidden:
+          - someone with
       - name: an edge1 host key with a comment on it
         vars:
           provisioning_controller_host_edge1_host_key: '{{ scenario_host_key }} root@edge1'
@@ -155,7 +161,10 @@
         vars:
           provisioning_controller_host_bundle_sha256: '{{ scenario_digest }}'
           provisioning_controller_host_bundle_url: '{{ scenario_bundle_url }}'
-        expect: provisioning_controller_host_bundle_sha256 is set while the jump account names and host keys are not. Seed them first.
+        expect: >-
+          provisioning_controller_host_bundle_sha256 is set while the route is not configured. The two
+          jump account names are host inputs of ops1 (seed them with seed_host_inputs.py) and the four
+          host keys are owner_vars. Seed or set them first. No value is shown.
         absent:
           - /opt/branchleft/provisioning-controller/releases/{{ scenario_digest }}
 

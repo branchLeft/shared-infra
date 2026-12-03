@@ -95,7 +95,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "ci_jump_user",
     ),
     "edget": ("ci_jump_user", "ci_jump_spool_user"),
-    "demo1": ("broker_deploy_owner_due_diligence_email",),
+    "demo1": ("broker_deploy_owner_due_diligence_email", "export_bundler_controller_key"),
     "ops1": (
         "backup_worker_db_host",
         "backup_worker_db_user",
@@ -120,6 +120,9 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "broker_tunnel_client_demo1_address",
         "broker_tunnel_client_demo1_host_key",
         "control_plane_portal_support_smtp_password",
+        "provisioning_controller_host_edge1_jump_user",
+        "provisioning_controller_host_edget_jump_user",
+        "provisioning_controller_host_demo_tenant_owner_email",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -150,6 +153,10 @@ SET_ONLY: Final = frozenset(
     {
         "broker_tunnel_client_demo1_address",
         "broker_tunnel_client_demo1_host_key",
+        "export_bundler_controller_key",
+        "provisioning_controller_host_edge1_jump_user",
+        "provisioning_controller_host_edget_jump_user",
+        "provisioning_controller_host_demo_tenant_owner_email",
     }
 )
 
@@ -244,10 +251,17 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # pager's server config must list it. It has no live file the role does not itself write.
     "ntfy_pager_mx1_token": (Source(TYPED, ""),),
     "mx1_abuse_page_token": (Source(TYPED, ""),),
+    # The two jump account names of the provisioning controller: each exists on no live file, and
+    # is typed once with --set (held out of the repository and of every log).
+    "provisioning_controller_host_edge1_jump_user": (Source(TYPED, ""),),
+    "provisioning_controller_host_edget_jump_user": (Source(TYPED, ""),),
+    "provisioning_controller_host_demo_tenant_owner_email": (Source(TYPED, ""),),
     # The broker tunnel's two inputs have no live file: the owner types each once with --set.
     "broker_tunnel_client_demo1_address": (Source(TYPED, ""),),
     "broker_tunnel_client_demo1_host_key": (Source(TYPED, ""),),
     "broker_deploy_owner_due_diligence_email": (Source(TYPED, ""),),
+    # ops1's public key for demo1's export route: one ssh-ed25519 line, typed once with --set.
+    "export_bundler_controller_key": (Source(KEYLINE, ""),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.

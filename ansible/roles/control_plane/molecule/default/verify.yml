@@ -479,97 +479,126 @@
         path: '{{ verify_project_dir }}/compose.yml'
         state: absent
 
-    - name: Enable the provisioning API where the owner's files are not there
-      block:
-        - name: Apply the role with the provisioning API enabled
-          ansible.builtin.include_role:
-            name: branchleft.control_plane
-          vars:
-            control_plane_provisioning_enabled: true
-        - name: Fail if the role went on
-          ansible.builtin.fail:
-            msg: The role went on with the provisioning API enabled and no input files.
-      rescue:
-        - name: Record the message the run stopped with
-          # A looped assert fails with Ansible's aggregate text in .msg; the role's own message is in the first failed item.
-          ansible.builtin.set_fact:
-            control_plane_verify_message: >-
-              {{ (ansible_failed_result.results | default([]) | selectattr('failed') | map(attribute='msg') | list | first)
-                 | default(ansible_failed_result.msg | default('')) }}
-
-    - name: Assert the run stopped with its own code and named a path
-      ansible.builtin.assert:
-        that:
-          - "control_plane_verify_message.startswith('control_plane[provisioning-input-missing]: ')"
-          - "'/etc/branchleft/control-plane/provisioning/' in control_plane_verify_message"
-        quiet: true
-        fail_msg: 'The refusal was not the missing-input refusal: {{ control_plane_verify_message | truncate(200) }}'
-
-    - name: Look at the stack file the refused run must not have written
-      ansible.builtin.stat:
-        path: '{{ verify_project_dir }}/compose.yml'
-      register: control_plane_verify_refused_provisioning
-
-    - name: Assert the refused run wrote nothing
-      ansible.builtin.assert:
-        that:
-          - not control_plane_verify_refused_provisioning.stat.exists
-        quiet: true
-        fail_msg: A run refused for want of the provisioning API's files still wrote a stack file.
-
-    - name: Place the three files the owner places, as root alone and with throwaway content
+    - name: Place a throwaway per-tenant credentials file, as an earlier version of the role left one
       ansible.builtin.copy:
-        content: '{{ item.content }}'
-        dest: '{{ item.path }}'
+        content: "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61=THROWAWAY-{{ scenario_secret }}\n"
+        dest: /etc/branchleft/control-plane/provisioning/tenant/credentials
         owner: root
-        group: root
-        mode: '0600'
-      loop:
-        - path: /etc/branchleft/control-plane/provisioning/tenant/credentials
-          content: "11111111-1111-4111-8111-111111111111=THROWAWAY-TENANT-{{ scenario_secret }}\n"
-        - path: /etc/branchleft/control-plane/provisioning/owner/credential
-          content: "THROWAWAY-OWNER-{{ scenario_secret }}\n"
-        - path: /etc/branchleft/control-plane/provisioning/demos/demos.json
-          content: '{"demos": []}'
-      loop_control:
-        label: '{{ item.path }}'
+        group: '1000'
+        mode: '0440'
       no_log: true
 
-    - name: Enable the provisioning API with the files placed and the image given
+    - name: Enable the provisioning API with nothing placed, so the role makes the owner credential and the key
       ansible.builtin.include_role:
         name: branchleft.control_plane
       vars:
         control_plane_provisioning_enabled: true
+      no_log: true
 
-    - name: Read the interpolation file and look at the three files after the enabled run
-      ansible.builtin.slurp:
-        src: '{{ verify_project_dir }}/.env'
-      register: control_plane_verify_env_on
-
-    - name: Look at the three files
+    - name: Look at the two credential files the role made
       ansible.builtin.stat:
         path: '{{ item }}'
-        get_checksum: false
+        checksum_algorithm: sha256
       loop:
-        - /etc/branchleft/control-plane/provisioning/tenant/credentials
+        - /etc/branchleft/control-plane/provisioning/tenant/key
         - /etc/branchleft/control-plane/provisioning/owner/credential
-        - /etc/branchleft/control-plane/provisioning/demos/demos.json
-      register: control_plane_verify_inputs
+      register: control_plane_verify_made
       loop_control:
         label: '{{ item }}'
+      no_log: true
 
-    - name: Assert the enabled run turned the API on and set the files' owner, group and mode
+    - name: Look at the per-tenant credentials file the key replaces
+      ansible.builtin.stat:
+        path: /etc/branchleft/control-plane/provisioning/tenant/credentials
+        get_checksum: false
+      register: control_plane_verify_old_file
+
+    - name: Read the estate tenant key file the role made
+      ansible.builtin.slurp:
+        src: /etc/branchleft/control-plane/provisioning/tenant/key
+      register: control_plane_verify_tenant_made
+      no_log: true
+
+    - name: Assert the role made both files with the modes it sets, a bare 64-character hex key, and removed the old file
       ansible.builtin.assert:
         that:
-          - "'PROVISIONING_SCALE=1' in (control_plane_verify_env_on.content | ansible.builtin.b64decode)"
-          - "'PORTAL_PROVISIONING_URL=http://provisioning:8095' in (control_plane_verify_env_on.content | ansible.builtin.b64decode)"
-          - "'THROWAWAY-' not in (control_plane_verify_env_on.content | ansible.builtin.b64decode)"
-          - control_plane_verify_inputs.results[0].stat.mode == '0440'
-          - control_plane_verify_inputs.results[0].stat.gid == 1000
-          - control_plane_verify_inputs.results[1].stat.mode == '0440'
-          - control_plane_verify_inputs.results[2].stat.mode == '0644'
+          - control_plane_verify_made.results[0].stat.exists
+          - control_plane_verify_made.results[1].stat.exists
+          - control_plane_verify_made.results[0].stat.mode == '0440'
+          - control_plane_verify_made.results[0].stat.gid == 1000
+          - control_plane_verify_made.results[1].stat.mode == '0440'
+          - control_plane_verify_made.results[1].stat.gid == 1000
+          - (control_plane_verify_tenant_made.content | ansible.builtin.b64decode) is match('^[0-9a-f]{64}$')
+          - not control_plane_verify_old_file.stat.exists
         quiet: true
-        fail_msg: The enabled run did not turn the provisioning API on or did not set the input files' attributes.
+        fail_msg: The role did not make the owner credential and the estate tenant key in the expected shape, or left the per-tenant file. No value is printed.
+      no_log: true
+
+    - name: Enable the provisioning API again, which must change neither credential
+      ansible.builtin.include_role:
+        name: branchleft.control_plane
+      vars:
+        control_plane_provisioning_enabled: true
+      no_log: true
+
+    - name: Look at the two credential files after the second run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        checksum_algorithm: sha256
+      loop:
+        - /etc/branchleft/control-plane/provisioning/tenant/key
+        - /etc/branchleft/control-plane/provisioning/owner/credential
+      register: control_plane_verify_again
+      loop_control:
+        label: '{{ item }}'
+      no_log: true
+
+    - name: Assert the second run rewrote neither credential
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_again.results[0].stat.checksum == control_plane_verify_made.results[0].stat.checksum
+          - control_plane_verify_again.results[1].stat.checksum == control_plane_verify_made.results[1].stat.checksum
+        quiet: true
+        fail_msg: A second apply rewrote a provisioning credential it had already made.
+      no_log: true
+
+    - name: Place throwaway content over the owner credential, as a placed file would be
+      ansible.builtin.copy:
+        content: "THROWAWAY-OWNER-{{ scenario_secret }}\n"
+        dest: /etc/branchleft/control-plane/provisioning/owner/credential
+        owner: root
+        group: '1000'
+        mode: '0440'
+      no_log: true
+
+    - name: Enable the provisioning API over the placed file, which the run must leave alone
+      ansible.builtin.include_role:
+        name: branchleft.control_plane
+      vars:
+        control_plane_provisioning_enabled: true
+      no_log: true
+
+    - name: Read the interpolation file and the owner credential after the enabled run
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ verify_project_dir }}/.env'
+        - /etc/branchleft/control-plane/provisioning/owner/credential
+      register: control_plane_verify_after
+      loop_control:
+        label: '{{ item }}'
+      no_log: true
+
+    - name: Assert the enabled run turned the API on and kept the placed file as it was
+      ansible.builtin.assert:
+        that:
+          - "'PROVISIONING_SCALE=1' in (control_plane_verify_after.results[0].content | ansible.builtin.b64decode)"
+          - "'PORTAL_PROVISIONING_URL=http://provisioning:8095' in (control_plane_verify_after.results[0].content | ansible.builtin.b64decode)"
+          - "'THROWAWAY-' not in (control_plane_verify_after.results[0].content | ansible.builtin.b64decode)"
+          - "(control_plane_verify_after.results[1].content | ansible.builtin.b64decode) is match('THROWAWAY-OWNER-')"
+        quiet: true
+        fail_msg: The enabled run did not turn the provisioning API on or rewrote a placed credential.
+      no_log: true
 
     - name: Switch the provisioning API off again
       ansible.builtin.include_role:
@@ -580,7 +609,7 @@
         src: '{{ verify_project_dir }}/.env'
       register: control_plane_verify_env_back
 
-    - name: Assert it is back at scale 0 and the owner's files were left as placed
+    - name: Assert it is back at scale 0
       ansible.builtin.assert:
         that:
           - "'PROVISIONING_SCALE=0' in (control_plane_verify_env_back.content | ansible.builtin.b64decode)"
@@ -588,14 +617,14 @@
         quiet: true
         fail_msg: Switching the provisioning API off did not put the interpolation file back.
 
-    - name: Remove the three files, which the other cases do not use
+    - name: Remove the two credentials, which the other cases do not use
       ansible.builtin.file:
         path: '{{ item }}'
         state: absent
       loop:
-        - /etc/branchleft/control-plane/provisioning/tenant/credentials
+        - /etc/branchleft/control-plane/provisioning/tenant/key
         - /etc/branchleft/control-plane/provisioning/owner/credential
-        - /etc/branchleft/control-plane/provisioning/demos/demos.json
+      no_log: true
 
     # The image. The instance has no Docker, so a stand-in for the docker command answers
     # the two reads the role makes (the portal container's id, then the image it was
@@ -646,24 +675,6 @@
         # portal container for the image, so the stand-in answers; the run has an image and still
         # refuses, because the image the stack runs now may predate the provisioning service.
         # The owner's three files are placed so that the missing image is the only thing wrong.
-        - name: Place the three files the owner places, for the no-image refusal
-          ansible.builtin.copy:
-            content: '{{ item.content }}'
-            dest: '{{ item.path }}'
-            owner: root
-            group: root
-            mode: '0600'
-          loop:
-            - path: /etc/branchleft/control-plane/provisioning/tenant/credentials
-              content: "11111111-1111-4111-8111-111111111111=THROWAWAY-TENANT-{{ scenario_secret }}\n"
-            - path: /etc/branchleft/control-plane/provisioning/owner/credential
-              content: "THROWAWAY-OWNER-{{ scenario_secret }}\n"
-            - path: /etc/branchleft/control-plane/provisioning/demos/demos.json
-              content: '{"demos": []}'
-          loop_control:
-            label: '{{ item.path }}'
-          no_log: true
-
         - name: Remove a stack file, so that a run which got as far as the delivery would put it back
           ansible.builtin.file:
             path: '{{ verify_project_dir }}/compose.yml'
@@ -710,7 +721,7 @@
             path: '{{ item }}'
             state: absent
           loop:
-            - /etc/branchleft/control-plane/provisioning/tenant/credentials
+            - /etc/branchleft/control-plane/provisioning/tenant/key
             - /etc/branchleft/control-plane/provisioning/owner/credential
             - /etc/branchleft/control-plane/provisioning/demos/demos.json
 

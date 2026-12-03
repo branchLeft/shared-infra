@@ -294,6 +294,16 @@ demo1_build_socket_dirs: |-
   {%- endfor -%}
   {{ out }}
 
+# The slot directories, one per slot. The slot wrapper's reset makes a missing one as root;
+# _slot_dirs.yml makes each first, root:broker 0770, so the broker can write within it.
+demo1_build_slot_dir_base: /opt/branchleft
+demo1_build_slot_dirs: |-
+  {%- set out = [] -%}
+  {%- for slot in demo1_build_slots -%}
+  {%- set _ = out.append(demo1_build_slot_dir_base ~ '/demo-' ~ slot) -%}
+  {%- endfor -%}
+  {{ out }}
+
 # One drain flag per slot and colour, named as the broker and the sidecar name it.
 demo1_build_flag_files: |-
   {%- set out = [] -%}
@@ -428,6 +438,27 @@ demo1_build_secret_holders:
     reaches: "root's SSH login on this host: the public keys that may log in as root"
     owner: root
     mode: '0600'
+  # The host_look role's account key (ansible/roles/host_look): the one public key of the look-only
+  # account, which runs one program as root through sudo and nothing else. Public half only; written by
+  # ansible.posix.authorized_key, which holds the file to exactly that one line. Tests:
+  # tests/unit/test_holder_rows_name_login_keys.py.
+  - name: Host-look account's authorised key
+    path_regex: '/home/ansible-look/\.ssh/authorized_keys'
+    reaches:
+      'the ansible-look login: a read-only, on-request look, run through one sudo rule on its program;
+      the public key only, its private half on ops1 only'
+    owner: ansible-look
+    mode: '0600'
+  # The export_bundler role's entry account (ansible/roles/export_bundler, _entry.yml): the restricted
+  # forced-command key that lets ops1 start a promotion's export on this host, and nothing else. Public
+  # half only; the account's sshd drop-in and this file are written together and removed together.
+  - name: Export entry account's authorised key
+    path_regex: '/etc/ssh/branchleft-export-entry/authorized_keys'
+    reaches:
+      "ops1's login to start one export: the key carries forced-command and restriction options, so it runs
+      the export program only; the public key only, its private half on ops1 only"
+    owner: root
+    mode: '0644'
 
 # Installed code the scan does not count. Each root is the exact directory one role installs
 # third-party or signed code into, root-owned and written only by that role, and no row can name

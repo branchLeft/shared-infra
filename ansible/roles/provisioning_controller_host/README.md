@@ -21,8 +21,8 @@ from a ledger and runs the steps that make a tenant: it reaches the tenant host 
 jump hosts, and calls three small programs for the steps that have no product code of their own.
 This role puts `ops1` in the state the controller needs. It does not build the controller, does not
 run it by hand, and has no agent in the loop. It does not give the key any network reach: the
-per-key jump lists are separate work. It does not make the ledger (the approval portal writes it), the
-secrets file or the stack file (the controller's own inputs), and it does not rotate the key.
+per-key jump lists are separate work. It does not make the ledger (the approvals relay copies the
+provisioning API's approvals into it, see "The approval relay"), and it does not rotate the key.
 
 The role:
 
@@ -40,26 +40,42 @@ The role:
    directory named by the digest, requires `bin/provisioning-controller` to be a root-owned
    executable, and only then points `current` at the release.
 7. Installs the pass program and the steps program, `config.json`, `register.json`, `ssh_config`
-   and `known_hosts`, then the three units, and holds the path and timer on or off by the digest.
+   and `known_hosts`, the controller's two input files (see "The controller's input files"), then the
+   three units, and holds the path and timer on or off by the digest.
 
 ## Interface
 
-[`meta/argument_specs.yml`](meta/argument_specs.yml) declares eight inputs, all public values (no
-secret, so no `host_inputs` entry). All default to empty. The owner's values live in
-`ansible/owner_vars/ops1.yml`, a file only the owner merges.
+[`meta/argument_specs.yml`](meta/argument_specs.yml) declares nine inputs. Six are public values
+that the owner sets in `ansible/owner_vars/ops1.yml`, a file only the owner merges: the bundle
+digest and URL, and the four pinned host keys. All six default to empty.
 
-| Variable (prefix `provisioning_controller_host_`) | Meaning                                                          |
-| ------------------------------------------------- | ---------------------------------------------------------------- |
-| `bundle_sha256`                                   | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off  |
-| `bundle_url`                                      | The https URL the bundle is fetched from, with no credential     |
-| `edge1_jump_user`, `edget_jump_user`              | The user to log in as on the two jump hosts                      |
-| `edge1_host_key`, `edget_host_key`                | Pinned ssh-ed25519 host key of each jump host                    |
-| `app_t1_host_key`, `db_t1_host_key`               | Pinned ssh-ed25519 host key of the tenant app and database hosts |
+The other three, the jump account names (`edge1_jump_user`, `edget_jump_user`) and the demo tenant's owner address (`demo_tenant_owner_email`, see "The controller's input files"), are **host inputs**:
+the account names are held out of this repository and every log, so they reach the role only through
+ops1's private inputs file, read by the `host_inputs` loader before this role runs (the same way
+`ci_jump_user` reaches edge1 and edge-t). They have no default and are not required. The loader sets
+each only when the owner has seeded it; until then the role reads it as unset (empty). All three are
+listed in `host_inputs_optional_by_host` for ops1 in `roles/host_inputs/vars/main.yml`, and the
+owner seeds them with `seed_host_inputs.py` (see `ansible/tools/README.md`).
 
-The six route inputs are all set or all empty: some but not all stops the run, naming the input and
-never its value. A digest needs all six (a bundle that could not reach the tenant host would have
-nothing to run for). Each input has its own check, and the patterns are in `vars/main.yml`. The
-paths, names, modes and addresses are constants in `vars/main.yml`, not inputs.
+| Variable (prefix `provisioning_controller_host_`) | Where it comes from                                | Meaning                                                          |
+| ------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------- |
+| `bundle_sha256`                                   | `owner_vars/ops1.yml`                              | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off  |
+| `bundle_url`                                      | `owner_vars/ops1.yml`                              | The https URL the bundle is fetched from, with no credential     |
+| `edge1_jump_user`, `edget_jump_user`              | host input of ops1 (private inputs file, optional) | The user to log in as on the two jump hosts; never shown         |
+| `demo_tenant_owner_email`                         | host input of ops1 (private inputs file, optional) | The address of the demo tenant's Ghost owner; never shown        |
+| `edge1_host_key`, `edget_host_key`                | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of each jump host                    |
+| `app_t1_host_key`, `db_t1_host_key`               | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts |
+
+The six route inputs (the four host keys and the two names) are all set or all empty: some but not
+all stops the run, naming the input and never its value. A digest needs all six (a bundle that could
+not reach the tenant host would have nothing to run for). A digest set while any of the six is unset
+is refused, and the refusal names the two host inputs and the owner_vars keys without showing a value.
+The route is ops1 to edge1 (`10.20.1.10`), then edge-t at its public address `94.130.108.53` (the
+address edge1's controller key permits; edge-t's private `10.20.1.210` is not reachable from edge1),
+then app-t1 (`10.20.1.201`) or db-t1 (`10.20.1.200`), which edge-t's controller key permits.
+`checks/test_ci_jump_hosts.py` fails if any hop is not in the previous hop's permitted destinations.
+Each input has its own check, and the patterns are in `vars/main.yml`. The paths, names, modes and
+addresses are constants in `vars/main.yml`, not inputs.
 
 ## Requirements
 
@@ -71,28 +87,70 @@ paths, names, modes and addresses are constants in `vars/main.yml`, not inputs.
 
 ## What it changes on a host
 
-| Path                                                               | Owner                     | Mode   | What                                        |
-| ------------------------------------------------------------------ | ------------------------- | ------ | ------------------------------------------- |
-| `provisioning-controller` (account and group)                      | system                    |        | No login, no home                           |
-| `/etc/branchleft/provisioning-controller`                          | root                      | `0755` | Config directory                            |
-| `.../ssh`                                                          | root                      | `0700` | Holds the key and nothing else              |
-| `.../ssh/id_ed25519`                                               | root                      | `0400` | The private key (Ed25519, OpenSSH)          |
-| `.../ssh.pub`                                                      | root                      | `0444` | The public half, one `authorized_keys` line |
-| `.../config.json`                                                  | `provisioning-controller` | `0600` | The run configuration                       |
-| `.../register.json`                                                | `provisioning-controller` | `0644` | The demo tenant's register entry            |
-| `.../ssh_config`, `.../known_hosts`                                | root                      | `0644` | Only with the route inputs set              |
-| `/var/lib/branchleft/provisioning-controller`, `inputs`, `escrow`  | `provisioning-controller` | `0700` | State, the controller's inputs, escrow      |
-| `/opt/branchleft/provisioning-controller`, `releases`              | root                      | `0755` | Base and releases directories               |
-| `.../provisioning-controller-pass`, `-steps`                       | root                      | `0755` | The two programs this role ships            |
-| `.../releases/<sha256>`, `.../current`                             | root                      | link   | Only when a digest is set                   |
-| `/etc/systemd/system/provisioning-controller.{service,path,timer}` | root                      | `0644` | The three units                             |
+| Path                                                               | Owner                     | Mode   | What                                                  |
+| ------------------------------------------------------------------ | ------------------------- | ------ | ----------------------------------------------------- |
+| `provisioning-controller` (account and group)                      | system                    |        | No login, no home                                     |
+| `/etc/branchleft/provisioning-controller`                          | root                      | `0755` | Config directory                                      |
+| `.../ssh`                                                          | root                      | `0700` | Holds the key and nothing else                        |
+| `.../ssh/id_ed25519`                                               | root                      | `0400` | The private key (Ed25519, OpenSSH)                    |
+| `.../ssh.pub`                                                      | root                      | `0444` | The public half, one `authorized_keys` line           |
+| `.../config.json`                                                  | `provisioning-controller` | `0600` | The run configuration                                 |
+| `.../register.json`                                                | `provisioning-controller` | `0644` | The demo tenant's register entry                      |
+| `.../ssh_config`, `.../known_hosts`                                | root                      | `0644` | Only with the route inputs set                        |
+| `/var/lib/branchleft/provisioning-controller/inputs/stack.json`    | `provisioning-controller` | `0600` | Public: the slot's size, mail flag, environment       |
+| `.../inputs/secrets.json`                                          | `provisioning-controller` | `0600` | Template and owner address; only with the address set |
+| `/var/lib/branchleft/provisioning-controller`, `inputs`, `escrow`  | `provisioning-controller` | `0700` | State, the controller's inputs, escrow                |
+| `/opt/branchleft/provisioning-controller`, `releases`              | root                      | `0755` | Base and releases directories                         |
+| `.../provisioning-controller-pass`, `-steps`                       | root                      | `0755` | The two programs this role ships                      |
+| `.../releases/<sha256>`, `.../current`                             | root                      | link   | Only when a digest is set                             |
+| `/etc/systemd/system/provisioning-controller.{service,path,timer}` | root                      | `0644` | The three units                                       |
 
 Nothing else. A canary test holds that no path outside these changes.
+
+## The controller's input files
+
+The controller reads two files from its `inputs` directory before it sends the app host's `secrets`
+and `stack` verbs (`sshEntry.inputs` in `config.json`), and stops the run, as `step-failed` at
+`render-host-secrets`, when either is missing or refused. It writes neither. This role delivers them
+for the one slot the register names, so no person touches a tenant to give the controller its inputs.
+
+- `inputs/stack.json` is `files/stack.json`, public: `{ SLOT: { size, mail, environment, owner } }`.
+  `environment` is the Ghost environment the render core renders for the slot, with each reference
+  to a secret written as `{ "secret": NAME }`, which the host turns back into a reference to a key
+  of the tenant's secrets file. `owner` is a display name and a site title, no address. The values
+  are read from `render-core/test/golden/demo-tenant.compose.yml` in branchLeft/ghost-platform
+  (commit 8c7f410a); a change there is a deliberate edit of this file.
+- `inputs/secrets.json` is `{ "template": TEXT, "literals": { SLOT: { "GHOST_OWNER_EMAIL": ADDRESS } } }`.
+  The template is the render core's secrets template for the slot (key names, no value, held to its
+  sha256 by a test). The controller makes every value itself (the database password from db-t1,
+  placeholders for the object-store keys, random text for the rest) except the owner's address, which
+  no program can make. That address is the host input `provisioning_controller_host_demo_tenant_owner_email`
+  of ops1, seeded once for the estate with `seed_host_inputs.py --host ops1 --set KEY`. It is in no file
+  of the repository and in no log: the task that writes the file is `no_log` with its diff off, and
+  while the input is unset the role writes no secrets file and says so (a stated skip, not a pass).
+- A second tenant needs its own entry in both files and its own address. That is a change to this
+  role, so it is not the path for tenants beyond the demo slot: for them the controller is to derive
+  the same inputs from the approval and the register, which is separate work.
+
+## The approval relay
+
+The provisioning API writes its recorded approvals into its own state directory
+(`/var/lib/branchleft/control-plane/provisioning/approvals.json`), which only its container can enter.
+`provisioning-controller-relay.path` starts `provisioning-controller-relay.service` when that file
+changes, and the service also runs once at boot. The service runs the relay program as root, which
+reads the API's file without following a link, refuses a file another uid owns or a malformed entry,
+and adds the entries the controller's ledger does not yet hold. The ledger is replaced by a temporary
+file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger only gains
+entries; an id held with different content is refused and nothing is written. The relay is on whatever
+the controller's digest says, because it only copies; the controller's pass stays held until the digest
+is set. Its tests are `tests/unit/test_provisioning_controller_relay.py` and
+`test_provisioning_controller_relay_units.py`.
 
 ## The approval trigger
 
 The controller's executor takes one approval id per run. The ledger of approvals is
-`approvals.json` in the state directory (the portal writes it); the executor writes `run-state.jsonl`
+`approvals.json` in the state directory (the approvals relay writes it, from the provisioning API's own
+ledger); the executor writes `run-state.jsonl`
 beside it and records `run-complete` for an approval that has finished.
 
 `provisioning-controller.service` is a oneshot that runs the pass program

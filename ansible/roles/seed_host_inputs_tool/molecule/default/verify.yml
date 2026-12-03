@@ -1,0 +1,36 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    # The tool in the checkout: this scenario is four directories below ansible/.
+    seed_host_inputs_tool_verify_source: '{{ playbook_dir }}/../../../../tools/seed_host_inputs.py'
+  tasks:
+    - name: Look at the installed tool
+      ansible.builtin.stat:
+        path: /usr/local/sbin/seed_host_inputs.py
+        follow: false
+      register: seed_host_inputs_tool_verify_stat
+
+    - name: Assert the tool is a regular file, root's, with mode 0700
+      ansible.builtin.assert:
+        that:
+          - seed_host_inputs_tool_verify_stat.stat.exists
+          - seed_host_inputs_tool_verify_stat.stat.isreg
+          - seed_host_inputs_tool_verify_stat.stat.pw_name == 'root'
+          - seed_host_inputs_tool_verify_stat.stat.gr_name == 'root'
+          - seed_host_inputs_tool_verify_stat.stat.mode == '0700'
+        success_msg: The stale copy was replaced by a root-only file.
+
+    - name: Read the installed tool
+      ansible.builtin.slurp:
+        src: /usr/local/sbin/seed_host_inputs.py
+      register: seed_host_inputs_tool_verify_content
+
+    - name: Assert the installed tool is the checkout's, byte for byte
+      ansible.builtin.assert:
+        that:
+          - >-
+            (seed_host_inputs_tool_verify_content.content | ansible.builtin.b64decode)
+            == lookup('ansible.builtin.file', seed_host_inputs_tool_verify_source, rstrip=False)
+        success_msg: The installed tool is the checkout's file.

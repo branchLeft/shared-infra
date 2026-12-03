@@ -1,0 +1,11 @@
+# Runs branchleft-demo-host-deny.service an hour after it last finished, so the
+# addresses its names resolve to stay refused.
+[Unit]
+Description=branchLeft demo host: refresh the refusal of GitHub and its registry
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=1h
+
+[Install]
+WantedBy=timers.target
