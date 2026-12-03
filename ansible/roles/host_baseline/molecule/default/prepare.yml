@@ -5,7 +5,8 @@
 #
 #   - a package of each name the role installs, built here with dpkg-deb and
 #     installed from the local file, so that the role finds every package
-#     installed, as it does on a host that has been set up, and makes no apt call
+#     installed, as it does on a host that has been set up, and makes no apt call;
+#     openssh-server is one too, though the role only reads its version
 #   - a unit for ssh, unattended-upgrades, fail2ban and docker, so that the role
 #     can enable and start them; ssh and fail2ban count their reloads in a file
 #   - sshd, a script that models what the role depends on (files/sshd_standin),
@@ -22,6 +23,12 @@
       - unattended-upgrades
       - apt-listchanges
       - fail2ban
+      - openssh-server
+    # The version a placeholder reports. Every one is 0.0.0+placeholder except openssh-server,
+    # which reports the Debian 13 release's own major.minor (10.0) because the role reads it to
+    # decide whether to pin the key exchange. Debian 13 ships 1:10.0p1-7.
+    prepare_package_versions:
+      openssh-server: 1:10.0p1-7+placeholder
     prepare_docker_packages:
       - docker-ce
       - docker-ce-cli
@@ -62,7 +69,7 @@
       ansible.builtin.copy:
         content: |
           Package: {{ item }}
-          Version: 0.0.0+placeholder
+          Version: {{ prepare_package_versions[item] | ansible.builtin.default('0.0.0+placeholder') }}
           Architecture: all
           Maintainer: PLACEHOLDER <placeholder@example.invalid>
           Description: PLACEHOLDER package for the host_baseline test

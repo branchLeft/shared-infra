@@ -1,13 +1,16 @@
-"""Tests that the guardrail files and the human-facing documents are the owner's in CODEOWNERS.
+"""Tests that the owner's paths are the owner's in CODEOWNERS, and nothing else is.
 
 This reads .github/CODEOWNERS the way GitHub does (the last matching line wins; the matcher is
-codeowners_match.py). The owner reviews only guardrails (this file and its proof, the workflows and
-the gates they run, the apply-gate allowlists, the guard tests, the floors, CLAUDE.md, .claude/) and
-documents aimed at people (README, licences, the launch page copy). Everything else, the edge,
-firewall, mail host, Ansible roles and playbooks, inventories, Pulumi programs and secrets handling
-code included, merges on the reviewer App's approval and green CI. The standards template's lines
-are the file's final lines (SYNC-1). A release is a kind of path or one file named in full, and the
-rows of a block are in order, so adding a row for one more file edits no list here.
+codeowners_match.py). The owner reviews GitHub workflows, actions and scripts (a directory line
+each, with the workflow lines beside them, unchanged by the trim; there is no /.github/ blanket,
+so the Dependabot settings and every other file under .github have no owner), the trust roots (the
+pull-signer allowlists and signer include, the image verifier and its trusted root), mail (all
+of /mail/, with its mx1 playbook and variables), Hetzner DNS, the scan and standards
+exemptions, every CLAUDE.md and .claude/, and the documents aimed at people (README, the
+licences, the launch page copy). The Markdown under /mail/, hetzner/dns/, ansible/trust/ and
+.github/ is released again, so owning those directories adds no gate to what merged on the
+reviewer App before. Everything else merges on the reviewer App's approval and green CI. The
+standards template's lines are the file's final lines (SYNC-1).
 """
 
 from __future__ import annotations
@@ -42,88 +45,56 @@ STANDARDS_TEMPLATE = [
     ("/.github/workflows/docs-lint.yml", [OWNER]),
 ]
 
-# The kinds of path CODEOWNERS may release by a pattern. Everything else it releases is one file,
-# named in full, so a new gate test is the owner's until a line names it.
-RELEASE_KINDS: frozenset[str] = frozenset(
-    {
-        "*.md",  # every document; README, CLAUDE.md and .claude/ are owned again
-        "/ansible/checks/offline/",  # the offline render fixtures
-        "/scripts/nvmrc-node-exec.*",
-    }
-)
-
-# Paths that must be the owner's, by class. Each is a file in the repository.
-GUARDRAIL_PATHS = [
+# Paths that must be the owner's, by class. Each is a file in the repository unless
+# STANDS_FOR_MORE names it.
+GITHUB_PATHS = [
     ".github/CODEOWNERS",
     ".github/workflows/ci.yml",
-    ".github/workflows/ci-config-validate.yml",
-    ".github/workflows/ansible.yml",
     ".github/workflows/ansible-delivery.yml",
-    ".github/workflows/ansible-environment-probe.yml",
-    ".github/workflows/ovh-copy2-probe.yml",
-    ".github/workflows/publish-edge-caddy.yml",
-    ".github/workflows/publish-hetzner-host.yml",
-    ".github/workflows/tenants-state-rewrap.yml",
-    ".github/workflows/verify-package-attestations.yml",
-    ".github/workflows/ansible-drift-check.yml",
-    ".github/workflows/crowdsec-hub-pin-check.yml",
-    ".github/workflows/secret-alert-pager.yml",
-    ".github/scripts/secret_alert_pager.py",
-    ".github/scripts/test_secret_alert_pager.py",
+    ".github/workflows/standards.yml",
     ".github/workflows/docs-lint.yml",
+    ".github/workflows/ghost-pin-lag.yml",
+    ".github/workflows/a_new_workflow.yml",
     ".github/actions/ci-skip/action.yml",
-    ".github/actions/ansible-venv/action.yml",
+    ".github/actions/a_new_action/action.yml",
+    ".github/scripts/secret_alert_pager.py",
+]
+
+AGENT_PATHS = [
     "CLAUDE.md",
+    "ansible/roles/a_new_role/CLAUDE.md",
     ".claude/.gitignore",
-    "ansible/checks/test_codeowners.py",
-    "ansible/checks/codeowners_match.py",
-    "ansible/checks/check_pins.py",
-    "ansible/checks/check_delivery.py",
-    "ansible/checks/check_enrolment.py",
-    "ansible/checks/host_roles/edge1.yml",
-    "ansible/checks/test_check_delivery.py",
-    "ansible/checks/test_step_allowlist.py",
-    "ansible/checks/test_ci_gate_order.py",
-    "ansible/checks/test_deploy_verifier_coverage.py",
-    "ansible/checks/a_new_gate_script.py",
-    "ansible/harness/run_harness.py",
-    "ansible/pyproject.toml",
-    "ansible/trust/mx1.yml",
-    "ansible/playbooks/includes/require_signers.yml",
-    "ansible/roles/deploy_verifier/files/trusted_root.jsonl",
-    "ansible/roles/deploy_verifier/files/branchleft-verify-image.py",
-    "ansible/roles/deploy_verifier/tests/unit/test_branchleft_verify_image.py",
-    "scripts/assert-no-hetzner-deletes.py",
-    "scripts/choose-apply-environment.py",
-    "scripts/a_new_ci_script.py",
-    "hetzner/scripts/check-crowdsec-hub-pin.py",
-    "hetzner/scripts/test_check_crowdsec_hub_pin.py",
-    "hetzner/scripts/lib/docker_pull.py",
-    "hetzner/scripts/lib/proof_harness.py",
-    "hetzner/provision/test_suite_size.py",
-    "hetzner/provision/test_counts/test_suite_size.txt",
-    "hetzner/estate.guard.test.ts",
-    "hetzner/dns.guard.test.ts",
-    "hetzner/tenants.guard.test.ts",
-    "hetzner/projectGuard.ts",
-    "hetzner/projectGuard.test.ts",
-    "ovh/copy2/projectGuard.ts",
-    "ovh/copy2/projectGuard.test.ts",
-    "ovh/copy2/configGuard.ts",
-    "ovh/copy2/configGuard.test.ts",
-    "ansible/roles/status_page/tests/unit/test_status_page_drop_guard.py",
-    ".pre-commit-config.yaml",
-    ".prettierignore",
-    ".ansible-lint",
-    ".yamllint",
+]
+
+EXEMPTION_PATHS = [
     ".image-scan-exemptions.json",
-    "tools/floors.tsv",
     ".standardsignore",
     ".standards.mode",
     ".docs-lint.mode",
     ".docs-lintignore",
     ".standards-db-tooling",
-    ".github/workflows/standards.yml",
+]
+
+TRUST_PATHS = [
+    "ansible/trust/mx1.yml",
+    "ansible/playbooks/includes/require_signers.yml",
+    "ansible/roles/deploy_verifier/files/trusted_root.jsonl",
+    "ansible/roles/deploy_verifier/files/branchleft-verify-image.py",
+]
+
+# The never-list paths the owner keeps: Hetzner DNS and mail (all of /mail/, with the mx1
+# playbook and variables). The documents beside them are owned with them.
+NEVER_LIST_PATHS = [
+    "hetzner/dns/zone.json",
+    "hetzner/dns/zonecheck.py",
+    "mail/index.ts",
+    "mail/package.json",
+    "mail/.nvmrc",
+    "mail/provision/provision_mailboxes.py",
+    "mail/provision/provision_sending_domain.py",
+    "mail/a_new_program.py",
+    "ansible/playbooks/mx1.yml",
+    "ansible/owner_vars/mx1.yml",
 ]
 
 # Human-facing documents and the owner's words.
@@ -134,28 +105,57 @@ DOCUMENT_PATHS = [
     "hetzner/edge/publicpress/index.html",
 ]
 
-# Paths released to agents: the owner has extended trust here, and the gated apply still stands
-# between a merge and a host. Each is a file in the repository.
+# Paths that are not the owner's: lint, format, type and test settings, the floors, the gate
+# scripts and their tests, the guard tests, the apply-gate allowlists, and application and
+# infrastructure source. CI checks them, and the gated apply stands between a merge and a host.
 RELEASED_PATHS = [
     ".github/dependabot.yml",
     ".github/workflows/ci.md",
-    ".github/workflows/ansible-offline.yml",
-    ".github/workflows/ghost-pin-lag.yml",
+    "ansible/trust/README.md",
+    "hetzner/dns/zonecheck.md",
+    "hetzner/dns/RUNBOOK-dns-cutover.md",
+    "mail/provision/configure_stalwart.md",
+    "mail/RUNBOOK-mx1-reboot.md",
+    "mail/a_new_runbook.md",
+    ".pre-commit-config.yaml",
+    ".prettierignore",
+    ".ansible-lint",
+    ".yamllint",
+    "tools/floors.tsv",
+    "ansible/pyproject.toml",
+    "ansible/checks/test_codeowners.py",
+    "ansible/checks/codeowners_match.py",
+    "ansible/checks/check_pins.py",
+    "ansible/checks/check_delivery.py",
+    "ansible/checks/check_enrolment.py",
+    "ansible/checks/host_roles/edge1.yml",
+    "ansible/checks/test_edge_single_home.py",
+    "ansible/harness/run_harness.py",
+    "scripts/assert-no-hetzner-deletes.py",
+    "scripts/choose-apply-environment.py",
+    "hetzner/scripts/check-crowdsec-hub-pin.py",
+    "hetzner/scripts/lib/proof_harness.py",
+    "hetzner/provision/test_suite_size.py",
+    "hetzner/provision/test_counts/test_suite_size.txt",
+    "hetzner/estate.guard.test.ts",
+    "hetzner/dns.guard.test.ts",
+    "hetzner/projectGuard.ts",
+    "hetzner/projectGuard.test.ts",
+    "ovh/copy2/projectGuard.ts",
+    "ovh/copy2/configGuard.ts",
+    "ansible/roles/status_page/tests/unit/test_status_page_drop_guard.py",
+    "ansible/tools/host_look.py",
     "sites.ts",
     "hetzner/edge/render.ts",
     "hetzner/edge/render.test.ts",
     "hetzner/edge/stack/caddy/Caddyfile",
     "hetzner/edge/validation/Caddyfile.enforcing",
-    "hetzner/edge/breakGlassToken.test.ts",
     "hetzner/estate.ts",
     "hetzner/Pulumi.production.yaml",
     "hetzner/package.json",
-    "hetzner/dns/zone.json",
     "hetzner-host/firewalls.ts",
     "hetzner-host/cloudInit.test.ts",
     "ovh/copy2/stack.ts",
-    "mail/provision/provision_mailboxes.py",
-    "ansible/playbooks/mx1.yml",
     "ansible/playbooks/edge1.yml",
     "ansible/inventories/production/hosts.yml",
     "ansible/owner_vars/edge1.yml",
@@ -171,10 +171,8 @@ RELEASED_PATHS = [
     "hetzner/provision/branchleft_promote.py",
     "hetzner/control-plane/stack/postgres/pg_hba.conf",
     "hetzner/estate.test.ts",
-    "hetzner/dns/zonecheck.py",
     "hetzner/scripts/probe-object-storage.py",
     "hetzner/scripts/check-address-plan-drift.py",
-    "ansible/checks/test_edge_single_home.py",
     "ansible/requirements.txt",
     "pnpm-lock.yaml",
     "hetzner/pnpm-lock.yaml",
@@ -184,12 +182,31 @@ RELEASED_PATHS = [
 
 # Paths named above that the repository does not hold yet.
 STANDS_FOR_MORE = {
-    "ansible/checks/a_new_gate_script.py",
-    "scripts/a_new_ci_script.py",
-    # Named by the standards template; a repository that has no floors or ignore file yet has none.
-    "tools/floors.tsv",
+    "ansible/roles/a_new_role/CLAUDE.md",
     ".standardsignore",
+    # Named by the standards floors; a repository that has no floors file yet has none.
+    "tools/floors.tsv",
+    ".github/workflows/a_new_workflow.yml",
+    ".github/actions/a_new_action/action.yml",
+    "mail/a_new_program.py",
+    "mail/a_new_runbook.md",
+    # Named by the owner's lines; the file or directory is not in the repository yet.
+    "ansible/owner_vars/mx1.yml",
+    "hetzner/edge/publicpress/index.html",
 }
+
+# The directories whose Markdown CODEOWNERS releases again after owning the directory whole.
+RELEASED_DIRECTORIES = (".github/", "ansible/trust/", "hetzner/dns/", "mail/")
+
+# The directories CODEOWNERS owns whole.
+OWNED_DIRECTORIES = (
+    ".claude/",
+    ".github/",
+    "ansible/trust/",
+    "hetzner/dns/",
+    "hetzner/edge/publicpress/",
+    "mail/",
+)
 
 
 def repository_files() -> list[str]:
@@ -274,45 +291,12 @@ class CodeownersTests(unittest.TestCase):
     def test_the_samples_cover_the_owned_and_the_released_classes(self) -> None:
         # A table that lost a class would pass for a file that lost the class's line.
         classes = {sample.klass.split(":")[0] for sample in SAMPLES if sample.owned}
-        for kept in ("rule", "gate", "guard", "doc"):
+        for kept in ("rule", "github", "scan", "agent", "trust", "never", "doc"):
             self.assertIn(kept, classes)
         self.assertGreaterEqual(sum(1 for sample in SAMPLES if not sample.owned), 20)
 
-    def test_the_guardrail_files_are_owned_by_the_owner(self) -> None:
-        self.assert_owned(GUARDRAIL_PATHS)
-
-    def test_the_human_facing_documents_are_owned_by_the_owner(self) -> None:
-        self.assert_owned(DOCUMENT_PATHS)
-
-    def test_the_released_paths_are_not_the_owners(self) -> None:
-        # The edge, firewall, mail host, Ansible roles and playbooks, inventories, Pulumi programs,
-        # hetzner and ovh code, and the ssh and sudoers roles are the reviewer App's to approve.
-        self.assert_unowned(RELEASED_PATHS)
-
-    def test_a_new_file_in_a_gate_directory_is_the_owners_before_it_is_listed(self) -> None:
-        # A new check or gate test, or a new CI script, fails closed.
-        self.assert_owned(
-            [
-                "ansible/checks/check_a_new_gate.py",
-                "ansible/checks/test_a_new_gate_agree.py",
-                "ansible/checks/host_roles/a_new_host.yml",
-                "ansible/trust/newhost.yml",
-                "scripts/a_new_ci_script.py",
-                "hetzner/aNewGuard.guard.test.ts",
-            ]
-        )
-
-    def test_a_new_file_outside_the_guardrails_is_not_the_owners(self) -> None:
-        self.assert_unowned(
-            [
-                "hetzner/aNewProgram.ts",
-                "hetzner-host/aNewFirewall.ts",
-                "ansible/roles/a_new_role/tasks/main.yml",
-                "ansible/roles/a_new_role/library/a_new_module.py",
-                "mail/a_new_program.py",
-                ".github/workflows/a_new_workflow.yml",
-            ]
-        )
+    def test_github_workflows_actions_scripts_and_settings_are_owned(self) -> None:
+        self.assert_owned(GITHUB_PATHS)
 
     def test_the_hold_rule_reads_what_it_names(self) -> None:
         cases = {
@@ -379,14 +363,76 @@ class CodeownersTests(unittest.TestCase):
                     self.assertEqual([OWNER], owners_of(path, self.rules))
         self.assertEqual(set(required_jobs) - emitted, set(), "a required job no workflow emits")
 
-    def test_documents_are_not_the_owners_but_the_instructions_and_readme_are(self) -> None:
+    def test_every_workflow_action_and_script_is_owned(self) -> None:
+        # Derived from the checkout, so a new workflow, action or script needs no line here.
+        # The Markdown beside them is released, and has its own test.
+        directories = (".github/workflows/", ".github/actions/", ".github/scripts/")
+        files = [
+            f for f in repository_files() if f.startswith(directories) and not f.endswith(".md")
+        ]
+        self.assertGreaterEqual(len(files), 10)
+        self.assert_owned(files)
+
+    def test_the_dependabot_settings_and_other_github_files_have_no_owner(self) -> None:
+        # There is no /.github/ blanket (an owner ruling removed it): only the
+        # workflows, actions and scripts are listed. Dependabot settings, templates and the
+        # like are agent-reviewed.
+        self.assert_unowned(
+            [
+                ".github/dependabot.yml",
+                ".github/ISSUE_TEMPLATE/bug.yml",
+                ".github/pull_request_template.md",
+                ".github/FUNDING.yml",
+            ]
+        )
+
+    def test_the_agent_instructions_are_owned(self) -> None:
+        self.assert_owned(AGENT_PATHS)
+
+    def test_the_scan_and_standards_exemptions_are_owned(self) -> None:
+        self.assert_owned(EXEMPTION_PATHS)
+
+    def test_the_trust_roots_are_owned(self) -> None:
+        self.assert_owned(TRUST_PATHS)
+
+    def test_a_new_file_in_a_trust_directory_is_owned_before_it_is_listed(self) -> None:
+        self.assert_owned(["ansible/trust/newhost.yml"])
+
+    def test_dns_and_mail_are_owned_whole(self) -> None:
+        # Live mail is the owner's: every file under /mail/, the mx1 playbook and variables, and
+        # the DNS directory, documents included.
+        self.assert_owned(NEVER_LIST_PATHS)
+
+    def test_the_human_facing_documents_are_owned_by_the_owner(self) -> None:
+        self.assert_owned(DOCUMENT_PATHS)
+
+    def test_the_released_paths_are_not_the_owners(self) -> None:
+        self.assert_unowned(RELEASED_PATHS)
+
+    def test_a_new_file_outside_the_owned_paths_is_not_the_owners(self) -> None:
+        self.assert_unowned(
+            [
+                "ansible/checks/check_a_new_gate.py",
+                "ansible/checks/test_a_new_gate_agree.py",
+                "scripts/a_new_ci_script.py",
+                "hetzner/aNewGuard.guard.test.ts",
+                "hetzner/aNewProgram.ts",
+                "hetzner-host/aNewFirewall.ts",
+                "ansible/roles/a_new_role/tasks/main.yml",
+                "ansible/roles/a_new_role/library/a_new_module.py",
+            ]
+        )
+
+    def test_documents_are_the_owners_only_where_they_are_listed(self) -> None:
         # Every tracked markdown file, derived from the checkout so a new document needs no line
-        # here. The owned ones are the top README, CLAUDE.md, and what sits in .claude/.
+        # here. The owned ones are the top README, every CLAUDE.md, and what sits in .claude/.
+        # The Markdown under the other owned directories is released (see the release test).
         documents = [
             f
             for f in repository_files()
             if f.endswith(".md")
-            and f not in {"README.md", "CLAUDE.md"}
+            and f != "README.md"
+            and os.path.basename(f) != "CLAUDE.md"
             and not f.startswith(".claude/")
         ]
         self.assertGreaterEqual(len(documents), 100)
@@ -395,23 +441,33 @@ class CodeownersTests(unittest.TestCase):
 
     def test_lockfiles_and_version_pins_are_not_the_owners(self) -> None:
         pin_name = re.compile(r"pnpm-lock\.yaml|\.nvmrc|(pip-)?requirements\.(txt|in|yml)")
-        pins = [f for f in repository_files() if pin_name.fullmatch(os.path.basename(f))]
+        # Under /mail/ they are the owner's with the rest of the directory.
+        pins = [
+            f
+            for f in repository_files()
+            if pin_name.fullmatch(os.path.basename(f)) and not f.startswith(OWNED_DIRECTORIES)
+        ]
         self.assertGreaterEqual(len(pins), 10)
         self.assert_unowned(pins)
 
-    def test_a_release_is_a_kind_of_path_or_one_file_named_in_full(self) -> None:
-        # A row with no owner un-owns what it matches. Each is either one of the kinds in
-        # RELEASE_KINDS or the full path of one file, so a release cannot reach a file that is
-        # only named like a released one.
-        for pattern, owners in self.rules:
-            if owners:
-                continue
-            with self.subTest(pattern=pattern):
-                if pattern in RELEASE_KINDS:
-                    continue
-                self.assertFalse(set("*?[]!") & set(pattern), "a wildcard outside the kinds")
-                self.assertFalse(pattern.endswith("/"), "a directory outside the kinds")
-                self.assertTrue(pattern.startswith("/"), "a name that matches at any depth")
+    def test_a_release_is_markdown_under_an_owned_directory(self) -> None:
+        # A row with no owner un-owns what it matches. Owning a directory must not add a gate to
+        # the Markdown there that merged on the reviewer App before, so each release is
+        # `/DIRECTORY/**/*.md` for one of RELEASED_DIRECTORIES.
+        released = [pattern for pattern, owners in self.rules if not owners]
+        expected = [f"/{d}**/*.md" for d in RELEASED_DIRECTORIES]
+        self.assertEqual(sorted(expected), sorted(released))
+
+    def test_every_markdown_file_that_was_released_before_the_trim_stays_released(self) -> None:
+        # Derived from the checkout: Markdown under /mail/, /hetzner/dns/, /ansible/trust/ and
+        # /.github/ has no owner, and every other file under /mail/ has one.
+        files = repository_files()
+        markdown = [f for f in files if f.endswith(".md") and f.startswith(RELEASED_DIRECTORIES)]
+        self.assertGreaterEqual(len(markdown), 20)
+        self.assert_unowned(markdown)
+        other_mail = [f for f in files if f.startswith("mail/") and not f.endswith(".md")]
+        self.assertGreaterEqual(len(other_mail), 10)
+        self.assert_owned(other_mail)
 
     def test_every_row_is_in_a_sorted_block(self) -> None:
         # Rows in one block are in order of their patterns, so two changes that add rows at
@@ -444,7 +500,14 @@ class CodeownersTests(unittest.TestCase):
     def test_every_listed_file_exists(self) -> None:
         # A path typed wrongly in a list here owns nothing and nothing says so.
         listed = (
-            GUARDRAIL_PATHS + DOCUMENT_PATHS + RELEASED_PATHS + [sample.path for sample in SAMPLES]
+            GITHUB_PATHS
+            + AGENT_PATHS
+            + EXEMPTION_PATHS
+            + TRUST_PATHS
+            + NEVER_LIST_PATHS
+            + DOCUMENT_PATHS
+            + RELEASED_PATHS
+            + [sample.path for sample in SAMPLES]
         )
         for path in listed:
             if path in STANDS_FOR_MORE or path in PENDING:

@@ -22,3 +22,6 @@ ansible/roles/db_t1/tests/unit/test_exporter_account_program.py
 ansible/roles/db_t1_tenant_depart_entry/files/tenant_db_depart_entry.py
 ansible/roles/db_t1_tenant_depart_entry/molecule/default/files/fake_docker.py
 ansible/roles/db_t1_tenant_depart_entry/tests/unit/test_tenant_db_depart_entry.py
+# The planner that builds the statements for the ActivityPub database and its two accounts on the tenant database host (database provisioning, not application code), and the tests that hold the statements it builds (Refs branchLeft/workspace#4359).
+ansible/roles/activitypub_db_t1/files/activitypub_db_grants.py
+ansible/roles/activitypub_db_t1/tests/unit/test_activitypub_db_grants.py
