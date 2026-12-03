@@ -36,15 +36,23 @@ def _process(
 
 
 class FakeRuntime:
-    """Stands in for docker and the database client inside the container."""
+    """Stands in for docker and the database client inside the container.
+
+    The client applies the statements of a batch one at a time, as the real client does, and stops
+    at the first error. `stop_after` makes it die after that many statements, which is how a test
+    stops a request part way.
+    """
 
     def __init__(self) -> None:
         self.users: set[str] = set()
+        self.marked: dict[str, str] = {}  # account name -> the host it was marked at
+        self.passwords: dict[str, str] = {}
         self.databases: set[str] = set()
         self.calls: list[tuple[list[str], str]] = []
         self.containers: list[str] = [CONTAINER]
         self.ps_returncode = 0
         self.fail_sql = False
+        self.stop_after: int | None = None
 
     def __call__(self, argv: Sequence[str], stdin: str) -> subprocess.CompletedProcess[str]:
         self.calls.append((list(argv), stdin))
@@ -60,27 +68,62 @@ class FakeRuntime:
         if self.fail_sql:
             return _process(returncode=1, stderr=SERVER_TEXT)
         query = re.search(
-            r"WHERE User = '([a-z0-9_]+)'.*SCHEMA_NAME = '([a-z0-9_]+)'", statements, re.DOTALL
+            r"WHERE User = '([a-z0-9_]+)'.*HOST = '([0-9.]+)'.*SCHEMA_NAME = '([a-z0-9_]+)'",
+            statements,
+            re.DOTALL,
         )
         if query is not None:
-            users = int(query.group(1) in self.users)
-            databases = int(query.group(2) in self.databases)
-            return _process(f"{users}\t{databases}\n")
-        database = re.search(r"CREATE DATABASE `([a-z0-9_]+)`", statements)
-        account = re.search(r"CREATE USER '([a-z0-9_]+)'@", statements)
-        if database is None or account is None:
-            raise AssertionError(f"statements the stand-in does not know: {statements}")
-        if database.group(1) in self.databases or account.group(1) in self.users:
-            return _process(returncode=1, stderr=SERVER_TEXT)
-        self.databases.add(database.group(1))
-        self.users.add(account.group(1))
+            name = query.group(1)
+            users = int(name in self.users)
+            marked = int(self.marked.get(name) == query.group(2))
+            databases = int(query.group(3) in self.databases)
+            return _process(f"{users}\t{marked}\t{databases}\n")
+        applied = 0
+        for statement in [s for s in statements.split(";\n") if s.strip()]:
+            if self.stop_after is not None and applied == self.stop_after:
+                return _process(returncode=1, stderr=SERVER_TEXT)
+            error = self._apply(statement.strip())
+            if error:
+                return _process(returncode=1, stderr=SERVER_TEXT)
+            applied += 1
         return _process()
+
+    def _apply(self, statement: str) -> bool:
+        """Apply one statement; True when the server refuses it."""
+        if statement.startswith("CREATE USER "):
+            match = re.match(
+                r"CREATE USER '([a-z0-9_]+)'@'([0-9.]+)' IDENTIFIED BY '([^']*)'", statement
+            )
+            if match is None or match.group(1) in self.users:
+                return True
+            self.users.add(match.group(1))
+            self.passwords[match.group(1)] = match.group(3)
+            if "ATTRIBUTE" in statement:
+                self.marked[match.group(1)] = match.group(2)
+            return False
+        if statement.startswith("ALTER USER "):
+            match = re.match(
+                r"ALTER USER '([a-z0-9_]+)'@'[0-9.]+' IDENTIFIED BY '([^']*)'", statement
+            )
+            if match is None or match.group(1) not in self.users:
+                return True
+            self.passwords[match.group(1)] = match.group(2)
+            return False
+        if statement.startswith("CREATE DATABASE "):
+            match = re.match(r"CREATE DATABASE `([a-z0-9_]+)`", statement)
+            if match is None or match.group(1) in self.databases:
+                return True
+            self.databases.add(match.group(1))
+            return False
+        if statement.startswith("GRANT ") or statement == "FLUSH PRIVILEGES":
+            return False
+        raise AssertionError(f"statements the stand-in does not know: {statement}")
 
     def sql_sent(self) -> list[str]:
         return [stdin for argv, stdin in self.calls if argv[:2] == [entry.DOCKER, "exec"]]
 
     def creates(self) -> list[str]:
-        return [sql for sql in self.sql_sent() if "CREATE" in sql]
+        return [sql for sql in self.sql_sent() if "CREATE" in sql or "ALTER USER" in sql]
 
 
 class Result:
@@ -97,6 +140,7 @@ def serve(
     *,
     argv: Sequence[str] = (),
     lock_path: str | None = None,
+    password: str = PASSWORD,
 ) -> Result:
     """Run main() the way sshd's forced command does: the request is in the environment."""
     environ = {} if request is None else {"SSH_ORIGINAL_COMMAND": request}
@@ -111,7 +155,7 @@ def serve(
             run=runtime,
             lock_path=lock_path or str(Path(scratch) / "lock"),
             log=log.append,
-            password_factory=lambda: PASSWORD,
+            password_factory=lambda: password,
         )
     return Result(status, stdout.getvalue(), stderr.getvalue(), log)
 
@@ -268,12 +312,26 @@ class StatementTests(unittest.TestCase):
     def test_the_create_statements_are_exactly_these(self) -> None:
         self.assertEqual(
             entry.create_statements("ghost_my_blog", "PW"),
-            "CREATE DATABASE `ghost_my_blog` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
             "CREATE USER 'ghost_my_blog'@'10.20.1.201' IDENTIFIED BY 'PW' "
-            "WITH MAX_USER_CONNECTIONS 10;\n"
+            "WITH MAX_USER_CONNECTIONS 10 "
+            'ATTRIBUTE \'{"branchleft_tenant_db": "ghost_my_blog"}\';\n'
             "GRANT ALL PRIVILEGES ON `ghost\\_my\\_blog`.* TO 'ghost_my_blog'@'10.20.1.201';\n"
-            "FLUSH PRIVILEGES;\n",
+            "FLUSH PRIVILEGES;\n"
+            "CREATE DATABASE `ghost_my_blog` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n",
         )
+
+    def test_the_account_is_created_before_the_database_so_no_stop_leaves_a_database_alone(
+        self,
+    ) -> None:
+        sql = entry.create_statements("ghost_blog", "PW")
+        self.assertLess(sql.index("CREATE USER"), sql.index("CREATE DATABASE"))
+        self.assertLess(sql.index("GRANT"), sql.index("CREATE DATABASE"))
+
+    def test_finishing_sets_a_new_password_then_the_same_grant_and_database(self) -> None:
+        sql = entry.finish_statements("ghost_blog", "NEW")
+        self.assertTrue(sql.startswith("ALTER USER 'ghost_blog'@'10.20.1.201' IDENTIFIED BY 'NEW'"))
+        self.assertLess(sql.index("GRANT"), sql.index("CREATE DATABASE"))
+        self.assertEqual(sql.count("CREATE DATABASE"), 1)
 
     def test_neither_create_statement_says_if_not_exists(self) -> None:
         sql = entry.create_statements("ghost_blog", "PW")
@@ -295,27 +353,36 @@ class StatementTests(unittest.TestCase):
         self.assertNotIn("*.*", grants[0])
         self.assertNotIn("GRANT OPTION", grants[0])
 
-    def test_the_existence_query_asks_for_the_account_at_any_host_and_the_database(self) -> None:
+    def test_the_existence_query_asks_for_the_account_at_any_host_the_marker_and_the_database(
+        self,
+    ) -> None:
         query = entry.existence_query("ghost_blog")
         self.assertIn("FROM mysql.user WHERE User = 'ghost_blog')", query)
-        self.assertNotIn("Host", query)
+        self.assertIn("HOST = '10.20.1.201'", query)
+        self.assertIn("'$.branchleft_tenant_db'", query)
         self.assertIn("SCHEMA_NAME = 'ghost_blog'", query)
 
-    def test_only_one_row_of_zero_and_zero_means_free(self) -> None:
-        self.assertTrue(entry.counts_say_free("0\t0\n"))
+    def test_a_free_name_is_free_and_a_marked_account_with_no_database_is_finished(self) -> None:
+        self.assertEqual(entry.classify("0\t0\t0\n"), entry.STATE_FREE)
+        self.assertEqual(entry.classify("1\t1\t0\n"), entry.STATE_FINISH)
+
+    def test_every_other_answer_is_exists_so_an_unplain_answer_refuses(self) -> None:
         for output in [
-            "1\t0\n",
-            "0\t1\n",
-            "1\t1\n",
+            "1\t0\t0\n",
+            "0\t0\t1\n",
+            "1\t0\t1\n",
+            "1\t1\t1\n",
+            "0\t1\t0\n",
+            "2\t1\t0\n",
             "",
-            "0\t0\n0\t0\n",
-            "0\t0\nextra\n",
-            "0",
             "\n",
+            "0\t0\t0\n0\t0\t0\n",
+            "0\t0\t0\nextra\n",
+            "0",
             "error",
         ]:
             with self.subTest(output=output):
-                self.assertFalse(entry.counts_say_free(output))
+                self.assertEqual(entry.classify(output), entry.STATE_EXISTS)
 
 
 class CreateTests(unittest.TestCase):
@@ -412,6 +479,76 @@ class CreateTests(unittest.TestCase):
             self.assertRegex(
                 result.stderr, r"\Abranchleft-tenant-db-entry: refused reason=[a-z-]+\n\Z"
             )
+
+
+RETRY_PASSWORD = "RETRY_PASSWORD_FROM_THE_TEST_FACTORY_9876543210"  # noqa: S105 - a stand-in
+
+
+class StopAndRetryTests(unittest.TestCase):
+    """A request that stops part way, then a retry: the pair ends whole, with no hand step."""
+
+    def test_a_stop_after_any_statement_then_a_retry_ends_with_both_objects_and_no_hand_step(
+        self,
+    ) -> None:
+        statements = len([s for s in entry.create_statements("ghost_blog", "PW").split(";\n") if s])
+        for stop in range(statements):
+            with self.subTest(stopped_after=stop):
+                runtime = FakeRuntime()
+                runtime.stop_after = stop
+                first = serve("create-tenant-db blog", runtime)
+                self.assertEqual(first.status, entry.EXIT_FAILED)
+                self.assertEqual(first.stdout, "")
+                runtime.stop_after = None
+                second = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+                self.assertEqual(second.status, entry.EXIT_CREATED)
+                self.assertEqual(runtime.databases, {"ghost_blog"})
+                self.assertEqual(runtime.users, {"ghost_blog"})
+                self.assertIn("ghost_blog", runtime.marked)
+                self.assertEqual(runtime.passwords["ghost_blog"], RETRY_PASSWORD)
+                self.assertIn(f"password={RETRY_PASSWORD}", second.stdout)
+                self.assertNotIn(PASSWORD, second.stdout)
+
+    def test_a_retry_after_a_stop_never_prints_the_password_of_the_stopped_request(self) -> None:
+        runtime = FakeRuntime()
+        runtime.stop_after = 1
+        serve("create-tenant-db blog", runtime)
+        runtime.stop_after = None
+        retry = serve("create-tenant-db blog", runtime, password=RETRY_PASSWORD)
+        self.assertNotIn(PASSWORD, retry.stdout + retry.stderr + "\n".join(retry.log))
+
+    def test_a_marked_account_at_another_host_is_refused_not_finished(self) -> None:
+        runtime = FakeRuntime()
+        runtime.users.add("ghost_blog")
+        runtime.marked["ghost_blog"] = "10.20.1.250"
+        result = serve("create-tenant-db blog", runtime)
+        self.assertEqual(result.status, entry.EXIT_EXISTS)
+        self.assertEqual([sql for sql in runtime.sql_sent() if "ALTER USER" in sql], [])
+        self.assertEqual(runtime.databases, set())
+
+    def test_an_account_without_the_marker_is_refused_not_finished(self) -> None:
+        runtime = FakeRuntime()
+        runtime.users.add("ghost_blog")
+        result = serve("create-tenant-db blog", runtime)
+        self.assertEqual(result.status, entry.EXIT_EXISTS)
+        self.assertEqual([sql for sql in runtime.sql_sent() if "ALTER USER" in sql], [])
+        self.assertEqual(runtime.databases, set())
+
+    def test_a_marked_account_that_already_has_its_database_is_refused(self) -> None:
+        runtime = FakeRuntime()
+        runtime.users.add("ghost_blog")
+        runtime.marked["ghost_blog"] = entry.TENANT_USER_HOST
+        runtime.databases.add("ghost_blog")
+        result = serve("create-tenant-db blog", runtime)
+        self.assertEqual(result.status, entry.EXIT_EXISTS)
+        self.assertEqual(runtime.sql_sent()[1:], [])
+
+    def test_a_database_with_no_account_is_refused_and_nothing_is_made(self) -> None:
+        runtime = FakeRuntime()
+        runtime.databases.add("ghost_blog")
+        result = serve("create-tenant-db blog", runtime)
+        self.assertEqual(result.status, entry.EXIT_EXISTS)
+        self.assertEqual(runtime.users, set())
+        self.assertEqual(len(runtime.sql_sent()), 1)
 
 
 class DatabaseFailureTests(unittest.TestCase):

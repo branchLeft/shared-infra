@@ -116,7 +116,8 @@ Decisions a reviewer should know the reasons for:
 - **Create, never ensure.** The by-hand program (`provision_tenant_db.py` in ghost-platform, which
   `db1_grants` and `db1_backup_timers` pin for `db1`) leaves an existing account in place and
   re-applies its grant. This program refuses an existing name, so a request can never touch a
-  tenant that already runs. The statements use no `IF NOT EXISTS`.
+  tenant that already runs. The one exception is a marked account with no database, which a stopped
+  request left, and it is finished rather than refused. The statements use no `IF NOT EXISTS`.
 - **One host for the account.** The account connects from the application host's private address
   (`10.20.1.201`, `TENANTS_HOST_IPS.appT1` in `hetzner-host/addressPlan.ts`, held by a test), not the
   subnet, so no other host of the project can use a tenant's password.
@@ -199,10 +200,14 @@ every later task is not gated on anything that does not yet exist.
   written (the client went away after the account was made), the program exits 5 with
   `reason=undelivered`. A retry is refused as `exists`, so someone with root on the host removes the
   tenant's database and account by hand before asking again. The program never reprints a password.
-- **A failed statement can leave a half-made tenant.** The database is created before the account.
-  If the server fails between the two, the name exists and is refused on retry until removed by hand.
-  The program does not roll back, because a rollback that dropped a database it did not make would
-  be worse.
+- **A stopped request is finished by the next one, with no hand step.** The account is created
+  first, marked with an attribute that says this program made it, then the grant, then the database.
+  A stop before the database leaves a marked account with no database. A retry finds exactly that
+  and finishes it: a new password (the first was never printed), the grant and the database. A
+  database with no account is never left by this program, so it is always refused as `exists`. The
+  program does not roll back, because a rollback that dropped an object it did not make would be
+  worse. The marker needs MySQL 8.0.21 or later; on an older server the first statement is refused
+  and nothing is made.
 - **The account's host part is a decision still open.** `10.20.1.201` assumes the application host
   connects over the private network. If the tunnel makes connections arrive from the loopback
   address instead, the account must be made for that address; change the constant and its test in

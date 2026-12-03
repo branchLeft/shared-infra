@@ -6,10 +6,14 @@ asked for, and leaves the client's request in SSH_ORIGINAL_COMMAND. That request
 and is accepted in exactly one shape, `create-tenant-db NAME`, where NAME follows the tenant-name
 rule. Anything else is refused before the database is contacted.
 
-For a valid, free name the program makes the database `ghost_NAME`, one account that may connect
-only from the application host, and one grant on that database alone. It writes the generated
-password to standard output once, which is the delivery channel, and never to a file, the journal
-or an argument. A name whose database or account already exists is refused and nothing is changed.
+For a valid, free name the program makes one account that may connect only from the application
+host, carrying a marker that says this program made it, then one grant on the database name alone,
+then the database `ghost_NAME` last, so a stop never leaves a database with no account. It writes
+the password to standard output once, the delivery channel, never to a file, journal or argument.
+
+A name whose database exists is refused, and so is an account the program did not make. A marked
+account at the application host with no database is a half-made tenant from a stopped request: a
+retry finishes it under a new password (the first was never printed) and creates the database.
 
 The database's root value is not read here: the running container's own client reads it from the
 container's environment.
@@ -58,6 +62,14 @@ REQUEST_PATTERN: Final = re.compile(rf"\A{re.escape(COMMAND_WORD)} (?P<name>[a-z
 # scope than the subnet: no other host of the project can use a tenant's password.
 TENANT_USER_HOST: Final = "10.20.1.201"
 MAX_USER_CONNECTIONS: Final = 10
+# The account's attribute that says this program made it. Account attributes need MySQL 8.0.21 or
+# later; on an older server the first statement is refused and nothing is made.
+ACCOUNT_MARKER_KEY: Final = "branchleft_tenant_db"
+
+# How the existence query's one row is read.
+STATE_FREE: Final = "free"
+STATE_FINISH: Final = "finish"
+STATE_EXISTS: Final = "exists"
 
 # Where the stack's database container is found: the compose project and service the db_t1 role
 # renders. Exactly one running container must match.
@@ -149,24 +161,65 @@ def grant_pattern(database: str) -> str:
 
 
 def existence_query(database: str) -> str:
-    """One row of two counts: accounts of this name at any host, and databases of this name."""
+    """One row of three counts: accounts of this name at any host, accounts of this name at the
+    application host that carry this program's marker, and databases of this name."""
     # `database` is a validated tenant name, never request text.
     return (
         f"SELECT (SELECT COUNT(*) FROM mysql.user WHERE User = '{database}'), "  # noqa: S608
+        "(SELECT COUNT(*) FROM information_schema.USER_ATTRIBUTES "
+        f"WHERE USER = '{database}' AND HOST = '{TENANT_USER_HOST}' "
+        f"AND JSON_UNQUOTE(JSON_EXTRACT(ATTRIBUTE, '$.{ACCOUNT_MARKER_KEY}')) = '{database}'), "
         f"(SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '{database}');\n"
     )
 
 
+def classify(output: str) -> str:
+    """What the existence query found: free, finish (a marked account and no database), or exists.
+
+    Anything other than the two exact rows is `exists`, so a query that did not answer plainly
+    refuses rather than creates.
+    """
+    lines = output.splitlines()
+    if lines == ["0\t0\t0"]:
+        return STATE_FREE
+    if lines == ["1\t1\t0"]:
+        return STATE_FINISH
+    return STATE_EXISTS
+
+
+def _grant_and_database(database: str, account: str) -> str:
+    """The grant on the one database, then the database. The database is last, so a stop before
+    it leaves an account that a retry finishes, never a database with no account."""
+    # `database` is a validated tenant name, `account` is built from it.
+    return (  # noqa: S608
+        f"GRANT ALL PRIVILEGES ON `{grant_pattern(database)}`.* TO {account};\n"
+        "FLUSH PRIVILEGES;\n"
+        f"CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
+    )
+
+
 def create_statements(database: str, password: str) -> str:
-    """The statements that make the database, its account and its one grant."""
+    """The statements that make the account, its one grant, and the database, in that order."""
+    account = f"'{database}'@'{TENANT_USER_HOST}'"
+    marker = f'{{"{ACCOUNT_MARKER_KEY}": "{database}"}}'
+    # `database` is a validated tenant name, `password` a generated URL-safe token, and `marker`
+    # is built from the same validated name.
+    return (  # noqa: S608
+        f"CREATE USER {account} IDENTIFIED BY '{password}' "
+        f"WITH MAX_USER_CONNECTIONS {MAX_USER_CONNECTIONS} ATTRIBUTE '{marker}';\n"
+        + _grant_and_database(database, account)
+    )
+
+
+def finish_statements(database: str, password: str) -> str:
+    """The statements that finish a marked account with no database: a new password, because the
+    first was never printed, then the grant and the database."""
     account = f"'{database}'@'{TENANT_USER_HOST}'"
     # `database` is a validated tenant name and `password` a generated URL-safe token.
     return (  # noqa: S608
-        f"CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
-        f"CREATE USER {account} IDENTIFIED BY '{password}' "
+        f"ALTER USER {account} IDENTIFIED BY '{password}' "
         f"WITH MAX_USER_CONNECTIONS {MAX_USER_CONNECTIONS};\n"
-        f"GRANT ALL PRIVILEGES ON `{grant_pattern(database)}`.* TO {account};\n"
-        "FLUSH PRIVILEGES;\n"
+        + _grant_and_database(database, account)
     )
 
 
@@ -239,11 +292,6 @@ def run_sql(run: Runner, container: str, statements: str) -> str:
     return result.stdout
 
 
-def counts_say_free(output: str) -> bool:
-    """True only when the existence query returned exactly one row, 0 and 0."""
-    return output.splitlines() == ["0\t0"]
-
-
 # ----- The request, served -----
 
 
@@ -253,17 +301,24 @@ def create_tenant_database(
     run: Runner = run_command,
     password_factory: Callable[[], str] = lambda: secrets.token_urlsafe(32),
 ) -> Created:
-    """Make one tenant's database if neither its account nor its database exists.
+    """Make one tenant's database: create it when the name is free, finish it when this program
+    left a marked account with no database, and refuse anything else.
 
     Raises:
         RefusalError: the container is not found, the name exists, or a statement failed.
     """
     database = database_name(tenant_name)
     container = find_container(run)
-    if not counts_say_free(run_sql(run, container, existence_query(database))):
+    state = classify(run_sql(run, container, existence_query(database)))
+    if state == STATE_EXISTS:
         raise RefusalError("exists", EXIT_EXISTS)
     password = password_factory()
-    run_sql(run, container, create_statements(database, password))
+    statements = (
+        create_statements(database, password)
+        if state == STATE_FREE
+        else finish_statements(database, password)
+    )
+    run_sql(run, container, statements)
     return Created(database=database, user=database, host=TENANT_USER_HOST, password=password)
 
 
