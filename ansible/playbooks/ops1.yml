@@ -21,6 +21,9 @@
 # the snapshot then judges the repaired stack; the snapshot and the comparison at the control
 # plane's end both still read Nextcloud, so the stop keeps its meaning. The stack's role needs
 # nothing from the control plane (a test holds that), so the move takes nothing from it.
+# The stack's role writes nothing in a plan, so in a plan the snapshot reports an unhealthy
+# Nextcloud as a warning when this order holds (the control plane reads the play's role list);
+# a real run still refuses. Without that, the plan would drop ops1 from the apply that repairs it.
 # The next two roles come after the status page, so that their failure holds nothing else back:
 # the backup worker and the backup restore, which take their inputs from the loader. The backup
 # restore reads the backup worker's variables in the same play, so it follows it. Both

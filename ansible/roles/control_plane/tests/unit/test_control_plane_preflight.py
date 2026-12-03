@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from typing import cast
 from unittest import mock
 
 import control_plane_preflight as preflight
+from ansible.module_utils.common import warnings as ansible_warnings
 from ansible.module_utils.testing import patch_module_args
 from ruamel.yaml import YAML
 
@@ -217,13 +219,21 @@ def environment(**changes: str) -> Iterator[None]:
                 os.environ[name] = value
 
 
-def run_module(params: Mapping[str, object]) -> tuple[bool, dict[str, object]]:
+def run_module(
+    params: Mapping[str, object], *, check_mode: bool = True
+) -> tuple[bool, dict[str, object]]:
     """Run the module's main the way Ansible does; return (failed, the JSON it printed)."""
     buffer = io.StringIO()
-    args = {**params, "_ansible_check_mode": True}
-    with patch_module_args(args), contextlib.redirect_stdout(buffer):
-        with contextlib.suppress(SystemExit):
-            preflight.main()
+    args = {**params, "_ansible_check_mode": check_mode}
+    # Ansible keeps module warnings in one process-wide store, so a run starts from an empty one
+    # and a warning of an earlier test cannot show in this run's answer.
+    with (
+        mock.patch.dict(ansible_warnings._global_warnings, clear=True),  # noqa: SLF001
+        patch_module_args(args),
+        contextlib.redirect_stdout(buffer),
+        contextlib.suppress(SystemExit),
+    ):
+        preflight.main()
     document = json.loads(buffer.getvalue())
     return bool(document.get("failed")), document
 
@@ -526,6 +536,120 @@ class NextcloudHealthTests(unittest.TestCase):
         self.assertIn("[nextcloud-unhealthy]", str(document["msg"]))
 
 
+SNAPSHOT_PARAMS: dict[str, object] = {
+    "action": "snapshot",
+    "stack_project": STACK_PROJECT,
+    "min_available_memory_fresh_mib": 2792,
+    "min_available_memory_running_mib": 1000,
+    "min_free_disk_mib": 5120,
+}
+
+
+def snapshot_through_ansible(
+    docker: FakeDocker, extra: Mapping[str, object], *, check_mode: bool
+) -> tuple[bool, dict[str, object]]:
+    """Run the snapshot action through the module's main against a fake Docker's record."""
+    with proc_with(3009) as proc:
+        record = preflight.host_record(
+            docker, "docker", STACK_PROJECT, proc, statvfs_for({"/": 27316, ROOT_DIR: 27316})
+        )
+    with tempfile.TemporaryDirectory() as directory:
+        fake = Path(directory, "docker")
+        fake.write_text(f"#!{sys.executable}\nraise SystemExit(0)\n", encoding="utf-8")
+        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        with (
+            environment(PATH=directory),
+            mock.patch.object(preflight, "host_record", return_value=record),
+            proc_with(3009) as proc,
+        ):
+            return run_module(
+                {**SNAPSHOT_PARAMS, "proc_root": proc, **extra}, check_mode=check_mode
+            )
+
+
+class PlanWithTheRepairAheadTests(unittest.TestCase):
+    """The plan reports an unhealthy Nextcloud when the repairing role runs first; a run refuses."""
+
+    UNHEALTHY = ("healthy", "unhealthy", "healthy")
+
+    def test_check_mode_with_the_repair_ahead_warns_and_does_not_refuse(self) -> None:
+        """Sabotage: drop the except branch in main and this goes red, the run then refusing."""
+        failed, document = snapshot_through_ansible(
+            FakeDocker(health_of(*self.UNHEALTHY)),
+            {"nextcloud_repair_runs_first": True},
+            check_mode=True,
+        )
+        self.assertFalse(failed, document)
+        warnings = " ".join(str(item) for item in cast(list[object], document["warnings"]))
+        self.assertIn("Nextcloud is NOT healthy now", warnings)
+        self.assertIn("nextcloud1-db-1", warnings)
+        self.assertIn("[nextcloud-unhealthy]", warnings)
+        record = cast(dict[str, object], document["record"])
+        self.assertIs(record["nextcloud_health_deferred"], True)
+
+    def test_check_mode_without_the_repair_ahead_still_refuses(self) -> None:
+        """Sabotage: make the branch ignore the flag and this goes red."""
+        for extra in ({}, {"nextcloud_repair_runs_first": False}):
+            with self.subTest(extra=extra):
+                failed, document = snapshot_through_ansible(
+                    FakeDocker(health_of(*self.UNHEALTHY)), extra, check_mode=True
+                )
+                self.assertTrue(failed)
+                self.assertIn("[nextcloud-unhealthy]", str(document["msg"]))
+                self.assertNotIn("warnings", document)
+
+    def test_a_real_run_with_the_repair_ahead_still_refuses(self) -> None:
+        """Sabotage: make the branch ignore check mode and this goes red."""
+        failed, document = snapshot_through_ansible(
+            FakeDocker(health_of(*self.UNHEALTHY)),
+            {"nextcloud_repair_runs_first": True},
+            check_mode=False,
+        )
+        self.assertTrue(failed)
+        self.assertIn("[nextcloud-unhealthy]", str(document["msg"]))
+        self.assertIn("record", document)
+
+    def test_a_healthy_nextcloud_passes_with_no_warning_either_way(self) -> None:
+        """The control case: nothing to defer, so no warning and no deferred mark."""
+        for check_mode in (True, False):
+            with self.subTest(check_mode=check_mode):
+                failed, document = snapshot_through_ansible(
+                    FakeDocker(health_of("healthy", "healthy", "healthy")),
+                    {"nextcloud_repair_runs_first": True},
+                    check_mode=check_mode,
+                )
+                self.assertFalse(failed, document)
+                self.assertNotIn("warnings", document)
+                self.assertNotIn(
+                    "nextcloud_health_deferred", cast(dict[str, object], document["record"])
+                )
+
+    def test_the_repair_ahead_relaxes_nothing_but_the_health_refusal(self) -> None:
+        """A memory floor is still a refusal in a plan with the repair ahead."""
+        with proc_with(100) as proc:
+            record = preflight.host_record(
+                FakeDocker(health_of(*self.UNHEALTHY)),
+                "docker",
+                STACK_PROJECT,
+                proc,
+                statvfs_for({"/": 27316, ROOT_DIR: 27316}),
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory, "docker")
+            fake.write_text(f"#!{sys.executable}\nraise SystemExit(0)\n", encoding="utf-8")
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            with (
+                environment(PATH=directory),
+                mock.patch.object(preflight, "host_record", return_value=record),
+                proc_with(100) as proc,
+            ):
+                failed, document = run_module(
+                    {**SNAPSHOT_PARAMS, "proc_root": proc, "nextcloud_repair_runs_first": True}
+                )
+        self.assertTrue(failed)
+        self.assertIn("[memory-low]", str(document["msg"]))
+
+
 def stopped(name: str) -> Fields:
     """Return a Nextcloud container that has stopped but keeps its last health: exited, healthy."""
     return container(name, "nextcloud1", status="exited", health="healthy")
@@ -699,6 +823,84 @@ class RoleWiringTests(unittest.TestCase):
         second = self.tasks()[1]
         self.assertEqual(section(second, "control_plane_preflight")["action"], "snapshot")
         self.assertEqual(second["register"], "control_plane_preflight_before")
+
+    def test_the_snapshot_is_told_from_the_play_whether_the_repair_runs_first(self) -> None:
+        """The flag the module reads is the role's derived variable, never a literal or an input.
+
+        Sabotage: set it to `true` or `false` in the task and this goes red.
+        """
+        arguments = section(self.tasks()[1], "control_plane_preflight")
+        self.assertRegex(
+            str(arguments["nextcloud_repair_runs_first"]),
+            r"\A\{\{ control_plane_nextcloud_repair_runs_first \| ansible\.builtin\.bool \}\}\Z",
+        )
+        defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
+        self.assertNotIn("repair_runs_first", defaults)
+
+    def runs_first_in(self, roles: Sequence[str]) -> str:
+        """Run a play of the given role names; return what the role's variable says.
+
+        The role named control_plane is a stand-in that loads the real vars/main.yml and prints the
+        variable; any other name is an empty role. Names are given as paths, as ops1.yml does.
+        """
+        base = Path(self.scratch.name, "case")
+        shutil.rmtree(base, ignore_errors=True)
+        for name in roles:
+            tasks = base / "roles" / name / "tasks"
+            tasks.mkdir(parents=True, exist_ok=True)
+            body = "- ansible.builtin.meta: noop\n"
+            if name == "control_plane":
+                (base / "roles" / name / "vars").mkdir(parents=True, exist_ok=True)
+                (base / "roles" / name / "vars" / "main.yml").symlink_to(VARS)
+                body = (
+                    "- ansible.builtin.debug:\n"
+                    "    msg: 'RUNS_FIRST={{ control_plane_nextcloud_repair_runs_first | bool }}'\n"
+                )
+            (tasks / "main.yml").write_text(body, encoding="utf-8")
+        playbooks = base / "playbooks"
+        playbooks.mkdir(parents=True, exist_ok=True)
+        entries = "".join(f"    - role: ../roles/{name}\n" for name in roles)
+        (playbooks / "play.yml").write_text(
+            f"- hosts: localhost\n  gather_facts: false\n  connection: local\n  roles:\n{entries}",
+            encoding="utf-8",
+        )
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": self.scratch.name,
+            "ANSIBLE_LOCAL_TEMP": str(Path(self.scratch.name, "tmp")),
+            "ANSIBLE_NOCOLOR": "1",
+            "ANSIBLE_LOCALHOST_WARNING": "False",
+        }
+        result = subprocess.run(  # noqa: S603 - the venv's own ansible-playbook, a fixed list
+            [
+                str(Path(sys.executable).parent / "ansible-playbook"),
+                str(playbooks / "play.yml"),
+                "-e",
+                f"ansible_python_interpreter={sys.executable}",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=self.scratch.name,
+            check=False,
+            timeout=300,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        found = re.findall(r"RUNS_FIRST=(\w+)", result.stdout)
+        self.assertEqual(len(found), 1, result.stdout)
+        return str(found[0])
+
+    def test_the_play_role_list_decides_whether_the_repair_runs_first(self) -> None:
+        """True only when nextcloud_stack is listed before control_plane in the same play.
+
+        Sabotage: reverse the comparison in vars/main.yml, or drop the basename, and this goes red.
+        """
+        self.assertEqual(self.runs_first_in(["nextcloud_stack", "control_plane"]), "True")
+        self.assertEqual(
+            self.runs_first_in(["nextcloud_stack", "status_page", "control_plane"]), "True"
+        )
+        self.assertEqual(self.runs_first_in(["control_plane", "nextcloud_stack"]), "False")
+        self.assertEqual(self.runs_first_in(["control_plane"]), "False")
 
     def test_the_comparison_comes_last_and_is_given_the_first_record(self) -> None:
         """The comparison covers everything the role did, and is given the record taken first."""

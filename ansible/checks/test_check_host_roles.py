@@ -648,8 +648,8 @@ class HostRoleLists(unittest.TestCase):
         policy_path = ROOT / "ansible" / "roles" / "deploy_tooling" / "files"
         policy = (policy_path / "branchleft_docker_user_policy.py").read_text(encoding="utf-8")
         match = re.search(r'DEFAULT_PROTECTED_PORTS = "([^"]*)"', policy)
-        self.assertIsNotNone(match)
-        assert match is not None
+        if match is None:
+            self.fail("the isolation reconciler no longer names its protected ports")
         self.assertTrue(published.isdisjoint(match.group(1).split()))
 
     # Safety class: app1 applies the deploy tooling, which installs the sudo-run deploy wrapper and

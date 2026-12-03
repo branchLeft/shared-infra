@@ -225,6 +225,21 @@ control_plane_min_free_disk_mib: 5120
 control_plane_preflight_reads_host: >-
   {{ (control_plane_bring_up | ansible.builtin.bool) or (control_plane_start_units | ansible.builtin.bool) }}
 
+# Whether the role that repairs Nextcloud runs earlier in the same play. It is read from the play's
+# own role list, so no role imports another (ANS-12) and no input is added: a plan (check mode)
+# then reports an unhealthy Nextcloud as a warning, because that role changes nothing in check
+# mode, and a real run still refuses. Both names must be in the list, the repair role first; a
+# name that is missing makes it false, which refuses. The list holds the names as the playbook
+# gives them (a path for a path role), so each is cut to its last part.
+control_plane_nextcloud_repair_role: nextcloud_stack
+control_plane_play_role_names: >-
+  {{ ansible_play_role_names | default([]) | map('ansible.builtin.basename') | list }}
+control_plane_nextcloud_repair_runs_first: >-
+  {{ control_plane_nextcloud_repair_role in control_plane_play_role_names
+  and 'control_plane' in control_plane_play_role_names
+  and control_plane_play_role_names.index(control_plane_nextcloud_repair_role)
+  < control_plane_play_role_names.index('control_plane') }}
+
 # The Compose files the stack is deployed from, parsed, and every name the deploy is configured
 # with that Compose would turn into a project name: the role's own, the project directory's, and
 # the instance of the unit. The check refuses Nextcloud's project name in any of them.

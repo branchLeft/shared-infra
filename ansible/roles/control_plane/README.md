@@ -222,6 +222,16 @@ shows a refusal:
    health `healthy` (`nextcloud-unhealthy`). This is the runbook's STOP before a deploy on a host
    it shares, now enforced here: the health is read from the host's own `docker inspect`, not from
    a request made from outside. The compare does not judge health, as before.
+   The one exception is a plan. `ops1` runs `nextcloud_stack`, which repairs Nextcloud, before
+   this role, and that role writes nothing in check mode, so a plan on an unhealthy Nextcloud
+   would refuse here and the gated delivery would leave the host out of the apply that repairs it.
+   So in check mode only, and only when `nextcloud_stack` is listed earlier in the same play
+   (`control_plane_nextcloud_repair_runs_first`, read from the play's own role list in
+   `vars/main.yml`, not an input), the snapshot prints a warning that names the unhealthy
+   container, sets `nextcloud_health_deferred` in the printed record, and goes on. The floors and
+   the collision check are not relaxed. A real run never defers: it refuses if Nextcloud is
+   still unhealthy after the repair role has run. A play that lists the repair role later, or
+   not at all, refuses in a plan as before.
 3. **The comparison, last of all.** The record is taken again and the run fails
    (`nextcloud-changed`) if any container or volume of Nextcloud's is gone, new or differs in any
    field above except health, or if its containers' Compose project differs. Health is recorded
