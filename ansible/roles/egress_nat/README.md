@@ -26,7 +26,9 @@ It does what two shell scripts did, in the same order:
    `nat-gateway.sh` until that installer is removed. Running the installer on a host where
    the role applies would replace the Python program with the bash one, so it must not be run there.
    The same holds for `hetzner/provision/05-configure-host-egress.sh` on a host where the role applies:
-   run after the role, it swaps the host egress reconciler back to the bash one, so it must not be run there.
+   run after the role, it would swap the host egress reconciler back to the bash one. The script now
+   refuses, before it writes anything, when `/usr/local/sbin/branchleft-host-egress` is the Python program;
+   it must still not be run on a host the role applies to.
 
 The two reconcilers themselves are programs that stay as code. The role installs them and
 rewrites none. The host egress reconciler, `branchleft_host_egress.py`, its unit and its timer
@@ -286,6 +288,12 @@ for a host that no playbook applies this role to yet (app1, mx1 and demo1 have a
 interface or are held off by their own lists), and for a new private-only host's first boot,
 before its first gated apply: the script is removed only once the gated delivery has converged
 every live host that depends on it.
+
+The first gated plan for db1 and ops1 has one expected change from this role: the reconciler
+`/usr/local/sbin/branchleft-host-egress` goes from the bash program to the Python one, and its unit
+and timer restart. The unit and timer come from the same `hetzner/provision` sources the hand step
+installed, so a plan showing either of them changed means the live files drifted from the repo. The
+approver's card for that apply must say so, and a second plan must report zero changes.
 
 ## How to change it safely
 
