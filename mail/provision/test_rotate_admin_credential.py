@@ -547,6 +547,71 @@ class WriteAheadTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.pending_path))
 
 
+class MalformedSidecarTests(unittest.TestCase):
+    """A sidecar that is not `username:secret` stops the run cleanly: no
+    server call, the file kept, nothing printed from it."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.creds_path = os.path.join(self._tmp.name, "creds")
+        self.pending_path = self.creds_path + ".pending"
+        _write_creds_file(self.creds_path, USERNAME, OLD_SECRET, mode=0o600)
+
+    def _run_with_sidecar(self, raw: bytes):
+        with open(self.pending_path, "wb") as f:
+            f.write(raw)
+        fake = FakeStalwart(USERNAME, OLD_SECRET)
+        with _patched_rotation(fake, self.creds_path):
+            with mock.patch.object(rac, "_jmap_call") as jmap_mock, \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                result = rac.main()
+        return result, jmap_mock, out.getvalue()
+
+    def test_malformed_sidecars_fail_closed_without_touching_the_server_or_the_file(self):
+        for raw in (b"no-colon-here-secretish\n", b"", b":only-a-secret-value\n", b"user-only:\n", b"\xff\xfe\x00bad"):
+            with self.subTest(raw=raw):
+                result, jmap_mock, printed = self._run_with_sidecar(raw)
+                self.assertEqual(result, 1)
+                jmap_mock.assert_not_called()
+                self.assertIn("malformed", printed)
+                with open(self.pending_path, "rb") as f:
+                    self.assertEqual(f.read(), raw)
+                self.assertEqual(_read_creds_file(self.creds_path), f"{USERNAME}:{OLD_SECRET}\n")
+                _assert_no_secret_leaked(printed, raw.decode("utf-8", "replace"))
+
+    def test_a_repaired_sidecar_still_recovers_on_the_next_run(self):
+        self._run_with_sidecar(b"garbage\n")
+        fake = FakeStalwart(USERNAME, NEW_SECRET)
+        _write_creds_file(self.pending_path, USERNAME, NEW_SECRET, mode=0o600)
+        with _patched_rotation(fake, self.creds_path):
+            self.assertEqual(rac.main(), 0)
+        self.assertEqual(_read_creds_file(self.creds_path), f"{USERNAME}:{NEW_SECRET}\n")
+        self.assertFalse(os.path.exists(self.pending_path))
+
+
+class DirectoryFsyncTests(unittest.TestCase):
+    def test_the_containing_directory_is_fsynced_after_the_rename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "creds")
+            events = []
+            real_fsync, real_replace = os.fsync, os.replace
+
+            def spy_fsync(fd):
+                events.append("fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "fsync-file")
+                return real_fsync(fd)
+
+            def spy_replace(src, dst, *a, **k):
+                events.append("replace")
+                return real_replace(src, dst, *a, **k)
+
+            with mock.patch.object(rac.os, "fsync", side_effect=spy_fsync), \
+                 mock.patch.object(rac.os, "replace", side_effect=spy_replace):
+                rac._write_credential_atomic(path, f"{USERNAME}:{OLD_SECRET}\n")
+
+            self.assertEqual(events, ["fsync-file", "replace", "fsync-dir"])
+
+
 class UnansweredProbeTests(unittest.TestCase):
     """A probe that gets no answer (OSError) must fail closed: the staged
     secret is kept, and nothing is reported as verified without a verdict."""

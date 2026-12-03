@@ -7,8 +7,11 @@ handover). Not part of run-all.sh: rotation is a deliberate one-off
 action, not a state to reconcile towards on every re-run.
 
 Usage: python3 rotate_admin_credential.py
-Prints only a final ROTATED / FAILED status line -- never a secret value,
-on success or failure.
+Prints only a final ROTATED / RECOVERED / FAILED status line -- never a
+secret value, on success or failure. RECOVERED means an earlier run's staged
+secret (the `<credentials>.pending` sidecar) turned out to be the live one and
+was promoted into the credentials file without a second rotation. A malformed
+sidecar ends in FAILED with the sidecar left in place and the server untouched.
 """
 from __future__ import annotations
 
@@ -105,12 +108,22 @@ def _probe(auth: tuple[str, str]) -> bool | None:
         return None
 
 
+class _MalformedPending(Exception):
+    """The sidecar exists but is not `username:secret`. Carries no content:
+    the file may hold the only copy of the live secret."""
+
+
 def _read_pending() -> tuple[str, str] | None:
     try:
         with open(_pending_path(), encoding="utf-8") as f:
-            username, secret = f.read().strip().split(":", 1)
+            text = f.read().strip()
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError:
+        raise _MalformedPending() from None
+    username, sep, secret = text.partition(":")
+    if not sep or not username or not secret:
+        raise _MalformedPending()
     return username, secret
 
 
@@ -129,7 +142,14 @@ def main() -> int:
     # A sidecar from an earlier run: if its secret authenticates, that run's
     # rotation reached the server and only the file write was lost -- promote
     # it. If it does not, the rotation never applied: discard it.
-    pending = _read_pending()
+    try:
+        pending = _read_pending()
+    except _MalformedPending:
+        print(
+            f"FAILED: staged credential file {_pending_path()} is malformed -- "
+            "nothing rotated, staged file kept; do not delete it, inspect it by hand"
+        )
+        return 1
     if pending is not None:
         pending_probe = _probe(pending)
         if pending_probe is None:
