@@ -222,6 +222,9 @@ shows a refusal:
    health `healthy` (`nextcloud-unhealthy`). This is the runbook's STOP before a deploy on a host
    it shares, now enforced here: the health is read from the host's own `docker inspect`, not from
    a request made from outside. The compare does not judge health, as before.
+   `control_plane_allow_unhealthy_nextcloud` (off by default) skips this whole check, not only
+   the health: a missing, stopped or paused Nextcloud container also passes while it is on, and
+   the run warns that the check is not applied.
 3. **The comparison, last of all.** The record is taken again and the run fails
    (`nextcloud-changed`) if any container or volume of Nextcloud's is gone, new or differs in any
    field above except health, or if its containers' Compose project differs. Health is recorded
