@@ -22,6 +22,7 @@ import pwd
 import tempfile
 import unittest
 from pathlib import Path
+from typing import cast
 
 import restart_stamp as module
 from ansible.module_utils.basic import AnsibleModule
@@ -375,7 +376,7 @@ class NoLogOnFingerprintAndStamp(Workdir):
     """
 
     def test_the_spec_marks_the_fingerprint_and_the_stamp_no_log(self) -> None:
-        options = module.ARGUMENT_SPEC["classes"]["options"]
+        options = cast("dict[str, dict[str, object]]", module.ARGUMENT_SPEC["classes"]["options"])
         self.assertIs(options["fingerprint"].get("no_log"), True)
         self.assertIs(options["stamp"].get("no_log"), True)
 
