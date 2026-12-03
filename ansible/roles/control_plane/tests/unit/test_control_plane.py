@@ -646,9 +646,9 @@ PROVISIONING_REFUSALS = ("Refuse enabling the provisioning API with no image pin
 PROVISIONING_CODES = ("provisioning-image-missing",)
 OWNER_STAT = "Look at the owner credential before anything is written"
 TENANT_STAT = "Look at the estate tenant key before anything is written"
-OWNER_GEN = "Generate the owner credential on the host, once, when its file is absent"
+OWNER_GEN = "Generate the owner credential on the host, once, when its file is absent or empty"
 OWNER_WRITE = "Write the owner credential once, root:1000 mode 0440, never over a placed file"
-TENANT_GEN = "Generate the estate tenant key on the host, once, when its file is absent"
+TENANT_GEN = "Generate the estate tenant key on the host, once, when its file is absent or empty"
 TENANT_WRITE = "Write the estate tenant key once, root:1000 mode 0440, never over a placed file"
 OLD_FILE_REMOVE = "Remove the per-tenant credentials file the estate tenant key replaces"
 WRITE_ENV = "Write the stack's interpolation file from whether the provisioning API is enabled"
@@ -710,8 +710,11 @@ class ProvisioningApiTests(unittest.TestCase):
             self.assertIn(
                 f"not control_plane_provisioning_{stat}_stat.stat.exists", conditions, name
             )
+            # Filled only while empty: force is on so an empty file is replaced, and the size clause
+            # keeps a file that holds a value out of the write.
+            self.assertIn(f"control_plane_provisioning_{stat}_stat.stat.size", conditions, name)
             copy = _section(self.by_name[name], "ansible.builtin.copy")
-            self.assertIs(copy["force"], False, name)
+            self.assertIs(copy["force"], True, name)
             self.assertEqual((copy["owner"], copy["group"], copy["mode"]), ("root", "1000", "0440"))
         order = [
             OWNER_STAT,
@@ -735,7 +738,9 @@ class ProvisioningApiTests(unittest.TestCase):
             )
             self.assertIs(task["check_mode"], False, name)
             self.assertIs(task["no_log"], True, name)
-        for name in (OWNER_WRITE, TENANT_WRITE):
+        # ANS-16: the diff is withheld as well as the output, on every task that holds a value.
+        for name in (OWNER_GEN, TENANT_GEN, OWNER_WRITE, TENANT_WRITE):
+            self.assertIs(self.by_name[name]["diff"], False, name)
             self.assertIs(self.by_name[name]["no_log"], True, name)
         for task in _tasks():
             text = str(task)

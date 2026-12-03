@@ -149,7 +149,7 @@ service is never asked to start it.
 - **On.** Before it writes anything the role refuses, naming the input and never a value, unless
   `control_plane_app_image` was given (`control_plane[provisioning-image-missing]`): the image the
   stack runs may predate the service. It then makes the owner credential and the estate tenant key on the host when their
-  files are absent, and never rewrites a file that exists: the owner's (`.../owner/credential`, one
+  files are absent or empty, and never rewrites a file that holds a value: the owner's (`.../owner/credential`, one
   value) and the estate tenant key (`.../tenant/key`, one value). Each value is `openssl rand -hex 32`
   (64 lower-case hex characters, the length the API's start-up check requires), generated with
   `no_log` and printed nowhere. Nobody types, places or holds either value, so there is no Proton Pass
