@@ -82,7 +82,7 @@ PULL_INTRO_TEXT
 | `ansible/trust/HOST.yml`      | Signer list for that host. Empty list means the host refuses every run.             |
 | `ansible/playbooks/includes/` | Shared pull values and refusals, defined once.                                      |
 
-`ansible/playbooks/demo1.yml` is enrolled like the others: the two pull roles, its trust file `ansible/trust/demo1.yml`, `host_inputs`, `broker_deploy`, `demo1_build`, `demo1_egress_spool`, `spool_path_account`, `host_tls_identity` and `node_exporter_public`, in that order (the list is `ansible/README.md`'s). demo1 never fetches: its commit arrives by push, as a git bundle CI sends through edge1, and the trigger checks it against the same trust file. `host_baseline` and `egress_nat` are not applied to it.
+`ansible/playbooks/demo1.yml` is enrolled like the others: the two pull roles, its trust file `ansible/trust/demo1.yml`, `host_inputs`, `broker_deploy`, `demo1_build`, `demo1_egress_spool`, `spool_path_account`, `host_look`, `host_tls_identity`, `node_exporter_public` and `export_bundler`, in that order (the list is `ansible/README.md`'s). demo1 never fetches: its commit arrives by push, as a git bundle CI sends through edge1, and the trigger checks it against the same trust file. `host_baseline` and `egress_nat` are not applied to it.
 
 The program's steps for one request, from `ansible/roles/pull_trigger/README.md`:
 
