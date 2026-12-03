@@ -1100,10 +1100,13 @@ class UnitTemplateAssumptionTests(unittest.TestCase):
         `--policy missing` makes Compose skip a digest-pinned image the host
         already holds, so a ghcr outage cannot stop a restart or a reboot.
         A bare `pull` always asks the registry, and a failed pull fails the
-        start because the line has no leading dash.
+        start because the line has no leading dash. The leading dash lets a
+        pull failure of any kind (an unknown flag on an older Compose, or the
+        registry being down) not block the start; a missing image still fails
+        at `up`.
         """
         self.assertIn(
-            "ExecStartPre=/usr/bin/docker compose pull --quiet --policy missing",
+            "ExecStartPre=-/usr/bin/docker compose pull --quiet --policy missing",
             self.lines,
             "the unit's pull contacts the registry on every start: a restart "
             "during a registry outage fails before the stack starts.",

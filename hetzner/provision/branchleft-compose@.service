@@ -51,7 +51,10 @@ EnvironmentFile=-/etc/branchleft/%i.env
 # writes it. See branchleft_deploy.md, "The registry read key".
 Environment=DOCKER_CONFIG=/etc/branchleft/registry/docker
 
-ExecStartPre=/usr/bin/docker compose pull --quiet --policy missing
+# Leading dash: a failed pull of any kind (an unknown flag on an older Compose, or
+# the registry being down) does not block the start. A missing image still fails
+# at `up`, which is the right place.
+ExecStartPre=-/usr/bin/docker compose pull --quiet --policy missing
 # `--wait` waits for *healthy* only where the service declares a healthcheck;
 # without one it waits for *running*, which a crash-looping container is. That
 # is the whole rollback signal.
