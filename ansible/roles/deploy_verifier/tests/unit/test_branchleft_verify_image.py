@@ -32,8 +32,7 @@ STUB_GH = """#!/bin/sh
   echo "GITHUB_TOKEN=${GITHUB_TOKEN-UNSET}"
   echo "ARGS=$*"
 } > "$STUB_RECORD"
-exit "${STUB_EXIT:-0}"
-"""
+exit "${STUB_EXIT:-0}"\n"""
 
 
 class VerifierTokenGateTests(unittest.TestCase):
