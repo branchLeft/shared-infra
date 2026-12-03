@@ -278,8 +278,8 @@ scan for a reason the current role does not have.
 
 What each part of the scenario does:
 
-- `prepare.yml` makes three throwaway key pairs on the controller (`forced`,
-  `interactive`, `stale`), creates the placeholder account, gives the account the
+- `prepare.yml` makes four throwaway key pairs on the controller (`forced`,
+  `interactive`, `stale`, `rotated`), creates the placeholder account, gives the account the
   stale key, leaves an earlier fragment owned by the account with other content, and
   keeps a copy of the main sudoers file. The image has no `ssh-keygen`, so the keys
   are made on the controller; they exist for this run only.
@@ -287,8 +287,9 @@ What each part of the scenario does:
 - `converge`: applies the role with two keys, one with a forced command and two
   source ranges and one without, then runs the canary command.
 - `idempotence`: a second converge reports no change (ANS-11).
-- `verify`: `tasks/assert_state.yml` checks the host, then the refusals run, then the
-  host is checked again, then the log is scanned.
+- `verify`: `tasks/assert_state.yml` checks the host, then the rotation proof runs
+  (below), then the refusals run, then the host is checked again, then the log is
+  scanned.
 - `check-configured` and `molecule-check`: the configured host shows no drift.
 
 `tasks/assert_state.yml` checks: the fragment's owner, group and mode; its lines,
@@ -299,6 +300,24 @@ exactly, written out in `verify.yml` and not built by the role's template, so th
 dropped option fails; that the stale key is gone; and that `ssh-keygen -l -f`, run on
 the controller on a copy of the key file, reads as many keys as the file has lines
 (it skips a line it cannot read without failing, so the counts are compared).
+
+The rotation proof (the owner's one-step rotation of an authorised key is a changed
+declared list and a re-run) is in `verify.yml`, headed "Rotation as a re-run". It
+swaps the `interactive` key for the `rotated` key and requires: the plan (check mode,
+`--diff` on) leaves the key file exactly as converged; the live run leaves the
+forced-command key and the new key and neither the replaced key nor the key the host
+retired before it, with the same file owner, mode and `ssh-keygen` read as any
+converge; the same list applied again does not rewrite the file (same inode and
+modification time); and the converged list put back removes the new key and returns
+the host to the converge, so the later cases start from it. All the keys are
+throwaway keys made by `prepare.yml`; the proof generates, stores and reads no real
+key, and the new key's body is in the list the log scan searches for.
+
+What the proof does not show: a plan that reports the change (check mode of the key
+module reports it, but the role returns no result to read it from), and that a real
+`sshd` stops accepting the old key and accepts the new one (the image has no SSH
+server). The owner places the real new key as the declared value; nothing here
+generates or stores a secret on a host.
 
 The refused cases build their awkward characters from code points (`'%c' | format(N)`
 in a loop over the code points), because a character typed into the YAML file is

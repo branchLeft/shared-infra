@@ -7,6 +7,8 @@
     verify_interactive_public: "{{ lookup('ansible.builtin.file', scenario_key_dir ~ '/interactive.pub') }}"
     verify_stale_public: "{{ lookup('ansible.builtin.file', scenario_key_dir ~ '/stale.pub') }}"
     verify_stale_body: "{{ verify_stale_public.split(' ')[1] }}"
+    verify_rotated_public: "{{ lookup('ansible.builtin.file', scenario_key_dir ~ '/rotated.pub') }}"
+    verify_rotated_body: "{{ verify_rotated_public.split(' ')[1] }}"
     verify_interactive_type: "{{ verify_interactive_public.split(' ')[0] }}"
     verify_interactive_body: "{{ verify_interactive_public.split(' ')[1] }}"
     # A paste cut short, and a key type with a typo: the two mistakes the key
@@ -50,6 +52,7 @@
       - "{{ verify_forced_public.split(' ')[1] }}"
       - '{{ verify_interactive_body }}'
       - '{{ verify_stale_body }}'
+      - '{{ verify_rotated_body }}'
       - '{{ verify_truncated_body }}'
     verify_forced_options:
       - from="192.0.2.10,198.51.100.0/24"
@@ -61,9 +64,104 @@
     verify_expected_key_lines:
       - "{{ verify_forced_options | join(',') }} {{ verify_forced_public }}"
       - '{{ verify_interactive_public }}'
+    # One key rotated: the interactive key is replaced by a new one and the
+    # forced-command key is declared exactly as before.
+    verify_rotated_keys:
+      - '{{ scenario_keys[0] }}'
+      - key: '{{ verify_rotated_public }}'
+    verify_rotated_key_lines:
+      - "{{ verify_forced_options | join(',') }} {{ verify_forced_public }}"
+      - '{{ verify_rotated_public }}'
   tasks:
     - name: Assert the host is configured
       ansible.builtin.include_tasks: tasks/assert_state.yml
+
+    # ----- Rotation as a re-run -----
+    # The owner rotates an authorised key by changing the declared list and
+    # running the role again. The plan (check mode with --diff on, as the
+    # approval gate shows it) must change nothing on the host; the live run
+    # then replaces the old key with the new one; the same list again changes
+    # nothing; and the old list put back returns the host to the converge.
+    - name: Plan the rotation of the interactive key in check mode with diff on
+      check_mode: true
+      diff: true
+      block:
+        - name: Apply the role in check mode with the rotated key
+          ansible.builtin.include_role:
+            name: branchleft.sudoers_and_keys
+          vars:
+            sudoers_and_keys_user: '{{ scenario_user }}'
+            sudoers_and_keys_sudoers_name: '{{ scenario_sudoers_name }}'
+            sudoers_and_keys_sudoers_lines: '{{ scenario_sudoers_lines }}'
+            sudoers_and_keys_keys: '{{ verify_rotated_keys }}'
+
+    - name: Assert the plan did not touch the key file
+      ansible.builtin.include_tasks: tasks/assert_state.yml
+
+    - name: Rotate the interactive key
+      ansible.builtin.include_role:
+        name: branchleft.sudoers_and_keys
+      vars:
+        sudoers_and_keys_user: '{{ scenario_user }}'
+        sudoers_and_keys_sudoers_name: '{{ scenario_sudoers_name }}'
+        sudoers_and_keys_sudoers_lines: '{{ scenario_sudoers_lines }}'
+        sudoers_and_keys_keys: '{{ verify_rotated_keys }}'
+
+    # The host holds the new key and the forced key, and neither the key the
+    # rotation replaced nor the one the host retired before it.
+    - name: Assert the host holds the rotated keys and the replaced key is gone
+      ansible.builtin.include_tasks: tasks/assert_state.yml
+      vars:
+        assert_state_key_lines: '{{ verify_rotated_key_lines }}'
+        assert_state_gone_bodies:
+          - '{{ verify_interactive_body }}'
+          - '{{ verify_stale_body }}'
+
+    - name: Read the key file before the same keys are applied again
+      ansible.builtin.stat:
+        path: '/home/{{ scenario_user }}/.ssh/authorized_keys'
+        get_checksum: false
+      register: verify_rotation_before
+
+    - name: Apply the rotated keys again
+      ansible.builtin.include_role:
+        name: branchleft.sudoers_and_keys
+      vars:
+        sudoers_and_keys_user: '{{ scenario_user }}'
+        sudoers_and_keys_sudoers_name: '{{ scenario_sudoers_name }}'
+        sudoers_and_keys_sudoers_lines: '{{ scenario_sudoers_lines }}'
+        sudoers_and_keys_keys: '{{ verify_rotated_keys }}'
+
+    - name: Read the key file after the same keys were applied again
+      ansible.builtin.stat:
+        path: '/home/{{ scenario_user }}/.ssh/authorized_keys'
+        get_checksum: false
+      register: verify_rotation_after
+
+    # The module writes the file only when its content differs, so a re-run
+    # that rewrote it would show in a later modification time.
+    - name: Assert the same keys applied again rewrote nothing
+      ansible.builtin.assert:
+        that:
+          - verify_rotation_after.stat.mtime == verify_rotation_before.stat.mtime
+          - verify_rotation_after.stat.inode == verify_rotation_before.stat.inode
+        quiet: true
+
+    - name: Put the interactive key back
+      ansible.builtin.include_role:
+        name: branchleft.sudoers_and_keys
+      vars:
+        sudoers_and_keys_user: '{{ scenario_user }}'
+        sudoers_and_keys_sudoers_name: '{{ scenario_sudoers_name }}'
+        sudoers_and_keys_sudoers_lines: '{{ scenario_sudoers_lines }}'
+        sudoers_and_keys_keys: '{{ scenario_keys }}'
+
+    - name: Assert the host is as the converge left it and the rotated key is gone
+      ansible.builtin.include_tasks: tasks/assert_state.yml
+      vars:
+        assert_state_gone_bodies:
+          - '{{ verify_stale_body }}'
+          - '{{ verify_rotated_body }}'
 
     # A bad fragment is refused at the validate step of the copy, and the good
     # fragment already on the host stays exactly as it was (checked below, in
