@@ -542,6 +542,29 @@ class HealthStateAndSetTests(unittest.TestCase):
         self.assertEqual(error.code, "nextcloud-unhealthy")
         self.assertIn("nextcloud1-db-1", str(error))
 
+    def test_a_restarting_container_that_was_healthy_is_refused(self) -> None:
+        """Gap 4, red: restarting keeps its last health and is not running: refused.
+
+        Sabotage: relax the state check to 'not exited' and this goes red.
+        """
+        containers = nextcloud_containers()
+        containers[1] = container(
+            "nextcloud1-db-1", "nextcloud1", status="restarting", health="healthy"
+        )
+        error = refusal_of(lambda: judge_health(FakeDocker(containers)))
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+        self.assertIn("nextcloud1-db-1", str(error))
+
+    def test_a_paused_container_that_was_healthy_is_refused(self) -> None:
+        """Gap 4, red: paused keeps its last health and is not running: refused."""
+        containers = nextcloud_containers()
+        containers[1] = container(
+            "nextcloud1-db-1", "nextcloud1", status="paused", health="healthy"
+        )
+        error = refusal_of(lambda: judge_health(FakeDocker(containers)))
+        self.assertEqual(error.code, "nextcloud-unhealthy")
+        self.assertIn("nextcloud1-db-1", str(error))
+
     def test_only_one_healthy_container_is_refused_when_three_are_expected(self) -> None:
         """Gap 2, red: one healthy container of the three expected is a refusal."""
         error = refusal_of(
@@ -570,6 +593,54 @@ class RecoveryOverrideTests(unittest.TestCase):
             )
         preflight.judge_nextcloud_health(record, allow_unhealthy=True)
         self.assertTrue(record["nextcloud_health_override"])
+
+    def run_snapshot(self, docker: FakeDocker, **extra: object) -> tuple[bool, dict[str, object]]:
+        """Run the snapshot action through the module with a docker that answers from a table."""
+        with proc_with(3009) as proc:
+            record = preflight.host_record(
+                docker, "docker", STACK_PROJECT, proc, statvfs_for({"/": 27316, ROOT_DIR: 27316})
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory, "docker")
+            fake.write_text(f"#!{sys.executable}\nraise SystemExit(0)\n", encoding="utf-8")
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            with (
+                environment(PATH=directory),
+                mock.patch.object(preflight, "host_record", return_value=record),
+                proc_with(3009) as proc,
+            ):
+                return run_module(
+                    {
+                        "action": "snapshot",
+                        "stack_project": STACK_PROJECT,
+                        "min_available_memory_fresh_mib": 2792,
+                        "min_available_memory_running_mib": 1000,
+                        "min_free_disk_mib": 5120,
+                        "proc_root": proc,
+                        **extra,
+                    }
+                )
+
+    def test_the_module_refuses_an_unhealthy_nextcloud_when_the_opt_out_is_off(self) -> None:
+        """Through the module, the default refuses. Sabotage: default the option to True and red."""
+        failed, document = self.run_snapshot(
+            FakeDocker(health_of("healthy", "unhealthy", "healthy"))
+        )
+        self.assertTrue(failed)
+        self.assertIn("[nextcloud-unhealthy]", str(document["msg"]))
+
+    def test_the_module_passes_the_opt_out_and_warns_through_ansible(self) -> None:
+        """Sabotage: drop the option from main, or the module.warn call, and this goes red."""
+        failed, document = self.run_snapshot(
+            FakeDocker(health_of("healthy", "unhealthy", "healthy")),
+            allow_unhealthy_nextcloud=True,
+        )
+        self.assertFalse(failed)
+        warnings = document.get("warnings", [])
+        self.assertTrue(
+            any("NOT applied" in str(warning) for warning in cast(list[object], warnings)),
+            warnings,
+        )
 
 
 class RecordTests(unittest.TestCase):
@@ -699,6 +770,14 @@ class RoleWiringTests(unittest.TestCase):
         second = self.tasks()[1]
         self.assertEqual(section(second, "control_plane_preflight")["action"], "snapshot")
         self.assertEqual(second["register"], "control_plane_preflight_before")
+
+    def test_the_snapshot_passes_the_nextcloud_opt_out_from_the_role_default(self) -> None:
+        """Sabotage: delete the allow_unhealthy_nextcloud line from the snapshot task and red."""
+        arguments = section(self.tasks()[1], "control_plane_preflight")
+        self.assertEqual(
+            arguments["allow_unhealthy_nextcloud"],
+            "{{ control_plane_allow_unhealthy_nextcloud | bool }}",
+        )
 
     def test_the_comparison_comes_last_and_is_given_the_first_record(self) -> None:
         """The comparison covers everything the role did, and is given the record taken first."""
