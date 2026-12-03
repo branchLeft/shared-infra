@@ -101,9 +101,9 @@ The program prints one summary line, `pull-trigger verdict=... exit=... reason=.
 
 DRIFT_INTRO_TEXT
 
-| Workflow                                    | Trigger              | Behaviour                                                                                                                                                                                                     |
-| ------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.github/workflows/ansible-drift-check.yml` | `17 3 * * *`, manual | Calls `branchLeft/github-workflows` `ansible-drift-check.yml` at `v1.1.0` with host label `ansible-estate`. The optional `ANSIBLE_PUSH_HOSTS` secret lists the hosts pushed to. No environment, no apply key. |
+| Workflow                                    | Trigger              | Behaviour                                                                                                                                                                                                    |
+| ------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.github/workflows/ansible-drift-check.yml` | `17 3 * * *`, manual | Calls `branchLeft/github-workflows` `ansible-drift-check.yml` at the `uses:` pin, host label `ansible-estate`. The optional `ANSIBLE_PUSH_HOSTS` secret lists hosts pushed to. No environment, no apply key. |
 
 The reusable workflow asks each host in check mode what an apply would change. It goes red on drift or on a refusal, and opens or comments on one issue. `ansible/checks/test_drift_caller.py` checks the caller's shape.
 
