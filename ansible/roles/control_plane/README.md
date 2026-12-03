@@ -222,7 +222,10 @@ shows a refusal:
    health `healthy` (`nextcloud-unhealthy`). This is the runbook's STOP before a deploy on a host
    it shares, now enforced here: the health is read from the host's own `docker inspect`, not from
    a request made from outside. The compare does not judge health, as before.
-   The one exception is a plan. `ops1` runs `nextcloud_stack`, which repairs Nextcloud, before
+   `control_plane_allow_unhealthy_nextcloud` (off by default) skips this whole check, not only
+   the health: a missing, stopped or paused Nextcloud container also passes while it is on, and
+   the run warns that the check is not applied.
+   The other exception is a plan. `ops1` runs `nextcloud_stack`, which repairs Nextcloud, before
    this role, and that role writes nothing in check mode, so a plan on an unhealthy Nextcloud
    would refuse here and the gated delivery would leave the host out of the apply that repairs it.
    So in check mode only, and only when `nextcloud_stack` is listed earlier in the same play

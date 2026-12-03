@@ -490,8 +490,9 @@ def judge_nextcloud_health(record: Record, *, allow_unhealthy: bool = False) -> 
 
     ``allow_unhealthy`` is the explicit recovery opt-out
     (``control_plane_allow_unhealthy_nextcloud``, off by default): a recovery apply that must
-    repair an unhealthy Nextcloud passes this check. The
-    record says so, so the plan shows it, and nothing else is relaxed.
+    repair an unhealthy Nextcloud passes this check. It skips the whole check, not only the
+    health: a missing, stopped or paused container also passes while it is on. The record says
+    so, so the plan shows it, and nothing else is relaxed.
 
     Raises:
         PreflightError: an expected container missing, not running, or not healthy.
@@ -689,8 +690,9 @@ def main() -> None:
                 module.warn(deferred)
             if params["allow_unhealthy_nextcloud"]:
                 module.warn(
-                    "control_plane_allow_unhealthy_nextcloud is true: the Nextcloud health "
-                    "refusal is NOT applied to this run. Confirm this is a recovery apply."
+                    "control_plane_allow_unhealthy_nextcloud is true: the Nextcloud check "
+                    "(every expected container present, running and healthy) is NOT applied "
+                    "to this run. Confirm this is a recovery apply."
                 )
         else:
             record = compare(
