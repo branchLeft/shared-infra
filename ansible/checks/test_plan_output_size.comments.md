@@ -2,7 +2,7 @@
 
 The source keeps a pointer to each block here.
 
-## Block 1 (source lines 3-19)
+## Block 1 (source lines 3-22)
 
 ```text
 The plan job of the gated apply reads one host's check-mode output and withholds all of it when it
@@ -17,9 +17,11 @@ is over 300,000 bytes (900,000 in all) or matches the secret scan. demo1's plan 
 - the refusal of the host scan (roles/demo1_build/tasks/_holder_scan.yml) names a bounded part of
   the unlisted paths. A host once held thousands, and a message naming every one was 486,151 bytes,
   printed twice, in front of the credential scan.
-- the files the roles copy, with their diffs shown, add up to less than SHOWN_DIFF_BUDGET bytes.
-  Ansible skips the diff of a source over 104,448 bytes, and a task that sets `diff: false` shows
-  none, so only the rest is counted, once per loop item.
+- the files the roles copy, with their diffs shown, add up to less than SHOWN_DIFF_BUDGET bytes in
+  the worst single plan. Ansible skips the diff of a source over 104,448 bytes, and a task that sets
+  `diff: false` shows none, so only the rest is counted, once per loop item. A copy that runs only
+  on a host that already holds its files (PRESENCE_GUARDS) is skipped in the plan of a fresh host,
+  so its bytes and a fresh host's other bytes never meet in one plan (see worst_plan_bytes).
 
 See README.md, "test_plan_output_size.py".
 ```
