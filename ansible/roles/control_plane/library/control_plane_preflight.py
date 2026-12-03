@@ -81,10 +81,20 @@ options:
       unhealthy Nextcloud. Off by default; the run warns and the record says it was overridden.
     type: bool
     default: false
+  nextcloud_repair_runs_first:
+    description: >-
+      For C(snapshot), true when the role that repairs Nextcloud runs earlier in the same play.
+      In check mode only, an unhealthy Nextcloud is then reported as a warning and the record says
+      so, because that role changes nothing in check mode and the plan must still reach the apply.
+      In a real run it has no effect: an unhealthy Nextcloud is refused. Off by default.
+    type: bool
+    default: false
 attributes:
   check_mode:
     support: full
-    description: Every action only reads, so check mode and a real run are the same.
+    description: >-
+      Every action only reads. Check mode and a real run are the same, except that
+      nextcloud_repair_runs_first turns the Nextcloud health refusal into a warning in check mode.
   diff_mode:
     support: none
     description: Nothing is changed.
@@ -519,6 +529,36 @@ def judge_nextcloud_health(record: Record, *, allow_unhealthy: bool = False) -> 
             )
 
 
+def judge_snapshot_health(
+    record: Record, *, allow_unhealthy: bool = False, defer: bool = False
+) -> str | None:
+    """Judge Nextcloud's health for the snapshot; return a warning when the refusal is deferred.
+
+    ``defer`` is true only in check mode with the role that repairs Nextcloud earlier in the same
+    play: that role writes nothing in check mode, so the host is still as it was found, and a
+    refusal here would drop the host from the apply that repairs it. A real run never defers.
+    The record then says so (``nextcloud_health_deferred``) and the warning names what was found.
+
+    Returns:
+        The warning text when an unhealthy Nextcloud was deferred, otherwise None.
+
+    Raises:
+        PreflightError: Nextcloud is not healthy and the refusal is not deferred.
+    """
+    try:
+        judge_nextcloud_health(record, allow_unhealthy=allow_unhealthy)
+    except PreflightError as error:
+        if not defer:
+            raise
+        record["nextcloud_health_deferred"] = True
+        return (
+            f"Nextcloud is NOT healthy now: {error} This plan goes on because the role that "
+            "repairs Nextcloud runs earlier in this play and changes nothing in check mode. A "
+            "real run refuses here if Nextcloud is still unhealthy after that role."
+        )
+    return None
+
+
 def differences(before: Mapping[str, object], after: Mapping[str, object]) -> list[str]:
     """Return what differs between two records of Nextcloud, naming each container or volume."""
     found: list[str] = []
@@ -596,6 +636,7 @@ def main() -> None:
             "before": {"type": "dict"},
             "proc_root": {"type": "path", "default": "/proc"},
             "allow_unhealthy_nextcloud": {"type": "bool", "default": False},
+            "nextcloud_repair_runs_first": {"type": "bool", "default": False},
         },
         required_if=[
             ("action", "collisions", ["default_project"]),
@@ -640,9 +681,13 @@ def main() -> None:
                     int(params["min_free_disk_mib"]),
                 ),
             )
-            judge_nextcloud_health(
-                record, allow_unhealthy=bool(params["allow_unhealthy_nextcloud"])
+            deferred = judge_snapshot_health(
+                record,
+                allow_unhealthy=bool(params["allow_unhealthy_nextcloud"]),
+                defer=module.check_mode and bool(params["nextcloud_repair_runs_first"]),
             )
+            if deferred is not None:
+                module.warn(deferred)
             if params["allow_unhealthy_nextcloud"]:
                 module.warn(
                     "control_plane_allow_unhealthy_nextcloud is true: the Nextcloud check "
