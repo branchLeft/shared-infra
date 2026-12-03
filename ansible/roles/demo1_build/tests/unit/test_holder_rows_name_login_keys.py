@@ -22,20 +22,51 @@ ROLE = Path(__file__).resolve().parent.parent.parent
 ROLES = ROLE.parent
 
 
-def _vars(role: str) -> dict:
-    with (ROLES / role / "vars" / "main.yml").open(encoding="utf-8") as handle:
-        return yaml.safe_load(handle) or {}
+NOT_A_MAPPING = "a role's vars file is not a mapping"
+NOT_A_STRING = "the variable is not a string"
+NOT_A_LIST = "the holder list is not a list"
+
+
+def _vars(role: str) -> dict[str, object]:
+    """One role's vars file.
+
+    Raises:
+        TypeError: the file is not a mapping.
+    """
+    raw = yaml.safe_load((ROLES / role / "vars" / "main.yml").read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise TypeError(NOT_A_MAPPING)
+    return raw
+
+
+def _text(role: str, name: str) -> str:
+    """A string variable of a role's vars.
+
+    Raises:
+        TypeError: the variable is not a string.
+    """
+    value = _vars(role)[name]
+    if not isinstance(value, str):
+        raise TypeError(NOT_A_STRING)
+    return value
 
 
 def _holder_regex() -> re.Pattern[str]:
+    """The holder regex, built the way vars/main.yml builds it.
+
+    Raises:
+        TypeError: the holder list is not a list.
+    """
     rows = _vars("demo1_build")["demo1_build_secret_holders"]
-    alternation = "|".join(row["path_regex"] for row in rows)
+    if not isinstance(rows, list):
+        raise TypeError(NOT_A_LIST)
+    alternation = "|".join(str(row["path_regex"]) for row in rows)
     return re.compile("^(?:" + alternation + r")\Z")
 
 
 HOLDER = _holder_regex()
-LOOK_KEY = "/home/" + _vars("host_look")["host_look_user"] + "/.ssh/authorized_keys"
-EXPORT_ENTRY_KEY = _vars("export_bundler")["export_bundler_entry_authorized_keys_path"]
+LOOK_KEY = "/home/" + _text("host_look", "host_look_user") + "/.ssh/authorized_keys"
+EXPORT_ENTRY_KEY = _text("export_bundler", "export_bundler_entry_authorized_keys_path")
 
 
 class LoginKeysAreListed(unittest.TestCase):
