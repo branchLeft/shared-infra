@@ -343,4 +343,4 @@ hold recorded there is no series, so nothing fires.
 The hold alerts are four rules in `hetzner/monitoring/render.ts`: `RingControllerHoldOpen`,
 `RingControllerHoldUnfiled`, `RingControllerHoldRecordsUnreadable` (the host-side change added these three;
 its description said two), and `RingControllerHoldGaugeStale`, which fires when a hold is open and the gauge
-file has not been rewritten for 30 minutes (the timer is held off, or the sink has stopped).
+file has not been rewritten for two hours (the timer is held off, or the sink has stopped). The threshold sits above the longest tick, 90 minutes, which refreshes the gauge only at its start and end.

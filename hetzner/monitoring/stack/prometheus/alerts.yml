@@ -432,14 +432,14 @@ groups:
             open. Read journalctl -u ring-controller.service on ops1 for the failure code.
 
       - alert: RingControllerHoldGaugeStale
-        expr: (time() - node_textfile_mtime_seconds{file="ring_controller_holds.prom"} > 1800) and on() (sum(ring_controller_hold_open) > 0)
+        expr: (time() - node_textfile_mtime_seconds{file="ring_controller_holds.prom"} > 7200) and on() (sum(ring_controller_hold_open) > 0)
         labels:
           severity: warning
         annotations:
-          summary: "The ring controller hold gauge on ops1 has not been written for 30 minutes while a hold is open."
+          summary: "The ring controller hold gauge on ops1 has not been written for two hours while a hold is open."
           description: >-
             A hold is open, but the gauge file the hold sink writes on ops1 has not been rewritten for
-            30 minutes, so the open-hold and unfiled-age figures are frozen at their last values. Read
+            two hours, so the open-hold and unfiled-age figures are frozen at their last values. Read
             systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the
             timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.
 
