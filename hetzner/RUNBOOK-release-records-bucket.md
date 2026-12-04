@@ -5,10 +5,8 @@ Creates `branchleft-release-records` in `nbg1`: private, versioned, never force-
 `hetzner/releaseRecordsBucket.ts`. Issue: branchLeft/workspace#4493.
 
 What it is for. One writer puts one signed release record per accepted release into the folder `release-records/v1/`,
-and the ring controller on ops1 reads it. Who the writer is follows the owner's decision on
-branchLeft/workspace#4285 ([design](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7418815065)): option A, ops1 writes the records, is recommended and pending; the
-GitHub release workflow in `ghost-platform` (`.github/workflows/release-record.yml`) is option B. The bucket and its
-policy name a writer key, not a holder, so they are the same under either. The record, its signature and the reader are
+and the ring controller on ops1 reads it. The writer key's holder follows the owner's decision recorded on [ISSUE branchLeft/workspace#4285](https://github.com/branchLeft/workspace/issues/4285).
+The bucket and its policy name a writer key, not a holder. The record, its signature and the reader are
 `ghost-platform/services/release-record/`.
 
 Three keys, each alone in a Hetzner project of its own, because object ownership is by project:
@@ -121,10 +119,10 @@ versioning keeps a delete marker otherwise).
 
 ## Part 5. Where the writer key goes (owner), after the decision on #4285
 
-The holder of the writer key follows the owner's decision on branchLeft/workspace#4285 ([design](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7418815065)). Under option A
-(recommended, pending) ops1 writes the records, the writer key goes to ops1 as that role's own key, and this part is
-replaced by that role's steps. Under option B the GitHub release workflow writes them, and the rest of this part applies,
-before the first dispatch of `release-record.yml`. Do nothing in this part until #4285 is decided.
+The writer key's holder follows the owner's decision recorded on [ISSUE branchLeft/workspace#4285](https://github.com/branchLeft/workspace/issues/4285). Do nothing in this part until that
+decision is recorded. The steps below put the key in the `release-record-publish` environment of
+`branchLeft/ghost-platform`: use them only if the recorded decision calls for that, and otherwise follow the steps of
+the role the decision names.
 
 A job that names an environment that does not exist makes GitHub create it with no protection, so the two environments
 are made first, limited to `main`, with no required reviewer. In `branchLeft/ghost-platform`:
@@ -173,5 +171,5 @@ hand: the private key is generated and held where only the owner can see it.
 
 - It does not give the ring controller its key or its trusted public key: that is the controller's own issue.
 - Nothing dispatches the workflow yet.
-- The bucket holds no record until the first dispatch. The writer key cannot read, so GitHub never sees the record
+- The bucket holds no record until the first dispatch. The writer key cannot read, so the writer never sees the record
   again after the write; the reader key is how it is first seen.
