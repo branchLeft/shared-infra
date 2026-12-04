@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -190,6 +191,49 @@ REFUSED_STEPS: tuple[tuple[str, look.Step], ...] = (
     ("a secret file tail", look.Tail("/etc/branchleft/control-plane.env")),
     ("break-glass names", look.Names("/etc/branchleft/break-glass")),
     ("a path walk", look.Names("/etc/branchleft/../shadow")),
+    ("a named read that is not on the list", look.Fact("shadow")),
+    (
+        "systemctl show of the sandbox of an unlisted unit",
+        look.Run(look._show_sandbox("cron.service")),
+    ),
+    (
+        "systemctl show of the sandbox with another property",
+        look.Run((look.SYSTEMCTL, "show", "--property=Environment", look.BROKER_UNIT)),
+    ),
+    (
+        "docker version with another format",
+        look.Run((look.DOCKER, "version", "--format", "{{json .}}")),
+    ),
+    ("docker version with no format", look.Run((look.DOCKER, "version"))),
+    ("an image inspect of the environment", look.EachImage("{{.Config.Env}}")),
+    (
+        "an image inspect of every label",
+        look.EachImage("{{json .Config.Labels}}"),
+    ),
+    (
+        "docker image inspect with another format",
+        look.Run(
+            (look.DOCKER, "image", "inspect", "--format", "{{.Config.Env}}", f"sha256:{'c' * 64}")
+        ),
+    ),
+    (
+        "docker image inspect of a name, not an id",
+        look.Run((look.DOCKER, "image", "inspect", "--format", look.IMAGE_REVISION_FORMAT, "web")),
+    ),
+    (
+        "docker image inspect of two images",
+        look.Run(
+            (
+                look.DOCKER,
+                "image",
+                "inspect",
+                "--format",
+                look.IMAGE_REVISION_FORMAT,
+                f"sha256:{'c' * 64}",
+                f"sha256:{'d' * 64}",
+            )
+        ),
+    ),
 )
 
 
@@ -277,6 +321,10 @@ SECRET_DIGEST_PATHS = (
     "/opt/branchleft/db/provision/backup-token.py",
     "/opt/branchleft/website/compose.yml/",
     "/root/.ssh/id_ed25519",
+    "/opt/branchleft/demo-host/current/demo-host/provision/operator_token.py",
+    "/opt/branchleft/demo-host/current/demo-host/provision/../../../../../etc/shadow",
+    "/opt/branchleft/demo-host/current/demo-host/.env",
+    "/opt/branchleft/demo-host/current/broker.env",
 )
 
 
@@ -443,6 +491,15 @@ SHOW_OUT = (
     f"Result=success\nNRestarts=2\nActiveEnterTimestamp=Wed 2026-12-02 10:11:12 UTC\n"
     f"Description={TENANT} {IP} {SECRET_PATH}\nExecStart={BLOB}\n"
 )
+SANDBOX_OUT = (
+    "ProtectSystem=strict\n"
+    "ReadWritePaths=/opt/branchleft /etc/branchleft /var/lib/branchleft/broker-slots "
+    "/run/branchleft /var/lib/docker/volumes\n"
+    "ReadOnlyPaths=/etc/branchleft/broker.env /etc/branchleft/broker-verify-key.bin "
+    "/opt/branchleft/broker\n"
+    f"NeedDaemonReload=no\nDescription={TENANT} {IP} {SECRET_PATH}\n"
+)
+REVISION = "b" * 40
 SS_OUT = (
     f"LISTEN 0 4096 {IP}:8443 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:5432 0.0.0.0:*\n"
     f"LISTEN 0 128 [{IP6}]:22 [::]:*\nLISTEN 0 128 *:22 *:*\nLISTEN 0 128 0.0.0.0:80 0.0.0.0:*\n"
@@ -458,6 +515,8 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, f"● {TENANT}.service loaded failed failed {SECRET_PATH}\n● {IP}.service x\n"
     if program == look.SYSTEMCTL and rest[0] == "list-timers":
         return 0, f"Wed 10:00 1h {TENANT}.timer {TENANT}.service\n" + f"n/a n/a {LOGIN} {IP}\n"
+    if program == look.SYSTEMCTL and look.SANDBOX_PROPERTY_FLAG in rest:
+        return 0, SANDBOX_OUT
     if program == look.SYSTEMCTL:
         return 0, SHOW_OUT
     if program == look.DOCKER and rest[:3] == ("ps", "--format", "{{.Names}}"):
@@ -466,6 +525,10 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, f"{CONTAINER}\t{IMAGE}\tUp 3 hours (unhealthy) {IP}:8443->80/tcp\n"
     if program == look.DOCKER and rest[0] == "inspect":
         return 0, INSPECT_OUT + "\n"
+    if program == look.DOCKER and rest[0] == "version":
+        return 0, f"27.5.1+{TENANT}\n"
+    if program == look.DOCKER and rest[:2] == ("image", "inspect"):
+        return 0, f"{REVISION}\n"
     if program == look.DOCKER:
         return 0, f"{IMAGE}\t{IMAGE_DIGEST}\t{IMAGE_ID}\n<none>:<none>\t<none>\t{IMAGE_ID}\n"
     if program == look.SS:
@@ -484,6 +547,49 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
     if ident == "ssh.service":
         return 0, _journal_text(ident, SSH_MESSAGES)
     return 0, _journal_text(ident, GENERIC_MESSAGES)
+
+
+FED = "/.ghost/activitypub* /.well-known/webfinger* /.well-known/nodeinfo*"
+CONTROLLER_REGISTER = json.dumps(
+    {"entries": [{"tenantId": TENANT, "appHostSlot": "demo-tenant", "hostnames": [IP]}]}
+)
+DEMO_REGISTER = json.dumps(
+    {"demos": [{"tenantId": TENANT, "demoId": BLOB, "address": f"{LOGIN}@{IP}", "state": "LIVE"}]}
+)
+REQUEST_STATE = json.dumps(
+    {
+        "requests": [
+            {"tier": "essentials", "state": "pending", "tenant_id": TENANT, "request_id": BLOB},
+            {"tier": "essentials", "state": "approved", "tenant_id": TENANT},
+            {"tier": "essentials", "state": "pending", "tenant_id": f"other-{LOGIN}"},
+            {"tier": "professional-enquiry", "state": "pending", "tenant_id": TENANT},
+        ]
+    }
+)
+EDGE_FILE = (
+    f"{{\n\temail {LOGIN}@{IP}\n}}\n(slot1-upstream) {{\n\treverse_proxy {IP}:8101\n}}\n"
+    f"demo-{TENANT}.example.test {{\n"
+    f"\t@federationPaths path {FED}\n\thandle @federationPaths {{\n\t\trespond 404\n\t}}\n"
+    f"\theader {{\n\t\tX-Token {BLOB}\n\t}}\n}}\n"
+    f"second-{LOGIN}.example.test {{\n"
+    f"\t@federationPaths path {FED}\n\thandle @federationPaths {{\n\t\trespond 404\n\t}}\n}}\n"
+)
+ROUTE_V4 = (
+    "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+    "eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+    "eth0\t0000000A\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n"
+)
+ZERO = "0" * 32
+ROUTE_V6 = (
+    f"{ZERO} 00 {ZERO} 00 fe800000000000000000000000000001 00000400 1 0 00000003 eth0\n"
+    f"{ZERO} 00 {ZERO} 00 {ZERO} 00000200 00000001 00000000 00200200 lo\n"
+)
+RESOLV_CONF = f"search {TENANT}.example\nnameserver 10.0.0.2\nnameserver 8.8.8.8\n"
+OWNER_LINES = (
+    "present dir 0755 1000 1000",
+    "present file 0644 1000 1000",
+    "present dir 0755 0 0",
+)
 
 
 class HostileFiles(look.Files):
@@ -510,7 +616,26 @@ class HostileFiles(look.Files):
             return look.Raw(0, (TENANT,))
         return look.Raw(0, (DIGEST_A,))
 
+    def fact(self, name: str) -> look.Raw:
+        texts: dict[str, tuple[str, ...]] = {
+            "tenant-ids": (
+                "ok",
+                CONTROLLER_REGISTER,
+                "ok",
+                DEMO_REGISTER,
+                "ok",
+                REQUEST_STATE,
+            ),
+            "demo-edge": ("ok", EDGE_FILE),
+            "routes": ("ok", ROUTE_V4, "ok", ROUTE_V6),
+            "resolver": ("ok", RESOLV_CONF),
+            "owners": OWNER_LINES,
+        }
+        return look.Raw(0, texts[name])
+
     def names(self, directory: str) -> look.Raw:
+        if directory == "/run/branchleft":
+            return look.Raw(0, ("file 0600 0 0", "file 0644 0 0", "file 0600 1000 1000"))
         if directory.endswith("secrets"):
             return look.Raw(0, ("file 0600 0 0",) * 7)
         if directory.endswith("control-plane"):
@@ -616,7 +741,8 @@ class FieldTests(unittest.TestCase):
         got = self.fields("units")
         self.assertEqual(got["unit_docker_service_active"], "active")
         self.assertEqual(got["unit_provisioning_controller_relay_service_active"], "active")
-        self.assertEqual(got["unit_provisioning_controller_relay_path_active"], "inactive")
+        last = look._slug(look.UNITS[-1])
+        self.assertEqual(got[f"unit_{last}_active"], "inactive")
         self.assertEqual(got["failed_units"], "2")
         self.assertEqual(got["timers_listed"], "1")
 
@@ -703,8 +829,9 @@ class FieldTests(unittest.TestCase):
 
     def test_listeners_are_counts_by_kind_of_address(self) -> None:
         got = self.fields("listeners")
+        sockets = {name: value for name, value in got.items() if name.startswith("tcp_")}
         self.assertEqual(
-            got,
+            sockets,
             {
                 "tcp_listeners": "5",
                 "tcp_listeners_loopback": "1",
@@ -1099,6 +1226,621 @@ class WorkflowTests(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit(self) -> None:
         for uses in re.findall(r"uses:\s*(\S+)", self.text):
             self.assertRegex(uses, r"@[0-9a-f]{40}\Z")
+
+
+NEW_DIGESTS = {
+    "/opt/branchleft/db/provision/extract_tenant_binlog.py": "sha256_db_extract_tenant_binlog",
+    "/usr/local/sbin/branchleft-slot": "sha256_demo_slot_wrapper",
+    "/opt/branchleft/demo-host/current/demo-host/provision/demo_go_live.py": "sha256_demo_go_live",
+    "/opt/branchleft/demo-host/current/demo-host/provision/render_demo_site.py": (
+        "sha256_demo_render_site"
+    ),
+}
+# Every field the named reads and new steps add, by the check that prints it. A test requires each
+# one in the output and a sabotage removes each in turn: the presence test then names it, red.
+NEW_FIELDS: dict[str, tuple[str, ...]] = {
+    "controller-pass": (
+        "tenant_ids_controller_status",
+        "tenant_ids_controller_parse",
+        "tenant_ids_controller_entries",
+        "tenant_ids_controller_demo_slot_entries",
+        "tenant_ids_demo_status",
+        "tenant_ids_demo_entries",
+        "tenant_ids_both",
+        "tenant_ids_controller_only",
+        "tenant_ids_demo_only",
+        "tenant_ids_match",
+        "request_store_status",
+        "essentials_requests_total",
+        "essentials_requests_pending",
+        "essentials_pending_demo_tenant",
+        "essentials_pending_other_tenant",
+    ),
+    "delivery": (
+        *NEW_DIGESTS.values(),
+        "demo_edge_status",
+        "demo_edge_site_blocks",
+        "demo_edge_federation_matchers",
+        "demo_edge_federation_matchers_complete",
+        "demo_edge_federation_refusals",
+        "demo_edge_federation_other_lines",
+    ),
+    "files-sha256": tuple(NEW_DIGESTS.values()),
+    "units": (
+        "unit_branchleft_demo_egress_service_active",
+        "unit_branchleft_demo_egress_revert_timer_active",
+        "unit_branchleft_host_egress_service_active",
+        "unit_branchleft_host_egress_timer_active",
+    ),
+    "unit-status": (
+        "unit_branchleft_demo_egress_revert_timer_since",
+        "unit_branchleft_host_egress_timer_enabled",
+        "broker_sandbox_protect_system",
+        "broker_sandbox_rw_paths",
+        "broker_sandbox_ro_paths",
+        "broker_sandbox_rw_docker_volumes",
+        "broker_sandbox_rw_run_branchleft",
+        "broker_sandbox_need_daemon_reload",
+    ),
+    "containers": ("docker_server_major",),
+    "image-digests": ("image_1_revision", "image_2_revision"),
+    "etc-branchleft": (
+        "run_branchleft_state",
+        "run_branchleft_files",
+        "run_branchleft_root_only",
+        "run_branchleft_files_not_private",
+        "counter_volume_state",
+        "counter_volume_owner_uid",
+        "counter_volume_owner_gid",
+        "counter_file_kind",
+        "counter_file_mode",
+        "counter_file_owner_uid",
+        "run_branchleft_dir_mode",
+    ),
+    "listeners": (
+        "default_route_v4_status",
+        "default_route_v4_count",
+        "default_route_v4_1_gateway",
+        "default_route_v4_1_metric",
+        "default_route_v6_status",
+        "default_route_v6_count",
+        "resolver_status",
+        "resolver_nameservers",
+        "resolver_nameservers_private",
+        "resolver_nameservers_public",
+    ),
+}
+
+
+def _look(check: str, files: look.Files | None = None, runner: look.Runner | None = None) -> str:
+    return look.run_check(check, runner or hostile_runner, files or HostileFiles())
+
+
+def _fields(
+    check: str, files: look.Files | None = None, runner: look.Runner | None = None
+) -> dict[str, str]:
+    return dict(allowed_lines(check, _look(check, files, runner)))
+
+
+def _missing(check: str) -> list[str]:
+    printed = {line.partition(": ")[0] for line in _look(check).splitlines()}
+    return sorted(set(NEW_FIELDS[check]) - printed)
+
+
+class NewFieldTests(unittest.TestCase):
+    """The fields the named reads and the new steps add, and the values they must show."""
+
+    def test_every_new_field_is_in_its_checks_output_and_its_schema(self) -> None:
+        for check, names in NEW_FIELDS.items():
+            with self.subTest(check):
+                self.assertEqual(_missing(check), [])
+                for name in names:
+                    self.assertIn(look._INDEX.sub("_#", name), look.SCHEMAS[check])
+
+    def test_the_two_registers_are_compared_by_id_and_no_id_is_printed(self) -> None:
+        got = _fields("controller-pass")
+        self.assertEqual(got["tenant_ids_controller_status"], "ok")
+        self.assertEqual(got["tenant_ids_controller_entries"], "1")
+        self.assertEqual(got["tenant_ids_controller_demo_slot_entries"], "1")
+        self.assertEqual(got["tenant_ids_demo_entries"], "1")
+        self.assertEqual(got["tenant_ids_both"], "1")
+        self.assertEqual(got["tenant_ids_controller_only"], "0")
+        self.assertEqual(got["tenant_ids_demo_only"], "0")
+        self.assertEqual(got["tenant_ids_match"], "true")
+        text = _look("controller-pass")
+        for plant in (TENANT, BLOB, IP, LOGIN):
+            self.assertNotIn(plant, text)
+
+    def test_registers_with_different_ids_do_not_match(self) -> None:
+        class Files(HostileFiles):
+            def fact(self, name: str) -> look.Raw:
+                raw = super().fact(name)
+                if name != "tenant-ids":
+                    return raw
+                other = json.dumps({"demos": [{"tenantId": f"other-{TENANT}"}]})
+                return look.Raw(0, (*raw.lines[:3], other, *raw.lines[4:]))
+
+        got = _fields("controller-pass", Files())
+        self.assertEqual(got["tenant_ids_match"], "false")
+        self.assertEqual(got["tenant_ids_both"], "0")
+        self.assertEqual(got["tenant_ids_controller_only"], "1")
+        self.assertEqual(got["tenant_ids_demo_only"], "1")
+        self.assertEqual(got["essentials_pending_demo_tenant"], "0")
+        self.assertEqual(got["essentials_pending_other_tenant"], "2")
+
+    def test_a_register_that_is_absent_or_not_json_is_a_word_and_never_a_match(self) -> None:
+        class Files(HostileFiles):
+            def fact(self, name: str) -> look.Raw:
+                if name != "tenant-ids":
+                    return super().fact(name)
+                return look.Raw(0, ("absent", "", "ok", f"not json {TENANT}", "unreadable", ""))
+
+        got = _fields("controller-pass", Files())
+        self.assertEqual(got["tenant_ids_controller_status"], "absent")
+        self.assertNotIn("tenant_ids_controller_parse", got)
+        self.assertEqual(got["tenant_ids_demo_status"], "ok")
+        self.assertEqual(got["tenant_ids_demo_parse"], "unreadable")
+        self.assertEqual(got["request_store_status"], "unreadable")
+        self.assertEqual(got["tenant_ids_match"], "false")
+        self.assertNotIn("essentials_requests_total", got)
+        self.assertNotIn(TENANT, _look("controller-pass", Files()))
+
+    def test_the_pending_essentials_requests_are_counted_for_the_demo_tenant(self) -> None:
+        got = _fields("controller-pass")
+        self.assertEqual(got["essentials_requests_total"], "3", "a professional enquiry is not one")
+        self.assertEqual(got["essentials_requests_pending"], "2")
+        self.assertEqual(got["essentials_pending_demo_tenant"], "1")
+        self.assertEqual(got["essentials_pending_other_tenant"], "1")
+
+    def test_the_new_digests_are_in_both_digest_checks_and_never_a_secret_path(self) -> None:
+        for check in ("files-sha256", "delivery"):
+            got = _fields(check)
+            for path, field in NEW_DIGESTS.items():
+                with self.subTest(check, path=path):
+                    self.assertIn(path, look.DIGEST_PATHS)
+                    self.assertEqual(got[field], DIGEST_A)
+                    look.assert_digest_path(path)
+
+    def test_the_demo_edge_counts_site_blocks_and_the_federation_refusal(self) -> None:
+        got = _fields("delivery")
+        self.assertEqual(got["demo_edge_status"], "ok")
+        self.assertEqual(got["demo_edge_site_blocks"], "2", "a global block and a snippet are not")
+        self.assertEqual(got["demo_edge_federation_matchers"], "2")
+        self.assertEqual(got["demo_edge_federation_matchers_complete"], "2")
+        self.assertEqual(got["demo_edge_federation_refusals"], "2")
+        self.assertEqual(got["demo_edge_federation_other_lines"], "0")
+        text = _look("delivery")
+        for plant in (TENANT, BLOB, IP, LOGIN):
+            self.assertNotIn(plant, text)
+
+    def test_a_demo_edge_that_routes_a_federation_path_is_counted_not_hidden(self) -> None:
+        route = "\thandle /.well-known/WebFinger* {\n\t\treverse_proxy x\n\t}\n"
+        leaky = EDGE_FILE.replace("\theader {", route + "\theader {")
+        leaky = leaky.replace(" /.well-known/nodeinfo*", "", 1)
+
+        class Files(HostileFiles):
+            def fact(self, name: str) -> look.Raw:
+                return look.Raw(0, ("ok", leaky)) if name == "demo-edge" else super().fact(name)
+
+        got = _fields("delivery", Files())
+        self.assertEqual(got["demo_edge_federation_matchers"], "2")
+        self.assertEqual(got["demo_edge_federation_matchers_complete"], "1")
+        self.assertEqual(got["demo_edge_federation_other_lines"], "1")
+        self.assertNotIn("reverse_proxy", _look("delivery", Files()))
+
+    def test_a_demo_edge_candidate_that_is_absent_is_only_a_word(self) -> None:
+        class Files(HostileFiles):
+            def fact(self, name: str) -> look.Raw:
+                return look.Raw(0, ("absent", "")) if name == "demo-edge" else super().fact(name)
+
+        got = _fields("delivery", Files())
+        self.assertEqual(got["demo_edge_status"], "absent")
+        self.assertNotIn("demo_edge_site_blocks", got)
+
+    def test_the_egress_units_are_in_the_unit_checks(self) -> None:
+        for unit in (
+            "branchleft-demo-egress.service",
+            "branchleft-demo-egress-revert.timer",
+            "branchleft-host-egress.service",
+            "branchleft-host-egress.timer",
+        ):
+            self.assertIn(unit, look.UNITS)
+            self.assertRegex(unit, look.UNIT_NAME)
+
+    def test_the_broker_sandbox_is_counts_and_two_facts_never_a_path(self) -> None:
+        got = _fields("unit-status")
+        self.assertEqual(got["broker_sandbox_protect_system"], "strict")
+        self.assertEqual(got["broker_sandbox_rw_paths"], "5")
+        self.assertEqual(got["broker_sandbox_ro_paths"], "3")
+        self.assertEqual(got["broker_sandbox_rw_docker_volumes"], "true")
+        self.assertEqual(got["broker_sandbox_rw_run_branchleft"], "true")
+        self.assertEqual(got["broker_sandbox_need_daemon_reload"], "false")
+        for plant in PLANTS:
+            self.assertNotIn(plant, _look("unit-status"))
+
+    def test_a_sandbox_without_the_two_paths_says_false_and_a_marked_path_still_counts(
+        self,
+    ) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if look.SANDBOX_PROPERTY_FLAG in argv:
+                return 0, (
+                    "ProtectSystem=full\nReadWritePaths=-/run/branchleft /opt/branchleft\n"
+                    "ReadOnlyPaths=\nNeedDaemonReload=yes\n"
+                )
+            return hostile_runner(argv, timeout)
+
+        got = _fields("unit-status", runner=runner)
+        self.assertEqual(got["broker_sandbox_protect_system"], "full")
+        self.assertEqual(got["broker_sandbox_rw_docker_volumes"], "false")
+        self.assertEqual(got["broker_sandbox_rw_run_branchleft"], "true")
+        self.assertEqual(got["broker_sandbox_ro_paths"], "0")
+        self.assertEqual(got["broker_sandbox_need_daemon_reload"], "true")
+
+    def test_a_host_without_the_broker_unit_prints_zeros_and_falses_and_the_load_state(
+        self,
+    ) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if look.SANDBOX_PROPERTY_FLAG in argv:
+                return 0, ""
+            return hostile_runner(argv, timeout)
+
+        got = _fields("unit-status", runner=runner)
+        self.assertEqual(got["broker_sandbox_rw_paths"], "0")
+        self.assertEqual(got["broker_sandbox_rw_docker_volumes"], "false")
+        self.assertEqual(got["broker_sandbox_protect_system"], "other")
+
+    def test_the_docker_server_major_is_a_number_and_the_rest_of_the_version_is_not_printed(
+        self,
+    ) -> None:
+        got = _fields("containers")
+        self.assertEqual(got["docker_server_major"], "27")
+        self.assertNotIn(TENANT, _look("containers"))
+
+    def test_a_docker_that_fails_or_prints_text_has_no_major(self) -> None:
+        def failing(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1] == "version":
+                return 1, f"Cannot connect to the Docker daemon at {IP}\n"
+            return hostile_runner(argv, timeout)
+
+        got = _fields("containers", runner=failing)
+        self.assertNotIn("docker_server_major", got)
+        self.assertEqual(got["docker_server_exit"], "1")
+
+        def garbled(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1] == "version":
+                return 0, f"{TENANT}\n"
+            return hostile_runner(argv, timeout)
+
+        self.assertNotIn("docker_server_major", _fields("containers", runner=garbled))
+
+    def test_each_image_row_has_its_revision_label_or_none(self) -> None:
+        got = _fields("image-digests")
+        self.assertEqual(got["image_1_revision"], REVISION)
+        self.assertEqual(got["image_2_revision"], REVISION, "same id, same label")
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1:3] == ("image", "inspect"):
+                return 0, f"<no value> {TENANT} {IP}\n"
+            return hostile_runner(argv, timeout)
+
+        got = _fields("image-digests", runner=runner)
+        self.assertEqual(got["image_1_revision"], "none")
+        for plant in PLANTS:
+            self.assertNotIn(plant, _look("image-digests", runner=runner))
+
+    def test_an_image_is_inspected_once_by_the_id_the_listing_gave_with_the_fixed_format(
+        self,
+    ) -> None:
+        recorder = Recorder()
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            recorder(argv, timeout)
+            return hostile_runner(argv, timeout)
+
+        _look("image-digests", runner=runner)
+        inspects = [call for call in recorder.calls if call[1:3] == ("image", "inspect")]
+        self.assertEqual(
+            inspects,
+            [(look.DOCKER, "image", "inspect", "--format", look.IMAGE_REVISION_FORMAT, IMAGE_ID)],
+        )
+        self.assertNotIn("Env", look.IMAGE_REVISION_FORMAT)
+        self.assertEqual(look.IMAGE_REVISION_FORMAT.count("index"), 1)
+
+    def test_the_lock_directory_shows_whether_every_lock_file_is_private_to_root(self) -> None:
+        got = _fields("etc-branchleft")
+        self.assertEqual(got["run_branchleft_state"], "present")
+        self.assertEqual(got["run_branchleft_files"], "3")
+        self.assertEqual(got["run_branchleft_root_only"], "false")
+        self.assertEqual(got["run_branchleft_files_not_private"], "2")
+
+        class Private(HostileFiles):
+            def names(self, directory: str) -> look.Raw:
+                if directory == "/run/branchleft":
+                    return look.Raw(0, ("file 0600 0 0", "file 0600 0 0"))
+                return super().names(directory)
+
+        got = _fields("etc-branchleft", Private())
+        self.assertEqual(got["run_branchleft_root_only"], "true")
+        self.assertEqual(got["run_branchleft_files_not_private"], "0")
+
+    def test_the_counter_volume_and_file_owners_are_numbers_and_never_a_path(self) -> None:
+        got = _fields("etc-branchleft")
+        self.assertEqual(got["counter_volume_kind"], "dir")
+        self.assertEqual(got["counter_volume_mode"], "0755")
+        self.assertEqual(got["counter_volume_owner_uid"], "1000")
+        self.assertEqual(got["counter_volume_owner_gid"], "1000")
+        self.assertEqual(got["counter_file_kind"], "file")
+        self.assertEqual(got["counter_file_owner_uid"], "1000")
+        self.assertEqual(got["run_branchleft_dir_owner_uid"], "0")
+
+    def test_a_missing_counter_file_is_absent_with_no_owner(self) -> None:
+        class Files(HostileFiles):
+            def fact(self, name: str) -> look.Raw:
+                if name != "owners":
+                    return super().fact(name)
+                return look.Raw(0, (OWNER_LINES[0], "absent none none none none", OWNER_LINES[2]))
+
+        got = _fields("etc-branchleft", Files())
+        self.assertEqual(got["counter_file_state"], "absent")
+        self.assertEqual(got["counter_file_owner_uid"], "none")
+        self.assertEqual(got["counter_file_mode"], "none")
+
+    def test_the_default_route_and_the_resolver_are_counts_and_kinds_never_addresses(self) -> None:
+        got = _fields("listeners")
+        self.assertEqual(got["default_route_v4_status"], "ok")
+        self.assertEqual(got["default_route_v4_count"], "1", "the subnet route is not a default")
+        self.assertEqual(got["default_route_v4_1_gateway"], "private")
+        self.assertEqual(got["default_route_v4_1_metric"], "100")
+        self.assertEqual(got["default_route_v6_count"], "1", "a reject route is not one")
+        self.assertEqual(got["resolver_nameservers"], "2")
+        self.assertEqual(got["resolver_nameservers_private"], "1")
+        self.assertEqual(got["resolver_nameservers_public"], "1")
+        self.assertEqual(got["resolver_nameservers_loopback"], "0")
+        text = _look("listeners")
+        for needle in ("10.0.0", "8.8.8.8", TENANT, "0100000A"):
+            self.assertNotIn(needle, text)
+
+    def test_a_public_gateway_an_onlink_one_and_a_down_route_are_told_apart(self) -> None:
+        public = "eth0\t00000000\t08080808\t0003\t0\t0\t50\t00000000\t0\t0\t0\n"
+        onlink = "eth1\t00000000\t00000000\t0001\t0\t0\t200\t00000000\t0\t0\t0\n"
+        down = "eth2\t00000000\t0100000A\t0002\t0\t0\t300\t00000000\t0\t0\t0\n"
+        header = ROUTE_V4.splitlines()[0] + "\n"
+
+        class Files(HostileFiles):
+            def fact(self, name: str) -> look.Raw:
+                if name == "routes":
+                    return look.Raw(0, ("ok", header + public + onlink + down, "absent", ""))
+                if name == "resolver":
+                    lines = "nameserver 127.0.0.53\nnameserver fe80::1%eth0\nnameserver ::1\n"
+                    lines += "nameserver x\n"
+                    return look.Raw(0, ("ok", lines))
+                return super().fact(name)
+
+        got = _fields("listeners", Files())
+        self.assertEqual(got["default_route_v4_count"], "2")
+        self.assertEqual(got["default_route_v4_1_gateway"], "public")
+        self.assertEqual(got["default_route_v4_2_gateway"], "onlink")
+        self.assertEqual(got["default_route_v6_status"], "absent")
+        self.assertNotIn("default_route_v6_count", got)
+        self.assertEqual(got["resolver_nameservers"], "4")
+        self.assertEqual(got["resolver_nameservers_loopback"], "2")
+        self.assertEqual(got["resolver_nameservers_other"], "2")
+
+    def test_a_host_with_no_default_route_says_zero(self) -> None:
+        class Files(HostileFiles):
+            def fact(self, name: str) -> look.Raw:
+                if name == "routes":
+                    return look.Raw(0, ("ok", ROUTE_V4.splitlines()[0] + "\n", "ok", ""))
+                if name == "resolver":
+                    return look.Raw(0, ("unreadable", ""))
+                return super().fact(name)
+
+        got = _fields("listeners", Files())
+        self.assertEqual(got["default_route_v4_count"], "0")
+        self.assertNotIn("default_route_v4_1_gateway", got)
+        self.assertEqual(got["default_route_v6_count"], "0")
+        self.assertEqual(got["resolver_status"], "unreadable")
+        self.assertNotIn("resolver_nameservers", got)
+
+
+class NamedReadGuardTests(unittest.TestCase):
+    """The named reads read exactly these files, and a path named like a secret is refused."""
+
+    EXPECTED: dict[str, tuple[str, ...]] = {
+        "tenant-ids": (
+            "/etc/branchleft/provisioning-controller/register.json",
+            "/etc/branchleft/control-plane/provisioning/demos/demos.json",
+            "/var/lib/branchleft/control-plane/provisioning/state.json",
+        ),
+        "demo-edge": ("/var/lib/branchleft/demo-candidates/Caddyfile",),
+        "resolver": ("/etc/resolv.conf",),
+        "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
+        "owners": (
+            "/var/lib/docker/volumes/website_contact-metrics/_data",
+            "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
+            "/run/branchleft",
+        ),
+    }
+
+    def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
+        self.assertEqual(dict(look.FACT_FILES), self.EXPECTED)
+        for paths in look.FACT_FILES.values():
+            for path in paths:
+                with self.subTest(path):
+                    look.assert_fact_path(path)
+
+    def test_the_secret_rule_and_the_digest_directories_are_not_widened(self) -> None:
+        self.assertNotIn("/var/lib/branchleft", look.DIGEST_DIRECTORIES)
+        self.assertNotIn("/etc/branchleft/provisioning-controller", look.DIGEST_DIRECTORIES)
+        self.assertNotIn("/opt/branchleft/demo-host/current", look.DIGEST_DIRECTORIES)
+        self.assertNotIn("/opt/branchleft/demo-host/releases", look.DIGEST_DIRECTORIES)
+        for name in (
+            "secret",
+            "passwd",
+            "token",
+            "credential",
+            "private",
+            "x.env",
+            "x.pem",
+            "x.key",
+        ):
+            self.assertTrue(look.SECRET_FILE_NAME.search(name), name)
+        self.assertIsNone(look.SECRET_FILE_NAME.search("contact-send-failures.count"))
+
+    def test_a_fact_path_that_is_not_clean_or_is_named_like_a_secret_is_refused(self) -> None:
+        for path in (
+            "etc/resolv.conf",
+            "/etc/../etc/shadow",
+            "/etc//resolv.conf",
+            "/etc/resolv.conf/",
+            "/etc/./resolv.conf",
+            "/etc/branchleft/secrets/stripe-key",
+            "/etc/branchleft/broker.env",
+            "/root/.ssh/id_ed25519",
+            "/etc/branchleft/token/register.json",
+            "/etc/ssl/private/site.pem",
+        ):
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_fact_path(path)
+
+    def test_without_the_guard_a_secret_named_file_is_read_with_it_the_table_is_refused(
+        self,
+    ) -> None:
+        path = "/etc/branchleft/secrets/stripe-live-key"
+        poisoned = {**look.FACT_FILES, "resolver": (path,)}
+
+        class Files(look.Files):
+            def __init__(self) -> None:
+                self.read: list[str] = []
+
+            def fact(self, name: str) -> look.Raw:
+                self.read += list(poisoned[name])
+                return look.Raw(0, ("ok", ""))
+
+        red = Files()
+        with (
+            mock.patch.object(look, "FACT_FILES", poisoned),
+            mock.patch.object(look, "CHECKS", {"listeners": (look.Fact("resolver"),)}),
+            mock.patch.object(look, "assert_fact_path", lambda candidate: None),
+        ):
+            look.run_check("listeners", Recorder(), red)
+        self.assertEqual(red.read, [path], "red: with the guard removed the file is read")
+        green = Files()
+        with (
+            mock.patch.object(look, "FACT_FILES", poisoned),
+            mock.patch.object(look, "CHECKS", {"listeners": (look.Fact("resolver"),)}),
+            self.assertRaises(look.NotReadOnly),
+        ):
+            look.run_check("listeners", Recorder(), green)
+        self.assertEqual(green.read, [], "green: the file was never read")
+
+    def test_a_check_that_names_a_read_outside_the_list_runs_nothing(self) -> None:
+        recorder = Recorder()
+        poisoned = {
+            "listeners": (look.Run((look.SS, "-H", "-l", "-t", "-n")), look.Fact("shadow")),
+        }
+        with mock.patch.object(look, "CHECKS", poisoned), self.assertRaises(look.NotReadOnly):
+            look.run_check("listeners", recorder)
+        self.assertEqual(recorder.calls, [])
+
+
+class RealFactTests(unittest.TestCase):
+    """The real file reads of the named reads, on a temporary directory."""
+
+    def test_a_fact_gives_a_state_word_then_the_text_and_a_link_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            plain = Path(scratch) / "a"
+            plain.write_text("hello")
+            link = Path(scratch) / "b"
+            link.symlink_to(plain)
+            folder = Path(scratch) / "c"
+            folder.mkdir()
+            table = {"tenant-ids": (str(plain), str(link), str(folder))}
+            with mock.patch.dict(look.FACT_FILES, table):
+                raw = look.Files().fact("tenant-ids")
+            self.assertEqual(raw.lines, ("ok", "hello", "not-regular", "", "not-regular", ""))
+            with mock.patch.dict(look.FACT_FILES, {"resolver": (str(link), scratch + "/none")}):
+                followed = look.Files().fact("resolver")
+        self.assertEqual(followed.lines, ("ok", "hello", "absent", ""), "only the resolver follows")
+
+    def test_a_file_over_the_size_limit_is_a_word_and_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            big = Path(scratch) / "big"
+            big.write_text("x" * 20)
+            with (
+                mock.patch.object(look, "FILE_LIMIT", 10),
+                mock.patch.dict(look.FACT_FILES, {"demo-edge": (str(big),)}),
+            ):
+                raw = look.Files().fact("demo-edge")
+        self.assertEqual(raw.lines, ("too-large", ""))
+
+    def test_owners_is_kind_mode_and_numbers_by_lstat_and_never_opens_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch) / "d"
+            folder.mkdir()
+            folder.chmod(0o750)
+            plain = Path(scratch) / "f"
+            plain.write_text("x")
+            plain.chmod(0o640)
+            gone = str(Path(scratch) / "none")
+            with mock.patch.dict(look.FACT_FILES, {"owners": (str(folder), str(plain), gone)}):
+                raw = look.Files().fact("owners")
+        owner = f"{os.getuid()} {os.getgid()}"
+        self.assertEqual(raw.lines[0], f"present dir 0750 {owner}")
+        self.assertEqual(raw.lines[1], f"present file 0640 {owner}")
+        self.assertEqual(raw.lines[2], "absent none none none none")
+
+
+class NewFieldSabotageTests(unittest.TestCase):
+    """Red then green: a field removed from the output is named by the presence test."""
+
+    def test_removing_any_new_field_makes_the_presence_test_red_and_restoring_it_green(
+        self,
+    ) -> None:
+        real_put = look.Out.put
+        for check, names in NEW_FIELDS.items():
+            self.assertEqual(_missing(check), [], f"green: {check}")
+            for name in names:
+
+                def dropping(self: look.Out, field: str, value: object, drop: str = name) -> None:
+                    if field != drop:
+                        real_put(self, field, value)
+
+                with (
+                    self.subTest(check=check, field=name),
+                    mock.patch.object(look.Out, "put", dropping),
+                ):
+                    self.assertEqual(_missing(check), [name], "red: the removed field is named")
+
+    def test_a_new_formatter_that_prints_raw_text_is_stopped_by_the_schema(self) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for raw in results:
+                for line in raw.lines:
+                    out.put("resolver_nameservers", line)
+                    out.put("tenant_ids_match", line)
+                    out.put("docker_server_major", line)
+                    out.put("image_1_revision", line)
+
+        for check in ("listeners", "controller-pass", "containers", "image-digests"):
+            with self.subTest(check), mock.patch.dict(look.FORMATTERS, {check: leaky}):
+                text = _look(check)
+            for plant in (TENANT, IP, LOGIN, BLOB, "demo-tenant"):
+                self.assertNotIn(plant, text)
+
+    def test_garbage_in_every_named_read_prints_only_allowed_fields(self) -> None:
+        class Garbage(HostileFiles):
+            def fact(self, name: str) -> look.Raw:
+                junk = f"{TENANT} {IP} {SECRET_PATH}\x00\n{{{{ ]["
+                counts = {"tenant-ids": 6, "demo-edge": 2, "routes": 4, "resolver": 2, "owners": 3}
+                return look.Raw(
+                    0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
+                )
+
+        for check in ("controller-pass", "delivery", "listeners", "etc-branchleft"):
+            with self.subTest(check):
+                text = _look(check, Garbage())
+                for plant in PLANTS:
+                    self.assertNotIn(plant, text)
 
 
 if __name__ == "__main__":

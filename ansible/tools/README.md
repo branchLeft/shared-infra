@@ -354,7 +354,7 @@ world-readable because this repository is public, so it holds fixed fields and n
 each may print. It is the
 program on the host and the list the workflow's two menus must equal (a test holds them equal).
 
-**What a step is.** One of five typed kinds: a command as an argument list (`systemctl is-active` and
+**What a step is.** One of seven typed kinds (the last two are described under "Named reads"): a command as an argument list (`systemctl is-active` and
 `show` of named properties of named units, `docker ps` and `docker image ls`, `journalctl -u UNIT -n
 N` or `-t IDENT -n N` bounded to 500 lines, `ss -ltn`), a per-container `docker inspect` with one
 fixed format that reads image id, state, health, restarts and start time and never the environment,
@@ -398,6 +398,35 @@ gated apply renders: `sha256_db_bounded_snapshot` and `sha256_db_rewrite_media_l
 one of `DIGEST_DIRECTORIES` and must not be named like a secret (`SECRET_FILE_NAME`), checked by
 `assert_digest_path` on every digest step; a path outside both stops the check before any file is
 opened. Adding a file is a row in `DIGEST_FIELDS`, and a directory is a row in `DIGEST_DIRECTORIES`.
+
+**Named reads.** Two step kinds read a fixed thing and print only counts, booleans and closed words.
+`EachImage` runs `docker image inspect` of each image the listing names, with the one format that reads
+the `org.opencontainers.image.revision` label (a 40-digit commit or `none`; never the environment or
+another label). `Fact(name)` reads the files `FACT_FILES` lists for that name, one exact path each
+(never a directory or a pattern), and `assert_fact_path` refuses a path that is not clean and absolute
+or has any component named like a secret (`SECRET_FILE_NAME`). The guard is not widened: a file is
+added by naming its exact path in `FACT_FILES`, and `test_host_look.py` pins the whole table. The text
+of a file read this way is parsed in memory and never printed, and a link is not read (the resolver
+file is the one exception: it is a link to the resolver's stub on most hosts, and is read only).
+
+Which check shows which field, with no new check name (the workflow's menu is unchanged):
+
+| Check                      | Fields added                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `controller-pass` (ops1)   | `tenant_ids_*`: whether the controller's register and the API's demo register carry the same tenant ids (`tenant_ids_match`, `_both`, `_controller_only`, `_demo_only`, the entry counts and `tenant_ids_controller_demo_slot_entries`), never an id. `essentials_requests_*` and `essentials_pending_demo_tenant` / `_other_tenant`: the API's pending Essentials requests, by whether the tenant is in the demo register.  |
+| `delivery`, `files-sha256` | `sha256_db_extract_tenant_binlog` (db1), `sha256_demo_slot_wrapper`, `sha256_demo_go_live`, `sha256_demo_render_site` (demo1; the last two are read through the `current` link of the release directory).                                                                                                                                                                                                                    |
+| `delivery` (demo1)         | `demo_edge_*`: the staged candidate of the demo edge's site file, as the count of its site blocks, of its federation refusal matchers (one per slot) and of those that name exactly the ActivityPub, WebFinger and NodeInfo paths, of the handlers that answer 404 for them, and of any other line that names one of the paths (`demo_edge_federation_other_lines`, which is 0 when nothing could serve one).                |
+| `units`, `unit-status`     | The demo egress unit and its dead-man revert timer, and the host-egress service and timer, join `UNITS` like the others (active, since, restarts). The revert timer is a transient unit: `inactive` is no apply waiting to be confirmed.                                                                                                                                                                                     |
+| `unit-status`              | `broker_sandbox_*`: the broker unit's loaded sandbox, as `systemctl show` of four properties: `protect_system`, the counts of writable and read-only paths, whether `/var/lib/docker/volumes` and `/run/branchleft` are writable, and whether systemd needs a reload. It is the loaded unit, not the running process's namespace: compare it with the broker's `since` time.                                                 |
+| `containers`               | `docker_server_major`: the Docker server's major version number.                                                                                                                                                                                                                                                                                                                                                             |
+| `image-digests`            | `image_N_revision`: the revision label of the Nth listed image, or `none`.                                                                                                                                                                                                                                                                                                                                                   |
+| `etc-branchleft`           | `run_branchleft_*`: the slot wrapper's lock directory as a listing, with `run_branchleft_files_not_private` (lock files that are not root-owned and closed to group and others). `counter_volume_*`, `counter_file_*` and `run_branchleft_dir_*`: kind, mode, owner uid and group gid of the website's counter volume directory and its counter file (app1) and of the lock directory, by `lstat`; the file is never opened. |
+| `listeners`                | `default_route_v4_*` and `default_route_v6_count`: how many default routes the kernel holds and the kind of each IPv4 gateway (`onlink`, `private`, `public`, `loopback`, `link-local`, `other`) and its metric; `resolver_nameservers_*`: the resolver file's nameservers counted by kind of address. No address is printed.                                                                                                |
+
+Not shown by any field, by design: a tenant's active theme (it is a row in the tenant's database, which
+no read-only look opens), the report of the demo host's secret-holder scan (the scan runs inside a
+gated apply and keeps no report file; the look cannot rerun it, because it reads file content for
+secrets), and a growing or killed process's behaviour.
 
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
 look account can run nothing else as root, and the program accepts one check name and nothing else
