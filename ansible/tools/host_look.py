@@ -59,6 +59,9 @@ CHECK_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 UNIT_NAME: Final = re.compile(r"[a-z][a-z0-9_.-]{0,62}\.(service|timer|path|socket)\Z")
 IDENT_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
 CONTAINER_NAME: Final = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z")
+# A named volume's name and a volume's destination in its container, as the inspect format prints.
+VOLUME_NAME: Final = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}"
+VOLUME_DEST: Final = r"/[A-Za-z0-9_./-]{0,255}"
 
 # The units a look may name. A unit a host does not have prints "inactive" or "no entries".
 UNITS: Final[tuple[str, ...]] = (
@@ -133,12 +136,14 @@ TAIL_PATHS: Final[Mapping[str, int]] = {
     "/var/log/pull-trigger/pull-trigger.log": 5,
 }
 
-# The only `docker inspect --format` texts. None reads `.Config.Env`, a mount, a label, a container
-# name or an image name: the image is its id (a digest).
+# The only `docker inspect --format` texts. None reads `.Config.Env`, a label, a container name or
+# an image name: the image is its id (a digest). Of the mounts it reads only a volume's name and its
+# destination in the container, never a source path, driver or option.
 INSPECT_FORMAT: Final = (
     "id={{.Image}} state={{.State.Status}} "
     "health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} "
     "restarts={{.RestartCount}} started={{.State.StartedAt}}"
+    '{{range .Mounts}}{{if eq .Type "volume"}} volume={{.Name}} dest={{.Destination}}{{end}}{{end}}'
 )
 INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
 PS_FORMAT: Final = "{{.Names}}\t{{.Image}}\t{{.Status}}"
@@ -612,6 +617,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "container_#_restarts": _INT,
             "container_#_started": _TS,
             "container_#_image_id": _SHA256,
+            "container_#_volumes": _INT,
+            "container_#_volume_#_name": re.compile(VOLUME_NAME),
+            "container_#_volume_#_dest": re.compile(VOLUME_DEST),
         }
     ),
     "image-digests": _schema(
@@ -877,8 +885,10 @@ _SSH_FAILED: Final = re.compile(
 _SYSTEMD_STAMP: Final = re.compile(r"\w{3} (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) (?:UTC|GMT)\Z")
 _RFC3339: Final = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z\Z")
 _INSPECT_LINE: Final = re.compile(
-    r"id=(sha256:[0-9a-f]{64}) state=([a-z]+) health=([a-z]+) restarts=(\d+) started=(\S+)\Z"
+    r"id=(sha256:[0-9a-f]{64}) state=([a-z]+) health=([a-z]+) restarts=(\d+) started=(\S+)"
+    rf"((?: volume={VOLUME_NAME} dest={VOLUME_DEST})*)\Z"
 )
+_VOLUME: Final = re.compile(rf" volume=({VOLUME_NAME}) dest=({VOLUME_DEST})")
 _SHA_ID: Final = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _COMMIT_ID: Final = re.compile(r"[0-9a-f]{40}\Z")
 _LOG_FIELD: Final = re.compile(r"(\w+)=(\S+)")
@@ -1042,7 +1052,8 @@ def fmt_containers(out: Out, results: Sequence[Raw]) -> None:
 
 
 def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
-    """Per container, by position: image id, state, health, restart count, start time."""
+    """Per container, by position: image id, state, health, restart count, start time, and its
+    named volumes (name and destination in the container)."""
     (inspected,) = results
     _exit(out, "containers_exit", inspected)
     if inspected.code != 0:
@@ -1054,8 +1065,9 @@ def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     out.put("containers_omitted", max(0, len(good) - MAX_ITEMS))
     unhealthy = 0
     for index, match in enumerate(good, start=1):
-        image_id, state, health, restarts, started = match.groups()
+        image_id, state, health, restarts, started, mounts = match.groups()
         stamp = _RFC3339.fullmatch(started)
+        volumes = _VOLUME.findall(mounts)
         unhealthy += health == "unhealthy"
         if index <= MAX_ITEMS:
             out.put(f"container_{index}_image_id", image_id)
@@ -1063,6 +1075,10 @@ def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
             out.put(f"container_{index}_health", _pick(health, CONTAINER_HEALTH, OTHER))
             out.put(f"container_{index}_restarts", restarts)
             out.put(f"container_{index}_started", f"{stamp[1]}Z" if stamp else "none")
+            out.put(f"container_{index}_volumes", len(volumes))
+            for number, (name, dest) in enumerate(volumes, start=1):
+                out.put(f"container_{index}_volume_{number}_name", name)
+                out.put(f"container_{index}_volume_{number}_dest", dest)
     out.put("containers_unhealthy", unhealthy)
 
 
