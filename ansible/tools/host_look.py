@@ -159,6 +159,52 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/etc/systemd/system/branchleft-health-router@.service": "unit_file_health_router",
 }
 DIGEST_PATHS: Final[tuple[str, ...]] = tuple(DIGEST_FIELDS)
+# The export code the export_bundler role ships to app1 and demo1: the bundler's package.json, its
+# COMMIT, its compiled files under dist/ and the export entry program (demo1 only, where the
+# controller key is seeded; absent elsewhere). Printed by the files-sha256 check under
+# `sha256_<name>`. A test holds this table equal to the role's own list less `EXPORT_NOT_DIGESTED`
+# (test_host_look.py). Each path is held to `assert_digest_path` like every other digest path.
+EXPORT_DIGEST_FIELDS: Final[Mapping[str, str]] = {
+    "/root/export-bundler/package.json": "export_bundler_package_json",
+    "/root/export-bundler/COMMIT": "export_bundler_commit",
+    "/usr/local/sbin/branchleft-export-entry": "export_entry_program",
+    "/root/export-bundler/dist/ageEncryption.js": "export_bundler_age_encryption",
+    "/root/export-bundler/dist/archive.js": "export_bundler_archive",
+    "/root/export-bundler/dist/auditLog.js": "export_bundler_audit_log",
+    "/root/export-bundler/dist/bundleReader.js": "export_bundler_bundle_reader",
+    "/root/export-bundler/dist/cleanup.js": "export_bundler_cleanup",
+    "/root/export-bundler/dist/cli.js": "export_bundler_cli",
+    "/root/export-bundler/dist/colourIsolation.js": "export_bundler_colour_isolation",
+    "/root/export-bundler/dist/containerRunner.js": "export_bundler_container_runner",
+    "/root/export-bundler/dist/drainFlag.js": "export_bundler_drain_flag",
+    "/root/export-bundler/dist/drainFlagStore.js": "export_bundler_drain_flag_store",
+    "/root/export-bundler/dist/drainGate.js": "export_bundler_drain_gate",
+    "/root/export-bundler/dist/entryNames.js": "export_bundler_entry_names",
+    "/root/export-bundler/dist/envFile.js": "export_bundler_env_file",
+    "/root/export-bundler/dist/exportRunner.js": "export_bundler_export_runner",
+    "/root/export-bundler/dist/extensions.js": "export_bundler_extensions",
+    "/root/export-bundler/dist/ghostExportClient.js": "export_bundler_ghost_export_client",
+    "/root/export-bundler/dist/ghostProbe.js": "export_bundler_ghost_probe",
+    "/root/export-bundler/dist/manifest.js": "export_bundler_manifest",
+    "/root/export-bundler/dist/mediaManifest.js": "export_bundler_media_manifest",
+    "/root/export-bundler/dist/mediaSource.js": "export_bundler_media_source",
+    "/root/export-bundler/dist/mediaTree.js": "export_bundler_media_tree",
+    "/root/export-bundler/dist/promotionImport.js": "export_bundler_promotion_import",
+    "/root/export-bundler/dist/promotionRewrite.js": "export_bundler_promotion_rewrite",
+    "/root/export-bundler/dist/scratchDatabase.js": "export_bundler_scratch_database",
+    "/root/export-bundler/dist/supportAccountProbe.js": "export_bundler_support_account_probe",
+    "/root/export-bundler/dist/supportGrant.js": "export_bundler_support_grant",
+    "/root/export-bundler/dist/tenantConfig.js": "export_bundler_tenant_config",
+}
+EXPORT_DIGEST_PATHS: Final[tuple[str, ...]] = tuple(EXPORT_DIGEST_FIELDS)
+# The one file the role ships that is not digested: its name trips `SECRET_FILE_NAME` (`token`), and
+# the guard is neither widened nor exempted for it. The bundler's COMMIT and the other compiled
+# files still show which release runs. A test holds this file out of the table and the guard
+# refusing it.
+EXPORT_NOT_DIGESTED: Final[frozenset[str]] = frozenset(
+    {"/root/export-bundler/dist/operatorToken.js"}
+)
+_ALL_DIGEST_FIELDS: Final[Mapping[str, str]] = {**DIGEST_FIELDS, **EXPORT_DIGEST_FIELDS}
 # Named JSON documents this program may read, for their mode, owner and a few fixed facts. The
 # demo register lists each demo's tenant id, so only a SHA-256 of that id is ever printed; the
 # pending-request store is counted by state. Neither is printed raw.
@@ -178,6 +224,10 @@ DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
         "/etc/systemd/system",
         "/opt/branchleft/db/provision",
         "/opt/branchleft/website",
+        # The export_bundler role's two fixed directories (`EXPORT_DIGEST_FIELDS`). Not a tree: the
+        # state directory next to them, and any other path under /root, stay refused.
+        "/root/export-bundler",
+        "/root/export-bundler/dist",
     }
 )
 SECRET_FILE_NAME: Final = re.compile(
@@ -395,7 +445,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # Digest and id of each image, and the revision label each carries.
     "image-digests": (Run(IMAGE_LS_ARGV), EachImage(IMAGE_REVISION_FORMAT)),
     "files-sha256": (
-        *(Digest(path) for path in DIGEST_PATHS),
+        *(Digest(path) for path in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)),
         *(Document(path) for path in DOCUMENT_PATHS),
     ),
     "etc-branchleft": (*(Names(directory) for directory in LIST_DIRECTORIES), Fact("owners")),
@@ -473,7 +523,7 @@ def assert_read_only(step: Step) -> None:
         if step.path not in TAIL_PATHS:
             raise NotReadOnly("tail-path-not-allowed")
     elif isinstance(step, Digest):
-        if step.path not in DIGEST_PATHS:
+        if step.path not in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS):
             raise NotReadOnly("digest-path-not-allowed")
         assert_digest_path(step.path)
     elif isinstance(step, Names):
@@ -793,6 +843,7 @@ def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
 
 
 _DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in DIGEST_FIELDS.values()}
+_EXPORT_DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in EXPORT_DIGEST_FIELDS.values()}
 _OWNER_PREFIXES: Final = ("counter_volume", "counter_file", "run_branchleft_dir")
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},
@@ -974,7 +1025,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "images_revision_exit": _INT,
         }
     ),
-    "files-sha256": _schema(_DIGEST_SCHEMA, _DOCUMENT_SCHEMA),
+    "files-sha256": _schema(_DIGEST_SCHEMA, _EXPORT_DIGEST_SCHEMA, _DOCUMENT_SCHEMA),
     "etc-branchleft": _schema(
         _dir_schema("etc_branchleft"),
         _dir_schema("secrets_dir"),
@@ -1488,7 +1539,7 @@ def _digest_value(raw: Raw) -> str:
 
 def _put_digests(out: Out, results: Sequence[Raw], paths: Sequence[str]) -> None:
     for path, raw in zip(paths, results, strict=True):
-        out.put(f"sha256_{DIGEST_FIELDS[path]}", _digest_value(raw))
+        out.put(f"sha256_{_ALL_DIGEST_FIELDS[path]}", _digest_value(raw))
 
 
 def _commit(raw: Raw) -> str:
@@ -1718,9 +1769,11 @@ def _pending_store(out: Out, raw: Raw) -> None:
 
 
 def fmt_files_sha256(out: Out, results: Sequence[Raw]) -> None:
-    """The digest of each delivered file, under a fixed field name; then the two documents."""
-    digests, (demo, pending) = results[: len(DIGEST_PATHS)], results[len(DIGEST_PATHS) :]
-    _put_digests(out, digests, DIGEST_PATHS)
+    """The digest of each delivered file and each export-bundler file, under a fixed field name;
+    then the two documents."""
+    digest_paths = (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)
+    digests, (demo, pending) = results[: len(digest_paths)], results[len(digest_paths) :]
+    _put_digests(out, digests, digest_paths)
     _demo_register(out, demo)
     _pending_store(out, pending)
 

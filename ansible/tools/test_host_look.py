@@ -322,6 +322,10 @@ SECRET_DIGEST_PATHS = (
     "/opt/branchleft/db/provision/backup-token.py",
     "/opt/branchleft/website/compose.yml/",
     "/root/.ssh/id_ed25519",
+    "/root/export-bundler/dist/operatorToken.js",
+    "/root/export-bundler/.env",
+    "/root/export-bundler-state/out/anything",
+    "/root/export-bundler/dist/../../.ssh/id_ed25519",
     "/opt/branchleft/demo-host/current/demo-host/provision/operator_token.py",
     "/opt/branchleft/demo-host/current/demo-host/provision/../../../../../etc/shadow",
     "/opt/branchleft/demo-host/current/demo-host/.env",
@@ -830,8 +834,9 @@ class FieldTests(unittest.TestCase):
     def test_files_sha256_has_one_named_field_per_delivered_file(self) -> None:
         got = self.fields("files-sha256")
         digests = {name: value for name, value in got.items() if name.startswith("sha256_")}
-        self.assertEqual(len(digests), len(look.DIGEST_FIELDS))
+        self.assertEqual(len(digests), len(look.DIGEST_FIELDS) + len(look.EXPORT_DIGEST_FIELDS))
         self.assertEqual(got["sha256_sudoers_ansible_ci"], DIGEST_A)
+        self.assertEqual(got["sha256_export_bundler_cli"], DIGEST_A)
         self.assertEqual(got["sha256_db_dump_nightly"], DIGEST_A)
 
     def test_the_demo_register_gives_mode_owner_and_a_digest_of_each_id_never_the_id(self) -> None:
@@ -1303,6 +1308,59 @@ class WorkflowTests(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit(self) -> None:
         for uses in re.findall(r"uses:\s*(\S+)", self.text):
             self.assertRegex(uses, r"@[0-9a-f]{40}\Z")
+
+
+class ExportDigestTests(unittest.TestCase):
+    """The files-sha256 check prints the export bundler's files as the role ships them, only those.
+
+    The table in host_look.py is the one place the program names them (it cannot read the role at
+    run time), so a test holds it equal to the role's own lists. A file the role ships and the table
+    lacks is a file no look can show; a table entry the role does not ship is a look of nothing.
+    """
+
+    @staticmethod
+    def _yaml(path: str) -> dict[str, object]:
+        document = yaml.safe_load((ROOT / "ansible/roles/export_bundler" / path).read_text("utf-8"))
+        return document if isinstance(document, dict) else {}
+
+    def test_table_is_the_role_release_list_plus_commit_and_entry_program(self) -> None:
+        defaults = self._yaml("defaults/main.yml")
+        vars_ = self._yaml("vars/main.yml")
+        bundler = str(defaults["export_bundler_dir"])
+        release = defaults["export_bundler_release_files"]
+        if not isinstance(release, list):
+            self.fail("the role's release files are not a list")
+        expected = {f"{bundler}/{entry['path']}" for entry in release}
+        expected.add(f"{bundler}/COMMIT")
+        expected.add(str(vars_["export_bundler_entry_program_path"]))
+        self.assertEqual(set(look.EXPORT_DIGEST_FIELDS), expected - look.EXPORT_NOT_DIGESTED)
+        self.assertEqual(len(look.EXPORT_DIGEST_FIELDS), 30)
+
+    def test_the_one_file_left_out_is_the_one_the_guard_refuses_by_name(self) -> None:
+        for path in look.EXPORT_NOT_DIGESTED:
+            with self.subTest(path):
+                self.assertNotIn(path, look.EXPORT_DIGEST_FIELDS)
+                self.assertTrue(look.SECRET_FILE_NAME.search(path.rpartition("/")[2]))
+                with self.assertRaises(look.NotReadOnly):
+                    look.assert_digest_path(path)
+        for path in look.EXPORT_DIGEST_PATHS:
+            with self.subTest(path):
+                look.assert_digest_path(path)
+
+    def test_field_names_are_unique_and_do_not_collide_with_the_delivery_fields(self) -> None:
+        names = list(look.EXPORT_DIGEST_FIELDS.values())
+        self.assertEqual(len(set(names)), len(names))
+        self.assertFalse(set(names) & set(look.DIGEST_FIELDS.values()))
+
+    def test_the_guard_allows_the_export_files_and_nothing_else(self) -> None:
+        for path in look.EXPORT_DIGEST_PATHS:
+            look.assert_read_only(look.Digest(path))
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Digest("/root/export-bundler-state/out/anything"))
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Digest("/root/export-bundler/dist/unlisted.js"))
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Digest("/root/export-bundler/dist/operatorToken.js"))
 
 
 NEW_DIGESTS = {
