@@ -64,6 +64,9 @@ services:
       - contact-metrics:/var/lib/branchleft/metrics:ro
     mem_limit: 64m
     cpu_shares: 64
+    # The image's HEALTHCHECK probes the app port, which this service does not serve.
+    healthcheck:
+      disable: true
 
 volumes:
   contact-metrics:
