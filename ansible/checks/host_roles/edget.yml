@@ -7,6 +7,7 @@
 # the restricted tunnel that edge1's Prometheus scrapes the tenant node exporters through.
 - host_inputs
 - host_baseline
+- host_look
 - egress_nat
 - ci_jump
 - tenant_scrape_tunnel

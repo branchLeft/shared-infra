@@ -7,6 +7,9 @@
   hosts: all
   gather_facts: false
   vars:
+    # A pulled play always names its host; with no name the role writes no pin, so the cases
+    # that expect a pin name a host that is not the mail host.
+    enrolled_host: molecule-lab
     # Written out here, not read from the role: a role whose list was weakened fails.
     verify_kex_algorithms:
       - mlkem768x25519-sha256

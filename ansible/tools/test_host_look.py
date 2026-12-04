@@ -255,6 +255,96 @@ class SabotageTests(unittest.TestCase):
             client.read_inputs(env)
 
 
+DELIVERED_FILES = {
+    "/opt/branchleft/db/provision/bounded_snapshot.py": "sha256_db_bounded_snapshot",
+    "/opt/branchleft/db/provision/rewrite_media_links.py": "sha256_db_rewrite_media_links",
+    "/opt/branchleft/website/compose.yml": "sha256_website_compose",
+}
+# Paths a digest could be guessed back from, or that no delivery put there. Each must be refused.
+SECRET_DIGEST_PATHS = (
+    "/etc/branchleft/db.env",
+    "/etc/branchleft/secrets/restore-drill-primary-secret-access-key",
+    "/etc/branchleft/website.env",
+    "/opt/branchleft/db/provision/db.env",
+    "/opt/branchleft/db/provision/../../../etc/shadow",
+    "/opt/branchleft/db/provision/backup-token.py",
+    "/opt/branchleft/website/compose.yml/",
+    "/root/.ssh/id_ed25519",
+    "/root/export-bundler/dist/operatorToken.js",
+    "/root/export-bundler/.env",
+    "/root/export-bundler-state/out/anything",
+    "/root/export-bundler/dist/../../.ssh/id_ed25519",
+)
+
+
+class DeliveredFileDigestTests(unittest.TestCase):
+    """The digest of a delivered file lets an agent compare it with the file on `main`."""
+
+    def test_each_delivered_file_has_its_named_digest_field_in_both_checks(self) -> None:
+        for check in ("files-sha256", "delivery"):
+            with self.subTest(check):
+                text = look.run_check(check, hostile_runner, HostileFiles())
+                got = dict(allowed_lines(check, text))
+                for path, field in DELIVERED_FILES.items():
+                    self.assertIn(path, look.DIGEST_PATHS)
+                    self.assertEqual(got[field], DIGEST_A)
+
+    def test_a_delivered_file_that_is_absent_says_absent_and_a_path_is_never_printed(self) -> None:
+        class Files(look.Files):
+            def digest(self, path: str) -> look.Raw:
+                if path in DELIVERED_FILES:
+                    return look.Raw(0, ("absent",))
+                return look.Raw(0, (path,))
+
+        got = dict(
+            allowed_lines("files-sha256", look.run_check("files-sha256", hostile_runner, Files()))
+        )
+        for field in DELIVERED_FILES.values():
+            self.assertEqual(got[field], "absent")
+        self.assertEqual(got["sha256_pull_trigger"], "unreadable", "a path is not a digest")
+        self.assertNotIn("/", "".join(got.values()))
+
+    def test_every_digest_path_is_a_delivered_program_or_config_never_a_secret(self) -> None:
+        look.validate_table()
+        for path in look.DIGEST_PATHS:
+            with self.subTest(path):
+                look.assert_digest_path(path)
+
+    def test_without_the_guard_a_secret_path_is_digested_with_it_the_table_is_refused(self) -> None:
+        for path in SECRET_DIGEST_PATHS:
+            with self.subTest(path):
+                poisoned = {**look.DIGEST_FIELDS, path: "planted"}
+                recorder = Recorder()
+
+                class Files(look.Files):
+                    def __init__(self) -> None:
+                        self.read: list[str] = []
+
+                    def digest(self, step_path: str) -> look.Raw:
+                        self.read.append(step_path)
+                        return look.Raw(0, (DIGEST_A,))
+
+                red = Files()
+                with (
+                    mock.patch.object(look, "DIGEST_FIELDS", poisoned),
+                    mock.patch.object(look, "DIGEST_PATHS", tuple(poisoned)),
+                    mock.patch.object(look, "CHECKS", {"files-sha256": (look.Digest(path),)}),
+                    mock.patch.object(look, "assert_digest_path", lambda candidate: None),
+                ):
+                    # Red: the guard removed, the secret file is opened.
+                    look.run_check("files-sha256", recorder, red)
+                self.assertEqual(red.read, [path])
+                green = Files()
+                with (
+                    mock.patch.object(look, "DIGEST_FIELDS", poisoned),
+                    mock.patch.object(look, "DIGEST_PATHS", tuple(poisoned)),
+                    mock.patch.object(look, "CHECKS", {"files-sha256": (look.Digest(path),)}),
+                    self.assertRaises(look.NotReadOnly),
+                ):
+                    look.run_check("files-sha256", recorder, green)
+                self.assertEqual(green.read, [], "the secret file was never opened")
+
+
 def _journal_line(minute: int, ident: str, message: str) -> str:
     return f"2026-12-02T10:{minute:02d}:00+0000 ops1 {ident}[12]: {message}"
 
@@ -1008,8 +1098,19 @@ class ExportDigestTests(unittest.TestCase):
         expected = {f"{bundler}/{entry['path']}" for entry in release}
         expected.add(f"{bundler}/COMMIT")
         expected.add(str(vars_["export_bundler_entry_program_path"]))
-        self.assertEqual(set(look.EXPORT_DIGEST_FIELDS), expected)
-        self.assertEqual(len(look.EXPORT_DIGEST_FIELDS), 31)
+        self.assertEqual(set(look.EXPORT_DIGEST_FIELDS), expected - look.EXPORT_NOT_DIGESTED)
+        self.assertEqual(len(look.EXPORT_DIGEST_FIELDS), 30)
+
+    def test_the_one_file_left_out_is_the_one_the_guard_refuses_by_name(self) -> None:
+        for path in look.EXPORT_NOT_DIGESTED:
+            with self.subTest(path):
+                self.assertNotIn(path, look.EXPORT_DIGEST_FIELDS)
+                self.assertTrue(look.SECRET_FILE_NAME.search(path.rpartition("/")[2]))
+                with self.assertRaises(look.NotReadOnly):
+                    look.assert_digest_path(path)
+        for path in look.EXPORT_DIGEST_PATHS:
+            with self.subTest(path):
+                look.assert_digest_path(path)
 
     def test_field_names_are_unique_and_do_not_collide_with_the_delivery_fields(self) -> None:
         names = list(look.EXPORT_DIGEST_FIELDS.values())
@@ -1023,6 +1124,8 @@ class ExportDigestTests(unittest.TestCase):
             look.assert_read_only(look.Digest("/root/export-bundler-state/out/anything"))
         with self.assertRaises(look.NotReadOnly):
             look.assert_read_only(look.Digest("/root/export-bundler/dist/unlisted.js"))
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Digest("/root/export-bundler/dist/operatorToken.js"))
 
 
 if __name__ == "__main__":

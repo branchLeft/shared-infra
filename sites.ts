@@ -7,24 +7,12 @@ import type { EdgeSite, HostRedirect, StaticSite } from './siteTypes';
 const WEBHOOK_HOSTNAME: string | undefined = undefined;
 const WEBHOOK_PORT: number | undefined = undefined;
 
-// Placeholders until the tenant-state gateway's host exists in the estate's
-// address plan (`@branchleft/hetzner-host`) and its state listener's port is
-// fixed. The name below is a ruling; the address the
-// edge forwards to is not in this repository. While either is unset the state
-// entry claims no hostname and has no upstream, so the renderer skips it and
-// the edge asks for no certificate. Setting both is a deliberate step: see
-// "Signed object gateway sites" in `sites.md`.
+// See sites.comments.md, block 1.
 const STATE_GATEWAY_HOST: string | undefined = undefined;
 const STATE_GATEWAY_PORT: number | undefined = undefined;
 const STATE_GATEWAY_UNSET = STATE_GATEWAY_HOST === undefined || STATE_GATEWAY_PORT === undefined;
 
-/**
- * The site registry: everything the Hetzner edge serves. Hostnames and service
- * addressing only; nothing else about a site belongs in this file.
- *
- * What the registry may hold, which renderers read it, why `cloudRunService`
- * and `region` linger, and how to onboard a site: see `sites.md`.
- */
+/** The site registry: everything the Hetzner edge serves. See sites.comments.md, block 2. */
 export const sites: EdgeSite[] = [
   {
     name: 'website',
@@ -77,25 +65,9 @@ export const sites: EdgeSite[] = [
     // The site keeps the Nextcloud stack's name, `nextcloud1`, not the host's:
     // it names the workload, and the edge's rate-limit zones derive from it.
     name: 'nextcloud1',
-    // Renamed from book.branchleft.co.uk: the site outgrew the booking-page
-    // name it launched with -- Calendar, Talk/video and Files are all in use
-    // now -- and cloud.<domain> is this estate's convention for a
-    // self-hosted Nextcloud instance. book.branchleft.co.uk stays listed
-    // here, not dropped outright, purely so it keeps a certificate and can
-    // still appear as a redirect source below -- see the hostRedirects entry
-    // for why. Once the old DNS record is confirmed unused and removed at
-    // the registrar, both this entry and that redirect should be deleted in
-    // a follow-up change.
+    // See sites.comments.md, block 3.
     hostnames: ['cloud.branchleft.co.uk', 'book.branchleft.co.uk'],
-    // No cloudRunService: this site was born on Hetzner and never had a GCP
-    // backend, per this field's own doc in siteTypes.ts.
-    //
-    // Plain Nextcloud (official image over ordinary Compose), not AIO --
-    // see estate.ts's ops1 comment for why AIO is ruled out on this
-    // host. 11000 is an arbitrary host-side port chosen for this deploy,
-    // bound to ops1's private IP in its compose file, not a value
-    // Nextcloud itself picks -- the two must move together, same convention
-    // as the blog entry above.
+    // See sites.comments.md, block 4.
     privateUpstream: { host: 'ops1', port: 11000 },
     // Nextcloud's edge profile: hetzner/edge/render.md, "Nextcloud profile".
     backend: 'nextcloud',
@@ -146,14 +118,7 @@ export const sites: EdgeSite[] = [
     backend: 'other',
     // Login form posts and token requests only; no upload surface exists.
     requestBodyMaxSize: '1MiB',
-    // The edge forwards only what the portal, the console and a sign-in need:
-    // the discovery document, the OIDC endpoints (which include the key set),
-    // the login pages with their own static files and the health probe. Every
-    // other path -- the service's administration console and its management,
-    // administration, system and v2 APIs -- is answered 404 here and stays
-    // reachable on the private listener above, which is what the identity
-    // reconciler uses. Why: `hetzner/edge/render.md`, "`siteBlock`: public path
-    // allow-list". A new path an application needs is added here deliberately.
+    // See sites.comments.md, block 5.
     publicPaths: [
       '/.well-known/*',
       '/oauth/v2/*',
@@ -202,13 +167,7 @@ export const sites: EdgeSite[] = [
   },
 
   {
-    // The public status page, served by the Gatus stack on ops1 (the
-    // status_page role). Port 8303 must match that role's status_page_port
-    // and the DOCKER-USER protected ports of ops1's isolation policy (the drop
-    // that confines the port to the gateway): the three move together.
-    // The DNS record for this hostname must be live before this entry is
-    // applied: Caddy requests a certificate as soon as the block renders, and
-    // a failed HTTP-01 validation costs the account's failure budget.
+    // The public status page, served by the Gatus stack on ops1 (the status_page role). See sites.comments.md, block 6.
     name: 'status',
     hostnames: ['status.branchleft.co.uk'],
     privateUpstream: { host: 'ops1', port: 8303 },
@@ -218,12 +177,7 @@ export const sites: EdgeSite[] = [
   },
 
   {
-    // The tenant-state gateway: the S3-compatible front for tenants' Pulumi
-    // state, reached by tenant CI on GitHub-hosted runners, whose addresses are
-    // not a fixed list, so it is a public name. Hostname is a ruling. The
-    // upstream is the state listener on the gateway host's private address,
-    // plain HTTP behind this edge's TLS; the host and port come from the two
-    // constants at the top of this file.
+    // See sites.comments.md, block 7.
     name: 'state-gateway',
     hostnames: STATE_GATEWAY_UNSET ? [] : ['state.branchleft.co.uk'],
     privateUpstream:
@@ -256,12 +210,7 @@ export const sites: EdgeSite[] = [
   },
 ];
 
-/**
- * Canonical-domain redirects (e.g. www → apex; apex is canonical here,
- * matching SITE_URL in the website's `app/lib/meta.ts`). A redirect source
- * must still appear in its site's `hostnames` above: it needs its own
- * certificate so the TLS handshake succeeds before the URL map redirects it.
- */
+/** Canonical-domain redirects. See sites.comments.md, block 8. */
 export const hostRedirects: HostRedirect[] = [
   { from: 'www.branchleft.co.uk', to: 'branchleft.co.uk' },
   // Temporary, for the book -> cloud cutover: anyone holding an old link
@@ -270,22 +219,10 @@ export const hostRedirects: HostRedirect[] = [
   { from: 'book.branchleft.co.uk', to: 'cloud.branchleft.co.uk' },
 ];
 
-/**
- * Hostnames the edge answers directly instead of proxying: a fixed page, or a
- * fixed set of text files. A page needs its content registered by `name` in
- * `STATIC_SITE_CONTENT` in `hetzner/edge/render.ts`; a set of files needs it
- * registered by `name` in `SHARED_TENANT_FILES` in
- * `hetzner/edge/sharedTenantFiles.ts`. This registry stays hostname and
- * addressing only, same rule as the rest of this file.
- */
+/** Hostnames the edge answers directly instead of proxying: a fixed page, or a fixed set of text files. See sites.comments.md, block 9. */
 export const staticSites: StaticSite[] = [
   {
-    // The shared tenant domain (ghost-platform-docs D10): customer sites live
-    // at *.sites.publicpress.co.uk, and this apex answers only the fixed files
-    // that say PublicPress hosts those sites and does not publish them. Their
-    // text is in hetzner/edge/sharedTenantFiles.ts. It is not a wildcard: a
-    // tenant's own hostname does not inherit these files, and each tenant that
-    // needs one is its own deliberate entry.
+    // See sites.comments.md, block 10.
     name: 'sites-tenant-signals',
     hostname: 'sites.publicpress.co.uk',
   },

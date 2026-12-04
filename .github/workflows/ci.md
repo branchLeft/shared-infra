@@ -41,7 +41,10 @@ unchanged for them.
    apply is in its own, `production-dns`, so no approval meant for another stack's
    apply can release either (GitHub approves per environment per run). The mail
    and DNS plan jobs each have a main-only environment with no reviewer
-   (`mail-plan`, `dns-plan`) that holds their credentials.
+   (`mail-plan`, `dns-plan`) that holds their credentials, and so do the
+   network, estate and tenants plans (`network-plan`, `estate-plan`,
+   `tenants-plan`; the tenants preview's plan and the state rewrap's inspect
+   job share `tenants-plan`).
 5. The apply job re-runs preview and the guard immediately before `pulumi up`:
    what was approved and what is applied can diverge only inside one run's window,
    and never past the guard.
@@ -81,8 +84,9 @@ estate pair, and why:
   state bucket's Object Storage key, which it shares with the estate (one
   backend, pinned in `hetzner/tenants/Pulumi.yaml`). Only these two jobs name the
   tenants secrets (pinned by `scripts/test_ci_apply_environments.py`,
-  `tenants_violations`), and they read repository secrets, as the estate pair
-  does.
+  `tenants_violations`), and the plan reads them from its own `tenants-plan`
+  environment, as the network and estate plans do from `network-plan` and
+  `estate-plan`.
 - It has no pull-request plan, for the reason in the next section.
 
 ## Why there is no preview job on pull requests

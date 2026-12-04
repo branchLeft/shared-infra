@@ -22,7 +22,7 @@ ROLE = Path(__file__).resolve().parents[2]
 TASKS = ROLE / "tasks" / "main.yml"
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "tests" / "support"))
 
-from role_tasks import task_lines  # noqa: E402
+from role_tasks import all_task_lines, task_lines  # noqa: E402
 
 CREATE_ENV = "Create the environment file empty, if it is absent"
 CREATE_KEY = "Create the master key empty, if it is absent"
@@ -59,8 +59,8 @@ def _load(path: Path) -> object:
     return loaded
 
 
-def _tasks() -> list[dict[str, object]]:
-    """Return every task of tasks/main.yml, parsed.
+def _load_top_level() -> list[dict[str, object]]:
+    """Return the top-level tasks of tasks/main.yml, parsed.
 
     Raises:
         TypeError: the file is not a list.
@@ -70,6 +70,11 @@ def _tasks() -> list[dict[str, object]]:
         message = "tasks/main.yml is not a list of tasks"
         raise TypeError(message)
     return [task for task in loaded if isinstance(task, dict)]
+
+
+def _tasks() -> list[dict[str, object]]:
+    """Return the top-level tasks of tasks/main.yml, parsed."""
+    return _load_top_level()
 
 
 def _flat_tasks(tasks: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -659,8 +664,8 @@ class ProvisioningApiTests(unittest.TestCase):
     """The provisioning API is off until the owner enables it; the switch and the stack agree."""
 
     def setUp(self) -> None:
-        self.names = [name for name, _ in task_lines(TASKS)]
-        self.by_name = {str(task.get("name")): task for task in _tasks()}
+        self.names = [name for name, _ in all_task_lines(TASKS)]
+        self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
         compose = _load(STACK / "compose.yml")
         if not isinstance(compose, Mapping):
             self.fail("compose.yml is not a mapping")
@@ -742,13 +747,47 @@ class ProvisioningApiTests(unittest.TestCase):
         for name in (OWNER_GEN, TENANT_GEN, OWNER_WRITE, TENANT_WRITE):
             self.assertIs(self.by_name[name]["diff"], False, name)
             self.assertIs(self.by_name[name]["no_log"], True, name)
-        for task in _tasks():
+        for task in _flat_tasks(_tasks()):
+            if any(key in task for key in ("block", "always", "rescue")):
+                continue
             text = str(task)
             if "_generated" in text:
                 self.assertIs(task.get("no_log"), True, task.get("name"))
             self.assertFalse(
                 "debug" in task and "_generated" in str(task["debug"]), task.get("name")
             )
+
+    def test_the_generated_values_are_emptied_in_an_always_section_that_runs_in_check_mode(
+        self,
+    ) -> None:
+        # The generate and write tasks sit in one block so its always section runs after them,
+        # also after a failure. The registers hold the generated values, so they are emptied there.
+        blocks = [task for task in _load_top_level() if OWNER_GEN in _names(task.get("block"))]
+        self.assertEqual(len(blocks), 1, "the generate and write tasks must share one block")
+        block = blocks[0]
+        inner = _names(block.get("block"))
+        for name in (OWNER_GEN, OWNER_WRITE, TENANT_GEN, TENANT_WRITE):
+            self.assertIn(name, inner, name)
+        always = block.get("always")
+        if not isinstance(always, list):
+            self.fail("the block has no always section")
+        self.assertEqual(len(always), 1, "the always section must hold one clearing task")
+        clear = always[0]
+        self.assertIs(clear.get("no_log"), True)
+        self.assertIs(clear.get("diff"), False)
+        self.assertNotIn("check_mode", clear, "the clearing task must run in check mode too")
+        self.assertNotIn("when", clear, "the clearing task must not be gated on a run's state")
+        self.assertNotIn("debug", clear)
+        values = _section(clear, "ansible.builtin.set_fact")
+        self.assertEqual(
+            set(values),
+            {
+                "control_plane_provisioning_owner_generated",
+                "control_plane_provisioning_tenant_key_generated",
+            },
+        )
+        for value in values.values():
+            self.assertEqual(value, {})
 
     def test_there_is_one_estate_key_and_no_per_tenant_value_is_made_or_placed(self) -> None:
         paths = {entry["path"] for entry in _vars_entries("control_plane_provisioning_input_files")}
@@ -919,8 +958,8 @@ class FreshHostCheckModeTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.names = [name for name, _ in task_lines(TASKS)]
-        self.by_name = {str(task.get("name")): task for task in _tasks()}
+        self.names = [name for name, _ in all_task_lines(TASKS)]
+        self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
 
     def test_each_input_file_is_looked_at_after_its_writes_and_before_its_attributes_are_set(
         self,

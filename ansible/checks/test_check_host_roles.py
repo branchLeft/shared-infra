@@ -105,6 +105,7 @@ APPLIED_ON_MAIN = {
     "edge1": [
         "host_inputs",
         "host_baseline",
+        "host_look",
         "edge_firewall",
         "egress_nat",
         "ci_login",
@@ -493,6 +494,7 @@ class HostRoleLists(unittest.TestCase):
                 "pull_trigger",
                 "host_inputs",
                 "host_baseline",
+                "host_look",
                 "edge_firewall",
                 "egress_nat",
                 "ci_login",
