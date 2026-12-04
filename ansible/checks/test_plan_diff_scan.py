@@ -40,6 +40,11 @@ WORKFLOW_ERE = (
 # role's hidden list, once the apply that rewrites the text is live. Nothing is added here for a
 # line that can be reworded in the checkout.
 RETIRED_MATCHES: dict[str, str] = {}
+# Vendored, built trees whose files are all copied with their diff hidden and shown in the plan by
+# size and sha256 instead, whether or not a line of one matches the scan: a file of these needs no
+# matching line to be hidden. That every file of a tree is hidden, and shown by digest, is held by
+# test_plan_output_size.py, not here.
+DIGEST_ONLY_TREES: tuple[str, ...] = ("ansible/roles/export_bundler/files/ghost-platform/",)
 # The scan's named allowances: a repository path and the one whole line the scan does not read in
 # that file. This is a copy of the `allowances` array of the ssh-check-hosts action in
 # github-workflows, which the code owners approve; a new entry is a reviewed change to both. A line
@@ -377,7 +382,13 @@ def findings_for(
                                 "secret scan, and sets no diff: false"
                             )
                             findings.add((*where, message))
-                        elif diff_is_off and not lines and not carries_secret and not old_text:
+                        elif (
+                            diff_is_off
+                            and not lines
+                            and not carries_secret
+                            and not old_text
+                            and not shown.as_posix().startswith(DIGEST_ONLY_TREES)
+                        ):
                             message = (
                                 f"sets diff: false but copies {shown}, which has no matching "
                                 "line, so its diff is hidden for nothing: split the loop"

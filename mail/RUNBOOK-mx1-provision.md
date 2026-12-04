@@ -1382,6 +1382,22 @@ fails for any reason, the file is left untouched rather than pointing at
 a credential nobody has — the script reports `FAILED` with the reason
 and makes no destructive change.
 
+The new secret is staged to `/root/.stalwart-admin-credentials.pending`
+(mode `600`) before the server is asked to change it, so a crash or a
+dropped connection after the server has changed its password cannot
+strand the new secret in memory. The staged file is removed only after
+the credentials file is written. On the next run:
+
+- If the staged secret authenticates, the script reports
+  `RECOVERED: staged credential was live, promoted into ...` and exits
+  `0`. No second rotation happens. This is the expected outcome after an
+  interrupted run.
+- If the staged secret does not authenticate, the rotation never
+  applied: the script discards it and rotates normally.
+- If a probe gets no answer (timeout, reset), the script reports
+  `FAILED` and keeps `.pending` in place. Do not delete it by hand; it may
+  be the only copy of the live secret. Re-run once the server answers.
+
 **Never paste any part of either credential anywhere** — including into
 this file, a PR, a chat transcript, or a terminal recording. The script's
 own output is a single status line by design, precisely so a routine

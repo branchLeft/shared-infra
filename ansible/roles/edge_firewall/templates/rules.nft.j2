@@ -36,6 +36,7 @@ table inet {{ edge_firewall_table }} {
         iifname "docker0" tcp dport { {{ edge_firewall_bridge_tcp_ports | join(', ') }} } accept
         iif "lo" tcp dport { {{ edge_firewall_bridge_tcp_ports | join(', ') }} } accept
 {% endif %}
+        iifname "br-*" tcp dport { {{ edge_firewall_tunnel_tcp_ports | join(', ') }} } accept
         # What reaches here is refused in enforce mode and merely logged in monitor mode.
         # Traffic from the estate and from the Docker bridges is logged with a larger allowance,
         # so that internet scans cannot use up the log before a private flow shows in it.
