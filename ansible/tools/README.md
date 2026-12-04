@@ -425,10 +425,28 @@ Which check shows which field, with no new check name (the workflow's menu is un
 | `etc-branchleft`           | `run_branchleft_*`: the slot wrapper's lock directory as a listing, with `run_branchleft_files_not_private` (lock files that are not root-owned and closed to group and others). `counter_volume_*`, `counter_file_*` and `run_branchleft_dir_*`: kind, mode, owner uid and group gid of the website's counter volume directory and its counter file (app1) and of the lock directory, by `lstat`; the file is never opened. |
 | `listeners`                | `default_route_v4_*` and `default_route_v6_count`: how many default routes the kernel holds and the kind of each IPv4 gateway (`onlink`, `private`, `public`, `loopback`, `link-local`, `other`) and its metric; `resolver_nameservers_*`: the resolver file's nameservers counted by kind of address. No address is printed.                                                                                                |
 
+Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
+`demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
+and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,
+links never followed, a walk stopped at 200000 entries says so). On demo1 those volumes are the demo
+slots'; on other hosts the count is of their tenants' media, as a number. `files-sha256` and
+`delivery` add `sha256_sudoers_branchleft_slot` and `sha256_unit_file_health_router`. `unit-status`
+prints, for each slot of the demo host, the load, active and sub state of its two colour units and
+its health router, and `slot_N_colour_X_health`: one loopback GET of the router with the colour's
+upstream header, answered `200`, `503`, `404`, `other-status`, `refused`, `timeout` or `error`. The
+GET is the only traffic; nothing is started, changed or sent a body. `journal-ssh` and
+`controller-pass` add `journal_ssh_accepted_from_<kind>` (`private`, `loopback`, `public`,
+`link_local`, `other`): accepted logins counted by the kind of their source address, never an
+address. `controller-pass` adds `entry_owner_first_result`, `entry_owner_last_result` (`done`,
+`failed`, `refused`, `none`) and `entry_owner_last_reason` (a closed word, else `other`) of the owner
+verb in the app host's journal.
+
 Not shown by any field, by design: a tenant's active theme (it is a row in the tenant's database, which
 no read-only look opens), the report of the demo host's secret-holder scan (the scan runs inside a
 gated apply and keeps no report file; the look cannot rerun it, because it reads file content for
-secrets), and a growing or killed process's behaviour.
+secrets), the permit list of an entry host's key on the edge (the edge is not a look host), the demo
+gate and the edge's unit (neither has a unit name in the delivered code yet), the export directory of
+a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or killed process's behaviour.
 
 **Third batch, the same rules (no new check name, so the workflow's menus are unchanged).**
 
