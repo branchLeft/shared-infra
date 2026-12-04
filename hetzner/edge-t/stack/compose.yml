@@ -75,14 +75,10 @@ services:
       # Signal sharing is a sub-processor and personal-data decision (the estate's compose.yml).
       DISABLE_ONLINE_API: 'true'
       PROMETHEUS_LISTEN_ADDR: '0.0.0.0'
-      COLLECTIONS: >-
-        crowdsecurity/caddy
-        crowdsecurity/appsec-virtual-patching
-        crowdsecurity/appsec-generic-rules
-        crowdsecurity/appsec-crs
-      APPSEC_CONFIGS: >-
-        crowdsecurity/appsec-default
-        crowdsecurity/crs
+      # One line each: the standards compose parser does not read block scalars and stops
+      # at the first, so every key after it (the limits, CON-10) would go unseen.
+      COLLECTIONS: crowdsecurity/caddy crowdsecurity/appsec-virtual-patching crowdsecurity/appsec-generic-rules crowdsecurity/appsec-crs
+      APPSEC_CONFIGS: crowdsecurity/appsec-default crowdsecurity/crs
     ports:
       # CrowdSec's metrics, on edge-t's private address only.
       - '10.20.1.210:6060:6060'
@@ -128,6 +124,18 @@ services:
       - /tmp
     volumes:
       - media-cache:/var/cache/nginx
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8081/stub_status']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 256m
+    cpu_shares: 512
+    pids_limit: 256
+    cpus: '0.5'
+    # Last in the service: the standards compose parser stops at a block scalar, and the
+    # limits above are what CON-10 reads.
     command:
       - sh
       - -c
@@ -191,16 +199,6 @@ services:
         }
         CONF
         exec nginx -c /tmp/nginx.conf -g 'daemon off;'
-    healthcheck:
-      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8081/stub_status']
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    mem_limit: 256m
-    cpu_shares: 512
-    pids_limit: 256
-    cpus: '0.5'
 
 volumes:
   caddy-data:
