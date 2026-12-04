@@ -4,9 +4,8 @@ import { type Created, installTenantsMocks, ofType, settle, TYPES } from './tena
 
 /**
  * The tenants program with `gwt1Enabled` on: gw-t1, the storage gateway's host, as a
- * private-only server on the tenants network with its spool volume. A separate file from
+ * private-only server on the tenants network, with no volume. A separate file from
  * `tenants.test.ts` because the program reads its config once, at import.
- * `tenants.gwt1.spool.test.ts` covers the spool size parameter.
  */
 
 let created: Created[] = [];
@@ -138,15 +137,9 @@ describe('tenants program with gw-t1 enabled', () => {
     expect(server).toBeGreaterThan(route);
   });
 
-  it('declares one volume, the spool, of 50 GB by default, attached without an automount', () => {
-    const volumes = ofType(created, TYPES.volume);
-    expect(volumes.map((volume) => volume.inputs.name)).toEqual(['gw-t1-spool']);
-    expect(volumes[0]?.inputs.size).toBe(50);
-    expect(volumes[0]?.inputs.location).toBe('nbg1');
-    expect(volumes[0]?.inputs.deleteProtection).toBe(true);
-    const attachments = ofType(created, TYPES.volumeAttachment);
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]?.inputs.automount).toBe(false);
+  it('declares no volume: the spool is on the local disk', () => {
+    expect(ofType(created, TYPES.volume)).toEqual([]);
+    expect(ofType(created, TYPES.volumeAttachment)).toEqual([]);
   });
 
   it('declares exactly gw-t1 and edge-t, and nothing for db-t1 or app-t1 while they are off', () => {

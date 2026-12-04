@@ -25,8 +25,6 @@ each dependent creating its own copy of shared infrastructure.
   address is refused, before anything is created when the value is a plain
   string and when an output resolves otherwise. It is refused on a host with no
   public networking.
-- `HostArgs.volumes`, `HostVolume`, `assertVolumes` — block-storage volumes
-  created and attached to the host, with no automount ("Volumes" below).
 - `privateOnlyViolations`, `PublicNets` — the function that states what a
   private-only host must look like on its public side (no interface, no
   primary IP, inbound SSH and ICMP only); the tenants program's gateway host is
@@ -102,19 +100,6 @@ component, which turns every throwaway host into manual console cleanup; and
 a lab host labelled `env: production` corrupts cost attribution and any
 label-selector rule that reads it. Both default to the production values, so
 a lab stack has to say so — which is the right way round.
-
-## Volumes
-
-`volumes: [{ suffix, sizeGb }]` creates, for each entry, an empty-formatted
-(ext4) `hcloud.Volume` named `<host>-<suffix>` in the host's location, protected
-from deletion like the host, and attaches it with `automount: false`: mounting
-is the host's own configuration, so a path a unit depends on is a mount point
-only once that configuration says so. The size is a whole number of GB from 10
-to 10240, refused before any resource exists, and a volume can grow but never
-shrink. Absent or empty, no volume resource is declared. The volumes are
-children of the host, so a consuming stack's registration gate (a
-transformation on `hcloud:index/volume:Volume`'s `name`) covers them with the
-server.
 
 ## Adopting a server made by hand
 

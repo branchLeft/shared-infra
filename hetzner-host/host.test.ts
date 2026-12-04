@@ -9,7 +9,7 @@ import {
   sshFromOneAddressViolations,
   sshRestrictedRules,
 } from './firewalls';
-import { assertVolumes, Host } from './host';
+import { Host } from './host';
 
 /**
  * `Host` has three branches that fail silently at apply time: the firewall rule set,
@@ -661,81 +661,5 @@ describe('adopting a server made by hand', () => {
       );
       expect(created.slice(before)).toEqual([]);
     });
-  });
-});
-
-describe('volumes', () => {
-  it('declares no volume resource when none is asked for', async () => {
-    const { host, resources } = await build({ name: 'vol0', role: 'db', publicNetworking: false });
-    expect(resources.filter((r) => r.type.includes('Volume'))).toEqual([]);
-    expect(host.volumes).toEqual([]);
-  });
-
-  it('creates each volume in the host location, protected, unmounted by the provider', async () => {
-    const { host, resources } = await build({
-      name: 'vol1',
-      role: 'gateway',
-      publicNetworking: false,
-      privateIp: '10.20.1.202',
-      volumes: [{ suffix: 'spool', sizeGb: 50 }],
-    });
-    const volume = resources.find((r) => r.type === 'hcloud:index/volume:Volume');
-    expect(volume?.inputs).toMatchObject({
-      name: 'vol1-spool',
-      size: 50,
-      location: 'nbg1',
-      format: 'ext4',
-      deleteProtection: true,
-    });
-    expect(volume?.inputs.labels).toMatchObject({ role: 'gateway', env: 'production' });
-    const attachment = resources.find(
-      (r) => r.type === 'hcloud:index/volumeAttachment:VolumeAttachment'
-    );
-    expect(attachment?.inputs.automount).toBe(false);
-    expect(host.volumes).toHaveLength(1);
-  });
-
-  it('lifts delete protection from a volume of a lab host', async () => {
-    const { resources } = await build({
-      name: 'vol2',
-      role: 'app',
-      protection: false,
-      environment: 'lab',
-      volumes: [{ suffix: 'data', sizeGb: 10 }],
-    });
-    expect(
-      resources.find((r) => r.type === 'hcloud:index/volume:Volume')?.inputs.deleteProtection
-    ).toBe(false);
-  });
-
-  it.each([
-    [9, 'size'],
-    [10241, 'size'],
-    [12.5, 'size'],
-    [Number.NaN, 'size'],
-  ])('refuses a size of %s GB before any resource exists', async (sizeGb) => {
-    const before = created.length;
-    expect(
-      () =>
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        new Host({
-          ...BASE,
-          name: 'vol3',
-          role: 'db',
-          volumes: [{ suffix: 'spool', sizeGb }],
-        } as any)
-    ).toThrow(/whole number of GB from 10 to 10240/);
-    expect(created.length).toBe(before);
-  });
-
-  it('refuses a bad or repeated suffix', () => {
-    expect(() => assertVolumes('h', [{ suffix: 'Spool', sizeGb: 10 }])).toThrow(/suffix/);
-    expect(() => assertVolumes('h', [{ suffix: '1a', sizeGb: 10 }])).toThrow(/suffix/);
-    expect(() =>
-      assertVolumes('h', [
-        { suffix: 'a', sizeGb: 10 },
-        { suffix: 'a', sizeGb: 20 },
-      ])
-    ).toThrow(/two volumes/);
   });
 });

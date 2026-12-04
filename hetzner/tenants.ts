@@ -52,7 +52,6 @@ export const GATED_PROPERTY: Record<string, string> = {
   'hcloud:index/firewall:Firewall': 'name',
   'hcloud:index/server:Server': 'serverType',
   'hcloud:index/primaryIp:PrimaryIp': 'name',
-  'hcloud:index/volume:Volume': 'name',
 };
 
 export const gateRegistration: pulumi.ResourceTransformation = (args) => {
@@ -275,30 +274,20 @@ export const appT1PrivateIp = TENANTS_HOST_IPS.appT1;
 /**
  * gw-t1, the storage gateway's host, is declared only when `gwt1Enabled` is true, and
  * it defaults to false: the stack file carries no key for it, so a merge creates no
- * server, no volume and no firewall. A server and a volume cost money, so switching it
- * on is the owner's change, reviewed on its own, and the apply stays the owner's.
+ * server and no firewall. A server costs money, so switching it on is the owner's change,
+ * reviewed on its own, and the apply stays the owner's.
  * Nothing existing may hold the gateway: it keeps the one real Object Storage key and
  * the master secret, so it never shares a host with the NAT, the jump or tenant code.
  */
 const gwt1Enabled = config.getBoolean('gwt1Enabled') ?? false;
 
 /**
- * The spool volume's size in GB. The gateway holds an upload in flight on it, up to
- * its concurrent-upload limit times the largest per-upload ceiling (5 GiB), so 8
- * concurrent uploads need 40 GiB and 50 GB is the default that holds them. The owner
- * chooses the size, and a larger one is a stack-file change: a volume can grow and
- * never shrink. Hetzner takes 10 to 10240; the component refuses anything else
- * before a resource exists.
- */
-const GW_T1_SPOOL_GB_DEFAULT = 50;
-const gwt1SpoolGb = config.getNumber('gwt1SpoolGb') ?? GW_T1_SPOOL_GB_DEFAULT;
-
-/**
  * The storage gateway's host. Private only, like db-t1: `publicNetworking` is fixed
  * at creation, and it leaves for Object Storage through edge-t's NAT, so it waits on
  * the egress route for the same reason db-t1 does. Hetzner backups stay off: the real
  * key and the master secret exist on this host and in the owner's password manager
- * only. The spool is its own volume, so a full spool cannot fill the system disk.
+ * only. The server has no volume: the spool is on its local disk, and the gateway's
+ * concurrent-upload limit is sized for that disk (ansible/roles/storage_gateway).
  */
 export const gwT1 = gwt1Enabled
   ? new Host(
@@ -316,7 +305,6 @@ export const gwT1 = gwt1Enabled
         environment: 'production',
         protection: true,
         backups: false,
-        volumes: [{ suffix: 'spool', sizeGb: gwt1SpoolGb }],
         adopt: adoptionOf('gwt1Adopt'),
       },
       { transformations: [gateRegistration], dependsOn: [tenantsEgressRoute] }
