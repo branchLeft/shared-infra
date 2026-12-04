@@ -205,6 +205,14 @@ describe('the tenant Compose file', () => {
     expect(compose).not.toContain('CUSTOM_HOSTNAME: edge1');
   });
 
+  it('keeps the CrowdSec hub data writable under the read-only root, so a hub upgrade can refresh it', () => {
+    // The image preloads its hub data under /staging and links each file into the data
+    // directory at start. Those links resolve into /staging, which the read-only root
+    // makes unwritable, so the data directory's own volume must cover the staging copy.
+    expect(compose).toContain('crowdsec-staging-data:/staging/var/lib/crowdsec/data');
+    expect(compose).toMatch(/\n {2}crowdsec-staging-data:\n/);
+  });
+
   it('runs every service with a read-only root, no capabilities but those named, and limits (CON-5, CON-6, CON-10)', () => {
     const services = ['caddy', 'crowdsec', 'media-cache'];
     for (const name of services) {
