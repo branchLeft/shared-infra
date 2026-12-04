@@ -24,8 +24,8 @@ ATTEST_USES = re.compile(
     rf"^\s*uses:\s*{re.escape(ATTEST_ACTION)}@(?P<ref>\S+)\s*(?P<comment>#.*)?$",
     re.MULTILINE,
 )
-ATTEST_SHA = "291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d"
-ATTEST_TAG = "v1.2.6"
+ATTEST_SHA = "c6eb228a21574bbb754642a4aff70d1817f3e078"
+ATTEST_TAG = "v1.3.3"
 PINNED_COMMENT = re.compile(rf"^#\s*{re.escape(ATTEST_TAG)}\s*$")
 JOB = "publish"
 JOB_PERMISSIONS = {

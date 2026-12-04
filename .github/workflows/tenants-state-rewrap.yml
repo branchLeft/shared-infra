@@ -2,7 +2,7 @@ name: tenants-state-rewrap
 
 # Re-keys the tenants stack's state under a new passphrase, once, when the old one is lost.
 # Run by hand from main (Actions tab, "Run workflow"); no schedule, no pull-request trigger.
-# `inspect` reads the state with no environment. `rewrap` waits for the owner's approval in
+# `inspect` reads the state in the unreviewed `tenants-plan` environment. `rewrap` waits for the owner's approval in
 # `production`. The boolean input `drop_reproducible` (default false) is the only way
 # the tool's drop option reaches either job. The steps, the gates and the way back are in scripts/tenants_state_rewrap.md.
 # Delete this file in the pull request after the stack has applied once from CI.
@@ -27,8 +27,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: github.ref == 'refs/heads/main'
-    # No environment, and no passphrase or Hetzner token in this job: it reads one
-    # object through the state bucket's key and writes nothing.
+    # The tenants plan's environment (no reviewer, `main` only), for the state bucket's key
+    # alone: no passphrase or Hetzner token in this job. It reads one object through that key
+    # and writes nothing. Until the environment holds the key, the job still reads the
+    # repository-level secret of that name.
+    environment: tenants-plan
     concurrency:
       group: pulumi-hetzner-tenants-deploy
       cancel-in-progress: false
@@ -47,6 +50,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Check the tools the inspection drives
         run: |
@@ -137,6 +142,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Check the tools the rewrap drives
         run: |

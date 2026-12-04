@@ -19,8 +19,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 VERIFY_YML = WORKFLOWS / "verify-package-attestations.yml"
 
 ACTION = "branchLeft/github-workflows/.github/actions/verify-package-attestations"
-ACTION_SHA = "291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d"
-ACTION_TAG = "v1.2.6"
+ACTION_SHA = "c6eb228a21574bbb754642a4aff70d1817f3e078"
+ACTION_TAG = "v1.3.3"
 JOB_PERMISSIONS = {"contents": "read", "packages": "read"}
 USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$", re.MULTILINE)
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")

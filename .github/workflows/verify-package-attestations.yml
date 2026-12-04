@@ -44,6 +44,6 @@ jobs:
           persist-credentials: false
 
       - name: Verify every locked @branchleft package
-        uses: branchLeft/github-workflows/.github/actions/verify-package-attestations@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/verify-package-attestations@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}

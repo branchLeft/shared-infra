@@ -19,18 +19,15 @@ UNIT = os.path.join(HERE, "branchleft-db-tunnel.service")
 
 FAKE_GETENT = """#!/usr/bin/env bash
 [[ -n "${FAKE_GETENT_LINE:-}" ]] || exit 2
-printf '%s\\n' "$FAKE_GETENT_LINE"
-"""
+printf '%s\\n' "$FAKE_GETENT_LINE"\n"""
 FAKE_LOGGED = """#!/usr/bin/env bash
 echo "$(basename "$0") $*" >> "$FAKE_CALL_LOG"
 if [[ "$(basename "$0")" == systemctl && "$1" == is-active ]]; then
     exit "${FAKE_IS_ACTIVE_EXIT:-1}"
 fi
-exit 0
-"""
+exit 0\n"""
 FAKE_IP = """#!/usr/bin/env bash
-printf '%s\\n' "$FAKE_IP_OUTPUT"
-"""
+printf '%s\\n' "$FAKE_IP_OUTPUT"\n"""
 IP_DB1 = "\n".join(
     [
         "2: eth0    inet 10.20.1.20/32 brd 10.20.1.20 scope global eth0",
@@ -67,8 +64,7 @@ if [[ "$print_public" == 1 ]]; then
     exit 0
 fi
 printf 'stub private key\\n' > "$keyfile"
-printf 'ssh-ed25519 @KEY_B64@ %s\\n' "$comment" > "$keyfile.pub"
-""".replace("@KEY_B64@", FAKE_KEY_B64)
+printf 'ssh-ed25519 @KEY_B64@ %s\\n' "$comment" > "$keyfile.pub"\n""".replace("@KEY_B64@", FAKE_KEY_B64)
 
 
 def _write_fake(path, content):

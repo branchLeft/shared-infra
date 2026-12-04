@@ -44,13 +44,11 @@ case "$args" in
         exit 0
         ;;
 esac
-exit 0
-"""
+exit 0\n"""
 
 FAKE_RESOLVCONF = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_RESOLVCONF_LOG"
-exit 0
-"""
+exit 0\n"""
 
 # Like FAKE_IP, but the subnet route is absent from the first FAKE_IP_EMPTY_LOOKS lookups and
 # present from the next one on: the state a boot leaves behind when the network brings the route
@@ -82,8 +80,7 @@ case "$args" in
         exit 0
         ;;
 esac
-exit 0
-"""
+exit 0\n"""
 
 # A host with a public interface, as `ip -4 -o addr show scope global` reports one: a public
 # address alongside a private one.
