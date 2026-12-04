@@ -532,6 +532,38 @@ class HostRoleLists(unittest.TestCase):
         self.assertLess(names.index("egress_nat"), names.index("edge_stack"))
         self.assertEqual(check(ROOT), [])
 
+    # edget (edge-t) applies the loader first, the NAT gateway after the baseline, then the deploy
+    # verifier and the deploy tooling, which install the compose unit and deploy wrapper the edge
+    # stack uses, then the edge stack, then the scrape tunnel and the node exporter, so a refusal in
+    # either cannot hold the stack back. Red when the stack is dropped from the playbook or moves
+    # ahead of the tooling, green with the roles named in this order.
+    def test_edget_applies_the_edge_stack_after_the_deploy_tooling(self) -> None:
+        text = (ROOT / "ansible" / "playbooks" / "edget.yml").read_text(encoding="utf-8")
+        names = [Path(entry["role"]).name for entry in yaml.safe_load(text)[0]["roles"]]
+        self.assertEqual(
+            names,
+            [
+                "ansible_runtime",
+                "pull_trigger",
+                "host_inputs",
+                "host_baseline",
+                "host_look",
+                "egress_nat",
+                "ci_jump",
+                "deploy_verifier",
+                "deploy_tooling",
+                "edge_stack",
+                "tenant_scrape_tunnel",
+                "node_exporter",
+            ],
+        )
+        self.assertLess(names.index("host_baseline"), names.index("edge_stack"))
+        self.assertLess(names.index("deploy_verifier"), names.index("deploy_tooling"))
+        self.assertLess(names.index("deploy_tooling"), names.index("edge_stack"))
+        self.assertLess(names.index("edge_stack"), names.index("tenant_scrape_tunnel"))
+        self.assertEqual(names[-1], "node_exporter")
+        self.assertEqual(check(ROOT), [])
+
     # ops1 applies the loader first (R11), the roles it had before (the status page follows
     # control_plane, which installs the drop for its port), then the roles that take the loader's
     # inputs or adopt a hand copy, last, so their failure holds nothing else back. The restore

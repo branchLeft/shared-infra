@@ -80,7 +80,7 @@ The role delivers one of two stacks, chosen by `edge_stack_profile`, and every p
 | `estate` | edge1          | `hetzner/edge/stack` (`files/stack`)          | the eight named in `edge_stack_crowdsec_files`, and every file in `crowdsec/acquis.d`                                                           |
 | `tenant` | edge-t (edget) | `hetzner/edge-t/stack` (`files/stack-tenant`) | the seven named in `edge_stack_tenant_crowdsec_files` (no verified-session parser, no Nextcloud profile), and every file in `crowdsec/acquis.d` |
 
-The tenant stack is its own because the estate's names the estate's hostnames in its Caddyfile and in four CrowdSec files, and a tenant edge serves names that are data, not repository text. Its files, and why each differs, are in `hetzner/edge-t/render.md`. The profile is a play variable of the host's playbook (`playbooks/edget.yml`, not yet wired); a host that sets nothing is the estate.
+The tenant stack is its own because the estate's names the estate's hostnames in its Caddyfile and in four CrowdSec files, and a tenant edge serves names that are data, not repository text. Its files, and why each differs, are in `hetzner/edge-t/render.md`. The profile is a play variable of the host's playbook: `playbooks/edget.yml` sets `edge_stack_profile: tenant` (pinned for edget in `checks/check_enrolment.py`, `HOST_PLAY_VARS`); a host that sets nothing is the estate.
 
 How it works: for `tenant`, `tasks/main.yml` includes `_run.yml` with `edge_stack_source_dir`, `edge_stack_crowdsec_files` and `edge_stack_dirs` set to the tenant's as task vars of that include, before any task reads the stack (a `set_fact` would stay on the host and reach the next run of the role in the same play, and a caller's own `edge_stack_source_dir` does not move the tenant profile), and the locked module reads back only the CrowdSec files of the profile (its `crowdsec_files` argument). A stack that belongs to the other profile is refused by the existing classification before anything is changed: the tenant profile refuses the estate's stack for the two files it has no class for, and the estate profile refuses the tenant's for the named files it lacks (`molecule/default/verify.yml`, case `p15t`). `tests/unit/test_tenant_profile.py` holds the tenant class lists to the tenant stack directory.
 
@@ -231,6 +231,14 @@ A role reaches a host only through the gated workflow (ANS-17), never by running
 3. `branchleft-deploy` writes `edge.image.env` with the live digest.
 4. The check-mode output for edge1 is put on the PR before the approval; every class that would be acted on is named in it.
 5. The gated run on `main`. It installs the edge unit's drop-in itself ("The unit's drop-in"), so nothing else needs to have placed it. The first apply adopts the host's existing files where they equal `hetzner/edge/stack` and acts only on a class that differs (see "Adoption"): if the plan job shows a Caddy restart rather than an adoption, reject the apply and read the difference first.
+
+### The first apply on edge-t
+
+`playbooks/edget.yml` applies this role with `edge_stack_profile: tenant`, after `deploy_verifier` and `deploy_tooling` (class `internal`: only edge1 names `gateway`). Those two roles install the deploy wrapper and the compose unit, so on a host that has had neither, nothing writes `edge.image.env` before this role's check of it. The role reads before it changes anything, so what it refuses leaves the host as it was, and the delivery drops that host from the apply (`skip-failed-hosts`) without holding the others back:
+
+1. The plan refuses at "Refuse a pin that is not exactly one IMAGE line holding a digest" until the owner has a pin on the host, and at "Refuse a secrets file that is missing" until the owner has placed `/etc/branchleft/edge.env` (root, 0600).
+2. With both placed, the first apply adopts each class whose files equal `hetzner/edge-t/stack`, acts only on a class that differs (the Compose class restarts `branchleft-compose@edge.service`, the Caddy class reloads Caddy, the CrowdSec class restarts CrowdSec), and places the files and leaves the Compose class `pending` if the unit is not enabled.
+3. Read the plan before approving it: a Caddy restart rather than an adoption means a difference to read first.
 
 ## How to change it safely
 

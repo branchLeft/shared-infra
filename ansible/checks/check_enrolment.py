@@ -237,7 +237,12 @@ HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
         "edge_firewall_nat_source": "10.20.1.0/24",
         "edge_firewall_enforce": False,
     },
-    "edget": {"egress_nat_gateway_enabled": True, "host_baseline_journal_retention_days": 30},
+    "edget": {
+        "egress_nat_gateway_enabled": True,
+        "deploy_tooling_host_class": "internal",
+        "edge_stack_profile": "tenant",
+        "host_baseline_journal_retention_days": 30,
+    },
     "app1": {"deploy_tooling_host_class": "app", "deploy_tooling_policy_variant": "standard"},
     "ops1": {"deploy_tooling_host_class": "internal"},
     "db1": {"deploy_tooling_host_class": "internal"},
