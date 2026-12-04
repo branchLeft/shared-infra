@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
-# Installs an hourly cron.d entry that runs check_dnsbl_blocklist.py. A listed
-# sending address silently kills deliverability for everyone sending through
-# this host, so the listing has to be found by a check rather than by a
-# complaint, and hourly is the resolution that gets. Idempotent: compares byte-for-byte against a temp file and
-# only writes when the drop-in actually needs to change -- Debian's cron
-# watches /etc/cron.d for changes on its own, so no daemon reload is needed
-# either way. See mail/RUNBOOK-mx1-provision.md's "DNSBL blocklist
-# monitoring" section for what the check does and how to read its output.
+# Installs an hourly cron.d entry for check_dnsbl_blocklist.py. A listed sending
+# address silently kills deliverability, so a check must find it, not a complaint.
+# Idempotent: writes only on change; Debian's cron picks up /etc/cron.d itself.
+# Output: mail/RUNBOOK-mx1-provision.md, "DNSBL blocklist monitoring".
 set -euo pipefail
 
 DROPIN=/etc/cron.d/dnsbl-check

@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for app-host-isolation.sh, the DOCKER-USER reconciler install.
 
-The script's destinations are absolute paths with no override, so these tests
-cover what a clean host shows: the first-run branch, the order of the system
-calls, and the failure exits. `install`, `systemctl` are logging stubs on PATH
-and nothing is written. The no-op and rewrite branches need the real
-destinations to exist, which only a host can show, so they are not tested here.
+See test_app_host_isolation.comments.md, block 1.
 """
 
 import os

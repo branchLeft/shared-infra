@@ -1,12 +1,6 @@
 """Unit tests for 05-configure-host-egress.sh.
 
-The script writes three files under fixed absolute paths (/usr/local/sbin and
-/etc/systemd/system) with no environment seam, so these tests cover only the
-fresh-host path: those destinations are absent, so every install runs. The
-no-op and rewrite branches need a destination that already exists, which this
-file cannot create without writing outside a temp dir; they are not covered.
-
-install, systemctl and cmp are logging stubs on PATH. Nothing touches the host.
+See test_05_configure_host_egress.comments.md, block 1.
 """
 
 import os

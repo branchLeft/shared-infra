@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for provision_deploy_slot.
 
-Every line this script writes is a line sshd reads before deciding what a
-credential may do, so its input validation is the whole of the boundary
-between one tenant's deploy key and every other tenant's Compose slot. The
-cases below are the ones that boundary exists for: a stack name that is not a
-stack name, a key comment that tries to end the line it is on, a slot whose
-name is a prefix of another's, a caller reaching for a stack it was not
-granted, and one key installed against two slots -- which sshd resolves to
-whichever entry it reaches first, silently.
+See test_provision_deploy_slot.comments.md, block 1.
 """
 
 import os
@@ -33,12 +26,9 @@ DEPLOY_GID = 1001
 
 
 class FakeFs:
-    """An in-memory filesystem recording ownership and mode, so the tests can
-    assert on both without running as root.
-
-    Unset paths default to `deploy`-owned, which is the state cloud-init
-    actually leaves behind -- so a test that expects hardening has to see it
-    happen rather than inheriting it from the fixture.
+    """An in-memory filesystem recording ownership and mode, so tests can assert on both without root.
+    Unset paths default to `deploy`-owned, the state cloud-init leaves behind, so a hardening test must
+    see the change happen rather than inherit it from the fixture.
     """
 
     def __init__(self, files=None, dirs=()):
@@ -534,10 +524,8 @@ class ListSlotsTests(unittest.TestCase):
 
 class AtomicWriteTests(unittest.TestCase):
     """The one seam that touches a real filesystem.
-
-    Ownership is asserted as "unchanged from this process's own", because the
-    suite does not run as root and chown to any other uid would fail for a
-    reason unrelated to what is being tested.
+    Ownership is asserted as "unchanged from this process's own", since the suite does not run as root and
+    a chown to any other uid would fail for a reason unrelated to the test.
     """
 
     def test_replaces_atomically_with_the_requested_mode(self):

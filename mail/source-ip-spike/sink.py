@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 """A minimal SMTP responder that records which address each message arrived from.
-
-It accepts every message and writes one JSON line per message to stdout: the TCP peer
-address (the fact the spike measures), the EHLO name, MAIL FROM and RCPT TO. It speaks no
-STARTTLS and checks nothing. It is a measuring instrument, not a mail server.
-
+See sink.comments.md, block 1.
 Run it as `python3 sink.py --host 0.0.0.0 --port 2525`.
 """
 
@@ -21,11 +17,7 @@ ADDRESS_END = ">"
 
 
 def parse_path(argument: str) -> str:
-    """Return the address inside `FROM:<a@b>` or `TO:<a@b>`, without parameters.
-
-    An unparseable argument returns the text unchanged, so the log still shows what the
-    client sent.
-    """
+    """Return the address inside `FROM:<a@b>` or `TO:<a@b>`; unparseable text is returned unchanged."""
     start = argument.find(ADDRESS_START)
     end = argument.find(ADDRESS_END, start + 1)
     if start == -1 or end == -1:

@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for provision_website_submission_credential.py. Pure diff
-functions get full coverage (no network access, no live server needed); the
-orchestration in main() is exercised against a mocked JMAP layer, same split
-as test_provision_mailboxes.py's ReconcileAccountsOrderingTests.
-EnvironmentParameterizationTests covers SEND_AS_LOCAL/CREDENTIAL_LABEL/
-APP_PASSWORD_DESCRIPTION themselves being environment-variable-driven -- the
-mechanism that lets this one script provision both the website's and the
-blog's submission credentials.
+"""Unit tests for provision_website_submission_credential.py. See test_provision_website_submission_credential.comments.md, block 1.
 Run with: python3 -m unittest discover -s mail/provision -p 'test_*.py' -v
 """
 import importlib
@@ -80,13 +73,8 @@ class ModuleConstantsTests(unittest.TestCase):
 
 
 class EnvironmentParameterizationTests(unittest.TestCase):
-    """SEND_AS_LOCAL/CREDENTIAL_LABEL/APP_PASSWORD_DESCRIPTION are read via
-    os.environ.get at import time (same pattern this module already uses for
-    BASE_URL/MAIL_DOMAIN/etc), so overriding them requires reimporting the
-    module under the patched environment -- mock.patch.object on the already
-    -imported module wouldn't exercise the os.environ.get call itself.
-    Reloads back to the unpatched environment in a finally so these don't
-    leak a blog-flavoured module into every other test in this file.
+    """The three identity constants are read from the environment at import time.
+    See test_provision_website_submission_credential.comments.md, block 2.
     """
 
     def _reload_under_env(self, **env_overrides):
@@ -154,21 +142,13 @@ class PlanAppPasswordActionTests(unittest.TestCase):
         self.assertEqual(plan_app_password_action(existing_remotely=True, recorded_locally=True), "none")
 
     def test_exists_remotely_but_not_recorded_locally_is_orphaned(self):
-        # The credential-loss-analogous scenario: Stalwart applied the
-        # create but the response (and the one-time plaintext secret in
-        # it) never reached this script -- unlike provision_mailboxes.py's
-        # fix, there's no secret to persist-before-create here (the server
-        # generates it), so this state can only be detected, not prevented.
+        # Stalwart may have created the credential but the response (with its one-time secret)
+        # never arrived; the server generates the secret, so this can only be detected.
         self.assertEqual(plan_app_password_action(existing_remotely=True, recorded_locally=False), "orphaned")
 
 
 class LoadRecordedSecretTests(unittest.TestCase):
-    """Direct coverage of the real line-parsing logic -- previously only
-    exercised indirectly through full-function mocking in
-    MainOrchestrationTests, which never actually ran a real split(":", 1)
-    against real file content. Mirrors provision_mailboxes.py's
-    LoadRecordedSecretsTests in shape.
-    """
+    """Direct coverage of the credential line parser, mirroring provision_mailboxes.py's tests."""
 
     def test_missing_file_returns_none(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -208,13 +188,7 @@ class LoadRecordedSecretTests(unittest.TestCase):
                 self.assertEqual(pwsc._load_recorded_secret(), "the-secret-value")
 
     def test_malformed_line_with_no_colon_raises_a_clear_runtime_error_not_a_valueerror(self):
-        # The exact gap this round's review found: a disk-full mid-append
-        # or a hand-edited file could leave a line with no ':' at all --
-        # label, secret = line.split(":", 1) would previously raise an
-        # unhandled ValueError on unpacking a single-element list, caught
-        # nowhere, surfacing as a raw traceback instead of the clean
-        # designed-for error path every other failure mode in this script
-        # uses.
+        # A line with no ':' (e.g. a torn append) must raise RuntimeError, not a bare ValueError.
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "creds")
             with open(path, "w", encoding="utf-8") as f:

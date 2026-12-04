@@ -3,29 +3,16 @@
 # first boot; this script is what makes it stay true, and is safe to re-run.
 set -euo pipefail
 
-# `01-` rather than a high number, and the reason is the opposite of the
-# usual convention. OpenSSH takes the **first** value it obtains for a
-# keyword and ignores every later one, and `Include
-# /etc/ssh/sshd_config.d/*.conf` expands in glob order -- so the
-# lowest-sorting drop-in wins, not the highest. A `99-` file loses to every
-# sibling, including the `50-cloud-init.conf` cloud-init writes whenever
-# `ssh_pwauth` is set, which would restore password authentication while a
-# byte-comparison check on this file kept reporting it up to date.
+# `01-` on purpose: OpenSSH takes the first value of a keyword, and the Include glob
+# expands in order, so a `99-` drop-in loses to cloud-init's `50-` file (which restores passwords).
 #
-# The drop-in path is the first argument, so tests can point this at a
-# throwaway path. It is deliberately not read from the environment: a
-# variable exported by some future wrapper must not redirect a file this
-# script writes as root. With no argument, the production path is used.
+# The drop-in path is the first argument only, never the environment: a root-writing script must not be redirected.
 DROPIN="${1:-/etc/ssh/sshd_config.d/01-branchleft-hardening.conf}"
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
 
-# Debian's stock sshd_config already sets `PermitRootLogin without-password`
-# but leaves the global PasswordAuthentication at its compiled-in default of
-# "yes" -- `sshd -T` on a stock image confirms the effective value is yes
-# despite root already being key-only. This drop-in closes that gap for every
-# account. Root stays key-reachable deliberately: it is the provisioning
-# identity, and the alternative recovery path is the Hetzner console.
+# Debian's stock sshd_config leaves PasswordAuthentication at its default of yes;
+# this closes that for every account. Root stays key-reachable: it is the provisioning identity.
 cat > "$TMP" <<'EOF'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -49,19 +36,9 @@ fi
 
 systemctl reload ssh
 
-# The file being present is not the property that matters; the daemon's
-# resolved value is. `sshd -T` prints what the running configuration actually
-# evaluates to across every drop-in, so a sibling that outranks this one is
-# caught here rather than by an operator wondering why password logins still
-# work.
+# Checks the daemon's resolved values (sshd -T), so a sibling drop-in that outranks this one is caught.
 #
-# `permitrootlogin` is compared through this normaliser rather than by
-# string equality: `prohibit-password` and `without-password` are the same
-# setting to sshd, and `sshd -T` echoes back whichever spelling it parsed --
-# on Debian 13 that is the deprecated `without-password`, even when our own
-# drop-in (and this script's here-doc) writes `prohibit-password`. A literal
-# compare treats that as a competing drop-in when nothing is actually
-# competing.
+# permitrootlogin is normalised: sshd -T echoes the deprecated `without-password` spelling.
 normalize_permitrootlogin() {
     case "$1" in
         prohibit-password|without-password) printf 'prohibit-password' ;;

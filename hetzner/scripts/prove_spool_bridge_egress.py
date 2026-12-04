@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Proves the mail spool's drain-bridge rules in
-hetzner/provision/branchleft_docker_user_policy.sh against a real dockerd
-inside a privileged Docker-in-Docker stand-in for an app host. Creates only
-containers and a network under one prefix.
+"""Proves the mail spool's drain-bridge rules against a real dockerd in a Docker-in-Docker stand-in.
 
-Usage: python3 hetzner/scripts/prove_spool_bridge_egress.py
-"""
+Rules: hetzner/provision/branchleft_docker_user_policy.sh.
+Usage: python3 hetzner/scripts/prove_spool_bridge_egress.py"""
 
 from __future__ import annotations
 

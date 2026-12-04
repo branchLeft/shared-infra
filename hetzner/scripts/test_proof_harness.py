@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for the shared harness of the Docker proofs.
 
-The harness decides what a proof reports: which checks pass, which fail, how
-the summary reads and what exit code comes out. Those are driven here with
-fake checks. The stand-in's command line and the counters that read iptables
-output are checked too. No docker, no network.
+See test_proof_harness.comments.md, block 1.
 """
 
 from __future__ import annotations

@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
-"""Proves ops1's control-plane port rules in
-hetzner/provision/branchleft_docker_user_policy.sh against a real dockerd
-inside a privileged Docker-in-Docker stand-in for ops1. Two outside
-containers stand in for edge1 and db1; the stand-in publishes 8300, 8301,
-8302 and an unrelated port (Nextcloud's stand-in) on its own address. Creates
-only containers and a network under one prefix.
+"""Proves ops1's control-plane port rules against a real dockerd in a Docker-in-Docker stand-in.
 
-Usage: python3 hetzner/scripts/prove_control_plane_port_policy.py
+Rules: hetzner/provision/branchleft_docker_user_policy.sh. Usage: python3 hetzner/scripts/prove_control_plane_port_policy.py
 """
 
 from __future__ import annotations

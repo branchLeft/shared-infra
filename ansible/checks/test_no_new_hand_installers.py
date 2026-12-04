@@ -1,8 +1,6 @@
 """Hold the hand installers to a frozen list: a new host-state script must be listed with a reason.
 
-A script is a hand installer when it sits under a directory named ``provision`` or under
-``hetzner/scripts``. Each one must appear in ``hand_installers.yml`` with a reason, and each entry
-must name a script that still exists.
+See test_no_new_hand_installers.comments.md, block 1.
 """
 
 from __future__ import annotations

@@ -1,12 +1,7 @@
-"""A browser stand-in for test_trusted_session_replay.py, run in its own container.
+"""Browser stand-in for test_trusted_session_replay.py.
 
-It runs on the test network with the source address the test gives it, so the
-edge sees each case's requests from that case's address. It reads a JSON list
-of requests from the file named by its one argument, sends each over TLS to the
-edge with the request's host as the server name, and prints one JSON list of
-results: the status and the start of each body. The edge's certificate is
-Caddy's own test CA, so it is not verified.
-"""
+Sends each JSON request spec to the edge over TLS and prints the results.
+The edge's certificate is Caddy's test CA, so it is not verified."""
 
 from __future__ import annotations
 

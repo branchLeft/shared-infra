@@ -39,11 +39,8 @@ fi
 
 systemctl enable --now unattended-upgrades >/dev/null 2>&1 || true
 
-# fail2ban guards SSH specifically (port 22 is the one service this box
-# exposes that fail2ban already knows how to filter out of the box; SMTP/
-# IMAP brute-force protection is Stalwart's own built-in auto-ban -- see
-# mail/RUNBOOK-mx1-provision.md's hardening section for why two mechanisms
-# split this way instead of one covering everything).
+# fail2ban guards SSH, the one exposed service it filters out of the box. SMTP/IMAP
+# brute force is Stalwart's own auto-ban; see mail/RUNBOOK-mx1-provision.md, hardening section.
 JAIL_LOCAL=/etc/fail2ban/jail.local
 cat > "$TMP" <<'EOF'
 [sshd]

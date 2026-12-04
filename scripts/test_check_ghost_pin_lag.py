@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for check_ghost_pin_lag: a pinned ghost-platform consumer that has fallen behind main is reported.
-
-The rules, the registry and the alert route are in check_ghost_pin_lag.md. Every case here
-uses a fake fetch, so nothing reaches the network.
+"""Tests for check_ghost_pin_lag: a pinned consumer behind main is reported.
+The rules, registry and alert route are in check_ghost_pin_lag.md.
+Every case uses a fake fetch, so nothing reaches the network.
 """
 
 from __future__ import annotations

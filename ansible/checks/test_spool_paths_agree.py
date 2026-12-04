@@ -1,13 +1,6 @@
 """The spool path roles agree with the roles on each side of them.
 
-The collector dials an alias that `spool_paths` binds on `ops1`. The path logs in to an account
-that `spool_path_account` makes on the far host and reaches the port the spool publishes. No role
-may import another (ANS-12), so each shared value is copied into the role that needs it and this
-test keeps the copies equal: the collector's shim port and descriptor directory, the far account's
-name and loopback address, and the demo spool's drain port. It also holds the order the two roles
-run in.
-
-Each control a test names was run red on a sabotaged copy and green on the file as shipped.
+See test_spool_paths_agree.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -27,8 +20,7 @@ def role_value(role: str, folder: str, key: str) -> object:
     """Return one variable from a role's defaults or vars file.
 
     Raises:
-        AssertionError: when the file cannot be read.
-    """
+        AssertionError: when the file cannot be read."""
     document, problem = load_yaml(ROLES / role / folder / "main.yml")
     if problem is not None:
         raise AssertionError(problem)
@@ -39,8 +31,7 @@ def role_names(host: str) -> list[str]:
     """Return the roles a host's playbook applies, in order.
 
     Raises:
-        AssertionError: when the playbook cannot be read.
-    """
+        AssertionError: when the playbook cannot be read."""
     document, problem = load_yaml(PLAYBOOKS / f"{host}.yml")
     if problem is not None:
         raise AssertionError(problem)

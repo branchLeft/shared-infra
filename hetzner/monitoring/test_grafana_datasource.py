@@ -1,18 +1,8 @@
 #!/usr/bin/env python3
-"""The provisioned Grafana datasource can be applied over a Grafana that has started before.
+"""The provisioned Grafana datasource applies over a Grafana that has started before.
 
-A Grafana whose data volume already holds the provisioned datasource `Prometheus` (created with
-an uid Grafana made up) stops at start when the provisioning file names the same datasource with
-another uid: "Datasource provisioning error: data source not found", exit 1, never healthy. The
-stack's compose unit then fails and so does the delivery that restarted it. A fresh volume, which
-is all a CI run has, never shows it.
-
-Two checks. The first reads the provisioning file as text, because the job that runs these tests
-has no YAML parser, and holds every datasource that pins an uid to a `deleteDatasources` entry of
-the same name. It always runs. The second starts the pinned Grafana image twice on one data
-directory, first with the file as it was before the uid was pinned and then with the file in the
-repository, and needs Docker and the image, so it runs only when BRANCHLEFT_GRAFANA_PERSISTED=1.
-"""
+The text check always runs. The persisted-volume run needs Docker and BRANCHLEFT_GRAFANA_PERSISTED=1.
+See test_grafana_datasource.comments.md, block 1."""
 
 from __future__ import annotations
 

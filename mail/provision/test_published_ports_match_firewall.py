@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Port parity between the mail host's compose files and mail/firewall.ts.
-
-Every non-loopback port a container publishes must be opened by the Hetzner
-firewall, and every TCP port the firewall opens must be published by a
-container, except the host's own SSH port. Stdlib only: this directory has no
-YAML parser, so the compose parser reads just the `ports:` lists it needs.
+Every published non-loopback port needs an inbound firewall rule, and the reverse, except SSH.
+Stdlib only: the compose parser reads just the `ports:` lists (no YAML parser here).
 """
 
 from __future__ import annotations
@@ -41,11 +38,7 @@ def _indent(line: str) -> int:
 
 
 def _parse_mapping(item_text: str) -> tuple[str | None, int, str]:
-    """Split one `ports:` scalar into (host_ip_or_None, host_port, protocol).
-
-    Raises AssertionError for anything that is not a single HOST:CONTAINER or
-    IP:HOST:CONTAINER mapping, optionally with /tcp or /udp.
-    """
+    """Split one `ports:` scalar into (host_ip_or_None, host_port, protocol); AssertionError otherwise."""
     match = LIST_ITEM_SCALAR.match(item_text.strip())
     if match is None:
         raise AssertionError(f"unsupported ports entry (not a single scalar): {item_text!r}")
@@ -68,11 +61,7 @@ def _is_loopback(host_ip: str | None) -> bool:
 
 
 def published_ports(text: str) -> set[tuple[int, str]]:
-    """(host_port, protocol) for every non-loopback published port in a compose file.
-
-    Reads only the list items under a `ports:` key. Anything else in the file,
-    including `- ` items under other keys, is never parsed.
-    """
+    """(host_port, protocol) for each non-loopback published port; reads only `ports:` list items."""
     published: set[tuple[int, str]] = set()
     block_indent: int | None = None
     for line in text.splitlines():
@@ -95,11 +84,7 @@ def published_ports(text: str) -> set[tuple[int, str]]:
 
 
 def firewall_inbound_tcp_ports(text: str) -> set[int]:
-    """The port of every inbound TCP rule in mail/firewall.ts's `rules: [` array.
-
-    Commented-out lines are ignored, and nothing after the array's closing
-    `],` (such as the applyTos object) is read.
-    """
+    """Port of every inbound TCP rule in firewall.ts's `rules: [` array; comments and text after `],` are skipped."""
     lines = [line for line in text.splitlines() if not line.strip().startswith("//")]
     stripped = [line.strip() for line in lines]
     if RULES_OPEN not in stripped:

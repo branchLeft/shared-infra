@@ -69,14 +69,7 @@ DEFAULT_SCENARIO = "default"
 SCENARIO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
-# A scenario may leave out some of the Molecule steps, so that a role whose steps do
-# not fit one shard's time limit can share them out between its scenarios. The file
-# is skip-steps.txt, beside the scenario's molecule.yml: one step name per line, and a
-# line that starts with # is a comment. It is not YAML, because ansible-lint takes any
-# YAML file in a scenario directory for a playbook. A scenario with no such file runs
-# every step. Only these steps may be left out: create, prepare, converge and destroy
-# are what any run needs, and a step that no scenario of the role runs would be a check
-# that never happens, so that is refused.
+# See run_harness.comments.md, block 1.
 SKIP_FILE = "skip-steps.txt"
 SKIPPABLE_STEPS = (
     "check-fresh",
@@ -87,12 +80,7 @@ SKIPPABLE_STEPS = (
 )
 
 
-# Molecule's own `check` action rebuilds the instance and converges it for real
-# before its one check-mode pass (its default check_sequence is dependency,
-# cleanup, destroy, create, prepare, converge, check, cleanup, destroy). The
-# harness has already built, converged and checked the instance by then, so it
-# hands Molecule this base configuration, which narrows the sequence to the
-# check action alone: the one pass that ANS-15 requires, with no second build.
+# See run_harness.comments.md, block 8.
 CHECK_ONLY_CONFIG = "---\nscenario:\n  check_sequence:\n    - check\n"
 CHECK_ONLY_FILE = "molecule-check-only.yml"
 
@@ -237,12 +225,7 @@ def comment_above(lines: Sequence[str], index: int) -> bool:
 def unexplained_privileged_platforms(text: str, platforms: Sequence[object]) -> list[str]:
     """Name each platform that asks for privilege with no comment above any of its own keys.
 
-    Each entry is the platform name and the keys it asks with, for the refusal to name.
-
-    Each platform is judged by the lines of its own privilege keys, read from the
-    round-trip parse of ``text``. A comment above one platform's key never explains
-    another platform, so one platform with two commented keys cannot cover a second,
-    bare one. A platform whose key positions cannot be read is counted as unexplained.
+    See run_harness.comments.md, block 2.
     """
     lines = [line.strip() for line in text.splitlines()]
     unexplained: list[str] = []
@@ -303,9 +286,7 @@ def scenario_problems(scenario: Path) -> list[str]:
 def read_skips(directory: Path) -> tuple[list[str], list[str]]:
     """Return the steps a scenario leaves out, and what is wrong with the file that says so.
 
-    The file is ``skip-steps.txt`` in the scenario's directory. No file leaves nothing
-    out. A file with a problem leaves nothing out either, and the problem is returned
-    for ``scenario-limits`` to fail on.
+    See run_harness.comments.md, block 3.
     """
     path = directory / SKIP_FILE
     if not path.is_file():
@@ -324,8 +305,7 @@ def skip_problems(role: Path) -> list[str]:
     """Return what is wrong with the scenarios' step lists, read for every scenario of the role.
 
     Each file must be well formed, and every step that may be left out must run in at
-    least one scenario: a role may share its steps between scenarios but not drop one.
-    """
+    least one scenario: a role may share its steps between scenarios but not drop one."""
     problems: list[str] = []
     left_out: list[set[str]] = []
     for path in sorted((role / "molecule").glob("*/molecule.yml")):
@@ -344,10 +324,7 @@ def skip_problems(role: Path) -> list[str]:
 def check_scenarios(role: Path, scenario: str = DEFAULT_SCENARIO) -> list[str]:
     """Return every way the role's Molecule scenarios break the limits of ANS-15.
 
-    Every scenario file of the role is read, whichever one this run executes. The
-    default scenario and the one being run must exist: a shard for a scenario that
-    is not there fails here and is not skipped. The step lists are read the same way
-    (``skip_problems``).
+    See run_harness.comments.md, block 4.
     """
     problems = [
         f"molecule/{name}/molecule.yml is missing"
@@ -402,18 +379,7 @@ def molecule_steps(
 ) -> list[Step]:
     """Return the Molecule steps for one scenario of a role, in the order they run.
 
-    Every command names the scenario with ``-s``: Molecule runs ``default`` when it is
-    not told, so a second scenario that was not named would never run and its shard
-    would pass on the first. ``check-fresh`` precedes any real converge;
-    ``molecule-check`` is Molecule's own action; ``destroy`` names the scenario too.
-    A step the scenario's ``skip-steps.txt`` leaves out stays in the list, marked skipped,
-    so the summary shows it as SKIP and not as missing.
-
-    Given ``base_config`` (a file holding ``CHECK_ONLY_CONFIG``), ``molecule-check`` runs
-    only Molecule's check action on the instance already configured, instead of
-    Molecule's default sequence that destroys, recreates and converges it first. That
-    pass is then counted like ``check-configured``, and it must print a PLAY RECAP, so
-    a narrowing that ran nothing cannot pass. Without it, the full default sequence runs.
+    See run_harness.comments.md, block 5.
     """
     molecule = str(tools / "molecule")
     left_out = read_skips(role / "molecule" / scenario)[0]
@@ -482,10 +448,7 @@ def timed_run(
 def report(step: Step, done: subprocess.CompletedProcess[str], seconds: float | None = None) -> str:
     """Print a step's output and return its status.
 
-    A no_changes step fails on a change. A needs_recap step fails when its output has no
-    PLAY RECAP line, because a run that played nothing has also changed nothing.
-    The group header names the step's elapsed seconds when they are given, so a slow
-    step shows in the log beside its status.
+    See run_harness.comments.md, block 6.
     """
     output = done.stdout + done.stderr
     status = OK if done.returncode == 0 else FAIL
@@ -540,9 +503,7 @@ def run_role(
 ) -> list[tuple[str, str]]:
     """Run every step for one scenario of a role.
 
-    ``reasons`` receives why each failed check failed. The static checks read the whole
-    role and run in every scenario's run; the Molecule steps run the one scenario.
-    ``base_config`` narrows ``molecule-check`` (see ``molecule_steps``).
+    See run_harness.comments.md, block 7.
     """
     outcomes: list[tuple[str, str]] = []
     reasons = {} if reasons is None else reasons

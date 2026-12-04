@@ -1,12 +1,6 @@
 #!/usr/bin/env python3
-"""CI-only check: the env rendered for the digest pinned in shim-compose.yml
-starts that exact image and answers the compose healthcheck. Why it exists,
-how it is bounded and what it cannot show: check_shim_image_starts.md beside
-this file. Never run it on a host (docker, no network, a placeholder secret).
-
-    check_shim_image_starts.py                          # must start and be healthy
-    check_shim_image_starts.py --expect-smtp-host-missing   # control: must fail,
-                                                            # for that reason only
+"""CI-only check that the pinned shim image starts with its rendered env.
+See check_shim_image_starts.comments.md, block 1.
 """
 from __future__ import annotations
 

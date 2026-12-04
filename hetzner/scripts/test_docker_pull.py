@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for the registry pull retry the Docker proofs share.
 
-The retry is the only thing between a flaky registry and a proof that stops
-loudly, so its three tries, its pauses and its abort are driven here through a
-fake pull and a fake pause. No docker, no network.
-"""
+Covers the three tries, the pauses and the abort, through a fake pull and pause.
+No docker, no network."""
 
 from __future__ import annotations
 

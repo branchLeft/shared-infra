@@ -1,8 +1,7 @@
 """Tests for the bootstrap record tool: what it writes, refuses, and how it matches Ansible.
 
-The record is built from a temporary git repository that holds copies of this repository's own
-files, so the pins, the hashes and the configuration are the real ones' shape. The parity test
-runs the role's own task with ansible-playbook and compares bytes.
+Records are built from a temporary git repository of copies of this repository's files. A parity
+test runs the role's own task with ansible-playbook and compares bytes.
 """
 
 from __future__ import annotations
@@ -46,7 +45,7 @@ def entry_of(record: dict[str, object], name: str) -> dict[str, object]:
     """Return one file's entry of a record, for a test to change in place.
 
     Raises:
-        TypeError: The record holds no entry of that name.
+        TypeError: if the record holds no entry of that name.
     """
     found = record[name]
     if not isinstance(found, dict):
@@ -62,9 +61,8 @@ def sha(data: bytes) -> str:
 class Repo:
     """A throwaway git repository holding copies of the files the tool reads.
 
-    It has an ``origin`` of its own, a bare repository beside it, and a commit made on ``main``
-    is pushed there at once, so ``origin``'s ``main`` is what the tool must bind a pin to. A
-    commit on any other branch is not pushed.
+    Only commits on ``main`` are pushed to its bare ``origin``, which is what the tool must bind a
+    pin to.
     """
 
     def __init__(self) -> None:
@@ -908,10 +906,8 @@ class PackagesTest(unittest.TestCase):
 class LayoutTest(unittest.TestCase):
     """The first boot's paths are the two roles' paths, not a second spelling that can drift.
 
-    The first boot writes the two command-restricted root keys with the pull program's path and
-    puts the program, the configuration and the Ansible environment where the roles keep them. If
-    a role moved one, a host enrolled by an older document would name a program the pull no longer
-    maintains. Each path is held equal to the role variable that owns it, as the package list is.
+    A role moving its path would leave hosts enrolled by an older document naming a program the pull
+    no longer maintains; each path is held equal to the role variable that owns it.
     """
 
     # A key of cloudInit.ts's PRODUCTION_LAYOUT, then the role file and variable it must equal.
@@ -930,7 +926,7 @@ class LayoutTest(unittest.TestCase):
         """Return the string values of PRODUCTION_LAYOUT in the TypeScript text.
 
         Raises:
-            AssertionError: The object is not in the text.
+            AssertionError: if the object is not in the text.
         """
         match = re.search(
             r"export const PRODUCTION_LAYOUT: EnrolmentLayout = \{(.*?)\n\};", source, re.DOTALL

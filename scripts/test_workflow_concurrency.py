@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Pin tests: a pull_request run is grouped per pull request, and only those runs cancel.
 
-Every rule is checked on the parsed workflow, never on its text. The rules, the
-parser and the job-group comparison are written up in test_workflow_concurrency.md.
+See test_workflow_concurrency.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -144,9 +143,7 @@ def run_keyed(group: object, pull_request: bool) -> bool:
 def group_template(top_group: str, workflow_label: str) -> str:
     """A regex for every value the workflow's group can evaluate to, built from its parts.
 
-    Literal text is escaped. github.workflow is the workflow's name, and a run id
-    or pull request number is a run of digits. A term not known here matches
-    anything, so the comparison refuses more, never less.
+    See test_workflow_concurrency.comments.md, block 2.
     """
     pattern = ""
     end = 0
@@ -168,10 +165,7 @@ def group_template(top_group: str, workflow_label: str) -> str:
 def same_literal_group(job_group: str, top_group: object, workflow_label: str) -> bool:
     """True when the job's literal group is a value the workflow's group can have, ignoring case.
 
-    A literal top group is compared as text with casefold(). A top group that
-    holds expressions is compared with group_template: a job literal that fully
-    matches it names a group that run or pull request has, so the job waits on
-    its own run. A sibling that is not a full match, such as `x-mail`, is fine.
+    See test_workflow_concurrency.comments.md, block 3.
     """
     if not isinstance(top_group, str):
         return False
@@ -187,8 +181,7 @@ def same_literal_group(job_group: str, top_group: object, workflow_label: str) -
 def cancel_problem(where: str, config: dict) -> str | None:
     """None when this concurrency mapping's cancel-in-progress is absent or false, else why not.
 
-    The pull_request expression is not allowed here: it is allowed only on the
-    top-level pull_request block, which top_level_problems checks by equality.
+    See test_workflow_concurrency.comments.md, block 4.
     """
     value = config.get("cancel-in-progress", ABSENT)
     if value is ABSENT or value is False:
@@ -246,10 +239,7 @@ def job_problems(
 ) -> list[str]:
     """A job never cancels, and never takes the workflow's own group or another workflow's.
 
-    The pull_request expression is refused here: a job group every run shares lets
-    a pull request run cancel a push run, and the per-pull-request group is the
-    workflow's own group, so the job would wait on its own run. A job literal that
-    equals another workflow's top-level group queues behind that workflow's runs.
+    See test_workflow_concurrency.comments.md, block 5.
     """
     where = f"job {job_name}"
     problem = shape_problem(where, job["concurrency"])
@@ -312,8 +302,7 @@ def others_for(name: str, documents: list[tuple[str, str]]) -> tuple[tuple[str, 
 def violations(name: str, text: str, others: tuple[tuple[str, object, str], ...] = ()) -> list[str]:
     """Every rule break in one workflow's text, or [] for a file that passes.
 
-    others are the other workflows' top-level groups (from others_for), which a job
-    literal must not equal.
+    See test_workflow_concurrency.comments.md, block 6.
     """
     try:
         data = load(text)
@@ -1054,11 +1043,7 @@ DELIVERY_YML = WORKFLOWS / "ansible-delivery.yml"
 def delivery_problems(text: str) -> list[str]:
     """What would let the delivery workflow skip or cancel a delivery; empty when it is as pinned.
 
-    The reusable workflow it calls serialises the deliveries: its plan and apply jobs each sit in
-    a group of their own that never cancels, and a newer push cancels only the lint and Molecule
-    legs of an older run. A group at the top of this caller would queue every newer run behind a
-    run that waits for approval, and would drop a queued run when a third arrived, so none is
-    allowed here. The write-up is in test_workflow_concurrency.md.
+    See test_workflow_concurrency.comments.md, block 7.
     """
     data = load(text)
     problems = []
@@ -1127,13 +1112,9 @@ class DeliveryWorkflowTests(unittest.TestCase):
 
 
 class WaitingDeliveryIsNeverCancelledTests(unittest.TestCase):
-    """No workflow cancels an Ansible delivery that waits for approval (owner ruling, 24 Nov).
+    """No workflow cancels an Ansible delivery that waits for approval (owner ruling).
 
-    A delivery with a green plan stays waiting until an agent approves it, or rejects it
-    once a newer run's plan is green (ci_deploy_approve.py --reject-superseded). A push
-    to main must cancel nothing: a canceller took 27 of 33 green plans away unapproved.
-    The cancelling workflow is a job holding `actions: write`, so only ci.yml's own plan
-    jobs (which cancel older ci.yml runs, never a delivery) may hold it.
+    See test_workflow_concurrency.comments.md, block 8.
     """
 
     ACTIONS_WRITE_ALLOWED = {"ci.yml"}
@@ -1181,8 +1162,7 @@ class WaitingDeliveryIsNeverCancelledTests(unittest.TestCase):
 class ScriptsSuiteDependencyTests(unittest.TestCase):
     """Every place the scripts suite runs has PyYAML, so this module imports.
 
-    The suite runs in two ci.yml jobs and in the scripts-tests pre-commit hook.
-    A place without PyYAML fails at `import yaml` when the suite is discovered.
+    See test_workflow_concurrency.comments.md, block 9.
     """
 
     def jobs_running_the_scripts_suite(self, workflow: dict) -> dict:

@@ -1,11 +1,6 @@
 """Check that edge1 plays the deploy_tooling role as class gateway, and only edge1 does.
 
-The role takes `deploy_tooling_host_class` with no default (ANS-7). The playbook sets it in
-the play's vars and the enrolment checker pins it per host in `HOST_PLAY_VARS` (R2), so the
-value is stated twice by design. This test holds the playbook, the table and the host's list
-in `host_roles/` to each other, so a change to one alone fails here. Other hosts may name
-their own class; none may name gateway. app1 is class app with the standard policy variant,
-and the same three are held to each other for it.
+See test_deploy_tooling_edge1_class.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -26,7 +21,6 @@ OTHER_HOSTS = ("ops1", "app1", "db1")
 
 def _mapping(value: object) -> dict[str, object]:
     """Return the mapping with string keys.
-
     Raises:
         TypeError: the value is not a mapping.
     """
@@ -38,7 +32,6 @@ def _mapping(value: object) -> dict[str, object]:
 
 def _play(host: str) -> dict[str, object]:
     """Return the one play of the host's playbook.
-
     Raises:
         TypeError: the playbook is not a list of one play.
     """

@@ -1,11 +1,6 @@
 """Check how the sweego_receiver role is wired to edge1, and what that lets through.
 
-The role has two host ports it takes from the host's owner variables. This test holds them to the
-three other places that decide who can reach a port on edge1: the edge's list of ports it may
-proxy to (hetzner/edge/render.ts), the public cloud firewall (hetzner-host/firewalls.ts), and the
-role's own place in the playbook and in the host's role list. The webhook port is one the edge
-proxies to; the drain port is reachable from ops1 alone (the role's DOCKER-USER rules) and must
-never become an edge upstream, nor be opened to the internet.
+See test_sweego_receiver_wiring.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -34,8 +29,7 @@ def _mapping(value: object) -> dict[str, object]:
     """Return the mapping with string keys.
 
     Raises:
-        TypeError: the value is not a mapping.
-    """
+        TypeError: the value is not a mapping."""
     if not isinstance(value, dict):
         message = f"expected a mapping, found {type(value).__name__}"
         raise TypeError(message)
@@ -46,8 +40,7 @@ def _owner_port(key: str) -> int:
     """Return the port the edge1 owner variables name for the key.
 
     Raises:
-        TypeError: the value is missing or is not a whole number.
-    """
+        TypeError: the value is missing or is not a whole number."""
     doc = _mapping(
         yaml.safe_load((ANSIBLE / "owner_vars" / f"{HOST}.yml").read_text(encoding="utf-8"))
     )
@@ -62,8 +55,7 @@ def _edge_upstream_ports() -> set[int]:
     """Return the ports on edge1 the edge may proxy to, read from the renderer's source.
 
     Raises:
-        ValueError: the list cannot be found, which would make every test here vacuous.
-    """
+        ValueError: the list cannot be found, which would make every test here vacuous."""
     match = ALLOWED_PORTS.search(RENDER.read_text(encoding="utf-8"))
     if match is None:
         message = "EDGE_HOST_ALLOWED_PORTS not found in hetzner/edge/render.ts"

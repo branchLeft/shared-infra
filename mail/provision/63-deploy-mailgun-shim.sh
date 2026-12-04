@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
-# Deploys the mailgun-shim + Caddy stack via shim-compose.yml -- a SEPARATE
-# compose project from Stalwart's own (docker-compose.yml /
-# 30-deploy-stalwart.sh). This script never reads or writes /opt/stalwart,
-# and re-running 30-deploy-stalwart.sh never touches anything installed
-# here. Idempotent: installing the compose file/Caddyfile is a
-# byte-compare-then-copy (same pattern as 30-deploy-stalwart.sh), the
-# throttle-state seed is write-once (an operator's own tuning is never
-# clobbered), render_shim_env.py's own output is deterministic given the
-# same credential and the same pinned image digest, and `docker compose up -d --wait` is a no-op once the
-# running containers already match. Safe to run twice in a row -- see
-# mail/RUNBOOK-mx1-provision.md's "Mailgun shim" section.
+# Deploys the mailgun-shim and Caddy stack via shim-compose.yml, a SEPARATE compose project from
+# Stalwart's (30-deploy-stalwart.sh). Safe to re-run: compose files are byte-compared, the throttle
+# seed is write-once (operator tuning is kept), and `up -d --wait` is a no-op when containers match.
+# See mail/RUNBOOK-mx1-provision.md, "Mailgun shim".
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,27 +41,16 @@ for src_dst in "$SCRIPT_DIR/shim-compose.yml|$DEST_COMPOSE" "$SCRIPT_DIR/Caddyfi
     fi
 done
 
-# Refuse to run against an unfilled image digest. Scoped to `image:` lines
-# specifically, not the whole file -- an earlier version of this guard
-# grepped the whole compose file for the literal string "PLACEHOLDER",
-# which also matched shim-compose.yml's own explanatory header comment; the
-# documented fill step (RUNBOOK's digest-fill step) only rewrites the
-# `image:` line itself, so the file-wide grep kept matching that comment
-# forever and refused to deploy even after a real digest was filled in.
-# This form catches both IMAGE_DIGEST_PLACEHOLDER (the shim image, built by
-# a parallel PR and not yet resolvable) and any future placeholder left in
-# the caddy image pin (e.g. if a later edit reverts it to one because
-# offline digest resolution failed), without ever matching prose.
+# Refuse an unfilled image digest. Match only `image:` lines: a file-wide grep for PLACEHOLDER
+# also matched the header comment and blocked deploys after the digest was filled in.
+# This catches the shim image and any placeholder left in the caddy pin.
 if grep -qE '^\s*image:.*PLACEHOLDER' "$DEST_COMPOSE"; then
     echo "63-deploy-mailgun-shim: $DEST_COMPOSE has an image line with an unfilled PLACEHOLDER digest -- fill it in before deploying (see mail/RUNBOOK-mx1-provision.md's 'Mailgun shim' section)" >&2
     exit 1
 fi
 
-# The env a shim image reads depends on the image: render_shim_env.py reads the
-# digest out of the compose file compose is about to use ($DEST_COMPOSE, not the
-# copy beside this script) and renders that digest's contract from
-# shim-env-contracts.json, or refuses with nothing written when the digest is
-# not listed there.
+# render_shim_env.py reads the digest from the compose file compose will use ($DEST_COMPOSE)
+# and renders its contract from shim-env-contracts.json; it refuses, writing nothing, if unlisted.
 SHIM_COMPOSE_PATH="$DEST_COMPOSE" python3 "$SCRIPT_DIR/render_shim_env.py"
 
 docker compose -p mailgun-shim -f "$DEST_COMPOSE" up -d --wait
@@ -78,13 +60,8 @@ curl -fsS http://127.0.0.1:8825/healthz
 echo
 echo "63-deploy-mailgun-shim: shim healthcheck OK"
 
-# GENTLE means once, for both checks below: Stalwart's own scan-ban treats
-# a bare TLS connect with no protocol command as a port-scan signal (see
-# the RUNBOOK's "Scan-ban" section) and will block the source IP, including
-# the operator's own repeated verification attempts. A single connection
-# each is enough to confirm the certificate is being served; neither check
-# is fatal on failure, since a fresh ACME issuance can still be in flight
-# for a few seconds after the container reports healthy.
+# GENTLE: one connection per check. Stalwart's scan-ban treats a bare TLS connect as a port scan
+# and would block the operator's own retries. Neither check is fatal: ACME can lag a few seconds.
 echo "63-deploy-mailgun-shim: one gentle TLS check against Caddy on 8443"
 shim_tls_output="$(openssl s_client -connect 127.0.0.1:8443 -servername mx1.branchleft.co.uk </dev/null 2>/dev/null || true)"
 if echo "$shim_tls_output" | grep -q 'mx1\.branchleft\.co\.uk' && echo "$shim_tls_output" | grep -q 'Verify return code: 0'; then
