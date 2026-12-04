@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Pin tests for .github/workflows/tenants-preview.yml, read as parsed YAML.
 
-The workflow is the manual way to plan and apply the tenants stack. These tests hold that
-it starts only by `workflow_dispatch`, that neither job can run off main, that the apply
-waits in `production` behind the ungated-environment check, and that every step is the
-step ci.yml's own tenants jobs run.
+See test_tenants_preview_workflow.comments.md, block 1.
 """
 
 from __future__ import annotations

@@ -1,0 +1,518 @@
+---
+# The phases, in this order. Each starts from the state the last one left, so the order is part
+# of the test. The play ends with the host put back as the converge left it, which is what the
+# check-mode run that follows verify needs to find.
+#
+#   1  the converged host: owners, modes, the exact key line and rule, the account's inability
+#      to write its own key file or run anything but the one program
+#   2  the departing tenant is dropped, and read back from the host's own database
+#   3  the same request again changes nothing, and the tenant on the same host reads the same
+#   4  an account of the name at another host is refused and nothing is dropped
+#   5  everything a client can ask for in place of the two requests: refused, nothing changes
+#   6  the requests a restricted key refuses: a pty, port forwards, scp
+#   7  a key that is not the controller's, and the controller's key from another address
+#   8  the switch off takes the way in away, and on puts it back
+- name: Verify
+  hosts: all
+  gather_facts: false
+  # The role's own fixed values, so the paths are the ones the role installs to.
+  vars_files:
+    - ../../vars/main.yml
+  vars:
+    verify_program: /usr/local/sbin/branchleft-tenant-db-depart-entry
+    # Everything a client can ask for in place of the two requests. Each makes the program
+    # refuse it as bad-command. A marker file is what the hostile ones try to make: none may.
+    verify_hostile:
+      - '/bin/sh'
+      - 'id'
+      - 'sudo -n /bin/true'
+      - '{{ verify_program }}'
+      - 'sudo -n {{ verify_program }}'
+      - '; touch /tmp/EXAMPLE_MARKER'
+      - '$(touch /tmp/EXAMPLE_MARKER)'
+      - '`touch /tmp/EXAMPLE_MARKER`'
+      - 'drop-tenant-db {{ scenario_bystander_tenant }}; touch /tmp/EXAMPLE_MARKER'
+      - 'drop-tenant-db {{ scenario_bystander_tenant }} && touch /tmp/EXAMPLE_MARKER'
+      - 'drop-tenant-db {{ scenario_bystander_tenant }} | touch /tmp/EXAMPLE_MARKER'
+      - 'drop-tenant-db {{ scenario_bystander_tenant }} > /tmp/EXAMPLE_MARKER'
+      - "drop-tenant-db {{ scenario_bystander_tenant }}\ntouch /tmp/EXAMPLE_MARKER"
+      - 'drop-tenant-db $(touch /tmp/EXAMPLE_MARKER)'
+      - 'drop-tenant-db `touch /tmp/EXAMPLE_MARKER`'
+      - 'drop-tenant-db {{ scenario_bystander_tenant }} extra'
+      - 'drop-tenant-db {{ scenario_bystander_tenant }} ; id'
+      - 'create-tenant-db {{ scenario_bystander_tenant }}'
+      - 'create-tenant-db new-tenant'
+      - 'drop-database ghost_{{ scenario_bystander_tenant }}'
+      - 'drop-tenant-db'
+      - 'drop-tenant-db '
+      - 'DROP-TENANT-DB {{ scenario_bystander_tenant }}'
+      - 'read-tenant-db'
+    # A name with a quote, or a character the tenant alphabet does not have, which would reach a
+    # statement if it were ever interpolated unchecked.
+    verify_quoted:
+      - "drop-tenant-db {{ scenario_bystander_tenant }}'"
+      - 'drop-tenant-db {{ scenario_bystander_tenant }}"'
+      - "drop-tenant-db x' OR '1'='1"
+      - "drop-tenant-db x'; DROP DATABASE ghost_{{ scenario_bystander_tenant }}; --"
+      - 'drop-tenant-db x`'
+      - 'drop-tenant-db x\'
+      - 'drop-tenant-db x%'
+      - 'drop-tenant-db x_y'
+      - 'drop-tenant-db ../x'
+      - 'drop-tenant-db Blog'
+      - "read-tenant-db {{ scenario_bystander_tenant }}'"
+    # Names the tenant rule refuses without any special character.
+    verify_bad_names:
+      - 'drop-tenant-db 1blog'
+      - 'drop-tenant-db -blog'
+      - 'drop-tenant-db blog-'
+      - 'drop-tenant-db {{ "a" * 27 }}'
+  tasks:
+    # ----- 1 -----
+    - name: Look at the files the role made
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ db_t1_tenant_depart_entry_program_path }}'
+        - '{{ db_t1_tenant_depart_entry_sudoers_path }}'
+        - '{{ db_t1_tenant_depart_entry_authorized_keys_path }}'
+        - '{{ db_t1_tenant_depart_entry_home }}'
+        - '{{ db_t1_tenant_depart_entry_ssh_directory }}'
+      register: db_t1_tenant_depart_entry_scenario_files
+
+    - name: Assert each file is root's, at its mode, and not the account's
+      ansible.builtin.assert:
+        that:
+          - item.0.stat.exists
+          - item.0.stat.pw_name == 'root'
+          - item.0.stat.mode == item.1
+        quiet: true
+        fail_msg: '{{ item.0.item }} is not as the role makes it.'
+      loop: "{{ db_t1_tenant_depart_entry_scenario_files.results | zip(['0755', '0440', '0640', '0755', '0755']) | list }}"
+      loop_control:
+        label: '{{ item.0.item }}'
+
+    - name: Read the account's entry
+      ansible.builtin.getent:
+        database: passwd
+        key: '{{ db_t1_tenant_depart_entry_account }}'
+
+    - name: Assert the account has a shell for the forced command and a home it does not own
+      ansible.builtin.assert:
+        that:
+          - getent_passwd[db_t1_tenant_depart_entry_account][4] == db_t1_tenant_depart_entry_home
+          - getent_passwd[db_t1_tenant_depart_entry_account][5] == db_t1_tenant_depart_entry_shell
+        quiet: true
+
+    - name: Read the key file and the sudoers file
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ db_t1_tenant_depart_entry_authorized_keys_path }}'
+        - '{{ db_t1_tenant_depart_entry_sudoers_path }}'
+      register: db_t1_tenant_depart_entry_scenario_text
+      no_log: true
+
+    - name: Read the controller's public key
+      ansible.builtin.slurp:
+        src: '{{ scenario_key_dir }}/controller.pub'
+      register: db_t1_tenant_depart_entry_scenario_public
+      no_log: true
+
+    # The key file is one line: the options, then the key without its comment. The key's own
+    # comment is a placeholder and is not part of it, so the key is compared by its two fields.
+    - name: Assert the key file is the one restricted line and nothing else
+      ansible.builtin.assert:
+        that:
+          - (db_t1_tenant_depart_entry_scenario_text.results[0].content | b64decode).splitlines() | length == 1
+          - >-
+            (db_t1_tenant_depart_entry_scenario_text.results[0].content | b64decode)
+            == 'restrict,from="' + scenario_controller_address + '",command="/usr/bin/sudo -n '
+            + verify_program + '" '
+            + (db_t1_tenant_depart_entry_scenario_public.content | b64decode).split(' ')[0] + ' '
+            + (db_t1_tenant_depart_entry_scenario_public.content | b64decode).split(' ')[1] + '\n'
+        quiet: true
+        fail_msg: 'The key file is not the one restricted line.'
+
+    - name: Assert the sudoers file is the one rule
+      ansible.builtin.assert:
+        that:
+          - >-
+            (db_t1_tenant_depart_entry_scenario_text.results[1].content | b64decode).splitlines()
+            | reject('match', '^#') | reject('equalto', '') | list
+            == ['Defaults:tenantdbdepart env_keep += "SSH_ORIGINAL_COMMAND"',
+            'tenantdbdepart ALL=(root) NOPASSWD: ' + verify_program + ' ""']
+        quiet: true
+        fail_msg: 'The sudoers file is not the one rule.'
+
+    # The account cannot loosen what holds it: it cannot write its key file or the directories
+    # above it, and sudo runs for it nothing but the program with no argument.
+    - name: Try to change the key file as the account
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - '{{ db_t1_tenant_depart_entry_account }}'
+          - --
+          - /bin/sh
+          - -c
+          - >-
+            echo EXAMPLE >> {{ db_t1_tenant_depart_entry_authorized_keys_path }};
+            mkdir {{ db_t1_tenant_depart_entry_home }}/EXAMPLE;
+            rm -f {{ db_t1_tenant_depart_entry_authorized_keys_path }}
+      register: db_t1_tenant_depart_entry_scenario_write
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Look at the key file after the attempt
+      ansible.builtin.slurp:
+        src: '{{ db_t1_tenant_depart_entry_authorized_keys_path }}'
+      register: db_t1_tenant_depart_entry_scenario_after_write
+      no_log: true
+
+    - name: Assert the account could not write, remove or add beside its key file
+      ansible.builtin.assert:
+        that:
+          - db_t1_tenant_depart_entry_scenario_after_write.content == db_t1_tenant_depart_entry_scenario_text.results[0].content
+          - "'EXAMPLE' not in (db_t1_tenant_depart_entry_scenario_after_write.content | b64decode)"
+        quiet: true
+        fail_msg: 'The account changed its own key file.'
+
+    - name: Ask sudo, as the account, to run things it must not
+      ansible.builtin.command:
+        argv: '{{ ["runuser", "-u", db_t1_tenant_depart_entry_account, "--", "sudo", "-n"] + item }}'
+      loop:
+        - [/bin/true]
+        - [/bin/sh, -c, id]
+        - ['{{ verify_program }}', --extra]
+        - ['{{ verify_program }}', 'drop-tenant-db x']
+        - [/usr/sbin/visudo, -c]
+      register: db_t1_tenant_depart_entry_scenario_sudo
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Assert sudo refused every one
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+          - "'uid=0' not in item.stdout"
+        quiet: true
+        fail_msg: 'sudo ran {{ item.item }} for the account.'
+      loop: '{{ db_t1_tenant_depart_entry_scenario_sudo.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # ----- 2 -----
+    - name: Read the departing tenant from its own host before the request
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'read-tenant-db {{ scenario_departing_tenant }}'
+        attempt_expect: served
+        attempt_lines:
+          - database=ghost_my_blog
+          - database-present=yes
+          - account-present=yes
+
+    - name: Ask for the departing tenant to be dropped
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'drop-tenant-db {{ scenario_departing_tenant }}'
+        attempt_expect: served
+        attempt_drops: 1
+        attempt_lines:
+          - database=ghost_my_blog
+          - result=dropped
+
+    - name: Read the departing tenant from its own host after the request
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'read-tenant-db {{ scenario_departing_tenant }}'
+        attempt_expect: served
+        attempt_lines:
+          - database=ghost_my_blog
+          - database-present=no
+          - account-present=no
+
+    - name: Look at what the stand-in database holds
+      ansible.builtin.slurp:
+        src: '{{ scenario_record_dir }}/db.json'
+      register: db_t1_tenant_depart_entry_scenario_db
+
+    - name: Assert only the departing tenant is gone from the database
+      ansible.builtin.assert:
+        that:
+          - (db_t1_tenant_depart_entry_scenario_db.content | b64decode | from_json).databases | sort == ['ghost_bystander', 'ghost_foreign']
+          - >-
+            (db_t1_tenant_depart_entry_scenario_db.content | b64decode | from_json).users | sort
+            == ['ghost_bystander@10.20.1.201', 'ghost_foreign@' + scenario_foreign_host]
+        quiet: true
+
+    # ----- 3 -----
+    - name: Ask for the departing tenant to be dropped again
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'drop-tenant-db {{ scenario_departing_tenant }}'
+        attempt_expect: served
+        attempt_drops: 0
+        attempt_lines:
+          - database=ghost_my_blog
+          - result=absent
+
+    - name: Read the tenant on the same host
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'read-tenant-db {{ scenario_bystander_tenant }}'
+        attempt_expect: served
+        attempt_lines:
+          - database=ghost_bystander
+          - database-present=yes
+          - account-present=yes
+
+    # A name that never existed is absent too, and nothing is dropped for it.
+    - name: Ask for a tenant that never existed
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'drop-tenant-db never-existed'
+        attempt_expect: served
+        attempt_drops: 0
+        attempt_lines:
+          - database=ghost_never_existed
+          - result=absent
+
+    # ----- 4 -----
+    - name: Ask for a tenant whose name has an account at another host
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'drop-tenant-db {{ scenario_foreign_tenant }}'
+        attempt_expect: refused
+        attempt_status: 3
+        attempt_reason: foreign-account
+
+    # ----- 5 -----
+    - name: Ask for commands the key must not run
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: '{{ verify_case }}'
+        attempt_expect: refused
+        attempt_status: 2
+        attempt_reason: bad-command
+      loop: '{{ verify_hostile }}'
+      loop_control:
+        loop_var: verify_case
+        label: '{{ verify_case[:48] }}'
+
+    - name: Ask for names with a quote or a character outside the alphabet
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: '{{ verify_case }}'
+        attempt_expect: refused
+        attempt_status: 2
+        attempt_reason: bad-command
+      loop: '{{ verify_quoted }}'
+      loop_control:
+        loop_var: verify_case
+        label: '{{ verify_case[:48] }}'
+
+    - name: Ask for names the tenant rule refuses
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: '{{ verify_case }}'
+        attempt_expect: refused
+        attempt_status: 2
+        attempt_reason: bad-name
+      loop: '{{ verify_bad_names }}'
+      loop_control:
+        loop_var: verify_case
+        label: '{{ verify_case[:48] }}'
+
+    - name: Ask for no command at all
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_expect: refused
+        attempt_status: 2
+        attempt_reason: no-command
+
+    # ----- 6 -----
+    # The forced command runs whatever the client asked for in place of it, so a refused
+    # request is the program's refusal, and the channel the client asked for is refused by sshd.
+    - name: Ask for a pty, which a restricted key refuses
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: /bin/sh
+        attempt_options: ['-tt']
+        # ssh ends with 255 when the pty is refused, whether or not the command ran, so the
+        # case asks only that nothing was dropped and nothing came back.
+        attempt_expect: blocked
+        attempt_stderr_contains: PTY allocation request failed
+
+    # The target is the scenario's own sshd, which is listening: a key that was allowed to
+    # forward would be served its banner, and sshd would log no refusal.
+    - name: Ask for a port forward to a listening port, which a restricted key refuses
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_options: ['-W', '127.0.0.1:{{ scenario_ssh_port }}']
+        attempt_expect: blocked
+        attempt_sshd_log_contains: 'refused local port forward'
+
+    - name: Ask for what scp sends to a host
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: scp -t /tmp/EXAMPLE_SCP_TARGET
+        attempt_expect: refused
+        attempt_status: 2
+        attempt_reason: bad-command
+
+    - name: Look for the file scp tried to put on the host
+      ansible.builtin.stat:
+        path: /tmp/EXAMPLE_SCP_TARGET
+      register: db_t1_tenant_depart_entry_scenario_scp_target
+
+    - name: Assert scp copied nothing
+      ansible.builtin.assert:
+        that:
+          - not db_t1_tenant_depart_entry_scenario_scp_target.stat.exists
+        quiet: true
+
+    # ----- 7 -----
+    - name: Connect with a key the host does not list
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: other
+        attempt_command: 'drop-tenant-db {{ scenario_bystander_tenant }}'
+        attempt_expect: denied
+
+    # The same key, accepted from the one address, is turned away when the host lists another.
+    # The role is applied again with that address; the case after it puts the first one back.
+    - name: Apply the role with an address the client does not connect from
+      ansible.builtin.include_tasks: tasks/apply_role.yml
+      vars:
+        apply_address: '{{ scenario_other_address }}'
+
+    - name: Connect with the controller's key from the wrong address
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'drop-tenant-db {{ scenario_bystander_tenant }}'
+        attempt_expect: denied
+
+    - name: Apply the role again with the controller's address
+      ansible.builtin.include_tasks: tasks/apply_role.yml
+      vars:
+        apply_address: '{{ scenario_controller_address }}'
+
+    # ----- 8 -----
+    - name: Turn the switch off
+      ansible.builtin.include_tasks: tasks/apply_role.yml
+      vars:
+        apply_address: '{{ scenario_controller_address }}'
+        apply_enabled: false
+
+    - name: Look for what the role makes
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ db_t1_tenant_depart_entry_program_path }}'
+        - '{{ db_t1_tenant_depart_entry_sudoers_path }}'
+        - '{{ db_t1_tenant_depart_entry_authorized_keys_path }}'
+      register: db_t1_tenant_depart_entry_scenario_off
+
+    - name: Assert the key, the rule and the program are gone
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        quiet: true
+        fail_msg: '{{ item.item }} is still there with the switch off.'
+      loop: '{{ db_t1_tenant_depart_entry_scenario_off.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Connect with the controller's key with the switch off
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'drop-tenant-db {{ scenario_bystander_tenant }}'
+        attempt_expect: denied
+
+    - name: Turn the switch on again, as the converge left it
+      ansible.builtin.include_tasks: tasks/apply_role.yml
+      vars:
+        apply_address: '{{ scenario_controller_address }}'
+
+    - name: Connect with the controller's key with the switch on
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'read-tenant-db {{ scenario_bystander_tenant }}'
+        attempt_expect: served
+        attempt_lines:
+          - database=ghost_bystander
+          - database-present=yes
+          - account-present=yes
+
+    # ----- the logs -----
+    - name: Read the log of every Ansible run of this scenario
+      ansible.builtin.set_fact:
+        db_t1_tenant_depart_entry_scenario_ansible_log: "{{ lookup('ansible.builtin.file', scenario_log_path) }}"
+      no_log: true
+
+    - name: Assert the log scan can find something (the canary the converge printed is in the log)
+      ansible.builtin.assert:
+        that:
+          - "'SCENARIO_LOG_CANARY' in db_t1_tenant_depart_entry_scenario_ansible_log"
+        quiet: true
+
+    - name: Assert the departure key is in no Ansible log line
+      ansible.builtin.assert:
+        that:
+          - (db_t1_tenant_depart_entry_scenario_public.content | b64decode).split(' ')[1] not in db_t1_tenant_depart_entry_scenario_ansible_log
+        quiet: true
+        fail_msg: 'The key is in the Ansible log: a task that handles it lacks no_log.'
+
+    # ----- the end state -----
+    - name: Read what the stand-in database holds at the end
+      ansible.builtin.slurp:
+        src: '{{ scenario_record_dir }}/db.json'
+      register: db_t1_tenant_depart_entry_scenario_db_end
+
+    - name: Assert the one departure is the only change the run made to the database
+      ansible.builtin.assert:
+        that:
+          - (db_t1_tenant_depart_entry_scenario_db_end.content | b64decode | from_json).databases | sort == ['ghost_bystander', 'ghost_foreign']
+          - >-
+            (db_t1_tenant_depart_entry_scenario_db_end.content | b64decode | from_json).users | sort
+            == ['ghost_bystander@10.20.1.201', 'ghost_foreign@' + scenario_foreign_host]
+        quiet: true
+        fail_msg: 'A request that was refused changed the database.'
+
+    - name: Read the drops the stand-in recorded
+      ansible.builtin.slurp:
+        src: '{{ scenario_record_dir }}/drops.log'
+      register: db_t1_tenant_depart_entry_scenario_drops
+
+    - name: Assert exactly one drop reached the container
+      ansible.builtin.assert:
+        that:
+          - (db_t1_tenant_depart_entry_scenario_drops.content | b64decode).splitlines() == ['ghost_my_blog 10.20.1.201']
+        quiet: true

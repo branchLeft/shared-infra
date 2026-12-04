@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Prometheus.yml is renderer-verified (render.test.ts's file-snapshot
-assertion), so reading the committed file is as reliable as calling the
-TypeScript renderer, without a second toolchain in a Python test. Checks
-that every job_name it declares is named in RUNBOOK-monitoring.md §8 --
-not a full re-derivation of which targets are up/down.
-"""
+"""Checks each prometheus.yml job_name is named in RUNBOOK-monitoring.md section 8.
+
+The file is renderer-verified, so reading it as text is enough."""
 
 import pathlib
 import re

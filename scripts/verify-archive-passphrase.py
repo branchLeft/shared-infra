@@ -34,17 +34,7 @@ OUTCOME_LABEL = {
     EXIT_INCONCLUSIVE: "INCONCLUSIVE",
 }
 
-# Pulumi's wording for the failures this script is built to tell apart, most
-# specific first. All three are matched against a captured stream that is
-# never printed, so a change in Pulumi's phrasing degrades to INCONCLUSIVE --
-# loud and unverified -- rather than to a false PASS.
-#
-# `cipher: message authentication failed` is its own case rather than a
-# variant of "incorrect passphrase": it is what a ciphertext that does not
-# authenticate under the derived key produces, which happens either because
-# the passphrase is wrong or because the archive has been corrupted. Both
-# readings mean the archive does not open, so it fails closed -- but the
-# reported detail names both rather than asserting the passphrase is at fault.
+# See verify-archive-passphrase.comments.md, block 1.
 FAILURE_MARKERS = (
     ("passphrase", re.compile(r"incorrect passphrase|failed to decrypt", re.IGNORECASE)),
     ("authentication", re.compile(r"message authentication failed", re.IGNORECASE)),
@@ -81,9 +71,7 @@ def plural(count: int, noun: str) -> str:
 def count_key(obj: object, name: str) -> int:
     """How many times `name` appears as a key anywhere in `obj`.
 
-    Same shape as the structural check recorded against the archive set, so
-    the two agree on what they are counting. It counts keys, never values --
-    a value is exactly what must not be read here.
+    See verify-archive-passphrase.comments.md, block 2.
     """
     if isinstance(obj, dict):
         return sum(k == name for k in obj) + sum(count_key(v, name) for v in obj.values())
@@ -109,9 +97,7 @@ def names_from_urn(urn: object) -> tuple[str, str]:
 def inspect_archive(path: str | os.PathLike[str]) -> dict:
     """Read an archive's structure, without decrypting anything.
 
-    Raises `ArchiveError` for every shape that cannot be evidence for the
-    wind-down precondition, so those never reach the Pulumi stages and never
-    get reported as a passphrase verdict.
+    See verify-archive-passphrase.comments.md, block 3.
     """
     p = pathlib.Path(path)
     try:
@@ -174,18 +160,7 @@ def run_pulumi(
 ) -> tuple[int, str, str]:
     """Run `pulumi`, returning `(returncode, stdout, stderr)`.
 
-    stdout goes to `/dev/null` unless a caller explicitly asks for it. Only
-    `whoami` does, and its output is a username and a backend URL. Everything
-    that handles a deployment runs with stdout discarded, so no future edit to
-    a subcommand's flags can start a decrypted value on its way to a terminal.
-
-    stderr is always captured and is returned for *classification* only --
-    every caller matches it against known markers and none of them prints it.
-    With the correct passphrase, a corrupt archive makes Pulumi quote a
-    character of the decrypted plaintext in its error.
-
-    Seam for the unit tests, which stub this rather than invoking a real
-    binary.
+    See verify-archive-passphrase.comments.md, block 4.
     """
     proc = subprocess.run(
         args,
@@ -202,11 +177,7 @@ def run_pulumi(
 def child_env(*, home: str, backend_url: str, passphrase_file: str) -> dict[str, str]:
     """The environment every Pulumi invocation gets.
 
-    `PULUMI_CONFIG_PASSPHRASE` outranks `PULUMI_CONFIG_PASSPHRASE_FILE`, so an
-    operator who happens to have the plain variable exported would have the
-    whole verification silently run against that value instead of the escrowed
-    one -- and pass. It is removed and its absence asserted rather than
-    assumed.
+    See verify-archive-passphrase.comments.md, block 5.
     """
     if not backend_url.startswith("file://"):
         raise PreflightError(f"refusing a non-file backend: {backend_url}")
@@ -231,10 +202,7 @@ def child_env(*, home: str, backend_url: str, passphrase_file: str) -> dict[str,
 def classify_failure(stderr: str) -> str:
     """Name the kind of Pulumi failure a captured stderr describes.
 
-    Returns `passphrase`, `authentication`, `deployment` or `unknown`. The
-    caller decides what each means for the stage it is in, because the same
-    marker carries a different verdict at `stack init` (where only the salt is
-    in play) than at `stack import` (where the archive's own ciphertext is).
+    See verify-archive-passphrase.comments.md, block 6.
     """
     for kind, marker in FAILURE_MARKERS:
         if marker.search(stderr):
@@ -245,12 +213,7 @@ def classify_failure(stderr: str) -> str:
 def assert_scratch_backend(*, cwd: str, env: dict[str, str], backend_url: str, pulumi: str) -> None:
     """Prove, from Pulumi rather than from this file, which backend it resolved.
 
-    `child_env` sets the backend, but an ambient `~/.pulumi/credentials.json`
-    login or a `backend.url` pinned in a project file are both ways for the
-    effective backend to differ from the one intended, and the failure mode is
-    a command addressing live state. `whoami --verbose` reports what Pulumi
-    actually resolved, and this refuses to continue unless it is the scratch
-    directory created moments ago.
+    See verify-archive-passphrase.comments.md, block 7.
     """
     rc, stdout, _stderr = run_pulumi(
         [pulumi, "whoami", "--verbose"], cwd=cwd, env=env, capture_stdout=True
@@ -319,11 +282,7 @@ def verify_archive(archive: str, info: dict, passphrase_file: str, *, pulumi: st
                 pulumi, "stack", "import",
                 "--stack", stack,
                 "--file", archive,
-                # The URN identity check is meaningless in a throwaway backend,
-                # and letting it fire would produce a non-zero exit that has to
-                # be told apart from a decryption failure. Decryption happens
-                # while the deployment is deserialised, which is before any URN
-                # is compared, so forcing past that check cannot mask it.
+                # See verify-archive-passphrase.comments.md, block 8.
                 "--force",
             ],
             cwd=proj_dir,
@@ -366,11 +325,7 @@ def verify_archive(archive: str, info: dict, passphrase_file: str, *, pulumi: st
 def check_passphrase_file(path: str) -> None:
     """Reject an empty passphrase before anything is invoked.
 
-    An empty passphrase is a usage error, not a verdict. Reporting it as FAIL
-    would tell the operator their escrowed passphrase is wrong when what
-    actually happened is that nothing was supplied -- the same shape as the
-    zsh `read -rs -p` trap, where the prompt never appears and the variable is
-    left empty. The file itself is not modified; Pulumi reads it directly.
+    See verify-archive-passphrase.comments.md, block 9.
     """
     try:
         content = pathlib.Path(path).read_text(encoding="utf-8")
@@ -378,12 +333,7 @@ def check_passphrase_file(path: str) -> None:
         raise PreflightError(f"cannot read the passphrase file: {exc.strerror or exc}") from exc
     except UnicodeDecodeError as exc:
         raise PreflightError(f"the passphrase file is not UTF-8 text: {exc}") from exc
-    # Whitespace-only, not just zero-length: Pulumi strips a trailing newline
-    # from this file, so a file written with `echo` and nothing else -- which
-    # is what the zsh trap leaves behind -- is an *empty* passphrase to Pulumi.
-    # It reports that as an incorrect passphrase, which would arrive here as
-    # "your escrowed passphrase does not work" when nothing was supplied at
-    # all.
+    # See verify-archive-passphrase.comments.md, block 10.
     if not content.strip():
         raise PreflightError("the passphrase file is empty -- nothing was supplied")
 
@@ -391,13 +341,7 @@ def check_passphrase_file(path: str) -> None:
 def prompt_passphrase(workdir: str) -> str:
     """Prompt without echo and write the passphrase to a 0600 file.
 
-    A file rather than an environment value, matching the migration runbook,
-    and never an argument -- an argument is visible in the process table and
-    in shell history.
-
-    Entered once, not twice. A confirmation loop is right when a passphrase is
-    being *created* and a typo becomes permanent; here a typo must be allowed
-    to fail the check, which is the whole point.
+    See verify-archive-passphrase.comments.md, block 11.
     """
     passphrase = getpass.getpass("Escrowed passphrase (input hidden): ")
     if not passphrase.strip():

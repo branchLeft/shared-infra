@@ -1,22 +1,8 @@
 #!/usr/bin/env python3
 """Run promtool rule-test files as parallel shards of their test groups.
 
-`promtool test rules FILE` runs every test group in FILE one after another, and
-the alert-rule suite is long enough that the serial run takes over ten minutes.
-This script reads each hand-written test file, splits its `tests:` list at the
-group boundaries (`  - interval:` lines), writes N shard files that each carry
-the file's header unchanged and a balanced share of the groups, and runs one
-`promtool test rules` process per shard concurrently.
-
-Nothing about a test changes: every group is copied byte for byte, and the
-script refuses to run unless the shards together contain exactly the groups
-of the source file, each once. The number of groups and of `eval_time`
-entries it ran is printed, so a lost case shows up in the CI log.
-
-The rule file the tests read (`rule_files:`, relative to the test file) is
-copied into the work directory at the same relative path, so the test headers
-need no change.
-"""
+Splits each file at its `  - interval:` group boundaries, one promtool process per shard.
+Refuses to run unless the shards hold exactly the source's groups; rule files are copied."""
 
 from __future__ import annotations
 
@@ -63,10 +49,7 @@ class ShardResult:
 def split_test_file(text: str) -> Split:
     """Cut `text` at its group boundaries.
 
-    The header is everything up to and including `tests:`, plus any comment or
-    blank lines before the first group. Each group runs from its
-    `  - interval:` line to the next one, so a comment written above a group
-    travels with the group before it, which is harmless in YAML.
+    The header stays with the first group; each group runs to the next `  - interval:` line.
     """
     lines = text.splitlines(keepends=True)
     tests_at = [i for i, line in enumerate(lines) if TESTS_KEY.match(line)]
@@ -109,11 +92,9 @@ def duration_seconds(text: str) -> int:
 
 
 def group_cost(group: str) -> int:
-    """Promtool's time for a group is proportional to the rule evaluations it runs.
+    """Estimate promtool's time for a group: the sum of its eval_time windows, in seconds.
 
-    Each evaluation covers the whole rule file, so a group's cost is the sum of
-    its `eval_time` windows, in seconds, divided by the file's evaluation
-    interval. The divisor is the same for every group, so it is left out.
+    The file's evaluation interval is the same for every group, so it is left out.
     """
     return sum(duration_seconds(m.group(1)) for m in EVAL_TIME_VALUE.finditer(group))
 

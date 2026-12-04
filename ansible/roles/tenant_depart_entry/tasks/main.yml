@@ -1,0 +1,102 @@
+---
+# Two states, chosen by one switch that is off unless the host's inputs turn it on.
+#
+# On: the inputs are checked first and nothing changes on a refusal. The program, the account and
+# the sudoers rule come next, and the key goes last: a key must never be live while the program it
+# is bound to is absent, and a run that stops half way leaves no way in.
+#
+# Off: the way in is taken away in the reverse order, the key first, then the rule, then the
+# program. The account stays and is inert: it has no key and no rule. Nothing is created.
+#
+# Check mode (ANS-10): every task supports it. The one validation that does not run is the sudoers
+# syntax check, which is the copy module's `validate`; a plan therefore shows a changed file where
+# an apply may still refuse it.
+
+- name: Install the departure entry point
+  when: tenant_depart_entry_enabled | bool
+  block:
+    - name: Refuse an input that is not the shape the key line needs
+      ansible.builtin.include_tasks: _inputs.yml
+
+    # Root's, so the account that runs the program through sudo cannot replace it.
+    # ANS-16: the diff of this copy is hidden for the same reason as the onboarding program's:
+    # the plan's secret scan reads the program's verb table and its status text as a credential
+    # assignment, and would withhold the whole plan of the host. The file holds no secret.
+    - name: Install the departure program
+      ansible.builtin.copy:
+        src: '{{ tenant_depart_entry_program_source }}'
+        dest: '{{ tenant_depart_entry_program }}'
+        owner: root
+        group: root
+        mode: '0755'
+      diff: false
+
+    - name: Make the account the departure key logs in as
+      ansible.builtin.user:
+        name: '{{ tenant_depart_entry_user }}'
+        comment: Tenant departure forced command
+        system: true
+        shell: '{{ tenant_depart_entry_shell }}'
+        create_home: false
+        home: '{{ tenant_depart_entry_home }}'
+        # An unlocked entry no password can match. sshd refuses a locked account when it does
+        # not use PAM, and this account has no password to try.
+        password: '*'
+      no_log: true
+
+    # Owned by root and closed to the account: a key file the account could write would let the
+    # key's holder remove its own restrictions.
+    - name: Make the account's home and .ssh directory, root's and not writable by it
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - '{{ tenant_depart_entry_home }}'
+        - '{{ tenant_depart_entry_ssh_directory }}'
+
+    # Checked with `visudo -csf`: `-cf` alone passes an undefined alias. A file the check refuses
+    # is never put in place. No no_log and no diff: false on purpose: a sudoers file holds command
+    # paths, not secrets, and the gated plan must show the owner the lines it would install.
+    - name: Let the account run the program as root, and nothing else
+      ansible.builtin.template:
+        src: sudoers.j2
+        dest: '{{ tenant_depart_entry_sudoers_path }}'
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -csf %s
+
+    # The whole file is this one line, so a key that is not declared is not left behind. Owned by
+    # root with the account's group able to read it, because sshd reads it as the account.
+    - name: Install the departure key, limited to its addresses and the program
+      ansible.builtin.template:
+        src: authorized_keys.j2
+        dest: '{{ tenant_depart_entry_authorized_keys_path }}'
+        owner: root
+        group: '{{ tenant_depart_entry_user }}'
+        mode: '0640'
+      no_log: true
+      diff: false
+
+- name: Take the departure entry point away
+  when: not (tenant_depart_entry_enabled | bool)
+  block:
+    - name: Remove the departure key
+      ansible.builtin.file:
+        path: '{{ tenant_depart_entry_authorized_keys_path }}'
+        state: absent
+      no_log: true
+      diff: false
+
+    - name: Remove the rule that lets the account run the program
+      ansible.builtin.file:
+        path: '{{ tenant_depart_entry_sudoers_path }}'
+        state: absent
+
+    - name: Remove the departure program
+      ansible.builtin.file:
+        path: '{{ tenant_depart_entry_program }}'
+        state: absent

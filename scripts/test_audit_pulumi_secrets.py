@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for audit-pulumi-secrets.
 
-The audited property -- that no stack still depends on a KMS key that is about
-to be destroyed -- has no second line of defence and no reversal, so the
-failure that matters is this script reporting a clean sweep over a stack it
-did not actually read. Every test below is aimed at that shape: a parse that
-returns a wrong-but-plausible answer, a path that resolves to nothing, or a
-status that is quietly treated as a pass.
+Every test aims at a wrong-but-plausible answer, an unresolved path, or a status quietly passed.
 """
 
 import contextlib
@@ -138,11 +133,9 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(kind, "passphrase")
 
     def test_encryptedkey_alone_is_gcpkms_even_with_no_secretsprovider_line(self):
-        # The realistic half-edit: RUNBOOK-existing-stack-migration.md
-        # describes secretsprovider/encryptedkey moving together with
-        # encryptionsalt; deleting one line by hand and not the other leaves
-        # exactly this shape, and encryptedkey -- the wrapped data key
-        # itself -- is the more direct evidence of the two.
+        # The realistic half-edit: the migration runbook moves secretsprovider and
+        # encryptedkey with encryptionsalt. Deleting one line by hand leaves this
+        # shape, and encryptedkey, the wrapped data key, is the more direct evidence.
         kind, detail = audit.classify_secrets_provider("encryptedkey: CiQAaaa=\n")
         self.assertEqual(kind, "gcpkms")
         self.assertEqual(detail, "CiQAaaa=")
@@ -193,13 +186,9 @@ class AuditStackTests(unittest.TestCase):
         self.assertEqual(finding["status"], "drift")
 
     def test_unattested_absent_file_needs_attestation_not_drift(self):
-        # This is the shape of a *correctly* migrated salt-injected-at-deploy
-        # stack per PUL-12 -- indistinguishable by content from one never
-        # created. Reporting it `drift` (as opposed to `needs-attestation`)
-        # would fail the default CI invocation, with no --require-migrated,
-        # the moment a new stack is added to the inventory ahead of its
-        # attestation -- and that invocation gates this repo's production
-        # deploy.
+        # Shape of a correctly migrated, salt-at-deploy stack, indistinguishable from
+        # one never created. Reporting drift here would fail the default CI run, which
+        # gates production, the moment a stack is added ahead of its attestation.
         self._write("website", "infra/Pulumi.s.yaml", "config:\n  a: b\n")
         finding = audit.audit_stack(self._entry(), self.root)
         self.assertEqual(finding["status"], "needs-attestation")
@@ -228,12 +217,9 @@ def _finding(status, terminal_state="migrate", **over):
 
 
 class TerminalStateTests(unittest.TestCase):
-    """The gate has to be able to go green.
+    """The gate has to be able to go green, so these pin the success state itself.
 
-    Demanding `migrated` of every stack made it permanently red, because two
-    stacks are destroy-bound and can never report it. A gate that is red in
-    the success state gets ignored rather than satisfied, so these pin the
-    success state itself.
+    Demanding `migrated` of destroy-bound stacks made the gate permanently red.
     """
 
     def test_destroy_bound_stack_is_satisfied_by_removal_not_migration(self):
@@ -263,11 +249,9 @@ class TerminalStateTests(unittest.TestCase):
             self.assertIn(entry["terminal_state"], audit.TERMINAL_STATES, entry["project"])
 
     def test_never_kms_is_satisfied_without_an_attestation(self):
-        # A stack born on the passphrase provider has no KMS dependency to
-        # migrate away from. Demanding an attestation from it anyway is the
-        # same "gate red in its own success state" failure documented above,
-        # just relocated: an operator would have to type "migrated" for a
-        # migration that never happened.
+        # A passphrase-born stack has no KMS dependency to migrate away from; demanding
+        # an attestation would make an operator type "migrated" for a migration that
+        # never happened.
         self.assertTrue(audit.satisfies_terminal_state(_finding("needs-attestation", "never-kms")))
 
     def test_never_kms_still_fails_on_real_evidence_of_kms(self):
@@ -336,14 +320,9 @@ class AttestationTests(unittest.TestCase):
 
 
 class AttestationVersusFileTests(unittest.TestCase):
-    """A committed file is a fact; an attestation is somebody's word. Where
-    both exist the file decides.
+    """A committed file is a fact; an attestation is somebody's word, so the file decides.
 
-    This is also what makes a rollback self-correcting. Restoring a
-    KMS-wrapped checkpoint restores the `gcpkms://` line with it, so a stale
-    attestation stops agreeing with the file and the gate goes red again --
-    whereas an attestation that outranked the file would stay green forever
-    over a stack that had been rolled back underneath it.
+    A rollback to KMS then self-corrects: a stale attestation stops agreeing and the gate goes red.
     """
 
     def setUp(self):
@@ -382,26 +361,18 @@ class AttestationVersusFileTests(unittest.TestCase):
         self.assertTrue(finding["attested"])
 
     def test_attestation_agrees_with_a_salt_injected_at_deploy(self):
-        # PUL-12 forbids a migrated passphrase stack from ever committing its
-        # encryptionsalt again -- the mandated end state injects it at deploy
-        # and never writes it back, so the file this test writes is exactly
-        # what a *correctly* migrated stack looks like on disk. It reads
-        # identically to a stack that was never created (`classify_secrets_
-        # provider` calls both "absent"), which is why the migration can only
-        # be evidenced by an attestation, never inferred from the file. Before
-        # `ATTESTATION_AGREES_WITH` accepted "absent", this exact shape --
-        # the shipped inventory's live shape for four stacks -- read as drift.
+        # Re-committing the salt is forbidden, so a correctly migrated stack reads like
+        # one never created ("absent") and only an attestation can evidence it. This shape
+        # read as drift before "absent" was accepted: the shipped inventory's live shape.
         self._write("config:\n  gcp:project: p\n")
         finding = audit.audit_stack(self._entry(), self.root)
         self.assertEqual(finding["status"], "attested-migrated")
         self.assertTrue(finding["attested"])
 
     def test_attestation_cannot_override_a_rollback_to_kms_even_with_no_salt_committed(self):
-        # The rollback guarantee has to survive the "absent" addition above:
-        # a stack rolled back to a KMS checkpoint writes an explicit
-        # `secretsprovider: gcpkms://...` line, which is a real fact in the
-        # file and still outside ATTESTATION_AGREES_WITH -- a stale "migrated"
-        # attestation must not paper over it.
+        # A stack rolled back to KMS writes an explicit `secretsprovider: gcpkms://` line,
+        # outside ATTESTATION_AGREES_WITH: a stale "migrated" attestation must not hide it.
+        # This must survive the "absent" addition above.
         self._write(f"secretsprovider: {GCPKMS_URL}\nencryptedkey: CiQAaaa=\n")
         finding = audit.audit_stack(self._entry(), self.root)
         self.assertEqual(finding["status"], "drift")
@@ -845,11 +816,8 @@ class ProviderSelectionUndeclaredTests(unittest.TestCase):
         return {"stacks": [{}], "provider_selection_sites": sites}
 
     def _write_here(self, rel, text):
-        # REPO_ROOT is a fixed path (this checkout), not something a test can
-        # relocate -- so "here" is exercised through audit_provider_selection_
-        # scan's REPO_ROOT-scanning half being proven separately, by the
-        # shipped-inventory regression test below. This class exercises the
-        # --root half, which the test *can* relocate.
+        # REPO_ROOT is fixed to this checkout, so "here" is covered by the shipped-inventory
+        # regression test below; this class exercises the relocatable --root half.
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -918,12 +886,8 @@ class ShippedInventoryLiveStateTests(unittest.TestCase):
         inventory = audit.load_inventory(audit.DEFAULT_INVENTORY)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            # Materialise each reachable repo's config file in the shape its
-            # live checkpoint actually reports, independent of what the
-            # inventory's attestations claim -- every one of these is a
-            # migrated, salt-injected-at-deploy stack, so PUL-12 means its
-            # committed file carries no evidence of its own and only the
-            # attestation can settle it.
+            # Each reachable repo's config in the shape its live checkpoint reports. All are
+            # migrated, salt-at-deploy stacks, so only the attestation can settle them.
             live = {
                 ("shared-infra", "Pulumi.production.yaml"): "config:\n  gcp:project: p\n",
                 ("shared-infra", "mail/Pulumi.production.yaml"): "config:\n  a: b\n",
@@ -960,11 +924,9 @@ class ShippedInventoryLiveStateTests(unittest.TestCase):
             self.assertEqual(outstanding, set(), by_stack)
 
     def test_a_regression_to_kms_would_still_be_caught(self):
-        # The property the test above cannot exercise: if a migrated stack's
-        # live checkpoint ever regressed to a KMS-wrapped one, the stale
-        # "migrated" attestation must not paper over it. AttestationVersus-
-        # FileTests proves this in the abstract; this pins it to a real
-        # entry from the shipped inventory.
+        # If a migrated stack's live checkpoint regressed to KMS, the stale "migrated"
+        # attestation must not hide it. AttestationVersusFileTests proves this in the
+        # abstract; this pins it to a real shipped-inventory entry.
         inventory = audit.load_inventory(audit.DEFAULT_INVENTORY)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -979,11 +941,9 @@ class ShippedInventoryLiveStateTests(unittest.TestCase):
 
 
 class WorkspaceStackDiscoveryTests(unittest.TestCase):
-    """Regression guard: every stack-owning repo's Pulumi.yaml needs an entry.
+    """Regression guard: every stack-owning repo's Pulumi.yaml needs an inventory entry.
 
-    The shared-infra half always runs. The sibling half skips when the sibling
-    repos are absent, as in this repo's own CI.
-    Narrative: scripts/test_audit_pulumi_secrets.md.
+    The sibling half skips when sibling repos are absent, as in this repo's own CI.
     """
 
     STACK_OWNING_REPOS = ("website", "ghost-platform", "ghost-tenant-blog")

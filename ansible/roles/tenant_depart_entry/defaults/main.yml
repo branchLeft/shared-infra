@@ -1,0 +1,6 @@
+---
+# The one switch. It is off by default: a host that is not told to turn the departure entry
+# point on has no way in for it, and a run with the switch off removes the key, the rule and the
+# program if an earlier run put them there. The key and the source addresses are the only other
+# inputs, and have no default.
+tenant_depart_entry_enabled: false

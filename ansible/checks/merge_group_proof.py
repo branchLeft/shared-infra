@@ -1,12 +1,6 @@
 """Decide whether the merge queue already tested the commit a delivery is about to ship.
-
-Reads the answer of ``gh api repos/OWNER/REPO/actions/workflows/ansible.yml/runs`` for one
-commit and prints ``tested=true`` or ``tested=false`` and a ``reason=`` line, ready to append to
-``$GITHUB_OUTPUT``. It is true only when one run of the Ansible gate workflow has the event
-``merge_group``, the pushed commit as its head, a branch of the merge queue, and finished with
-the conclusion ``success``. A push run of the same commit is green too (it has no diff to test),
-so the event is judged here and never narrowed by the API's own ``event`` filter. Anything
-unreadable, truncated or short of that is false, and false means the delivery tests in full.
+Prints ``tested=true`` only for a completed, successful Ansible gate run of that commit on a queue
+branch with event ``merge_group``. A push run does not count, and anything unreadable is false.
 """
 
 from __future__ import annotations
@@ -32,11 +26,9 @@ def as_mapping(value: object) -> dict[str, object] | None:
 
 
 def refusal(run: object, sha: str) -> str | None:
-    """Return why ``run`` does not prove the merge queue passed ``sha``, or None when it does.
+    """Return why ``run`` does not prove the queue passed ``sha``, or None when it does.
 
-    Each clause is one way a green run can still be the wrong evidence: the push run of the same
-    commit is green, a run of another workflow or commit is green, a run on a branch that is not
-    the queue's is not the queue's, and a run that is not finished has no result yet.
+    A green push run of the same commit, or a green run of another workflow or commit, is no proof.
     """
     mapping = as_mapping(run)
     if mapping is None:
@@ -58,10 +50,9 @@ def refusal(run: object, sha: str) -> str | None:
 
 
 def judge(document: object, sha: str) -> tuple[bool, str]:
-    """Return whether ``document`` proves the merge queue passed ``sha``, and why.
+    """Return whether ``document`` proves the queue passed ``sha``, and why.
 
-    ``document`` is the answer of the runs call for ``sha``. The reason is one line made only of
-    this file's own words, so it can be written to ``$GITHUB_OUTPUT`` as it is.
+    The reason is one line of this file's own words, safe to write to ``$GITHUB_OUTPUT``.
     """
     if len(sha) != SHA_LENGTH or not set(sha) <= HEX:
         return False, "the commit is not 40 lowercase hex digits"

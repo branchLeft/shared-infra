@@ -41,11 +41,9 @@ DEPLOY_TIME_SOURCES = {
     },
 }
 
-# Single-file bind mounts that exist today and are not the Caddyfile's defect.
-# Each is a committed file mounted by itself, so a deploy that replaces it by
-# rename leaves the running container on the old inode. They are pinned here, by
-# exact path, so this check bites on any NEW one; each is separate work to retire
-# or to prove safe, and the test below fails a stale entry.
+# Single-file bind mounts that exist today: each is pinned by exact path, so this check bites on any NEW one.
+# A deploy that replaces such a file by rename leaves the running container on the old inode.
+# Each is separate work to retire or prove safe; the test below fails a stale entry.
 SINGLE_FILE_MOUNTS = {
     "edge": {"./crowdsec/config.yaml.local"},
     "edge-t": {"./crowdsec/config.yaml.local"},
@@ -121,10 +119,8 @@ def single_file_mounts(compose: pathlib.Path) -> list[str]:
 
 
 class SingleFileMountTests(unittest.TestCase):
-    """A deploy replaces a file by writing a new one and renaming it into place.
-    A container bind-mounted to the old file keeps the old inode, so it reads the
-    old bytes: a `caddy validate` or a reload run inside it checks and loads
-    configuration that is no longer on the host. Mount the directory instead.
+    """A deploy replaces a file by rename, and a container bind-mounted to the old file keeps the old inode.
+    A `caddy validate` or reload inside it then checks configuration no longer on the host. Mount the directory instead.
     """
 
     def test_no_new_single_file_mount_is_added(self):
@@ -177,11 +173,9 @@ class SingleFileMountTests(unittest.TestCase):
 
 
 class CrowdsecAcquisitionMountTests(unittest.TestCase):
-    """The entrypoint's populate rsync walks every path under /etc/crowdsec on
-    a cold start; a read-only directory anywhere in that tree fails it with
-    EROFS. The mount lives outside /etc/crowdsec because of that, and
-    `config.yaml.local` repoints CrowdSec at wherever it actually is -- these
-    two assertions are what would catch either file drifting from the other.
+    """The entrypoint populate rsync walks everything under /etc/crowdsec on a cold start; a read-only directory
+    anywhere in that tree fails it with EROFS, so the mount lives outside it, and `config.yaml.local` repoints
+    CrowdSec there. These two assertions catch either file drifting from the other.
     """
 
     def test_the_compose_mount_target_matches_the_configured_acquisition_dir(self):

@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Starts a real PostgreSQL on the control-plane pg_hba.conf and connects to it.
 
-It also shows that a changed pg_hba.conf, delivered the way the control_plane role
-delivers it, is in effect in the running server once the role's reload script has run.
-
-See test_control_plane_hba_server.md.
+See test_control_plane_hba_server.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -143,10 +140,8 @@ def docker_problem() -> str | None:
 
 def engine_is_docker_desktop() -> bool:
     """True when the local engine is Docker Desktop, whose file sharing follows a replaced file.
-
-    A single-file bind mount of a file that is replaced by rename keeps the old inode on a
-    Linux engine, so the container never sees the new file. Docker Desktop's file sharing
-    showed the new file instead, so that control case cannot be reproduced there.
+    On a Linux engine a single-file bind mount of a file replaced by rename keeps the old inode, so the
+    container never sees the new file. Docker Desktop shows the new file, so that control case cannot run there.
     """
     result = subprocess.run(
         ["docker", "info", "--format", "{{.OperatingSystem}}"],
@@ -160,10 +155,8 @@ def engine_is_docker_desktop() -> bool:
 
 def remove_run(run_id: str) -> list[str]:
     """Remove every container this run made, by its label, and return the ones it could not.
-
-    Nothing here may hang on a wedged Docker: the listing and each removal have their own
-    bound, the removals run side by side, and one that fails does not stop the others. What
-    is left is named on standard error with the command that sweeps it.
+    Nothing may hang on a wedged Docker: listing and each removal have their own bound, removals run side by side,
+    and a failure does not stop the others. Leftovers are named on stderr with the command that sweeps them.
     """
     selector = f"label={TEST_RUN_LABEL}={run_id}"
     try:
@@ -204,10 +197,8 @@ def remove_run(run_id: str) -> list[str]:
 
 def require_working_bind_mounts(run_id: str, directory: pathlib.Path) -> None:
     """Fail at once, naming the wedge, when Docker cannot start a container with a bind mount.
-
-    The probe is one short run of the pinned image with one read-only bind mount of a
-    directory, as the servers mount theirs. A run that does not return in the bound is the
-    wedge. Any other result is left to the servers' own start to report.
+    The probe is one short run of the pinned image with one read-only directory bind mount, as the servers mount theirs.
+    A run that does not return within the bound is the wedge; any other result is left to the servers' own start.
     """
     global _bind_mount_wedge
     if _bind_mount_wedge is not None:
@@ -295,10 +286,8 @@ def expected_matrix() -> dict[tuple[str, str], bool]:
 
 class Server:
     """One throwaway PostgreSQL container, started on a given pg_hba.conf.
-
-    The rules are mounted as compose.yml mounts them: a directory holding the one file,
-    with `hba_file` selecting the file inside it (both read from compose.yml through the
-    static test, never restated). The single-file shape is the old one, for a control case.
+    Rules are mounted as compose.yml mounts them: a directory holding the one file, with `hba_file` selecting it
+    (both read from compose.yml by the static test). The single-file shape is the old one, kept as a control case.
     """
 
     def __init__(
@@ -396,11 +385,8 @@ class Server:
         return result.stdout + result.stderr
 
     def deliver(self, text: str) -> None:
-        """Replace the file on the host the way the control_plane role's `copy` does.
-
-        The new content is written beside the file and renamed over it, so the file gets a
-        new inode, and nothing is written into the old one.
-        """
+        """Replace the file on the host as the control_plane role's `copy` does: write beside it and rename over it,
+        so the file gets a new inode and nothing is written into the old one."""
         staged = self.hba_file.with_name(f".{self.hba_file.name}.new")
         staged.write_text(text, encoding="utf-8")
         staged.chmod(0o644)
@@ -497,12 +483,9 @@ class Server:
         )
 
     def create_migrator(self, migrator_password: str, *, superuser: bool) -> None:
-        """Have the administrator make the portal database and the migrator, as the manifest's owner of it.
-
-        The role is made with Postgres defaults, so no attribute is granted: not superuser,
-        not createrole, not createdb, not replication, not bypassrls. The superuser case adds
-        the one attribute the boundary rests on. The migrator's password goes by standard
-        input, so it is in no argument, no file and no process listing.
+        """Have the administrator make the portal database and the migrator, as the manifest owner of it.
+        The role gets Postgres defaults; the superuser case adds the one attribute the boundary rests on.
+        The password goes by stdin, never in an argument, file or process listing.
         """
         attribute = " SUPERUSER" if superuser else ""
         result = self.psql(
@@ -554,9 +537,8 @@ def differences(actual: dict[tuple[str, str], bool], expected: dict[tuple[str, s
 
 class WedgedDockerTests(unittest.TestCase):
     """A Docker that hangs on bind mounts is named at once, and what the run made is still removed.
-
-    These need no engine: `subprocess.run` is replaced with a Docker that answers a listing,
-    hangs on the removal of one container, or never returns a run that has a bind mount.
+    No engine is needed: `subprocess.run` is replaced by a Docker that answers a listing, hangs on one removal,
+    or never returns a run with a bind mount.
     """
 
     def setUp(self) -> None:
@@ -718,13 +700,9 @@ class ControlPlaneHbaServerTests(unittest.TestCase):
 
 
 class ControlPlaneHbaDeliveryTests(unittest.TestCase):
-    """A changed pg_hba.conf, delivered the way the role delivers it, is in effect once the reload has run.
-
-    Every server starts on an older copy of the rules (the migrator login's rule deleted).
-    The repository's real file is then delivered by temporary file and rename, as ansible's
-    `copy` does, and the role's own reload script is run in the container. The green case
-    must answer every login and database as the one table says. Each control case differs
-    from the table in exactly the migrator's cell, so none passes by proving nothing.
+    """A changed pg_hba.conf, delivered as the role delivers it, is in effect once the reload has run.
+    Every server starts on an older rules copy; the real file is then delivered by temp file and rename, as ansible's copy does,
+    and the role's reload runs in the container. Each control case differs from the table only in the migrator's cell.
     """
 
     servers: dict[str, Server]

@@ -1,7 +1,5 @@
-"""Tests for the source-IP spike: the verdict logic, the refusal guards and the sink and sender.
-
-The Docker experiments themselves run only with SPIKE_DOCKER=1 (last class). Everything
-else is pure or uses loopback sockets, so this file runs anywhere Python does.
+"""Tests for the source-IP spike: verdicts, refusal guards, sink and sender.
+The Docker lab runs only with SPIKE_DOCKER=1 (last class); the rest is pure or loopback.
 """
 
 from __future__ import annotations

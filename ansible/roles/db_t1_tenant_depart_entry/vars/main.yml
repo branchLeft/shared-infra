@@ -1,0 +1,33 @@
+---
+# Fixed by the role, not by the inventory: these are not inputs. Every value has its reason
+# beside it, so a change is one reviewed edit to this file, the templates and the tests that
+# pin them. Nothing here is shared with db_t1_tenant_entry (ANS-12): its own account, program,
+# sudoers file and key, so the key that creates a tenant's database cannot remove one and the
+# key that removes one cannot create one.
+
+# The account the departure key logs in as. It has a shell because sshd runs a forced command
+# through the account's shell (a nologin shell would ignore the command), no password, and no
+# home it can write to: the home and its .ssh directory belong to root, so the account cannot add
+# a key or change its own restrictions.
+db_t1_tenant_depart_entry_account: tenantdbdepart
+db_t1_tenant_depart_entry_shell: /bin/sh
+db_t1_tenant_depart_entry_home: /home/tenantdbdepart
+db_t1_tenant_depart_entry_ssh_directory: /home/tenantdbdepart/.ssh
+db_t1_tenant_depart_entry_authorized_keys_path: /home/tenantdbdepart/.ssh/authorized_keys
+
+# The program, installed from this role's own files/ directory. It is the one home of the program.
+db_t1_tenant_depart_entry_program_source: tenant_db_depart_entry.py
+db_t1_tenant_depart_entry_program_path: /usr/local/sbin/branchleft-tenant-db-depart-entry
+
+# The one thing the key's forced command runs. sudo is named by its full path and `-n` makes it
+# fail rather than ask for a password.
+db_t1_tenant_depart_entry_sudo_path: /usr/bin/sudo
+db_t1_tenant_depart_entry_sudoers_path: /etc/sudoers.d/61-branchleft-tenant-db-depart-entry
+
+# The shape of the one key line: ed25519 only, the whole line, no comment. 68 characters of
+# base64 follow the key type: the 25 that every ed25519 key starts with, then 43 more. \Z, not
+# $, because $ also matches before a trailing line break.
+db_t1_tenant_depart_entry_key_pattern: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z'
+
+# Four decimal octets, each 0 to 255 with no leading zero. No wildcard, no mask, no list.
+db_t1_tenant_depart_entry_address_pattern: '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\Z'

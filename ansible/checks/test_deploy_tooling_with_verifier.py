@@ -1,13 +1,6 @@
 """Check that a host which runs the deploy verifier also runs the deploy tooling.
 
-The verifier checks images for the deploy wrapper, and the deploy_tooling role is the only role
-that installs the wrapper and the compose template unit. A host that applies the verifier and not
-the tooling gets its wrapper and unit from the hand-run installer, so a change to either reaches
-it by hand, or not at all. This file holds each host's list in checks/host_roles/, and each
-host's playbook, to the pair. A host is exempt only by a named entry in EXEMPT_HOSTS with its
-reason, and an entry for a host that does not need it is itself a finding, so the list cannot go
-stale. Each check returns the findings it made; the tests run it on the real files (none) and on
-copies with one edit (the finding).
+See test_deploy_tooling_with_verifier.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -27,7 +20,6 @@ EXEMPT_HOSTS: dict[str, str] = {}
 
 def _lists() -> dict[str, list[str]]:
     """Return each host's role list from checks/host_roles/.
-
     Raises:
         TypeError: a host's file is not a list.
     """
@@ -42,7 +34,6 @@ def _lists() -> dict[str, list[str]]:
 
 def _playbook_roles(text: str) -> list[str]:
     """Return the role names a playbook applies, in order.
-
     Raises:
         TypeError: the playbook is not a list of plays.
     """

@@ -1,11 +1,8 @@
 """Tests for the owner-run seeding tool of a host's private inputs file.
 
-The tool runs on a host as root and writes /etc/branchleft/host-inputs.json from the values the
-hand install left in the host's own files. These tests run it against a temporary directory that
-stands in for /etc/branchleft, with the user id and the prompts injected. Three groups: the
-tool's one table is held to its authorities (the loader's rows and the roles that write the live
-files), the fill and the write are held to the contract, and a leak test scans every output for
-sentinel values planted in the live files and in the typed answers.
+The tool writes /etc/branchleft/host-inputs.json as root; tests run it against a temporary
+directory with the user id and prompts injected. The table is held to the loader and the roles; a
+leak test scans output for planted sentinels.
 """
 
 from __future__ import annotations

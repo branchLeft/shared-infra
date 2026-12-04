@@ -1,10 +1,6 @@
 """Structure tests for the nightly drift-check caller (.github/workflows/ansible-drift-check.yml).
 
-The caller runs the check-only reusable workflow of branchLeft/github-workflows at an exact
-tag. The committed caller must pass ``caller_findings``, and each weakening of it must be
-named by it, so a check that has gone blind fails here and not in a review. The live proof
-(a manual run, a scheduled run, a pinned-tag run and a drifted host) is the owner's and is
-not a test here.
+See test_drift_caller.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -120,7 +116,6 @@ def caller_findings(workflow: object) -> list[str]:
 
 def committed() -> dict[str, object]:
     """Return a fresh copy of the committed caller.
-
     Raises:
         AssertionError: the caller cannot be read as YAML, or it is not a mapping.
     """

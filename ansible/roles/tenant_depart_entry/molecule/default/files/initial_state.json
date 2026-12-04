@@ -1,0 +1,48 @@
+{
+  "units": {
+    "example-leaver": {
+      "active": true,
+      "enabled": true
+    },
+    "example-stayer": {
+      "active": true,
+      "enabled": true
+    },
+    "example-by-hand": {
+      "active": true,
+      "enabled": true
+    }
+  },
+  "containers": {
+    "1111111111111111111111111111111111111111111111111111111111111111": "example-leaver",
+    "2222222222222222222222222222222222222222222222222222222222222222": "example-leaver",
+    "3333333333333333333333333333333333333333333333333333333333333333": "example-stayer",
+    "4444444444444444444444444444444444444444444444444444444444444444": "example-stayer",
+    "5555555555555555555555555555555555555555555555555555555555555555": "example-by-hand"
+  },
+  "networks": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+      "example-leaver_default",
+      "example-leaver"
+    ],
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+      "example-stayer_default",
+      "example-stayer"
+    ],
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": [
+      "example-by-hand_default",
+      "example-by-hand"
+    ]
+  },
+  "volumes": [
+    "ghost-example-leaver-content",
+    "ghost-example-leaver-adapters",
+    "ghost-example-leaver-metrics",
+    "ghost-example-stayer-content",
+    "ghost-example-stayer-adapters",
+    "ghost-example-stayer-metrics",
+    "ghost-example-by-hand-content",
+    "ghost-example-by-hand-adapters",
+    "ghost-example-by-hand-metrics"
+  ]
+}

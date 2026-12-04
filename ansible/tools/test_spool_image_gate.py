@@ -1,10 +1,8 @@
 """Tests for the gate that stops the demo1 bootstrap while the mail spool's image is not there.
 
-The fixtures in fixtures/ are real output of `docker image inspect` (Docker 29, containerd image
-store) for an image loaded from a file by its digest-form reference, and for an absent one. The
-bad states are each refused with their own reason code, and the same states are run against a
-stand-in that passes everything to show each would go red without the gate. The pattern and the
-service are held to the demo1_egress_spool role, and the vendored Compose file must yield a ref.
+Fixtures are real `docker image inspect` output. Each bad state is refused with its own reason
+code, and a pass-everything stand-in must go red on each. The pattern and service are held to the
+demo1_egress_spool role.
 """
 
 from __future__ import annotations

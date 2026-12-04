@@ -1,12 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for RUNBOOK-mx1-provision.md's scp command shapes.
-
-The runbook describes provisioning mail/provision onto mx1, which may already
-carry a copy from an earlier run. scp's semantics make the exact command shape
-the whole difference between refreshing that copy in place and nesting a stale
-one under it. A test process cannot exercise real scp/SFTP semantics without
-a real sshd, so this asserts the command shape itself rather than the copy
-behaviour. Run with: python3 -m unittest discover -s mail/provision -p 'test_*.py' -v
+"""Unit tests for RUNBOOK-mx1-provision.md's scp command shapes. See test_runbook_scp_commands.comments.md, block 1.
+Run with: python3 -m unittest discover -s mail/provision -p 'test_*.py' -v
 """
 
 import os
@@ -46,12 +40,8 @@ def _extract_scp_commands():
 
 
 class RunbookScpCommandTests(unittest.TestCase):
-    """RUNBOOK-mx1-provision.md's `scp` commands copy mail/provision/
-    onto a host that may already carry a copy from an earlier run, and scp's
-    own semantics make the exact command shape the whole difference between
-    refreshing that copy in place and nesting a stale one under it. A test
-    process cannot exercise real scp/SFTP semantics without a real sshd, so
-    this asserts the command shape itself rather than the copy behaviour.
+    """The runbook's `scp` commands must copy mail/provision/. into a slash-free destination.
+    The command shape decides refresh versus nesting, so the shape itself is asserted.
     """
 
     def test_every_scp_site_copies_provision_dot_to_a_slash_free_destination(self):

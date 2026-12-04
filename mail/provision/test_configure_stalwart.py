@@ -77,11 +77,9 @@ RECONCILED_LISTENERS = [
     _listener("submission", "l-submission"),
 ]
 
-# What Stalwart's own bootstrap wizard actually creates by default: no
-# "submission" listener at all, "pop3s"/"sieve" present, but "https"
-# already matches the target (protocol="http", required for ACME -- see
-# MANAGED_LISTENERS's comment on why an earlier version of this script got
-# that wrong). See mail/RUNBOOK-mx1-provision.md.
+# Stalwart's bootstrap wizard creates no "submission" listener; "https" already
+# matches the target (protocol="http", required for ACME). See MANAGED_LISTENERS
+# and mail/RUNBOOK-mx1-provision.md.
 BOOTSTRAP_DEFAULT_LISTENERS = [
     _listener("smtp", "l-smtp"),
     _listener("submissions", "l-submissions"),
@@ -115,10 +113,8 @@ class PlanListenerChangesNoDriftTests(unittest.TestCase):
 
 
 class PlanListenerChangesPerListenerDriftTests(unittest.TestCase):
-    """Every managed listener, checked individually for drift on each field
-    this script manages -- the exact gap the previous presence-only check
-    for "submission" left open (a listener could exist with the wrong
-    bind/protocol/useTls/tlsImplicit and never get fixed).
+    """Every managed listener, checked individually for drift on each field.
+    See test_configure_stalwart.comments.md, block 1.
     """
 
     def _drifted(self, name: str, listener_id: str, **field_overrides) -> list[dict]:
@@ -168,12 +164,9 @@ class PlanListenerChangesPerListenerDriftTests(unittest.TestCase):
         self.assertEqual(plan_listener_changes(listeners), {})
 
     def test_http_bind_drift_to_loopback_is_detected_and_reverted(self):
-        # The specific regression this script must never reintroduce: an
-        # operator (or a future edit) rebinding "http" to 127.0.0.1 at the
-        # Stalwart level breaks admin access entirely, because Docker's
-        # port-forwarding reaches the container's bridge address, not its
-        # loopback. The fix is to revert to `[::]:8080` and rely solely on
-        # docker-compose.yml's `127.0.0.1:8080:8080` publish restriction.
+        # Regression guard: binding "http" to 127.0.0.1 breaks admin access, since
+        # Docker's port-forwarding reaches the bridge address, not loopback. The
+        # fix is `[::]:8080`, relying on docker-compose.yml's publish restriction.
         listeners = self._drifted("http", "l-http", bind={"127.0.0.1:8080": True})
         plan = plan_listener_changes(listeners)
         self.assertEqual(plan["update"], {"l-http": {"bind": {"[::]:8080": True}}})
@@ -259,11 +252,9 @@ class PlanDomainSansTests(unittest.TestCase):
         self.assertIsNone(plan_domain_sans(domain, {"mx1.branchleft.co.uk"}, "acme-1"))
 
     def test_no_resolved_provider_defers_the_update(self):
-        # The provider was just created this same run and its id isn't
-        # known yet by the time domains are being planned (shouldn't
-        # normally happen given the reconciliation order in main(), but the
-        # function itself must not point a domain at a provider id of
-        # None).
+        # The provider's id may be unknown when domains are planned. main()'s
+        # ordering should prevent that, but the function must never point a
+        # domain at a provider id of None.
         domain = {
             "id": "d1",
             "name": "branchleft.co.uk",
@@ -359,11 +350,8 @@ class HttpEndpointPolicyShapeTests(unittest.TestCase):
             self.assertEqual(rules[key]["then"], "200")
 
     def test_key_ordering_is_unambiguous_however_the_evaluator_sorts(self):
-        # This test file sorts by int; Stalwart's evaluator may sort the keys
-        # as strings, where "10" precedes "2". Below ten rules the two orders
-        # agree and the assertion above means what it says. At ten or more it
-        # silently stops meaning it -- so the count is what is guarded, since
-        # nothing here can see how the live evaluator sorts.
+        # The live evaluator may sort keys as strings ("10" before "2"). Below ten
+        # rules both orders agree, so the count is what is guarded.
         self.assertLess(len(HTTP_ENDPOINT_POLICY["match"]), 10)
 
     def test_webadmin_on_443_is_still_refused(self):
@@ -406,12 +394,9 @@ class HttpEndpointPolicyShapeTests(unittest.TestCase):
         self.assertEqual(HTTP_ENDPOINT_POLICY["else"], "200")
 
     def test_no_ipv6_source_is_allowed(self):
-        # Measured against the live server: the same host, credential and
-        # path returns 200 over IPv4 and 421 over IPv6, so `remote_ip` does
-        # not equal the compressed literal this file would spell. A rule
-        # written against a guess at the real form never fires while reading
-        # as coverage, so v6 is not allowed at all and the scrape is pinned
-        # to v4 to match.
+        # Measured live: the same request gets 200 over IPv4 and 421 over IPv6, so
+        # `remote_ip` never equals a guessed compressed literal. v6 is not allowed
+        # at all, and the scrape is pinned to v4.
         for source in METRICS_SCRAPE_SOURCES:
             self.assertNotIn(":", source)
 
@@ -639,11 +624,9 @@ class MetricsTargetShapeTests(unittest.TestCase):
         self.assertEqual(auth_secret["variableName"], METRICS_SECRET_VARIABLE)
 
     def test_the_value_variants_secret_field_is_absent(self):
-        # `{"@type": "Value", "secret": "..."}` is the one shape that would
-        # commit a plaintext credential to this repo. Asserted structurally
-        # rather than by scanning the serialised target for the word, which
-        # matches `authSecret` and `STALWART_PROMETHEUS_SECRET` and so would
-        # pass or fail for reasons unrelated to the thing under test.
+        # A `{"@type": "Value", "secret": ...}` shape would commit a plaintext
+        # credential to this repo. Asserted structurally, since a word scan also
+        # matches `authSecret` and `STALWART_PROMETHEUS_SECRET`.
         auth_secret = METRICS_TARGET["prometheus"]["authSecret"]
 
         self.assertNotIn("secret", auth_secret)
@@ -840,11 +823,8 @@ class PlanSecurityChangeTests(unittest.TestCase):
 
 
 class ReconcileSecurityTests(unittest.TestCase):
-    """_reconcile_security's literal JMAP method strings and call shape,
-    against a fake _jmap_call (unittest.mock, no live server) -- sabotage
-    proved these had zero coverage (renaming "x:Security/set" left the
-    whole suite green), and separately proved the FIX-2 empty-list guard
-    fires before any set call reaches the live server.
+    """_reconcile_security's literal JMAP method strings and call shape.
+    See test_configure_stalwart.comments.md, block 2.
     """
 
     AUTH = ("admin", "admin-secret-not-real")
@@ -1207,10 +1187,8 @@ class WaitForStalwartReadyTests(unittest.TestCase):
 
 
 class MainRestartReadinessTests(unittest.TestCase):
-    """main()'s final conditional restart is the one place this item
-    changes: once something changed and the restart runs, main() must not
-    report success until readiness is confirmed, and must not swallow a
-    readiness failure into a zero exit.
+    """main()'s final restart must not report success before readiness is confirmed.
+    See test_configure_stalwart.comments.md, block 3.
     """
 
     AUTH = ("admin", "admin-secret-not-real")
@@ -1489,12 +1467,8 @@ def _write_credentials_file(test: unittest.TestCase) -> str:
 
 
 class RunReportsFailureAsOneLineTests(unittest.TestCase):
-    """run() turns a failed API call into one stderr line and exit status 1,
-    classified by what the failure says about the server: no answer (network),
-    an answer with an error status (HTTP), or a local problem such as a missing
-    file or binary. Each test fails inside the real _request/_jmap_call by
-    faking only urlopen, so the Authorization header is built before the
-    failure.
+    """run() turns a failed API call into one stderr line and exit status 1.
+    See test_configure_stalwart.comments.md, block 4.
     """
 
     def setUp(self):

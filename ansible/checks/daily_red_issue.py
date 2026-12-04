@@ -1,14 +1,6 @@
 """Say what failed when the daily full run of the container tests is red.
 
-Mechanical on purpose: the run link and the failed shard ids, no mention, no assignee. It
-starts, wakes or asks nobody. The workflow runs it with `--summary`, which prints the text
-for the run's step summary and writes nothing to any repository, so the job holds read
-permissions only. Without `--summary` it opens one plain issue (or comments on the open one)
-with the workflow's own token; no workflow runs it that way now, and the issue code
-(`report`, `LiveIssues`) is kept with its tests until it is removed on purpose.
-
-    daily_red_issue.py --summary --run-id N
-    daily_red_issue.py --run-id N
+See daily_red_issue.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -94,6 +86,8 @@ class LiveIssues:
     def call(self, method: str, path: str, payload: Mapping[str, object]) -> object:
         """Send a JSON request to the repository and return the decoded answer.
 
+        See daily_red_issue.comments.md, block 2.
+
         Raises:
             ApiError: The request failed.
         """
@@ -118,6 +112,8 @@ class LiveIssues:
 
     def ensure_label(self) -> None:
         """Create the label; a label that already exists (HTTP 422) is the normal case.
+
+        See daily_red_issue.comments.md, block 3.
 
         Raises:
             ApiError: The request failed for any reason but the label existing.

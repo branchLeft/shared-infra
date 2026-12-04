@@ -265,7 +265,7 @@
         - name: Refuse a placeholder in place of the shim's digest
           ansible.builtin.include_tasks: '{{ rf_tasks }}/refuse.yml'
           vars:
-            run_shim_compose: "{{ rf_shim_compose | regex_replace('(mailgun-shim)@sha256:[0-9a-f]{64}', '\\1@sha256:PLACEHOLDER') }}"
+            run_shim_compose: "{{ rf_shim_compose | regex_replace('(mailgun-shim(?::[A-Za-z0-9_.-]+)?)@sha256:[0-9a-f]{64}', '\\1@sha256:PLACEHOLDER') }}"
             refuse_task: Refuse a compose file whose images are not all pinned by digest
             refuse_phrase: is not pinned by digest
 
@@ -313,7 +313,7 @@
         - name: Refuse a shim image whose digest the contract table does not list
           ansible.builtin.include_tasks: '{{ rf_tasks }}/refuse.yml'
           vars:
-            run_shim_compose: "{{ rf_shim_compose | regex_replace('(mailgun-shim)@sha256:[0-9a-f]{64}', '\\1@sha256:' ~ ('e' * 64)) }}"
+            run_shim_compose: "{{ rf_shim_compose | regex_replace('(mailgun-shim(?::[A-Za-z0-9_.-]+)?)@sha256:[0-9a-f]{64}', '\\1@sha256:' ~ ('e' * 64)) }}"
             refuse_task: Read whether the credentials file holds the secret the shim's pinned image reads
             refuse_phrase: has no contract in shim-env-contracts.json
 
