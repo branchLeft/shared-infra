@@ -54,6 +54,7 @@
         owner: root
         group: root
         mode: '0755'
+      diff: false
 
     # Checked with `visudo -csf`: `-cf` alone passes an undefined alias. A file the check
     # refuses is never put in place.

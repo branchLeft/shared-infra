@@ -33,7 +33,6 @@ from typing import IO, Final, NoReturn
 
 SERVE_FLAG: Final = "--from-ssh"
 STEP_TIMEOUT_SECONDS: Final = 300
-DETAIL_LIMIT: Final = 1000
 
 # The slug rule is the onboarding entry point's own (a lower-case letter first, then letters,
 # digits and hyphens, 26 characters at most). Held equal to it by tests/unit.
@@ -86,7 +85,8 @@ def refuse(reason: str) -> NoReturn:
 
 
 def fail(step: str, detail: str = "") -> NoReturn:
-    """Stop the request with a failed step.
+    """Stop the request with a failed step. The detail is a fixed sentence the program wrote, never
+    a program's own output.
 
     Raises:
         FailedError: always.
@@ -283,11 +283,6 @@ def check_base_directories(host: Host) -> None:
 # ----- Looking -----
 
 
-def detail_of(outcome: Outcome) -> str:
-    """A program's own message, cut short. No request value or secret is ever in one."""
-    return (outcome.stderr or outcome.stdout).strip()[:DETAIL_LIMIT]
-
-
 # A unit in any of these states has something running or about to: a start that is still under
 # way (a oneshot's health wait takes up to ten minutes) is stopped as well.
 RUNNING_STATES: Final = frozenset({"active", "activating", "reloading", "deactivating"})
@@ -324,7 +319,7 @@ def list_containers(host: Host, slug: str) -> list[str]:
     outcome = host.runner(argv)
     lines = outcome.stdout.splitlines()
     if outcome.returncode != 0 or any(CONTAINER_ID_PATTERN.match(line) is None for line in lines):
-        fail("containers", detail_of(outcome) if outcome.returncode != 0 else "")
+        fail("containers")
     return lines
 
 
@@ -345,7 +340,7 @@ def list_networks(host: Host, slug: str) -> list[str]:
     ]
     outcome = host.runner(argv)
     if outcome.returncode != 0:
-        fail("networks", detail_of(outcome))
+        fail("networks")
     identifiers: list[str] = []
     for line in outcome.stdout.splitlines():
         match = NETWORK_LINE_PATTERN.match(line)
@@ -362,7 +357,7 @@ def list_volumes(host: Host, slug: str) -> list[str]:
         argv = [host.paths.docker, "volume", "ls", "--quiet", "--filter", f"name=^{name}$"]
         outcome = host.runner(argv)
         if outcome.returncode != 0:
-            fail("volumes", detail_of(outcome))
+            fail("volumes")
         if name in outcome.stdout.splitlines():
             present.append(name)
     return present
@@ -381,12 +376,12 @@ def stop_and_disable_unit(host: Host, slug: str) -> str:
     if unit_is_active(host, slug):
         outcome = host.runner([host.paths.systemctl, "stop", unit_name(slug)])
         if outcome.returncode != 0:
-            fail("unit", detail_of(outcome))
+            fail("unit")
         done.append("stopped")
     if unit_is_enabled(host, slug):
         outcome = host.runner([host.paths.systemctl, "disable", unit_name(slug)])
         if outcome.returncode != 0:
-            fail("unit", detail_of(outcome))
+            fail("unit")
         done.append("disabled")
     if unit_is_active(host, slug) or unit_is_enabled(host, slug):
         fail("unit", "the unit is still running or enabled")
@@ -398,7 +393,7 @@ def remove_containers(host: Host, slug: str) -> int:
     if identifiers:
         outcome = host.runner([host.paths.docker, "rm", "--force", *identifiers])
         if outcome.returncode != 0:
-            fail("containers", detail_of(outcome))
+            fail("containers")
         if list_containers(host, slug):
             fail("containers", "a container is still there")
     return len(identifiers)
@@ -409,7 +404,7 @@ def remove_networks(host: Host, slug: str) -> int:
     if identifiers:
         outcome = host.runner([host.paths.docker, "network", "rm", *identifiers])
         if outcome.returncode != 0:
-            fail("networks", detail_of(outcome))
+            fail("networks")
         if list_networks(host, slug):
             fail("networks", "a network is still there")
     return len(identifiers)
@@ -421,7 +416,7 @@ def revoke_slot(host: Host, slug: str) -> bool:
         return False
     outcome = host.runner([host.paths.slot_program, "--revoke", slug])
     if outcome.returncode != 0:
-        fail("slot", detail_of(outcome))
+        fail("slot")
     if is_path_there(slot_path(host, slug)):
         fail("slot", "the slot is still there")
     return True
@@ -432,7 +427,7 @@ def remove_volumes(host: Host, slug: str) -> int:
     for name in present:
         outcome = host.runner([host.paths.docker, "volume", "rm", name])
         if outcome.returncode != 0:
-            fail("volumes", detail_of(outcome))
+            fail("volumes")
     if present and list_volumes(host, slug):
         fail("volumes", "a volume is still there")
     return len(present)

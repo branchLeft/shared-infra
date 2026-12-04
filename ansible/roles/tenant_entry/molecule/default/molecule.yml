@@ -87,7 +87,7 @@ provisioner:
           - 'Defaults!/usr/local/sbin/branchleft-tenant-entry env_keep += "SSH_ORIGINAL_COMMAND"'
           - 'tenant-entry ALL=(root) NOPASSWD: /usr/local/sbin/branchleft-tenant-entry --from-ssh'
         scenario_key_line: >-
-          restrict,from="192.0.2.10,198.51.100.0/24",command="sudo /usr/local/sbin/branchleft-tenant-entry
+          restrict,from="192.0.2.10,198.51.100.0/24",command="/usr/bin/sudo /usr/local/sbin/branchleft-tenant-entry
           --from-ssh" {{ scenario_entry_public }}
 verifier:
   name: ansible
