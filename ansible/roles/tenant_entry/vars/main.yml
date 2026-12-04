@@ -28,6 +28,9 @@ tenant_entry_private_address_pattern: |-
 tenant_entry_judge_dir: /usr/local/lib/branchleft-tenant-entry
 tenant_entry_judge: '{{ tenant_entry_judge_dir }}/tenant_compose_check.py'
 tenant_entry_python: /usr/bin/python3
+# The forced command names sudo by its full path, as the database role does: sshd runs the command
+# through a shell, so a bare name would follow the PATH of whoever runs it.
+tenant_entry_sudo: /usr/bin/sudo
 
 # Exactly two lines: the one that keeps the request text through sudo, and one grant of one
 # argument list. sudo matches a command with arguments exactly, so no other argument passes.
@@ -44,7 +47,7 @@ tenant_entry_key_shape: 'ssh-ed25519 [A-Za-z0-9+/]{68}'
 # ASCII, and nothing in front. \Z, not $, so a trailing line break does not pass.
 tenant_entry_key_pattern: '^({{ tenant_entry_key_shape }})( [ -~]*)?\Z'
 
-# One source address: a dotted IPv4 address, or a range of at least 256 addresses (a /24 to
+# One source address: a dotted IPv4 address, or a range of at most 256 addresses (a /24 to
 # a /32). No wildcard, no negation, no name and no wider range. \Z, not $.
 tenant_entry_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 tenant_entry_address_pattern: '^{{ tenant_entry_octet }}(\.{{ tenant_entry_octet }}){3}(/(2[4-9]|3[0-2]))?\Z'

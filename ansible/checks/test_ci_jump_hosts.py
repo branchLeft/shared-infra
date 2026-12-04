@@ -45,11 +45,15 @@ BUNDLE_HOSTS = "pull_trigger_bundle_hosts"
 README = f"{ROLE_DIR}/README.md"
 DELIVERY = ".github/workflows/ansible-delivery.yml"
 ROUTE_SECRETS = (
-    "ANSIBLE_HOSTS",
-    "ANSIBLE_PUSH_HOSTS",
-    "ANSIBLE_HOST_CHECK_KEYS",
+    "SSH_HOSTS",
+    "SSH_PUSH_HOSTS",
+    "SSH_HOST_CHECK_KEYS",
     "SSH_HOST_APPLY_KEYS",
 )
+# The one of them the delivery call passes, from the ansible-hosts environment. The other three are
+# secrets of the ansible-plan environment (and the host list and push list of ansible-hosts too):
+# the reusable workflow reads them itself, so the call names them in its header and passes none.
+PASSED_SECRETS = ("SSH_HOST_APPLY_KEYS",)
 
 
 def tenants_host_ips(root: Path) -> dict[str, str]:
@@ -347,8 +351,9 @@ def _push_host_findings(root: Path, jump_hosts: frozenset[str]) -> list[str]:
 
 
 def _secret_findings(root: Path) -> list[str]:
-    """Each secret the README documents is passed by the delivery workflow, and is documented
-    in the form `NAME`. A missing file is a finding, or the rule would pass on nothing."""
+    """Each secret the README documents is named by the delivery workflow (passed by it, or, for a
+    secret of the ansible-plan environment, named in its header), and is documented in the form
+    `NAME`. A missing file is a finding, or the rule would pass on nothing."""
     readme, delivery = root / README, root / DELIVERY
     if not readme.is_file() or not delivery.is_file():
         return [f"{README} or {DELIVERY} cannot be read, so the secrets are not held"]
@@ -358,8 +363,11 @@ def _secret_findings(root: Path) -> list[str]:
     for name in ROUTE_SECRETS:
         if f"`{name}`" not in documented:
             found.append(f"{README} does not document the secret {name}")
-        if f"secrets.{name} " not in passed + " ":
-            found.append(f"{DELIVERY} does not pass the secret {name}")
+        if name in PASSED_SECRETS:
+            if f"secrets.{name} " not in passed + " ":
+                found.append(f"{DELIVERY} does not pass the secret {name}")
+        elif name not in passed:
+            found.append(f"{DELIVERY} does not name the environment secret {name}")
     return found
 
 
@@ -660,8 +668,14 @@ class Sabotage(unittest.TestCase):
         self._expect(f"{README} does not document the secret SSH_HOST_APPLY_KEYS")
 
     def test_a_secret_the_delivery_no_longer_passes_is_red(self) -> None:
-        self._edit(DELIVERY, "secrets.ANSIBLE_HOST_CHECK_KEYS", "secrets.ANSIBLE_HOST_KEYS")
-        self._expect(f"{DELIVERY} does not pass the secret ANSIBLE_HOST_CHECK_KEYS")
+        self._edit(DELIVERY, "secrets.SSH_HOST_APPLY_KEYS", "secrets.SSH_HOST_KEYS")
+        self._expect(f"{DELIVERY} does not pass the secret SSH_HOST_APPLY_KEYS")
+
+    def test_an_environment_secret_the_delivery_no_longer_names_is_red(self) -> None:
+        text = (self.root / DELIVERY).read_text(encoding="utf-8")
+        for _ in range(text.count("SSH_HOST_CHECK_KEYS")):
+            self._edit(DELIVERY, "SSH_HOST_CHECK_KEYS", "SSH_HOST_KEYS")
+        self._expect(f"{DELIVERY} does not name the environment secret SSH_HOST_CHECK_KEYS")
 
     def test_a_delivery_that_cannot_be_read_is_red(self) -> None:
         (self.root / DELIVERY).unlink()

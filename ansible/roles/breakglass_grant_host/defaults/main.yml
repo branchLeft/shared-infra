@@ -4,4 +4,4 @@
 # tool, its wrapper and its units come from. The Node image is not an input: it
 # is a constant in vars/main.yml, set together with the file hashes, because the
 # wrapper and the expire unit carry their own copy of its digest.
-breakglass_grant_host_source_commit: c23ffbd4609e37a55cb9a49cf907cda3de3c84d2
+breakglass_grant_host_source_commit: e9f16425bbf7c6a5296bbc139fabb2d759963fbe
