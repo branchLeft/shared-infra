@@ -1772,7 +1772,7 @@ class Sabotage(unittest.TestCase):
             {
                 "ops1": frozenset(("control_plane_app_image", CONTROL_PLANE_PROVISIONING_KEY))
                 | MAIL_COLLECTOR_KEYS,
-                "edget": SPOOL_JUMP_VARS,
+                "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
             },
             dict(OPTIONAL_OWNER_KEYS),
         )
@@ -1796,6 +1796,38 @@ class Sabotage(unittest.TestCase):
             "ring_controller_host_bundle_url: ''\n" + PIN_LINE,
         )
         self.assertEqual(check(self.root), [])
+
+    # The edge image the first pin of edge-t is made from is optional and edget's alone: without it
+    # a host with no pin is refused by the role as before, and with it the role pins that image
+    # once. The real file must pass with and without the key; its shape is the role's, here only
+    # its type.
+    def test_r10_edget_first_image_is_optional_and_edgets_alone(self) -> None:
+        self.assertEqual(check(self.root), [])
+        path = self.ansible / "owner_vars" / "edget.yml"
+        text = path.read_text(encoding="utf-8")
+        kept = "".join(
+            line
+            for line in text.splitlines(keepends=True)
+            if not line.startswith("edge_stack_first_image:")
+        )
+        self.assertNotEqual(text, kept, "the sabotage removed nothing")
+        path.write_text(kept, encoding="utf-8")
+        self.assertEqual(check(self.root), [])
+        path.write_text(text, encoding="utf-8")
+        self.assertEqual(check(self.root), [])
+        self._edit(
+            "owner_vars/edget.yml",
+            "edge_stack_first_image: '",
+            "edge_stack_first_image: 7  # '",
+        )
+        self._assert_one("R10 owner_vars/edget.yml: edge_stack_first_image must be text")
+
+    def test_r10_edge1_may_not_set_the_first_image(self) -> None:
+        path = self.ansible / "owner_vars" / "edge1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "edge_stack_first_image: x\n", encoding="utf-8"
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     # The provisioning switch is an optional bool on ops1: the control_plane role turns the
     # API's scale on from it, and an absent key keeps the API off. The positive controls come
