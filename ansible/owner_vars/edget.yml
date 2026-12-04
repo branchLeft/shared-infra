@@ -15,10 +15,12 @@
 # TENANTS_HOST_IPS.edgeT and each other destination to a tenants host with an enrolled playbook.
 # The keys are public keys, one per entry.
 # The image edge-t's first edge pin is made from (the edge_stack role, "The first delivery"): the
-# edge image by digest and no other, built and published by the edge-caddy workflow, and verified by
-# the deploy program on the host before it is pinned. It is read only while the host has no pin, so a
-# later image change is made by branchleft-deploy and this value never needs to follow it.
-# Here caddy-2.11.9-1, the revision hetzner/edge/Dockerfile builds.
+# edge image by digest and no other, built and published by the edge-caddy workflow. edge-caddy is not
+# attested today; branchleft-deploy accepts it under its reviewed unattested-image list
+# (UNATTESTED_STACK_IMAGES). It is read only while the host has no pin, so a later image change is made
+# by branchleft-deploy and this value never needs to follow it.
+# The digest was taken from GHCR version caddy-2.11.9-1, built by publish-edge-caddy.yml run 44397470949
+# at 04cc5df9 (the revision hetzner/edge/Dockerfile builds).
 edge_stack_first_image: 'ghcr.io/branchleft/edge-caddy@sha256:7ccc69bf91c85e7834ccb0d0f0c28db1afc37aad28f89219f17cc814a9139884'
 #
 ci_jump_manage_keys: true
