@@ -439,6 +439,15 @@ secrets), and a growing or killed process's behaviour.
   entries of that volume's data by kind. Never a name or a content. A slot reset is seen as the
   counts before and after it. The one `docker volume` command is the listing of names (`VOLUME_LS_ARGV`),
   allowed by exact match; every other use of the word stays refused.
+- `container-health` also prints, for ops1's portal stack, `portal_stack_<service>_running` and
+  `portal_stack_<service>_digest` for the four fixed containers `control-plane-<service>-1` (`portal`,
+  `console`, `provisioning`, `zitadel`; `NamedContainers`, one `docker inspect` of the reference each was
+  started from, of which only the `sha256:` digest is kept, the name never), and for the first three
+  `portal_stack_<service>_matches_pin`: true when that digest is the pin the deploy wrapper recorded
+  from the owner's `control_plane_app_image` (`portal_stack_pin`, read from the pin file like the
+  demo image pins). `portal_stack_other_containers` counts every other running container and names
+  none; none is inspected. zitadel's own pin is in the stack's compose file, not the owner's inputs,
+  so it prints a digest and no match. The migration is a one-off run with no standing container.
 - `image-digests` prints `image_pin_mail_spool_digest` and `image_pin_sidecar_digest`: the one digest
   each pin file names (`/etc/branchleft/mail-spool.image.env`, `/etc/branchleft/demo-sidecar.image.env`),
   never the image name, and `image_pin_<name>_loaded`, true when an image on the host has that digest as

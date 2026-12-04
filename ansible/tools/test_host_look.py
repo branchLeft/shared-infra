@@ -2285,6 +2285,190 @@ class BatchThreeTests(unittest.TestCase):
         self.assertNotIn("entry_owner_21_at", got)
 
 
+STACK_PIN = f"sha256:{'7' * 64}"
+STACK_OTHER = f"sha256:{'8' * 64}"
+ZITADEL_DIGEST = f"sha256:{'6' * 64}"
+
+
+def stack_runner(
+    running: Sequence[str], references: dict[str, str], calls: list[tuple[str, ...]] | None = None
+) -> look.Runner:
+    """A docker that lists `running` and answers the one fixed-name inspect from `references`."""
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if calls is not None:
+            calls.append(tuple(argv))
+        if tuple(argv[1:4]) == ("ps", "--format", "{{.Names}}"):
+            return 0, "\n".join(running) + "\n"
+        if argv[1] == "inspect" and argv[3] == look.CONFIG_IMAGE_FORMAT:
+            return 0, references[argv[4]] + "\n"
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+STACK_NAMES = look.PORTAL_STACK_CONTAINERS
+STACK_REFS = {
+    STACK_NAMES["portal"]: f"ghcr.io/branchleft/portal-apps@{STACK_PIN}",
+    STACK_NAMES["console"]: f"registry.example/{TENANT}/portal-apps@{STACK_PIN}",
+    STACK_NAMES["provisioning"]: f"ghcr.io/branchleft/portal-apps@{STACK_PIN}",
+    STACK_NAMES["zitadel"]: f"ghcr.io/zitadel/zitadel:v4.19.4@{ZITADEL_DIGEST}",
+}
+
+
+class PinnedPortalFiles(HostileFiles):
+    def __init__(self, pin: look.Raw | None = None) -> None:
+        self.pinned = pin or look.Raw(0, (STACK_PIN,))
+
+    def pin(self, path: str) -> look.Raw:
+        return self.pinned if path == look.CONTROL_PLANE_PIN_PATH else super().pin(path)
+
+
+class PortalStackTests(unittest.TestCase):
+    """The portal stack's fixed containers: the digest each runs, and whether it is the pin."""
+
+    def look_at(
+        self,
+        running: Sequence[str],
+        refs: dict[str, str] | None = None,
+        files: look.Files | None = None,
+        calls: list[tuple[str, ...]] | None = None,
+    ) -> tuple[dict[str, str], str]:
+        runner = stack_runner(running, refs or STACK_REFS, calls)
+        text = look.run_check("container-health", runner, files or PinnedPortalFiles())
+        return dict(allowed_lines("container-health", text)), text
+
+    def test_the_names_are_the_stack_composes_own(self) -> None:
+        compose = yaml.safe_load((ROOT / "hetzner/control-plane/stack/compose.yml").read_text())
+        for service, name in look.PORTAL_STACK_CONTAINERS.items():
+            self.assertIn(service, compose["services"])
+            self.assertEqual(name, f"{compose['name']}-{service}-1")
+        for service in look.PORTAL_STACK_PINNED:
+            self.assertEqual(compose["services"][service]["image"], "${IMAGE}")
+        self.assertEqual(
+            set(look.PORTAL_STACK_CONTAINERS), {"portal", "console", "provisioning", "zitadel"}
+        )
+
+    def test_the_pin_file_is_the_one_the_deploy_wrapper_writes(self) -> None:
+        role = yaml.safe_load((ROOT / "ansible/roles/control_plane/vars/main.yml").read_text())
+        self.assertEqual(look.CONTROL_PLANE_PIN_PATH, role["control_plane_image_record"])
+        self.assertEqual(look.PIN_FILES[look.CONTROL_PLANE_PIN_PATH], ("control_plane", "IMAGE"))
+
+    def test_each_fixed_container_gives_its_digest_and_the_three_say_whether_it_is_the_pin(
+        self,
+    ) -> None:
+        got, text = self.look_at(list(STACK_NAMES.values()))
+        self.assertEqual(got["portal_stack_pin"], STACK_PIN)
+        for service in ("portal", "console", "provisioning"):
+            self.assertEqual(got[f"portal_stack_{service}_running"], "true")
+            self.assertEqual(got[f"portal_stack_{service}_digest"], STACK_PIN)
+            self.assertEqual(got[f"portal_stack_{service}_matches_pin"], "true")
+        self.assertEqual(got["portal_stack_zitadel_digest"], ZITADEL_DIGEST)
+        self.assertNotIn("portal_stack_zitadel_matches_pin", got, "zitadel is not on the owner pin")
+        self.assertEqual(got["portal_stack_other_containers"], "0")
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+        self.assertNotIn("ghcr.io", text)
+
+    def test_another_container_is_counted_never_named_and_never_inspected(self) -> None:
+        calls: list[tuple[str, ...]] = []
+        others = (f"ghost-{TENANT}", "control-plane-db-1", f"{TENANT}-sidecar")
+        got, text = self.look_at([*STACK_NAMES.values(), *others], calls=calls)
+        self.assertEqual(got["portal_stack_other_containers"], "3")
+        for other in others:
+            self.assertNotIn(other, text)
+        inspected = {
+            call[-1]
+            for call in calls
+            if call[1] == "inspect" and call[3] == look.CONFIG_IMAGE_FORMAT
+        }
+        self.assertEqual(inspected, set(STACK_NAMES.values()))
+
+    def test_a_digest_that_is_not_the_pin_a_tag_and_a_stopped_container_are_told_apart(
+        self,
+    ) -> None:
+        refs = {
+            **STACK_REFS,
+            STACK_NAMES["portal"]: f"ghcr.io/branchleft/portal-apps@{STACK_OTHER}",
+            STACK_NAMES["console"]: "ghcr.io/branchleft/portal-apps:latest",
+        }
+        running = [STACK_NAMES["portal"], STACK_NAMES["console"], STACK_NAMES["zitadel"]]
+        got, _ = self.look_at(running, refs)
+        self.assertEqual(got["portal_stack_portal_digest"], STACK_OTHER)
+        self.assertEqual(got["portal_stack_portal_matches_pin"], "false")
+        self.assertEqual(got["portal_stack_console_digest"], "none")
+        self.assertEqual(got["portal_stack_console_matches_pin"], "false")
+        self.assertEqual(got["portal_stack_provisioning_running"], "false")
+        self.assertEqual(got["portal_stack_provisioning_digest"], "none")
+        self.assertEqual(got["portal_stack_provisioning_matches_pin"], "false")
+
+    def test_a_missing_pin_is_never_a_match(self) -> None:
+        for raw, word in ((look.Raw(1), "absent"), (look.Raw(0, ("malformed",)), "malformed")):
+            got, _ = self.look_at(list(STACK_NAMES.values()), files=PinnedPortalFiles(raw))
+            self.assertEqual(got["portal_stack_pin"], word)
+            self.assertEqual(got["portal_stack_portal_matches_pin"], "false")
+
+    def test_a_failing_listing_is_an_exit_code_and_no_stack_field(self) -> None:
+        def failing(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[1:4]) == ("ps", "--format", "{{.Names}}"):
+                return 1, f"Error {TENANT} {SECRET_PATH}"
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("container-health", failing, PinnedPortalFiles())
+        got = dict(allowed_lines("container-health", text))
+        self.assertEqual(got["containers_exit"], "1")
+        self.assertFalse([name for name in got if name.startswith("portal_stack_")])
+        self.assertNotIn(TENANT, text)
+
+    def test_the_fixed_name_inspect_takes_the_one_format_and_nothing_else(self) -> None:
+        look.assert_read_only(look.NamedContainers(look.CONFIG_IMAGE_FORMAT))
+        for fmt in ("{{.Config.Env}}", "{{json .}}", "{{.Config.Labels}}", look.INSPECT_FORMAT):
+            with self.subTest(fmt), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.NamedContainers(fmt))
+
+    def test_a_stand_in_that_names_every_running_container_is_the_red_the_table_turns_green(
+        self,
+    ) -> None:
+        stranger = f"ghost-{TENANT}"
+
+        def naming(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for line in results[2].lines:
+                out.put("portal_stack_other_containers", stranger)
+                out.put(f"portal_stack_{stranger}_digest", line)
+
+        # Red: with the field guard removed, a formatter that prints a container name prints it.
+        with mock.patch.object(look, "field_ok", lambda *args: True):
+            red = look.Out(look.SCHEMAS["container-health"])
+            naming(red, [look.Raw(0), look.Raw(0), look.Raw(0, ("portal x",))])
+        self.assertIn(stranger, red.text())
+        # Green: the schema holds only the fixed services, so the name and the field are refused.
+        green = look.Out(look.SCHEMAS["container-health"])
+        naming(green, [look.Raw(0), look.Raw(0), look.Raw(0, ("portal x",))])
+        self.assertNotIn(stranger, green.text())
+        self.assertIn("fields_rejected: 2", green.text())
+
+    def test_a_table_that_names_an_unlisted_container_is_the_red_the_real_walk_turns_green(
+        self,
+    ) -> None:
+        stranger = f"ghost-{TENANT}"
+        calls: list[tuple[str, ...]] = []
+        runner = stack_runner(
+            [*STACK_NAMES.values(), stranger], {**STACK_REFS, stranger: IMAGE}, calls
+        )
+        # Red: were the stranger in the table, it would be inspected and its answer kept.
+        with mock.patch.object(
+            look, "PORTAL_STACK_CONTAINERS", {**STACK_NAMES, "stranger": stranger}
+        ):
+            red = look._named_containers(look.CONFIG_IMAGE_FORMAT, runner)
+        self.assertTrue(any(line.startswith("stranger ") for line in red.lines))
+        self.assertIn(stranger, [call[-1] for call in calls])
+        # Green: the real table never inspects it.
+        calls.clear()
+        green = look._named_containers(look.CONFIG_IMAGE_FORMAT, runner)
+        self.assertNotIn(stranger, [call[-1] for call in calls])
+        self.assertEqual(green.skipped, 1)
+
+
 SLOT_NAMES_EXPECTED = {
     *(f"ghost-slot-{number}-content" for number in range(7)),
     *(f"ghost-demo-{30001 + number}-data" for number in range(7)),

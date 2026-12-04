@@ -113,10 +113,26 @@ SLOT_VOLUME_DIRECTORIES: Final[tuple[str, ...]] = tuple(
 
 # The files that pin the image a demo service runs, one `KEY=name@sha256:digest` line each. Only the
 # digest is read out of the line; the name is the host's own label for the image and is never kept.
+CONTROL_PLANE_PIN_PATH: Final = "/etc/branchleft/control-plane.image.env"
 PIN_FILES: Final[Mapping[str, tuple[str, str]]] = {
     "/etc/branchleft/mail-spool.image.env": ("mail_spool", "IMAGE"),
     "/etc/branchleft/demo-sidecar.image.env": ("sidecar", "DEMO_SIDECAR_IMAGE"),
+    # ops1: the pin the deploy wrapper wrote for the portal stack from the owner's pin
+    # (`control_plane_app_image`): the one image the portal, console and provisioning API run.
+    CONTROL_PLANE_PIN_PATH: ("control_plane", "IMAGE"),
 }
+# The portal stack's standing containers, by service, as Compose names them (the project name, the
+# service and the replica number). Only these names are ever looked up; a running container of any
+# other name is counted and never named. The migration is a one-off run with no standing container,
+# so it has none here. The portal, the console and the provisioning API run the pinned image;
+# zitadel's own image is pinned in the stack's compose file, not in the owner's inputs.
+PORTAL_STACK_CONTAINERS: Final[Mapping[str, str]] = {
+    "portal": "control-plane-portal-1",
+    "console": "control-plane-console-1",
+    "provisioning": "control-plane-provisioning-1",
+    "zitadel": "control-plane-zitadel-1",
+}
+PORTAL_STACK_PINNED: Final[tuple[str, ...]] = ("portal", "console", "provisioning")
 # The only docker client configuration looked at, by `lstat` alone: whether it exists and how many
 # bytes it is. It holds registry credentials when a login was made, so it is never opened. root runs
 # every docker command.
@@ -260,6 +276,10 @@ INSPECT_FORMAT: Final = (
     '{{range .Mounts}}{{if eq .Type "volume"}} volume={{.Name}} dest={{.Destination}}{{end}}{{end}}'
 )
 INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
+# The one text a fixed-name inspect asks for: the reference the container was started from, of which
+# only the `sha256:` digest after the `@` is ever kept (never the name before it).
+CONFIG_IMAGE_FORMAT: Final = "{{.Config.Image}}"
+CONFIG_IMAGE_FORMATS: Final[frozenset[str]] = frozenset({CONFIG_IMAGE_FORMAT})
 PS_FORMAT: Final = "{{.Names}}\t{{.Image}}\t{{.Status}}"
 IMAGE_FORMAT: Final = "{{.Repository}}:{{.Tag}}\t{{.Digest}}\t{{.ID}}"
 # The one label an image inspect may read: the commit an image was built from. The text is a name of
@@ -330,6 +350,13 @@ class Document:
 
 
 @dataclass(frozen=True)
+class NamedContainers:
+    """`docker inspect --format F NAME` for each running container of `PORTAL_STACK_CONTAINERS`."""
+
+    format: str
+
+
+@dataclass(frozen=True)
 class Pin:
     """The digest an image pin file names: one `sha256:` digest, or a word; never the image name."""
 
@@ -344,7 +371,17 @@ class RegistryConfig:
 
 
 Step = (
-    Run | EachContainer | Tail | Digest | Names | EachImage | Fact | Document | Pin | RegistryConfig
+    Run
+    | EachContainer
+    | NamedContainers
+    | Tail
+    | Digest
+    | Names
+    | EachImage
+    | Fact
+    | Document
+    | Pin
+    | RegistryConfig
 )
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
@@ -408,6 +445,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "container-health": (
         EachContainer(INSPECT_FORMAT),
         Run(VOLUME_LS_ARGV),
+        NamedContainers(CONFIG_IMAGE_FORMAT),
+        Pin(CONTROL_PLANE_PIN_PATH),
         *(Names(directory) for directory in SLOT_VOLUME_DIRECTORIES),
     ),
     # The images, the digest each demo image pin names, and the registry credentials docker holds.
@@ -516,6 +555,9 @@ def assert_read_only(step: Step) -> None:
             raise NotReadOnly("fact-not-on-the-list")
         for path in FACT_FILES[step.name]:
             assert_fact_path(path)
+    elif isinstance(step, NamedContainers):
+        if step.format not in CONFIG_IMAGE_FORMATS:
+            raise NotReadOnly("inspect-format-not-allowed")
     elif isinstance(step, Pin):
         if step.path not in PIN_FILES:
             raise NotReadOnly("pin-path-not-allowed")
@@ -894,6 +936,18 @@ _DOCUMENT_SCHEMA: Final = {
     **{f"pending_requests_{state}": _INT for state in PROMOTION_STATES},
     "pending_requests_other": _INT,
 }
+# The portal stack's fixed containers: running or not, the digest each runs, and for the three that
+# run the owner's pin whether it is that digest. A digest, or `none` when the reference has none.
+_STACK_DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}|none")
+_PORTAL_STACK_SCHEMA: Final = {
+    "portal_stack_other_containers": _INT,
+    "portal_stack_pin": re.compile(
+        r"sha256:[0-9a-f]{64}|absent|unreadable|not-regular|too-large|malformed"
+    ),
+    **{f"portal_stack_{service}_running": _BOOL for service in PORTAL_STACK_CONTAINERS},
+    **{f"portal_stack_{service}_digest": _STACK_DIGEST for service in PORTAL_STACK_CONTAINERS},
+    **{f"portal_stack_{service}_matches_pin": _BOOL for service in PORTAL_STACK_PINNED},
+}
 SLOT_VOLUME_KINDS: Final = ("data", "content")
 _SLOT_VOLUME_SCHEMA: Final = {
     "volumes_exit": _INT,
@@ -994,6 +1048,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "container_#_volume_#_dest": re.compile(VOLUME_DEST),
         },
         _SLOT_VOLUME_SCHEMA,
+        _PORTAL_STACK_SCHEMA,
     ),
     "image-digests": _schema(
         {
@@ -1394,6 +1449,24 @@ def _each_image(fmt: str, runner: Runner) -> Raw:
     return Raw(0, tuple(out))
 
 
+def _named_containers(fmt: str, runner: Runner) -> Raw:
+    """One line per service of `PORTAL_STACK_CONTAINERS`: `SERVICE absent` when its container is not
+    running, else `SERVICE` and the inspect text. The running containers of any other name are only
+    counted (in `skipped`); none is inspected, and none is named."""
+    code, listing = runner((DOCKER, "ps", "--format", "{{.Names}}"), STEP_SECONDS)
+    if code != 0:
+        return Raw(code)
+    running = {line.strip() for line in listing.splitlines() if line.strip()}
+    out: list[str] = []
+    for service, name in PORTAL_STACK_CONTAINERS.items():
+        if name not in running:
+            out.append(f"{service} absent")
+            continue
+        _, text = runner((DOCKER, "inspect", "--format", fmt, name), STEP_SECONDS)
+        out.append(f"{service} {text.strip()}")
+    return Raw(0, tuple(out), len(running - set(PORTAL_STACK_CONTAINERS.values())))
+
+
 def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     """Run one step that has passed `assert_read_only`, and return what it read."""
     assert_read_only(step)
@@ -1402,6 +1475,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return Raw(code, tuple(text.splitlines()))
     if isinstance(step, EachContainer):
         return _each_container(step.format, runner)
+    if isinstance(step, NamedContainers):
+        return _named_containers(step.format, runner)
     if isinstance(step, EachImage):
         return _each_image(step.format, runner)
     if isinstance(step, Fact):
@@ -1625,11 +1700,36 @@ def _slot_volumes(out: Out, listing: Raw, directories: Sequence[Raw]) -> None:
                 out.put(f"{key}_{part}", rows.count(kind))
 
 
+_STACK_REFERENCE: Final = re.compile(r"[a-z0-9][^\s@]*@(sha256:[0-9a-f]{64})\Z")
+
+
+def _portal_stack(out: Out, named: Raw, pin: Raw) -> None:
+    """The portal stack's fixed containers: whether each runs, the digest it was started from and,
+    for the three on the owner's pin, whether that is the pin. Never a name or the reference."""
+    if named.code != 0:
+        return
+    pinned = pin.lines[0] if pin.code == 0 and pin.lines else _PIN_WORDS.get(pin.code, "unreadable")
+    out.put("portal_stack_pin", pinned)
+    out.put("portal_stack_other_containers", named.skipped)
+    for service, line in zip(PORTAL_STACK_CONTAINERS, named.lines, strict=True):
+        text = line.removeprefix(f"{service} ")
+        found = _STACK_REFERENCE.fullmatch(text)
+        digest = found[1] if found else "none"
+        out.put(f"portal_stack_{service}_running", text != "absent")
+        out.put(f"portal_stack_{service}_digest", digest)
+        if service in PORTAL_STACK_PINNED:
+            out.put(
+                f"portal_stack_{service}_matches_pin",
+                digest != "none" and digest == pinned,
+            )
+
+
 def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     """Per container, by position: image id, state, health, restart count, start time, and its
     named volumes (name and destination in the container); then the demo slots' volumes."""
-    inspected, volume_list, *directories = results
+    inspected, volume_list, named, pin, *directories = results
     _slot_volumes(out, volume_list, directories)
+    _portal_stack(out, named, pin)
     _exit(out, "containers_exit", inspected)
     if inspected.code != 0:
         return
