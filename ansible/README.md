@@ -28,8 +28,10 @@ its one forced-command key line; its key and source addresses are in `owner_vars
 `roles/control_plane_db` (before the control plane: a plain apply makes one directory and, when the
 image the control plane deploys is the migration image, migrates it once per digest before the deploy
 wrapper moves the stack onto it; it needs the configuration directory the control plane made on an
-earlier apply), then `roles/control_plane`, then `roles/status_page` (after it, because the control
-plane installs the DOCKER-USER drop for the page's port), then `roles/nextcloud_stack`, then
+earlier apply), then `roles/nextcloud_stack` (before the control plane: the control plane's first
+snapshot stops the run on an unhealthy Nextcloud, so the role that repairs it runs first), then
+`roles/control_plane`, then `roles/status_page` (after it, because the control
+plane installs the DOCKER-USER drop for the page's port), then
 `roles/backup_worker` and `roles/backup_restore` (the restore follows the worker, whose variables it
 reads). `owner_vars/ops1.yml` holds ops1's step
 allow-list (`pull_trigger_steps`) and the values of its other roles that R10 allows. `playbooks/app1.yml` applies the two pull roles, then

@@ -122,6 +122,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "control_plane_portal_support_smtp_password",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
+        "provisioning_controller_host_demo_tenant_owner_email",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -155,6 +156,7 @@ SET_ONLY: Final = frozenset(
         "export_bundler_controller_key",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
+        "provisioning_controller_host_demo_tenant_owner_email",
     }
 )
 
@@ -253,6 +255,7 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # is typed once with --set (held out of the repository and of every log).
     "provisioning_controller_host_edge1_jump_user": (Source(TYPED, ""),),
     "provisioning_controller_host_edget_jump_user": (Source(TYPED, ""),),
+    "provisioning_controller_host_demo_tenant_owner_email": (Source(TYPED, ""),),
     # The broker tunnel's two inputs have no live file: the owner types each once with --set.
     "broker_tunnel_client_demo1_address": (Source(TYPED, ""),),
     "broker_tunnel_client_demo1_host_key": (Source(TYPED, ""),),

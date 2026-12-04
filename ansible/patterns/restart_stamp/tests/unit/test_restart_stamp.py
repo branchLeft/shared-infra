@@ -22,8 +22,10 @@ import pwd
 import tempfile
 import unittest
 from pathlib import Path
+from typing import cast
 
 import restart_stamp as module
+from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.testing import patch_module_args
 
 FIRST = hashlib.sha256(b"first").hexdigest()
@@ -364,6 +366,41 @@ class Write(Workdir):
         failed, document = run_main({"state": "read", "classes": classes})
         self.assertTrue(failed)
         self.assertIn("more than once", str(document["msg"]))
+
+
+class NoLogOnFingerprintAndStamp(Workdir):
+    """The fingerprint and the stamp are masked wherever Ansible echoes the module's arguments.
+
+    Sabotage: remove ``no_log: True`` from ``classes[].fingerprint`` or ``classes[].stamp`` in
+    ARGUMENT_SPEC. Both tests then fail, and put the line back and they pass.
+    """
+
+    def test_the_spec_marks_the_fingerprint_and_the_stamp_no_log(self) -> None:
+        options = cast("dict[str, dict[str, object]]", module.ARGUMENT_SPEC["classes"]["options"])
+        self.assertIs(options["fingerprint"].get("no_log"), True)
+        self.assertIs(options["stamp"].get("no_log"), True)
+
+    def test_the_argument_parser_masks_the_fingerprint_and_the_stamp(self) -> None:
+        classes = [
+            {
+                "name": "a",
+                "file": str(self.dir / "a"),
+                "fingerprint": FIRST,
+                "stamp": SECOND,
+                "adopt": True,
+            }
+        ]
+        full = {
+            "owner": OWNER,
+            "group": GROUP,
+            "state": "adopt",
+            "classes": classes,
+            "_ansible_check_mode": False,
+        }
+        with patch_module_args(full):
+            parser = AnsibleModule(argument_spec=module.ARGUMENT_SPEC, supports_check_mode=True)
+        self.assertIn(FIRST, parser.no_log_values)
+        self.assertIn(SECOND, parser.no_log_values)
 
 
 if __name__ == "__main__":

@@ -75,10 +75,26 @@ options:
     description: Where the memory is read. Only a test changes it.
     type: path
     default: /proc
+  allow_unhealthy_nextcloud:
+    description: >-
+      For C(snapshot), skip the Nextcloud health refusal, for a recovery apply that must repair an
+      unhealthy Nextcloud. Off by default; the run warns and the record says it was overridden.
+    type: bool
+    default: false
+  nextcloud_repair_runs_first:
+    description: >-
+      For C(snapshot), true when the role that repairs Nextcloud runs earlier in the same play.
+      In check mode only, an unhealthy Nextcloud is then reported as a warning and the record says
+      so, because that role changes nothing in check mode and the plan must still reach the apply.
+      In a real run it has no effect: an unhealthy Nextcloud is refused. Off by default.
+    type: bool
+    default: false
 attributes:
   check_mode:
     support: full
-    description: Every action only reads, so check mode and a real run are the same.
+    description: >-
+      Every action only reads. Check mode and a real run are the same, except that
+      nextcloud_repair_runs_first turns the Nextcloud health refusal into a warning in check mode.
   diff_mode:
     support: none
     description: Nothing is changed.
@@ -108,6 +124,8 @@ record:
 # declares them (hetzner/nextcloud1/stack/compose.yml), so a rename there fails a test here.
 NEXTCLOUD_PROJECT = "nextcloud1"
 NEXTCLOUD_VOLUME_KEYS = ("nextcloud-app", "nextcloud-db")
+# The services whose containers the runbook expects, each named "<project>-<service>-1".
+NEXTCLOUD_SERVICES = ("app", "db", "redis")
 NEXTCLOUD_VOLUMES = frozenset(f"{NEXTCLOUD_PROJECT}_{key}" for key in NEXTCLOUD_VOLUME_KEYS)
 
 PROJECT_LABEL = "com.docker.compose.project"
@@ -462,32 +480,83 @@ def judge_floors(record: Record, floors: Floors) -> None:
             )
 
 
-def judge_nextcloud_health(record: Record) -> None:
-    """Refuse a snapshot unless Nextcloud is running and every one of its containers is healthy.
+def judge_nextcloud_health(record: Record, *, allow_unhealthy: bool = False) -> None:
+    """Refuse a snapshot unless Nextcloud's expected containers are all running and healthy.
 
     This is the runbook's STOP before a deploy on a host it shares: a Nextcloud that is not
-    already healthy is not delivered on top of. The compare after the deploy does not judge
-    health (it moves with load), so this check is the snapshot's alone.
+    already healthy is not delivered on top of. The expected set is the three services of the
+    Compose file (app, db, redis); each must be present, in state running, and report health
+    "healthy". A stopped container keeps its last health, so the state is judged as well.
+
+    ``allow_unhealthy`` is the explicit recovery opt-out
+    (``control_plane_allow_unhealthy_nextcloud``, off by default): a recovery apply that must
+    repair an unhealthy Nextcloud passes this check. It skips the whole check, not only the
+    health: a missing, stopped or paused container also passes while it is on. The record says
+    so, so the plan shows it, and nothing else is relaxed.
 
     Raises:
-        PreflightError: no Nextcloud container, or one whose health is not "healthy".
+        PreflightError: an expected container missing, not running, or not healthy.
     """
+    record["nextcloud_health_override"] = allow_unhealthy
+    if allow_unhealthy:
+        return
     nextcloud = record.get("nextcloud")
     containers = _entries(nextcloud, "containers") if isinstance(nextcloud, Mapping) else []
-    if not containers:
-        raise PreflightError(
-            "nextcloud-unhealthy",
-            "no container of Nextcloud's is present. Nothing was started.",
-            record,
-        )
-    for entry in containers:
+    present = {str(entry.get("name")): entry for entry in containers}
+    for service in NEXTCLOUD_SERVICES:
+        name = f"{NEXTCLOUD_PROJECT}-{service}-1"
+        entry = present.get(name)
+        if entry is None:
+            raise PreflightError(
+                "nextcloud-unhealthy",
+                f"Nextcloud's container {name} is not present; the expected set is "
+                f"{', '.join(NEXTCLOUD_SERVICES)}. Nothing was started.",
+                record,
+            )
+        if entry.get("status") != "running":
+            raise PreflightError(
+                "nextcloud-unhealthy",
+                f"Nextcloud's container {name} is '{entry.get('status')}', not running. "
+                "Nothing was started.",
+                record,
+            )
         if entry.get("health") != "healthy":
             raise PreflightError(
                 "nextcloud-unhealthy",
-                f"Nextcloud's container {entry.get('name')} reports health "
-                f"'{entry.get('health')}', not 'healthy'. Nothing was started.",
+                f"Nextcloud's container {name} reports health '{entry.get('health')}', not "
+                "'healthy'. Nothing was started.",
                 record,
             )
+
+
+def judge_snapshot_health(
+    record: Record, *, allow_unhealthy: bool = False, defer: bool = False
+) -> str | None:
+    """Judge Nextcloud's health for the snapshot; return a warning when the refusal is deferred.
+
+    ``defer`` is true only in check mode with the role that repairs Nextcloud earlier in the same
+    play: that role writes nothing in check mode, so the host is still as it was found, and a
+    refusal here would drop the host from the apply that repairs it. A real run never defers.
+    The record then says so (``nextcloud_health_deferred``) and the warning names what was found.
+
+    Returns:
+        The warning text when an unhealthy Nextcloud was deferred, otherwise None.
+
+    Raises:
+        PreflightError: Nextcloud is not healthy and the refusal is not deferred.
+    """
+    try:
+        judge_nextcloud_health(record, allow_unhealthy=allow_unhealthy)
+    except PreflightError as error:
+        if not defer:
+            raise
+        record["nextcloud_health_deferred"] = True
+        return (
+            f"Nextcloud is NOT healthy now: {error} This plan goes on because the role that "
+            "repairs Nextcloud runs earlier in this play and changes nothing in check mode. A "
+            "real run refuses here if Nextcloud is still unhealthy after that role."
+        )
+    return None
 
 
 def differences(before: Mapping[str, object], after: Mapping[str, object]) -> list[str]:
@@ -566,6 +635,8 @@ def main() -> None:
             "min_free_disk_mib": {"type": "int"},
             "before": {"type": "dict"},
             "proc_root": {"type": "path", "default": "/proc"},
+            "allow_unhealthy_nextcloud": {"type": "bool", "default": False},
+            "nextcloud_repair_runs_first": {"type": "bool", "default": False},
         },
         required_if=[
             ("action", "collisions", ["default_project"]),
@@ -610,7 +681,19 @@ def main() -> None:
                     int(params["min_free_disk_mib"]),
                 ),
             )
-            judge_nextcloud_health(record)
+            deferred = judge_snapshot_health(
+                record,
+                allow_unhealthy=bool(params["allow_unhealthy_nextcloud"]),
+                defer=module.check_mode and bool(params["nextcloud_repair_runs_first"]),
+            )
+            if deferred is not None:
+                module.warn(deferred)
+            if params["allow_unhealthy_nextcloud"]:
+                module.warn(
+                    "control_plane_allow_unhealthy_nextcloud is true: the Nextcloud check "
+                    "(every expected container present, running and healthy) is NOT applied "
+                    "to this run. Confirm this is a recovery apply."
+                )
         else:
             record = compare(
                 params["before"],

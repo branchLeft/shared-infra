@@ -1,4 +1,6 @@
-import * as ts from 'typescript';
+// typescript-5 is an alias of typescript 5.9.3: TypeScript 7 no longer exports this
+// compiler API.
+import * as ts from 'typescript-5';
 
 export type ReasonCode =
   'forbidden-constructor' | 'unresolved-constructor' | 'host-count' | 'host-gate' | 'route-gate';

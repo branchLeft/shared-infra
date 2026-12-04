@@ -149,7 +149,7 @@ service is never asked to start it.
 - **On.** Before it writes anything the role refuses, naming the input and never a value, unless
   `control_plane_app_image` was given (`control_plane[provisioning-image-missing]`): the image the
   stack runs may predate the service. It then makes the owner credential and the estate tenant key on the host when their
-  files are absent, and never rewrites a file that exists: the owner's (`.../owner/credential`, one
+  files are absent or empty, and never rewrites a file that holds a value: the owner's (`.../owner/credential`, one
   value) and the estate tenant key (`.../tenant/key`, one value). Each value is `openssl rand -hex 32`
   (64 lower-case hex characters, the length the API's start-up check requires), generated with
   `no_log` and printed nowhere. Nobody types, places or holds either value, so there is no Proton Pass
@@ -222,6 +222,19 @@ shows a refusal:
    health `healthy` (`nextcloud-unhealthy`). This is the runbook's STOP before a deploy on a host
    it shares, now enforced here: the health is read from the host's own `docker inspect`, not from
    a request made from outside. The compare does not judge health, as before.
+   `control_plane_allow_unhealthy_nextcloud` (off by default) skips this whole check, not only
+   the health: a missing, stopped or paused Nextcloud container also passes while it is on, and
+   the run warns that the check is not applied.
+   The other exception is a plan. `ops1` runs `nextcloud_stack`, which repairs Nextcloud, before
+   this role, and that role writes nothing in check mode, so a plan on an unhealthy Nextcloud
+   would refuse here and the gated delivery would leave the host out of the apply that repairs it.
+   So in check mode only, and only when `nextcloud_stack` is listed earlier in the same play
+   (`control_plane_nextcloud_repair_runs_first`, read from the play's own role list in
+   `vars/main.yml`, not an input), the snapshot prints a warning that names the unhealthy
+   container, sets `nextcloud_health_deferred` in the printed record, and goes on. The floors and
+   the collision check are not relaxed. A real run never defers: it refuses if Nextcloud is
+   still unhealthy after the repair role has run. A play that lists the repair role later, or
+   not at all, refuses in a plan as before.
 3. **The comparison, last of all.** The record is taken again and the run fails
    (`nextcloud-changed`) if any container or volume of Nextcloud's is gone, new or differs in any
    field above except health, or if its containers' Compose project differs. Health is recorded

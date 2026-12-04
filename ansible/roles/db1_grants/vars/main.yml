@@ -10,7 +10,7 @@
 # (sha256 of the git blob of each file at that commit). The role does not fetch
 # the programs: the directory they live in is another role's. It only refuses to
 # run one whose bytes differ from these.
-db1_grants_source_commit: 01afa64bb98822116f6824573943304baafe2849
+db1_grants_source_commit: ab87e94c230e1f168ac8ad109d45bf90f11344de
 
 # Where ghost-platform, the one home of the programs, serves them at that commit.
 # Only the test reads this (the scenario's prepare and the unit tests fetch each

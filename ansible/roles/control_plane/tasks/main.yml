@@ -9,7 +9,9 @@
 # Nextcloud's data is not rebuildable from configuration, and this host is its only copy. So
 # the run first refuses a configuration that names Nextcloud's project or volumes, then
 # refuses a host without room, and records what Nextcloud looks like. The module only reads,
-# so these run in check mode as well and a plan shows a refusal. The record is printed, and
+# so these run in check mode as well and a plan shows a refusal. The one exception: an unhealthy
+# Nextcloud is a warning in a plan, and only when the role that repairs it runs earlier in the
+# same play (it writes nothing in check mode); a real run refuses. The record is printed, and
 # holds no environment variable and no secret.
 - name: Refuse a deploy configured with Nextcloud's project name or one of its volume names
   control_plane_preflight:
@@ -25,6 +27,8 @@
     min_available_memory_fresh_mib: '{{ control_plane_min_available_memory_fresh_mib }}'
     min_available_memory_running_mib: '{{ control_plane_min_available_memory_running_mib }}'
     min_free_disk_mib: '{{ control_plane_min_free_disk_mib }}'
+    allow_unhealthy_nextcloud: '{{ control_plane_allow_unhealthy_nextcloud | bool }}'
+    nextcloud_repair_runs_first: '{{ control_plane_nextcloud_repair_runs_first | ansible.builtin.bool }}'
   register: control_plane_preflight_before
   when: control_plane_preflight_reads_host | ansible.builtin.bool
 
@@ -403,59 +407,81 @@
   register: control_plane_provisioning_tenant_stat
   when: control_plane_provisioning_enabled | ansible.builtin.bool
 
-- name: Generate the owner credential on the host, once, when its file is absent
-  ansible.builtin.command:
-    argv: ['openssl', 'rand', '-hex', '32']
-  register: control_plane_provisioning_owner_generated
-  changed_when: true
-  # Runs in check mode too so the write task has a value to render; check mode writes nothing.
-  check_mode: false
-  when:
-    - control_plane_provisioning_enabled | ansible.builtin.bool
-    - not control_plane_provisioning_owner_stat.stat.exists
-  no_log: true
+# The generated values live in registers until the writes have read them. The always section
+# empties both registers after the writes, and also after a failure, so no later task can print one.
+# It has no `when` and no check_mode, so it runs on every run, in check mode too.
+- name: Generate and write the provisioning credentials, then empty the values they were made from
+  block:
+    - name: Generate the owner credential on the host, once, when its file is absent or empty
+      ansible.builtin.command:
+        argv: ['openssl', 'rand', '-hex', '32']
+      register: control_plane_provisioning_owner_generated
+      changed_when: true
+      # Runs in check mode too so the write task has a value to render; check mode writes nothing.
+      check_mode: false
+      diff: false
+      when:
+        - control_plane_provisioning_enabled | ansible.builtin.bool
+        - not control_plane_provisioning_owner_stat.stat.exists or (control_plane_provisioning_owner_stat.stat.size | default(0)) == 0
+      no_log: true
 
-- name: Write the owner credential once, root:1000 mode 0440, never over a placed file
-  ansible.builtin.copy:
-    content: '{{ control_plane_provisioning_owner_generated.stdout }}'
-    dest: /etc/branchleft/control-plane/provisioning/owner/credential
-    owner: root
-    group: '1000'
-    mode: '0440'
-    force: false
-  when:
-    - control_plane_provisioning_enabled | ansible.builtin.bool
-    - not control_plane_provisioning_owner_stat.stat.exists
-  no_log: true
+    # The content is written with the file, so the file is briefly 0644 before the mode is set. Harmless
+    # here: its parent is root:1000 0750 under the root:root 0750 provisioning directory, so no other user can
+    # reach it. A file that holds a value is never changed; an empty one (a stopped or hand-made write) is filled.
+    - name: Write the owner credential once, root:1000 mode 0440, never over a placed file
+      ansible.builtin.copy:
+        content: '{{ control_plane_provisioning_owner_generated.stdout }}'
+        dest: /etc/branchleft/control-plane/provisioning/owner/credential
+        owner: root
+        group: '1000'
+        mode: '0440'
+        force: true
+      diff: false
+      when:
+        - control_plane_provisioning_enabled | ansible.builtin.bool
+        - not control_plane_provisioning_owner_stat.stat.exists or (control_plane_provisioning_owner_stat.stat.size | default(0)) == 0
+      no_log: true
 
-# One estate tenant key, and no per-tenant value: a tenant's credential is worked out from the key
-# and the tenant's uuid (HMAC-SHA256, lower-case hex) by the portal and by the API, so a tenant that
-# signs up needs no file line, no restart and no apply. The key is 32 random bytes as 64 lower-case
-# hex characters, the length the API's start-up check requires. A key that exists is never rewritten:
-# a new one would turn every credential the portal holds into a refusal at once.
-- name: Generate the estate tenant key on the host, once, when its file is absent
-  ansible.builtin.command:
-    argv: ['openssl', 'rand', '-hex', '32']
-  register: control_plane_provisioning_tenant_key_generated
-  changed_when: true
-  check_mode: false
-  when:
-    - control_plane_provisioning_enabled | ansible.builtin.bool
-    - not control_plane_provisioning_tenant_stat.stat.exists
-  no_log: true
+    # One estate tenant key, and no per-tenant value: a tenant's credential is worked out from the key
+    # and the tenant's uuid (HMAC-SHA256, lower-case hex) by the portal and by the API, so a tenant that
+    # signs up needs no file line, no restart and no apply. The key is 32 random bytes as 64 lower-case
+    # hex characters, the length the API's start-up check requires. A key that exists is never rewritten:
+    # a new one would turn every credential the portal holds into a refusal at once.
+    - name: Generate the estate tenant key on the host, once, when its file is absent or empty
+      ansible.builtin.command:
+        argv: ['openssl', 'rand', '-hex', '32']
+      register: control_plane_provisioning_tenant_key_generated
+      changed_when: true
+      check_mode: false
+      diff: false
+      when:
+        - control_plane_provisioning_enabled | ansible.builtin.bool
+        - not control_plane_provisioning_tenant_stat.stat.exists or (control_plane_provisioning_tenant_stat.stat.size | default(0)) == 0
+      no_log: true
 
-- name: Write the estate tenant key once, root:1000 mode 0440, never over a placed file
-  ansible.builtin.copy:
-    content: '{{ control_plane_provisioning_tenant_key_generated.stdout }}'
-    dest: /etc/branchleft/control-plane/provisioning/tenant/key
-    owner: root
-    group: '1000'
-    mode: '0440'
-    force: false
-  when:
-    - control_plane_provisioning_enabled | ansible.builtin.bool
-    - not control_plane_provisioning_tenant_stat.stat.exists
-  no_log: true
+    # Written with the file, so briefly 0644 before the mode is set; harmless for the same reason as the owner
+    # credential above (tenant/ is root:1000 0750 under the 0750 provisioning directory). A key that holds a
+    # value is never changed; an empty one is filled.
+    - name: Write the estate tenant key once, root:1000 mode 0440, never over a placed file
+      ansible.builtin.copy:
+        content: '{{ control_plane_provisioning_tenant_key_generated.stdout }}'
+        dest: /etc/branchleft/control-plane/provisioning/tenant/key
+        owner: root
+        group: '1000'
+        mode: '0440'
+        force: true
+      diff: false
+      when:
+        - control_plane_provisioning_enabled | ansible.builtin.bool
+        - not control_plane_provisioning_tenant_stat.stat.exists or (control_plane_provisioning_tenant_stat.stat.size | default(0)) == 0
+      no_log: true
+  always:
+    - name: Empty the generated provisioning values from memory after the writes
+      ansible.builtin.set_fact:
+        control_plane_provisioning_owner_generated: {}
+        control_plane_provisioning_tenant_key_generated: {}
+      diff: false
+      no_log: true
 
 # The per-tenant file the key replaces. The portal is mounted the tenant directory, so a file left
 # there would sit readable by it, and no image reads it any more. It holds only values the role made

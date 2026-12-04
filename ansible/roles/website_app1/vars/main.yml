@@ -18,3 +18,15 @@ website_app1_unit: branchleft-compose@website.service
 
 # Where the record of the last deployed content is kept, in the project directory.
 website_app1_stamp_name: .website_app1_stamp
+
+# The named volume that holds the failure counter. Compose names it for the project
+# (the directory name, website) and the volume key in files/compose.yml.
+website_app1_counter_volume: website_contact-metrics
+
+# The user the app runs as: the node image's node user, which the website Dockerfile
+# sets with USER node. The counter volume's directory is given to this uid and gid.
+website_app1_app_uid: 1000
+
+# Where Docker keeps named volumes (the built-in local driver, no custom data-root). The
+# counter volume's directory must be exactly this root, the volume's name and _data.
+website_app1_docker_volumes_root: /var/lib/docker/volumes

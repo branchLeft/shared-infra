@@ -426,6 +426,35 @@ RUN_STATUS: Final = ("complete", "stopped")
 ENTRY_VERBS: Final = ("status", "claim", "secrets", "stack", "enable", "key", "owner", "restack")
 ENTRY_RESULTS: Final = ("done", "failed", "refused")
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
+# The plan steps of the provisioning controller (`STEP_IDS` and `DEPARTURE_STEP_IDS` in its
+# `plan.ts`): the only step names a look prints. A run's stopped step is a key of the form
+# `TENANT/STEP`; only the part after the slash, and only when it is one of these, leaves the host.
+CONTROLLER_STEPS: Final = (
+    "confirm-register-assignment", "escrow-stack-passphrase", "create-database",
+    "mint-media-credential", "mint-state-credential", "render-host-secrets",
+    "render-compose-file", "register-host-keys", "create-app-host-slot", "push-first-commit",
+    "publish-mail-dns", "first-deploy", "create-owner-account", "publish-hostnames",
+    "enrol-backups", "take-final-export", "withdraw-hostnames", "remove-app-host-slot",
+    "withdraw-mail-dns", "revoke-media-credential", "revoke-state-credential", "erase-media",
+    "purge-media-cache", "drop-database", "erase-backup-identity", "close-portal-organisation",
+)  # fmt: skip
+# Why a step failed, as a word. A `step-failed` event's reason is `NAME: message`; the first match
+# of these, in this order, names it, and the message itself is never printed. The patterns are
+# the controller's own fixed phrases (`fileTenantEntryInputs.ts`, `generatedSecrets.ts`,
+# `tenantEntryHost.ts`, `dbEntryHost.ts`, `sshEntryTransport.ts`).
+STEP_FAILURE_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
+    ("input_file_unopenable", re.compile(r"cannot be trusted: it cannot be opened")),
+    ("input_file_untrusted", re.compile(r"cannot be trusted:")),
+    ("no_entry_for_slot", re.compile(r"has no entry for slot")),
+    ("no_database_credential", re.compile(r"no database credential is held")),
+    ("claim_not_whole", re.compile(r"claim for .* is not whole")),
+    ("status_unreadable", re.compile(r"answered status with nothing")),
+    ("entry_refused", re.compile(r"tenant entry refused")),
+    ("entry_busy_or_failed", re.compile(r"tenant entry \w+ (is busy|failed)")),
+    ("db_host_refused", re.compile(r"db host refused")),
+    ("db_host_failed", re.compile(r"db host create-tenant-db")),
+    ("ssh_transport", re.compile(r"^SshTransport(Refused)?Error:")),
+)
 DIR_STATE: Final = ("present", "absent", "unreadable")
 OTHER: Final = "other"
 
@@ -477,6 +506,8 @@ def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
 
 
 _DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in DIGEST_FIELDS.values()}
+_CONTROLLER_STEP_SLUGS: Final = tuple(_slug(step) for step in CONTROLLER_STEPS)
+_CONTROLLER_FAILURE_WORDS: Final = (*(word for word, _ in STEP_FAILURE_WORDS), OTHER)
 _CONTROLLER_ERRORS: Final[Mapping[str, str]] = {
     "ApprovalRequiredError": "approval_required",
     "ApprovalScopeError": "approval_scope",
@@ -588,6 +619,11 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "controller_run_#_not_applicable": _INT,
             "controller_run_#_report_failures": _INT,
             "controller_run_#_stop_reason": _enum(*STOP_REASON),
+            "controller_run_#_stopped_step": _enum(*CONTROLLER_STEPS, "none", OTHER),
+            # The `step-failed` events in the journal: by step and by why, as counts.
+            **{f"controller_step_failed_{slug}": _INT for slug in _CONTROLLER_STEP_SLUGS},
+            "controller_step_failed_other": _INT,
+            **{f"controller_step_failed_why_{word}": _INT for word in _CONTROLLER_FAILURE_WORDS},
             # The results the two entry points and the approvals relay logged, as counts.
             **{
                 f"entry_verb_{verb}_{result}": _INT
@@ -1077,6 +1113,35 @@ def _count(value: object) -> int:
     return len(value) if isinstance(value, list) else 0
 
 
+def _step_of(key: object) -> str:
+    """The plan step a `TENANT/STEP` key names, if it is one of the known steps, else `other`."""
+    step = str(key).rpartition("/")[2]
+    return step if step in CONTROLLER_STEPS else OTHER
+
+
+def _stopped_step(stopped: object) -> str:
+    if not isinstance(stopped, dict):
+        return "none"
+    return _step_of(stopped.get("key"))
+
+
+def _failure_word(reason: object) -> str:
+    text = str(reason)
+    return next((word for word, pattern in STEP_FAILURE_WORDS if pattern.search(text)), OTHER)
+
+
+def _step_failures(out: Out, records: Sequence[dict[str, object]]) -> None:
+    """Count the controller's `step-failed` events by step and by why. Never a key or a reason."""
+    failed = [record for record in records if record.get("type") == "step-failed"]
+    steps = [_step_of(record.get("key")) for record in failed]
+    for step in CONTROLLER_STEPS:
+        out.put(f"controller_step_failed_{_slug(step)}", steps.count(step))
+    out.put("controller_step_failed_other", steps.count(OTHER))
+    words = [_failure_word(record.get("reason")) for record in failed]
+    for word in _CONTROLLER_FAILURE_WORDS:
+        out.put(f"controller_step_failed_why_{word}", words.count(word))
+
+
 def _controller(out: Out, raw: Raw) -> None:
     records = _controller_records(raw)
     runs = [record for record in records if record.get("status") in RUN_STATUS]
@@ -1097,6 +1162,8 @@ def _controller(out: Out, raw: Raw) -> None:
             failures if isinstance(failures, int) and not isinstance(failures, bool) else 0,
         )
         out.put(f"controller_run_{index}_stop_reason", _pick(str(reason), STOP_REASON, "none"))
+        out.put(f"controller_run_{index}_stopped_step", _stopped_step(stopped))
+    _step_failures(out, records)
     out.put("controller_errors", len(errors))
     kinds = [_CONTROLLER_ERRORS.get(str(error["error"]), OTHER) for error in errors]
     for kind in (*_CONTROLLER_ERRORS.values(), OTHER):

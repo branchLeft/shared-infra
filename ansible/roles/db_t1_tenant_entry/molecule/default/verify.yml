@@ -6,7 +6,9 @@
 #   1  the converged host: owners, modes, the exact key line and rule, the account's inability
 #      to write its own key file or run anything but the one program
 #   2  the controller's key makes one tenant, and prints its three lines once
-#   3  the same name again, and a name that exists before the role: refused, nothing changes
+#   2b the same name again while its database holds nothing: the account gets a new password
+#   3  the same name once its database holds a table, and a name that exists before the role:
+#      refused, nothing changes
 #   4  everything a client can ask for in place of the one command: a shell, a second command
 #      in every shape, a name with a quote, a bad name, nothing at all
 #   5  the requests a restricted key refuses: a pty, port forwards, sftp, scp
@@ -235,6 +237,39 @@
           - (db_t1_tenant_entry_scenario_db.content | b64decode | from_json).users | sort == ['ghost_existing', 'ghost_my_blog']
         quiet: true
 
+    # ----- 2b -----
+    # Nothing was ever migrated into the database, as when the password did not reach the app.
+    - name: Ask for the same tenant again while its database is empty
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'create-tenant-db {{ scenario_fresh_tenant }}'
+        attempt_expect: created
+        attempt_hide: true
+
+    - name: Keep the password the re-key printed
+      ansible.builtin.set_fact:
+        db_t1_tenant_entry_scenario_password_rekeyed: '{{ db_t1_tenant_entry_scenario_attempt.stdout_lines[2] | regex_replace("^password=", "") }}'
+      no_log: true
+
+    - name: Assert the re-key printed a password that is not the first
+      ansible.builtin.assert:
+        that:
+          - db_t1_tenant_entry_scenario_password_rekeyed != db_t1_tenant_entry_scenario_password
+        quiet: true
+      no_log: true
+
+    - name: Put a table in the tenant's database, as its first migration would
+      ansible.builtin.copy:
+        content: >-
+          {{ (db_t1_tenant_entry_scenario_db.content | b64decode | from_json)
+          | combine({"objects": {"ghost_" + (scenario_fresh_tenant | replace("-", "_")): 1}})
+          | to_json }}
+        dest: '{{ scenario_record_dir }}/db.json'
+        owner: root
+        group: root
+        mode: '0644'
+
     # ----- 3 -----
     - name: Ask for the same tenant again
       ansible.builtin.include_tasks: tasks/ssh_attempt.yml
@@ -412,6 +447,10 @@
           - db_t1_tenant_entry_scenario_password not in (db_t1_tenant_entry_scenario_records.results[0].content | b64decode)
           - db_t1_tenant_entry_scenario_password not in (db_t1_tenant_entry_scenario_records.results[2].content | b64decode)
           - db_t1_tenant_entry_scenario_password not in db_t1_tenant_entry_scenario_ansible_log
+          - db_t1_tenant_entry_scenario_password_rekeyed in (db_t1_tenant_entry_scenario_records.results[1].content | b64decode)
+          - db_t1_tenant_entry_scenario_password_rekeyed not in (db_t1_tenant_entry_scenario_records.results[0].content | b64decode)
+          - db_t1_tenant_entry_scenario_password_rekeyed not in (db_t1_tenant_entry_scenario_records.results[2].content | b64decode)
+          - db_t1_tenant_entry_scenario_password_rekeyed not in db_t1_tenant_entry_scenario_ansible_log
         quiet: true
         fail_msg: 'The password was somewhere it must not be, or never reached the container.'
 
