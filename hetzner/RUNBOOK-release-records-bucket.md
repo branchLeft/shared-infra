@@ -4,15 +4,18 @@ Stack `branchleft-hetzner-release-records` (`hetzner/release-records/Pulumi.yaml
 Creates `branchleft-release-records` in `nbg1`: private, versioned, never force-destroyed, with the access policy from
 `hetzner/releaseRecordsBucket.ts`. Issue: branchLeft/workspace#4493.
 
-What it is for. The release workflow in `ghost-platform` (`.github/workflows/release-record.yml`) writes one signed
-release record per accepted release into the folder `release-records/v1/`, and the ring controller on ops1 reads it.
-The record, its signature and the reader are `ghost-platform/services/release-record/`. GitHub's part ends at the write.
+What it is for. One writer puts one signed release record per accepted release into the folder `release-records/v1/`,
+and the ring controller on ops1 reads it. Who the writer is follows the owner's decision on
+branchLeft/workspace#4285 ([design](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7418815065)): option A, ops1 writes the records, is recommended and pending; the
+GitHub release workflow in `ghost-platform` (`.github/workflows/release-record.yml`) is option B. The bucket and its
+policy name a writer key, not a holder, so they are the same under either. The record, its signature and the reader are
+`ghost-platform/services/release-record/`.
 
 Three keys, each alone in a Hetzner project of its own, because object ownership is by project:
 
 | Key      | Held by                    | May                                                   |
 | -------- | -------------------------- | ----------------------------------------------------- |
-| writer   | the GitHub environment     | `PutObject` under `release-records/v1/`, nothing else |
+| writer   | decided on #4285           | `PutObject` under `release-records/v1/`, nothing else |
 | reader   | the ring controller (ops1) | read and list; never write or delete                  |
 | operator | the bucket-admin key       | configure and delete                                  |
 
@@ -31,7 +34,7 @@ policy (the old Parts 2 and 3). It cannot do the rest, each for a reason:
 - Hetzner has no API for projects or S3 keys, so the keys are made in the Console (Part 1), and Hetzner shows a secret
   key once. No Pulumi resource can make a key.
 - A repository secret, an environment and a protection rule are GitHub settings: the owner's (Parts 2 and 5).
-- The writer's and the reader's secret keys are held by GitHub's release environment and the ring controller, never by
+- The writer's and the reader's secret keys are held by the writer (decided on #4285) and the ring controller, never by
   the apply, so the key probes (Part 4) cannot run in it.
 - The apply is paused in `production` for the owner, and its first run is the owner's by rule: a bucket's settings and
   a stack's first deploy are on the never-list in `AUTHORISATIONS.md`, and the spend gate does not class an object
@@ -116,7 +119,12 @@ that holds the text `probe`. Record the results on branchLeft/workspace#4493.
 Remove the throwaway object last, with the bucket-admin key (`s3api delete-object --version-id` for each version;
 versioning keeps a delete marker otherwise).
 
-## Part 5. The GitHub side of the release workflow (owner), before the first dispatch of `release-record.yml`
+## Part 5. Where the writer key goes (owner), after the decision on #4285
+
+The holder of the writer key follows the owner's decision on branchLeft/workspace#4285 ([design](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7418815065)). Under option A
+(recommended, pending) ops1 writes the records, the writer key goes to ops1 as that role's own key, and this part is
+replaced by that role's steps. Under option B the GitHub release workflow writes them, and the rest of this part applies,
+before the first dispatch of `release-record.yml`. Do nothing in this part until #4285 is decided.
 
 A job that names an environment that does not exist makes GitHub create it with no protection, so the two environments
 are made first, limited to `main`, with no required reviewer. In `branchLeft/ghost-platform`:
@@ -139,8 +147,8 @@ it never sits in a process list:
     gh variable set RELEASE_RECORD_S3_REGION --env release-record-publish --repo branchLeft/ghost-platform --body nbg1
     gh variable set RELEASE_RECORD_S3_BUCKET --env release-record-publish --repo branchLeft/ghost-platform --body branchleft-release-records
 
-Kept by hand: the writer's secret key is shown once, in the Console, and no workflow of ours may hold it outside this
-one environment.
+Kept by hand: the writer's secret key is shown once, in the Console, so it is placed by the owner, once, wherever #4285
+puts the writer.
 
 ## Part 6. The signing key (owner)
 
