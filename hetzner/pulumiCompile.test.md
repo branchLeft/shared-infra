@@ -21,5 +21,3 @@ The fix it guards is `pulumi-typescript5.pnpmfile.ts` at the repository root,
 named by `pnpmfile:` in this directory's `pnpm-workspace.yaml`. The same probe
 runs for `mail/` where that project's CI job installs it; the static half of
 the guard, for both projects, is `scripts/test_pulumi_typescript5_hook.py`.
-
-Tracked in workspace issue 4703.

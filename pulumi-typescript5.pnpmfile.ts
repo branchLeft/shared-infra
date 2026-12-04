@@ -9,8 +9,7 @@
 // `Cannot read properties of undefined (reading 'readFile')` before any
 // provider call. @pulumi/pulumi declares `typescript: >= 3.8.3 < 7` as an
 // optional peer and picks up whatever `typescript` sits next to it, so
-// without this hook pnpm hands it the project's 7.0.2 (workspace
-// branchLeft/workspace#4703).
+// without this hook pnpm hands it the project's 7.0.2.
 //
 // What it does. Pulumi's `typescript` becomes an ordinary dependency pinned to
 // the same 5.9.3 the scanner in hetzner/ already uses (`typescript-5`), living

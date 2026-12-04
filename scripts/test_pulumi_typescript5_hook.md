@@ -1,6 +1,6 @@
 # test_pulumi_typescript5_hook.py
 
-Pins the fix for workspace issue 4703 from the repository's files alone. With
+Pins the TypeScript fix for Pulumi from the repository's files alone. With
 TypeScript 7 next to it, `@pulumi/pulumi`'s bundled ts-node crashes on every
 `pulumi preview` and `pulumi apply` (it needs the JavaScript compiler API
 TypeScript 7 dropped). `pulumi-typescript5.pnpmfile.ts` gives `@pulumi/pulumi`

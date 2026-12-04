@@ -12,4 +12,4 @@ ts-node with the same options, and compiles the `main` file of the project's
 `package.json`. That depends on a Pulumi-internal file; if a `@pulumi/pulumi`
 upgrade moves it, the probe fails loudly and is the thing to update.
 
-Used by `hetzner/pulumiCompile.test.ts`. Tracked in workspace issue 4703.
+Used by `hetzner/pulumiCompile.test.ts`.
