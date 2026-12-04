@@ -1,0 +1,12 @@
+# Runs the probe every minute, and once shortly after boot. Persistent is off on purpose: a missed
+# run is not made up, because the probe reads the present and a late run would say nothing new.
+[Unit]
+Description=Run the storage gateway probe every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

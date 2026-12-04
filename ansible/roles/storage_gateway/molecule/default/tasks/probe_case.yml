@@ -1,0 +1,55 @@
+---
+# One case of the probe test: bind a listener on the gateway's port at case_bind, run the probe
+# once, read its textfile, stop the listener. A register or fact set here is reset first, so a
+# case never reads the result of the one before it.
+- name: Forget the last case
+  ansible.builtin.set_fact:
+    storage_gateway_c_metrics: ''
+
+- name: Start a stand-in listener on the gateway's port
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/systemd-run
+      - --unit={{ case_unit }}
+      - /usr/bin/python3
+      - -c
+      - 'import socket,sys,time; s=socket.socket(); s.bind((sys.argv[1], int(sys.argv[2]))); s.listen(); time.sleep(600)'
+      - '{{ case_bind }}'
+      - '8443'
+  changed_when: true
+
+# Read from the socket table: a connection from the host to its own address is one the rule
+# sees, and the point here is only that the listener is up.
+- name: Wait until the stand-in listens
+  ansible.builtin.command:
+    argv: [/usr/bin/ss, -H, -ltn]
+  register: storage_gateway_c_sockets
+  until: storage_gateway_c_sockets.stdout is search(':8443\\s')
+  retries: 20
+  delay: 1
+  changed_when: false
+
+- name: Run the probe once
+  ansible.builtin.systemd_service:
+    name: storage-gateway-probe.service
+    state: started
+
+- name: Read the probe's textfile
+  ansible.builtin.slurp:
+    src: '{{ scenario_metrics_file }}'
+  register: storage_gateway_c_read
+
+- name: Stop the stand-in listener
+  ansible.builtin.systemd_service:
+    name: '{{ case_unit }}.service'
+    state: stopped
+
+- name: Require the probe to report what the listener was
+  vars:
+    lines: '{{ (storage_gateway_c_read.content | b64decode).splitlines() }}'
+  ansible.builtin.assert:
+    that:
+      - "'branchleft_storage_gateway_outside_reachable ' ~ case_expect in lines"
+      - "'branchleft_storage_gateway_public_addresses 0' in lines"
+    quiet: true
+    fail_msg: The probe's report did not match the stand-in listener's address.

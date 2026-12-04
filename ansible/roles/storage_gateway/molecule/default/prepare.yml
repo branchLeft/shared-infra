@@ -1,0 +1,98 @@
+---
+# What the role expects to find on the gateway host before it runs, and nothing of the role itself.
+# The parents are made by roles that run earlier on a real host, so the test stands in for them.
+# Docker is what the role asserts and never installs, so a stand-in client takes its place: it
+# records the arguments of `docker run` and stays up, as the gateway would. The instance's own
+# network is a Docker bridge, so the gateway host's private address is put on its loopback.
+- name: Prepare the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make the parent directories, as the roles that run before this one do
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /etc/branchleft
+        - /var/lib/branchleft
+        - /var/lib/branchleft/backup-worker-exporter
+        - /etc/branchleft/control-plane
+        - /var/lib/nextcloud
+        - /var/lib/nextcloud/data
+
+    # iptables loads the tenant port rule, into the container's own network namespace; iproute2
+    # gives the loopback addresses. verify.yml connects from three source addresses to the
+    # gateway host's private address, so the loopback carries it, the app host's and one that is
+    # neither, each as a single address, once.
+    - name: Install iptables, which loads the tenant port rule, and iproute2, which gives the loopback addresses
+      ansible.builtin.apt:
+        name:
+          - iptables
+          - iproute2
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Look at the addresses on the loopback
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, lo]
+      register: storage_gateway_standin_addresses
+      changed_when: false
+
+    - name: Give the loopback the test addresses
+      ansible.builtin.command:
+        argv: [ip, addr, add, '{{ item }}/32', dev, lo]
+      changed_when: true
+      loop:
+        - '{{ scenario_private_address }}'
+        - '{{ scenario_client_address }}'
+        - '{{ scenario_other_address }}'
+      when: (item ~ '/32') not in storage_gateway_standin_addresses.stdout
+
+    - name: Put a canary where another role's file would be
+      ansible.builtin.copy:
+        content: 'CANARY of {{ item }}, which the storage gateway role must not touch.'
+        dest: '{{ item }}'
+        owner: root
+        group: root
+        mode: '0640'
+      loop: '{{ scenario_canaries }}'
+
+    - name: Install a stand-in docker client that records its arguments and stays up
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          case "$1" in
+            run)
+              printf '%s\n' "$@" > {{ scenario_docker_args_file }}
+              exec sleep 3600
+              ;;
+            *)
+              exit 0
+              ;;
+          esac
+        dest: /usr/bin/docker
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install a stand-in docker service, so the unit's requirement is met
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=Stand-in for the Docker daemon in the role test
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/true
+        dest: /etc/systemd/system/docker.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Load the stand-in service
+      ansible.builtin.systemd_service:
+        daemon_reload: true
