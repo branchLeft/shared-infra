@@ -52,8 +52,8 @@ OWN_ENVIRONMENT_APPLIES = {
 DNS_APPLY = "hetzner-dns-apply"
 DNS_PLAN = "hetzner-dns-plan"
 # The tenants stack's pair. Its apply is in the literal `production`, never
-# routed to `production-free`, and its plan has no environment (it reads its
-# credentials from repository secrets, as the estate plan does).
+# routed to `production-free`, and its plan is in the literal `tenants-plan`
+# (main only, no reviewer), which holds the plan's credentials.
 TENANTS_APPLY = "hetzner-tenants-apply"
 TENANTS_PLAN = "hetzner-tenants-plan"
 TENANTS_SECRETS = (
@@ -67,8 +67,14 @@ TENANTS_SALT_SECRET = "PULUMI_SALT_HETZNER_TENANTS"
 SALT_STEP = "Restore the stack's encryption salt"
 SALT_FROM_STATE = "pulumi stack export --stack production"
 # The plan jobs that read their credentials from an environment of their own:
-# main-only, no reviewer (issue #2195 for mail; the DNS plan mirrors it).
-PLAN_ENVIRONMENTS = {"mail-plan": "mail-plan", DNS_PLAN: "dns-plan"}
+# main-only, no reviewer (issue #2195 for mail; every other plan mirrors it).
+PLAN_ENVIRONMENTS = {
+    "mail-plan": "mail-plan",
+    DNS_PLAN: "dns-plan",
+    "hetzner-network-plan": "network-plan",
+    "hetzner-estate-plan": "estate-plan",
+    TENANTS_PLAN: "tenants-plan",
+}
 # The three secrets that can write the DNS zone. They live in `dns-plan` and
 # `production-dns`, so only these two jobs may name them.
 DNS_SECRETS = ("HCLOUD_TOKEN_DNS", "PULUMI_PASSPHRASE_HETZNER_DNS", "PULUMI_SALT_HETZNER_DNS")
@@ -263,9 +269,10 @@ class StructureTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertEqual(environment_of(job_block(self.text, job)), expected)
 
-    def test_only_the_five_applies_and_the_mail_and_dns_plans_declare_an_environment(self):
+    def test_only_the_five_applies_and_the_five_plans_declare_an_environment(self):
         # mail-plan has its own environment since #2195 (no reviewer, main only);
-        # the DNS plan mirrors it with `dns-plan`.
+        # every other plan mirrors it: `dns-plan`, `network-plan`, `estate-plan`,
+        # `tenants-plan`.
         declared = re.findall(r"^    environment: (.+?)[ \t]*$", self.text, re.M)
         self.assertEqual(
             sorted(declared), sorted([*APPLY_JOBS.values(), *PLAN_ENVIRONMENTS.values()])
@@ -275,9 +282,29 @@ class StructureTests(unittest.TestCase):
         for job, expected in PLAN_ENVIRONMENTS.items():
             with self.subTest(job=job):
                 self.assertEqual(environment_of(job_block(self.text, job)), expected)
-        for job in (*ROUTED_PLAN_JOBS, TENANTS_PLAN):
-            with self.subTest(job=job):
-                self.assertIsNone(environment_of(job_block(self.text, job)))
+
+    def test_each_plan_environment_is_held_by_its_own_plan_job_alone(self):
+        for job, expected in PLAN_ENVIRONMENTS.items():
+            with self.subTest(environment=expected):
+                self.assertEqual(self.text.count(f"    environment: {expected}\n"), 1)
+                holders = [
+                    j for j in all_jobs(self.text) if environment_of(job_block(self.text, j)) == expected
+                ]
+                self.assertEqual(holders, [job])
+
+    def test_the_tenants_dispatch_workflows_use_the_tenants_plan_environment(self):
+        # `plan` in tenants-preview and `inspect` in tenants-state-rewrap read the
+        # tenants plan's credentials (the state bucket's key for the inspect), so
+        # they share its environment; their applies stay in `production`.
+        for name, job, expected in (
+            ("tenants-preview.yml", "plan", "tenants-plan"),
+            ("tenants-preview.yml", "apply", "production"),
+            ("tenants-state-rewrap.yml", "inspect", "tenants-plan"),
+            ("tenants-state-rewrap.yml", "rewrap", "production"),
+        ):
+            with self.subTest(workflow=name, job=job):
+                text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+                self.assertEqual(environment_of(job_block(text, job)), expected)
 
     def test_dns_plan_is_the_only_job_in_dns_plan(self):
         self.assertEqual(
@@ -1949,8 +1976,11 @@ def tenants_violations(text: str) -> list[str]:
     own = environment_of(apply)
     if own != "production":
         found.append(f"{TENANTS_APPLY}: the environment must be the literal production, not {own!r}")
-    if environment_of(plan) is not None:
-        found.append(f"{TENANTS_PLAN}: the plan must have no environment of its own")
+    plan_own = environment_of(plan)
+    if plan_own != "tenants-plan":
+        found.append(
+            f"{TENANTS_PLAN}: the environment must be the literal tenants-plan, not {plan_own!r}"
+        )
     for name, block in ((TENANTS_PLAN, plan), (TENANTS_APPLY, apply)):
         for word in ("production-free", "apply_environment", "APPLY_ENVIRONMENT", "spend-gate"):
             if word in block:
@@ -2344,6 +2374,12 @@ class TenantsSabotageTests(unittest.TestCase):
             ),
             "(25) the tenants plan restores the salt from nowhere": self.mutate(
                 text, TENANTS_PLAN, SALT_FROM_STATE, "printf ''"
+            ),
+            "(26) the tenants plan names no environment": self.mutate(
+                text, TENANTS_PLAN, "    environment: tenants-plan\n", ""
+            ),
+            "(27) the tenants plan is moved into the apply's environment": self.mutate(
+                text, TENANTS_PLAN, "    environment: tenants-plan\n", "    environment: production\n"
             ),
         }
 

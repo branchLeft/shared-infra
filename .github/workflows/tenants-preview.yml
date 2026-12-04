@@ -36,6 +36,11 @@ jobs:
     # A dispatch of any other ref stops here, and `apply` needs this job.
     if: github.ref == 'refs/heads/main'
 
+    # The same environment as hetzner-tenants-plan in ci.yml: no reviewer, deployments from
+    # `main` only. Until it holds a name, the job still reads the repository-level secret
+    # of that name.
+    environment: tenants-plan
+
     # See hetzner-tenants-plan in ci.yml: the apply job is skipped only when this is the
     # string 'false'.
     outputs:
