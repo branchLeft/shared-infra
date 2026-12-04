@@ -21,6 +21,7 @@ error text. See `ansible/tools/README.md`, "What it prints".
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -58,7 +59,7 @@ OUTPUT_LIMIT: Final = 65536
 FILE_LIMIT: Final = 8 * 1024 * 1024
 
 CHECK_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
-UNIT_NAME: Final = re.compile(r"[a-z][a-z0-9_.-]{0,62}\.(service|timer|path|socket)\Z")
+UNIT_NAME: Final = re.compile(r"[a-z][a-z0-9_.@-]{0,62}\.(service|timer|path|socket)\Z")
 IDENT_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
 CONTAINER_NAME: Final = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z")
 # A named volume's name and a volume's destination in its container, as the inspect format prints.
@@ -91,6 +92,38 @@ BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
 IDENTS: Final[tuple[str, ...]] = ("branchleft-tenant-entry", "branchleft-tenant-db-entry")
 
+# demo1's fixed slots: each slot's two colour units (templated) and its health router (templated).
+# The health port of a slot and the upstream value its router is asked with are the demo host's
+# fixed formulas (`health_router.py`: `slot_app_port`, `HEALTH_PORT_BASE`), written out here and
+# pinned by a test. Only a loopback GET of the router is made; nothing is started or changed.
+SLOT_NAMES: Final[tuple[str, ...]] = tuple(str(number) for number in range(7))
+COLOURS: Final[tuple[str, ...]] = ("a", "b")
+SLOT_COLOUR_UNITS: Final[tuple[str, ...]] = tuple(
+    f"branchleft-compose@demo-{slot}-{colour}.service" for slot in SLOT_NAMES for colour in COLOURS
+)
+SLOT_ROUTER_UNITS: Final[tuple[str, ...]] = tuple(
+    f"branchleft-health-router@{slot}.service" for slot in SLOT_NAMES
+)
+SLOT_UNITS: Final[tuple[str, ...]] = (*SLOT_COLOUR_UNITS, *SLOT_ROUTER_UNITS)
+ALL_UNITS: Final[tuple[str, ...]] = (*UNITS, *SLOT_UNITS)
+EDGE_ADDR: Final = "127.0.0.1"
+SLOT_APP_PORT_BASE: Final = 9300
+SLOT_HEALTH_PORT_BASE: Final = 10100
+COLOUR_HEADER: Final = "X-Colour-Upstream"
+HEALTH_URI: Final = "/healthz"
+PROBE_SECONDS: Final = 2
+
+
+def slot_app_port(slot: str, colour: str) -> int:
+    """The colour's app port: two per slot, the `b` colour the odd one (the demo host's formula)."""
+    return SLOT_APP_PORT_BASE + int(slot) * 2 + (1 if colour == "b" else 0)
+
+
+def slot_health_port(slot: str) -> int:
+    """The slot's one health port (the demo host's formula)."""
+    return SLOT_HEALTH_PORT_BASE + int(slot)
+
+
 # Delivered files whose digest may be read: programs, unit files and compose files, never anything
 # that holds a secret (a digest of a short secret can be guessed).
 # Each path has the field name its digest is printed under (`sha256_<name>`). An agent compares a
@@ -120,6 +153,10 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/usr/local/sbin/branchleft-slot": "demo_slot_wrapper",
     "/opt/branchleft/demo-host/current/demo-host/provision/demo_go_live.py": "demo_go_live",
     "/opt/branchleft/demo-host/current/demo-host/provision/render_demo_site.py": "demo_render_site",
+    # demo1: the slot sudoers grant (`render_slot_sudoers.py`) and the health router's template unit
+    # (`render_router_unit.py`): both are rendered files a delivery puts in place.
+    "/etc/sudoers.d/branchleft-slot": "sudoers_branchleft_slot",
+    "/etc/systemd/system/branchleft-health-router@.service": "unit_file_health_router",
 }
 DIGEST_PATHS: Final[tuple[str, ...]] = tuple(DIGEST_FIELDS)
 # Named JSON documents this program may read, for their mode, owner and a few fixed facts. The
@@ -274,7 +311,22 @@ class Document:
     path: str
 
 
-Step = Run | EachContainer | Tail | Digest | Names | EachImage | Fact | Document
+@dataclass(frozen=True)
+class Answer:
+    """One loopback GET of a demo slot's health router, for one colour: the status word only."""
+
+    slot: str
+    colour: str
+
+
+@dataclass(frozen=True)
+class MediaTrees:
+    """The file counts of the media directories of each content volume: counts, never a name."""
+
+
+Step = (
+    Run | EachContainer | Tail | Digest | Names | EachImage | Fact | Document | Answer | MediaTrees
+)
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
 DOCKER: Final = "/usr/bin/docker"
@@ -320,6 +372,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Tail("/var/log/pull-trigger/pull-trigger.log"),
         *(Digest(path) for path in DIGEST_PATHS),
         Fact("demo-edge"),
+        MediaTrees(),
     ),
     # `systemctl is-active` of every named unit, the failed units, and the timers.
     "units": (
@@ -328,7 +381,13 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Run((SYSTEMCTL, "list-timers", "--all", "--no-legend", "--no-pager")),
     ),
     # `systemctl show` of the named properties of every named unit (the journal checks count lines).
-    "unit-status": (*(Run(_show(unit)) for unit in UNITS), Run(_show_sandbox(BROKER_UNIT))),
+    # The slot units and the health routers, then one loopback answer of each colour's router.
+    "unit-status": (
+        *(Run(_show(unit)) for unit in UNITS),
+        Run(_show_sandbox(BROKER_UNIT)),
+        *(Run(_show(unit)) for unit in SLOT_UNITS),
+        *(Answer(slot, colour) for slot in SLOT_NAMES for colour in COLOURS),
+    ),
     # The containers, and the Docker server's version.
     "containers": (Run((DOCKER, "ps", "--format", PS_FORMAT)), Run(DOCKER_VERSION_ARGV)),
     # Image, image id, state and health of each running container.
@@ -434,6 +493,11 @@ def assert_read_only(step: Step) -> None:
             raise NotReadOnly("fact-not-on-the-list")
         for path in FACT_FILES[step.name]:
             assert_fact_path(path)
+    elif isinstance(step, Answer):
+        if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
+            raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
+    elif isinstance(step, MediaTrees):
+        return
     else:
         _assert_command(step.argv)
 
@@ -464,7 +528,7 @@ def _assert_systemctl(args: Sequence[str]) -> None:
     for word in args[1:]:
         if word not in _SYSTEMCTL_FLAGS and not UNIT_NAME.fullmatch(word):
             raise NotReadOnly("systemctl-argument-not-allowed")
-        if UNIT_NAME.fullmatch(word) and word not in UNITS:
+        if UNIT_NAME.fullmatch(word) and word not in ALL_UNITS:
             raise NotReadOnly("unit-not-on-the-list")
 
 
@@ -643,6 +707,23 @@ STEP_FAILURE_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("ssh_transport", re.compile(r"^SshTransport(Refused)?Error:")),
 )
 DIR_STATE: Final = ("present", "absent", "unreadable")
+# A loopback answer of a slot's router: the status code it gave, or one word for why there was none.
+ANSWER_WORDS: Final = ("200", "503", "404", "other-status", "refused", "timeout", "error")
+# The source of each accepted ssh login, by kind of address (a count per kind; never an address).
+SOURCE_CLASSES: Final = ("private", "loopback", "public", "link_local", "other")
+# The owner verb's result lines of the app host's entry point, and the word that says why: the
+# refusal words of its owner step (`step_owner`), `owner` for its one failure step, else other.
+OWNER_RESULTS: Final = ("done", "failed", "refused", "none")
+OWNER_REASONS: Final = (
+    "field-colour", "field-length", "container-not-running", "owner", "none", "other"
+)  # fmt: skip
+# The content volumes of the demo host's slot (`ghost-<slug>-content`, a Docker local volume), and
+# the directories of its data that the export carries: each counted as files, a `size` directory
+# directly under `images` (the resized variants) left out. A walk stops at the entry limit.
+DOCKER_VOLUME_ROOT: Final = Path("/var/lib/docker/volumes")
+CONTENT_VOLUME: Final = re.compile(r"ghost-[a-z0-9-]{1,63}-content\Z")
+MEDIA_DIRECTORIES: Final[tuple[str, ...]] = ("images", "media", "files")
+TREE_ENTRY_LIMIT: Final = 200000
 OTHER: Final = "other"
 # What a named read says of a file: it was read, or one word for why it was not.
 READ_STATUS: Final = ("ok", "absent", "unreadable", "not-regular", "too-large")
@@ -695,6 +776,8 @@ def _journal_schema(prefix: str, *, ssh: bool = False) -> dict[str, re.Pattern[s
     if ssh:
         keys[f"{prefix}_accepted"] = _INT
         keys[f"{prefix}_failed"] = _INT
+        for kind in SOURCE_CLASSES:
+            keys[f"{prefix}_accepted_from_{kind}"] = _INT
     return keys
 
 
@@ -744,6 +827,22 @@ _DEMO_EDGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "demo_edge_federation_matchers_complete": _INT,
     "demo_edge_federation_refusals": _INT,
     "demo_edge_federation_other_lines": _INT,
+}
+_MEDIA_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "demo_content_exit": _INT,
+    "demo_content_volumes": _INT,
+    "demo_content_media_files": _INT,
+    "demo_content_media_capped": _BOOL,
+}
+# Each slot's colour units and its router: load, active and sub state; a colour's health answer.
+_SLOT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    **{f"slot_#_colour_{colour}_load": _enum(*UNIT_LOAD, "unknown") for colour in COLOURS},
+    **{f"slot_#_colour_{colour}_active": _enum(*UNIT_ACTIVE, "unknown") for colour in COLOURS},
+    **{f"slot_#_colour_{colour}_sub": _enum(*UNIT_SUB, OTHER) for colour in COLOURS},
+    **{f"slot_#_colour_{colour}_health": _enum(*ANSWER_WORDS) for colour in COLOURS},
+    "slot_#_router_load": _enum(*UNIT_LOAD, "unknown"),
+    "slot_#_router_active": _enum(*UNIT_ACTIVE, "unknown"),
+    "slot_#_router_sub": _enum(*UNIT_SUB, OTHER),
 }
 _SANDBOX_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "broker_sandbox_exit": _INT,
@@ -813,6 +912,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         },
         _DIGEST_SCHEMA,
         _DEMO_EDGE_SCHEMA,
+        _MEDIA_SCHEMA,
     ),
     "units": _schema(
         {key: _enum(*UNIT_ACTIVE, "unknown") for key in _unit_keys("active")},
@@ -833,6 +933,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         {key: _TS for key in _unit_keys("since")},
         {key: _INT for key in _unit_keys("exit")},
         _SANDBOX_SCHEMA,
+        _SLOT_SCHEMA,
     ),
     "containers": _schema(
         {
@@ -932,6 +1033,10 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "relay_approvals_added": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
+            # The owner verb's first and last result on the app host, and the word for why.
+            "entry_owner_first_result": _enum(*OWNER_RESULTS),
+            "entry_owner_last_result": _enum(*OWNER_RESULTS),
+            "entry_owner_last_reason": _enum(*OWNER_REASONS),
         },
         _TENANT_IDS_SCHEMA,
     ),
@@ -1070,6 +1175,39 @@ def _owner_line(path: str) -> str:
     return f"present {kind} {info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}"
 
 
+def _count_media(data: Path) -> tuple[int, bool]:
+    """The regular files under the media directories of one content volume's data, and whether the
+    count stopped at `TREE_ENTRY_LIMIT`. Links are not followed or counted; `size` directly under
+    `images` (resized variants) is left out. Only names are listed; no file is opened."""
+    total = 0
+    for media in MEDIA_DIRECTORIES:
+        top = data / media
+        # A media directory that is itself a link is not followed: it may point outside the volume.
+        try:
+            if not stat.S_ISDIR(top.lstat().st_mode):
+                continue
+        except OSError:
+            continue
+        stack = [top]
+        while stack:
+            directory = stack.pop()
+            try:
+                entries = list(os.scandir(directory))
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if not (directory == top and media == "images" and entry.name == "size"):
+                        stack.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    total += 1
+                    if total >= TREE_ENTRY_LIMIT:
+                        return total, True
+    return total, False
+
+
 class Files:
     """The file-reading step kinds, on the real filesystem. A test supplies another."""
 
@@ -1137,6 +1275,43 @@ class Files:
                 kind = "file"
             out.append(f"{kind} {info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}")
         return Raw(0, tuple(out))
+
+    def answer(self, slot: str, colour: str) -> Raw:
+        """One loopback GET of the slot's router, asking for the colour's upstream, as the edge
+        does. One word: the status code, or why there was none. Nothing is sent but the GET."""
+        upstream = f"{EDGE_ADDR}:{slot_app_port(slot, colour)}"
+        connection = http.client.HTTPConnection(
+            EDGE_ADDR, slot_health_port(slot), timeout=PROBE_SECONDS
+        )
+        try:
+            connection.request("GET", HEALTH_URI, headers={COLOUR_HEADER: upstream})
+            status = connection.getresponse().status
+        except ConnectionRefusedError:
+            return Raw(0, ("refused",))
+        except TimeoutError:
+            return Raw(0, ("timeout",))
+        except (OSError, http.client.HTTPException):
+            return Raw(0, ("error",))
+        finally:
+            connection.close()
+        word = str(status) if str(status) in ANSWER_WORDS else "other-status"
+        return Raw(0, (word,))
+
+    def media_trees(self) -> Raw:
+        """One line per content volume: its media files and whether the count stopped at the limit.
+        A volume's name is read to match it and never printed. Counts only, nothing is opened."""
+        try:
+            names = [entry.name for entry in os.scandir(DOCKER_VOLUME_ROOT)]
+        except FileNotFoundError:
+            return Raw(0)
+        except OSError:
+            return Raw(2)
+        lines = []
+        for name in sorted(names):
+            if CONTENT_VOLUME.fullmatch(name):
+                total, capped = _count_media(DOCKER_VOLUME_ROOT / name / "_data")
+                lines.append(f"{total} {int(capped)}")
+        return Raw(0, tuple(lines))
 
     def document(self, path: str) -> Raw:
         """The mode and owner of one allowed document, then its text. Codes: 1 absent, 2 unreadable,
@@ -1213,6 +1388,10 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.digest(step.path)
     if isinstance(step, Document):
         return files.document(step.path)
+    if isinstance(step, Answer):
+        return files.answer(step.slot, step.colour)
+    if isinstance(step, MediaTrees):
+        return files.media_trees()
     return files.names(step.directory)
 
 
@@ -1227,6 +1406,11 @@ _ERROR_CLASS: Final = re.compile(r"(?i)\b(error|fatal|panic|exception|failed|fai
 _TIMEOUT_CLASS: Final = re.compile(r"(?i)time[ds]?[ -]?out")
 _DENIED_CLASS: Final = re.compile(r"(?i)\b(denied|refused|unauthori[sz]ed|forbidden)\b")
 _SSH_ACCEPTED: Final = re.compile(r"\bAccepted \w+ for\b")
+# The source address of an accepted login: its kind is counted, the address is never printed.
+_SSH_SOURCE: Final = re.compile(r"\bAccepted \w+ for \S+ from (\S+) port\b")
+_OWNER_LINE: Final = re.compile(
+    r"\bverb=owner slug=\S+ result=(done|failed|refused)(?: (?:reason|step)=(\S+))?"
+)
 _SSH_FAILED: Final = re.compile(
     r"\b(Failed \w+ for|Invalid user|authentication failure|maximum authentication attempts)"
 )
@@ -1290,6 +1474,11 @@ def _journal(out: Out, prefix: str, raw: Raw, *, ssh: bool = False) -> None:
     if ssh:
         out.put(f"{prefix}_accepted", sum(1 for _, text in entries if _SSH_ACCEPTED.search(text)))
         out.put(f"{prefix}_failed", sum(1 for _, text in entries if _SSH_FAILED.search(text)))
+        sources = [
+            _address_kind(match[1]) for _, text in entries if (match := _SSH_SOURCE.search(text))
+        ]
+        for kind in SOURCE_CLASSES:
+            out.put(f"{prefix}_accepted_from_{kind}", sources.count(kind.replace("_", "-")))
 
 
 def _digest_value(raw: Raw) -> str:
@@ -1318,7 +1507,7 @@ def _dash(value: str) -> str:
 def fmt_delivery(out: Out, results: Sequence[Raw]) -> None:
     """The floor, the last runs as named fields, the delivered files' digests, the demo edge."""
     floor, log, *rest = results
-    *digests, edge = rest
+    *digests, edge, trees = rest
     out.put("last_applied_commit", _commit(floor))
     runs = [dict(_LOG_FIELD.findall(line)) for line in log.lines if line.strip()]
     out.put("runs_logged", len(runs))
@@ -1343,6 +1532,19 @@ def fmt_delivery(out: Out, results: Sequence[Raw]) -> None:
             out.put(f"run_{index}_{name}", value)
     _put_digests(out, digests, DIGEST_PATHS)
     _demo_edge(out, edge)
+    _media_trees(out, trees)
+
+
+def _media_trees(out: Out, raw: Raw) -> None:
+    """The content volumes on the host and the media files they hold, counted; a count that hit
+    the limit says so. On the demo host the content volumes are the demo slots'."""
+    _exit(out, "demo_content_exit", raw)
+    if raw.code != 0:
+        return
+    counts = [line.split() for line in raw.lines]
+    out.put("demo_content_volumes", len(counts))
+    out.put("demo_content_media_files", sum(int(total) for total, _ in counts))
+    out.put("demo_content_media_capped", any(capped == "1" for _, capped in counts))
 
 
 def fmt_units(out: Out, results: Sequence[Raw]) -> None:
@@ -1369,8 +1571,12 @@ def _properties(raw: Raw) -> dict[str, str]:
 
 def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
     """Load, active and sub state, enablement, result, restarts and start time of each unit."""
-    *unit_results, sandbox = results
+    unit_results = results[: len(UNITS)]
+    sandbox = results[len(UNITS)]
+    slot_end = len(UNITS) + 1 + len(SLOT_UNITS)
     _sandbox(out, sandbox)
+    _slot_units(out, results[len(UNITS) + 1 : slot_end])
+    _slot_answers(out, results[slot_end:])
     for unit, raw in zip(UNITS, unit_results, strict=True):
         slug = _slug(unit)
         _exit(out, f"unit_{slug}_exit", raw)
@@ -1386,6 +1592,25 @@ def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"unit_{slug}_result", _pick(result, UNIT_RESULT, OTHER))
         out.put(f"unit_{slug}_restarts", restarts if restarts.isdigit() else "none")
         out.put(f"unit_{slug}_since", _stamp(stamp[1], stamp[2]) if stamp else "none")
+
+
+def _slot_units(out: Out, results: Sequence[Raw]) -> None:
+    """Load, active and sub state of each slot's colour unit and of each slot's health router."""
+    names = [f"slot_{slot}_colour_{colour}" for slot in SLOT_NAMES for colour in COLOURS]
+    names += [f"slot_{slot}_router" for slot in SLOT_NAMES]
+    for prefix, raw in zip(names, results, strict=True):
+        props = _properties(raw)
+        out.put(f"{prefix}_load", _pick(props.get("LoadState", ""), UNIT_LOAD, "unknown"))
+        out.put(f"{prefix}_active", _pick(props.get("ActiveState", ""), UNIT_ACTIVE, "unknown"))
+        out.put(f"{prefix}_sub", _pick(props.get("SubState", ""), UNIT_SUB, OTHER))
+
+
+def _slot_answers(out: Out, results: Sequence[Raw]) -> None:
+    """Each colour's health answer of each slot's router, as a status word."""
+    keys = [(slot, colour) for slot in SLOT_NAMES for colour in COLOURS]
+    for (slot, colour), raw in zip(keys, results, strict=True):
+        word = raw.lines[0] if raw.lines else "error"
+        out.put(f"slot_{slot}_colour_{colour}_health", _pick(word, ANSWER_WORDS, "error"))
 
 
 def fmt_containers(out: Out, results: Sequence[Raw]) -> None:
@@ -1652,6 +1877,22 @@ def _entry_results(out: Out, raw: Raw) -> None:
             counts[(match[1], match[2])] += 1
     for (verb, result), count in counts.items():
         out.put(f"entry_verb_{verb}_{result}", count)
+    _owner_order(out, raw)
+
+
+def _owner_order(out: Out, raw: Raw) -> None:
+    """The owner verb's first and last result in the journal's order, and the word for the last
+    one's reason (a refusal's reason or a failure's step). Never a slug."""
+    owner = [m for _, text in _journal_entries(raw) if (m := _OWNER_LINE.search(text))]
+    if not owner:
+        out.put("entry_owner_first_result", "none")
+        out.put("entry_owner_last_result", "none")
+        out.put("entry_owner_last_reason", "none")
+        return
+    out.put("entry_owner_first_result", owner[0][1])
+    out.put("entry_owner_last_result", owner[-1][1])
+    reason = owner[-1][2] or "none"
+    out.put("entry_owner_last_reason", _pick(reason, OWNER_REASONS, OTHER))
 
 
 def _db_entry_results(out: Out, raw: Raw) -> None:
