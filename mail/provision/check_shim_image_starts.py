@@ -20,7 +20,9 @@ COMPOSE = PROVISION_DIR / "shim-compose.yml"
 RENDERER = PROVISION_DIR / "render_shim_env.py"
 
 IMAGE_LINE = re.compile(
-    r"^\s*image:\s*(ghcr\.io/branchleft/mailgun-shim@sha256:[0-9a-f]{64})\s*$", re.MULTILINE
+    r"^\s*image:\s*(ghcr\.io/branchleft/mailgun-shim(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?"
+    r"@sha256:[0-9a-f]{64})\s*$",
+    re.MULTILINE,
 )
 PLACEHOLDER_SECRET = "PLACEHOLDER-NOT-A-SECRET"  # noqa: S105 -- never a real value
 CREDENTIAL_LABEL = "blog-shim-bulk-submission"

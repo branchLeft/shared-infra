@@ -18,10 +18,14 @@ IMAGE = f"ghcr.io/branchleft/mailgun-shim@{DIGEST}"
 class PinnedImageTests(unittest.TestCase):
     def test_reads_the_real_compose_file_image(self):
         text = pathlib.Path(check.COMPOSE).read_text(encoding="utf-8")
-        self.assertRegex(check.pinned_image(text), r"^ghcr\.io/branchleft/mailgun-shim@sha256:[0-9a-f]{64}$")
+        self.assertRegex(check.pinned_image(text), r"^ghcr\.io/branchleft/mailgun-shim(:[^@]+)?@sha256:[0-9a-f]{64}$")
 
     def test_reads_the_pinned_line(self):
         self.assertEqual(IMAGE, check.pinned_image(f"services:\n  s:\n    image: {IMAGE}\n"))
+
+    def test_reads_a_name_tag_and_digest_pin_as_the_same_digest(self):
+        tagged = f"ghcr.io/branchleft/mailgun-shim:ddaeb39a85fdb8dda6331ba5f49a4d75de30285b@{DIGEST}"
+        self.assertEqual(tagged, check.pinned_image(f"services:\n  s:\n    image: {tagged}\n"))
 
     def test_refuses_a_tag_pin(self):
         with self.assertRaises(SystemExit):
