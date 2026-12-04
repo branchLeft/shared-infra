@@ -651,6 +651,12 @@ class HostileFiles(look.Files):
             return look.Raw(0, ("file 0644 1000 1000", "dir 0700 0 0"))
         return look.Raw(0, ("dir 0700 0 0", "link 0777 0 0", "file 0600 0 0"))
 
+    def answer(self, slot: str, colour: str) -> look.Raw:
+        return look.Raw(0, ("200" if (slot, colour) == ("0", "a") else "refused",))
+
+    def media_trees(self) -> look.Raw:
+        return look.Raw(0, ("7 0", "3 1"))
+
 
 def allowed_lines(check: str, text: str) -> list[tuple[str, str]]:
     schema = look.SCHEMAS[check]
@@ -1307,6 +1313,18 @@ NEW_DIGESTS = {
         "sha256_demo_render_site"
     ),
 }
+BATCH2_DIGESTS = {
+    "/etc/sudoers.d/branchleft-slot": "sha256_sudoers_branchleft_slot",
+    "/etc/systemd/system/branchleft-health-router@.service": "sha256_unit_file_health_router",
+}
+SLOT_FIELDS = tuple(
+    f"slot_{slot}_colour_{colour}_{word}"
+    for slot in look.SLOT_NAMES
+    for colour in look.COLOURS
+    for word in ("load", "active", "sub", "health")
+) + tuple(
+    f"slot_{slot}_router_{word}" for slot in look.SLOT_NAMES for word in ("load", "active", "sub")
+)
 # Every field the named reads and new steps add, by the check that prints it. A test requires each
 # one in the output and a sabotage removes each in turn: the presence test then names it, red.
 NEW_FIELDS: dict[str, tuple[str, ...]] = {
@@ -1326,9 +1344,17 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "essentials_requests_pending",
         "essentials_pending_demo_tenant",
         "essentials_pending_other_tenant",
+        "journal_ssh_accepted_from_private",
+        "entry_owner_first_result",
+        "entry_owner_last_result",
+        "entry_owner_last_reason",
     ),
     "delivery": (
         *NEW_DIGESTS.values(),
+        *BATCH2_DIGESTS.values(),
+        "demo_content_volumes",
+        "demo_content_media_files",
+        "demo_content_media_capped",
         "demo_edge_status",
         "demo_edge_site_blocks",
         "demo_edge_federation_matchers",
@@ -1336,7 +1362,7 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "demo_edge_federation_refusals",
         "demo_edge_federation_other_lines",
     ),
-    "files-sha256": tuple(NEW_DIGESTS.values()),
+    "files-sha256": (*NEW_DIGESTS.values(), *BATCH2_DIGESTS.values()),
     "units": (
         "unit_branchleft_demo_egress_service_active",
         "unit_branchleft_demo_egress_revert_timer_active",
@@ -1352,6 +1378,7 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "broker_sandbox_rw_docker_volumes",
         "broker_sandbox_rw_run_branchleft",
         "broker_sandbox_need_daemon_reload",
+        *SLOT_FIELDS,
     ),
     "containers": ("docker_server_major",),
     "image-digests": ("image_1_revision", "image_2_revision"),
@@ -1912,6 +1939,137 @@ class NewFieldSabotageTests(unittest.TestCase):
                 text = _look(check, Garbage())
                 for plant in PLANTS:
                     self.assertNotIn(plant, text)
+
+
+class BatchTwoTests(unittest.TestCase):
+    """The slot units, the router answers, the media count, the ssh sources and the owner order."""
+
+    def test_the_slot_formulas_are_the_demo_host_ones(self) -> None:
+        self.assertEqual(look.slot_app_port("0", "a"), 9300)
+        self.assertEqual(look.slot_app_port("0", "b"), 9301)
+        self.assertEqual(look.slot_app_port("6", "b"), 9313)
+        self.assertEqual(look.slot_health_port("0"), 10100)
+        self.assertEqual(look.slot_health_port("6"), 10106)
+        self.assertEqual((look.COLOUR_HEADER, look.HEALTH_URI), ("X-Colour-Upstream", "/healthz"))
+
+    def test_the_slot_units_are_the_templated_names(self) -> None:
+        self.assertEqual(len(look.SLOT_COLOUR_UNITS), 14)
+        self.assertEqual(look.SLOT_COLOUR_UNITS[0], "branchleft-compose@demo-0-a.service")
+        self.assertEqual(look.SLOT_ROUTER_UNITS[6], "branchleft-health-router@6.service")
+
+    def test_a_colour_answers_by_its_status_word_and_a_refused_port_is_refused(self) -> None:
+        got = _fields("unit-status")
+        self.assertEqual(got["slot_0_colour_a_health"], "200")
+        self.assertEqual(got["slot_0_colour_b_health"], "refused")
+
+    def test_an_unknown_answer_word_prints_error(self) -> None:
+        class Odd(HostileFiles):
+            def answer(self, slot: str, colour: str) -> look.Raw:
+                return look.Raw(0, ("a stack trace",))
+
+        self.assertEqual(_fields("unit-status", Odd())["slot_0_colour_a_health"], "error")
+
+    def test_the_answer_and_the_units_are_held_to_the_table(self) -> None:
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Answer("9", "a"))
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Answer("0", "c"))
+        with self.assertRaises(look.NotReadOnly):
+            look._assert_systemctl(["show", "--no-pager", "branchleft-compose@demo-9-a.service"])
+        look._assert_systemctl(["show", "--no-pager", "branchleft-compose@demo-0-a.service"])
+
+    def test_sabotage_the_colour_table_and_the_answer_is_no_longer_refused(self) -> None:
+        with mock.patch.object(look, "COLOURS", ("a", "b", "c")):
+            look.assert_read_only(look.Answer("0", "c"))
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Answer("0", "c"))
+
+    def test_the_router_unit_and_the_sudoers_grant_are_digest_paths(self) -> None:
+        look.assert_digest_path("/etc/systemd/system/branchleft-health-router@.service")
+        look.assert_digest_path("/etc/sudoers.d/branchleft-slot")
+
+    def test_the_media_count_leaves_out_size_links_and_other_volumes(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            data = base / "ghost-demo-content" / "_data"
+            for rel in ("images/a.jpg", "images/size/a-600.jpg", "media/m.mp4", "files/f.pdf"):
+                (data / rel).parent.mkdir(parents=True, exist_ok=True)
+                (data / rel).write_bytes(b"x")
+            (data / "files" / "link").symlink_to("/etc/passwd")
+            other = base / "other-volume" / "_data" / "images"
+            other.mkdir(parents=True)
+            (other / "x.jpg").write_bytes(b"x")
+            with mock.patch.object(look, "DOCKER_VOLUME_ROOT", base):
+                raw = look.Files().media_trees()
+        self.assertEqual(raw.lines, ("3 0",))
+
+    def test_the_media_count_says_when_it_stopped_at_the_limit(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            images = base / "ghost-demo-content" / "_data" / "images"
+            images.mkdir(parents=True)
+            for number in range(5):
+                (images / f"{number}.jpg").write_bytes(b"x")
+            with (
+                mock.patch.object(look, "DOCKER_VOLUME_ROOT", base),
+                mock.patch.object(look, "TREE_ENTRY_LIMIT", 2),
+            ):
+                raw = look.Files().media_trees()
+        self.assertEqual(raw.lines, ("2 1",))
+
+    def test_accepted_ssh_logins_are_counted_by_kind_of_source(self) -> None:
+        text = "\n".join(
+            [
+                "2026-12-04T10:00:00+00:00 h sshd[1]: Accepted key for u from 10.0.0.5 port 1",
+                "2026-12-04T10:01:00+00:00 h sshd[2]: Accepted key for u from 8.8.8.8 port 2",
+            ]
+        )
+        got = dict(
+            allowed_lines(
+                "journal-ssh", look.run_check("journal-ssh", lambda argv, timeout: (0, text))
+            )
+        )
+        self.assertEqual(got["journal_ssh_accepted_from_private"], "1")
+        self.assertEqual(got["journal_ssh_accepted_from_public"], "1")
+        self.assertEqual(got["journal_ssh_accepted_from_loopback"], "0")
+        self.assertNotIn("10.0.0.5", look.run_check("journal-ssh", lambda a, t: (0, text)))
+
+    def test_the_owner_verbs_first_and_last_result_and_the_last_reason(self) -> None:
+        def with_entries(*lines: str) -> dict[str, str]:
+            text = "\n".join(
+                f"2026-12-04T10:0{n}:00+00:00 h x: {line}" for n, line in enumerate(lines)
+            )
+
+            def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+                return (0, text) if "branchleft-tenant-entry" in argv else (0, "")
+
+            return dict(
+                allowed_lines(
+                    "controller-pass",
+                    look.run_check("controller-pass", runner, HostileFiles()),
+                )
+            )
+
+        got = with_entries(
+            f"verb=owner slug={TENANT} result=refused reason=field-colour",
+            f"verb=owner slug={TENANT} result=done",
+        )
+        self.assertEqual(got["entry_owner_first_result"], "refused")
+        self.assertEqual(got["entry_owner_last_result"], "done")
+        self.assertEqual(got["entry_owner_last_reason"], "none")
+        got = with_entries(
+            f"verb=owner slug={TENANT} result=done",
+            f"verb=owner slug={TENANT} result=failed step=owner",
+        )
+        self.assertEqual(got["entry_owner_last_result"], "failed")
+        self.assertEqual(got["entry_owner_last_reason"], "owner")
+        got = with_entries(f"verb=owner slug={TENANT} result=refused reason=a-new-word")
+        self.assertEqual(got["entry_owner_last_reason"], "other")
+        self.assertEqual(with_entries()["entry_owner_first_result"], "none")
 
 
 if __name__ == "__main__":
