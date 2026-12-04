@@ -12,7 +12,7 @@ import { EDGE_RULES, INTERNAL_RULES, sshRestrictedRules } from './firewalls';
  * The reasoning: hetzner-host/README.md, "Notes kept from the source".
  */
 
-export type HostRole = 'edge' | 'app' | 'db' | 'mon';
+export type HostRole = 'edge' | 'app' | 'db' | 'mon' | 'gateway';
 
 /**
  * Adopt a server the owner made by hand instead of creating one.

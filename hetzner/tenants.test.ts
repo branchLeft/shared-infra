@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import * as pulumi from '@pulumi/pulumi';
 import { beforeAll, describe, expect, it } from 'vitest';
 
@@ -177,5 +180,25 @@ describe('app-t1 behind its switch', () => {
     expect(named(TYPES.firewall, 'app-t1')).toBeUndefined();
     expect(program.appT1).toBeUndefined();
     expect(ofType(created, TYPES.server).map((server) => server.inputs.name)).toEqual(['edge-t']);
+  });
+});
+
+describe('gw-t1 behind its switch', () => {
+  // Red when `gwt1Enabled` defaults to true, or the stack file switches it on: a server
+  // and a volume, which cost money, would be planned by every preview and created by the
+  // next apply, before the owner has chosen to.
+  it('declares no gw-t1 server, firewall, address or volume while gwt1Enabled is absent', () => {
+    expect(named(TYPES.server, 'gw-t1')).toBeUndefined();
+    expect(named(TYPES.firewall, 'gw-t1')).toBeUndefined();
+    expect(program.gwT1).toBeUndefined();
+    expect(ofType(created, TYPES.volume)).toEqual([]);
+    expect(ofType(created, TYPES.volumeAttachment)).toEqual([]);
+    expect(ofType(created, TYPES.server).map((server) => server.inputs.name)).toEqual(['edge-t']);
+  });
+
+  it('is not switched on by the stack file: no active gwt1 key is set to true', () => {
+    const stackFile = readFileSync(join(__dirname, 'tenants', 'Pulumi.production.yaml'), 'utf8');
+    const active = stackFile.split('\n').filter((line) => !line.trimStart().startsWith('#'));
+    expect(active.filter((line) => /gwt1Enabled:\s*"?true/.test(line))).toEqual([]);
   });
 });

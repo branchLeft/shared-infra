@@ -79,16 +79,19 @@ describe('Host', () => {
     expect(ports.sort()).toEqual(['22', '443', '80', 'icmp']);
   });
 
-  it.each(['app', 'db', 'mon'] as const)('gives a %s host the internal rule set', async (role) => {
-    const { resources } = await build({ name: `int-${role}`, role });
-    const firewall = resources.find((r) => r.type === 'hcloud:index/firewall:Firewall');
-    const ports = (firewall?.inputs.rules as { port?: string; protocol: string }[]).map(
-      (r) => r.port ?? r.protocol
-    );
-    expect(ports.sort()).toEqual(['22', 'icmp']);
-    expect(ports).not.toContain('80');
-    expect(ports).not.toContain('443');
-  });
+  it.each(['app', 'db', 'mon', 'gateway'] as const)(
+    'gives a %s host the internal rule set',
+    async (role) => {
+      const { resources } = await build({ name: `int-${role}`, role });
+      const firewall = resources.find((r) => r.type === 'hcloud:index/firewall:Firewall');
+      const ports = (firewall?.inputs.rules as { port?: string; protocol: string }[]).map(
+        (r) => r.port ?? r.protocol
+      );
+      expect(ports.sort()).toEqual(['22', 'icmp']);
+      expect(ports).not.toContain('80');
+      expect(ports).not.toContain('443');
+    }
+  );
 
   it('creates two non-auto-delete primary IPs when public networking is on', async () => {
     // auto_delete would release the address on a rebuild, and with a manual
