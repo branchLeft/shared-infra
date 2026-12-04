@@ -12,6 +12,16 @@ services:
   caddy:
     image: ${IMAGE}
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    # Binds 80 and 443 as root; the one capability it keeps.
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
     ports:
       - '80:80'
       # No `443/udp`: the Caddy configuration disables HTTP/3 to match the host firewall.
@@ -44,10 +54,20 @@ services:
       start_period: 30s
     mem_limit: 256m
     cpu_shares: 768
+    pids_limit: 512
+    cpus: '1.0'
 
   crowdsec:
     image: docker.io/crowdsecurity/crowdsec:v1.8.2@sha256:65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+      - /var/run
     environment:
       BOUNCER_KEY_caddy: ${CROWDSEC_BOUNCER_KEY:?set CROWDSEC_BOUNCER_KEY in /etc/branchleft/edge.env}
       CUSTOM_HOSTNAME: edge-t
@@ -86,26 +106,91 @@ services:
       start_period: 60s
     mem_limit: 1024m
     cpu_shares: 256
+    pids_limit: 256
+    cpus: '0.5'
 
   # The media cache. Every object read from a shared bucket passes through it, because the
   # provider allows 750 requests a second per source address and per bucket and this edge
   # is one source. Caddy decides what may be read and which bucket holds it; this service
   # only remembers the answers (render.md, "The media address").
   media-cache:
-    image: docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    image: docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
     restart: unless-stopped
-    # Not `read_only`: Compose writes an inline config into the container's own layer.
+    # Read-only root. Compose refuses an inline `content:` config on a read-only service,
+    # so the config is written to the /tmp tmpfs at start and nginx is started on it; the
+    # only other writable path is the cache volume, which is the one this service writes.
+    read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     tmpfs:
       - /tmp
-    configs:
-      - source: media_cache_conf
-        target: /etc/nginx/nginx.conf
     volumes:
       - media-cache:/var/cache/nginx
+    command:
+      - sh
+      - -c
+      - |
+        cat > /tmp/nginx.conf <<'CONF'
+        pid /tmp/nginx.pid;
+        worker_processes auto;
+        error_log /dev/stderr warn;
+
+        events {
+            worker_connections 1024;
+        }
+
+        http {
+            access_log off;
+            server_tokens off;
+            client_body_temp_path /tmp/client_temp;
+            proxy_temp_path /tmp/proxy_temp;
+            fastcgi_temp_path /tmp/fastcgi_temp;
+            uwsgi_temp_path /tmp/uwsgi_temp;
+            scgi_temp_path /tmp/scgi_temp;
+
+            resolver 127.0.0.11 valid=10s ipv6=off;
+            proxy_cache_path /var/cache/nginx/media levels=1:2 keys_zone=media:64m max_size=4g inactive=30d use_temp_path=off;
+
+            server {
+                listen 8081;
+                location = /stub_status {
+                    stub_status;
+                }
+            }
+
+            server {
+                listen 8080 default_server;
+
+                location / {
+                    limit_except GET HEAD {
+                        deny all;
+                    }
+                    set $$shard_upstream caddy:18080;
+                    proxy_pass http://$$shard_upstream;
+                    proxy_http_version 1.1;
+                    proxy_set_header Connection "";
+                    proxy_set_header Host $$host;
+                    proxy_set_header Range "";
+                    proxy_set_header If-Range "";
+                    proxy_set_header Cookie "";
+                    proxy_set_header Authorization "";
+                    proxy_connect_timeout 5s;
+                    proxy_read_timeout 20s;
+                    proxy_cache media;
+                    proxy_cache_key $$host$$request_uri;
+                    proxy_cache_lock on;
+                    proxy_cache_lock_timeout 10s;
+                    proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+                    proxy_cache_background_update on;
+                    proxy_force_ranges on;
+                    add_header X-Cache-Status $$upstream_cache_status always;
+                }
+            }
+        }
+        CONF
+        exec nginx -c /tmp/nginx.conf -g 'daemon off;'
     healthcheck:
       test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8081/stub_status']
       interval: 30s
@@ -114,66 +199,8 @@ services:
       start_period: 10s
     mem_limit: 256m
     cpu_shares: 512
-
-configs:
-  media_cache_conf:
-    content: |
-      pid /tmp/nginx.pid;
-      worker_processes auto;
-      error_log /dev/stderr warn;
-
-      events {
-          worker_connections 1024;
-      }
-
-      http {
-          access_log off;
-          server_tokens off;
-          client_body_temp_path /tmp/client_temp;
-          proxy_temp_path /tmp/proxy_temp;
-          fastcgi_temp_path /tmp/fastcgi_temp;
-          uwsgi_temp_path /tmp/uwsgi_temp;
-          scgi_temp_path /tmp/scgi_temp;
-
-          resolver 127.0.0.11 valid=10s ipv6=off;
-          proxy_cache_path /var/cache/nginx/media levels=1:2 keys_zone=media:64m max_size=4g inactive=30d use_temp_path=off;
-
-          server {
-              listen 8081;
-              location = /stub_status {
-                  stub_status;
-              }
-          }
-
-          server {
-              listen 8080 default_server;
-
-              location / {
-                  limit_except GET HEAD {
-                      deny all;
-                  }
-                  set $$shard_upstream caddy:18080;
-                  proxy_pass http://$$shard_upstream;
-                  proxy_http_version 1.1;
-                  proxy_set_header Connection "";
-                  proxy_set_header Host $$host;
-                  proxy_set_header Range "";
-                  proxy_set_header If-Range "";
-                  proxy_set_header Cookie "";
-                  proxy_set_header Authorization "";
-                  proxy_connect_timeout 5s;
-                  proxy_read_timeout 20s;
-                  proxy_cache media;
-                  proxy_cache_key $$host$$request_uri;
-                  proxy_cache_lock on;
-                  proxy_cache_lock_timeout 10s;
-                  proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
-                  proxy_cache_background_update on;
-                  proxy_force_ranges on;
-                  add_header X-Cache-Status $$upstream_cache_status always;
-              }
-          }
-      }
+    pids_limit: 256
+    cpus: '0.5'
 
 volumes:
   caddy-data:
