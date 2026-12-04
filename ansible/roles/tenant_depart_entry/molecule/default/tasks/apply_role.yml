@@ -1,0 +1,32 @@
+---
+# Applies the role with the public key of the controller key pair made by prepare.yml, without
+# the comment ssh-keygen adds (the role refuses a key that has one), and the addresses in
+# apply_from, with the switch on unless apply_enabled says otherwise. When apply_check is set
+# the role runs in check mode on purpose, whatever the play was started with; when it is not, the
+# play's own mode applies, which is what Molecule's check steps need.
+- name: Read the controller's public key
+  ansible.builtin.slurp:
+    src: '{{ scenario_key_dir }}/controller.pub'
+  register: tenant_depart_entry_scenario_public
+  check_mode: false
+  no_log: true
+
+- name: Apply the role
+  ansible.builtin.include_role:
+    name: branchleft.tenant_depart_entry
+  vars:
+    tenant_depart_entry_key: "{{ (tenant_depart_entry_scenario_public.content | b64decode | trim).split(' ')[:2] | join(' ') }}"
+    tenant_depart_entry_from: '{{ apply_from }}'
+    tenant_depart_entry_enabled: '{{ apply_enabled | default(true) }}'
+  when: apply_check is not defined
+
+- name: Apply the role in check mode
+  ansible.builtin.include_role:
+    name: branchleft.tenant_depart_entry
+    apply:
+      check_mode: true
+  vars:
+    tenant_depart_entry_key: "{{ (tenant_depart_entry_scenario_public.content | b64decode | trim).split(' ')[:2] | join(' ') }}"
+    tenant_depart_entry_from: '{{ apply_from }}'
+    tenant_depart_entry_enabled: '{{ apply_enabled | default(true) }}'
+  when: apply_check is defined

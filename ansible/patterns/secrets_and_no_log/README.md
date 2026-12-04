@@ -431,6 +431,7 @@ wrong source. To add a secret option, add its row here.
 | `control_plane`                | `control_plane_masterkey`                              | none                      |
 | `control_plane`                | `control_plane_portal_support_smtp_password`           | host_inputs: ops1         |
 | `db1_stack`                    | `db1_stack_exporter_password`                          | host_inputs: db1          |
+| `db_t1_tenant_depart_entry`    | `db_t1_tenant_depart_entry_key`                        | none                      |
 | `db_t1_tenant_entry`           | `db_t1_tenant_entry_controller_key`                    | host_inputs: dbt1         |
 | `export_bundler`               | `export_bundler_controller_key`                        | host_inputs: demo1        |
 | `monitoring_stack`             | `monitoring_stack_alert_recipient_email`               | host_inputs: edge1        |
@@ -446,10 +447,11 @@ wrong source. To add a secret option, add its row here.
 | `ntfy_pager`                   | `ntfy_pager_owner_password_hash`                       | host_inputs: edge1        |
 | `ntfy_pager`                   | `ntfy_pager_pager_token`                               | host_inputs: edge1        |
 | `ntfy_pager`                   | `ntfy_pager_watcher_token`                             | host_inputs: edge1        |
+| `provisioning_controller_host` | `provisioning_controller_host_demo_tenant_owner_email` | host_inputs: ops1         |
 | `provisioning_controller_host` | `provisioning_controller_host_edge1_jump_user`         | host_inputs: ops1         |
 | `provisioning_controller_host` | `provisioning_controller_host_edget_jump_user`         | host_inputs: ops1         |
-| `provisioning_controller_host` | `provisioning_controller_host_demo_tenant_owner_email` | host_inputs: ops1         |
 | `publicpress_website_app1`     | `publicpress_website_app1_smtp_password`               | none                      |
+| `tenant_depart_entry`          | `tenant_depart_entry_key`                              | none                      |
 | `typed_module`                 | `typed_module_token`                                   | none                      |
 | `website_app1`                 | `website_app1_smtp_password`                           | host_inputs: app1         |
 
