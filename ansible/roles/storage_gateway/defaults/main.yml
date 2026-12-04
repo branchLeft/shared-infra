@@ -12,7 +12,9 @@ storage_gateway_image: ghcr.io/branchleft/priv/storage-gateway@sha256:ce3c89e2fa
 # hetzner/mediaBuckets.ts by a unit test, so a bucket's location cannot move without this.
 storage_gateway_upstream_endpoint: https://nbg1.your-objectstorage.com
 storage_gateway_region: nbg1
-# Most authenticated uploads the gateway receives or forwards at once. The spool must hold this
-# many at the largest per-upload ceiling (5 GiB): 8 slots are 40 GiB, which a 50 GB spool volume
-# (hetzner/tenants.ts, gwt1SpoolGb) holds. Raise the volume before this.
+# Most authenticated uploads the gateway receives or forwards at once. Each spools its body to
+# the host's local disk (a CX23 has 40 GB), up to the tenant's upload ceiling, which is 128 MiB by
+# default (ghost-platform-docs 21-storage-decision.md, Decision 1, "Body size"): 8 slots are
+# 1 GiB at the default. A tenant's ceiling raised above 128 MiB multiplies that by 8, so raising
+# one is a decision that rechecks the disk first.
 storage_gateway_max_concurrent_uploads: 8

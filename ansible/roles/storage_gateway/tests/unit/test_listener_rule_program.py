@@ -17,10 +17,11 @@ ROLE = Path(__file__).resolve().parents[2]
 PROGRAM = ROLE / "files" / "branchleft_sgw_listener_rule.py"
 
 SOURCE = "10.20.1.201"
+HOST = "10.20.1.202"
 PORT = "8443"
 CHAIN = "BRANCHLEFT-SGW-IN"
 ACCEPT = f"-A {CHAIN} -s {SOURCE}/32 -p tcp -m tcp --dport {PORT} -j ACCEPT"
-LOOPBACK = f"-A {CHAIN} -i lo -p tcp -m tcp --dport {PORT} -j ACCEPT"
+LOOPBACK = f"-A {CHAIN} -s {HOST}/32 -i lo -p tcp -m tcp --dport {PORT} -j ACCEPT"
 DROP = f"-A {CHAIN} -p tcp -m tcp --dport {PORT} -j DROP"
 JUMP = "-A INPUT -j BRANCHLEFT-SGW-IN"
 F2B = "-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd"
@@ -31,11 +32,21 @@ class Run(FakeTable):
     """One run of the program against the fakes."""
 
     def run(
-        self, *extra: str, source: str = SOURCE, port: str = PORT, **env: str
+        self, *extra: str, source: str = SOURCE, host: str = HOST, port: str = PORT, **env: str
     ) -> subprocess.CompletedProcess[str]:
         """Run the program with the fakes first on PATH; env names are the fakes' switches."""
         return subprocess.run(  # noqa: S603 -- a fixed argument list, the interpreter running the tests
-            [sys.executable, str(PROGRAM), "--allow-source", source, "--port", port, *extra],
+            [
+                sys.executable,
+                str(PROGRAM),
+                "--allow-source",
+                source,
+                "--self-address",
+                host,
+                "--port",
+                port,
+                *extra,
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -63,7 +74,7 @@ class Apply(unittest.TestCase):
         restores = [c for c in run.calls() if c["tool"] == "iptables-restore"]
         self.assertEqual(len(restores), 1)
         text = str(restores[0]["stdin"])
-        self.assertEqual(text, program.restore_text(SOURCE, PORT))
+        self.assertEqual(text, program.restore_text(SOURCE, HOST, PORT))
         lines = text.splitlines()
         self.assertEqual(lines[0], "*filter")
         # standards-allow-next-line DB-1 COMMIT ends an iptables-restore transaction and is not SQL
@@ -88,7 +99,8 @@ class Apply(unittest.TestCase):
         self.assertEqual(run.run().returncode, 0)
         loopback, accept, drop = run.table()["chain"] or ["", "", ""]
         self.assertIn("-i lo", loopback)
-        self.assertNotIn("-s ", loopback)
+        self.assertIn(f"-s {HOST}/32", loopback)
+        self.assertNotIn(f"-s {SOURCE}/32", loopback)
         self.assertTrue(accept.endswith("-j ACCEPT"))
         self.assertIn(f"-s {SOURCE}/32", accept)
         self.assertTrue(drop.endswith("-j DROP"))
@@ -163,8 +175,8 @@ class Check(unittest.TestCase):
         done = run.run("--check")
         self.assertEqual(done.returncode, 3, done.stderr)
         self.assertIn(f"+ chain {CHAIN}", done.stdout)
-        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, PORT)[0])}", done.stdout)
-        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, PORT)[1])}", done.stdout)
+        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, HOST, PORT)[0])}", done.stdout)
+        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, HOST, PORT)[1])}", done.stdout)
         self.assertIn(f"+ {JUMP}", done.stdout)
         self.assertEqual(run.writes(), [])
         self.assertEqual(run.table(), {"input": [], "chain": None})
@@ -183,7 +195,7 @@ class Check(unittest.TestCase):
         done = run.run("--check")
         self.assertEqual(done.returncode, 3)
         self.assertIn("- -A BRANCHLEFT-SGW-IN -s 10.20.1.99/32", done.stdout)
-        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, PORT)[0])}", done.stdout)
+        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, HOST, PORT)[0])}", done.stdout)
 
     def test_a_different_port_is_a_difference(self) -> None:
         run = Run(self)
@@ -348,6 +360,11 @@ class Arguments(unittest.TestCase):
             with self.subTest(value):
                 self.bad(source=value)
 
+    def test_a_self_address_that_does_not_name_one_host_is_refused(self) -> None:
+        for value in ("0.0.0.0", "127.0.0.1", "224.0.0.1", "10.20.1.0/24", "10.20.1", "any", ""):  # noqa: S104
+            with self.subTest(value):
+                self.bad(host=value)
+
     def test_a_port_outside_the_unprivileged_range_is_refused(self) -> None:
         for value in ("22", "1023", "65536", "0", "-1", "33x", "", "8443 ", "０８４４３"):
             with self.subTest(value):
@@ -383,8 +400,11 @@ class Forms(unittest.TestCase):
         self.assertEqual(plain, printed)
 
     def test_the_rules_are_accept_loopback_accept_one_source_then_drop_the_rest(self) -> None:
-        loopback, accept, drop = program.wanted_rules(SOURCE, PORT)
+        loopback, accept, drop = program.wanted_rules(SOURCE, HOST, PORT)
         self.assertIn("lo", loopback)
+        # Only the host's own address: an accept of everything over the loopback would admit any
+        # source the test (or a stray local route) puts there.
+        self.assertIn(f"{HOST}/32", loopback)
         self.assertEqual(loopback[-2:], ("-j", "ACCEPT"))
         self.assertEqual(accept[-2:], ("-j", "ACCEPT"))
         self.assertIn(f"{SOURCE}/32", accept)
@@ -393,12 +413,12 @@ class Forms(unittest.TestCase):
 
     def test_the_restore_text_holds_the_chain_and_nothing_else(self) -> None:
         self.assertEqual(
-            program.restore_text(SOURCE, PORT).splitlines(),
+            program.restore_text(SOURCE, HOST, PORT).splitlines(),
             [
                 "*filter",
                 f":{CHAIN} - [0:0]",
                 f"-F {CHAIN}",
-                f"-A {CHAIN} -i lo -p tcp --dport {PORT} -j ACCEPT",
+                f"-A {CHAIN} -s {HOST} -i lo -p tcp --dport {PORT} -j ACCEPT",
                 f"-A {CHAIN} -s {SOURCE} -p tcp --dport {PORT} -j ACCEPT",
                 f"-A {CHAIN} -p tcp --dport {PORT} -j DROP",
                 # standards-allow-next-line DB-1 COMMIT ends an iptables-restore transaction, no SQL

@@ -29,12 +29,9 @@ platforms:
     cgroupns_mode: host
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
-    # The spool is a volume of its own on a real host, and the unit refuses to start until it is a
-    # mount point. A tmpfs mount is one, so the test needs no privilege for it.
     tmpfs:
       - /run
       - /run/lock
-      - /var/lib/storage-gateway-spool
     # Start systemd as the init process, the image's own CMD.
     command: /lib/systemd/systemd
     # NET_ADMIN is the one added capability. The tenant port rule is loaded into the container's
@@ -66,9 +63,8 @@ provisioner:
         scenario_container_env_file: /etc/branchleft/storage-gateway/gateway.env
         scenario_keys_dir: /etc/branchleft/storage-gateway-keys
         scenario_state_dir: /var/lib/storage-gateway
-        scenario_spool_mount: /var/lib/storage-gateway-spool
-        scenario_spool_dir: /var/lib/storage-gateway-spool/spool
-        scenario_anchor_dir: /var/lib/storage-gateway-spool/anchor
+        scenario_spool_dir: /var/lib/storage-gateway/spool
+        scenario_anchor_dir: /var/lib/storage-gateway/anchor
         scenario_unit: /etc/systemd/system/storage-gateway.service
         scenario_probe_service: /etc/systemd/system/storage-gateway-probe.service
         scenario_probe_timer: /etc/systemd/system/storage-gateway-probe.timer

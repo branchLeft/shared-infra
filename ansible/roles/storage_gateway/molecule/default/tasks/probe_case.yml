@@ -51,6 +51,5 @@
     that:
       - "'branchleft_storage_gateway_outside_reachable ' ~ case_expect in lines"
       - "'branchleft_storage_gateway_public_addresses 0' in lines"
-      - "'branchleft_storage_gateway_spool_mounted 1' in lines"
     quiet: true
     fail_msg: The probe's report did not match the stand-in listener's address.

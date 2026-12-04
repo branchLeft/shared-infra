@@ -26,9 +26,9 @@ storage_gateway_client_address: 10.20.1.201
 # The role's own paths. The configuration directory is root's and world-readable: it holds public
 # text. The keys directory is the account's alone; the owner places the five files in it under the
 # names below and the role only reads their status. The state directory holds the credential store
-# and the write switches, on the system disk. The spool volume is mounted at the spool mount point
-# and holds the spool and, in a directory of its own, the store's generation anchor: a different
-# filesystem from the store, so restoring an old store does not restore its anchor with it.
+# and the write switches, and under it, in directories of their own, the spool and the store's
+# generation anchor. The host has one disk and no volume (the owner's decision on #1781), so all of
+# it is on the system disk, and the spool is sized to that disk (defaults/main.yml).
 storage_gateway_config_dir: /etc/branchleft/storage-gateway
 storage_gateway_unit_env_file: /etc/branchleft/storage-gateway/service.env
 storage_gateway_container_env_file: /etc/branchleft/storage-gateway/gateway.env
@@ -36,19 +36,9 @@ storage_gateway_keys_dir: /etc/branchleft/storage-gateway-keys
 storage_gateway_state_dir: /var/lib/storage-gateway
 storage_gateway_store_file: /var/lib/storage-gateway/credentials.db
 storage_gateway_switches_file: /var/lib/storage-gateway/write-switches.json
-storage_gateway_spool_mount: /var/lib/storage-gateway-spool
-storage_gateway_spool_dir: /var/lib/storage-gateway-spool/spool
-storage_gateway_anchor_dir: /var/lib/storage-gateway-spool/anchor
-storage_gateway_anchor_file: /var/lib/storage-gateway-spool/anchor/generation
-
-# The spool volume is the one Hetzner volume attached to this host (hetzner/tenants.ts, gw-t1-spool,
-# attached with no automount). Its device appears under /dev/disk/by-id with this prefix and the
-# volume's id. The role mounts it when exactly one is there; none keeps the gateway off, and more
-# than one is a refusal, because the role cannot tell which is the spool.
-storage_gateway_volume_by_id_dir: /dev/disk/by-id
-storage_gateway_volume_by_id_pattern: 'scsi-0HC_Volume_*'
-storage_gateway_volume_fstype: ext4
-storage_gateway_volume_options: defaults,nofail,noatime
+storage_gateway_spool_dir: /var/lib/storage-gateway/spool
+storage_gateway_anchor_dir: /var/lib/storage-gateway/anchor
+storage_gateway_anchor_file: /var/lib/storage-gateway/anchor/generation
 
 # The port the container listens on, on the host network. The admin interface is not served by
 # this role (README, named limits).

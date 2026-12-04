@@ -73,8 +73,6 @@ REQUIRED_GATEWAY_ENV_NAMES = {
 }
 # The tasks that may run a command, each a read-only question or the status of a program.
 COMMAND_TASKS = {
-    "Ask whether the spool volume is already a mount point",
-    "Ask again whether the spool volume is a mount point",
     "Ask the rule program whether the loaded rule is the wanted one",
     "Report in check mode that the tenant port rule would be installed or reloaded",
     "Read the loaded rule back from the kernel",
@@ -89,7 +87,9 @@ FILE_VARS = (
 )
 KEYS_DIR = "/etc/branchleft/storage-gateway-keys"
 PRIVATE = "10.20.1.202"
-GIB = 1024**3
+MIB = 1024**2
+DEFAULT_UPLOAD_CEILING_MIB = 128
+LOCAL_DISK_BYTES = 40 * 10**9
 
 
 def load(path: Path) -> object:
@@ -205,7 +205,7 @@ def unit_findings(text: str) -> list[str]:
 
 
 class UnitTest(unittest.TestCase):
-    """The gateway unit runs on the host network behind the rule, and mounts three directories."""
+    """The gateway unit runs on the host network behind the rule, and mounts two directories."""
 
     def test_the_shipped_unit_has_no_finding(self) -> None:
         self.assertEqual(unit_findings(UNIT.read_text(encoding="utf-8")), [])
@@ -236,39 +236,31 @@ class UnitTest(unittest.TestCase):
                 self.assertNotEqual(changed, text)
                 self.assertTrue(unit_findings(changed), f"{name} was not found")
 
-    def test_the_unit_waits_for_the_spool_to_be_a_mount_point(self) -> None:
+    def test_the_mounts_are_the_two_directories_and_the_keys_are_read_only(self) -> None:
+        vars_ = role_vars()
         text = UNIT.read_text(encoding="utf-8")
-        vars_ = role_vars()
-        self.assertEqual(
-            [line for line in text.splitlines() if line.startswith("ConditionPathIsMountPoint=")],
-            [f"ConditionPathIsMountPoint={vars_['storage_gateway_spool_mount']}"],
-        )
-
-    def test_the_mounts_are_the_three_directories_and_the_keys_are_read_only(self) -> None:
-        vars_ = role_vars()
-        words = exec_start(UNIT.read_text(encoding="utf-8")).split()
+        words = exec_start(text).split()
         mounts = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--volume"]
         want = {
             f"{vars_['storage_gateway_keys_dir']}:{vars_['storage_gateway_keys_dir']}:ro",
             f"{vars_['storage_gateway_state_dir']}:{vars_['storage_gateway_state_dir']}:rw",
-            f"{vars_['storage_gateway_spool_mount']}:{vars_['storage_gateway_spool_mount']}:rw",
         }
         self.assertEqual(set(mounts), want)
-        self.assertEqual(len(mounts), 3)
+        self.assertEqual(len(mounts), 2)
+        self.assertNotIn("ConditionPathIsMountPoint", text)
 
-    def test_the_spool_and_the_anchor_are_inside_the_mounted_volume(self) -> None:
+    def test_the_spool_and_the_anchor_are_inside_the_mounted_state_directory(self) -> None:
         vars_ = role_vars()
-        mount = str(vars_["storage_gateway_spool_mount"])
+        state = str(vars_["storage_gateway_state_dir"])
         for name in (
             "storage_gateway_spool_dir",
             "storage_gateway_anchor_dir",
             "storage_gateway_anchor_file",
+            "storage_gateway_store_file",
         ):
             with self.subTest(name):
-                self.assertTrue(str(vars_[name]).startswith(mount + "/"))
-        # The store is on the system disk, outside the volume: restoring an old store does not
-        # restore its anchor with it.
-        self.assertFalse(str(vars_["storage_gateway_store_file"]).startswith(mount))
+                self.assertTrue(str(vars_[name]).startswith(state + "/"))
+        self.assertNotEqual(vars_["storage_gateway_spool_dir"], vars_["storage_gateway_anchor_dir"])
 
     def test_the_unit_uses_only_the_two_variables_the_environment_file_sets(self) -> None:
         used = set(re.findall(r"\$\{(\w+)\}", exec_start(UNIT.read_text(encoding="utf-8"))))
@@ -289,7 +281,7 @@ class UnitTest(unittest.TestCase):
         self.assertIn(str(vars_["storage_gateway_probe_file"]), command)
         self.assertIn(f"--port {vars_['storage_gateway_port']}", command)
         self.assertIn(f"--output {vars_['storage_gateway_metrics_file']}", command)
-        self.assertIn(f"--spool-dir {vars_['storage_gateway_spool_mount']}", command)
+        self.assertNotIn("--spool-dir", command)
 
     def test_the_probe_timer_runs_every_minute(self) -> None:
         text = PROBE_TIMER.read_text(encoding="utf-8")
@@ -305,7 +297,8 @@ class RuleTest(unittest.TestCase):
         vars_ = role_vars()
         want = (
             f"{vars_['storage_gateway_rule_program_dest']} --allow-source "
-            f"{vars_['storage_gateway_client_address']} --port {vars_['storage_gateway_port']}"
+            f"{vars_['storage_gateway_client_address']} --self-address {PRIVATE} "
+            f"--port {vars_['storage_gateway_port']}"
         )
         lines = [
             line for line in text.splitlines() if line.startswith(("ExecStart=", "ExecReload="))
@@ -344,9 +337,7 @@ class RuleTest(unittest.TestCase):
         names = [str(task["name"]) for task in tasks()]
         rule = names.index("Install and load the tenant port's input rule")
         self.assertLess(rule, names.index("Install the gateway unit"))
-        self.assertLess(
-            rule, names.index("Hold the gateway to the state its files and spool ask for")
-        )
+        self.assertLess(rule, names.index("Hold the gateway to the state its files ask for"))
 
 
 class EnvironmentTest(unittest.TestCase):
@@ -377,13 +368,16 @@ class EnvironmentTest(unittest.TestCase):
         self.assertNotIn("STORAGE_GATEWAY_PLAINTEXT_BEHIND_TLS_PROXY", values)
         self.assertNotIn("STORAGE_GATEWAY_ADMIN_KEYS_FILE", values)
 
-    def test_the_concurrent_upload_limit_is_eight_and_the_spool_holds_that_many(self) -> None:
+    def test_the_concurrent_upload_limit_is_eight_and_the_spool_fits_the_local_disk(self) -> None:
         values = self.values(render(CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"), inputs()))
         slots = int(values["STORAGE_GATEWAY_MAX_CONCURRENT_UPLOADS"])
         self.assertEqual(slots, 8)
-        # The worst case is every slot at the largest per-upload ceiling, 5 GiB, and the spool
-        # volume the host's declaration makes is 50 GB by default.
-        self.assertLessEqual(slots * 5 * GIB, 50 * 10**9)
+        # The decided per-tenant upload ceiling is 128 MiB by default (ghost-platform-docs
+        # 21-storage-decision.md, Decision 1, "Body size"), and every slot may spool one body.
+        # The host is a CX23 with 40 GB of local disk and no volume, so the worst case at the
+        # default must be a small part of it: here at most a tenth.
+        worst = slots * DEFAULT_UPLOAD_CEILING_MIB * MIB
+        self.assertLessEqual(worst * 10, LOCAL_DISK_BYTES)
 
     def test_the_environment_holds_no_secret_value(self) -> None:
         for template in (UNIT_ENV_TEMPLATE, CONTAINER_ENV_TEMPLATE):
@@ -496,11 +490,7 @@ class TasksTest(unittest.TestCase):
 
     def every_task(self) -> list[dict[str, object]]:
         """Return the tasks of every task file of the role."""
-        return [
-            task
-            for name in ("main.yml", "_spool.yml", "_listener_rule.yml")
-            for task in tasks(name)
-        ]
+        return [task for name in ("main.yml", "_listener_rule.yml") for task in tasks(name)]
 
     def test_no_task_uses_a_module_that_reads_or_runs_free_text(self) -> None:
         for task in self.every_task():
@@ -559,7 +549,7 @@ class TasksTest(unittest.TestCase):
         self.assertIs(hidden["diff"], False)
         self.assertNotIn("diff", shown)
 
-    def test_the_gateway_is_held_on_only_with_every_file_and_a_mounted_spool(self) -> None:
+    def test_the_gateway_is_held_on_only_with_every_file(self) -> None:
         by_name = {str(task["name"]): task for task in tasks()}
         run = cast(
             "dict[str, object]",
@@ -567,10 +557,9 @@ class TasksTest(unittest.TestCase):
         )
         run_value = str(run["storage_gateway_run"])
         self.assertIn("storage_gateway_files_present", run_value)
-        self.assertIn("storage_gateway_spool_mounted", run_value)
         hold = cast(
             "dict[str, object]",
-            by_name["Hold the gateway to the state its files and spool ask for"][
+            by_name["Hold the gateway to the state its files ask for"][
                 "ansible.builtin.systemd_service"
             ],
         )
@@ -586,35 +575,25 @@ class TasksTest(unittest.TestCase):
         )
         self.assertIn("Require each file that is there to be a regular file, not a link", names)
 
-    def test_the_spool_is_mounted_only_for_exactly_one_attached_volume(self) -> None:
-        by_name = {str(task["name"]): task for task in tasks("_spool.yml")}
-        mount = by_name["Mount the spool volume"]
-        self.assertEqual(
-            mount["when"],
-            [
-                "storage_gateway_volume_devices.files | length == 1",
-                "storage_gateway_spool_before.rc != 0",
-            ],
+    def test_the_spool_and_anchor_directories_are_made_closed_to_everyone_but_the_account(
+        self,
+    ) -> None:
+        made = next(
+            task
+            for task in tasks()
+            if task["name"] == "Make the directories the account owns, closed to everyone else"
         )
-        refusal = cast(
-            "dict[str, object]",
-            by_name["Refuse a host with more than one attached volume"]["ansible.builtin.assert"],
-        )
-        self.assertEqual(refusal["that"], ["storage_gateway_volume_devices.files | length <= 1"])
-        arguments = cast("dict[str, object]", mount["ansible.posix.mount"])
-        self.assertEqual(arguments["state"], "mounted")
-        self.assertIn("nofail", str(role_vars()["storage_gateway_volume_options"]))
-
-    def test_the_spool_and_anchor_are_made_only_once_the_volume_is_mounted(self) -> None:
-        names = [str(task["name"]) for task in tasks("_spool.yml")]
-        made = tasks("_spool.yml")[-1]
-        self.assertIn("storage_gateway_spool_mounted", cast("list[str]", made["when"]))
         arguments = cast("dict[str, object]", made["ansible.builtin.file"])
         self.assertEqual(arguments["mode"], "0700")
-        self.assertLess(
-            names.index("Mount the spool volume"),
-            names.index("Note whether the spool volume is mounted"),
-        )
+        loop = cast("list[str]", made["loop"])
+        for name in ("storage_gateway_spool_dir", "storage_gateway_anchor_dir"):
+            self.assertIn("{{ " + name + " }}", loop)
+
+    def test_the_role_has_no_volume_or_mount_task(self) -> None:
+        text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
+        self.assertNotIn("ansible.posix.mount", text)
+        self.assertFalse((ROLE / "tasks" / "_spool.yml").exists())
+        self.assertNotIn("volume", json.dumps(role_vars()).lower())
 
 
 class ProbeTest(unittest.TestCase):
@@ -710,11 +689,10 @@ class ProbeTest(unittest.TestCase):
             up=True,
             counts=probe.LogCounts(3, 1, 2),
             exposure=probe.Exposure(0, 0, 0),
-            spool_mounted=True,
         )
         names = re.findall(r"^# TYPE (\S+) gauge$", text, re.MULTILINE)
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), 7)
         self.assertTrue(all(name.startswith(probe.METRIC_PREFIX) for name in names))
         self.assertIn("branchleft_storage_gateway_probe_timestamp_seconds 1000", text)
         self.assertIn("branchleft_storage_gateway_up 1", text)
@@ -727,7 +705,6 @@ class ProbeTest(unittest.TestCase):
         used = set(re.findall(r"branchleft_storage_gateway_\w+", rules))
         text = probe.render_metrics(
             now=0, up=False, counts=probe.LogCounts(0, 0, 0), exposure=probe.Exposure(0, 0, 0),
-            spool_mounted=False,
         )  # fmt: skip
         written = set(re.findall(r"^# TYPE (\S+) gauge$", text, re.MULTILINE))
         self.assertTrue(used, "the rules read no gateway metric")
@@ -736,7 +713,7 @@ class ProbeTest(unittest.TestCase):
     def test_a_probe_pointed_at_a_public_address_refuses_to_run(self) -> None:
         arguments = [
             "--address", "8.8.8.8", "--port", "8443", "--unit", "x.service",
-            "--spool-dir", "/nonexistent", "--output", "/nonexistent/out.prom",
+            "--output", "/nonexistent/out.prom",
         ]  # fmt: skip
         with contextlib.redirect_stderr(io.StringIO()) as captured:
             code = probe.main(arguments)

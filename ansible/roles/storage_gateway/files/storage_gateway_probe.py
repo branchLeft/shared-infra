@@ -13,7 +13,6 @@ What it reports (all gauges):
 * ``public_addresses``: global addresses on the host. A private-only host has none.
 * ``outside_reachable``: 1 when a listener on the gateway's port is bound to anything but the
   private address, or the port answers on a global address of this host; 0 otherwise.
-* ``spool_mounted``: the spool directory is a mount point of its own.
 """
 
 from __future__ import annotations
@@ -187,7 +186,6 @@ def render_metrics(
     up: bool,
     counts: LogCounts,
     exposure: Exposure,
-    spool_mounted: bool,
 ) -> str:
     """Return the textfile body, with the exposition format's HELP and TYPE lines."""
     rows: list[tuple[str, str, int | float]] = [
@@ -213,11 +211,6 @@ def render_metrics(
             "outside_reachable",
             "1 when a gateway port listens beyond the private address or answers publicly.",
             exposure.outside_reachable,
-        ),
-        (
-            "spool_mounted",
-            "1 when the spool directory is a mount point of its own.",
-            int(spool_mounted),
         ),
     ]
     out: list[str] = []
@@ -276,18 +269,12 @@ def is_ready(address: str, port: int) -> bool:
         connection.close()
 
 
-def is_mount_point(path: Path) -> bool:
-    """Return True when the path is a directory that is a mount point."""
-    return path.is_dir() and os.path.ismount(path)
-
-
 def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     """Read the command line: the private address and the paths, never a value."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--address", required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--unit", required=True)
-    parser.add_argument("--spool-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--window-seconds", type=int, default=300)
     return parser.parse_args(argv)
@@ -332,7 +319,6 @@ def main(argv: Sequence[str]) -> int:
         up=is_ready(address, port),
         counts=count_log_lines(journal.splitlines()),
         exposure=exposure,
-        spool_mounted=is_mount_point(Path(arguments.spool_dir)),
     )
     write_atomically(Path(arguments.output), text)
     return 0

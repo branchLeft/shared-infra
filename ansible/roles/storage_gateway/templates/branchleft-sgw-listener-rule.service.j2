@@ -20,8 +20,8 @@ Type=oneshot
 RemainAfterExit=yes
 # Bounds the program's own retries (five attempts, each under the xtables lock wait).
 TimeoutStartSec=300
-ExecStart={{ storage_gateway_rule_program_dest }} --allow-source {{ storage_gateway_client_address }} --port {{ storage_gateway_port }}
-ExecReload={{ storage_gateway_rule_program_dest }} --allow-source {{ storage_gateway_client_address }} --port {{ storage_gateway_port }}
+ExecStart={{ storage_gateway_rule_program_dest }} --allow-source {{ storage_gateway_client_address }} --self-address {{ storage_gateway_private_address }} --port {{ storage_gateway_port }}
+ExecReload={{ storage_gateway_rule_program_dest }} --allow-source {{ storage_gateway_client_address }} --self-address {{ storage_gateway_private_address }} --port {{ storage_gateway_port }}
 
 [Install]
 WantedBy=multi-user.target

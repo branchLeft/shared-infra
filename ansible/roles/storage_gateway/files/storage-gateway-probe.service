@@ -9,7 +9,7 @@ ConditionPathExists=/etc/branchleft/storage-gateway/service.env
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/branchleft/storage-gateway/service.env
-ExecStart=/usr/bin/python3 -I /usr/local/lib/storage-gateway-probe/storage_gateway_probe.py --address ${STORAGE_GATEWAY_LISTEN_ADDRESS} --port 8443 --unit storage-gateway.service --spool-dir /var/lib/storage-gateway-spool --output /var/lib/branchleft/backup-worker-exporter/storage_gateway.prom
+ExecStart=/usr/bin/python3 -I /usr/local/lib/storage-gateway-probe/storage_gateway_probe.py --address ${STORAGE_GATEWAY_LISTEN_ADDRESS} --port 8443 --unit storage-gateway.service --output /var/lib/branchleft/backup-worker-exporter/storage_gateway.prom
 TimeoutStartSec=60
 NoNewPrivileges=yes
 ProtectSystem=strict

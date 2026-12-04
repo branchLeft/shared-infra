@@ -3645,13 +3645,12 @@ tests:
         alertname: StorageGatewayUpstreamDeadlineHit
         exp_alerts: []
 
-  # StorageGatewaySpoolDiskLow: 10% free fires, 50% free does not, and a spool that is not a
-  # mount point of its own fires whatever the free space says.
+  # StorageGatewaySpoolDiskLow: 10% free on the root filesystem fires, 50% free does not.
   - interval: 1m
     input_series:
-      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/var/lib/storage-gateway-spool"}'
+      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/"}'
         values: '10+0x10'
-      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/var/lib/storage-gateway-spool"}'
+      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/"}'
         values: '100+0x10'
     alert_rule_test:
       - eval_time: 4m
@@ -3666,37 +3665,20 @@ tests:
               host: gw-t1
               instance: 10.20.1.202:9100
               job: node
-              mountpoint: /var/lib/storage-gateway-spool
+              mountpoint: /
             exp_annotations:
-              summary: "The storage gateway's spool volume is under 15% free, or is not mounted."
-              description: 'The spool holds an upload body in flight, up to 8 slots of 5 GiB, which is 40 GiB of the 50 GB volume at the worst case. The gateway does not warn before the volume is full: each upload that needs a spool file then fails with a 503. A spool that is no longer its own mount point is the same alert, because the system disk is then what fills.'
+              summary: "The storage gateway host's disk is under 15% free."
+              description: "The gateway spools each upload body larger than a few MiB to the host's local disk, a CX23's 40 GB with no volume, up to 8 slots at the tenant's upload ceiling, which is 128 MiB by default (1 GiB at the default). The gateway does not warn before the disk is full: each upload that needs a spool file then fails with a 503, and the credential store shares the disk. A tenant ceiling raised above the default multiplies the spool by 8."
   - interval: 1m
     input_series:
-      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/var/lib/storage-gateway-spool"}'
+      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/"}'
         values: '50+0x10'
-      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/var/lib/storage-gateway-spool"}'
+      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/"}'
         values: '100+0x10'
     alert_rule_test:
       - eval_time: 8m
         alertname: StorageGatewaySpoolDiskLow
         exp_alerts: []
-  - interval: 1m
-    input_series:
-      - series: 'branchleft_storage_gateway_spool_mounted{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
-        values: '0+0x10'
-    alert_rule_test:
-      - eval_time: 6m
-        alertname: StorageGatewaySpoolDiskLow
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              expected_up: 'true'
-              host: gw-t1
-              instance: 10.20.1.202:9100
-              job: node
-            exp_annotations:
-              summary: "The storage gateway's spool volume is under 15% free, or is not mounted."
-              description: 'The spool holds an upload body in flight, up to 8 slots of 5 GiB, which is 40 GiB of the 50 GB volume at the worst case. The gateway does not warn before the volume is full: each upload that needs a spool file then fails with a 503. A spool that is no longer its own mount point is the same alert, because the system disk is then what fills.'
 
   # StorageGatewayReachableFromOutside: a listener beyond the private address, or any global
   # address on the host, fires after 2 minutes; the probe's zeros are silent. Sabotage: the port

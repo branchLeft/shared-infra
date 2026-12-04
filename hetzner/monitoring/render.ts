@@ -231,11 +231,11 @@ const SCANNER_SELECTOR = 'job="node", expected_up="true"';
  * collector (the role's probe writes them), so they carry that node target's labels. The host's
  * name is the one in `ansible/checks/host_roles/`, and `expected_up="true"` keeps every rule
  * silent until the host is in `MONITORED_NODE_HOSTS` and confirmed live; see
- * render.md#the-storage-gateway-rule-group. The spool volume is the role's constant.
+ * render.md#the-storage-gateway-rule-group. The spool is on the host's root filesystem: it has no volume.
  */
 const STORAGE_GATEWAY_HOST = 'gw-t1';
 const STORAGE_GATEWAY_SELECTOR = `job="node", expected_up="true", host="${STORAGE_GATEWAY_HOST}"`;
-const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/var/lib/storage-gateway-spool';
+const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
 
 export const NODE_EXPORTER_PORT = 9100;
 export const MYSQLD_EXPORTER_PORT = 9104;
@@ -1567,20 +1567,20 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '',
     '      - alert: StorageGatewaySpoolDiskLow',
     '        expr: >-',
-    `          (node_filesystem_avail_bytes{${STORAGE_GATEWAY_SELECTOR}, mountpoint="${STORAGE_GATEWAY_SPOOL_MOUNTPOINT}"}`,
-    `          / node_filesystem_size_bytes{${STORAGE_GATEWAY_SELECTOR}, mountpoint="${STORAGE_GATEWAY_SPOOL_MOUNTPOINT}"} < 0.15)`,
-    `          or branchleft_storage_gateway_spool_mounted{${STORAGE_GATEWAY_SELECTOR}} == 0`,
+    `          node_filesystem_avail_bytes{${STORAGE_GATEWAY_SELECTOR}, mountpoint="${STORAGE_GATEWAY_SPOOL_MOUNTPOINT}"}`,
+    `          / node_filesystem_size_bytes{${STORAGE_GATEWAY_SELECTOR}, mountpoint="${STORAGE_GATEWAY_SPOOL_MOUNTPOINT}"} < 0.15`,
     '        for: 5m',
     '        labels:',
     '          severity: critical',
     '        annotations:',
-    '          summary: "The storage gateway\'s spool volume is under 15% free, or is not mounted."',
+    '          summary: "The storage gateway host\'s disk is under 15% free."',
     '          description: >-',
-    '            The spool holds an upload body in flight, up to 8 slots of 5 GiB, which is 40 GiB',
-    '            of the 50 GB volume at the worst case. The gateway does not warn before',
-    '            the volume is full: each upload that needs a spool file then fails with a 503.',
-    '            A spool that is no longer its own mount point is the same alert, because the',
-    '            system disk is then what fills.',
+    "            The gateway spools each upload body larger than a few MiB to the host's local",
+    "            disk, a CX23's 40 GB with no volume, up to 8 slots at the tenant's upload",
+    '            ceiling, which is 128 MiB by default (1 GiB at the default). The gateway does',
+    '            not warn before the disk is full: each upload that needs a spool file then fails',
+    '            with a 503, and the credential store shares the disk. A tenant ceiling raised',
+    '            above the default multiplies the spool by 8.',
     '',
     '      - alert: StorageGatewayReachableFromOutside',
     '        expr: >-',

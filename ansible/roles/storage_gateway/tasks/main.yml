@@ -1,9 +1,9 @@
 ---
 # The role installs the storage gateway on its private host as a container unit. It makes the
-# account the gateway runs as, its directories, the spool volume's mount, the tenant port's input
-# rule, the two environment files of public values, the unit, and the probe with its timer. It
-# never writes the master secret, the upstream key or the TLS key: they are files the owner places,
-# and the role holds the unit off until all five are on the host and the spool is mounted.
+# account the gateway runs as, its directories (the spool among them, on the local disk), the
+# tenant port's input rule, the two environment files of public values, the unit, and the probe
+# with its timer. It never writes the master secret, the upstream key or the TLS key: they are
+# files the owner places, and the role holds the unit off until all five are on the host.
 #
 # It touches only its own paths (vars/main.yml). Which host may apply it is the owner's list
 # (checks/host_roles/, R9); an in-role host test would be no control, because under the pull
@@ -137,8 +137,7 @@
     storage_gateway_gid: "{{ getent_passwd[storage_gateway_account][2] if getent_passwd[storage_gateway_account] is not none else '' }}"
 
 # --- Directories. The configuration directory is root's and world-readable: it holds public text.
-# The keys and the state directory are the account's alone. The spool and the anchor are made by
-# the spool tasks, inside the volume, once it is mounted.
+# The keys, the state directory and, inside it, the spool and the anchor are the account's alone.
 - name: Make the configuration directory
   ansible.builtin.file:
     path: '{{ storage_gateway_config_dir }}'
@@ -157,11 +156,9 @@
   loop:
     - '{{ storage_gateway_keys_dir }}'
     - '{{ storage_gateway_state_dir }}'
+    - '{{ storage_gateway_spool_dir }}'
+    - '{{ storage_gateway_anchor_dir }}'
   when: storage_gateway_account_present
-
-# --- The spool volume: mounted when its device is there, and the spool and anchor made inside it.
-- name: Mount the spool volume and make the spool and the anchor
-  ansible.builtin.include_tasks: _spool.yml
 
 # --- The five files the owner places. The role reads their status and never their content: a
 # missing file keeps the gateway off, and a file that is there but wrongly owned, moded or linked
@@ -215,11 +212,10 @@
     - item.stat.exists
     - item.item in storage_gateway_secret_files
 
-# The gateway is meant to run only when the account exists, every file is there and the spool is a
-# mount point of its own. The unit's own condition checks the mount again at each start.
+# The gateway is meant to run only when the account exists and every file is there.
 - name: Note whether the gateway is meant to run
   ansible.builtin.set_fact:
-    storage_gateway_run: '{{ (storage_gateway_files_present | bool) and (storage_gateway_spool_mounted | bool) }}'
+    storage_gateway_run: '{{ storage_gateway_files_present | bool }}'
 
 # --- The tenant port's input rule, loaded before the unit that needs it is installed or started.
 - name: Install and load the tenant port's input rule
@@ -306,10 +302,10 @@
     get_attributes: false
   register: storage_gateway_unit_stat
 
-# The role owns this unit, so it converges it either way: on when every file is there and the spool
-# is mounted, off when any is missing. A fresh host in check mode has no unit file yet and is
+# The role owns this unit, so it converges it either way: on when every file is there, off when
+# any is missing. A fresh host in check mode has no unit file yet and is
 # skipped.
-- name: Hold the gateway to the state its files and spool ask for
+- name: Hold the gateway to the state its files ask for
   ansible.builtin.systemd_service:
     name: '{{ storage_gateway_unit }}'
     enabled: '{{ storage_gateway_run | bool }}'

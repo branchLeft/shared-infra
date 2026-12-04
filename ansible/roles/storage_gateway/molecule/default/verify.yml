@@ -150,7 +150,7 @@
       vars:
         expected_rules:
           - '-A INPUT -j {{ scenario_rule_chain }}'
-          - '-A {{ scenario_rule_chain }} -i lo -p tcp -m tcp --dport 8443 -j ACCEPT'
+          - '-A {{ scenario_rule_chain }} -s {{ scenario_private_address }}/32 -i lo -p tcp -m tcp --dport 8443 -j ACCEPT'
           - '-A {{ scenario_rule_chain }} -s {{ scenario_client_address }}/32 -p tcp -m tcp --dport 8443 -j ACCEPT'
           - '-A {{ scenario_rule_chain }} -p tcp -m tcp --dport 8443 -j DROP'
       ansible.builtin.assert:
