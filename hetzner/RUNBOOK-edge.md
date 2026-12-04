@@ -591,29 +591,11 @@ first" above; re-set it first if you are entering this section independently:
 ssh -i ~/.ssh/id_ed25519_hetzner root@"$EDGE1_IPV4" \
   'docker exec $(docker ps -q --filter label=com.docker.compose.project=edge --filter label=com.docker.compose.service=caddy) \
      sh -c "cat /var/log/caddy/access.log"' |
-python3 -c '
-import sys, json, collections, ipaddress
-buckets = collections.Counter()
-bridge = ipaddress.ip_network("172.16.0.0/12")
-for line in sys.stdin:
-    try: e = json.loads(line)
-    except ValueError: continue
-    ip = e.get("request", {}).get("remote_ip")
-    ts = e.get("ts")
-    if ip and ts: buckets[(ip, int(ts // 60))] += 1
-counts = sorted(buckets.values())
-n = len(counts)
-def in_bridge(ip):
-    try: return ipaddress.ip_address(ip) in bridge
-    except ValueError: return False
-bridged = sum(1 for (ip, _minute) in buckets if in_bridge(ip))
-print("IP-minutes observed:", n)
-print("IP-minutes keyed on 172.16.0.0/12:", bridged, f"({100 * bridged / n:.1f}%)" if n else "")
-for pct in (50, 90, 99, 99.9):
-    print(f"p{pct}:", counts[min(n - 1, int(n * pct / 100))] if n else 0)
-print("max:", counts[-1] if counts else 0)
-'
+python3 hetzner/edge/caddy_ratelimit_distribution.py
 ```
+
+Run the last command from the root of a checkout of `branchLeft/shared-infra` on
+`main`; it reads the log on stdin and prints no client addresses.
 
 Check the window the log actually covers before trusting the figures — it
 rotates. **Go** means p99.9 sits well below 200 per IP-minute and no material
