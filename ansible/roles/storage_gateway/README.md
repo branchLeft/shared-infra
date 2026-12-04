@@ -173,8 +173,7 @@ They hold the unit to the host network and no publish, and show the check able t
 could be loosened; hold both environment files to the gateway's own setting names and to paths and
 public values; hold the inputs' shapes; hold the order of refusal before change; check the rule
 program against a fake netfilter; and run the probe's functions: the sockets, the addresses, the log
-counts, the textfile, and the red-then-green of an opened port. Two checks that read the Pulumi
-declaration of the host skip until that declaration is on the branch.
+counts, the textfile, and the red-then-green of an opened port.
 
 The Molecule scenario applies the role with the five files missing (the gateway must be off), places
 five made-up files as the owner would, applies it again, and checks owners, modes, the environment

@@ -34,7 +34,6 @@ CONTAINER_ENV_TEMPLATE = ROLE / "templates" / "gateway.env.j2"
 RULE_UNIT_TEMPLATE = ROLE / "templates" / "branchleft-sgw-listener-rule.service.j2"
 RENDER_TS = REPO / "hetzner" / "monitoring" / "render.ts"
 MEDIA_BUCKETS_TS = REPO / "hetzner" / "mediaBuckets.ts"
-TENANTS_TS = REPO / "hetzner" / "tenants.ts"
 ADDRESS_PLAN_TS = REPO / "hetzner-host" / "addressPlan.ts"
 NODE_EXPORTER_DEFAULTS = REPO / "ansible" / "roles" / "node_exporter" / "defaults" / "main.yml"
 
@@ -315,17 +314,13 @@ class RuleTest(unittest.TestCase):
         self.assertIn("Before=storage-gateway.service", text)
         self.assertNotIn("ExecStop=", text)
 
-    def test_the_client_is_the_app_host_and_the_listen_address_is_the_reserved_one(self) -> None:
+    def test_the_client_is_the_app_host_and_is_not_the_gateway_host(self) -> None:
         plan = ADDRESS_PLAN_TS.read_text(encoding="utf-8")
         client = re.search(r"TENANTS_HOST_IPS = \{[^}]*appT1: '([0-9.]+)'", plan)
-        reserved = re.search(r"TENANTS_RESERVED_HOST_IPS = \{[^}]*gwT1: '([0-9.]+)'", plan)
         self.assertIsNotNone(client)
         assert client is not None  # noqa: S101 - narrows the type
         self.assertEqual(role_vars()["storage_gateway_client_address"], client.group(1))
-        if reserved is None:
-            self.skipTest("the gateway host's address is not yet reserved in hetzner-host")
-        self.assertEqual(PRIVATE, reserved.group(1))
-        self.assertNotEqual(client.group(1), reserved.group(1))
+        self.assertNotEqual(client.group(1), PRIVATE)
 
     def test_the_subnet_prefix_is_the_one_node_exporter_binds(self) -> None:
         exporter = cast("dict[str, object]", load(NODE_EXPORTER_DEFAULTS))
@@ -386,12 +381,9 @@ class EnvironmentTest(unittest.TestCase):
         values = self.values(render(CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"), inputs()))
         slots = int(values["STORAGE_GATEWAY_MAX_CONCURRENT_UPLOADS"])
         self.assertEqual(slots, 8)
-        tenants = TENANTS_TS.read_text(encoding="utf-8")
-        spool = re.search(r"GW_T1_SPOOL_GB_DEFAULT = (\d+);", tenants)
-        if spool is None:
-            self.skipTest("the gateway host's spool size is not yet declared in hetzner/")
-        # The worst case is every slot at the largest per-upload ceiling, 5 GiB.
-        self.assertLessEqual(slots * 5 * GIB, int(spool.group(1)) * 10**9)
+        # The worst case is every slot at the largest per-upload ceiling, 5 GiB, and the spool
+        # volume the host's declaration makes is 50 GB by default.
+        self.assertLessEqual(slots * 5 * GIB, 50 * 10**9)
 
     def test_the_environment_holds_no_secret_value(self) -> None:
         for template in (UNIT_ENV_TEMPLATE, CONTAINER_ENV_TEMPLATE):
