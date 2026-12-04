@@ -100,8 +100,10 @@ in `demo1_build`, so a caller's play or inventory variables cannot point the rol
 
 It also removes any other file or directory under `/root/export-bundler/dist`. With the route on, it adds the files
 under "The export route". No service, port, package or unit of its own: it reloads the host's `ssh` service when
-the account's sshd settings change. The five files listed in `export_bundler_release_files_hidden` (`vars/main.yml`) are copied with their diff
-hidden (ANS-16); the other files show theirs in the plan.
+the account's sshd settings change. The pinned files are vendored, built output, and are all copied with their diff
+hidden (ANS-16): the plan shows each by its size and sha256, the pin an approver can check, in place of its diff.
+Shown whole, a rewrite of them would take a plan over the cap a host's plan is held to
+(`checks/test_plan_output_size.py`).
 
 ## Check mode
 
