@@ -18,14 +18,15 @@
 #     port 443 internally, there is no published mapping for it to reach
 #     the host network on.
 #
-# Both `image:` lines pin by digest, not tag. Upgrading the shim means
-# replacing its digest here and re-running 63-deploy-mailgun-shim.sh (see the
+# Both `image:` lines pin as name:tag@sha256 (CON-3). The digest is what runs and what the
+# parsers select by; the tag names the same image for a reader. Upgrading the shim means
+# replacing both here and re-running 63-deploy-mailgun-shim.sh (see the
 # RUNBOOK's shim section); the deploy script refuses to run if an `image:`
 # line's digest ever reads as a placeholder. (The guard is scoped to `image:`
 # lines specifically so explanatory comments can never be mistaken for one.)
 services:
   mailgun-shim:
-    image: ghcr.io/branchleft/mailgun-shim@sha256:37c60999cd3bad612f5f1d4947ddf88716e138b17ddf9dd29a23964b88b7c21d
+    image: ghcr.io/branchleft/mailgun-shim:ddaeb39a85fdb8dda6331ba5f49a4d75de30285b@sha256:37c60999cd3bad612f5f1d4947ddf88716e138b17ddf9dd29a23964b88b7c21d
     container_name: mailgun-shim
     restart: unless-stopped
     env_file: /etc/mailgun-shim/env

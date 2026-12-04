@@ -32,7 +32,9 @@ DIGEST_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
 # The one shim `image:` line of the compose file. A tag pin, a placeholder digest or a second
 # shim line does not match exactly once, and is refused.
 IMAGE_LINE = re.compile(
-    r"^\s*image:\s*ghcr\.io/branchleft/mailgun-shim@(sha256:[0-9a-f]{64})\s*$", re.MULTILINE
+    r"^\s*image:\s*ghcr\.io/branchleft/mailgun-shim"
+    r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@(sha256:[0-9a-f]{64})\s*$",
+    re.MULTILINE,
 )
 
 

@@ -245,6 +245,14 @@ class ContractTableTests(unittest.TestCase):
         contract = contract_for_compose(compose_text, real_table())
         self.assertEqual(SMTP_LABEL, contract["secret_label"])
 
+    def test_a_name_tag_and_digest_pin_selects_the_same_contract(self):
+        text = (
+            "services:\n  mailgun-shim:\n    image: ghcr.io/branchleft/mailgun-shim:"
+            "ddaeb39a85fdb8dda6331ba5f49a4d75de30285b@sha256:"
+            "37c60999cd3bad612f5f1d4947ddf88716e138b17ddf9dd29a23964b88b7c21d\n"
+        )
+        self.assertEqual(SMTP_LABEL, contract_for_compose(text, real_table())["secret_label"])
+
     def test_a_malformed_table_is_refused(self):
         good = real_table()
         bad_tables = {
