@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""Fetches Microsoft SNDS's per-IP reputation data and writes it as a
-node_exporter textfile-collector file, so Prometheus picks up complaint rate
-and reputation status the same way it picks up every other host metric on
-`edge1` -- through the `node` scrape target this stack already has, with no
-new scrape job.
+"""Writes Microsoft SNDS per-IP reputation as a node_exporter textfile.
 
-Narrative, usage notes and rationale: see `collect_snds_metrics.md` next to this file.
+Prometheus reads it through the existing `node` scrape target. Narrative: see collect_snds_metrics.md.
 """
 
 from __future__ import annotations
@@ -31,11 +27,8 @@ LINK_STATE_FILENAME = "snds-link-state.json"
 
 VALID_STATUSES = frozenset({"green", "yellow", "red"})
 
-# Rows use this to mean "SNDS did not compute a rate", historically because
-# volume was too low for one to be meaningful. Mapped to "no series" rather
-# than to a rate of 0.0 -- a computed zero and "not enough data to compute
-# anything" are different claims, and collapsing them would let this collector
-# assert a clean reputation on data that never said that.
+# SNDS's "no rate computed" markers. Mapped to no series, never to 0.0: a computed
+# zero and "not enough data" are different claims.
 NO_RATE_TOKENS = frozenset({"", "none", "n/a", "-"})
 
 REDACTED = "<redacted-snds-url>"
@@ -50,20 +43,9 @@ class IpReputation:
 
 
 def redact(message: str, url: str) -> str:
-    """Strips a data URL, and its access key alone, out of text bound for a
-    log.
+    """Strips the data URL and its access key out of text bound for a log.
 
-    Every failure path here interpolates an exception whose text this module
-    does not control -- `URLError` wraps arbitrary OS errors, and a redirect
-    or a proxy can put the request URL into one. The URL carries the access
-    key in its query string, so a single un-redacted error line would put a
-    live credential into the systemd journal, where it persists and is read
-    by anyone diagnosing exactly this failure.
-
-    Both the whole URL and each query-parameter value are replaced, because
-    the two leak independently: an error naming the full URL is caught by the
-    first, and one quoting only the key (`?key=...` echoed back in a
-    portal-side message) by the second.
+    Both the whole URL and each query-parameter value are replaced: they leak independently.
     """
     if not url:
         return message
@@ -73,11 +55,8 @@ def redact(message: str, url: str) -> str:
     except ValueError:
         return out
 
-    # Both the decoded and the raw form of every parameter value. `parse_qsl`
-    # percent-decodes, so it alone produces a needle that never matches a
-    # server or proxy echoing the request line back verbatim -- and a key
-    # containing any of `/+=`, which a base64-shaped one usually does, is
-    # exactly the case that reaches a log in its encoded form.
+    # Both decoded and raw parameter values: a proxy echoing the request line
+    # back carries the raw (percent-encoded) form.
     candidates: list[str] = []
     for _name, value in urllib.parse.parse_qsl(query, keep_blank_values=False):
         candidates.append(value)
@@ -85,9 +64,7 @@ def redact(message: str, url: str) -> str:
         _, _, raw_value = raw_pair.partition("=")
         candidates.append(raw_value)
 
-    # A short value cannot be an access key and may well be a literal
-    # substring of ordinary prose ("data", "1"), so replacing it would
-    # corrupt the message without protecting anything.
+    # Short values are prose, not keys: replacing them would corrupt the message.
     for value in sorted(set(candidates), key=len, reverse=True):
         if len(value) >= 8:
             out = out.replace(value, REDACTED)
@@ -95,22 +72,15 @@ def redact(message: str, url: str) -> str:
 
 
 def _parse_complaint_rate(raw: str) -> float | None:
-    """`None`/blank means "not enough volume to compute one" -- see
-    `NO_RATE_TOKENS`. A trailing `%` is a percentage; anything else is
-    already a fraction. Unparseable text is treated the same as absent
-    rather than raising, because one malformed field must not cost the rest
-    of the line's otherwise-good data (status, volume) -- see
-    `parse_snds_response`'s per-line isolation.
+    """Blank means no computable rate (see NO_RATE_TOKENS). Unparseable text is absent, not an error.
+
+    A trailing `%` is a percentage. One bad field must not drop the rest of the line.
     """
     token = raw.strip()
     if token.lower() in NO_RATE_TOKENS:
         return None
-    # SNDS reports "< 0.1%" for a healthy IP -- its most common value, and one
-    # float() cannot parse. Mapping it to None would put every clean IP in the
-    # "no rate computed" bucket, which is the opposite of what SNDS said: it
-    # computed a rate and reported it as below a bound. The bound itself is
-    # the value, which keeps the series present and leaves
-    # SNDSComplaintRateHigh's own `> 0.001` comparison to decide.
+    # SNDS reports "< 0.1%" for a healthy IP. Keep the bound as the value so the
+    # series stays present; the alert's own comparison decides.
     if token.startswith(("<", ">")):
         token = token[1:].strip()
     try:
@@ -134,14 +104,7 @@ def _parse_volume(raw: str) -> int | None:
 def _looks_like_a_header(first_field: str) -> bool:
     """Whether the feed's first row names its columns rather than carrying data.
 
-    Matched by shape rather than against a list of spellings. A fixed list
-    (`ip address`, `ip`) fails open in the direction that matters: a header
-    spelled `ip_address` or `Sending IP` is counted as a data line, skipped
-    for not being an address, and on a day with no other rows that makes
-    `every_line_was_skipped` true -- a schema alarm raised by a quiet day.
-    A first field that is not an address but reads as a column name is a
-    header whatever Microsoft calls it.
-    """
+    Matched by shape, not spelling: a non-address first field that reads as a column name is a header."""
     token = first_field.strip()
     if not token:
         return False
@@ -156,11 +119,7 @@ def _looks_like_a_header(first_field: str) -> bool:
 class ParsedFeed:
     """What a parse found, including what it threw away.
 
-    The discard count is the load-bearing part. `records` alone cannot
-    distinguish a day on which SNDS reported nothing from a response whose
-    every row failed validation, and those are opposite claims: the first is
-    a quiet day, the second is a feed this parser no longer understands.
-    Collapsing them is what lets a schema change read as a clean reputation.
+    The discard count separates a quiet day from a feed this parser no longer understands.
     """
 
     records: list[IpReputation]
@@ -173,18 +132,10 @@ class ParsedFeed:
 
     @property
     def yielded_nothing_the_alerts_can_read(self) -> bool:
-        """Records parsed, but not one carries a status or a rate.
+        """Records parsed, but no record carries a status or a rate.
 
-        `every_line_was_skipped` only catches a reorder that displaces the IP
-        out of field 0. The reorder that actually happens does not: SNDS's
-        automated-access CSV carries activity timestamps and command counts
-        between the address and the filter result, so every row still starts
-        with a valid IP, every row parses, and the two columns the alerts
-        read come back empty -- with a command count landing in
-        `snds_message_volume`, which also satisfies (and so disables)
-        SNDSComplaintRateHigh's `unless on(ip) snds_message_volume` fallback.
-        Zero records is not this case: no rows at all is a quiet day.
-        """
+        Catches a column reorder that keeps each IP in field 0 but leaves the alert columns empty.
+        Zero records is not this case: no rows at all is a quiet day."""
         return bool(self.records) and not any(
             r.status is not None or r.complaint_rate is not None for r in self.records
         )
@@ -193,25 +144,8 @@ class ParsedFeed:
 def parse_snds_feed(text: str) -> ParsedFeed:
     """Parses SNDS's per-IP status feed into validated records.
 
-    Deliberately defensive rather than schema-strict: Microsoft's 2026
-    migration moved this from a documented key-based `data.txt` download to
-    an automated-access CSV whose columns are documented only by example, so
-    the parser tolerates an optional header row, ragged field counts, and
-    per-line failures rather than assuming today's observed shape is a
-    contract. A line that fails validation is skipped and reported to
-    stderr, not fatal to the run -- one bad row (a truncated line, a non-IP
-    first field) must not blank out every IP's data for the day.
-
-    Tolerating every line is a different matter, which is why the counts
-    come back with the records: if Microsoft reorders the columns so that
-    the first field is no longer an address, every row is skipped
-    individually and this returns zero records without a single fatal error.
-    The caller needs to be able to tell that from an empty feed.
-
-    Column order, when present: IP address, filter-result status
-    (green/yellow/red), complaint rate, message volume. The last two are
-    optional -- a two-column line still yields a status-only record.
-    """
+    Tolerant of an optional header, ragged fields and per-line failures; bad lines go to stderr.
+    The counts come back with the records so an all-skipped feed is not read as empty."""
     records: list[IpReputation] = []
     data_lines = 0
     skipped_lines = 0
@@ -257,13 +191,7 @@ def parse_snds_response(text: str) -> list[IpReputation]:
 
 
 def render_prometheus_text(records: list[IpReputation]) -> str:
-    """Pure formatting -- the textfile-collector exposition format node_exporter
-    reads. IPs and statuses are both validated in `parse_snds_response` before
-    they ever reach a label value here (a fixed status enum, an
-    `ipaddress`-round-tripped address), so no escaping is needed for either;
-    an unvalidated value in either position could otherwise break the
-    exposition format or inject an extra line.
-    """
+    """Formats the node_exporter textfile. IPs and statuses arrive validated, so no escaping is needed."""
     lines = [
         "# HELP snds_complaint_rate Microsoft SNDS complaint rate for the sending IP, from its last daily snapshot (fraction 0-1). Absent when SNDS reported no computed rate.",
         "# TYPE snds_complaint_rate gauge",
@@ -298,15 +226,9 @@ def render_health_text(
     last_success: float | None = None,
     data_available: bool | None = None,
 ) -> str:
-    """The half of the output that is written even when everything else
-    failed. Kept separate from `render_prometheus_text` because the two have
-    opposite write rules: reputation values are preserved across a failure,
-    health values are rewritten by it.
+    """Health values, written even when the run failed (reputation values are not).
 
-    `snds_access_link_first_seen_timestamp_seconds` is what makes the 30-day
-    expiry a scheduled chore instead of an outage: an alert on its age fires
-    days before Microsoft starts answering 404, whereas every other signal
-    here can only report the outage after it has already begun.
+    The link-age gauge turns the 30-day expiry into a scheduled alert, not an outage.
     """
     lines = [
         "# HELP snds_collector_last_attempt_timestamp_seconds Unix time this collector last ran, whether or not the run succeeded.",
@@ -345,25 +267,8 @@ def render_health_text(
 def read_link_state(state_path: pathlib.Path, url: str, now: float) -> tuple[float | None, float | None]:
     """When the URL currently in `SNDS_DATA_URL` was first seen here.
 
-    Microsoft dates the 30-day expiry from when the link was generated and
-    exposes that date nowhere in the response, so the age has to be observed
-    rather than read. Deriving it from a rotation timestamp an operator
-    maintains by hand was rejected: the failure mode is an operator who
-    pastes a new URL and forgets the date, leaving an expiry alert quietly
-    asserting a freshness that is not true. First-seen is observed from the
-    URL itself and cannot drift from it.
-
-    The state file stores a SHA-256 of the URL, never the URL: this file sits
-    beside a world-readable textfile output, and the URL is a credential.
-    Hash equality is all that is needed to answer "is this the same link as
-    last time".
-
-    An unreadable or malformed state file is treated as a first sighting:
-    the age restarts at zero, so an expiry alert is late rather than falsely
-    early, and a stale link that outlives the miscount is still caught by the
-    404 handling and by `snds_collector_last_run_success`. A state file that
-    cannot be WRITTEN is a different matter and returns `None` -- see below.
-    """
+    The state file stores a SHA-256 of the URL, never the URL, since the URL is a credential.
+    An unreadable state file counts as a first sighting: the age restarts, so the alert is late, not early."""
     digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
     last_success: float | None = None
     try:
@@ -393,47 +298,27 @@ def read_link_state(state_path: pathlib.Path, url: str, now: float) -> tuple[flo
             f"collect_snds_metrics: could not record the access link's first-seen time: {exc}",
             file=sys.stderr,
         )
-        # Not merely "the age restarts at zero". A write that keeps failing
-        # restarts it on EVERY run, so the age never reaches 25 days and
-        # SNDSAccessLinkExpiringSoon -- the only alert here that fires before
-        # an outage rather than after one -- can never fire at all. A stderr
-        # line nobody reads is not a signal, so the failure is published.
+        # A write that keeps failing restarts the age on every run, so the expiry
+        # alert can never fire. The failure is published, not only logged.
         return None, last_success
     return now, last_success
 
 
 class UnexpectedResponseShapeError(RuntimeError):
-    """Raised when SNDS answers HTTP 200 with a body that is not the
-    plain-text/CSV feed this collector parses -- a login page, a consent
-    screen, or a portal-side error rendered as HTML. `urlopen` raises
-    `HTTPError` on 4xx/5xx, but a 200 status says nothing about payload
-    shape: an HTML body parsed line-by-line as CSV yields zero records, not
-    an error, so the caller cannot tell "no data today" from "wrong page"
-    without this check. Raising here -- rather than letting the caller
-    discover an empty record list downstream -- lets `main` treat this
-    exactly like a fetch failure: no textfile write, no advanced timestamp.
+    """Raised when SNDS answers HTTP 200 with a non-CSV body, such as an HTML login page.
+
+    Raised so `main` treats it as a fetch failure: no textfile write, no advanced timestamp.
     """
 
 
 class MalformedDataUrlError(RuntimeError):
-    """The configured URL is not a fetchable http(s) URL at all.
-
-    Separate from `AccessLinkRejectedError`, which is the server's verdict on
-    a well-formed URL: this one never leaves the host, so no status code
-    exists to report and the remedy is a re-paste rather than a rotation.
-    """
+    """The configured URL is not a fetchable http(s) URL. Its remedy is a re-paste."""
 
 
 def record_successful_run(state_path: pathlib.Path, at: float) -> None:
-    """Stamps the last successful run into the state file.
+    """Stamps the last successful run into the state file, not the reputation textfile.
 
-    Lives here rather than in the reputation textfile because it is a fact
-    about the COLLECTOR, not about reputation, and the two have opposite
-    persistence rules. Kept in the reputation file it could only be written
-    when there were reputation rows to write -- so on a sender SNDS publishes
-    nothing for, the timestamp would never exist, `SNDSCollectorStale`'s
-    `absent(...)` branch would fire for ever, and the alert would be
-    reporting an empty feed rather than a broken one.
+    A sender with no rows would otherwise never get the timestamp, and the stale alert would fire.
     """
     try:
         blob = json.loads(state_path.read_text())
@@ -456,32 +341,14 @@ def record_successful_run(state_path: pathlib.Path, at: float) -> None:
 
 
 class NoDataAvailableError(RuntimeError):
-    """SNDS answered 404: it has nothing to report.
+    """SNDS answered 404: nothing to report, or an expired link. A normal outcome, not a failure.
 
-    Microsoft overloads this code across "no data for the requested day" and
-    "expired or non-existent access key", and says so in its own status
-    table, so the response alone cannot tell them apart. This collector
-    resolves that with information Microsoft does not have: how long it has
-    known the current URL. A 404 on a link first seen days ago is a quiet
-    feed; a link nearing its 30-day expiry is caught five days earlier by
-    `SNDSAccessLinkExpiringSoon`, before a 404 could be mistaken for quiet.
-
-    Treated as a normal, non-failing outcome for that reason. SNDS publishes
-    nothing for an IP below roughly a hundred messages a day, so on a small
-    sender this is the STEADY STATE, not an incident -- and a collector that
-    paged about it would page for ever while nothing was wrong. Not
-    hypothetical: on 2026-09-17 the portal reported "no reports found" for
-    every date in the preceding month for this estate's only registered IP,
-    and every automated-access URL answered 404.
+    The link's age tells the two apart; a link near expiry is caught by SNDSAccessLinkExpiringSoon.
     """
 
 
 class AccessLinkRejectedError(RuntimeError):
-    """Raised for a 400: SNDS rejected the access key as malformed.
-
-    A real fault, unlike the 404 above, and cleared by re-pasting the URL
-    rather than by waiting.
-    """
+    """Raised for a 400: SNDS rejected the access key as malformed. Fixed by re-pasting the URL."""
 
 
 _UNEXPECTED_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
@@ -499,35 +366,16 @@ _ACCESS_KEY_STATUS_CODES = {
 
 
 def _looks_like_markup(text: str) -> bool:
-    """A body-shape fallback for when `Content-Type` is missing, wrong, or
-    stripped by a proxy in front of the real response -- SNDS's HTML failure
-    pages open with a doctype or an `<html>` tag, which its CSV feed never
-    does. This runs in addition to, not instead of, the `Content-Type`
-    check: a header is the cheaper and more precise signal when the server
-    sets it correctly, but a shape check on the actual bytes is what still
-    catches the case where it doesn't.
-    """
+    """Fallback to the Content-Type check: sniffs for an HTML doctype or tag, which the CSV never has."""
     stripped = text.lstrip()
     return stripped[:15].lower().startswith(("<!doctype html", "<html"))
 
 
 def fetch_snds_data(url: str, timeout: float = REQUEST_TIMEOUT_SECONDS) -> str:
-    """The only network call in this module, kept separate from parsing so the
-    parser (the security-sensitive half -- untrusted response text) is
-    testable with no network at all.
-
-    The URL carries its own access key; there is no header to set. Validates
-    the response's shape before returning it: an HTTP 200 with an HTML body
-    (`_UNEXPECTED_CONTENT_TYPES`, `_looks_like_markup`) is not a successful
-    fetch of the feed this collector expects, even though `urlopen` raises
-    nothing for it. See `UnexpectedResponseShapeError`.
+    """The only network call in this module. The URL carries its own access key.
+    An HTTP 200 with an HTML body is not the feed: see UnexpectedResponseShapeError.
     """
-    # Checked before `Request()` rather than after, because `Request()` itself
-    # raises ValueError on a URL with no usable scheme -- outside any handler
-    # that knows the URL is a credential, and carrying the whole URL in the
-    # exception text. A truncated paste into monitoring.env is the anticipated
-    # operator error here (see the 400 message below), and the subset of it
-    # that never reaches the server must not be the one path that logs the key.
+    # Checked before Request(), which would put the whole URL (a credential) in its error text.
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme not in ("http", "https"):
         raise MalformedDataUrlError(
@@ -542,12 +390,7 @@ def fetch_snds_data(url: str, timeout: float = REQUEST_TIMEOUT_SECONDS) -> str:
             content_type = response.headers.get_content_type()
             body = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
-        # `exc.msg` is the server's own reason phrase -- text this collector
-        # does not control, reaching a log line that also has to stay free of
-        # the access key. Redacted rather than trusted, and the exception is
-        # never interpolated whole: `HTTPError` carries the full request URL
-        # on `.url`, and `from None` keeps a chained traceback from printing
-        # it even though `str(exc)` alone would not.
+        # `exc.msg` is server text: redact it, and `from None` keeps the request URL out of a traceback.
         detail = redact(str(exc.msg), url)
         if exc.code == 404:
             raise NoDataAvailableError(
@@ -575,12 +418,7 @@ def fetch_snds_data(url: str, timeout: float = REQUEST_TIMEOUT_SECONDS) -> str:
 
 
 def write_textfile_atomically(path: pathlib.Path, content: str) -> None:
-    """`node_exporter --collector.textfile.directory` polls this directory and
-    reads whatever file it finds -- a write that is not atomic can be read
-    mid-write as a truncated or malformed scrape. Writing to a sibling
-    temporary file and renaming into place is atomic on the same filesystem
-    (`os.replace`), matching the recommended pattern for this collector.
-    """
+    """Writes via a sibling temp file and os.replace, so node_exporter never reads a partial file."""
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     tmp_path.write_text(content)
     # Not a secret -- explicit 0644 rather than trusting root's umask, since
@@ -601,11 +439,7 @@ class RunOutcome:
 
 
 def _publish_health(output_dir: pathlib.Path, now: float, outcome: RunOutcome) -> None:
-    """Health is best-effort by design: a collector that cannot write its own
-    health file must not therefore fail a run that otherwise fetched real
-    data. The write failure goes to the journal, and the absent gauge is
-    itself caught by `SNDSCollectorStale`'s `absent(...)` branch.
-    """
+    """Best-effort: a failure to write health must not fail a run that fetched real data."""
     try:
         output_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
         write_textfile_atomically(
@@ -623,12 +457,7 @@ def _publish_health(output_dir: pathlib.Path, now: float, outcome: RunOutcome) -
 
 
 def _collect(output_dir: pathlib.Path, now: float) -> RunOutcome:
-    """One run's real work.
-
-    Split from `main` so that `main` can publish health for *every* way this
-    can end, including the ways it can raise. Anything raised here reaches
-    `main`'s own handler with the URL still in scope to redact against.
-    """
+    """One run's real work. Split from `main` so every exit path, including a raise, publishes health."""
     state_path = output_dir / LINK_STATE_FILENAME
     url = os.environ.get("SNDS_DATA_URL")
     if not url:
@@ -673,13 +502,8 @@ def _collect(output_dir: pathlib.Path, now: float) -> RunOutcome:
 
     feed = parse_snds_feed(raw)
 
-    # A response whose every row failed validation is not a quiet day, and
-    # writing it out would replace real reputation values with an empty file
-    # that reads exactly like "no complaints on record". The most likely cause
-    # is Microsoft changing the feed's column order, which this parser cannot
-    # detect any other way: each row is skipped individually and nothing
-    # raises. A genuinely empty feed (no data lines at all) is still a
-    # success, because a quiet day must not page.
+    # All rows skipped is not a quiet day: writing it would blank real values. Likely a column-order change.
+    # A genuinely empty feed (no data lines) still succeeds.
     if feed.every_line_was_skipped:
         print(
             "collect_snds_metrics: every one of the "
@@ -732,17 +556,8 @@ def main(argv: list[str]) -> int:
     try:
         outcome = _collect(output_dir, now)
     except Exception as exc:
-        # Broad, and deliberately not re-raising. Two things must
-        # hold however this run dies: the access key must not reach the
-        # journal, and `snds_collector_last_run_success` must not be left at
-        # whatever the last good run wrote. A gauge frozen at 1 by a crash is
-        # worse than no gauge -- it actively asserts health, and every alert
-        # in the group reads it. An unredacted traceback is suppressed for the
-        # same reason: the URL is a credential and a traceback can carry it.
-        # `Exception`, not `BaseException`: swallowing KeyboardInterrupt and
-        # SystemExit would turn an operator's Ctrl-C into a written
-        # "last run failed", and no test distinguished the two -- narrowing
-        # from BaseException to Exception left all of them green.
+        # Broad and non-re-raising: the access key must stay out of the journal, and the
+        # success gauge must not be left at a stale 1. Exception, not BaseException, so Ctrl-C still stops the run.
         print(
             "collect_snds_metrics: run failed with an unexpected "
             f"{type(exc).__name__}: "

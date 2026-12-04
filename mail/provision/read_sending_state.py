@@ -1,11 +1,6 @@
 #!/usr/bin/python3 -I
-"""Reports the sending state on Stalwart. Read-only: sends only `/get` methods.
-
-    python3 -I - < read_sending_state.py      (on mx1, as root; takes no arguments)
-
-Prints sorted `domain`, `dkim`, `mailbox` lines, then the postmaster, abuse
-and complaints role-address summaries. Never prints a credential, a private
-key, a public key or any other field. See read_sending_state.md.
+"""Reports the sending state on Stalwart. Read-only.
+See read_sending_state.comments.md, block 1.
 """
 
 from __future__ import annotations

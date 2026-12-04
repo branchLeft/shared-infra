@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for 20-install-docker.sh signing-key verification.
 
-Real-GnuPG rows use Docker's public key (a fixture) and a throwaway key; stub
-GnuPG rows feed a chosen colon listing. System commands are logging stubs.
-The positive row is judged by what the script writes, not its exit code:
-macOS has no /etc/os-release, read after the keyring step.
+See test_20_install_docker.comments.md, block 1.
 """
 
 import os
@@ -29,17 +26,14 @@ while [[ $# -gt 0 ]]; do
         *) shift ;;
     esac
 done
-cp "$FAKE_KEY_PATH" "$out"
-"""
+cp "$FAKE_KEY_PATH" "$out"\n"""
 
 LOGGING_STUB = """#!/usr/bin/env bash
 echo "$(basename "$0") $*" >> "$FAKE_CALL_LOG"
-exit 0
-"""
+exit 0\n"""
 
 STUB_GPG = """#!/usr/bin/env bash
-printf '%s\\n' "$FAKE_GPG_LISTING"
-"""
+printf '%s\\n' "$FAKE_GPG_LISTING"\n"""
 
 
 def _stub(path, body):

@@ -1,22 +1,6 @@
 """Replays Ghost admin traffic and admin probes against the edge's own CrowdSec.
 
-What it proves: a person using our own Ghost admin is not banned, and a probe
-still is. It starts the `crowdsec` service of `stack/compose.yml` exactly as the
-host runs it (same image, same environment, same mounted files), with two
-changes an isolated runner needs: no port bound to edge1's private address, and
-Caddy's log volume replaced by a directory this test writes. It then plays two
-kinds of traffic:
-
-- AppSec: the requests Caddy's bouncer forwards to the AppSec listener, header
-  for header, so the Core Rule Set sees what it sees on the host.
-- The access log: Caddy JSON access-log lines, which the log scenarios read.
-
-Every case has its own source address, so a ban names the case that caused it.
-
-It needs a Docker engine that can start containers, which a workstation here
-does not have, so it is skipped unless `BRANCHLEFT_CROWDSEC_REPLAY=1`; CI's
-`edge-config-validate` job sets it (the owner ruled "skip-locally").
-"""
+See test_crowdsec_replay.comments.md, block 1."""
 
 from __future__ import annotations
 
@@ -155,16 +139,10 @@ class LogLine:
 
 @dataclasses.dataclass(frozen=True)
 class Case:
-    """A source address, the traffic it sends, and whether it must be banned.
+    """A source address, its traffic, and whether it must be banned.
 
-    `watched` means the out-of-band Core Rule Set scenario must record an alert
-    for the address while no bouncer is told to refuse it: the scenario is
-    watch-only (posture.md, "Watch-only scenarios").
-
-    `scenario`, on a case that must be banned, is the scenario that must have
-    raised an alert for the address. A ban by another scenario does not satisfy
-    it: a probe that a second scenario also bans proves nothing about the first.
-    """
+    `watched`: a watch-only scenario alerts for the address and no bouncer refuses it.
+    `scenario`: the one scenario that must alert; another scenario's ban does not count."""
 
     name: str
     ip: str
@@ -321,11 +299,8 @@ CASES: tuple[Case, ...] = (
             LogLine(OTHER_HOST, "/admin/", 404),
         ),
     ),
-    # Three requests that start at the admin API prefix and leave it by dot
-    # segments. Only the scenario's dot-segment clause counts them. Other
-    # scenarios ban the same address (the Apache path traversal one does), so this
-    # case names the scenario it must reach: with the clause gone, it is still
-    # banned, but not by this one.
+    # Three requests that leave the admin API prefix by dot segments. Other
+    # scenarios also ban this address, so the case names the dot-segment scenario.
     Case(
         "probe: dot segments out of the Ghost admin API prefix",
         "203.0.113.33",
@@ -522,14 +497,10 @@ class Stack:
             self.compose("down", "--volumes", "--timeout", "5", check=False)
 
     def forward(self, ip: str, request: AppsecRequest) -> int:
-        """Send `request` to AppSec the way caddy-crowdsec-bouncer v0.15.0 does.
+        """Send `request` to AppSec as caddy-crowdsec-bouncer v0.15.0 does.
 
-        A request with no body goes as a GET with no Content-Length (the
-        bouncer's own transport drops the client's); one with a body goes as a
-        POST carrying it. The original headers are copied, and the original
-        method, URI, host, address and user agent ride in the
-        X-Crowdsec-Appsec-* headers.
-        """
+        No body: GET without Content-Length (the bouncer drops the client's); a body: POST.
+        Original method, URI, host, address and user agent ride in X-Crowdsec-Appsec-* headers."""
         connection = http.client.HTTPConnection("127.0.0.1", self.appsec_port, timeout=10)
         try:
             method = "POST" if request.body else "GET"
@@ -938,13 +909,8 @@ class FailedGhostSignInsAreBannedAndTheOwnersAreNot(unittest.TestCase):
                 self.assertNotIn(case.ip, self.bans, explanation)
 
 
-# --- The lockouts of 14 and 15 Nov, replayed, and what must still ban ---
-#
-# The owner was banned from every site twice on 15 Nov while on a Nextcloud
-# Talk video call, and on 14 Nov while editing the blog (the classes above
-# replay the blog). Which rule fired on 15 Nov was not read off the host, so
-# this replays the traffic a signed-in Talk call and the desktop sync client
-# make, both to AppSec and to the access log, and requires no ban.
+# Replays a signed-in Nextcloud Talk call and desktop sync traffic, to AppSec and the access log.
+# Requires no ban.
 
 NEXTCLOUD_HOST = "cloud.branchleft.co.uk"
 TALK_ROOM = "k7v3qz9p"

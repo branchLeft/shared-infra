@@ -1,9 +1,6 @@
 """One home for the monitoring stack's sixteen files and for its unit's restart.
 
-Only monitoring_stack delivers the sixteen files and restarts the unit. These tests
-read the roles' code and fail when another role names one of the files or the unit.
-The sixteen are read from monitoring_stack's vars. The reasoning is in
-ansible/roles/monitoring_stack/README.md, "Restart".
+See test_monitoring_single_home.comments.md, block 1.
 """
 
 from __future__ import annotations

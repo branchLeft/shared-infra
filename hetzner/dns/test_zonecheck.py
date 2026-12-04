@@ -1,8 +1,6 @@
 """Tests for zonecheck.py, against simulated authoritative servers.
 
-The simulation speaks dig's own output format, so the parser under test is
-the one that reads real servers; `hetzner/dns/RUNBOOK-dns-cutover.md` records
-the same checks run against live ones.
+The simulation speaks dig's own output format, so the parser is the one that reads real servers (see `hetzner/dns/RUNBOOK-dns-cutover.md`).
 """
 
 from __future__ import annotations
@@ -633,11 +631,7 @@ class StripTranscriptTest(unittest.TestCase):
 class CheckedInPublicPressTest(unittest.TestCase):
     """The committed publicpress.co.uk pair: declared must equal captured.
 
-    Mail authentication must survive the move, so the test fails when any
-    declared record is dropped from the file -- every one, by name -- and when
-    any is dropped from the transcript. The transcript is raw IONOS output
-    read from a runner whose port 53 is not intercepted; see
-    RUNBOOK-dns-publicpress-cutover.md.
+    Mail authentication must survive the move: a record dropped from the file or the transcript fails by name. The transcript is raw IONOS output from a runner whose port 53 is not intercepted (RUNBOOK-dns-publicpress-cutover.md).
     """
 
     HERE = pathlib.Path(__file__).resolve().parent
@@ -681,11 +675,8 @@ class CheckedInPublicPressTest(unittest.TestCase):
         self.assertEqual(rrsets[("s1-ionos._domainkey", "CNAME")][1], frozenset({"s1.dkim.ionos.com."}))
         self.assertEqual(rrsets[("s2-ionos._domainkey", "CNAME")][1], frozenset({"s2.dkim.ionos.com."}))
 
-    # Every DKIM selector known to sign or delegate signing for this domain.
-    # Names under _domainkey cannot be enumerated from outside, so the first
-    # capture missed bl and a file/transcript agreement cannot show it: both
-    # lacked it. Each selector is therefore named here, and one missing from
-    # the file, the probe list or the transcript fails by name.
+    # Every DKIM selector that signs for this domain. Names under _domainkey cannot be
+    # enumerated from outside, so each is named here and one missing fails by name.
     KNOWN_DKIM_SELECTORS = ("bl", "s1-ionos", "s2-ionos")
 
     def pinned_selector_problems(self, data, text):

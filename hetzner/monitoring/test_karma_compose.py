@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-"""The Karma incident view in the monitoring stack is private, read-only and pinned.
+"""The Karma incident view is private, read-only and pinned.
 
-Karma has no login of its own, so what keeps it from the network is how the Compose file
-publishes it. These tests read `stack/compose.yml` as text, because the job that runs them
-has no YAML parser, and check the four things that would otherwise fail quietly: the image
-is pinned by digest, the only published port is edge1's loopback, it reads the stack's own
-Alertmanager, and it cannot create or expire a silence. That no edge route can reach
-it is pinned by the edge render test, which refuses 8084 as an edge1 backend.
-"""
+Checked as text in stack/compose.yml: image digest, loopback-only port, reads Alertmanager, no silences.
+No edge route reaches it: the edge render test refuses port 8084 as a backend."""
 
 from __future__ import annotations
 

@@ -1,8 +1,6 @@
 """Tests of check_required_inputs: a required, no-default role input must come from the host.
 
-Each fixture builds a small tree (one playbook, its roles, the loader's rows) in a temporary
-directory and runs the check on it, so every supply path and every refusal is seen on its own.
-The real-tree test reads the repository and holds the playbooks as they are.
+Each fixture builds a small tree in a temporary directory; the real-tree test holds the playbooks.
 """
 
 from __future__ import annotations

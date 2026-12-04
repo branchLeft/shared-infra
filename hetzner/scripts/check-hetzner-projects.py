@@ -14,11 +14,9 @@ import sys
 
 DEFAULT_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# Not source, or a second copy of it. `.worktrees` holds sibling checkouts of
-# this same repo, whose projects are that checkout's business. `dist` is
-# deliberately absent: this package type-checks with `--noEmit` and builds
-# nothing, so a `Pulumi.yaml` appearing under one would be a stray copy that
-# still needs reporting rather than build output to ignore.
+# `.worktrees` holds sibling checkouts; their projects are not ours to check.
+# `dist` is absent on purpose: this package builds nothing, so a stray
+# Pulumi.yaml there is a copy to report, not build output to ignore.
 SKIP_DIRS = {".git", ".worktrees", "node_modules"}
 
 # What `package.json` means by an absent `main`.
@@ -28,23 +26,7 @@ NPM_DEFAULT_MAIN = "index.js"
 EXPECTED_RUNTIME = "nodejs"
 
 
-# --------------------------------------------------------------------------
-# Parsing
-#
-# A real YAML parser is not available: this runs on a bare `python3` with no
-# site-packages, the same constraint the other scripts in this repo work under.
-#
-# The repository's other YAML readers are of the same shape, for the
-# same reason. They are **not** shared and have diverged on purpose: that one
-# reads Pulumi-generated `Pulumi.<stack>.yaml` files, this one reads hand-written
-# `Pulumi.yaml` files and therefore has to cope with trailing comments,
-# duplicate keys and inline flow mappings that a machine-written file never
-# contains. Changing one does not imply changing the other, but a bug found in
-# either is worth looking for in the other.
-#
-# Both are readers for their own files, not YAML parsers, and both say so
-# rather than pretending otherwise.
-# --------------------------------------------------------------------------
+# Parsing: see check-hetzner-projects.comments.md, block 1.
 
 _TRAILING_COMMENT = re.compile(r"\s#")
 
@@ -52,8 +34,7 @@ _TRAILING_COMMENT = re.compile(r"\s#")
 def strip_scalar(value: str) -> str:
     """A scalar's value, without its quotes or its trailing comment.
 
-    YAML requires whitespace before a `#` for it to open a comment, so
-    `main: ../a#b.ts` is a filename and `main: ../a.ts # note` is not.
+    Whitespace must precede `#` to open a comment, so `a#b.ts` is a filename.
     """
     value = value.strip()
     if value[:1] in ("'", '"'):
@@ -68,9 +49,7 @@ def strip_scalar(value: str) -> str:
 def read_top_level_entries(text: str) -> list[tuple[str, str]]:
     """Every top-level `key: value` pair, in order, duplicates included.
 
-    Order and duplicates are both kept because a repeated key is a fault to
-    report rather than something to silently resolve -- YAML says the last one
-    wins, and a reader that agrees hides the ambiguity it should surface.
+    Duplicates are kept: a repeated key is a fault to report, not to resolve silently.
     """
     entries: list[tuple[str, str]] = []
     for line in text.splitlines():
@@ -106,9 +85,7 @@ def duplicate_top_level_keys(text: str) -> list[str]:
 def read_backend_url(text: str) -> tuple[str | None, str | None]:
     """`(url, problem)` for a `Pulumi.yaml`'s `backend: url:`.
 
-    `problem` is set for a shape this reader cannot answer for, so the caller
-    reports "not readable" rather than "not pinned" -- naming the wrong fault
-    sends someone to add a key that is already there.
+    `problem` marks a shape this reader cannot answer for: report "not readable", not "not pinned".
     """
     in_backend = False
     for line in text.splitlines():

@@ -1,15 +1,5 @@
 #!/usr/bin/env bash
-# Makes this host forward and source-NAT the estate's private subnet out of
-# its own public interface, so that hosts created without public networking
-# have an outbound internet path at all.
-#
-# Installed as /usr/local/sbin/branchleft-nat by nat-gateway.sh and re-run at
-# every boot by branchleft-nat.service. Idempotent: every rule is checked
-# before it is added, and re-running it is the correct response to "is that
-# host still the gateway".
-#
-# This is only the host half. The network half is the default route declared
-# in the network stack; without it nothing is ever sent here to forward.
+# See branchleft_nat.comments.md, block 1.
 set -euo pipefail
 
 # Overridable so the tests can drive a different range; production always gets
@@ -91,22 +81,14 @@ else
 fi
 sysctl -q -w net.ipv4.ip_forward=1
 
-# dockerd sets the filter table's FORWARD policy to DROP, and a rule in any
-# other table cannot rescue a packet that chain drops -- so forwarded traffic
-# has to be accepted inside that chain rather than alongside it. DOCKER-USER
-# is the chain Docker guarantees it will jump to first and will not flush, so
-# it is preferred wherever it exists; FORWARD itself is the fallback on a host
-# where Docker is not installed and the policy is still ACCEPT.
+# dockerd sets the FORWARD policy to DROP, and rules in other tables cannot rescue a dropped packet.
+# Accept inside DOCKER-USER (Docker jumps to it first and never flushes it); FORWARD only where Docker is absent.
 forward_chain=FORWARD
 if iptables -t filter -S DOCKER-USER >/dev/null 2>&1; then
     forward_chain=DOCKER-USER
 elif systemctl is-active --quiet docker.service; then
-    # dockerd creates DOCKER-USER unconditionally at startup under the
-    # iptables backend, so its absence with the daemon already running means
-    # iptables is not what dockerd enforces through -- its nftables firewall
-    # backend (opt-in today, a stated future default) manages its own tables
-    # instead, and a rule written into FORWARD is one Docker's own DROP
-    # policy never consults.
+    # dockerd creates DOCKER-USER at startup under the iptables backend, so its absence while the daemon runs
+    # means Docker enforces through nftables instead, and a FORWARD rule would never be consulted.
     echo "branchleft-nat: docker.service is active but iptables carries no DOCKER-USER chain -- Docker is not enforcing through iptables here (its nftables firewall backend, most likely), and FORWARD is not a safe substitute" >&2
     exit 1
 fi

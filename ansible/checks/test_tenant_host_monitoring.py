@@ -1,9 +1,6 @@
 """Check that the tenant hosts are monitored as the monitoring runbook states.
 
-No metrics port is public.
-
-Full reasoning: `test_tenant_host_monitoring.md`.
-"""
+No metrics port is public. Full reasoning: `test_tenant_host_monitoring.md`."""
 
 from __future__ import annotations
 
@@ -30,8 +27,7 @@ def _play(host: str) -> dict[str, object]:
     """Return the one play of the host's playbook.
 
     Raises:
-        TypeError: the playbook is not a list of one mapping.
-    """
+        TypeError: the playbook is not a list of one mapping."""
     loaded: object = yaml.safe_load((PLAYBOOKS / f"{host}.yml").read_text(encoding="utf-8"))
     if not isinstance(loaded, list) or len(loaded) != 1 or not isinstance(loaded[0], dict):
         message = f"{host}.yml is not one play"

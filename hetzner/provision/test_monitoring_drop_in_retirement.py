@@ -1,15 +1,7 @@
 #!/usr/bin/env python3
-"""The drop-in script is retired, and the runbooks name the roles that install the drop-ins.
-
-workspace#2536: install-systemd-drop-ins.sh was the interim installer for the edge and
-monitoring drop-ins while no playbook ran the roles. The edge1 playbook now runs
-edge_stack and monitoring_stack (wired by shared-infra#544, converged 2026-11-01), so the
-script is gone. These checks hold that: the file does not exist, nothing in the tree names
-it, the monitoring runbook's step 5 names monitoring_stack with no hand fence, and the
-provisioning runbook's step 4 names both roles with no command that reaches a host.
-
-The neighbour-edit guards are carried over from the test file this one replaces. They keep
-the runbook section helper finding each step by its own heading.
+"""The drop-in script is retired; the edge and monitoring roles install the drop-ins, and the runbooks name them.
+The checks hold that the file is gone and nothing names it. The neighbour-edit guards keep the runbook section helper
+finding each step by its own heading.
 """
 
 import pathlib
@@ -104,11 +96,10 @@ class ProvisionHostRunbookStepFourTests(unittest.TestCase):
 
 
 class NeighbouringEditsDoNotMoveAStep(unittest.TestCase):
-    """A step is found by its own heading, so editing the heading of the step after it must
-    not change what the step's own extraction returns. Before the fix both extractors ended
-    on the neighbour's literal heading: dropping that heading's number made the slice run on
-    to the end of the runbook, and renaming the neighbour's `##` heading made the lookup raise
-    with nothing naming the cause."""
+    """A step is found by its own heading: editing the heading of the step after it must not change what
+    the step's own extraction returns. Before the fix, both extractors ended on the neighbour's literal heading,
+    so a changed number or a renamed `##` heading ran the slice to the end of the runbook or raised with no cause.
+    """
 
     @staticmethod
     def _runbook_copy(source, old, new):

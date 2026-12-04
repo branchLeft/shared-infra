@@ -1,16 +1,7 @@
 #!/usr/bin/env python3
-"""Decide whether a CI job may skip its heavy steps for one diff.
+"""Decide whether a CI job may skip for one diff: `ci_skip_decision.py {image,docs-lint} < changes.z`.
 
-Reads the output of ``git diff --no-renames --name-status -z BASE...HEAD`` on
-stdin and prints ``skip`` or ``run``. A job skips only when every changed path
-is a file its heavy steps never read, as named by the gate's allow-list.
-
-Fails closed: an empty diff, any status other than added or modified (so a
-deletion, a rename's old side, or a type change), a path that does not match
-the allow-list, a path with a non-ASCII byte, a record that does not parse, and
-bytes that are not UTF-8 all print ``run``. An unknown gate name exits 2.
-
-Usage: ci_skip_decision.py {image,docs-lint} < changes.z
+Fails closed: any unexpected input prints `run`; an unknown gate name exits 2.
 """
 
 from __future__ import annotations
@@ -30,11 +21,9 @@ IMAGE_GATE: Final[tuple[str, ...]] = (
     r"\.github/workflows/(?!build\.yml$)[^/]+\.ya?ml",
 )
 
-# Paths the docs-lint reusable workflow never reads. It reads markdown, HTML,
-# the code extensions it scans for comments, and the .docs-lint* files; any
-# other extension, and any file it does not classify, is outside its input.
-# JSON is deliberately not listed: markdownlint reads .markdownlint.json (and
-# nested copies), and a rule switched off there changes the verdict.
+# Paths the docs-lint workflow never reads: it reads markdown, HTML, code it
+# scans for comments, and .docs-lint* files. JSON is excluded on purpose:
+# markdownlint reads .markdownlint.json, and a rule switched off there changes the verdict.
 DOCS_LINT_GATE: Final[tuple[str, ...]] = (
     r"(.+/)?[^/]+\.(png|jpe?g|gif|svg|txt)",
     r"(.+/)?LICENSE",

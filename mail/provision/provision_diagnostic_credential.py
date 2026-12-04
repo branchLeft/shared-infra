@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Provisions the read-only diagnostic API key for Stalwart on mx1; mechanism, the two fences and the failure modes are in provision_diagnostic_credential.md.
-Usage (on mx1, as root; every run reads before it writes):
-    python3 provision_diagnostic_credential.py --dry-run   # reads only, prints the plan
-    python3 provision_diagnostic_credential.py             # creates what is missing, then proves the scope
-    python3 provision_diagnostic_credential.py --revoke    # destroys the key and its local record
+"""Provisions the read-only diagnostic API key for Stalwart on mx1.
+See provision_diagnostic_credential.comments.md, block 1.
 """
 from __future__ import annotations
 
@@ -170,12 +167,10 @@ def classify(status: int, body: Any) -> str:
 Probe = Callable[[str, str, dict[str, Any]], str]
 
 
-# Objects whose query can answer invalidArguments on a server that holds the
-# permission. Stalwart checks sysLogQuery before the handler runs (a missing
-# permission is `forbidden`), and Log/query then answers invalidArguments
-# ("No log tracers configured") when no file Log tracer is enabled, which is
-# the Stdout tracer configure_stalwart.py sets on mx1. Only that answer counts
-# as proof of the permission; a forbidden or any other answer is still a problem.
+# Objects whose query answers invalidArguments when the permission is held.
+# Stalwart checks the permission first; with no file Log tracer (mx1 uses the
+# Stdout one) Log/query then answers invalidArguments. Only that answer proves
+# the permission; forbidden or any other answer is still a problem.
 PERMISSION_ONLY_OBJECTS: tuple[str, ...] = ("Log",)
 PERMISSION_PROVEN_VERDICT = "other: method error 'invalidArguments'"
 

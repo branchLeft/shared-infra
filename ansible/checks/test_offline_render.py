@@ -1,9 +1,6 @@
 """Fast tests of offline_render.py and its data files: no Ansible runs here.
 
-The proof that the tool catches a planted defect (red, then green) runs Ansible and lives in
-sabotage_offline_render.py. These tests pin the pieces around it: the typed dummies, the
-classification, the environment scrub, the fixtures against the roles and the image, and the
-data files against the roles they describe.
+See test_offline_render.comments.md, block 1.
 """
 
 from __future__ import annotations

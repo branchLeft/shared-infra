@@ -1,8 +1,6 @@
 """Tests for check_enrolment: the real tree, and one sabotage per rule.
 
-Each sabotage edits a copy of the real ansible/ tree and asserts that the named rule
-fails. A sabotage that does not hit its text fails the test, so an edit that matched
-nothing cannot pass for a red run.
+A sabotage edits a copy of ansible/ and must hit its text, so an edit that matched nothing fails.
 """
 
 from __future__ import annotations
@@ -133,10 +131,9 @@ class Sabotage(unittest.TestCase):
         path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
     def _reset(self) -> None:
-        """Put the owner_vars files back as they are on main, between two sabotages of one test.
+        """Put the owner_vars files back as on main, between two sabotages of one test.
 
-        The ci_jump sabotages that need edget's file in its empty shape call _inert_edget; edge1's
-        file has the role turned on by the owner, and so has edget's, as the owner filled it in.
+        The ci_jump sabotages that need edget's file in its empty shape call _inert_edget.
         """
         shutil.copytree(
             ROOT / "ansible" / "owner_vars",
@@ -1649,7 +1646,7 @@ class Sabotage(unittest.TestCase):
                 )
 
     # ops1's owner_vars file holds the step allow-list and the applications image the steps run
-    # (wiring ws#2531), and nothing else. The positive control first: the real file passes, and it
+    # and nothing else. The positive control first: the real file passes, and it
     # is the two keys, so a check that refused every ops1 file would not pass for a strict one.
     def test_r10_ops1_owner_vars_holds_only_the_step_allowlist_the_images_and_the_ring_inputs(
         self,
@@ -1766,11 +1763,9 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
-    # The control plane's image pin is the one value that moves the running image. It is
-    # optional: a file without it leaves the host on the image its deploy wrapper last pinned, so
-    # allowing the key changes nothing until the owner sets it. The positive controls come first:
-    # the real file passes without the key, and passes with it, so a check that refused the key
-    # would not pass for a strict one.
+    # The control plane's image pin is optional: without it the host stays on its last pinned image,
+    # so allowing the key changes nothing until the owner sets it. The real file must pass with and
+    # without the key, so a check that refused the key would not pass for a strict one.
     def test_r10_ops1_control_plane_pin_is_optional_and_ops1s_alone(self) -> None:
         self.assertEqual(check(self.root), [])
         self.assertEqual(
@@ -1861,7 +1856,7 @@ class Sabotage(unittest.TestCase):
                 )
                 self._assert_one("R10 owner_vars/ops1.yml: must hold exactly")
 
-    # The mail collector role's eight inputs are ops1's owner values (ws#3501): the owner sets the
+    # The mail collector role's eight inputs are ops1's owner values: the owner sets the
     # image, the sending host, the demo domain and the drained hosts there. Each is optional, as
     # an absent key leaves the role's own inert default. The positive control: a file that sets
     # all eight passes. Without the keys in the allowed set it is refused as an inexact key set,
@@ -2184,14 +2179,10 @@ def _outcome(text: str, loader: type) -> tuple[str, object]:
 
 
 class LoaderParity(unittest.TestCase):
-    """The reader is libyaml's C parser where PyYAML has it. It must give, for every file the
-    check reads, what the pure-Python SafeLoader gives, or a safety check would judge
-    a different document in CI than the one the pure parser reads. One divergence is known and
-    pinned below: a tab inside a plain scalar (`a: x<TAB>y`) is refused by the pure loader and
-    read by libyaml, which Ansible itself uses. On a runner whose PyYAML has no libyaml the check
-    falls back to the pure loader (see `_BASE_LOADER`) and refuses such a file, so its verdict
-    can differ from one reached with libyaml. The pinned wheel has libyaml, and
-    test_the_loader_is_libyaml_when_pyyaml_has_it says which loader a run used."""
+    """The reader is libyaml where PyYAML has it; it must agree with the pure SafeLoader.
+
+    One known divergence is pinned below: a tab inside a plain scalar, which libyaml reads.
+    """
 
     def _texts(self) -> list[tuple[Path, str]]:
         paths = sorted((*ROOT.glob("ansible/**/*.yml"), *ROOT.glob("ansible/**/*.yaml")))

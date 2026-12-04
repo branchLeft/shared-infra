@@ -1,9 +1,5 @@
 """An in-memory stand-in for the three probe buckets, for the offline tests.
-
-The knobs on `World` switch one platform behaviour at a time, so each check can
-be shown to notice the behaviour it exists to catch. `World.log` records every
-call as (role, operation, bucket), which is how the tests prove that nothing is
-ever written to bucket C.
+See fake_s3.comments.md, block 1.
 """
 
 from __future__ import annotations

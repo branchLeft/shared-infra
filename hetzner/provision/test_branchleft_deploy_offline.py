@@ -1,22 +1,7 @@
 #!/usr/bin/env python3
 """Offline attestation verification in branchleft_deploy.
 
-A host with no outbound access cannot read an attestation from the registry. On such a host
-the image's attestation bundle and manifest travel with the delivery, are staged under
-OFFLINE_STAGING_DIR by digest, and are verified against a trusted root pinned on the host. These
-tests show the three halves of that:
-
-  * the offline path is chosen by the host's trusted root and never falls back to the registry;
-  * a missing, tampered, mis-hashed or untrustworthy staged file is refused before any host change;
-  * a real gh, with every network call made to fail, verifies a real attestation of a real image
-    and refuses the same bundle once it is altered.
-
-The real-gh tests need a gh with `attestation verify --bundle`. Without one they skip on a
-developer's machine, and fail wherever CI is set, so a runner that loses gh cannot turn the
-tampered-bundle, other-workflow and other-artifact refusals into silent skips.
-
-gh reads private copies of the staged files, never the staged files themselves, so that a swap
-after the check cannot change what is verified. PrivateCopyTests pin that.
+See test_branchleft_deploy_offline.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -363,9 +348,7 @@ class DeployWiringTests(OfflineCase):
 class RealGhTests(OfflineCase):
     """A real gh, with every network call made to fail, against a real attestation.
 
-    The proxy variables point at a port nothing listens on, so a request to the registry, the TUF
-    mirrors or the GitHub API would fail the verification. The sabotage cases alter one thing at a
-    time and show the same verifier refusing, so the green case is not green by accident.
+    Proxies point at a closed port; sabotage cases show the refusal, so green is not green by accident.
     """
 
     @classmethod
@@ -433,9 +416,7 @@ class RealGhTests(OfflineCase):
 class SwappingRun:
     """A stand-in for gh run by a writer who wins the race: it rewrites the staged files first.
 
-    The staged files are replaced in place, after the host's checks and before gh would read
-    anything, then what each path given to gh holds is captured. gh handed a staged path reads
-    the swapped bytes. gh handed a private copy reads what the checks passed.
+    gh handed a staged path reads the swapped bytes; gh handed a private copy reads the checked ones.
     """
 
     HOSTILE = b"swapped after the check\n"

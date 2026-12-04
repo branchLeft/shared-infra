@@ -1,21 +1,6 @@
 """Check that the estate's masquerade and its forwarding sysctl each have one home on a host, and
 that edge1 alone applies the role that holds them there.
-
-The masquerade used to be an iptables rule inserted by the NAT reconciler. On edge1 it is now a
-rule in the `ip branchleft_edge_nat` table that the `edge_firewall` role loads, and the reconciler
-(`egress_nat`'s `branchleft_nat.py`) reads that table: when it holds a masquerade the reconciler
-inserts none and writes no sysctl drop-in. On every host without the role's table (the edget
-gateway) the reconciler keeps doing both, as it always did. Two homes on one host would be two
-masquerades for the same traffic, or one that a later change removes while the other keeps the
-checks green. The forwarding sysctl is the same: the role writes the drop-in and sets the running
-value, and the reconciler writes it only where the role's table is not loaded.
-
-The role's variables are edge1's alone: `HOST_PLAY_VARS` in the owner-only checks pins them, so
-the enforce flip is an owner-merged change and no other host can carry the role's input filter.
-
-Red then green: make the reconciler masquerade whether or not the role's table is loaded, or write
-`/etc/sysctl.d/99-branchleft-nat.conf` from another role, or set `edge_firewall_enforce` in
-another playbook, and a test below fails.
+See test_edge_firewall_single_home.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -61,7 +46,6 @@ HAND_INSTALLERS = ANSIBLE / "checks" / "hand_installers.yml"
 
 def pending_role_scripts() -> frozenset[str]:
     """The hand-installed scripts due for removal, as the register lists them.
-
     They are read from the register and not named here, so a script added to it later is
     covered with no edit, and this file names none of them.
     """
@@ -83,7 +67,6 @@ def code_in_the_tree() -> list[Path]:
 
 def _mapping(value: object) -> dict[str, object]:
     """Return the mapping with string keys.
-
     Raises:
         TypeError: the value is not a mapping.
     """
@@ -95,7 +78,6 @@ def _mapping(value: object) -> dict[str, object]:
 
 def _sequence(value: object) -> list[object]:
     """Return the list.
-
     Raises:
         TypeError: the value is not a list.
     """
@@ -161,9 +143,7 @@ def role_names(host: str) -> list[str]:
 def _called_in_the_else_of(path: Path, callee: str, first_argument: str | None) -> bool:
     """Whether every call of `callee` in the file sits in the `else` of `if role_owns_nat:`.
 
-    A call that sat anywhere else would run on a host where the role's table is the home, and
-    the reconciler would then be a second home. At least one such call must exist, so a rename
-    that made the scan find nothing is a failure and not a pass.
+    See test_edge_firewall_single_home.comments.md, block 2.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
@@ -386,7 +366,6 @@ SOURCE = "edge_firewall_nat_source"
 
 def _subnet_tie_findings(plan: Path) -> list[str]:
     """Name each way the two pins disagree with the plan's SUBNET_CIDR.
-
     An empty plan read is a finding, not a pass: a parse that found nothing would agree with
     nothing it was meant to check.
     """

@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for render_shim_env.py. The parsing, composition and
-token-provisioning functions are pure (or, for generate_drain_token, have
-their one impure call isolated to a single call site) and get full coverage
-with no network and minimal real filesystem state; write_env_file_atomic,
-append_credential_atomic and main() are exercised against a real temp
-directory since their entire job is a real filesystem write -- mocking that
-away would leave the atomicity and permission guarantees unverified.
+"""Unit tests for render_shim_env.py. See test_render_shim_env.comments.md, block 1.
 Run with: python3 -m unittest discover -s mail/provision -p 'test_*.py' -v
 """
 from __future__ import annotations
@@ -244,6 +238,14 @@ class ContractTableTests(unittest.TestCase):
             compose_text = f.read()
         contract = contract_for_compose(compose_text, real_table())
         self.assertEqual(SMTP_LABEL, contract["secret_label"])
+
+    def test_a_name_tag_and_digest_pin_selects_the_same_contract(self):
+        text = (
+            "services:\n  mailgun-shim:\n    image: ghcr.io/branchleft/mailgun-shim:"
+            "ddaeb39a85fdb8dda6331ba5f49a4d75de30285b@sha256:"
+            "37c60999cd3bad612f5f1d4947ddf88716e138b17ddf9dd29a23964b88b7c21d\n"
+        )
+        self.assertEqual(SMTP_LABEL, contract_for_compose(text, real_table())["secret_label"])
 
     def test_a_malformed_table_is_refused(self):
         good = real_table()
