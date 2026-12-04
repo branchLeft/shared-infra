@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Checks the DKIM-Signature headers of one sent message from a PublicPress
-sender: exactly one signature, made with the sender's own domain
-(d=publicpress.co.uk). Reads a raw message from a file (or stdin with -),
-prints PASS or FAIL, exits 0 or 1. Makes no network connection and never
-prints a signature value: only the d= tag, tag names and counts.
-Why the signing domain is set where it is: RUNBOOK-mx1-provision.md, "DKIM records to publish".
+"""Checks the DKIM-Signature headers of one sent message from a PublicPress sender.
+
+See check_dkim_signature_scope.comments.md, block 1.
 """
 
 from __future__ import annotations

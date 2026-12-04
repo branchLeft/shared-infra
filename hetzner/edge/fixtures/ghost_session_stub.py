@@ -1,17 +1,7 @@
-"""A stand-in for two Ghost sites, for test_trusted_session_replay.py only.
+"""Ghost stand-in for test_trusted_session_replay.py.
 
-It answers Ghost's "who am I" endpoint the way Ghost does for each kind of
-session the edge may be shown, and records every such call it receives so the
-test can see what the edge sent. Every other path answers 200 JSON with the
-number of body bytes it read, except a path containing `/missing-`, which
-answers 404, so a client can raise the 404s a probe raises.
-
-The session it accepts on a host is `staff-<host>`, and only when the request's
-Origin or Referer is that host's own origin, as Ghost checks it. Two other
-answers stand for the ways a verifier can answer 2xx without a staff session:
-any request carrying an Authorization header is accepted (Ghost accepts an
-Admin API key), and the cookie value `staff-html` gets a 2xx HTML page.
-"""
+Answers the verify endpoint per session kind and records each call. Session
+`staff-<host>` passes only with a matching Origin; an Authorization header or cookie `staff-html` also gets a 2xx."""
 
 from __future__ import annotations
 

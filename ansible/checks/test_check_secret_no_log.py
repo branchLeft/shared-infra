@@ -1,9 +1,6 @@
 """The secret taint check passes the real tree, and each sabotage of a rule is red.
 
-Each sabotage copies the files the check reads into a scratch directory, breaks one control
-in the copy, and asserts the finding. The baseline asserts the untouched copy is clean, so a
-red result is the mutation and not the copy. The real-tree tests guard that the check still
-sees the secrets it is meant to see, so it cannot pass by seeing nothing.
+Each sabotage breaks one control in a copy; the clean baseline shows the red is the mutation.
 """
 
 from __future__ import annotations
@@ -885,12 +882,10 @@ ASSERT_SPELLINGS = {
 
 
 class TaskParserTest(unittest.TestCase):
-    """Task and include resolution is Ansible's own: every spelling its parser accepts resolves
-    to what the executor would run, and one it cannot resolve is a finding (R4).
+    """Task and include resolution is Ansible's own: a spelling it cannot resolve is a finding (R4).
 
-    Each test builds a one-role tree whose only secret is `probe_secret`, so it is fast, and
-    follows the same rule as the sabotage tests above: a green control for the same shape, then
-    the red. The control proves the red is the spelling and not the tree."""
+    Each test pairs a green control with its red, so the red is the spelling and not the tree.
+    """
 
     def setUp(self) -> None:
         self._scratch = tempfile.TemporaryDirectory()

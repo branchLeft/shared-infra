@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Exercise a Hetzner Object Storage bucket and report what it actually does.
 
-Usage, the refusals and the rationale are in probe-object-storage.md beside
-this file. This script writes an anonymous-read policy. Its only protection
-against operating on a state-backend bucket is the PROTECTED_SUFFIX refusal;
-the same-named check in ghost-platform is an unrelated Pulumi plan check.
-"""
+Usage and rationale: probe-object-storage.md. It writes an anonymous-read policy;
+its only protection against a state-backend bucket is the PROTECTED_SUFFIX refusal."""
 
 # Keeps the `X | None` annotations legal on Python 3.9, which is what
 # `/usr/bin/python3` still is on macOS. Without it the script fails at import
@@ -314,11 +311,8 @@ def _is_absent(resp: Response) -> bool:
 
 
 def preflight(bucket: Bucket) -> list[str]:
-    """Refusals, not warnings, and it **fails closed**. `PUT ?policy` and
-    `PUT ?lifecycle` replace the whole document and teardown then deletes it,
-    so a check that cannot be answered has to stop the run: a transient 500 on
-    the lifecycle read would otherwise let the script destroy the very
-    configuration it promises never to touch."""
+    """Refusals, not warnings, and it **fails closed**: `PUT ?policy` and `PUT ?lifecycle`
+    replace whole documents, so an unanswerable check must stop the run."""
     refusals = []
 
     policy = bucket.request("GET", query={"policy": ""})
@@ -476,14 +470,8 @@ def probe_lifecycle(bucket: Bucket) -> Result:
 def public_read_policy(bucket_name: str) -> str:
     """GetObject on the probe prefix and nothing on the bucket resource.
 
-    Two deliberate narrowings. The resource is `<bucket>/_probe/*`, not
-    `<bucket>/*` -- the property under test is that `s3:GetObject` can be
-    granted anonymously while `s3:ListBucket` stays absent, and that is
-    provable over one prefix without publishing whatever else is in the
-    bucket. And the principal is the bare `"*"` rather than `{"AWS": ["*"]}`;
-    both are documented as anonymous access, but a platform that read the
-    second as authenticated-principals-only would make this probe report
-    "public read failed" and wrongly rule out anonymous-read as an option."""
+    See probe-object-storage.comments.md, block 1.
+    """
     return (
         '{"Version":"2012-10-17","Statement":[{'
         '"Sid":"PublicReadProbePrefixOnly","Effect":"Allow","Principal":"*",'
@@ -535,16 +523,10 @@ def probe_public_read_not_listable(bucket: Bucket) -> list[Result]:
 
 
 def teardown(bucket: Bucket, original_versioning: str | None) -> tuple[list[str], list[str]]:
-    """Returns (failures, advisories). Every step is independent and every
-    step reports. A transport failure in one must not skip the rest -- the
-    first step removes the anonymous-read grant, and the ones after it would
-    otherwise be abandoned with the bucket still published.
+    """Returns (failures, advisories). Every step is independent and every step reports.
 
-    The two lists are kept apart because they mean different things to the
-    exit code. "S3 has no way back to never-versioned" is a fact about S3 on a
-    run that went perfectly; reporting it as a teardown failure would make
-    exit 1 the outcome of every successful run, and an exit code that is
-    always 1 is one the operator stops reading."""
+    See probe-object-storage.comments.md, block 2.
+    """
     failures: list[str] = []
     advisories: list[str] = []
 

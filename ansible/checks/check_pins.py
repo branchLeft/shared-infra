@@ -29,6 +29,8 @@ RUNTIME_PROGRAM = (
 def load_runtime_program() -> ModuleType:
     """Load install_runtime.py by path under its own name and return the module.
 
+    See check_pins.comments.md, block 1.
+
     Raises:
         ImportError: The file cannot be loaded as a module.
     """
@@ -278,8 +280,7 @@ def check_no_copies(ansible_dir: Path) -> list[str]:
 def read_pip_pin(path: Path) -> tuple[str | None, list[str]]:
     """Return the pip version a pin file pins, and a finding for each way it is not that alone.
 
-    The file is exactly one requirement, `pip==X.Y.Z` with one sha256, and comments. The lock
-    reader of the install program reads it, so a continuation or a second hash is read as pip does.
+    See check_pins.comments.md, block 2.
     """
     try:
         data = path.read_bytes()

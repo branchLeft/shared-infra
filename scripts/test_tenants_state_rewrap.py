@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Tests for tenants_state_rewrap: unit tests, and a real pulumi on a throwaway file backend.
 
-The real-pulumi tests skip with no binary on PATH; REWRAP_REQUIRE_PULUMI=1 makes that a failure.
-Narrative: scripts/tenants_state_rewrap.md.
+See test_tenants_state_rewrap.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -460,8 +459,7 @@ elif rest[:2] == ["s3api", "list-objects-v2"]:
     if keys:
         print(json.dumps({{"Contents": [{{"Key": k}} for k in keys]}}))
 else:
-    sys.exit(2)
-"""
+    sys.exit(2)\n"""
 
     def __init__(self, tmp: pathlib.Path) -> None:
         self.root = tmp / "bucket"
@@ -1292,8 +1290,7 @@ resources:
     properties:
       name: organization/otherfixture/production
 outputs:
-  note: plain-text-output
-"""
+  note: plain-text-output\n"""
 TENANTS_PROGRAM_WITH_SECRET = TENANTS_PROGRAM.replace(
     "note: plain-text-output", "note: plain-text-output\n  hidden:\n    fn::secret: shh-value"
 )
@@ -1708,8 +1705,7 @@ resources:
     options:
       version: {RANDOM_VERSION}
 outputs:
-  note: plain-text-output
-"""
+  note: plain-text-output\n"""
 # The program moves on after the state was written: one resource more (what main did when it
 # declared app-t1), one changed, one gone.
 BRIDGE_PROGRAM_WITH_NEW_PET = BRIDGE_PROGRAM.replace(
@@ -1720,8 +1716,7 @@ BRIDGE_PROGRAM_WITH_NEW_PET = BRIDGE_PROGRAM.replace(
       length: 2
     options:
       version: {RANDOM_VERSION}
-outputs:
-""",
+outputs:\n""",
 )
 BRIDGE_PROGRAM_WITH_CHANGED_PET = BRIDGE_PROGRAM.replace("length: 2", "length: 3")
 BRIDGE_PROGRAM_WITHOUT_ID = (
@@ -1735,8 +1730,7 @@ BRIDGE_PROGRAM_WITH_SECRET = BRIDGE_PROGRAM.replace(
       length: 12
     options:
       version: {RANDOM_VERSION}
-outputs:
-""",
+outputs:\n""",
 )
 
 

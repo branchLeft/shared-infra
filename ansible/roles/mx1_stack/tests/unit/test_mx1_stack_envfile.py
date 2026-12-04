@@ -106,6 +106,11 @@ class ContractForImageTest(unittest.TestCase):
         contract = envfile.contract_for_image(IMAGE, real_table())
         self.assertEqual(SMTP_LABEL, contract["secret_label"])
 
+    def test_a_name_tag_and_digest_pin_selects_the_digests_contract(self) -> None:
+        tagged = f"{SHIM_IMAGE_NAME}:ddaeb39a85fdb8dda6331ba5f49a4d75de30285b@{PINNED_DIGEST}"
+        contract = envfile.contract_for_image(tagged, real_table())
+        self.assertEqual(SMTP_LABEL, contract["secret_label"])
+
     def test_a_drain_digest_selects_the_drain_contract(self) -> None:
         contract = envfile.contract_for_image(DRAIN_IMAGE, table_with_a_drain_image())
         self.assertEqual(DRAIN_LABEL, contract["secret_label"])

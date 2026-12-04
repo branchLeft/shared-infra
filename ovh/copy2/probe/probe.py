@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
-"""Drives the OVHcloud lock probe from the dispatch-only workflow.
-
-Subcommands, one per workflow step: `gate`, `up`, `check`, `destroy`. The
-rationale, the files this leaves on the runner and the failure directions are in
-README.md beside this file. The destroy step runs on every outcome, so it must
-leave the job red for any resource it could not remove.
+"""Drives the OVHcloud lock probe from the dispatch-only workflow: gate, up, check, destroy.
+See probe.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -314,10 +310,9 @@ def _bucket_a_in_state(items: list[StackResource], bucket: str) -> bool:
 
 
 def _purge(ctx: Context, stack: ProbeStack, suffix: str) -> list[str]:
-    """Empties bucket A, which is the only bucket anything is ever written to.
-
-    Bucket A is looked up in the stack's state first. A failed first `up` writes
-    no outputs, so a bucket that was never created must not be read through them.
+    """Empties bucket A, the only bucket anything is ever written to.
+    Bucket A is looked up in the stack's state first: a failed first `up` writes
+    no outputs, so a never-created bucket must not be read through them.
     """
     bucket = f"{BUCKET_A_PREFIX}-{suffix}"
     try:

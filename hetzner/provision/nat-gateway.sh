@@ -1,15 +1,5 @@
 #!/usr/bin/env bash
-# Turns this host into the estate's NAT gateway: installs the rule reconciler
-# and the unit that reasserts it at boot, then runs it once.
-#
-# Deliberately outside run-all.sh, which is the base every role gets. Exactly
-# one host in the estate is the gateway -- the address the network stack's
-# default route names -- and running this anywhere else either fails the
-# reconciler's own guard or, on a second public host, quietly builds a path
-# nothing routes to. RUNBOOK-provision-host.md says which host and when.
-#
-# Idempotent: both files are compared byte-for-byte before being replaced, and
-# the reconciler it installs is itself idempotent.
+# See nat-gateway.comments.md, block 1.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

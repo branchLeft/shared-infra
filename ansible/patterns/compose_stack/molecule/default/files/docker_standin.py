@@ -1,11 +1,7 @@
 #!/usr/bin/python3 -I
-"""TEST STAND-IN, not docker. The test has no container engine (ANS-15 forbids
-reaching one), so prepare.yml installs this as `docker` in the instance. It
-records each call and answers the few the role and the compose module make,
-in the shapes the module's source parses. It runs no containers.
-Three files in the state directory switch its behaviour: config_fails makes
-the compose file validator refuse, up_fails makes a real `up` fail, and
-compose_version sets the version `compose version` reports.
+"""TEST STAND-IN, not docker.
+
+See docker_standin.comments.md, block 1.
 """
 
 import sys

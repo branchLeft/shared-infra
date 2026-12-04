@@ -1,0 +1,7 @@
+# Managed by the tenant_depart_entry role of branchLeft/shared-infra; a change made on the host
+# is overwritten by the next run.
+#
+# The one thing the account may do as root: run the departure program with the one argument the
+# forced command passes. sudo matches a command with arguments exactly, so no other argument
+# passes. The program reads the request from the one variable kept below.
+{{ tenant_depart_entry_sudoers_lines | join('\n') }}

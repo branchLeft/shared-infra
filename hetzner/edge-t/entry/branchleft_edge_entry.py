@@ -1,13 +1,6 @@
 """Publish or withdraw one tenant hostname descriptor in edge-t's descriptor directory.
 
-The controller reaches this program through its forced-command key and one
-sudoers line; both are the owner's decision and are not wired here. The
-program is the only writer of the directory the certificate check reads.
-
-It checks the slug, the size and the JSON shape of the descriptor and nothing
-else. Hostname validation belongs to the caller (render-core's validate(), run
-by the controller before publish), and the certificate check ignores any file
-that fails it.
+Checks only the slug, size and JSON shape; hostname validation is the caller's (render-core's validate()). It is the only writer of the directory the certificate check reads.
 """
 
 from __future__ import annotations

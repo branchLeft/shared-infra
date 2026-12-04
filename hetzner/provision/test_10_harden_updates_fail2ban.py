@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for 10-harden-updates-fail2ban.sh (the apt and fail2ban paths).
 
-The script writes fixed /etc paths and has no environment seam for them, so
-every system command is a logging stub on PATH, mktemp runs in a temp dir, and
-each install payload is captured there. The config-file no-op branches are
-reached only when a target already exists and matches byte for byte, which
-these tests cannot arrange without touching /etc, so they are not covered.
-HARDEN_SCRIPT_UNDER_TEST points the tests at a sabotaged copy of the script.
+See test_10_harden_updates_fail2ban.comments.md, block 1.
 """
 
 import os

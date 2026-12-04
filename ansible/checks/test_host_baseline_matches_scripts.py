@@ -1,11 +1,6 @@
 """host_baseline's files are the bytes the provisioning scripts wrote on the hosts they built.
 
-The scripts 00-harden-ssh.sh, 10-harden-updates-fail2ban.sh and 20-install-docker.sh built the
-baseline on edge1, edget and db1. The role converges the same state from its own copies of the
-files, so each copy must equal the heredoc the script writes, byte for byte, and the Docker apt
-line the template renders must equal the line the script writes for amd64 on trixie. Without this
-test the role's README claim that the two agree is only a claim. Each pin is red on a sabotaged
-copy and green on the copy left alone.
+See test_host_baseline_matches_scripts.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -52,7 +47,6 @@ JAIL_NONE_INPUT = "host_baseline_fail2ban_ignoreip_none"
 
 def _heredocs(script: Path) -> list[str]:
     """Return the body of each heredoc that writes $TMP, in the order the script writes them.
-
     Raises:
         AssertionError: a heredoc is not closed before the end of the script.
     """
@@ -78,7 +72,6 @@ def _heredocs(script: Path) -> list[str]:
 
 def _script_value(script: Path, name: str) -> str:
     """Return the value of a plain `NAME=value` assignment in the script.
-
     Raises:
         AssertionError: the script does not assign the name.
     """
@@ -92,7 +85,6 @@ def _script_value(script: Path, name: str) -> str:
 
 def _docker_line_of_script() -> str:
     """Return the apt source line 20-install-docker.sh writes, with its variables filled in.
-
     Raises:
         AssertionError: the script has no `want_list=` line.
     """
@@ -111,7 +103,6 @@ def _docker_line_of_script() -> str:
 
 def _rendered_docker_line() -> str:
     """Return the apt source line the role's template renders for amd64 on trixie.
-
     Raises:
         AssertionError: the template holds a placeholder the test does not fill.
     """
@@ -125,7 +116,6 @@ def _rendered_docker_line() -> str:
 
 def _role_default(name: str) -> str:
     """Return the value of a plain `name: value` line in the role's defaults.
-
     Raises:
         AssertionError: the defaults do not assign the name.
     """
@@ -139,7 +129,6 @@ def _role_default(name: str) -> str:
 
 def _rendered_jail(ignoreip_none: bool = False) -> str:
     """Return the jail the template renders at the role's default ignoreip input.
-
     The template holds a Jinja block (the opt-out), so it is rendered with Jinja, with the
     trim settings Ansible's template module uses, and no variable is left undefined.
     """
@@ -168,10 +157,7 @@ def _sets_key(node: object, key: str) -> bool:
 def _assert_refuses(case: dict[str, object], drop: str | None = None) -> bool:
     """Return whether the role's ignoreip assert would refuse, evaluated by Ansible's templar.
 
-    The variables are the role's defaults with `case` laid over them, as the role sees them, and
-    `drop` removed. The task's `when` is evaluated first: a false `when` skips the task, so it
-    refuses nothing. Each `that` item is then evaluated, and the task fails on the first that is
-    false or that cannot be evaluated (an undefined variable fails the play too).
+    See test_host_baseline_matches_scripts.comments.md, block 2.
 
     Raises:
         AssertionError: the task file holds no ignoreip assert, or more than one.
@@ -254,10 +240,7 @@ IGNOREIP_PATTERN = "^[0-9A-Fa-f:./ ]+\\Z"
 class Mx1OptOut(unittest.TestCase):
     """The mx1 jail is the mail script's jail: no ignoreip line, and the opt-out writes that.
 
-    The mail host's scripts wrote the jail with no ignore list and the sshd drop-in as 99-.
-    The role writes the same bytes as 01-, so mx1 holds an identical duplicate it keeps (the
-    accepted duplicate is left in place). Each pin is red on a sabotaged template or task and
-    green on the copy left alone.
+    See test_host_baseline_matches_scripts.comments.md, block 3.
     """
 
     def test_the_opt_out_renders_the_mail_scripts_jail_byte_for_byte(self) -> None:

@@ -22,10 +22,7 @@ _SELF_PATH = str(pathlib.Path(__file__).resolve().relative_to(pathlib.Path(__fil
 
 
 def scanned_files() -> list[pathlib.Path]:
-    """Every git-tracked file in the repo, except this module.
-
-    Every tracked file, not a set of extensions or a RUNBOOK-* glob: a live
-    anti-pattern in a Markdown file with any name, at any depth, is a finding.
+    """Every git-tracked file in the repo except this module: any name, any depth, so an anti-pattern is a finding.
     Scope rationale: hetzner/test_passphrase_probe_pattern.md, section SCAN SCOPE.
     """
     result = subprocess.run(
@@ -134,11 +131,9 @@ ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
 LIVE_LINE = "pulumi stack export --show-secrets --stack <stack> --file out.json"
 
 EXISTING_STACK_RUNBOOK = "hetzner/RUNBOOK-existing-stack-migration.md"
-# A live decrypt gate is a line that runs `pulumi preview --stack` as a command.
-# Prose mentions are not counted. The pinned count is the four live gates the
-# runbook carries: three in the A.2 per-stack sequence (steps 4, 6 and 7) and
-# one in the B.1 move sequence (step 5). Replacing one with another command
-# lowers the count; adding one raises it. Either change must update this pin.
+# A live decrypt gate is a `pulumi preview --stack` command line; prose mentions do not count.
+# The pin is the four gates the runbook carries: A.2 steps 4, 6 and 7, and B.1 step 5.
+# Adding or removing a gate changes the count; either change must update this pin.
 DECRYPT_GATE = re.compile(r"^\s*pulumi preview --stack\b", re.MULTILINE)
 EXPECTED_DECRYPT_GATES = 4
 
