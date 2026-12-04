@@ -1,0 +1,45 @@
+---
+# What is on the host that a request could change: every file and directory under the two
+# directories the departure program works in (type, owner, mode, size), the hash of every file,
+# and the stand-ins' state (what runs, what exists). The result is left in tenant_depart_entry_snapshot for the
+# caller, so two snapshots can be compared. calls.log is not part of it: a read adds to it.
+- name: List the files and directories under the two directories
+  ansible.builtin.command:
+    argv:
+      - find
+      - /etc/branchleft
+      - /opt/branchleft
+      - -printf
+      - '%p %y %U %m %s\n'
+  register: tenant_depart_entry_scenario_listing
+  changed_when: false
+  check_mode: false
+
+- name: Hash every file under the two directories
+  ansible.builtin.command:
+    argv:
+      - find
+      - /etc/branchleft
+      - /opt/branchleft
+      - -type
+      - f
+      - -exec
+      - sha256sum
+      - '{}'
+      - +
+  register: tenant_depart_entry_scenario_hashes
+  changed_when: false
+  check_mode: false
+
+- name: Read what the stand-ins hold
+  ansible.builtin.slurp:
+    src: '{{ scenario_record_dir }}/state.json'
+  register: tenant_depart_entry_scenario_state
+  check_mode: false
+
+- name: Keep the three together
+  ansible.builtin.set_fact:
+    tenant_depart_entry_snapshot:
+      listing: '{{ tenant_depart_entry_scenario_listing.stdout_lines | sort }}'
+      hashes: '{{ tenant_depart_entry_scenario_hashes.stdout_lines | sort }}'
+      state: '{{ tenant_depart_entry_scenario_state.content | b64decode | from_json }}'

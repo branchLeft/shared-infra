@@ -1,11 +1,6 @@
 """Check that the sudoers grant the role expects is the one the host's first boot writes.
 
-The role never writes the CI deploy account's sudoers drop-in: cloud-init does, from the
-constant `DEPLOY_SUDOERS` in `hetzner-host/cloudInit.ts`. The role reads the drop-in and
-refuses anything but its own expected line, built in `vars/main.yml` from the wrapper path.
-The two live in different languages and repositories' directories, so this test compares the
-whole line, not only the path: a change to a runas, a tag such as `SETENV:`, or the path in
-either one alone fails here.
+See test_deploy_tooling_sudoers_seam.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -32,7 +27,6 @@ class SeamError(Exception):
 
 def host_line(source: Path) -> str:
     """Return the sudoers line cloud-init writes, read from its source, whole.
-
     Raises:
         SeamError: the source does not hold exactly one constant.
     """
@@ -45,7 +39,6 @@ def host_line(source: Path) -> str:
 
 def host_drop_in(source: Path) -> tuple[str, str, str]:
     """Return the path, owner and mode cloud-init gives the drop-in that holds the constant.
-
     Raises:
         SeamError: the source does not write that drop-in exactly once.
     """

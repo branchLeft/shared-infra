@@ -1,7 +1,5 @@
 """Check results, secret scrubbing and the job-summary text for the probe.
-
-Nothing here talks to a network. The table is the only place a check's outcome
-is turned into words, so a check that did not pass cannot be shown as a pass.
+Nothing here talks to a network; a check that did not pass cannot be shown as a pass.
 """
 
 from __future__ import annotations

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Decide whether an older waiting run of ci.yml is superseded by this push.
 
-Run by the cancel step of each plan job, after Checkout, with the run's jobs
-listing on stdin. Prints `cancel: <reason>` or `keep: <reason>`; exits 1 on an
-unreadable listing. The rules are in decide().
+Reads the run's jobs listing on stdin; prints `cancel: <reason>` or `keep: <reason>`.
 """
 
 import argparse
@@ -33,10 +31,7 @@ def stack_of(job_name):
 def decide(jobs, planned):
     """Return (verdict, reason) for one older run's jobs.
 
-    `planned` maps a stack to True when this push planned it (the changes
-    job's path filter). Keeps a run with no apply, a job in progress, an
-    incomplete apply on an unplanned stack, or no waiting apply; cancels
-    otherwise. A completed apply, whatever its conclusion, never keeps a run.
+    Keeps the run unless one apply is waiting on a stack this push planned.
     """
     applies = [j for j in jobs if j.get("name", "").startswith(APPLY_PREFIX)]
     if not applies:

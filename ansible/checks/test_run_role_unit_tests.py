@@ -1,9 +1,6 @@
 """Tests for ansible/checks/run_role_unit_tests.py, the one home for running role unit tests.
 
-Each case builds a scratch ansible/ tree in a temporary directory and runs the script over
-it with the interpreter that runs this suite. The workflow tests pin that the lint job calls
-the script once, and that no second copy of the unittest command for tests/unit is left in
-the workflow.
+See test_run_role_unit_tests.comments.md, block 1.
 """
 
 from __future__ import annotations

@@ -59,6 +59,9 @@ CHECK_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 UNIT_NAME: Final = re.compile(r"[a-z][a-z0-9_.-]{0,62}\.(service|timer|path|socket)\Z")
 IDENT_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
 CONTAINER_NAME: Final = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z")
+# A named volume's name and a volume's destination in its container, as the inspect format prints.
+VOLUME_NAME: Final = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}"
+VOLUME_DEST: Final = r"/[A-Za-z0-9_./-]{0,255}"
 
 # The units a look may name. A unit a host does not have prints "inactive" or "no entries".
 UNITS: Final[tuple[str, ...]] = (
@@ -96,6 +99,7 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     # db1: ghost-platform `db/provision/`, staged by `db1_backup_timers` (its pinned programs) or by
     # hand (anything else in the directory). `absent` where nothing put the file.
     "/opt/branchleft/db/provision/bounded_snapshot.py": "db_bounded_snapshot",
+    "/opt/branchleft/db/provision/dump_nightly.py": "db_dump_nightly",
     "/opt/branchleft/db/provision/rewrite_media_links.py": "db_rewrite_media_links",
     # app1: the website repository's `deploy/compose.yml`, copied by `website_app1`.
     "/opt/branchleft/website/compose.yml": "website_compose",
@@ -147,6 +151,12 @@ EXPORT_NOT_DIGESTED: Final[frozenset[str]] = frozenset(
     {"/root/export-bundler/dist/operatorToken.js"}
 )
 _ALL_DIGEST_FIELDS: Final[Mapping[str, str]] = {**DIGEST_FIELDS, **EXPORT_DIGEST_FIELDS}
+# Named JSON documents this program may read, for their mode, owner and a few fixed facts. The
+# demo register lists each demo's tenant id, so only a SHA-256 of that id is ever printed; the
+# pending-request store is counted by state. Neither is printed raw.
+DEMO_REGISTER_PATH: Final = "/etc/branchleft/control-plane/provisioning/demos/demos.json"
+PENDING_STORE_PATH: Final = "/var/lib/branchleft/control-plane/provisioning/state.json"
+DOCUMENT_PATHS: Final[tuple[str, ...]] = (DEMO_REGISTER_PATH, PENDING_STORE_PATH)
 # The only directories a digested file may sit in, and the file names never digested whatever the
 # directory: a credential, an environment file, a key. `assert_read_only` holds every digest step to
 # both, so a path added to `DIGEST_FIELDS` by mistake stops the program and no check runs.
@@ -183,12 +193,14 @@ TAIL_PATHS: Final[Mapping[str, int]] = {
     "/var/log/pull-trigger/pull-trigger.log": 5,
 }
 
-# The only `docker inspect --format` texts. None reads `.Config.Env`, a mount, a label, a container
-# name or an image name: the image is its id (a digest).
+# The only `docker inspect --format` texts. None reads `.Config.Env`, a label, a container name or
+# an image name: the image is its id (a digest). Of the mounts it reads only a volume's name and its
+# destination in the container, never a source path, driver or option.
 INSPECT_FORMAT: Final = (
     "id={{.Image}} state={{.State.Status}} "
     "health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} "
     "restarts={{.RestartCount}} started={{.State.StartedAt}}"
+    '{{range .Mounts}}{{if eq .Type "volume"}} volume={{.Name}} dest={{.Destination}}{{end}}{{end}}'
 )
 INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
 PS_FORMAT: Final = "{{.Names}}\t{{.Image}}\t{{.Status}}"
@@ -231,7 +243,14 @@ class Names:
     directory: str
 
 
-Step = Run | EachContainer | Tail | Digest | Names
+@dataclass(frozen=True)
+class Document:
+    """One named JSON document: its mode, owner and group, and its text, read but never printed."""
+
+    path: str
+
+
+Step = Run | EachContainer | Tail | Digest | Names | Document
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
 DOCKER: Final = "/usr/bin/docker"
@@ -278,7 +297,10 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "image-digests": (
         Run((DOCKER, "image", "ls", "--digests", "--no-trunc", "--format", IMAGE_FORMAT)),
     ),
-    "files-sha256": tuple(Digest(path) for path in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)),
+    "files-sha256": (
+        *(Digest(path) for path in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)),
+        *(Document(path) for path in DOCUMENT_PATHS),
+    ),
     "etc-branchleft": tuple(Names(directory) for directory in LIST_DIRECTORIES),
     "listeners": (Run((SS, "-H", "-l", "-t", "-n")),),
     # `journalctl -u UNIT -n N` of the units whose lines the Town 1 evidence is read from.
@@ -357,6 +379,9 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Names):
         if step.directory not in LIST_DIRECTORIES:
             raise NotReadOnly("directory-not-allowed")
+    elif isinstance(step, Document):
+        if step.path not in DOCUMENT_PATHS:
+            raise NotReadOnly("document-path-not-allowed")
     elif isinstance(step, EachContainer):
         if step.format not in INSPECT_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -597,6 +622,25 @@ def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
 
 _DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in DIGEST_FIELDS.values()}
 _EXPORT_DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in EXPORT_DIGEST_FIELDS.values()}
+# What a document's read says: the codes `Files.document` returns, by word.
+DOC_STATUS: Final = ("ok", "absent", "unreadable", "not-regular", "too-large")
+_DOC_STATUS: Final = dict(enumerate(DOC_STATUS))
+PROMOTION_STATES: Final = ("pending", "approved")
+_MODE: Final = re.compile(r"[0-7]{4}")
+_DOCUMENT_SCHEMA: Final = {
+    "demo_register_status": _enum(*DOC_STATUS),
+    "demo_register_parse": _enum("ok", "unreadable"),
+    "demo_register_mode": _MODE,
+    "demo_register_owner_uid": _INT,
+    "demo_register_owner_gid": _INT,
+    "demo_register_entries": _INT,
+    "demo_register_#_tenant_sha256": _SHA256,
+    "pending_store_status": _enum(*DOC_STATUS),
+    "pending_store_parse": _enum("ok", "unreadable"),
+    "pending_requests_total": _INT,
+    **{f"pending_requests_{state}": _INT for state in PROMOTION_STATES},
+    "pending_requests_other": _INT,
+}
 _CONTROLLER_STEP_SLUGS: Final = tuple(_slug(step) for step in CONTROLLER_STEPS)
 _CONTROLLER_FAILURE_WORDS: Final = (*(word for word, _ in STEP_FAILURE_WORDS), OTHER)
 _CONTROLLER_ERRORS: Final[Mapping[str, str]] = {
@@ -663,6 +707,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "container_#_restarts": _INT,
             "container_#_started": _TS,
             "container_#_image_id": _SHA256,
+            "container_#_volumes": _INT,
+            "container_#_volume_#_name": re.compile(VOLUME_NAME),
+            "container_#_volume_#_dest": re.compile(VOLUME_DEST),
         }
     ),
     "image-digests": _schema(
@@ -674,7 +721,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "image_#_id": _SHA256,
         }
     ),
-    "files-sha256": _schema(_DIGEST_SCHEMA, _EXPORT_DIGEST_SCHEMA),
+    "files-sha256": _schema(_DIGEST_SCHEMA, _EXPORT_DIGEST_SCHEMA, _DOCUMENT_SCHEMA),
     "etc-branchleft": _schema(
         _dir_schema("etc_branchleft"), _dir_schema("secrets_dir"), _dir_schema("control_plane")
     ),
@@ -880,6 +927,26 @@ class Files:
             out.append(f"{kind} {info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}")
         return Raw(0, tuple(out))
 
+    def document(self, path: str) -> Raw:
+        """The mode and owner of one allowed document, then its text. Codes: 1 absent, 2 unreadable,
+        3 not a regular file (a link counts as one), 4 too large. The text is never printed."""
+        target = Path(path)
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if (info.st_mode & 0o170000) != 0o100000:
+            return Raw(3)
+        if info.st_size > FILE_LIMIT:
+            return Raw(4)
+        try:
+            text = target.read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            return Raw(2)
+        return Raw(0, (f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}", text))
+
 
 def _each_container(fmt: str, runner: Runner) -> Raw:
     code, listing = runner((DOCKER, "ps", "--format", "{{.Names}}"), STEP_SECONDS)
@@ -908,6 +975,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.tail(step.path)
     if isinstance(step, Digest):
         return files.digest(step.path)
+    if isinstance(step, Document):
+        return files.document(step.path)
     return files.names(step.directory)
 
 
@@ -928,8 +997,10 @@ _SSH_FAILED: Final = re.compile(
 _SYSTEMD_STAMP: Final = re.compile(r"\w{3} (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) (?:UTC|GMT)\Z")
 _RFC3339: Final = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z\Z")
 _INSPECT_LINE: Final = re.compile(
-    r"id=(sha256:[0-9a-f]{64}) state=([a-z]+) health=([a-z]+) restarts=(\d+) started=(\S+)\Z"
+    r"id=(sha256:[0-9a-f]{64}) state=([a-z]+) health=([a-z]+) restarts=(\d+) started=(\S+)"
+    rf"((?: volume={VOLUME_NAME} dest={VOLUME_DEST})*)\Z"
 )
+_VOLUME: Final = re.compile(rf" volume=({VOLUME_NAME}) dest=({VOLUME_DEST})")
 _SHA_ID: Final = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _COMMIT_ID: Final = re.compile(r"[0-9a-f]{40}\Z")
 _LOG_FIELD: Final = re.compile(r"(\w+)=(\S+)")
@@ -1093,7 +1164,8 @@ def fmt_containers(out: Out, results: Sequence[Raw]) -> None:
 
 
 def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
-    """Per container, by position: image id, state, health, restart count, start time."""
+    """Per container, by position: image id, state, health, restart count, start time, and its
+    named volumes (name and destination in the container)."""
     (inspected,) = results
     _exit(out, "containers_exit", inspected)
     if inspected.code != 0:
@@ -1105,8 +1177,9 @@ def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     out.put("containers_omitted", max(0, len(good) - MAX_ITEMS))
     unhealthy = 0
     for index, match in enumerate(good, start=1):
-        image_id, state, health, restarts, started = match.groups()
+        image_id, state, health, restarts, started, mounts = match.groups()
         stamp = _RFC3339.fullmatch(started)
+        volumes = _VOLUME.findall(mounts)
         unhealthy += health == "unhealthy"
         if index <= MAX_ITEMS:
             out.put(f"container_{index}_image_id", image_id)
@@ -1114,6 +1187,10 @@ def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
             out.put(f"container_{index}_health", _pick(health, CONTAINER_HEALTH, OTHER))
             out.put(f"container_{index}_restarts", restarts)
             out.put(f"container_{index}_started", f"{stamp[1]}Z" if stamp else "none")
+            out.put(f"container_{index}_volumes", len(volumes))
+            for number, (name, dest) in enumerate(volumes, start=1):
+                out.put(f"container_{index}_volume_{number}_name", name)
+                out.put(f"container_{index}_volume_{number}_dest", dest)
     out.put("containers_unhealthy", unhealthy)
 
 
@@ -1133,9 +1210,52 @@ def fmt_image_digests(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"image_{index}_id", image_id)
 
 
+def _demo_register(out: Out, raw: Raw) -> None:
+    """The demo register's mode and owner, its entry count, and a SHA-256 of each tenant id."""
+    out.put("demo_register_status", _DOC_STATUS.get(raw.code, "unreadable"))
+    if raw.code != 0:
+        return
+    mode, uid, gid = raw.lines[0].split()
+    out.put("demo_register_mode", mode)
+    out.put("demo_register_owner_uid", uid)
+    out.put("demo_register_owner_gid", gid)
+    try:
+        entries = json.loads(raw.lines[1])["demos"]
+        ids = [str(entry["tenantId"]) for entry in entries]
+    except (ValueError, KeyError, TypeError, IndexError):
+        out.put("demo_register_parse", "unreadable")
+        return
+    out.put("demo_register_parse", "ok")
+    out.put("demo_register_entries", len(ids))
+    for index, tenant in enumerate(ids[:MAX_ITEMS], start=1):
+        out.put(f"demo_register_{index}_tenant_sha256", hashlib.sha256(tenant.encode()).hexdigest())
+
+
+def _pending_store(out: Out, raw: Raw) -> None:
+    """The pending-request store's requests, counted by state. No id, tenant or content."""
+    out.put("pending_store_status", _DOC_STATUS.get(raw.code, "unreadable"))
+    if raw.code != 0:
+        return
+    try:
+        states = [str(request["state"]) for request in json.loads(raw.lines[1])["requests"]]
+    except (ValueError, KeyError, TypeError, IndexError):
+        out.put("pending_store_parse", "unreadable")
+        return
+    out.put("pending_store_parse", "ok")
+    out.put("pending_requests_total", len(states))
+    for state in PROMOTION_STATES:
+        out.put(f"pending_requests_{state}", states.count(state))
+    out.put("pending_requests_other", sum(1 for s in states if s not in PROMOTION_STATES))
+
+
 def fmt_files_sha256(out: Out, results: Sequence[Raw]) -> None:
-    """The digest of each delivered file and each export-bundler file, under a fixed field name."""
-    _put_digests(out, results, (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS))
+    """The digest of each delivered file and each export-bundler file, under a fixed field name;
+    then the two documents."""
+    digest_paths = (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)
+    digests, (demo, pending) = results[: len(digest_paths)], results[len(digest_paths) :]
+    _put_digests(out, digests, digest_paths)
+    _demo_register(out, demo)
+    _pending_store(out, pending)
 
 
 def _directory(out: Out, prefix: str, raw: Raw) -> None:

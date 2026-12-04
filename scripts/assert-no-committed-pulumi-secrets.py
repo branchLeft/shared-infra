@@ -14,22 +14,14 @@ import re
 import sys
 import tempfile
 
-# Anchored at the start of a mapping entry so the key has to *be*
-# `encryptionsalt` rather than merely end with it, and case-insensitive because
-# the raw bytes are an oracle whatever case wraps the key -- a leftover from a
-# half-done migration is crackable even where Pulumi's own parser would skip
-# the line. A guard that cries wolf is a guard people start passing
-# --no-verify to, so it matches nothing wider than that.
+# Anchored and case-insensitive: the key must *be* `encryptionsalt`, and a
+# leftover salt is crackable even where Pulumi's parser would skip the line.
+# Kept narrow so the guard is never one people bypass with --no-verify.
 FORBIDDEN_KEY = re.compile(r"^\s*(?:-\s+)?encryptionsalt\s*:", re.IGNORECASE)
 
-# Written as an escape, never as the literal character, which is invisible in
-# every diff and editor that would have to review it.
-#
-# U+FEFF is not whitespace to Python -- `"\ufeff".isspace()` is False -- so a
-# leading BOM puts a character in front of the anchor above that `^\s*` will
-# never cross, and a BOM-prefixed salt reads as clean while Pulumi, whose
-# parser drops the BOM, decrypts with it exactly as before. Nobody types one:
-# a "UTF-8 with BOM" editor save produces it by accident.
+# Written as an escape: the literal character is invisible in diffs and editors.
+# A leading U+FEFF is not whitespace to Python, so `^\s*` cannot cross it, yet
+# Pulumi's parser drops the BOM and still decrypts a BOM-prefixed salt.
 BOM = "\ufeff"
 
 # A stack config, not a project file: `Pulumi.yaml` declares the project and
@@ -42,8 +34,7 @@ SKIP_DIRS = {".git", ".worktrees", "node_modules", "dist", "vendor"}
 def is_commented(line: str) -> bool:
     """Whether the line is entirely a comment.
 
-    Only a leading `#` counts. A `#` further along may be inside a value, and
-    treating it as a comment marker would let `encryptionsalt: v1:x#y` through.
+    Only a leading `#` counts: a `#` further along may be inside a value.
     """
     return line.lstrip().startswith("#")
 
@@ -103,20 +94,16 @@ def check(paths: list[pathlib.Path]) -> int:
 
 
 # --------------------------------------------------------------------------
-# Self-test
-#
-# Hermetic: fixtures in this file and a temp directory, nothing about the real
-# repository. It must pass in every state of the tree, so it can run on every
-# edit to this script.
+# Self-test: hermetic, so it passes in every state of the tree.
 # --------------------------------------------------------------------------
 
 SALTED = "config:\n  gcp:project: p\nencryptionsalt: v1:AAA=:v1:BBB:CCC==\n"
 INDENTED_SALT = "config:\n  a: b\n  encryptionsalt: v1:AAA=\n"
 UPPERCASE_SALT = "config:\n  a: b\nEncryptionSalt: v1:AAA=\n"
 LIST_SALT = "config:\n  proj:list:\n    - encryptionsalt: AAAA\n"
-# The live shape of a stack config in this repo once a PUL-12-compliant stack
-# picks up a `secure:` config value: the ciphertext stays, the salt never
-# lands. Both directions matter, so both are asserted on one fixture.
+# The live shape of a stack config once a salt-at-deploy stack picks up a
+# `secure:` config value: the ciphertext stays, the salt never lands.
+# Both directions matter, so both are asserted on one fixture.
 SECURE_VALUE = "config:\n  proj:token:\n    secure: AAAABBBBCCCC\n"
 SECURE_VALUE_WITH_SALT = SECURE_VALUE + "encryptionsalt: v1:AAA=\n"
 COMMENTED = (

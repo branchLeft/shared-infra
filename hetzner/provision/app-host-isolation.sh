@@ -1,16 +1,7 @@
 #!/usr/bin/env bash
-# Installs the app-host DOCKER-USER isolation policy and the unit that
-# reasserts it at boot, then runs it once.
-#
-# Deliberately outside run-all.sh, the same way nat-gateway.sh is. This
-# policy is scoped to app hosts: the reconciler it installs refuses to run on
-# the estate's NAT gateway, so running this script there fails at the last
-# step rather than silently doing nothing, and running it on db1 or mon1 is
-# simply not part of what this story specifies. RUNBOOK-provision-host.md
-# says which hosts.
-#
-# Idempotent: both files are compared byte-for-byte before being replaced,
-# and the reconciler it installs is itself idempotent.
+# Installs the app-host DOCKER-USER isolation policy and its boot unit, then runs it once.
+# Not in run-all.sh: the reconciler refuses the NAT gateway. RUNBOOK-provision-host.md says which hosts.
+# Idempotent: both files are compared byte-for-byte before replacement.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

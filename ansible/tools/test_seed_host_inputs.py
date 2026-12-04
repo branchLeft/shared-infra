@@ -1,11 +1,8 @@
 """Tests for the owner-run seeding tool of a host's private inputs file.
 
-The tool runs on a host as root and writes /etc/branchleft/host-inputs.json from the values the
-hand install left in the host's own files. These tests run it against a temporary directory that
-stands in for /etc/branchleft, with the user id and the prompts injected. Three groups: the
-tool's one table is held to its authorities (the loader's rows and the roles that write the live
-files), the fill and the write are held to the contract, and a leak test scans every output for
-sentinel values planted in the live files and in the typed answers.
+The tool writes /etc/branchleft/host-inputs.json as root; tests run it against a temporary
+directory with the user id and prompts injected. The table is held to the loader and the roles; a
+leak test scans output for planted sentinels.
 """
 
 from __future__ import annotations
@@ -1979,6 +1976,52 @@ class TypedValueCheckTests(unittest.TestCase):
                 self.assertFalse(rig.dest.exists())
                 if bad:
                     self.assertNotIn(bad, rig.everything)
+
+
+class Ops1DemoTenantOwnerEmailTests(unittest.TestCase):
+    """The owner's one step on ops1 for the demo tenant: `--host ops1 --set KEY`, as the Desk card
+    gives it, on a file ops1 already holds. The address is typed hidden, never printed, and no
+    other key of the file changes."""
+
+    KEY = "provisioning_controller_host_demo_tenant_owner_email"
+    ADDRESS = "owner.demo@example.invalid"
+
+    def test_set_adds_the_address_to_ops1_s_file_and_prints_no_value(self) -> None:
+        rig = Rig(self, answers=[self.ADDRESS])
+        rig.put(tool.DEST_NAME, json.dumps(ops1_document()))
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", self.KEY))
+        self.assertEqual({**ops1_document(), self.KEY: self.ADDRESS}, rig.document())
+        self.assertEqual(0o600, stat.S_IMODE(rig.dest.stat().st_mode))
+        self.assertEqual([f"{self.KEY}: "], rig.prompts)
+        self.assertEqual(f"set {self.KEY} ({len(self.ADDRESS)} bytes) in {rig.dest}\n", rig.stdout)
+        self.assertNotIn(self.ADDRESS, rig.everything)
+        self.assertEqual([], [p.name for p in rig.cfg.iterdir() if p.name.endswith(".tmp")])
+
+    def test_set_again_replaces_the_address(self) -> None:
+        rig = Rig(self, answers=["second.owner@example.invalid"])
+        rig.put(tool.DEST_NAME, json.dumps({**ops1_document(), self.KEY: self.ADDRESS}))
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", self.KEY))
+        self.assertEqual("second.owner@example.invalid", rig.document()[self.KEY])
+
+    def test_the_fill_of_ops1_never_asks_for_the_address(self) -> None:
+        rig = Rig(self)
+        rig.seed_ops1()
+        self.assertEqual(0, rig.run("--host", "ops1"))
+        self.assertNotIn(self.KEY, rig.document())
+        self.assertFalse(any(prompt.startswith(f"{self.KEY}: ") for prompt in rig.prompts))
+
+    def test_set_with_no_file_changes_nothing(self) -> None:
+        rig = Rig(self, answers=[self.ADDRESS])
+        self.assertEqual(1, rig.run("--host", "ops1", "--set", self.KEY))
+        self.assertFalse(rig.dest.exists())
+        self.assertNotIn(self.ADDRESS, rig.everything)
+
+    def test_set_is_refused_for_a_host_whose_row_lacks_the_key(self) -> None:
+        rig = Rig(self, answers=[self.ADDRESS])
+        rig.put(tool.DEST_NAME, json.dumps(edge1_document()))
+        self.assertEqual(1, rig.run("--host", "edge1", "--set", self.KEY))
+        self.assertNotIn(self.KEY, rig.document())
+        self.assertNotIn(self.ADDRESS, rig.everything)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,6 @@
 """No shipped file under ansible/ names a work item (standards CMT-1..3).
 
-A work item is named as the tracker's reference form, ``workspace#N``. Every text file under
-``ansible/`` is read, so a reference cannot be shipped in a README, a test fixture or a role's
-comments and slip past a check that only looks at one role. The pattern is written with an
-escaped ``#`` so that this file does not contain the literal it forbids.
+See test_no_work_item_refs.comments.md, block 1.
 """
 
 from __future__ import annotations

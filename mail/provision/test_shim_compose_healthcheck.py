@@ -26,20 +26,12 @@ SHIM_COMPOSE = PROVISION_DIR / "shim-compose.yml"
 # always quotes the literal with `'`.
 HTTP_URL = re.compile(r"https?://[^\s'\"]+")
 
-# The mailgun-shim healthcheck's `node -e` body, as YAML's `>-` folds it: each
-# line of the block scalar joined by a single space. The continuation lines'
-# indentation is captured relative to the `- >-` marker's own (backreference
-# \1), not hardcoded to today's exact column, so a whitespace-only reindent
-# of the surrounding YAML doesn't make this stop matching; the `interval:`
-# sibling key that follows is excluded because it sits at the marker's own
-# indentation, not deeper than it.
+# The mailgun-shim healthcheck's `node -e` body, folded as YAML's `>-` does. Continuation
+# indentation is captured relative to the `- >-` marker (\1), so a reindent does not break it.
 NODE_DASH_E_BODY = re.compile(r"^([ \t]*)- >-\n((?:^\1[ \t]+\S.*\n)+)", re.MULTILINE)
 
-# `(r) => { ... r.statusCode ... r.resume()/.destroy() ... }` -- the response
-# callback reads the status and also drains or tears down the same object,
-# within one arrow-function body. `(?:[^{}]|\{[^{}]*\})*` allows one level of
-# nested `{...}` (e.g. an object literal passed to a logging call) between
-# the two, rather than stopping dead at the first `}` a naive `[^}]*` would.
+# Matches a response callback that reads statusCode and also resumes or destroys the same object,
+# allowing one level of nested braces between the two.
 _BODY_SPAN = r"(?:[^{}]|\{[^{}]*\})*"
 DRAINS_RESPONSE = re.compile(
     r"\((\w+)\)\s*=>\s*\{" + _BODY_SPAN + r"\b\1\.statusCode\b" + _BODY_SPAN + r"\b\1\.(?:resume|destroy)\(\)"
@@ -47,11 +39,7 @@ DRAINS_RESPONSE = re.compile(
 
 
 def probed_urls(compose_text: str) -> list[str]:
-    """Every http(s):// URL literal committed in the compose file, in file
-    order. Deliberately whole-file rather than scoped to a `healthcheck:`
-    block: a probe added anywhere outside one would still make an HTTP call
-    subject to the same resolution race, and this suite is meant to catch
-    that too.
+    """Every http(s):// URL literal in the compose file, in file order (whole file, not just healthchecks).
     """
     return HTTP_URL.findall(compose_text)
 
@@ -74,11 +62,7 @@ class HealthcheckProbeAddressTests(unittest.TestCase):
         self.assertGreater(len(urls), 0, "no http(s):// probe found; the pattern has stopped matching")
 
     def test_no_probe_targets_a_name_that_could_resolve_dual_stack(self):
-        """The host component of every probed URL must be an IP literal, not
-        a name -- `ipaddress.ip_address` accepts only the former, so this
-        fails on `localhost` (or any other hostname) without needing to name
-        `localhost` itself as the forbidden string.
-        """
+        """Every probed host must be an IP literal, not a name (ipaddress rejects names, localhost included)."""
         for url in probed_urls(SHIM_COMPOSE.read_text(encoding="utf-8")):
             host = urlsplit(url).hostname
             with self.subTest(url=url):
@@ -93,11 +77,7 @@ class HealthcheckProbeAddressTests(unittest.TestCase):
                     )
 
     def test_the_shim_probe_is_addressed_by_ipv4_specifically(self):
-        """Pins the fix's actual choice: the shim's other host-facing address
-        in this file (`127.0.0.1:8825:8080`) is IPv4, so its own healthcheck
-        should probe the same family rather than an IPv6 literal that
-        happens to also be unambiguous.
-        """
+        """Pins the shim probe to IPv4, matching the shim's other host port binding."""
         urls = probed_urls(SHIM_COMPOSE.read_text(encoding="utf-8"))
         shim_urls = [url for url in urls if ":8080/" in url]
         self.assertEqual(len(shim_urls), 1, f"expected exactly one probe of port 8080, found {shim_urls}")
@@ -107,14 +87,7 @@ class HealthcheckProbeAddressTests(unittest.TestCase):
 
 class HealthcheckResponseDrainTests(unittest.TestCase):
     def test_the_probe_callback_drains_or_destroys_the_response(self):
-        """A callback that reads `r.statusCode` and sets `process.exitCode`
-        from it, but never calls `r.resume()` or `r.destroy()`, leaves a
-        readable stream unread and therefore paused, so the process cannot
-        exit until the *server* closes the idle connection -- not something
-        this healthcheck's own 3s `timeout:` has any say over. This fails
-        against a script shaped that way (no `.resume()`/`.destroy()` in the
-        callback body).
-        """
+        """An undrained response keeps the probe alive until the server's keepAliveTimeout closes it."""
         script = shim_healthcheck_script(SHIM_COMPOSE.read_text(encoding="utf-8"))
         self.assertRegex(
             script,
@@ -133,11 +106,7 @@ class HealthcheckProbeTimingTests(unittest.TestCase):
     test_shim_compose_healthcheck.md beside this file.
     """
 
-    # Must match the port the committed probe itself targets
-    # (127.0.0.1:8080) -- this is the shim's own port, reserved elsewhere in
-    # shim-compose.yml specifically to avoid colliding with Stalwart's admin
-    # API on the same port, so a real collision here would mean something
-    # else on this machine is already bound to it.
+    # Must match the port the committed probe targets (127.0.0.1:8080); a clash means something else holds it.
     PORT = 8080
     KEEP_ALIVE_TIMEOUT_MS = 6000
     READY_TIMEOUT_S = 60

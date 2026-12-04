@@ -1,7 +1,6 @@
 """The order and the gate of the Ansible workflow, and the schedules the CI work depends on.
-
-ci_select.py chooses shards; these tests hold the workflow to what that choice assumes. Each
-test's name states the rule it holds; the reasons are in ansible/checks/test_ci_gate_order.md.
+ci_select.py chooses shards; these tests hold the workflow to that choice.
+Reasons: ansible/checks/test_ci_gate_order.md.
 """
 
 from __future__ import annotations
@@ -60,11 +59,9 @@ LINT_STEPS_THAT_STILL_RUN = (
     "Run every role's unit tests",
 )
 
-# The legs of the full lint and the steps each runs, in order. The static leg is the cheap
-# static checks, the checks leg is the unit tests of the harness, the tools and most of the checks,
-# the slow leg is the checks' slowest test modules (run_check_tests.py), and the units leg is
-# every role's unit tests. They ran one after the other in one job that took fifteen to twenty
-# minutes; the legs run at once, so the job takes as long as the longest.
+# Legs of the full lint, run at once so the job takes as long as the longest: static (cheap checks),
+# checks (harness, tools, most checks), slow (run_check_tests.py's slowest modules), units (every
+# role's unit tests).
 LINT_LEGS = ["static", "checks", "slow", "units"]
 LINT_LEG_STEPS = {
     "static": (
@@ -241,7 +238,7 @@ def run_gate(gate_script: str, values: dict[str, str]) -> int:
     """Run the gate's script under bash with the given needs and return its exit status.
 
     Raises:
-        AssertionError: There is no bash to run it with.
+        AssertionError: if there is no bash to run it with.
     """
     environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **OK, **values}
     bash = shutil.which("bash")
@@ -354,11 +351,9 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
             self.assertIsNone(get(step, "continue-on-error"), get(step, "name"))
 
     def test_the_full_lint_runs_as_parallel_legs_and_no_step_is_left_with_no_leg(self) -> None:
-        # The lint job is a matrix so its kinds of work run at once, and a step carries
-        # `if: matrix.part == '<leg>'`. A condition naming a leg the matrix lacks would skip the
-        # step in every leg and the job would still be green, so each condition must name a leg
-        # of the matrix, every leg must hold a step of its own, and a step with no condition
-        # (the environment steps and yamllint) runs in every leg.
+        # The lint job is a matrix; a step's `if: matrix.part == '<leg>'` must name a leg the matrix
+        # has, or the step is skipped in every leg while the job stays green. Each leg holds a step,
+        # and a step with no condition (the environment steps and yamllint) runs in every leg.
         lint = self.job("lint")
         legs = get(lint, "strategy", "matrix", "part")
         self.assertEqual(LINT_LEGS, [str(leg) for leg in items(legs)])

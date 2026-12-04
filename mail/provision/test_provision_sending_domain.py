@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for provision_sending_domain.py -- no network, no live server.
-The reconcile tests run against an in-memory stand-in for Stalwart's
-registry that applies the script's own /set calls, so "a second run changes
-nothing" is checked against state the first run actually produced.
+The reconcile tests run against an in-memory stand-in for Stalwart's registry
+that applies the script's own /set calls, so a second run is checked against real state.
 """
 import contextlib
 import copy

@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
 """Run the source-IP spike on a throwaway Docker lab and print a verdict per experiment.
-
-The lab stands in for mx1: a privileged docker:dind container (`spike-host`) with one
-NIC, IP1 as its primary address and IP2 added as a /32 secondary, beside an SMTP sink
-(`spike-sink`) that records the TCP peer of every message. The experiments, the
-refusals and what the spike does not prove are in README.md.
-
-The Docker experiments run only with SPIKE_DOCKER=1. The judging and refusal functions
-are pure and are what test_run_spike.py pins.
+See run_spike.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -81,11 +74,7 @@ class Addresses:
 
     @classmethod
     def from_subnet(cls, subnet: str) -> Addresses:
-        """Return IP1 as .2, IP2 as .3 and the sink as .50 of `subnet`.
-
-        Raises:
-            RefusedError: the subnet is not an IPv4 network of at least a /26.
-        """
+        """Return IP1 as .2, IP2 as .3 and the sink as .50 of `subnet`; RefusedError unless IPv4 /26 or larger."""
         try:
             network = ipaddress.ip_network(subnet, strict=True)
         except ValueError as error:
@@ -185,11 +174,7 @@ class Verdict:
 def judge_peer(
     send: SendResult, seen: Sequence[Observation], mail_from: str, expected_peer: str
 ) -> Verdict:
-    """Judge one message: it must reach the sink from `expected_peer`.
-
-    The verdict reads the sink's peer address, never the configuration that was meant to
-    produce it. A bind to an address the interface does not carry is its own red.
-    """
+    """Judge one message: it must reach the sink from `expected_peer`, read from the sink's peer address."""
     if send.errno == LINUX_EADDRNOTAVAIL:
         return Verdict(
             RED,
@@ -207,12 +192,7 @@ def judge_peer(
 
 
 def judge_lane_pair(observed: Mapping[str, str | None], expected: Mapping[str, str]) -> Verdict:
-    """Judge the two-lane run from the peers the sink saw, keyed by sender domain.
-
-    `expected` is what the lanes are meant to do; `observed` is the sink's peer for each
-    domain (None when nothing arrived). Both domains right is green. Each domain arriving
-    from the other's address is the swap, which this reports by name.
-    """
+    """Judge the two-lane run from the sink's peers keyed by sender domain; a full swap is reported by name."""
     missing = [domain for domain in expected if observed.get(domain) is None]
     if missing:
         return Verdict(RED, f"the sink saw no message for {', '.join(sorted(missing))}")
@@ -245,11 +225,7 @@ UNSUPPORTED_MARKERS = (
 
 
 def judge_network_create(returncode: int, output: str, engine_version: str) -> Verdict:
-    """Judge `docker network create -o com.docker.network.host_ipv4=...`.
-
-    A refusal that names the option is UNSUPPORTED, with the engine version and the exact
-    text. Any other failure is red. Acceptance proves nothing by itself: the peer decides.
-    """
+    """Judge `docker network create` with host_ipv4: a refusal naming the option is UNSUPPORTED; acceptance alone proves nothing."""
     text = output.strip()
     if returncode == 0:
         return Verdict(GREEN, f"engine {engine_version} accepted the network option")
@@ -260,11 +236,7 @@ def judge_network_create(returncode: int, output: str, engine_version: str) -> V
 
 
 def decide(results: Mapping[str, Verdict]) -> str:
-    """The one-line decision, preferring host networking when it passes.
-
-    Host networking needs E2 and E4 green. Failing that, a second network needs E3 green,
-    then a host SNAT rule E3b. A mechanism with no passing experiment is not offered.
-    """
+    """The one-line decision: host networking (E2 and E4), else a second network (E3), else SNAT (E3b), else none."""
 
     def green(name: str) -> bool:
         return name in results and results[name].status == GREEN
@@ -387,11 +359,7 @@ def _field(line: str, name: str) -> str:
 
 
 def parse_bootstrap_password(log_text: str) -> str:
-    """Return the temporary administrator password Stalwart prints in bootstrap mode.
-
-    Raises:
-        RefusedError: the log has no password line.
-    """
+    """Return the temporary administrator password Stalwart prints in bootstrap mode; RefusedError if absent."""
     for line in log_text.splitlines():
         stripped = line.strip()
         if stripped.startswith("password:"):
@@ -404,11 +372,7 @@ def parse_bootstrap_password(log_text: str) -> str:
 
 
 def check_docker_target(environ: Mapping[str, str], endpoint: str) -> None:
-    """Refuse to run against anything but the local Docker socket.
-
-    Raises:
-        RefusedError: DOCKER_HOST is set, or the current context is not a local unix socket.
-    """
+    """Refuse to run against anything but the local Docker socket (RefusedError otherwise)."""
     if environ.get("DOCKER_HOST"):
         message = "DOCKER_HOST is set; the spike runs only against the local Docker socket"
         raise RefusedError(message)
@@ -418,11 +382,7 @@ def check_docker_target(environ: Mapping[str, str], endpoint: str) -> None:
 
 
 def check_subnet_free(subnet: str, existing: Iterable[str]) -> None:
-    """Refuse when `subnet` overlaps any existing Docker network subnet.
-
-    Raises:
-        RefusedError: an existing network overlaps.
-    """
+    """Refuse when `subnet` overlaps an existing Docker network subnet."""
     wanted = ipaddress.ip_network(subnet)
     for other in existing:
         if wanted.overlaps(ipaddress.ip_network(other, strict=False)):
@@ -431,11 +391,7 @@ def check_subnet_free(subnet: str, existing: Iterable[str]) -> None:
 
 
 def check_spike_names(names: Iterable[str]) -> None:
-    """Refuse to remove anything that is not named spike-*.
-
-    Raises:
-        RefusedError: a name outside the lab.
-    """
+    """Refuse to remove anything that is not named spike-*."""
     for name in names:
         if not name.startswith("spike-"):
             message = f"refusing to touch {name!r}: not a spike-* object"
@@ -443,11 +399,7 @@ def check_spike_names(names: Iterable[str]) -> None:
 
 
 def check_outer_argv(args: Sequence[str]) -> None:
-    """Refuse an outer-engine run that would use the Desktop VM's own host network.
-
-    Raises:
-        RefusedError: a run or create with host networking against the outer engine.
-    """
+    """Refuse host networking on the outer Docker engine (the Desktop VM's own network)."""
     if not args or args[0] not in ("run", "create"):
         return
     joined = " ".join(args)
@@ -836,11 +788,7 @@ class Lab:
         return found
 
     def jmap(self, user: str, password: str, calls: list[list[Any]]) -> dict[str, Any]:
-        """One JMAP request to Stalwart's management API, from a host-network container.
-
-        Raises:
-            RefusedError: the request failed or Stalwart rejected an object.
-        """
+        """One JMAP request to Stalwart's management API from a host-network container; RefusedError on failure."""
         payload = json.dumps({"user": user, "password": password, "methodCalls": calls})
         args = [
             "run",

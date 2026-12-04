@@ -127,7 +127,9 @@ sha256:
 # same file render_shim_env.py renders from. The marker in an environment line that stands for
 # the secret, and the one image reference a contract can be selected for:
 SECRET_PLACEHOLDER = "{secret}"  # noqa: S105
-SHIM_IMAGE_PATTERN = re.compile(r"ghcr\.io/branchleft/mailgun-shim@(sha256:[0-9a-f]{64})\Z")
+SHIM_IMAGE_PATTERN = re.compile(
+    r"ghcr\.io/branchleft/mailgun-shim(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@(sha256:[0-9a-f]{64})\Z"
+)
 SECRET_LENGTH = 48
 ALPHANUMERIC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 FILE_MODE = 0o600

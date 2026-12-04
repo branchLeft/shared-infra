@@ -4,6 +4,8 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+pnpmfileChecksum: sha256-HSDUnl7NhPz0YkpexNr/XNvTEiz9j3Y35bXF9BGQgeE=
+
 importers:
 
   .:
@@ -13,13 +15,13 @@ importers:
         version: link:../hetzner-host
       '@pulumi/aws':
         specifier: 7.55.0
-        version: 7.55.0(supports-color@7.2.0)(typescript@7.0.2)
+        version: 7.55.0(supports-color@7.2.0)
       '@pulumi/hcloud':
         specifier: 1.43.4
-        version: 1.43.4(supports-color@7.2.0)(typescript@7.0.2)
+        version: 1.43.4(supports-color@7.2.0)
       '@pulumi/pulumi':
         specifier: ^3.278.0
-        version: 3.278.0(supports-color@7.2.0)(typescript@7.0.2)
+        version: 3.278.0(supports-color@7.2.0)
     devDependencies:
       '@branchleft/components':
         specifier: 0.6.0
@@ -310,11 +312,8 @@ packages:
     engines: {node: '>=22'}
     peerDependencies:
       ts-node: '>= 7.0.1 < 12'
-      typescript: '>= 3.8.3 < 7'
     peerDependenciesMeta:
       ts-node:
-        optional: true
-      typescript:
         optional: true
 
   '@rolldown/binding-android-arm64@1.2.4':
@@ -1385,24 +1384,22 @@ snapshots:
 
   '@protobufjs/utf8@1.1.2': {}
 
-  '@pulumi/aws@7.55.0(supports-color@7.2.0)(typescript@7.0.2)':
+  '@pulumi/aws@7.55.0(supports-color@7.2.0)':
     dependencies:
-      '@pulumi/pulumi': 3.278.0(supports-color@7.2.0)(typescript@7.0.2)
+      '@pulumi/pulumi': 3.278.0(supports-color@7.2.0)
       mime: 2.6.0
     transitivePeerDependencies:
       - supports-color
       - ts-node
-      - typescript
 
-  '@pulumi/hcloud@1.43.4(supports-color@7.2.0)(typescript@7.0.2)':
+  '@pulumi/hcloud@1.43.4(supports-color@7.2.0)':
     dependencies:
-      '@pulumi/pulumi': 3.278.0(supports-color@7.2.0)(typescript@7.0.2)
+      '@pulumi/pulumi': 3.278.0(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
       - ts-node
-      - typescript
 
-  '@pulumi/pulumi@3.278.0(supports-color@7.2.0)(typescript@7.0.2)':
+  '@pulumi/pulumi@3.278.0(supports-color@7.2.0)':
     dependencies:
       '@grpc/grpc-js': 1.14.7
       '@logdna/tail-file': 2.2.0
@@ -1427,9 +1424,8 @@ snapshots:
       require-from-string: 2.0.2
       semver: 7.8.6
       source-map-support: 0.5.21
+      typescript: 5.9.3
       upath: 1.2.0
-    optionalDependencies:
-      typescript: 7.0.2
     transitivePeerDependencies:
       - supports-color
 

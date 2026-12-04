@@ -1,7 +1,6 @@
 """Tests for check_tunnel_account_ancestors: the real role passes, and a drifted copy fails.
 
-Each case edits a copy of the real vars file and asserts that the check names the drift.
-A case whose edit matched nothing fails, so a sabotage that changed nothing cannot pass.
+Each case edits a copy of the vars file; a case whose edit matched nothing fails.
 """
 
 from __future__ import annotations

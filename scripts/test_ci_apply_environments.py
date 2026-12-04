@@ -127,11 +127,7 @@ def workflow_text() -> str:
     return CI_YML.read_text(encoding="utf-8")
 
 
-# Check jobs that once stood in ci.yml and now stand in a file of their own,
-# with ci.yml's triggers. Nothing in ci.yml `needs` them. The gate tests that
-# are about every check job read ci.yml and these files as one list of jobs
-# (ci_jobs_text); the plan and apply jobs, and the `changes` job they read,
-# stay in ci.yml and are read from it alone (workflow_text).
+# See test_ci_apply_environments.comments.md, block 1.
 SPLIT_OUT_WORKFLOWS = ("ci-config-validate.yml",)
 CHECK_WORKFLOWS = ("ci.yml", *SPLIT_OUT_WORKFLOWS)
 
@@ -704,12 +700,7 @@ class CancelStepStructureTests(unittest.TestCase):
             )
 
     def test_workflow_concurrency_is_keyed_per_run_and_cancels_only_pull_requests(self):
-        # A run paused for approval counts as in progress. A workflow-level
-        # group that push runs share would queue a newer apply behind it, and
-        # a cancel on a non-PR run would cancel an apply that had started. The
-        # rule lives in one place, the parsed checker in
-        # test_workflow_concurrency.py, and this calls it on ci.yml: no second
-        # copy of the rule, so no two pins that can disagree.
+        # See test_ci_apply_environments.comments.md, block 2.
         self.assertEqual(concurrency_rules.violations("ci.yml", self.text), [])
 
 
@@ -1116,11 +1107,10 @@ PLAN_OF_ROUTED_APPLY = {
 
 
 def resolve_environment(expression: str, outputs: dict[str, str]) -> str:
-    """Evaluate a routed `environment:` value the way GitHub does, for the one
-    shape the workflow uses: `A == 'production-free' && 'production-free' ||
-    'production'`, where A is the plan job's `apply_environment` output (an
-    output that was never set is the empty string). Any other shape raises, so
-    a rewrite of the expression cannot slip past the replay."""
+    """Evaluate a routed `environment:` value the way GitHub does.
+
+    See test_ci_apply_environments.comments.md, block 3.
+    """
     match = re.fullmatch(
         r"\$\{\{ needs\.([A-Za-z0-9_-]+)\.outputs\.apply_environment == 'production-free' "
         r"&& 'production-free' \|\| 'production' \}\}",
@@ -1437,27 +1427,12 @@ class RouteReplayTests(unittest.TestCase):
         self.assertEqual(resolve_environment(expression, {}), "production")
 
 
-# ---------------------------------------------------------------------------
-# The DNS apply's own environment, and the lint that keeps it that way.
-#
-# GitHub approves per environment per run: an approval given for the network
-# apply releases every job waiting in the same environment of that run. A DNS
-# apply in `production` would therefore be released by an approval the owner
-# gave for a network change. `production-dns` is the DNS apply's alone, and
-# its gate accepts a required-reviewer rule only, never the reviewer App's
-# custom rule that `production` and `production-free` also accept.
-# ---------------------------------------------------------------------------
+# See test_ci_apply_environments.comments.md, block 4.
 
 ROUTED_ENVIRONMENT_NAMES = {"production", "production-free"}
 ENVIRONMENT_NAME = re.compile(r"production(?:-[a-z]+)?")
 
-# What each apply's gate step may contain, per job:
-#   environment  the literal environment the gate reads, or None when the job
-#                is routed and the gate reads ${APPLY_ENVIRONMENT}
-#   custom_rule  whether the gate may read the reviewer App's custom rule
-#   bare_eq_ok   whether a numeric `-eq` on an unsanitised count is tolerated
-# The mail gate's bare `-eq` is grandfathered here and filed as tech debt; it
-# is not tolerated anywhere else.
+# See test_ci_apply_environments.comments.md, block 5.
 GATE_ALLOWANCES = {
     "mail-apply": {"environment": "production-mail", "custom_rule": False, "bare_eq_ok": True},
     DNS_APPLY: {"environment": "production-dns", "custom_rule": False, "bare_eq_ok": False},
@@ -1548,11 +1523,10 @@ def environment_isolation_violations(text: str) -> list[str]:
 
 
 def plan_environment_violations(text: str) -> list[str]:
-    """The DNS plan reads the zone-writing secrets from `dns-plan` (main only,
-    no reviewer, as `mail-plan`), so: `dns-plan` is the literal environment of
-    the DNS plan alone; the plan starts on a push to main only, which is what
-    keeps the main-only policy from ever meeting a branch; the plan is never in
-    the apply's environment; and no other job names the DNS secrets."""
+    """The DNS plan's environment and secrets, as the workflow must set them.
+
+    See test_ci_apply_environments.comments.md, block 6.
+    """
     found = []
     own = environment_of(job_block(text, DNS_PLAN))
     if own != "dns-plan":
@@ -1926,15 +1900,7 @@ class SplitOutWorkflowTests(unittest.TestCase):
         self.assertEqual(sorted(keys), sorted(set(keys)))
 
 
-# ---------------------------------------------------------------------------
-# The tenants stack's plan and apply, and the lint that keeps them gated.
-#
-# The tenants apply runs in the literal `production`, so the owner reads every
-# tenants plan: it is never routed to `production-free`, which the reviewer App
-# answers alone. It waits behind the estate apply because the tenants program
-# reads the estate stack's outputs. Nothing but these two jobs may hold the
-# tenants project's token, passphrase or salt.
-# ---------------------------------------------------------------------------
+# See test_ci_apply_environments.comments.md, block 7.
 
 # Every job the tenants plan must wait on: the network pair, because a failed
 # network plan leaves both estate jobs skipped, and the estate pair, because the

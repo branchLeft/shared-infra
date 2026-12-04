@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for run-all.sh: the order of the base sequence and stop-on-failure.
 
-run-all.sh finds its children through its own directory, so each test copies it
-into a temp directory beside logging fakes for the scripts it calls. Nothing
-here touches a host: the real child scripts never run, and no command is read
-from PATH beyond what bash itself needs.
+See test_run_all.comments.md, block 1.
 """
 
 import os
@@ -31,8 +28,7 @@ echo "$name" >> "$FAKE_CALL_LOG"
 if [[ "$name" == "${FAIL_AT:-}" ]]; then
     exit "${FAIL_CODE:-1}"
 fi
-exit 0
-"""
+exit 0\n"""
 
 
 class RunAllTests(unittest.TestCase):

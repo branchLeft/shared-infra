@@ -1,17 +1,7 @@
 #!/usr/bin/env python3
 """Decide, from the changed paths, whether one ci.yml job's steps need to run.
 
-Standard library only: the composite action `.github/actions/ci-skip` runs it
-right after Checkout, before any job has set up a Python of its own. The
-interface, the rules and why every error means "run" are written up in
-ci_skip.md.
-
-    EVENT_NAME=pull_request BASE_SHA=<sha> HEAD_SHA=<sha> PR_HEAD_SHA=<sha> \
-        python3 scripts/ci_skip.py --unit monitoring-config-validate
-
-prints two lines, `run=true|false` and `reason=<one line>`, ready to append to
-$GITHUB_OUTPUT. This file is the one home of the path map: trace_reads.py and
-the tests import it, none of them keep a copy.
+See ci_skip.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -22,11 +12,9 @@ import re
 import subprocess
 import sys
 
-# The jobs that may skip their steps, each with every repository path that job
-# reads (a prefix ending in "/" is a directory, anything else one file). A job
-# reads these and nothing else; test_ci_skip.py checks the paths its steps
-# name, and trace_reads.py checks the Python it runs, so the map cannot drift
-# quietly.
+# The jobs that may skip, each with every repo path it reads ("/" suffix means a
+# directory). A job reads these and nothing else; test_ci_skip.py and
+# trace_reads.py check the map against its steps and Python, so it cannot drift.
 UNITS: dict[str, tuple[str, ...]] = {
     "mail-typecheck": ("mail/",),
     "mail-provision-checks": (
@@ -147,9 +135,7 @@ def changed_files(
 ) -> list[str] | None:
     """The paths that differ between two commits, or None when they cannot be read.
 
-    The checkout is depth 1, so the base commit is usually absent: one
-    anonymous depth-1 fetch of that sha fetches it, with no credential. The
-    diff is two-point (`--no-renames`, so a moved file names both ends).
+    A depth-1 checkout usually lacks the base, so it is fetched anonymously by sha.
     """
     try:
         if not base or not head or not SHA.match(base) or not SHA.match(head):
@@ -173,14 +159,7 @@ def merge_first_parent(
 ) -> str | None:
     """The base branch tip a pull request's test-merge commit was made on, or None.
 
-    On `pull_request` the checkout is the merge commit GitHub builds from the base branch
-    tip (first parent) and the pull request head (second parent). The event's own base sha
-    is where the branch stood when the pull request was opened or last pushed, so it goes
-    stale as the branch moves and a diff against it lists other pull requests' files. The
-    first parent is read from the commit object itself, so a depth-1 checkout is enough.
-    It is trusted only when `head` is a commit with exactly two parents whose second one
-    is the event's pull request head; anything else is None and the caller keeps the
-    event's base, which can only list more paths, never fewer.
+    See ci_skip.comments.md, block 2.
     """
     try:
         if not head or not pr_head or not SHA.match(head) or not SHA.match(pr_head):
@@ -207,8 +186,7 @@ def changed_for(
 ) -> list[str] | None:
     """The changed paths for this event; a pull request is compared with the commit it merges into.
 
-    A merge queue entry always uses the event's own base. If the first parent cannot be
-    used or fetched, the event's base is tried, as it was before this existed.
+    Falls back to the event's own base when the first parent cannot be used or fetched.
     """
     if event == "pull_request":
         first = merge_first_parent(head, pr_head, runner, cwd)

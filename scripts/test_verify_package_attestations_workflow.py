@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Pin tests: the workflow that verifies attested @branchleft packages is present and exact.
 
-`problems(text)` reads the workflow and returns every way it departs from the
-contract; the Sabotage class breaks one control at a time and requires the named
-problem to appear, then requires the unmodified file to have none.
+See test_verify_package_attestations_workflow.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -19,8 +17,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 VERIFY_YML = WORKFLOWS / "verify-package-attestations.yml"
 
 ACTION = "branchLeft/github-workflows/.github/actions/verify-package-attestations"
-ACTION_SHA = "b8beebe6342391ed33570265e910a6e26e48fd62"
-ACTION_TAG = "v1.2.3"
+ACTION_SHA = "c6eb228a21574bbb754642a4aff70d1817f3e078"
+ACTION_TAG = "v1.3.3"
 JOB_PERMISSIONS = {"contents": "read", "packages": "read"}
 USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$", re.MULTILINE)
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")

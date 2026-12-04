@@ -117,11 +117,8 @@ def _write_credentials_file(test: unittest.TestCase) -> str:
 
 
 class RunReportsFailureAsOneLineTests(unittest.TestCase):
-    """run() turns a failed API call into one stderr line and exit status 1,
-    classified by what the failure says about the server: no answer (network),
-    an answer with an error status (HTTP), or a local problem such as a missing
-    file or binary. Each test fails inside the real _jmap_call by faking only
-    urlopen, so the Authorization header is built before the failure.
+    """run() turns a failed API call into one stderr line and exit status 1.
+    See test_list_and_clear_blocked_ips.comments.md, block 1.
     """
 
     def setUp(self):
