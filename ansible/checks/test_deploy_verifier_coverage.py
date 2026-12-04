@@ -32,6 +32,7 @@ WRAPPER_ROLES = frozenset(
         "db_t1",
         "tenant_compose",
         "promote_host",
+        "edge_stack",
     }
 )
 
