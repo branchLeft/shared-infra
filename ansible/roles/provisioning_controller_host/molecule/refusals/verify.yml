@@ -134,6 +134,12 @@
         expect: provisioning_controller_host_edget_jump_user must be empty or a lowercase account name. It is not shown here.
         forbidden:
           - 1jump
+      - name: an owner address with a space and a quote in it
+        vars:
+          provisioning_controller_host_demo_tenant_owner_email: 'someone with "space"@refusal.example.test'
+        expect: provisioning_controller_host_demo_tenant_owner_email must be empty or one plain address. It is not shown here.
+        forbidden:
+          - someone with
       - name: an edge1 host key with a comment on it
         vars:
           provisioning_controller_host_edge1_host_key: '{{ scenario_host_key }} root@edge1'

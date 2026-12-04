@@ -7,6 +7,23 @@
   hosts: all
   gather_facts: false
   vars:
+    # A pulled play always names its host; with no name the role writes no pin, so the cases
+    # that expect a pin name a host that is not the mail host.
+    enrolled_host: molecule-lab
+    # Written out here, not read from the role: a role whose list was weakened fails.
+    verify_kex_algorithms:
+      - mlkem768x25519-sha256
+      - sntrup761x25519-sha512
+      - sntrup761x25519-sha512@openssh.com
+      - curve25519-sha256
+      - curve25519-sha256@libssh.org
+      - ecdh-sha2-nistp256
+      - ecdh-sha2-nistp384
+      - ecdh-sha2-nistp521
+      - diffie-hellman-group-exchange-sha256
+      - diffie-hellman-group16-sha512
+      - diffie-hellman-group18-sha512
+      - diffie-hellman-group14-sha256
     verify_files_dir: '{{ playbook_dir }}/../../files'
     verify_files:
       - path: /etc/ssh/sshd_config.d/01-branchleft-hardening.conf
@@ -15,6 +32,10 @@
           KbdInteractiveAuthentication no
           PermitRootLogin prohibit-password
           PubkeyAuthentication yes
+      # The key exchange pin, written out whole: a hybrid post-quantum exchange first and a
+      # classical fallback after it, so a client that cannot do the hybrid still connects.
+      - path: /etc/ssh/sshd_config.d/02-branchleft-kex.conf
+        content: "KexAlgorithms {{ verify_kex_algorithms | ansible.builtin.join(',') }}\n"
       - path: /etc/apt/apt.conf.d/20auto-upgrades
         content: |
           APT::Periodic::Update-Package-Lists "1";
@@ -313,3 +334,129 @@
     - name: Apply the role to put the drop-in right again
       ansible.builtin.include_role:
         name: branchleft.host_baseline
+
+    # The key exchange is pinned only where it is safe and the owner has not kept the host out.
+    # Each case removes the pin, applies the role with one thing different, requires the pin to
+    # stay absent (or, for the last, to come back), and ends with the role applied as normal.
+    - name: Take the key exchange pin off the host
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/02-branchleft-kex.conf
+        state: absent
+
+    # enrolled_host is what a pulled play names its host with. The mail host keeps its exchange.
+    - name: Apply the role as the mail host
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline
+      vars:
+        enrolled_host: mx1
+
+    # The older releases: Debian 12 ships 1:9.2p1 (no mlkem768x25519-sha256, so sshd would refuse
+    # the line), and a version the role cannot read counts as too old, as does no package.
+    - name: Apply the role as a host with an older OpenSSH, an unreadable version and none
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline
+      vars:
+        host_baseline_openssh_server_package_version: '{{ item }}'
+      loop:
+        - 1:9.2p1-2+deb12u10
+        - 1:9.8p1-1
+        - garbage
+        - ''
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Look for the key exchange pin after those runs
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/02-branchleft-kex.conf
+      register: host_baseline_verify_kex_absent
+
+    - name: Assert none of those hosts got the pin
+      ansible.builtin.assert:
+        that:
+          - not host_baseline_verify_kex_absent.stat.exists
+        quiet: true
+        fail_msg: The role pinned the key exchange on a host it must leave alone.
+
+    # The newest version that has the names, and a release that is a later major: both pin.
+    - name: Apply the role as a host with the oldest OpenSSH that has the names
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline
+      vars:
+        host_baseline_openssh_server_package_version: 1:9.9p1-1
+
+    - name: Look for the key exchange pin on the host with OpenSSH 9.9
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/02-branchleft-kex.conf
+      register: host_baseline_verify_kex_present
+
+    - name: Assert OpenSSH 9.9 got the pin
+      ansible.builtin.assert:
+        that:
+          - host_baseline_verify_kex_present.stat.exists
+        quiet: true
+        fail_msg: The role did not pin the key exchange on OpenSSH 9.9.
+
+    # A drop-in that sorts first and sets a key exchange wins for the keyword, as with the
+    # password setting above: the read-back must refuse it.
+    - name: Put a competing key exchange drop-in on the host
+      ansible.builtin.copy:
+        content: |
+          KexAlgorithms curve25519-sha256
+        dest: /etc/ssh/sshd_config.d/00-competing-kex.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Refuse a competing drop-in that outranks the key exchange pin
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        refused_task: Refuse a resolved sshd setting that is not the hardened one
+        refused_message_part: "effective kexalgorithms is 'curve25519-sha256'"
+
+    - name: Remove the competing key exchange drop-in
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/00-competing-kex.conf
+        state: absent
+
+    # sshd -t must stop a pin that names an algorithm the daemon does not know, before the file
+    # lands and before any reload: this is the case a too-old host would have met.
+    - name: Read the reload counter before the bad pin
+      ansible.builtin.slurp:
+        src: /var/lib/host_baseline_test/ssh-reloads
+      register: host_baseline_verify_kex_reloads_before
+
+    - name: Take the key exchange pin off the host again
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/02-branchleft-kex.conf
+        state: absent
+
+    - name: Refuse a pin that names an algorithm sshd does not know
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        refused_task: Pin a post-quantum key exchange in its own sshd drop-in
+        refused_kex_algorithms: [mlkem768x25519-sha256, no-such-exchange]
+
+    - name: Look for the pin after the refusal
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/02-branchleft-kex.conf
+      register: host_baseline_verify_kex_bad_stat
+
+    - name: Read the reload counter after the refusal
+      ansible.builtin.slurp:
+        src: /var/lib/host_baseline_test/ssh-reloads
+      register: host_baseline_verify_kex_reloads_after
+
+    - name: Assert the bad pin never landed and sshd was not reloaded
+      ansible.builtin.assert:
+        that:
+          - not host_baseline_verify_kex_bad_stat.stat.exists
+          - host_baseline_verify_kex_reloads_after.content == host_baseline_verify_kex_reloads_before.content
+        quiet: true
+        fail_msg: A pin with an unknown algorithm landed on the host or sshd was reloaded after it.
+
+    - name: Apply the role to put the key exchange pin right again
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline
+
+    - name: Assert the host holds what the baseline requires, with the pin back
+      ansible.builtin.include_tasks: tasks/assert_state.yml

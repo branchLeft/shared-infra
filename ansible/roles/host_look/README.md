@@ -1,0 +1,125 @@
+# host_look
+
+Keeps on a host what the read-only look needs: the look program, its own locked account, a sudoers
+file that lets that account run that one program and nothing else, and, once the owner has a key, the
+account's one forced-command key line. The workflow `host-look.yml` uses it.
+
+This README is written for a maintainer who is new to the repository. It follows the order the
+standard sets for a role README (ANS-14).
+
+## What the role does, and what it does not
+
+- **Program.** Copies `ansible/tools/host_look.py` from the signed checkout to
+  `/usr/local/sbin/host-look`, owner root, group root, mode `0755`. A file of another owner or mode,
+  or with other text, is replaced. The file has one home, `ansible/tools/`; the role holds no copy.
+- **Account.** `ansible-look`: a system account with a home and the real shell `/bin/bash`, its
+  password locked. It is its own account, never the pipeline account `ansible-ci`, so a look key can
+  never run a check or an apply, and the pipeline's two key lines and sudoers file are not touched.
+- **Sudoers.** `/etc/sudoers.d/ansible-look`, owner root, mode `0440`, checked by `visudo -csf`
+  before it replaces anything, holding exactly two lines: the `env_keep` line that keeps
+  `SSH_ORIGINAL_COMMAND` through sudo for this program, and a `NOPASSWD` grant of
+  `/usr/local/sbin/host-look ""`. The empty `""` is sudo's way of saying "with no argument", so sudo
+  itself refuses the program with any argument, and refuses every other command.
+- **Key, only when `host_look_public_key` is set.** The account's `authorized_keys` becomes exactly
+  one line: `restrict,command="sudo /usr/local/sbin/host-look" KEY`. The role refuses a value that is
+  not one ed25519 key on one line (options in front, a short body, another type, a line break). With
+  the value empty the role writes no key and leaves the file alone, so the account can be logged into
+  by nobody.
+
+It does not install `sudo` or an SSH server, edit `/etc/sudoers` or `sshd_config`, run the program,
+or read any of the host's secrets. What the program does when it runs, and the rules that keep it
+read-only, are in `ansible/tools/host_look.py` and `ansible/tools/README.md` ("The host look").
+
+## The accepted risk: no source address limit
+
+The key line carries no `from=` option, as the pipeline account's key lines carry none: GitHub's
+runners have no fixed address, and the route goes through the jump host. What bounds a stolen key is
+the forced command, `restrict`, and a sudoers grant of one program with no argument, which can run
+only a named read-only check. `checks/test_host_look_pins.py` fails if a `from` option or any other
+option appears in the key line, so the missing limit stays visible.
+
+## Interface
+
+[`meta/argument_specs.yml`](meta/argument_specs.yml) declares the one variable and
+[`defaults/main.yml`](defaults/main.yml) holds its default:
+
+| Variable               | Default | Meaning                                                                       |
+| ---------------------- | ------- | ----------------------------------------------------------------------------- |
+| `host_look_public_key` | `''`    | The look key's public half, one ed25519 key on one line. Empty writes no key. |
+
+The program path, the account and sudoers names, the two sudoers lines and the key shape are
+constants in [`vars/main.yml`](vars/main.yml), so a play or an inventory cannot change them. The
+constants are held equal to `ansible/tools/host_look.py` by `checks/test_host_look_pins.py`. The
+owner sets the key by changing the default in a reviewed change once the key pair exists; it is a
+public key, not a secret, but every task that handles it sets `no_log: true` and `diff: false`
+(ANS-16). The program's own task hides its diff (the program holds the sudoers grant text, whose
+`NOPASSWD: ` beside the program path reads like an assignment to the plan scan; owner ruling,
+choice A on the plan scan).
+The sudoers task shows its diff on purpose: it holds command paths, so the plan shows the owner the
+grant line by line, and the pins test fails if `no_log` or `diff: false` returns on it.
+
+## Requirements
+
+- ansible-core as pinned in `ansible/requirements.txt`; `ansible.posix` from the pinned `ansible`
+  package, for `authorized_key`.
+- Target: a Debian-family host with `sudo` (the role calls `/usr/sbin/visudo`), `getent` and
+  Python 3. The program's shebang is `/usr/bin/python3`. The test image is Debian 13, the release the
+  production hosts run.
+
+## What it changes on a host
+
+- `/usr/local/sbin/host-look`.
+- The account `ansible-look` and its home, `/etc/sudoers.d/ansible-look`.
+- With a key declared: `<home>/.ssh` (mode `0700`) and `<home>/.ssh/authorized_keys` (mode `0600`).
+
+No service, port or firewall rule, and `/etc/sudoers` is never opened.
+
+## How to test it
+
+From the repository root, with Docker running and the tools installed as `ansible/README.md`
+describes (the harness runs in CI, never against a host):
+
+```text
+.venv/bin/python ansible/harness/run_harness.py ansible/roles/host_look
+```
+
+The scenario starts from a host with a stale program of the wrong owner and mode and no account. It
+proves the role replaces the program byte for byte, makes the locked account, writes the sudoers
+file and the one key line exactly, and removes a key it was not given. Then, as the look account
+and through sudo: a request that is not a check name is refused by the program (exit 20), a named
+check runs as root, and sudo itself refuses the program with an argument, any other command, a
+shell and an interactive root shell. It refuses a key with options in front, a short body, another
+type, a trailing line break and a second key behind a line break, each at the named task, with the
+key file unchanged. It keeps every key body out of the log, with a canary that proves the log was
+read. The forced command needs an SSH server, which the image has not, so the key line is pinned by
+`checks/test_host_look_pins.py`, which fails for each sabotage of the command, the options and the
+sudoers lines.
+
+## How it is delivered
+
+Only through the gated workflow (ANS-17): the role is on the host list of each of the eight hosts the
+look may be asked of (`checks/host_roles/<host>.yml`: `app1`, `appt1`, `db1`, `dbt1`, `demo1`, `edge1`,
+`edget`, `ops1`) and applied by that host's playbook. The plan shows the sudoers diff first. Never `mx1`.
+On `edge1` and `edget`, which face the internet, the role is the same as everywhere else, with no
+branch on the host; the owner's ruling that allowed it is the `Read-only look at the estate's hosts`
+row of `AUTHORISATIONS.md`.
+
+## Named limits
+
+- **The forced command is reviewed and pinned, not run.** The image has no SSH server.
+- **Check mode skips `validate`.** A sudoers file `visudo` would refuse looks like an ordinary change
+  in the plan; the container test runs the real check.
+- **Check mode on a host with no account** cannot write the key, so the key task skips there; the
+  real run makes the account first.
+- **A key removed from the default stays on the hosts.** An empty `host_look_public_key` writes
+  nothing, so removing the key from the default does not remove it from a host. Remove it by setting
+  a different key, or by deleting the account's file in a reviewed change to this role.
+- **A key body is checked for shape, not for being the right key.**
+
+## How to change it safely
+
+Change the tasks, the argument spec, the defaults and the molecule plays together, run the scenario,
+and break the control you touched to see its test fail. Do not add a `from` option or any option to
+the key line without an owner ruling, and update the pins test with it. Do not widen the sudoers
+grant: it is one program with no argument, and the program itself, not the grant, decides which checks
+exist.

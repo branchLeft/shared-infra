@@ -51,7 +51,7 @@ Run the whole set:
 
 ```bash
 scp -i ~/.ssh/id_ed25519_hetzner -r mail/provision/. root@mx1.branchleft.co.uk:/root/mail-provision
-ssh -i ~/.ssh/id_ed25519_hetzner root@mx1.branchleft.co.uk 'chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/run-all.sh'
+ssh -i ~/.ssh/id_ed25519_hetzner root@mx1.branchleft.co.uk 'find /root/mail-provision -type d -name __pycache__ -prune -exec rm -rf {} + && chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/run-all.sh'
 ```
 
 **The trailing `/.` on the `scp` source is load-bearing**, the same way it is
@@ -806,7 +806,7 @@ rotated credential via a fresh `62` run, or a new shim image digest):
 
 ```bash
 scp -i ~/.ssh/id_ed25519_hetzner -r mail/provision/. root@mx1.branchleft.co.uk:/root/mail-provision
-ssh -i ~/.ssh/id_ed25519_hetzner root@mx1.branchleft.co.uk 'chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/62-provision-shim-submission-credential.sh && /root/mail-provision/63-deploy-mailgun-shim.sh'
+ssh -i ~/.ssh/id_ed25519_hetzner root@mx1.branchleft.co.uk 'find /root/mail-provision -type d -name __pycache__ -prune -exec rm -rf {} + && chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/62-provision-shim-submission-credential.sh && /root/mail-provision/63-deploy-mailgun-shim.sh'
 ```
 
 ### Idempotence
@@ -1381,6 +1381,22 @@ only then overwrites the credentials file (mode `600`). If verification
 fails for any reason, the file is left untouched rather than pointing at
 a credential nobody has — the script reports `FAILED` with the reason
 and makes no destructive change.
+
+The new secret is staged to `/root/.stalwart-admin-credentials.pending`
+(mode `600`) before the server is asked to change it, so a crash or a
+dropped connection after the server has changed its password cannot
+strand the new secret in memory. The staged file is removed only after
+the credentials file is written. On the next run:
+
+- If the staged secret authenticates, the script reports
+  `RECOVERED: staged credential was live, promoted into ...` and exits
+  `0`. No second rotation happens. This is the expected outcome after an
+  interrupted run.
+- If the staged secret does not authenticate, the rotation never
+  applied: the script discards it and rotates normally.
+- If a probe gets no answer (timeout, reset), the script reports
+  `FAILED` and keeps `.pending` in place. Do not delete it by hand; it may
+  be the only copy of the live secret. Re-run once the server answers.
 
 **Never paste any part of either credential anywhere** — including into
 this file, a PR, a chat transcript, or a terminal recording. The script's

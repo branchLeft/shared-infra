@@ -294,8 +294,8 @@ ARGUMENT_SPEC: dict[str, dict[str, object]] = {
         "options": {
             "name": {"type": "str", "required": True},
             "file": {"type": "str"},
-            "stamp": {"type": "str"},
-            "fingerprint": {"type": "str"},
+            "stamp": {"type": "str", "no_log": True},
+            "fingerprint": {"type": "str", "no_log": True},
             "drift": {"type": "bool", "default": False},
             "adoptable": {"type": "bool", "default": False},
             "gate": {"type": "bool", "default": True},

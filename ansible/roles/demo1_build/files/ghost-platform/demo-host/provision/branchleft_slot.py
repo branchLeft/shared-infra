@@ -1276,7 +1276,12 @@ def _acquire_slot_lock(slot: str):
     other for no reason.
     """
     os.makedirs(LOCK_DIR, exist_ok=True)
-    handle = open(_lock_path(slot), "w")
+    # 0600, set explicitly: the broker runs as another user in this same mount namespace, and a
+    # world-readable lock file would let it open the file and take flock on it, blocking
+    # start, stop and reset for the slot. fchmod also corrects a file left with a wider mode.
+    fd = os.open(_lock_path(slot), os.O_RDWR | os.O_CREAT, 0o600)
+    os.fchmod(fd, 0o600)
+    handle = os.fdopen(fd, "w")
     fcntl.flock(handle, fcntl.LOCK_EX)
     return handle
 

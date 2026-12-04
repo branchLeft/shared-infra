@@ -12,6 +12,60 @@ host_baseline_sshd_expected:
   permitrootlogin: prohibit-password
   pubkeyauthentication: 'yes'
 
+# The key exchange the second sshd drop-in pins (02-branchleft-kex.conf). A hybrid post-quantum
+# exchange comes first, and the classical exchanges follow it, so a client that cannot do the
+# hybrid still connects. The list is wider than Debian 13's default: it adds the four
+# diffie-hellman-* names, for clients that offer nothing else (README, "The post-quantum key
+# exchange"). The names are those of OpenSSH 10.0 on Debian
+# 13 (trixie): mlkem768x25519-sha256 is new in 9.9, sntrup761x25519-sha512 is the plain spelling of
+# a 9.9 alias, and the @openssh.com spelling is kept for clients older than 9.9. A name the daemon
+# does not know makes sshd -t fail, which is what stops a bad line before the reload.
+host_baseline_kex_algorithms:
+  - mlkem768x25519-sha256
+  - sntrup761x25519-sha512
+  - sntrup761x25519-sha512@openssh.com
+  - curve25519-sha256
+  - curve25519-sha256@libssh.org
+  - ecdh-sha2-nistp256
+  - ecdh-sha2-nistp384
+  - ecdh-sha2-nistp521
+  - diffie-hellman-group-exchange-sha256
+  - diffie-hellman-group16-sha512
+  - diffie-hellman-group18-sha512
+  - diffie-hellman-group14-sha256
+
+# The oldest OpenSSH (major.minor) that knows every name above.
+host_baseline_kex_min_openssh: '9.9'
+
+# Hosts that keep the exchange they have. The mail host is the owner's: a change to how it
+# negotiates is the owner's to make, so the pin is not written there. A play names its host in
+# enrolled_host; a run with no such variable gets no pin at all (fail closed, see the skip reason).
+host_baseline_kex_excluded_hosts:
+  - mx1
+
+# The installed openssh-server's version as Debian writes it ('1:10.0p1-7+deb13u4'), from the
+# package facts the role reads first. Empty when the package is not listed. The test gives a
+# role parameter here to stand for an older host.
+host_baseline_openssh_server_package_version: >-
+  {{ ansible_facts['packages'].get('openssh-server', []) | ansible.builtin.map(attribute='version') | ansible.builtin.first
+  | ansible.builtin.default('') }}
+
+# That version as major.minor ('10.0'). Empty when it has no such form, which counts as too old.
+host_baseline_openssh_server: >-
+  {{ host_baseline_openssh_server_package_version | ansible.builtin.regex_replace('^(?:[0-9]+:)?([0-9]+[.][0-9]+)[^0-9].*$', '\1')
+  | ansible.builtin.regex_replace('^.*[^0-9.].*$', '') }}
+
+# Why the pin is not written on this host, or empty when it is. Read by the tasks, never set by
+# them, so a plan and an apply decide alike.
+host_baseline_kex_skip_reason: >-
+  {{ ('enrolled_host is not set, so the mail host cannot be ruled out')
+  if (enrolled_host | ansible.builtin.default('', true)) == ''
+  else (('excluded host ' ~ enrolled_host)
+  if enrolled_host in host_baseline_kex_excluded_hosts
+  else (('OpenSSH ' ~ (host_baseline_openssh_server | ansible.builtin.default('unknown', true)) ~ ' is not ' ~ host_baseline_kex_min_openssh ~ ' or later')
+  if (host_baseline_openssh_server == '' or host_baseline_openssh_server is not ansible.builtin.version(host_baseline_kex_min_openssh, '>='))
+  else '')) }}
+
 # The packages the update and ban-list half installs, and the packages of
 # Docker's own apt repository.
 host_baseline_update_packages:

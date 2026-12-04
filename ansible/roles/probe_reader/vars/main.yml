@@ -1,0 +1,9 @@
+---
+# Internal to the role, not part of its interface: role variables outrank every value a caller
+# passes. The unit files in files/ name the same paths and the same port, and tests/unit holds
+# each pair equal, because a unit file cannot read a variable (and a role imports no role, ANS-12).
+probe_reader_user: branchleft-probe
+probe_reader_program: /usr/local/sbin/branchleft-probe-reader
+probe_reader_state_dir: /var/lib/branchleft/probe-reader
+probe_reader_env_file: /etc/default/branchleft-probe-reader
+probe_reader_port: 9473

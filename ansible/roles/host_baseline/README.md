@@ -16,7 +16,10 @@ follows the order the standard sets for a role README (ANS-14).
    keyboard-interactive logins off, root key-only, public keys on), checks the
    whole configuration again, reloads sshd, and reads the resolved settings back
    with `sshd -T`. It refuses to reload sshd when either check fails, and fails
-   when another drop-in outranks its own.
+   when another drop-in outranks its own. On a host that qualifies (below) it also
+   writes `/etc/ssh/sshd_config.d/02-branchleft-kex.conf`, which pins `KexAlgorithms`
+   with a post-quantum hybrid first and the classical exchanges after it, and reads
+   `kexalgorithms` back too.
 2. **Updates and fail2ban.** It installs `unattended-upgrades`, `apt-listchanges`
    and `fail2ban` when one is missing, turns on the daily index refresh and
    unattended upgrade, adds Docker's origin to the unattended-upgrades origins,
@@ -125,6 +128,7 @@ inventory variable.
 | Path                                                        | Kind      | Owner:group | Mode   |
 | ----------------------------------------------------------- | --------- | ----------- | ------ |
 | `/etc/ssh/sshd_config.d/01-branchleft-hardening.conf`       | file      | root:root   | `0644` |
+| `/etc/ssh/sshd_config.d/02-branchleft-kex.conf`             | file      | root:root   | `0644` |
 | `/etc/apt/apt.conf.d/20auto-upgrades`                       | file      | root:root   | `0644` |
 | `/etc/apt/apt.conf.d/51branchleft-unattended-origins`       | file      | root:root   | `0644` |
 | `/etc/fail2ban/jail.local`                                  | file      | root:root   | `0644` |
@@ -155,6 +159,53 @@ which cloud-init writes whenever `ssh_pwauth` is set, and would restore password
 logins while a check of this one file reported it up to date. Root stays
 key-reachable on purpose: it is the provisioning identity, and the other recovery
 path is the Hetzner console.
+
+### The post-quantum key exchange
+
+The line is `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256`
+(`host_baseline_kex_algorithms` in `vars/main.yml`). The hybrid names come first, then the
+classical exchanges, so a client that cannot do the hybrid (an older OpenSSH, a library with a
+short list) still connects. The role pins the list, and does not rely on the daemon's default,
+so a later OpenSSH that changes its default does not change what these hosts accept.
+
+The pin is wider than Debian 13's default. The default `sshd -T` there (OpenSSH 10.0p1) lists
+eight names: the hybrids, the two curve25519 spellings and the three `ecdh-sha2-nistp*` curves.
+The pin keeps those and adds four Diffie-Hellman exchanges the default lacks:
+`diffie-hellman-group-exchange-sha256`, `diffie-hellman-group16-sha512`,
+`diffie-hellman-group18-sha512` and `diffie-hellman-group14-sha256`. They let a client or
+library that offers only Diffie-Hellman connect instead of being locked out. None uses SHA-1.
+
+Where the names come from: the hosts run Debian 13 (`hetzner/estate/Pulumi.production.yaml`
+sets `image: debian-13`, and the test image is the same release), and Debian 13 (trixie) ships
+`openssh-server` `1:10.0p1-7`. `mlkem768x25519-sha256` is new in OpenSSH 9.9, which is also
+where `sntrup761x25519-sha512` gained its plain spelling. The role therefore writes the line
+only where the installed `openssh-server` is 9.9 or later, read from the package facts it
+already collects (`host_baseline_kex_min_openssh`), so a host on an older release, such as
+Debian 12 with 9.2, is not given a name its daemon refuses. A host it skips is named in the
+output ("key exchange not pinned on this host: ...") with the reason.
+
+The role skips three kinds of host:
+
+- **The mail host (`mx1`).** Its sshd is the owner's, so the role leaves its exchange alone.
+  The role cannot take this from a play variable: mx1's play variables are pinned in
+  `checks/check_enrolment.py`, which a role change does not edit. It reads `enrolled_host`,
+  which every pulled play already sets, against `host_baseline_kex_excluded_hosts` in
+  `vars/main.yml`.
+- **A host whose OpenSSH is older than 9.9, or whose version the role cannot read.**
+- **A run that names no `enrolled_host`** (the test, a lab). The mail host cannot be ruled out,
+  so the role fails closed and writes no pin; the output gives the reason.
+
+The pin is a second drop-in, not a line in the first, for three reasons: the key-only file stays
+the bytes the provisioning script wrote (a test pins that), a skipped host simply has no second
+file, and the new file's `validate` (`sshd -t -f`) stops a name the daemon does not know before
+the file replaces anything or sshd reloads. It sorts after `01-`, and the read-back refuses a
+sibling that sorts first and sets another exchange. Nothing removes the file from a host that
+later falls outside the rule; the role never wrote it there. In check mode `validate` does not
+run, so a plan shows the file as a change and the apply is what `sshd -t` proves (ANS-10).
+
+A hybrid exchange protects traffic recorded today from a later break of the classical exchange.
+It does not make the login keys post-quantum: OpenSSH has no standard post-quantum
+authentication key yet.
 
 ### One home for every file
 
@@ -211,14 +262,16 @@ The test image has no sshd, none of the packages and no network use, so
 
 - a package of each name the role installs, built in the container with
   `dpkg-deb` and installed from the local file, so the role finds every package
-  installed and makes no apt call;
+  installed and makes no apt call (the `openssh-server` one reports `1:10.0p1-7`, because the
+  role reads its version);
 - a unit for `ssh`, `unattended-upgrades`, `fail2ban` and `docker`; `ssh` and
   `fail2ban` count their reloads in a file;
 - `sshd`, a script (`files/sshd_standin.sh`) that models only what the role
   depends on: `-t` fails on a keyword outside a closed set, `-T` prints the
   resolved settings, the first value for a keyword wins, `Include` expands in
-  glob order, and `permitrootlogin prohibit-password` prints as
-  `without-password`, as Debian 13's sshd prints it;
+  glob order, a `kexalgorithms` name outside the set OpenSSH 10.0 knows fails `-t`, and
+  `permitrootlogin prohibit-password` prints as `without-password`, as Debian 13's sshd
+  prints it;
 - a `50-cloud-init.conf` that allows passwords, as cloud-init writes it.
 
 What each part of the scenario does:
@@ -237,7 +290,7 @@ What each part of the scenario does:
   second; the two prune unit files hold exactly the required text; the prune timer is
   enabled and active and its service is not enabled; and, with `gpg` on the machine that runs the test, the key file holds
   exactly one key with the pinned primary fingerprint.
-- It then runs four refusal cases. Each sets up one fault, applies the role,
+- It then runs four refusal cases, and the key exchange cases after them. Each sets up one fault, applies the role,
   requires the role to stop at one named task, and undoes the fault:
   1. another drop-in has broken the sshd configuration while the role's own file
      is out of date: the role stops at the first check, leaves its file as it
@@ -248,6 +301,11 @@ What each part of the scenario does:
      refuses the digest and the stale key is still there;
   4. the table of apt architecture names is empty: the role stops at the
      architecture check.
+- The key exchange cases take the pin off the host and require it to stay off for
+  `enrolled_host: mx1` and for OpenSSH `1:9.2p1`, `1:9.8p1`, an unreadable version and no
+  version; require it on for `1:9.9p1`; require the read-back to refuse a sibling that sorts
+  first and sets `KexAlgorithms`; and require a pin naming an algorithm the daemon does not
+  know to be stopped at the pin's own task, with the file not written and sshd not reloaded.
 
 ### The fresh-host scenario
 
@@ -292,6 +350,21 @@ to see the message.
 | Change `until=168h` in the prune service to another age                     | `verify`                   | /etc/systemd/system/branchleft-docker-image-prune.service does not hold the content the baseline requires.                                       |
 | Remove the task that enables the prune timer                                | `verify`                   | The Docker image prune timer is not enabled and active, or its service is enabled on its own.                                                    |
 | Change one character of the pinned primary fingerprint in `vars/main.yml`   | `verify`                   | The key file does not hold exactly one key with the primary fingerprint ...EBFCD89.                                                              |
+
+The key exchange gate also has unit tests that need no container
+(`tests/unit/test_kex_gate.py`, run from that directory with `python3 -m unittest test_kex_gate`;
+they evaluate `vars/main.yml` with Ansible's templar). Each of these edits was made, the named test went red,
+and a restore made it green:
+
+| Edit to the role                                     | Test that goes red                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------ |
+| Rename `mx1` in `host_baseline_kex_excluded_hosts`   | `test_the_mail_host_is_left_alone_whatever_its_openssh`            |
+| Lower `host_baseline_kex_min_openssh` to `9.0`       | `test_an_older_openssh_is_left_alone` and three more               |
+| Remove `validate` from the key exchange drop-in task | `test_the_pin_is_checked_by_sshd_before_it_lands_and_reloads_sshd` |
+| Remove the `when` from the key exchange drop-in task | `test_the_pin_is_written_only_where_nothing_is_skipped`            |
+
+The container scenario applies the same cases for real (`verify.yml`, "The key exchange cases"
+above); its steps run in CI, and no row for them is claimed here until a harness run has shown it.
 
 Reviewed or asserted, but not proven by a sabotage run (a control with no row
 above is not shown to fail):

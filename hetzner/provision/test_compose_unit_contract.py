@@ -114,6 +114,12 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "demo-host/provision and never committed as a Compose file at all, so "
         "there is no file here for any static check to read."
     ),
+    "warmup-controller": (
+        "branchLeft/shared-infra's ansible/roles/warmup_controller installs a "
+        "systemd service and timer on ops1 under their own account. It is not a "
+        "Compose stack, no Compose file for it is committed, and so there is no "
+        "health signal for this contract to read."
+    ),
     "demo-0-a": (
         "One named instance of the same demo family, slot 0 colour a, which the "
         "ansible/roles/demo1_build role's test watches by path. Provisioned by "
@@ -171,6 +177,15 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "paths of the ansible/roles/provisioning_controller_host role. It is a systemd "
         "unit, not an instance of the Compose template, and nothing here sees whether "
         "that repository declares a health signal for it."
+    ),
+    "demo-tenant": (
+        "Not an instance of the template on this host: `demo-tenant` is the slot name of "
+        "the demo tenant, rendered by branchLeft/ghost-platform's render-core, whose "
+        "secrets template header names `/etc/branchleft/demo-tenant.env` on the app host. "
+        "The ansible/roles/provisioning_controller_host role of branchLeft/shared-infra "
+        "holds that template and the slot's stack parameters for the provisioning "
+        "controller. No Compose file for it is committed here, and nothing here sees "
+        "whether that repository declares a health signal for it."
     ),
     "state-copy": (
         "branchLeft/ghost-platform commits the state copy's installer and its "
@@ -1078,6 +1093,24 @@ class UnitTemplateAssumptionTests(unittest.TestCase):
 
     def test_the_secrets_file_is_still_optional(self):
         self.assertIn("EnvironmentFile=-/etc/branchleft/%i.env", self.lines)
+
+    def test_the_pull_skips_an_image_the_host_already_holds(self):
+        """A restart must not need the registry for an image already present.
+
+        `--policy missing` makes Compose skip a digest-pinned image the host
+        already holds, so a ghcr outage cannot stop a restart or a reboot.
+        A bare `pull` always asks the registry, and a failed pull fails the
+        start because the line has no leading dash. The leading dash lets a
+        pull failure of any kind (an unknown flag on an older Compose, or the
+        registry being down) not block the start; a missing image still fails
+        at `up`.
+        """
+        self.assertIn(
+            "ExecStartPre=-/usr/bin/docker compose pull --quiet --policy missing",
+            self.lines,
+            "the unit's pull contacts the registry on every start: a restart "
+            "during a registry outage fails before the stack starts.",
+        )
 
     def test_the_start_still_waits(self):
         """Without `--wait` the healthchecks above are diagnostic and nothing more."""

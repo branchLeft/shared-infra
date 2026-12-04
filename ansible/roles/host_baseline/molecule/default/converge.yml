@@ -2,6 +2,10 @@
 - name: Converge
   hosts: all
   gather_facts: false
+  vars:
+    # A pulled play names its host. With no name the role writes no key exchange pin, so the
+    # converge names a host that is not the mail host, as a pulled play would.
+    enrolled_host: molecule-lab
   tasks:
     # The instance is a host with every package the role installs already in
     # place (prepare.yml) and no configuration of the role's: the first run

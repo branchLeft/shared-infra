@@ -22,7 +22,7 @@ ROLE = Path(__file__).resolve().parents[2]
 TASKS = ROLE / "tasks" / "main.yml"
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "tests" / "support"))
 
-from role_tasks import task_lines  # noqa: E402
+from role_tasks import all_task_lines, task_lines  # noqa: E402
 
 CREATE_ENV = "Create the environment file empty, if it is absent"
 CREATE_KEY = "Create the master key empty, if it is absent"
@@ -59,8 +59,8 @@ def _load(path: Path) -> object:
     return loaded
 
 
-def _tasks() -> list[dict[str, object]]:
-    """Return every task of tasks/main.yml, parsed.
+def _load_top_level() -> list[dict[str, object]]:
+    """Return the top-level tasks of tasks/main.yml, parsed.
 
     Raises:
         TypeError: the file is not a list.
@@ -70,6 +70,11 @@ def _tasks() -> list[dict[str, object]]:
         message = "tasks/main.yml is not a list of tasks"
         raise TypeError(message)
     return [task for task in loaded if isinstance(task, dict)]
+
+
+def _tasks() -> list[dict[str, object]]:
+    """Return the top-level tasks of tasks/main.yml, parsed."""
+    return _load_top_level()
 
 
 def _flat_tasks(tasks: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -645,12 +650,12 @@ class FirstApplyWindowTests(unittest.TestCase):
 PROVISIONING_REFUSALS = ("Refuse enabling the provisioning API with no image pin given",)
 PROVISIONING_CODES = ("provisioning-image-missing",)
 OWNER_STAT = "Look at the owner credential before anything is written"
-TENANT_STAT = "Look at the tenant credentials before anything is written"
-TENANT_IDS = "Read the test tenants from the repository's register of demos"
-OWNER_GEN = "Generate the owner credential on the host, once, when its file is absent"
+TENANT_STAT = "Look at the estate tenant key before anything is written"
+OWNER_GEN = "Generate the owner credential on the host, once, when its file is absent or empty"
 OWNER_WRITE = "Write the owner credential once, root:1000 mode 0440, never over a placed file"
-TENANT_GEN = "Generate each tenant's credential on the host, once, when the tenant file is absent"
-TENANT_WRITE = "Write the tenant credentials once, one line per tenant, root:1000 mode 0440"
+TENANT_GEN = "Generate the estate tenant key on the host, once, when its file is absent or empty"
+TENANT_WRITE = "Write the estate tenant key once, root:1000 mode 0440, never over a placed file"
+OLD_FILE_REMOVE = "Remove the per-tenant credentials file the estate tenant key replaces"
 WRITE_ENV = "Write the stack's interpolation file from whether the provisioning API is enabled"
 SET_INPUT_ATTRIBUTES = "Set the owner, group and mode of the provisioning API's input files"
 
@@ -659,8 +664,8 @@ class ProvisioningApiTests(unittest.TestCase):
     """The provisioning API is off until the owner enables it; the switch and the stack agree."""
 
     def setUp(self) -> None:
-        self.names = [name for name, _ in task_lines(TASKS)]
-        self.by_name = {str(task.get("name")): task for task in _tasks()}
+        self.names = [name for name, _ in all_task_lines(TASKS)]
+        self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
         compose = _load(STACK / "compose.yml")
         if not isinstance(compose, Mapping):
             self.fail("compose.yml is not a mapping")
@@ -710,17 +715,20 @@ class ProvisioningApiTests(unittest.TestCase):
             self.assertIn(
                 f"not control_plane_provisioning_{stat}_stat.stat.exists", conditions, name
             )
+            # Filled only while empty: force is on so an empty file is replaced, and the size clause
+            # keeps a file that holds a value out of the write.
+            self.assertIn(f"control_plane_provisioning_{stat}_stat.stat.size", conditions, name)
             copy = _section(self.by_name[name], "ansible.builtin.copy")
-            self.assertIs(copy["force"], False, name)
+            self.assertIs(copy["force"], True, name)
             self.assertEqual((copy["owner"], copy["group"], copy["mode"]), ("root", "1000", "0440"))
         order = [
             OWNER_STAT,
             TENANT_STAT,
             OWNER_GEN,
             OWNER_WRITE,
-            TENANT_IDS,
             TENANT_GEN,
             TENANT_WRITE,
+            OLD_FILE_REMOVE,
             SET_INPUT_ATTRIBUTES,
         ]
         positions = [self.names.index(name) for name in order]
@@ -735,9 +743,13 @@ class ProvisioningApiTests(unittest.TestCase):
             )
             self.assertIs(task["check_mode"], False, name)
             self.assertIs(task["no_log"], True, name)
-        for name in (OWNER_WRITE, TENANT_WRITE):
+        # ANS-16: the diff is withheld as well as the output, on every task that holds a value.
+        for name in (OWNER_GEN, TENANT_GEN, OWNER_WRITE, TENANT_WRITE):
+            self.assertIs(self.by_name[name]["diff"], False, name)
             self.assertIs(self.by_name[name]["no_log"], True, name)
-        for task in _tasks():
+        for task in _flat_tasks(_tasks()):
+            if any(key in task for key in ("block", "always", "rescue")):
+                continue
             text = str(task)
             if "_generated" in text:
                 self.assertIs(task.get("no_log"), True, task.get("name"))
@@ -745,12 +757,79 @@ class ProvisioningApiTests(unittest.TestCase):
                 "debug" in task and "_generated" in str(task["debug"]), task.get("name")
             )
 
-    def test_the_tenant_lines_are_one_per_tenant_of_the_repository_register(self) -> None:
-        ids = _section(self.by_name[TENANT_IDS], "ansible.builtin.set_fact")
-        self.assertIn("demos.json", str(ids["control_plane_provisioning_tenant_ids"]))
-        self.assertIn("tenantId", str(ids["control_plane_provisioning_tenant_ids"]))
-        content = str(_section(self.by_name[TENANT_WRITE], "ansible.builtin.copy")["content"])
-        self.assertIn("{{ result.item }}={{ result.stdout }}", content)
+    def test_the_generated_values_are_emptied_in_an_always_section_that_runs_in_check_mode(
+        self,
+    ) -> None:
+        # The generate and write tasks sit in one block so its always section runs after them,
+        # also after a failure. The registers hold the generated values, so they are emptied there.
+        blocks = [task for task in _load_top_level() if OWNER_GEN in _names(task.get("block"))]
+        self.assertEqual(len(blocks), 1, "the generate and write tasks must share one block")
+        block = blocks[0]
+        inner = _names(block.get("block"))
+        for name in (OWNER_GEN, OWNER_WRITE, TENANT_GEN, TENANT_WRITE):
+            self.assertIn(name, inner, name)
+        always = block.get("always")
+        if not isinstance(always, list):
+            self.fail("the block has no always section")
+        self.assertEqual(len(always), 1, "the always section must hold one clearing task")
+        clear = always[0]
+        self.assertIs(clear.get("no_log"), True)
+        self.assertIs(clear.get("diff"), False)
+        self.assertNotIn("check_mode", clear, "the clearing task must run in check mode too")
+        self.assertNotIn("when", clear, "the clearing task must not be gated on a run's state")
+        self.assertNotIn("debug", clear)
+        values = _section(clear, "ansible.builtin.set_fact")
+        self.assertEqual(
+            set(values),
+            {
+                "control_plane_provisioning_owner_generated",
+                "control_plane_provisioning_tenant_key_generated",
+            },
+        )
+        for value in values.values():
+            self.assertEqual(value, {})
+
+    def test_there_is_one_estate_key_and_no_per_tenant_value_is_made_or_placed(self) -> None:
+        paths = {entry["path"] for entry in _vars_entries("control_plane_provisioning_input_files")}
+        self.assertIn("/etc/branchleft/control-plane/provisioning/tenant/key", paths)
+        self.assertNotIn("/etc/branchleft/control-plane/provisioning/tenant/credentials", paths)
+        for name in (TENANT_GEN, TENANT_WRITE):
+            text = str(self.by_name[name])
+            self.assertNotIn("loop", self.by_name[name], name)
+            self.assertNotIn("demos.json", text, name)
+        copy = _section(self.by_name[TENANT_WRITE], "ansible.builtin.copy")
+        self.assertEqual(copy["dest"], "/etc/branchleft/control-plane/provisioning/tenant/key")
+        self.assertNotIn("=", str(copy["content"]))
+        self.assertNotIn(
+            "Read the test tenants from the repository's register of demos", self.names
+        )
+
+    def test_the_file_the_key_replaces_is_removed_only_when_enabled(self) -> None:
+        task = self.by_name[OLD_FILE_REMOVE]
+        file_module = _section(task, "ansible.builtin.file")
+        self.assertEqual(file_module["state"], "absent")
+        self.assertEqual(
+            file_module["path"], "/etc/branchleft/control-plane/provisioning/tenant/credentials"
+        )
+        self.assertEqual(
+            _conditions(task), ["control_plane_provisioning_enabled | ansible.builtin.bool"]
+        )
+
+    def test_the_compose_file_and_the_env_file_use_the_key_names_ghost_platform_reads(self) -> None:
+        provisioning = self.services["provisioning"]["environment"]
+        self.assertEqual(
+            provisioning["PROVISIONING_TENANT_KEY_FILE"], "/run/provisioning/tenant/key"
+        )
+        self.assertNotIn("PROVISIONING_TENANT_CREDENTIALS_FILE", provisioning)
+        portal = self.services["portal"]["environment"]
+        self.assertEqual(
+            portal["PORTAL_PROVISIONING_TENANT_KEY_FILE"],
+            "${PORTAL_PROVISIONING_TENANT_KEY_FILE:-}",
+        )
+        self.assertNotIn("PORTAL_PROVISIONING_CREDENTIALS_FILE", portal)
+        enabled = str(_vars()["control_plane_project_env_enabled"])
+        self.assertIn("PORTAL_PROVISIONING_TENANT_KEY_FILE=/run/provisioning/tenant/key\n", enabled)
+        self.assertNotIn("CREDENTIALS_FILE", enabled)
 
     def test_the_interpolation_file_is_written_from_the_switch_and_holds_no_secret(self) -> None:
         task = self.by_name[WRITE_ENV]
@@ -769,7 +848,7 @@ class ProvisioningApiTests(unittest.TestCase):
         )
         enabled = str(_vars()["control_plane_project_env_enabled"])
         disabled = str(_vars()["control_plane_project_env_disabled"])
-        self.assertNotRegex(enabled + disabled, r"(?i)password|secret|token|key")
+        self.assertNotRegex(enabled + disabled, r"(?i)password|secret|token|=[0-9a-f]{32,}")
         self.assertIn("PROVISIONING_SCALE=1", enabled)
         self.assertIn("PROVISIONING_SCALE=0", disabled)
         self.assertNotIn("PROVISIONING_URL", disabled)
@@ -817,7 +896,7 @@ class ProvisioningApiTests(unittest.TestCase):
         # The owner places the two credentials; the register and the seed are delivered by the role.
         wanted = {
             environment["PROVISIONING_OWNER_CREDENTIAL_FILE"],
-            environment["PROVISIONING_TENANT_CREDENTIALS_FILE"],
+            environment["PROVISIONING_TENANT_KEY_FILE"],
         }
         delivered = set()
         for entry in _vars_entries("control_plane_provisioning_delivered_files"):
@@ -867,7 +946,7 @@ class ProvisioningApiTests(unittest.TestCase):
 
 
 INPUT_STAT = "Look at each provisioning API input file before its owner, group and mode are set"
-TENANT_WRITE = "Write the tenant credentials once, one line per tenant, root:1000 mode 0440"
+TENANT_WRITE = "Write the estate tenant key once, root:1000 mode 0440, never over a placed file"
 
 
 class FreshHostCheckModeTests(unittest.TestCase):
@@ -879,8 +958,8 @@ class FreshHostCheckModeTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.names = [name for name, _ in task_lines(TASKS)]
-        self.by_name = {str(task.get("name")): task for task in _tasks()}
+        self.names = [name for name, _ in all_task_lines(TASKS)]
+        self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
 
     def test_each_input_file_is_looked_at_after_its_writes_and_before_its_attributes_are_set(
         self,

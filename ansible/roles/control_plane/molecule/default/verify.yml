@@ -479,7 +479,16 @@
         path: '{{ verify_project_dir }}/compose.yml'
         state: absent
 
-    - name: Enable the provisioning API with nothing placed, so the role makes both credentials
+    - name: Place a throwaway per-tenant credentials file, as an earlier version of the role left one
+      ansible.builtin.copy:
+        content: "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61=THROWAWAY-{{ scenario_secret }}\n"
+        dest: /etc/branchleft/control-plane/provisioning/tenant/credentials
+        owner: root
+        group: '1000'
+        mode: '0440'
+      no_log: true
+
+    - name: Enable the provisioning API with nothing placed, so the role makes the owner credential and the key
       ansible.builtin.include_role:
         name: branchleft.control_plane
       vars:
@@ -491,20 +500,26 @@
         path: '{{ item }}'
         checksum_algorithm: sha256
       loop:
-        - /etc/branchleft/control-plane/provisioning/tenant/credentials
+        - /etc/branchleft/control-plane/provisioning/tenant/key
         - /etc/branchleft/control-plane/provisioning/owner/credential
       register: control_plane_verify_made
       loop_control:
         label: '{{ item }}'
       no_log: true
 
-    - name: Read the tenant credentials file the role made
+    - name: Look at the per-tenant credentials file the key replaces
+      ansible.builtin.stat:
+        path: /etc/branchleft/control-plane/provisioning/tenant/credentials
+        get_checksum: false
+      register: control_plane_verify_old_file
+
+    - name: Read the estate tenant key file the role made
       ansible.builtin.slurp:
-        src: /etc/branchleft/control-plane/provisioning/tenant/credentials
+        src: /etc/branchleft/control-plane/provisioning/tenant/key
       register: control_plane_verify_tenant_made
       no_log: true
 
-    - name: Assert the role made both files with the modes it sets and one tenant line
+    - name: Assert the role made both files with the modes it sets, a bare 64-character hex key, and removed the old file
       ansible.builtin.assert:
         that:
           - control_plane_verify_made.results[0].stat.exists
@@ -513,9 +528,10 @@
           - control_plane_verify_made.results[0].stat.gid == 1000
           - control_plane_verify_made.results[1].stat.mode == '0440'
           - control_plane_verify_made.results[1].stat.gid == 1000
-          - (control_plane_verify_tenant_made.content | ansible.builtin.b64decode) is match('^6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61=[0-9a-f]{64}\n$')
+          - (control_plane_verify_tenant_made.content | ansible.builtin.b64decode) is match('^[0-9a-f]{64}$')
+          - not control_plane_verify_old_file.stat.exists
         quiet: true
-        fail_msg: The role did not make the two provisioning credentials in the expected shape. No value is printed.
+        fail_msg: The role did not make the owner credential and the estate tenant key in the expected shape, or left the per-tenant file. No value is printed.
       no_log: true
 
     - name: Enable the provisioning API again, which must change neither credential
@@ -530,7 +546,7 @@
         path: '{{ item }}'
         checksum_algorithm: sha256
       loop:
-        - /etc/branchleft/control-plane/provisioning/tenant/credentials
+        - /etc/branchleft/control-plane/provisioning/tenant/key
         - /etc/branchleft/control-plane/provisioning/owner/credential
       register: control_plane_verify_again
       loop_control:
@@ -606,7 +622,7 @@
         path: '{{ item }}'
         state: absent
       loop:
-        - /etc/branchleft/control-plane/provisioning/tenant/credentials
+        - /etc/branchleft/control-plane/provisioning/tenant/key
         - /etc/branchleft/control-plane/provisioning/owner/credential
       no_log: true
 
@@ -705,7 +721,7 @@
             path: '{{ item }}'
             state: absent
           loop:
-            - /etc/branchleft/control-plane/provisioning/tenant/credentials
+            - /etc/branchleft/control-plane/provisioning/tenant/key
             - /etc/branchleft/control-plane/provisioning/owner/credential
             - /etc/branchleft/control-plane/provisioning/demos/demos.json
 

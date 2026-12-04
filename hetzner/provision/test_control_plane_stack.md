@@ -25,6 +25,14 @@ runtime service other than `db` names the credential, if the runtime command
 runs the init phase, or if the overlay stops being init-only or takes a name
 Compose would load by default.
 
+Every service runs locked down (CON-5, CON-6, CON-10): a read-only root file system, every capability
+dropped, `no-new-privileges`, and a process and CPU ceiling no higher than ops1's two cores. Only
+`db` is given capabilities back, the five postgres's entrypoint needs to chown its data directory and
+switch to its own user (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`); the tests pin the
+list. The whole stack was brought up under a local Docker daemon in this form and every service
+reached healthy; dropping `SETUID` alone makes the database exit with `failed switching to
+'postgres': operation not permitted`.
+
 The memory constants are the owner's measurement of the host, not a vendor
 sizing figure. Raising a limit past the margin is a host-size decision, which is
 the owner's.
