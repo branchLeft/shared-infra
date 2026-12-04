@@ -1,5 +1,6 @@
 ---
-# gwt1, the storage gateway's host gw-t1. It has no host_inputs: the gateway's inputs are fixed
+# micros1, the private host that runs the storage gateway and, later, our other small internal
+# services. It has no host_inputs: the gateway's inputs are fixed
 # paths the owner places files at, and the role reads none of them from the loader. host_baseline
 # brings Docker and the registry key the image is pulled with, host_look the read-only look, and
 # egress_nat is applied bare with its gateway switch unset: this host is no gateway, and its

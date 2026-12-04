@@ -28,7 +28,7 @@ beforeAll(() => {
     config: {
       'branchleft-hetzner-tenants:dbt1Enabled': 'true',
       'branchleft-hetzner-tenants:appt1Enabled': 'true',
-      'branchleft-hetzner-tenants:gwt1Enabled': 'true',
+      'branchleft-hetzner-tenants:micros1Enabled': 'true',
     },
     servers: [{ name: 'demo1' }],
     firewalls: [{ name: 'project-marker-demos' }],
@@ -58,8 +58,8 @@ describe('tenants program under a token for another project', () => {
     // loaded full suite that has outlasted the 5s default.
   }, 30_000);
 
-  it('registers no default route, no edge-t, no db-t1, app-t1, gw-t1 or volume while the check refuses', () => {
-    // db-t1, app-t1 and gw-t1 are switched on in this file's config so their absence is the gate's work.
+  it('registers no default route, no edge-t, no db-t1, app-t1, micros1 or volume while the check refuses', () => {
+    // db-t1, app-t1 and micros1 are switched on in this file's config so their absence is the gate's work.
     const types = created.map((resource) => resource.type);
     expect(types).not.toContain(TYPES.route);
     expect(types).not.toContain(TYPES.server);
