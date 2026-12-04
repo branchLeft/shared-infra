@@ -2071,6 +2071,38 @@ class BatchTwoTests(unittest.TestCase):
         self.assertEqual(got["entry_owner_last_reason"], "other")
         self.assertEqual(with_entries()["entry_owner_first_result"], "none")
 
+    def test_a_media_directory_that_is_a_link_is_not_followed(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            outside = base / "outside"
+            outside.mkdir()
+            for number in range(4):
+                (outside / f"{number}.jpg").write_bytes(b"x")
+            data = base / "ghost-demo-content" / "_data"
+            data.mkdir(parents=True)
+            (data / "images").symlink_to(outside, target_is_directory=True)
+            (data / "media").mkdir()
+            (data / "media" / "m.mp4").write_bytes(b"x")
+            with mock.patch.object(look, "DOCKER_VOLUME_ROOT", base):
+                raw = look.Files().media_trees()
+        self.assertEqual(raw.lines, ("1 0",))
+
+    def test_a_link_local_source_is_counted_under_its_spelled_field(self) -> None:
+        text = "2026-12-04T10:00:00+00:00 h sshd[1]: Accepted key for u from 169.254.1.1 port 1"
+        got = dict(
+            allowed_lines(
+                "journal-ssh", look.run_check("journal-ssh", lambda argv, timeout: (0, text))
+            )
+        )
+        self.assertEqual(got["journal_ssh_accepted_from_link_local"], "1")
+        self.assertEqual(got["journal_ssh_accepted_from_other"], "0")
+
+    def test_the_capped_flag_prints_true_when_the_count_stopped(self) -> None:
+        self.assertEqual(_fields("delivery")["demo_content_media_capped"], "true")
+        self.assertEqual(_fields("delivery")["demo_content_media_files"], "10")
+
 
 if __name__ == "__main__":
     unittest.main()

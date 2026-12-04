@@ -1182,6 +1182,12 @@ def _count_media(data: Path) -> tuple[int, bool]:
     total = 0
     for media in MEDIA_DIRECTORIES:
         top = data / media
+        # A media directory that is itself a link is not followed: it may point outside the volume.
+        try:
+            if not stat.S_ISDIR(top.lstat().st_mode):
+                continue
+        except OSError:
+            continue
         stack = [top]
         while stack:
             directory = stack.pop()
