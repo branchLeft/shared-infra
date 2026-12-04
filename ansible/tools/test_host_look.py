@@ -68,7 +68,8 @@ class TableTests(unittest.TestCase):
     def test_no_word_of_any_command_is_a_write_word(self) -> None:
         for steps in look.CHECKS.values():
             for step in steps:
-                if isinstance(step, look.Run):
+                # The one exception: the exact volume listing, allowed by exact match.
+                if isinstance(step, look.Run) and step.argv != look.VOLUME_LS_ARGV:
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
@@ -481,6 +482,11 @@ CONTROLLER_MESSAGES = (
     f"not json {TENANT} {{broken",
 )
 DIGEST_A = "a" * 64
+# A volume listing: two of the demo slots' fixed names, and volumes named for a tenant and a secret.
+VOLUME_LIST = (
+    f"ghost-slot-0-content\nghost-demo-30001-data\nghost-{TENANT}-content\n{SECRET_FILE}\n"
+    f"{CONTAINER}-data\n"
+)
 IMAGE_ID = f"sha256:{'c' * 64}"
 IMAGE_DIGEST = f"sha256:{'d' * 64}"
 INSPECT_OUT = (
@@ -530,6 +536,8 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, f"27.5.1+{TENANT}\n"
     if program == look.DOCKER and rest[:2] == ("image", "inspect"):
         return 0, f"{REVISION}\n"
+    if program == look.DOCKER and rest[:2] == ("volume", "ls"):
+        return 0, VOLUME_LIST
     if program == look.DOCKER:
         return 0, f"{IMAGE}\t{IMAGE_DIGEST}\t{IMAGE_ID}\n<none>:<none>\t<none>\t{IMAGE_ID}\n"
     if program == look.SS:
@@ -642,9 +650,17 @@ class HostileFiles(look.Files):
         requests.append({"state": "pending", "address": IP})
         return look.Raw(0, ("0600 1000 1000", json.dumps({"requests": requests})))
 
+    def pin(self, path: str) -> look.Raw:
+        return look.Raw(0, (IMAGE_DIGEST,))
+
+    def registry_config(self, path: str) -> look.Raw:
+        return look.Raw(0, ("37",))
+
     def names(self, directory: str) -> look.Raw:
         if directory == "/run/branchleft":
             return look.Raw(0, ("file 0600 0 0", "file 0644 0 0", "file 0600 1000 1000"))
+        if directory in look.SLOT_VOLUME_DIRECTORIES:
+            return look.Raw(0, ("dir 0755 0 0", "file 0644 1000 1000", "file 0644 1000 1000"))
         if directory.endswith("secrets"):
             return look.Raw(0, ("file 0600 0 0",) * 7)
         if directory.endswith("control-plane"):
@@ -1912,6 +1928,377 @@ class NewFieldSabotageTests(unittest.TestCase):
                 text = _look(check, Garbage())
                 for plant in PLANTS:
                     self.assertNotIn(plant, text)
+
+
+class BatchThreeTests(unittest.TestCase):
+    """The slot volumes, the demo image pins, the registry credentials, the pinned files' digests
+    and the owner verb's dated lines: each a fixed field, with no name, credential or text."""
+
+    def fields(self, check: str) -> dict[str, str]:
+        text = look.run_check(check, hostile_runner, HostileFiles())
+        return dict(allowed_lines(check, text))
+
+    def test_the_volume_listing_is_the_one_docker_volume_command_in_the_one_shape(self) -> None:
+        look.assert_read_only(look.Run(look.VOLUME_LS_ARGV))
+        for argv in (
+            (look.DOCKER, "volume", "ls", "--format", "{{json .}}"),
+            (look.DOCKER, "volume", "ls"),
+            (look.DOCKER, "volume", "ls", "--format", "{{.Name}}", "--quiet"),
+            (look.DOCKER, "volume", "inspect", "ghost-slot-0-content"),
+            (look.DOCKER, "volume", "rm", "ghost-slot-0-content"),
+            (look.DOCKER, "volume", "prune", "--force"),
+            (look.DOCKER, "volume", "create", "x"),
+        ):
+            with self.subTest(argv), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Run(argv))
+
+    def test_without_the_exact_match_another_volume_command_is_allowed_with_it_it_is_not(
+        self,
+    ) -> None:
+        sneaky = look.Run((look.DOCKER, "volume", "rm", "ghost-slot-0-content"))
+        recorder = Recorder()
+        poisoned = {"containers": (sneaky,)}
+        # Red: a guard that lets any `docker volume` command through runs the removal.
+        with (
+            mock.patch.object(look, "CHECKS", poisoned),
+            mock.patch.object(look, "assert_read_only", lambda step: None),
+        ):
+            look.run_check("containers", recorder)
+        self.assertEqual(recorder.calls, [sneaky.argv])
+        # Green: the real guard refuses it and nothing runs.
+        green = Recorder()
+        with mock.patch.object(look, "CHECKS", poisoned), self.assertRaises(look.NotReadOnly):
+            look.run_check("containers", green)
+        self.assertEqual(green.calls, [])
+
+    def test_the_volume_names_are_the_fixed_ones_and_a_tenants_volume_is_only_counted(self) -> None:
+        got = self.fields("container-health")
+        self.assertEqual(got["volumes_listed"], "5")
+        self.assertEqual(got["volumes_other"], "3")
+        self.assertEqual(got["slot_0_content_present"], "true")
+        self.assertEqual(got["slot_0_data_present"], "true")
+        self.assertEqual(got["slot_1_content_present"], "false")
+        self.assertEqual(got["slot_6_data_present"], "false")
+        self.assertEqual(got["slot_0_content_state"], "present")
+        self.assertEqual(got["slot_0_content_files"], "2")
+        self.assertEqual(got["slot_0_content_dirs"], "1")
+        text = look.run_check("container-health", hostile_runner, HostileFiles())
+        for plant in (TENANT, SECRET_FILE, CONTAINER):
+            self.assertNotIn(plant, text)
+
+    def test_the_slot_volume_names_are_the_demo_hosts_formulas(self) -> None:
+        self.assertEqual(SLOT_NAMES_EXPECTED, set(look.SLOT_VOLUME_NAMES.values()))
+        self.assertEqual(look.SLOT_VOLUME_NAMES["slot_0_content"], "ghost-slot-0-content")
+        self.assertEqual(look.SLOT_VOLUME_NAMES["slot_0_data"], "ghost-demo-30001-data")
+        self.assertEqual(look.SLOT_VOLUME_NAMES["slot_6_data"], "ghost-demo-30007-data")
+
+    def test_a_volume_listing_that_fails_is_an_exit_code_and_the_directories_still_answer(
+        self,
+    ) -> None:
+        def failing(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1:3] == ("volume", "ls"):
+                return 1, f"Error {TENANT} {SECRET_PATH}"
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("container-health", failing, HostileFiles())
+        got = dict(allowed_lines("container-health", text))
+        self.assertEqual(got["volumes_exit"], "1")
+        self.assertNotIn("volumes_listed", got)
+        self.assertEqual(got["slot_3_data_state"], "present")
+        self.assertNotIn(TENANT, text)
+
+    def test_an_absent_slot_volume_directory_says_absent_and_counts_nothing(self) -> None:
+        class Files(HostileFiles):
+            def names(self, directory: str) -> look.Raw:
+                return look.Raw(1)
+
+        text = look.run_check("container-health", hostile_runner, Files())
+        got = dict(allowed_lines("container-health", text))
+        self.assertEqual(got["slot_0_content_state"], "absent")
+        self.assertNotIn("slot_0_content_files", got)
+
+    def test_a_directory_outside_the_slot_volumes_is_refused(self) -> None:
+        for directory in (
+            f"{look.VOLUME_ROOT_DIR}/ghost-{TENANT}-content/_data",
+            f"{look.VOLUME_ROOT_DIR}/ghost-slot-0-content/_data/images",
+            f"{look.VOLUME_ROOT_DIR}/ghost-slot-0-content/../x",
+            f"{look.VOLUME_ROOT_DIR}/ghost-slot-7-content/_data",
+        ):
+            with self.subTest(directory), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Names(directory))
+
+    def test_a_formatter_that_prints_a_volume_name_or_a_credential_is_stopped_by_the_schema(
+        self,
+    ) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for index, line in enumerate(results[0].lines):
+                out.put(f"volume_{index}_name", line)
+                out.put("volumes_listed", line)
+                out.put("registry_config_bytes", line)
+                out.put("registry_config_status", line)
+
+        for check in ("container-health", "image-digests"):
+            with self.subTest(check):
+                schema = look.SCHEMAS[check]
+                runner = Recorder(f"{TENANT}\n{SECRET_FILE}\n{BLOB}\n")
+                raw = look.run_step(look.Run(look.VOLUME_LS_ARGV), runner, HostileFiles())
+                # Red: with the field guard removed the planted values are printed.
+                with mock.patch.object(look, "field_ok", lambda *args: True):
+                    red = look.Out(schema)
+                    leaky(red, [raw])
+                self.assertIn(TENANT, red.text())
+                self.assertIn(BLOB, red.text())
+                # Green: the real schema prints none of them and counts every one.
+                green = look.Out(schema)
+                leaky(green, [raw])
+                for plant in (TENANT, SECRET_FILE, BLOB):
+                    self.assertNotIn(plant, green.text())
+                self.assertIn("fields_rejected", green.text())
+
+    def test_the_registry_config_is_never_opened_only_its_size_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "config.json"
+            body = json.dumps({"auths": {f"registry.{TENANT}.example": {"auth": BLOB}}})
+            path.write_text(body)
+
+            def opened(*args: object, **kwargs: object) -> object:
+                raise OSError
+
+            with (
+                mock.patch.object(Path, "read_bytes", opened),
+                mock.patch.object(Path, "read_text", opened),
+                mock.patch.object(Path, "open", opened),
+                mock.patch("builtins.open", opened),
+            ):
+                raw = look.Files().registry_config(str(path))
+            self.assertEqual(raw, look.Raw(0, (str(len(body)),)))
+            self.assertEqual(look.Files().registry_config(scratch + "/none"), look.Raw(1))
+            self.assertEqual(look.Files().registry_config(scratch), look.Raw(3))
+
+    def test_a_stand_in_that_opens_the_config_is_the_red_the_real_read_turns_green(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "config.json"
+            path.write_text(json.dumps({"auths": {"ghcr.io": {"auth": BLOB}}}))
+
+            def reading(candidate: str) -> look.Raw:
+                return look.Raw(0, (Path(candidate).read_text(),))
+
+            # Red: a reader that opens the file puts its text in the raw answer.
+            with mock.patch.object(look, "_registry_file", reading):
+                red = look.Files().registry_config(str(path))
+            self.assertIn(BLOB, red.lines[0])
+            # Green: the real one returns a size and the text never leaves the file.
+            green = look.Files().registry_config(str(path))
+            self.assertNotIn(BLOB, "".join(green.lines))
+            # And were a formatter to print the red answer, the schema would stop it.
+            out = look.Out(look.SCHEMAS["image-digests"])
+            out.put("registry_config_bytes", red.lines[0])
+            self.assertEqual(out.text(), "fields_rejected: 1\n")
+
+    def test_a_registry_config_that_is_a_link_is_not_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "real.json"
+            target.write_text('{"auths": {}}')
+            link = Path(scratch) / "config.json"
+            link.symlink_to(target)
+            self.assertEqual(look.Files().registry_config(str(link)), look.Raw(3))
+
+    def test_the_registry_fields_are_a_word_and_a_size(self) -> None:
+        got = self.fields("image-digests")
+        self.assertEqual(got["registry_config_status"], "present")
+        self.assertEqual(got["registry_config_bytes"], "37")
+        for name in got:
+            self.assertFalse(name.startswith("registry_auth"), name)
+
+    def test_an_absent_registry_config_says_so(self) -> None:
+        class Files(HostileFiles):
+            def registry_config(self, path: str) -> look.Raw:
+                return look.Raw(1)
+
+        got = dict(
+            allowed_lines("image-digests", look.run_check("image-digests", hostile_runner, Files()))
+        )
+        self.assertEqual(got["registry_config_status"], "absent")
+        self.assertNotIn("registry_config_bytes", got)
+
+    def test_a_registry_config_outside_the_list_is_refused_before_any_read(self) -> None:
+        for path in ("/root/.docker/other.json", "/home/x/.docker/config.json", "/etc/shadow"):
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.RegistryConfig(path))
+
+    def test_a_pin_file_gives_its_digest_and_never_the_image_name(self) -> None:
+        digest = f"sha256:{'b' * 64}"
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "mail-spool.image.env"
+            pins = {str(path): ("mail_spool", "IMAGE"), scratch + "/none": ("sidecar", "IMAGE")}
+            with mock.patch.object(look, "PIN_FILES", pins):
+                path.write_text(f"IMAGE=registry.example/{TENANT}/spool:1@{digest}\n")
+                self.assertEqual(look.Files().pin(str(path)), look.Raw(0, (digest,)))
+                for text in (
+                    f"IMAGE=registry.example/x@{digest}\nTOKEN={BLOB}\n",
+                    f"OTHER=registry.example/x@{digest}\n",
+                    "IMAGE=registry.example/x:latest\n",
+                    f"IMAGE=x@sha256:{'b' * 63}\n",
+                    "",
+                ):
+                    path.write_text(text)
+                    self.assertEqual(look.Files().pin(str(path)), look.Raw(0, ("malformed",)))
+                self.assertEqual(look.Files().pin(scratch + "/none"), look.Raw(1))
+                path.write_text("IMAGE=x@" + "y" * 5000)
+                self.assertEqual(look.Files().pin(str(path)), look.Raw(4))
+
+    def test_the_image_pins_say_whether_that_image_is_on_the_host(self) -> None:
+        got = self.fields("image-digests")
+        for name in ("mail_spool", "sidecar"):
+            self.assertEqual(got[f"image_pin_{name}_digest"], IMAGE_DIGEST)
+            self.assertEqual(got[f"image_pin_{name}_loaded"], "true")
+
+        class Files(HostileFiles):
+            def pin(self, path: str) -> look.Raw:
+                return look.Raw(0, (f"sha256:{'9' * 64}",))
+
+        text = look.run_check("image-digests", hostile_runner, Files())
+        got = dict(allowed_lines("image-digests", text))
+        self.assertEqual(got["image_pin_mail_spool_loaded"], "false")
+
+    def test_a_pin_with_no_digest_is_a_word_and_is_never_loaded(self) -> None:
+        class Files(HostileFiles):
+            def pin(self, path: str) -> look.Raw:
+                return look.Raw(1)
+
+        got = dict(
+            allowed_lines("image-digests", look.run_check("image-digests", hostile_runner, Files()))
+        )
+        self.assertEqual(got["image_pin_sidecar_digest"], "absent")
+        self.assertEqual(got["image_pin_sidecar_loaded"], "false")
+
+    def test_a_pin_file_outside_the_list_is_refused(self) -> None:
+        for path in ("/etc/branchleft/mail-spool.env", "/etc/branchleft/secrets/x.image.env"):
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Pin(path))
+
+    def test_the_pinned_files_have_their_digest_fields_in_both_checks(self) -> None:
+        for check in ("delivery", "files-sha256"):
+            got = self.fields(check)
+            for path, field in PINNED_FILES.items():
+                with self.subTest(check=check, path=path):
+                    self.assertIn(path, look.DIGEST_PATHS)
+                    self.assertEqual(got[f"sha256_{field}"], DIGEST_A)
+
+    def test_only_the_one_release_directory_is_listed_never_current_or_its_siblings(self) -> None:
+        self.assertIn(look.DEMO_RELEASE_DIRECTORY, look.DIGEST_DIRECTORIES)
+        for directory in (
+            "/opt/branchleft/demo-host",
+            "/opt/branchleft/demo-host/current",
+            "/opt/branchleft/demo-host/releases",
+            "/opt/branchleft/demo-host/current/demo-host",
+        ):
+            self.assertNotIn(directory, look.DIGEST_DIRECTORIES)
+        for path in (
+            f"{look.DEMO_RELEASE_DIRECTORY}/operator_token.py",
+            f"{look.DEMO_RELEASE_DIRECTORY}/../../.env",
+            f"{look.DEMO_RELEASE_DIRECTORY}/x.pem",
+            "/opt/branchleft/mail-spool/mail-spool.env",
+            "/opt/branchleft/mail-spool/compose.override.yml.env",
+            "/usr/local/lib/branchleft/demo_token.py",
+        ):
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Digest(path))
+
+    def test_the_pinned_files_are_the_ones_the_roles_pin_by_name(self) -> None:
+        build = yaml.safe_load((ROOT / "ansible/roles/demo1_build/defaults/main.yml").read_text())
+        pinned = {entry["path"].rpartition("/")[2] for entry in build["demo1_build_release_files"]}
+        released = {
+            path.rpartition("/")[2]
+            for path in look.DIGEST_PATHS
+            if path.startswith(look.DEMO_RELEASE_DIRECTORY)
+        }
+        self.assertTrue(released)
+        self.assertLessEqual(released, pinned, "a released file the role does not pin")
+        spool = yaml.safe_load(
+            (ROOT / "ansible/roles/demo1_egress_spool/defaults/main.yml").read_text()
+        )
+        spool_names = {
+            entry["path"].rpartition("/")[2] for entry in spool["demo1_egress_spool_files"]
+        }
+        self.assertIn("branchleft_demo_egress.py", spool_names)
+        self.assertIn("branchleft-demo-egress.service", spool_names)
+        self.assertIn("mail-spool-compose.demo1.yml", spool_names)
+
+    def test_the_owner_verb_results_are_dated_lines_with_a_fixed_word(self) -> None:
+        got = self.fields("controller-pass")
+        self.assertEqual(got["entry_owner_lines"], "2")
+        self.assertEqual(got["entry_owner_1_result"], "done")
+        self.assertEqual(got["entry_owner_1_reason"], "none")
+        self.assertEqual(got["entry_owner_2_result"], "failed")
+        self.assertEqual(got["entry_owner_2_reason"], "owner")
+        self.assertRegex(got["entry_owner_2_at"], r"2026-12-02T10:\d\d:00Z\Z")
+        self.assertLess(got["entry_owner_1_at"], got["entry_owner_2_at"])
+        self.assertNotIn("entry_owner_3_result", got)
+
+    def test_a_missing_program_and_a_word_outside_the_list_are_told_apart(self) -> None:
+        messages = (
+            f"verb=owner slug={TENANT} result=failed step=program-missing",
+            f"verb=owner slug={TENANT} result=refused reason=container-not-running",
+            f"verb=owner slug={TENANT} result=failed step={SECRET_FILE}",
+            f"verb=owner slug={TENANT} result=failed step={TENANT}.{IP}",
+            f"verb=claim slug={TENANT} result=failed step=program-missing",
+            f"verb=owner slug={TENANT} result=busy",
+        )
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1:2] == ("-t",) and argv[2] == "branchleft-tenant-entry":
+                return 0, _journal_text(argv[2], messages)
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("controller-pass", runner, HostileFiles())
+        got = dict(allowed_lines("controller-pass", text))
+        self.assertEqual(got["entry_owner_lines"], "4")
+        self.assertEqual(got["entry_owner_1_reason"], "program-missing")
+        self.assertEqual(got["entry_owner_2_result"], "refused")
+        self.assertEqual(got["entry_owner_2_reason"], "container-not-running")
+        self.assertEqual(got["entry_owner_3_reason"], "other")
+        self.assertEqual(got["entry_owner_4_reason"], "other")
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+
+    def test_the_failure_words_are_the_entry_programs_own(self) -> None:
+        program = ROOT / "ansible/roles/tenant_entry/files/branchleft_tenant_entry.py"
+        used = set(re.findall(r'\b(?:fail|refuse)\("([a-z0-9-]+)"', program.read_text()))
+        self.assertEqual(used, set(look.ENTRY_REASON_WORDS))
+
+    def test_a_long_run_of_owner_lines_is_cut_to_the_last_twenty(self) -> None:
+        messages = tuple(f"verb=owner slug={TENANT} result=done" for _ in range(25))
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1:2] == ("-t",) and argv[2] == "branchleft-tenant-entry":
+                return 0, _journal_text(argv[2], messages)
+            return hostile_runner(argv, timeout)
+
+        got = dict(
+            allowed_lines(
+                "controller-pass", look.run_check("controller-pass", runner, HostileFiles())
+            )
+        )
+        self.assertEqual(got["entry_owner_lines"], "25")
+        self.assertIn("entry_owner_20_at", got)
+        self.assertNotIn("entry_owner_21_at", got)
+
+
+SLOT_NAMES_EXPECTED = {
+    *(f"ghost-slot-{number}-content" for number in range(7)),
+    *(f"ghost-demo-{30001 + number}-data" for number in range(7)),
+}
+PINNED_FILES = {
+    "/usr/local/lib/branchleft/demo_sidecar.py": "demo_sidecar",
+    "/usr/local/lib/branchleft/health_router.py": "demo_health_router",
+    "/usr/local/sbin/branchleft-demo-egress": "demo_egress_script",
+    "/etc/systemd/system/branchleft-demo-egress.service": "unit_file_demo_egress",
+    "/opt/branchleft/mail-spool/compose.yml": "mail_spool_compose",
+    f"{look.DEMO_RELEASE_DIRECTORY}/demo_uid_claims.py": "demo_release_uid_claims",
+    f"{look.DEMO_RELEASE_DIRECTORY}/render_slot_sudoers.py": "demo_release_render_slot_sudoers",
+    f"{look.DEMO_RELEASE_DIRECTORY}/branchleft_slot.py": "demo_release_slot_wrapper",
+}
 
 
 if __name__ == "__main__":

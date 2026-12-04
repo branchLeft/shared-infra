@@ -360,7 +360,9 @@ N` or `-t IDENT -n N` bounded to 500 lines, `ss -ltn`), a per-container `docker 
 fixed format that reads image id, state, health, restarts and start time and never the environment,
 a name or an image name, the last lines of two pull-trigger files, the SHA-256 of named delivered
 files, and the kinds, modes and owners of the entries of `/etc/branchleft` and two of its
-subdirectories (never a name, a file's content, or `break-glass`). No shell is used. Before any check runs, every step of it is held to the read-only
+subdirectories (never a name, a file's content, or `break-glass`). Two more read one named file each: an
+image pin file, for the one digest in its line, and root's docker client configuration, for its size
+alone (it is never opened). No shell is used. Before any check runs, every step of it is held to the read-only
 rules; a step that could write, or names a unit, file or format outside the lists, stops the check
 and nothing runs.
 
@@ -427,6 +429,38 @@ Not shown by any field, by design: a tenant's active theme (it is a row in the t
 no read-only look opens), the report of the demo host's secret-holder scan (the scan runs inside a
 gated apply and keeps no report file; the look cannot rerun it, because it reads file content for
 secrets), and a growing or killed process's behaviour.
+
+**Third batch, the same rules (no new check name, so the workflow's menus are unchanged).**
+
+- `container-health` prints `volumes_listed` and `volumes_other` (volumes of any other name are
+  counted and never named), and for each of the demo host's seven slots `slot_N_data_present` and
+  `slot_N_content_present` (booleans for the fixed names `ghost-demo-<30001+N>-data` and
+  `ghost-slot-<N>-content`), and `slot_N_<data|content>_state`, `_files`, `_dirs` and `_links`: the
+  entries of that volume's data by kind. Never a name or a content. A slot reset is seen as the
+  counts before and after it. The one `docker volume` command is the listing of names (`VOLUME_LS_ARGV`),
+  allowed by exact match; every other use of the word stays refused.
+- `image-digests` prints `image_pin_mail_spool_digest` and `image_pin_sidecar_digest`: the one digest
+  each pin file names (`/etc/branchleft/mail-spool.image.env`, `/etc/branchleft/demo-sidecar.image.env`),
+  never the image name, and `image_pin_<name>_loaded`, true when an image on the host has that digest as
+  its digest or its id (a containerd image store lists an image by its manifest digest as its id).
+  Compare the digest with the pin in the role's defaults. It also prints `registry_config_status`
+  (`present`, `absent`, `unreadable`, `not-regular`) and, when present, `registry_config_bytes` for
+  root's docker client configuration, by `lstat` alone: the file holds registry credentials once a
+  login was made, so it is never opened and no credential, registry or entry count is read. A host
+  that never logged in to a registry reads `absent`; a file that is there is for the owner to look at.
+- `delivery` and `files-sha256` add digests of the files the signed push puts on demo1, each a byte
+  copy of a file whose sha256 the roles pin (`demo1_build_release_files` and
+  `demo1_egress_spool_files`): `sha256_demo_sidecar`, `sha256_demo_health_router`,
+  `sha256_demo_egress_script`, `sha256_unit_file_demo_egress`, `sha256_mail_spool_compose` and
+  `sha256_demo_release_<name>` (read through the `current` link of the release directory, the one
+  exact directory added to `DIGEST_DIRECTORIES`). A digest equal to the pin says the file arrived
+  from the signed commit.
+- `controller-pass` adds `entry_owner_lines` and, for the last 20 owner-verb result lines of the app
+  host's entry point, in the order logged, `entry_owner_N_at` (UTC), `entry_owner_N_result` (`done`,
+  `failed`, `refused`) and `entry_owner_N_reason`: the closed word after `reason=` or `step=`
+  (`program-missing`, `owner`, `container-not-running`, ...), `none` for a done line, `other` for
+  any word outside `ENTRY_REASON_WORDS`, which a test holds equal to the entry program's own words.
+  Never a slug or a line's text.
 
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
 look account can run nothing else as root, and the program accepts one check name and nothing else
