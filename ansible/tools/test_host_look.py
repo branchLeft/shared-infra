@@ -59,7 +59,7 @@ class TableTests(unittest.TestCase):
     def test_every_step_of_every_check_is_read_only(self) -> None:
         look.validate_table()
 
-    def test_mx1_edge1_and_the_second_hop_are_never_a_host(self) -> None:
+    def test_mx1_is_never_a_host(self) -> None:
         for host in look.NEVER_HOSTS:
             self.assertNotIn(host, look.HOSTS)
 
@@ -933,7 +933,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.inputs["check"]["options"], sorted(look.CHECKS))
         self.assertEqual({i["type"] for i in self.inputs.values()}, {"choice"})
 
-    def test_mx1_and_edge1_are_named_nowhere_as_a_choice(self) -> None:
+    def test_mx1_is_named_nowhere_as_a_choice(self) -> None:
         for name in look.NEVER_HOSTS:
             self.assertNotIn(name, self.inputs["host"]["options"])
 
