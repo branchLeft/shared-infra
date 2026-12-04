@@ -1,0 +1,18 @@
+---
+# Every input has a default, and every default is public data. A host applies the role with no
+# operator and no -e, so a required input would have to reach it through host_inputs; none does,
+# because nothing the role takes is private.
+#
+# The image is the one build the unit runs, pinned by digest: the digest the gateway's image
+# workflow printed for a run on main whose scan and attestation both passed. A bump is a change to
+# this line and nothing else, and the owner's merge, as the whole role is.
+storage_gateway_image: ghcr.io/branchleft/priv/storage-gateway@sha256:ce3c89e2fa5771413aca918a6cba7f9a39d17fdb986ec7bfa9cc576d841e6ebd
+# The object storage service the gateway forwards to, and the region every tenant's credential
+# scope must name. Public values, held equal to MEDIA_ENDPOINT and MEDIA_LOCATION in
+# hetzner/mediaBuckets.ts by a unit test, so a bucket's location cannot move without this.
+storage_gateway_upstream_endpoint: https://nbg1.your-objectstorage.com
+storage_gateway_region: nbg1
+# Most authenticated uploads the gateway receives or forwards at once. The spool must hold this
+# many at the largest per-upload ceiling (5 GiB): 8 slots are 40 GiB, which a 50 GB spool volume
+# (hetzner/tenants.ts, gwt1SpoolGb) holds. Raise the volume before this.
+storage_gateway_max_concurrent_uploads: 8

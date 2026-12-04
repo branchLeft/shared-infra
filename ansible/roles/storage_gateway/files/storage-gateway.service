@@ -1,0 +1,38 @@
+# The storage gateway, run as a container by the storage_gateway role. Installed as a static file,
+# never templated: the image, the account's numeric ids and the private address come from the
+# environment file, and every other setting from the container's own environment file.
+#
+# The container runs on the host network and listens on one private address, the host's own, which
+# the container's environment file names; it publishes nothing, because there is nothing to publish
+# on the host network. Its port is reached through the host's INPUT chain, where the tenant port
+# rule (branchleft-sgw-listener-rule.service, which this unit requires and follows) admits one
+# source and drops every other. The admin port is not served. Only the keys directory (read-only),
+# the state directory and the spool volume are mounted; the container's own filesystem is read-only
+# and it holds no capability. A missing environment file, or a spool that is not a mount point of
+# its own, means the unit does not start (a condition, not a failure), and the gateway itself
+# refuses to start without its secret files.
+[Unit]
+Description=Storage gateway, signs and forwards tenant media to object storage
+Requires=docker.service branchleft-sgw-listener-rule.service
+After=docker.service branchleft-sgw-listener-rule.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/branchleft/storage-gateway/service.env
+ConditionPathExists=/etc/branchleft/storage-gateway/gateway.env
+ConditionPathIsMountPoint=/var/lib/storage-gateway-spool
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/branchleft/storage-gateway/service.env
+Environment=DOCKER_CONFIG=/etc/branchleft/registry/docker
+ExecStartPre=-/usr/bin/docker rm --force storage-gateway
+ExecStart=/usr/bin/docker run --rm --name storage-gateway --network host --user ${STORAGE_GATEWAY_USER} --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL --security-opt no-new-privileges --env-file /etc/branchleft/storage-gateway/gateway.env --volume /etc/branchleft/storage-gateway-keys:/etc/branchleft/storage-gateway-keys:ro --volume /var/lib/storage-gateway:/var/lib/storage-gateway:rw --volume /var/lib/storage-gateway-spool:/var/lib/storage-gateway-spool:rw ${STORAGE_GATEWAY_IMAGE}
+ExecStop=/usr/bin/docker stop --time 45 storage-gateway
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

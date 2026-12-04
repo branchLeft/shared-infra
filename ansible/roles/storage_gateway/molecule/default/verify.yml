@@ -1,0 +1,263 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the files the role made
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ scenario_config_dir }}'
+        - '{{ scenario_unit_env_file }}'
+        - '{{ scenario_container_env_file }}'
+        - '{{ scenario_keys_dir }}'
+        - '{{ scenario_state_dir }}'
+        - '{{ scenario_spool_dir }}'
+        - '{{ scenario_anchor_dir }}'
+        - '{{ scenario_unit }}'
+        - '{{ scenario_probe_service }}'
+        - '{{ scenario_probe_timer }}'
+        - '{{ scenario_probe_file }}'
+      register: storage_gateway_v_stats
+
+    - name: Name each file's facts by its path
+      ansible.builtin.set_fact:
+        storage_gateway_v_by_path: >-
+          {{ dict(storage_gateway_v_stats.results | map(attribute='item')
+          | zip(storage_gateway_v_stats.results | map(attribute='stat'))) }}
+
+    - name: Require the files to have the owner and mode the role means
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_v_by_path[scenario_config_dir].isdir
+          - storage_gateway_v_by_path[scenario_config_dir].mode == '0755'
+          - storage_gateway_v_by_path[scenario_config_dir].pw_name == 'root'
+          - storage_gateway_v_by_path[scenario_unit_env_file].mode == '0644'
+          - storage_gateway_v_by_path[scenario_unit_env_file].pw_name == 'root'
+          - storage_gateway_v_by_path[scenario_container_env_file].mode == '0644'
+          - storage_gateway_v_by_path[scenario_container_env_file].pw_name == 'root'
+          - storage_gateway_v_by_path[scenario_keys_dir].isdir
+          - storage_gateway_v_by_path[scenario_keys_dir].mode == '0700'
+          - storage_gateway_v_by_path[scenario_keys_dir].pw_name == scenario_account
+          - storage_gateway_v_by_path[scenario_state_dir].mode == '0700'
+          - storage_gateway_v_by_path[scenario_state_dir].pw_name == scenario_account
+          - storage_gateway_v_by_path[scenario_spool_dir].mode == '0700'
+          - storage_gateway_v_by_path[scenario_spool_dir].pw_name == scenario_account
+          - storage_gateway_v_by_path[scenario_anchor_dir].mode == '0700'
+          - storage_gateway_v_by_path[scenario_anchor_dir].pw_name == scenario_account
+          - storage_gateway_v_by_path[scenario_unit].pw_name == 'root'
+          - storage_gateway_v_by_path[scenario_probe_service].pw_name == 'root'
+          - storage_gateway_v_by_path[scenario_probe_timer].pw_name == 'root'
+          - storage_gateway_v_by_path[scenario_probe_file].mode == '0755'
+          - storage_gateway_v_by_path[scenario_probe_file].pw_name == 'root'
+        quiet: true
+
+    - name: Read the two environment files
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_unit_env_file }}'
+        - '{{ scenario_container_env_file }}'
+      register: storage_gateway_v_read
+
+    - name: Name the account's numeric ids
+      ansible.builtin.getent:
+        database: passwd
+        key: '{{ scenario_account }}'
+
+    - name: Require the environment files to hold the public values and nothing else
+      vars:
+        unit_lines: '{{ (storage_gateway_v_read.results[0].content | b64decode).splitlines() | reject("match", "^#") | list }}'
+        container_lines: '{{ (storage_gateway_v_read.results[1].content | b64decode).splitlines() | reject("match", "^#") | list }}'
+      ansible.builtin.assert:
+        that:
+          - unit_lines | length == 3
+          - unit_lines[0].startswith('STORAGE_GATEWAY_IMAGE=ghcr.io/branchleft/priv/storage-gateway@sha256:')
+          - "unit_lines[1] == 'STORAGE_GATEWAY_USER=' ~ getent_passwd[scenario_account][1] ~ ':' ~ getent_passwd[scenario_account][2]"
+          - "unit_lines[2] == 'STORAGE_GATEWAY_LISTEN_ADDRESS=' ~ scenario_private_address"
+          - "'STORAGE_GATEWAY_LISTEN_HOST=' ~ scenario_private_address in container_lines"
+          - "'STORAGE_GATEWAY_LISTEN_PORT=8443' in container_lines"
+          - "'STORAGE_GATEWAY_MAX_CONCURRENT_UPLOADS=8' in container_lines"
+          - "'STORAGE_GATEWAY_UPSTREAM_ENDPOINT=https://nbg1.your-objectstorage.com' in container_lines"
+          - "'STORAGE_GATEWAY_MASTER_SECRET_FILE=' ~ scenario_master_file in container_lines"
+          - "'STORAGE_GATEWAY_TLS_KEY_FILE=' ~ scenario_tls_key_file in container_lines"
+          - "'STORAGE_GATEWAY_TLS_CERT_FILE=' ~ scenario_tls_cert_file in container_lines"
+          - "'STORAGE_GATEWAY_SPOOL_DIR=' ~ scenario_spool_dir in container_lines"
+          - "'STORAGE_GATEWAY_STORE_ANCHOR_PATH=' ~ scenario_anchor_dir ~ '/generation' in container_lines"
+          - container_lines | select('search', '0[.]0[.]0[.]0') | list | length == 0
+        quiet: true
+
+    - name: Look at the gateway unit, the rule unit and the probe timer
+      ansible.builtin.systemd_service:
+        name: '{{ item }}'
+      loop:
+        - storage-gateway.service
+        - '{{ scenario_rule_unit }}'
+        - storage-gateway-probe.timer
+      register: storage_gateway_v_units
+
+    - name: Require the gateway to be enabled and running, behind the rule unit, and the probe's timer to be on
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_v_units.results[0].status.UnitFileState == 'enabled'
+          - storage_gateway_v_units.results[0].status.ActiveState == 'active'
+          - scenario_rule_unit in storage_gateway_v_units.results[0].status.Requires.split()
+          - scenario_rule_unit in storage_gateway_v_units.results[0].status.After.split()
+          - storage_gateway_v_units.results[1].status.UnitFileState == 'enabled'
+          - storage_gateway_v_units.results[1].status.ActiveState == 'active'
+          - storage_gateway_v_units.results[2].status.UnitFileState == 'enabled'
+          - storage_gateway_v_units.results[2].status.ActiveState == 'active'
+        quiet: true
+
+    - name: Read what the unit ran the stand-in docker client with
+      ansible.builtin.slurp:
+        src: '{{ scenario_docker_args_file }}'
+      register: storage_gateway_v_args
+
+    - name: Require the container to run on the host network, publish nothing and hold no privilege
+      vars:
+        run_args: '{{ (storage_gateway_v_args.content | b64decode).splitlines() }}'
+      ansible.builtin.assert:
+        that:
+          - run_args[0] == 'run'
+          - "run_args[run_args.index('--network') + 1] == 'host'"
+          - "'--publish' not in run_args"
+          - "'-p' not in run_args"
+          - "'--privileged' not in run_args"
+          - "'--read-only' in run_args"
+          - "run_args[run_args.index('--cap-drop') + 1] == 'ALL'"
+          - "run_args[run_args.index('--user') + 1] == getent_passwd[scenario_account][1] ~ ':' ~ getent_passwd[scenario_account][2]"
+          - run_args | select('search', '0[.]0[.]0[.]0') | list | length == 0
+          - run_args | select('search', 'docker[.]sock') | list | length == 0
+          - run_args[-1].startswith('ghcr.io/branchleft/priv/storage-gateway@sha256:')
+        quiet: true
+
+    # ----- The tenant port rule -----
+
+    - name: Read the filter table back from the kernel
+      ansible.builtin.command:
+        argv: [iptables, -S]
+      register: storage_gateway_v_filter
+      changed_when: false
+
+    # Nothing else of the firewall was written: the table holds this chain, the jump and nothing
+    # more, and the policies are the ones the container started with.
+    - name: Require the table to hold the chain, its three rules in order and the one jump, and nothing else
+      vars:
+        expected_rules:
+          - '-A INPUT -j {{ scenario_rule_chain }}'
+          - '-A {{ scenario_rule_chain }} -i lo -p tcp -m tcp --dport 8443 -j ACCEPT'
+          - '-A {{ scenario_rule_chain }} -s {{ scenario_client_address }}/32 -p tcp -m tcp --dport 8443 -j ACCEPT'
+          - '-A {{ scenario_rule_chain }} -p tcp -m tcp --dport 8443 -j DROP'
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_v_filter.stdout_lines | select('match', '^-A ') | list == expected_rules
+          - "'-P INPUT ACCEPT' in storage_gateway_v_filter.stdout_lines"
+          - "'-P FORWARD ACCEPT' in storage_gateway_v_filter.stdout_lines"
+          - "'-P OUTPUT ACCEPT' in storage_gateway_v_filter.stdout_lines"
+          - storage_gateway_v_filter.stdout_lines | select('match', '^-N ') | list == ['-N ' ~ scenario_rule_chain]
+        quiet: true
+        fail_msg: >-
+          The filter table is not the chain, its three rules and the one jump of the tenant port
+          rule, or a policy moved. It holds {{ storage_gateway_v_filter.stdout_lines }}.
+
+    # The behavioural proof. Two listeners on the gateway's private address, 8443 (the gateway's
+    # port) and 8444 (any other), then a connection to each from the app host's address, from an
+    # address that is neither, and from the host's own address. An accepted connection completes
+    # against the listener's backlog; a dropped one times out.
+    - name: Place the connection probe
+      ansible.builtin.copy:
+        content: |
+          import json
+          import socket
+
+          ADDRESS = "{{ scenario_private_address }}"
+
+
+          def listen(port):
+              listener = socket.socket()
+              listener.bind((ADDRESS, port))
+              listener.listen(8)
+              return listener
+
+
+          def attempt(source, port):
+              client = socket.socket()
+              client.settimeout(3)
+              client.bind((source, 0))
+              try:
+                  client.connect((ADDRESS, port))
+              except socket.timeout:
+                  return "timeout"
+              except OSError as error:
+                  return "error " + str(error)
+              finally:
+                  client.close()
+              return "connected"
+
+
+          listeners = [listen(8443), listen(8444)]
+          print(json.dumps({
+              "app_gateway_port": attempt("{{ scenario_client_address }}", 8443),
+              "other_gateway_port": attempt("{{ scenario_other_address }}", 8443),
+              "self_gateway_port": attempt(ADDRESS, 8443),
+              "app_other_port": attempt("{{ scenario_client_address }}", 8444),
+              "other_other_port": attempt("{{ scenario_other_address }}", 8444),
+          }))
+        dest: /var/tmp/storage-gateway-connection-probe.py
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Connect to the gateway's address from each source
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, /var/tmp/storage-gateway-connection-probe.py]
+      register: storage_gateway_v_connections
+      changed_when: false
+
+    # The host itself is accepted: the probe asks the gateway's readiness from this host, and the
+    # packet arrives over the loopback from the host's own address.
+    - name: Require only the app host and the host itself to reach the gateway's port, and no other port to be limited
+      vars:
+        expected:
+          app_gateway_port: connected
+          other_gateway_port: timeout
+          self_gateway_port: connected
+          app_other_port: connected
+          other_other_port: connected
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_v_connections.stdout | from_json == expected
+        quiet: true
+        fail_msg: >-
+          The connections did not end as the rule says they must: {{ storage_gateway_v_connections.stdout }}.
+
+    # ----- The outside-reachability probe, red then green -----
+    # A listener on the private address is what the unit serves: the probe reports 0. A listener on
+    # every address is the gateway's port opened beyond the private network: the probe reports 1.
+    # Taking the listener away again puts the report back to 0, so the red was the listener and
+    # not the probe.
+    - name: Read the probe's report with the gateway's port on the private address only
+      ansible.builtin.include_tasks: tasks/probe_case.yml
+      vars:
+        case_bind: '{{ scenario_private_address }}'
+        case_expect: '0'
+        case_unit: sg-listener-private
+
+    - name: Read the probe's report with the gateway's port opened to every address (the red)
+      ansible.builtin.include_tasks: tasks/probe_case.yml
+      vars:
+        case_bind: '0.0.0.0'
+        case_expect: '1'
+        case_unit: sg-listener-open
+
+    - name: Read the probe's report once the port is back on the private address (the green)
+      ansible.builtin.include_tasks: tasks/probe_case.yml
+      vars:
+        case_bind: '{{ scenario_private_address }}'
+        case_expect: '0'
+        case_unit: sg-listener-private-again

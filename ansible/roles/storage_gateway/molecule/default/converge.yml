@@ -1,0 +1,87 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the files of other roles before the role runs
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop: '{{ scenario_canaries }}'
+      register: storage_gateway_canaries_before
+
+    # The role takes no input it cannot default: the image, the endpoint, the region and the upload
+    # limit are the role's own, and the endpoint and region are the media buckets'. Every value
+    # the test checks is therefore the one a real host gets.
+    - name: Apply the role while none of the five files is there yet
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+
+    # With no file on the host the role installs everything and holds the gateway off: it is not
+    # running and docker never ran it. On the idempotence run the files are there, so this is
+    # skipped.
+    - name: Look at the gateway unit
+      ansible.builtin.systemd_service:
+        name: storage-gateway.service
+      register: storage_gateway_off_unit
+      when:
+        - not (storage_gateway_files_present | bool)
+        - not ansible_check_mode
+
+    - name: Require the gateway to be off while its files are missing
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_off_unit.status.ActiveState != 'active'
+          - storage_gateway_off_unit.status.UnitFileState != 'enabled'
+        quiet: true
+        fail_msg: The gateway is on although its files are not all there.
+      when:
+        - not (storage_gateway_files_present | bool)
+        - not ansible_check_mode
+
+    # The owner's step, made by the test. The files hold made-up text, never a key. They belong
+    # to the account the role made, so a fresh host in check mode, which has none, skips them.
+    - name: Place the four secret files and the certificate, as the owner does
+      ansible.builtin.copy:
+        content: 'NOT-A-REAL-SECRET stand-in for {{ item.path }}'
+        dest: '{{ item.path }}'
+        owner: '{{ scenario_account }}'
+        group: '{{ scenario_account }}'
+        mode: '{{ item.mode }}'
+      loop:
+        - { path: '{{ scenario_master_file }}', mode: '0400' }
+        - { path: '{{ scenario_key_id_file }}', mode: '0400' }
+        - { path: '{{ scenario_upstream_file }}', mode: '0400' }
+        - { path: '{{ scenario_tls_key_file }}', mode: '0600' }
+        - { path: '{{ scenario_tls_cert_file }}', mode: '0644' }
+      loop_control:
+        label: '{{ item.path }}'
+      no_log: true
+      when: storage_gateway_account_present | bool
+
+    - name: Apply the role again, with all five files there
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+
+    - name: Look at the same files after the role has run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop: '{{ scenario_canaries }}'
+      register: storage_gateway_canaries_after
+
+    # The role touches nothing outside its own paths. Each canary keeps its inode, mtime, mode,
+    # owner and checksum across the role's run; the idempotence step runs this play again, so
+    # both runs are held to it.
+    - name: Require the files of other roles to be exactly as they were
+      ansible.builtin.assert:
+        that:
+          - item.0.stat.exists
+          - item.1.stat.inode == item.0.stat.inode
+          - item.1.stat.mtime == item.0.stat.mtime
+          - item.1.stat.mode == item.0.stat.mode
+          - item.1.stat.pw_name == item.0.stat.pw_name
+          - item.1.stat.checksum == item.0.stat.checksum
+        quiet: true
+        fail_msg: A file the role does not own was changed.
+      loop: '{{ storage_gateway_canaries_before.results | zip(storage_gateway_canaries_after.results) | list }}'
+      loop_control:
+        label: '{{ item.0.item }}'

@@ -1,0 +1,91 @@
+---
+# The spool volume. Included by tasks/main.yml after the account and the directories it owns.
+#
+# The volume is the one Hetzner volume attached to this host (hetzner/tenants.ts, attached with no
+# automount, so mounting is this role's). Its device appears under /dev/disk/by-id with the
+# volume's id. Exactly one is mounted; none leaves the spool unmounted, which keeps the gateway
+# off and is reported by the probe; more than one is a refusal, because the role cannot tell which
+# is the spool. A spool that is already a mount point is left as it is.
+#
+# The spool and the anchor are made inside the volume only once it is mounted: made beneath an
+# unmounted mount point they would be hidden by the mount and left on the system disk.
+
+- name: Make the spool volume's mount point
+  ansible.builtin.file:
+    path: '{{ storage_gateway_spool_mount }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Reads the host and changes nothing, so it runs in check mode as in an apply (a stated reason,
+# ANS-10): a plan has to know whether the volume is already mounted. 32 is the status for a mount
+# point that does not exist yet, as on a fresh host in a plan.
+- name: Ask whether the spool volume is already a mount point
+  ansible.builtin.command:
+    argv:
+      - mountpoint
+      - -q
+      - '{{ storage_gateway_spool_mount }}'
+  register: storage_gateway_spool_before
+  changed_when: false
+  failed_when: storage_gateway_spool_before.rc not in [0, 1, 32]
+  check_mode: false
+
+- name: Look for the attached volume devices
+  ansible.builtin.find:
+    paths: '{{ storage_gateway_volume_by_id_dir }}'
+    patterns: '{{ storage_gateway_volume_by_id_pattern }}'
+    excludes: '*-part*'
+    file_type: link
+    recurse: false
+  register: storage_gateway_volume_devices
+
+- name: Refuse a host with more than one attached volume
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_volume_devices.files | length <= 1
+    quiet: true
+    fail_msg: >-
+      More than one volume is attached to this host, and the role cannot tell which is the spool.
+      Detach the others, or name the spool in the role.
+
+- name: Mount the spool volume
+  ansible.posix.mount:
+    src: '{{ storage_gateway_volume_devices.files[0].path }}'
+    path: '{{ storage_gateway_spool_mount }}'
+    fstype: '{{ storage_gateway_volume_fstype }}'
+    opts: '{{ storage_gateway_volume_options }}'
+    state: mounted
+  when:
+    - storage_gateway_volume_devices.files | length == 1
+    - storage_gateway_spool_before.rc != 0
+
+- name: Ask again whether the spool volume is a mount point
+  ansible.builtin.command:
+    argv:
+      - mountpoint
+      - -q
+      - '{{ storage_gateway_spool_mount }}'
+  register: storage_gateway_spool_after
+  changed_when: false
+  failed_when: storage_gateway_spool_after.rc not in [0, 1, 32]
+  check_mode: false
+
+- name: Note whether the spool volume is mounted
+  ansible.builtin.set_fact:
+    storage_gateway_spool_mounted: '{{ storage_gateway_spool_after.rc == 0 }}'
+
+- name: Make the spool and the anchor inside the volume, closed to everyone but the account
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: '{{ storage_gateway_account }}'
+    group: '{{ storage_gateway_account }}'
+    mode: '0700'
+  loop:
+    - '{{ storage_gateway_spool_dir }}'
+    - '{{ storage_gateway_anchor_dir }}'
+  when:
+    - storage_gateway_account_present
+    - storage_gateway_spool_mounted

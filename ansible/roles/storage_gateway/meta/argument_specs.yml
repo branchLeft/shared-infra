@@ -1,0 +1,39 @@
+---
+argument_specs:
+  main:
+    short_description: Run the storage gateway as a container unit on its private host, off until its files and spool volume are there
+    description: >-
+      Makes the account the gateway runs as and its directories, mounts the spool volume, installs
+      the tenant port's input rule, writes the gateway's environment files from the inputs below
+      and the host's own private address, installs a unit that runs the digest-pinned image on the
+      host network with only the keys directory, the state directory and the spool mounted, and
+      installs the health and outside-reachability probe with its timer. Holds the gateway enabled
+      and started only when its five secret files are on the host and the spool is mounted. No
+      input is a secret: the master secret, the upstream key and the TLS key are files the owner
+      places in a fixed directory under fixed names.
+    author: branchLeft
+    options:
+      storage_gateway_image:
+        type: str
+        default: ghcr.io/branchleft/priv/storage-gateway@sha256:ce3c89e2fa5771413aca918a6cba7f9a39d17fdb986ec7bfa9cc576d841e6ebd
+        description: >-
+          The image the unit runs, as ghcr.io/branchleft/priv/storage-gateway@sha256: and 64
+          lowercase hex digits. A tag is not a pin and is refused.
+      storage_gateway_upstream_endpoint:
+        type: str
+        default: https://nbg1.your-objectstorage.com
+        description: >-
+          The https origin of the object storage service the gateway forwards to, with no path,
+          credential, query or fragment.
+      storage_gateway_region:
+        type: str
+        default: nbg1
+        description: >-
+          The region name every tenant's credential scope must carry, lowercase letters, digits
+          and hyphens, starting with a letter.
+      storage_gateway_max_concurrent_uploads:
+        type: int
+        default: 8
+        description: >-
+          The most uploads the gateway receives or forwards at once, from 1 to 32. The spool volume
+          must hold this many at 5 GiB each.

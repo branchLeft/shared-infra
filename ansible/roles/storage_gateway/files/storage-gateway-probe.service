@@ -1,0 +1,18 @@
+# One run of the gateway's health and outside-reachability probe, started by its timer. It writes
+# one textfile for the host's node_exporter and changes nothing else. It runs as root because it
+# reads the gateway unit's journal and the host's sockets; it may write only the textfile directory.
+[Unit]
+Description=Storage gateway health and outside-reachability probe
+After=network-online.target
+ConditionPathExists=/etc/branchleft/storage-gateway/service.env
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/branchleft/storage-gateway/service.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/storage-gateway-probe/storage_gateway_probe.py --address ${STORAGE_GATEWAY_LISTEN_ADDRESS} --port 8443 --unit storage-gateway.service --spool-dir /var/lib/storage-gateway-spool --output /var/lib/branchleft/backup-worker-exporter/storage_gateway.prom
+TimeoutStartSec=60
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/branchleft/backup-worker-exporter
+ProtectHome=yes
+PrivateTmp=yes

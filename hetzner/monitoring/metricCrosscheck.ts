@@ -308,6 +308,27 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
   ring_controller_hold_records_unreadable:
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
+  // The storage gateway host's probe, a program the storage_gateway Ansible role installs
+  // (ansible/roles/storage_gateway/files/storage_gateway_probe.py) that writes these gauges to the
+  // textfile directory the host's node_exporter reads. It is a program in a role, not a collector
+  // under this root, so nothing here can scan it; a unit test in the role pins every name below to
+  // the probe's own output.
+  branchleft_storage_gateway_up:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_probe_timestamp_seconds:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_window_requests:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_window_server_errors:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_window_deadline_hits:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_public_addresses:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_outside_reachable:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_spool_mounted:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   // db1's own dump and binlog shipper, written by the two scripts named
   // here to the textfile directory db1's node_exporter reads. The source
   // is branchLeft/ghost-platform's db/provision, not scannable from here.

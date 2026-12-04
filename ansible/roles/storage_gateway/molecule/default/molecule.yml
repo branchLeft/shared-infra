@@ -1,0 +1,96 @@
+---
+# The role's container-only test (ANS-15). The harness in ansible/harness
+# sets ROLE_TEST_RUN_ID, so the instance name is unique to one run and a
+# destroy can only ever remove this run's container.
+dependency:
+  name: galaxy
+  # The harness installs the pinned collections before it starts Molecule.
+  enabled: false
+driver:
+  name: docker
+platforms:
+  - name: 'role-test-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+    # Third-party systemd test base on Debian 13, the release every production host runs,
+    # trusted by digest. The digest is the pin; the tag is informational and moves weekly. The
+    # role installs a unit and holds its state, so the platform runs systemd as PID 1, a
+    # platform the author justifies here, per ANS-15.
+    image: geerlingguy/docker-debian13-ansible:latest@sha256:979c0d5e12b0035fff1c46bd4dfd00d67cd82fa48035194f14f32e01c8c02372
+    # Pre-built, so that the reference can carry a digest.
+    pre_build_image: true
+    # Destroy removes the container's anonymous volumes. This scenario's cgroup bind mount means
+    # none is created; the key guards against one if the mount is ever dropped.
+    keep_volumes: false
+    # No privileged mode, and one added capability (below). The mounts, the cgroup namespace and
+    # the command below are the whole set this image needs to run systemd (measured by the
+    # files_and_units pattern, which this block copies). The host cgroup namespace is a stated
+    # exception (ANS-15): on a cgroup v2 host a private namespace over the read-write cgroup
+    # mount makes systemd exit at once, and the host namespace is the least privilege that works.
+    # The test image is trusted by digest and the job holds no credentials.
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    # The spool is a volume of its own on a real host, and the unit refuses to start until it is a
+    # mount point. A tmpfs mount is one, so the test needs no privilege for it.
+    tmpfs:
+      - /run
+      - /run/lock
+      - /var/lib/storage-gateway-spool
+    # Start systemd as the init process, the image's own CMD.
+    command: /lib/systemd/systemd
+    # NET_ADMIN is the one added capability. The tenant port rule is loaded into the container's
+    # own network namespace through iptables (a netlink write), and the test gives its loopback
+    # the gateway host's private address. It reaches no host network: the container has its own.
+    # Not privileged.
+    capabilities:
+      - NET_ADMIN
+    labels:
+      branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
+provisioner:
+  name: ansible
+  env:
+    # Every Ansible run of this scenario appends its output to one log on the controller, and
+    # verify reads it. Verbosity 3 prints each task's result with the arguments it was given, so
+    # a task that handles a key and lacks no_log shows it in the log, and verify fails (ANS-16).
+    ANSIBLE_LOG_PATH: '${MOLECULE_EPHEMERAL_DIRECTORY}/ansible.log'
+    ANSIBLE_VERBOSITY: '3'
+  inventory:
+    group_vars:
+      all:
+        scenario_log_path: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ansible.log"
+        scenario_ephemeral_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+        # The role's own constants, spelled out here so that a change of a constant fails the
+        # scenario instead of being followed by it.
+        scenario_account: storage-gateway
+        scenario_config_dir: /etc/branchleft/storage-gateway
+        scenario_unit_env_file: /etc/branchleft/storage-gateway/service.env
+        scenario_container_env_file: /etc/branchleft/storage-gateway/gateway.env
+        scenario_keys_dir: /etc/branchleft/storage-gateway-keys
+        scenario_state_dir: /var/lib/storage-gateway
+        scenario_spool_mount: /var/lib/storage-gateway-spool
+        scenario_spool_dir: /var/lib/storage-gateway-spool/spool
+        scenario_anchor_dir: /var/lib/storage-gateway-spool/anchor
+        scenario_unit: /etc/systemd/system/storage-gateway.service
+        scenario_probe_service: /etc/systemd/system/storage-gateway-probe.service
+        scenario_probe_timer: /etc/systemd/system/storage-gateway-probe.timer
+        scenario_probe_file: /usr/local/lib/storage-gateway-probe/storage_gateway_probe.py
+        scenario_metrics_file: /var/lib/branchleft/backup-worker-exporter/storage_gateway.prom
+        scenario_rule_chain: BRANCHLEFT-SGW-IN
+        scenario_rule_unit: branchleft-sgw-listener-rule.service
+        scenario_docker_args_file: /run/standin-docker-args
+        # The gateway host's reserved address and the app host's, which the loopback carries.
+        scenario_private_address: 10.20.1.202
+        scenario_client_address: 10.20.1.201
+        scenario_other_address: 10.20.1.99
+        # The five files the owner places, as the role's fixed paths. Their content is made-up text.
+        scenario_master_file: /etc/branchleft/storage-gateway-keys/master-secret
+        scenario_key_id_file: /etc/branchleft/storage-gateway-keys/upstream-key-id
+        scenario_upstream_file: /etc/branchleft/storage-gateway-keys/upstream-secret
+        scenario_tls_key_file: /etc/branchleft/storage-gateway-keys/tls.key
+        scenario_tls_cert_file: /etc/branchleft/storage-gateway-keys/tls.crt
+        # Files of other roles. The role must not touch them: each keeps its inode, mtime, mode,
+        # owner and content across the role's runs.
+        scenario_canaries:
+          - /etc/branchleft/control-plane/canary
+          - /var/lib/nextcloud/data/canary
+verifier:
+  name: ansible
