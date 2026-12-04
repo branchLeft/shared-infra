@@ -28,3 +28,18 @@ exists, never briefly at whatever mode `path` happened to carry before
 -- explicitly re-asserted here anyway so that guarantee doesn't
 silently depend on mkstemp's default.
 ```
+
+## Block 3 (source lines 160-160)
+
+```text
+Stage the new secret durably before the server is asked to change it.
+```
+
+## Block 4 (source lines 163-163)
+
+```text
+`currentSecret` is required even though the caller is already authenticated via basic auth as this
+same account -- Stalwart treats a password change as needing proof of the current password
+regardless, not just a valid session (confirmed: omitting it returns a "forbidden"
+x:AccountPassword/set response, not a silent no-op).
+```

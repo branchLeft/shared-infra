@@ -14,7 +14,7 @@
     broker_deploy_release_pins:
       '0.0.1':
         broker.mjs: '711c0e0ad72f113932a64c2fa2404ccd4fb910e53d2f215a4405b14aceb2dd9e'
-        plugins/stand-in-plugin.mjs: 'efb57eb573605707a6d367920ccb1d9e39a0a10f52ca2c3fc990b2983eca3396'
+        plugins/stand-in-plugin.mjs: 'ce65346ae24f9cd4b949e67aa75f7340127af510a3050dfc77d02bfa038715da'
     broker_deploy_release_dir: '{{ playbook_dir }}/files/release'
     # A stand-in for the owner's public key: 32 zero bytes, as 64 hex digits, and the sha256 of
     # those 32 bytes. Not a real key.

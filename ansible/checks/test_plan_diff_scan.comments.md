@@ -100,3 +100,28 @@ The scan reads a host's failed output and withholds the whole plan on a hit, eve
 failed task copies nothing. A failing assert prints its fail_msg, so a message that names a
 token with `=` and a word after it withholds demo1's plan.
 ```
+
+## Block 11 (source lines 35-35)
+
+```text
+Vendored, built trees whose files are all copied with their diff hidden and shown in the plan by
+size and sha256 instead, whether or not a line of one matches the scan: a file of these needs no
+matching line to be hidden. That every file of a tree is hidden, and shown by digest, is held by
+test_plan_output_size.py, not here.
+```
+
+## Block 12 (source lines 37-37)
+
+```text
+The scan's named allowances: a repository path and the one whole line the scan does not read in
+that file. This is a copy of the `allowances` array of the ssh-check-hosts action in
+github-workflows, which the code owners approve; a new entry is a reviewed change to both. A line
+is let through only when its text, trimmed, is exactly the entry's and its file is the entry's.
+
+There is none today. The one entry was the placeholder line of the deploy verifier when it was a
+shell program (hetzner/provision/branchleft-verify-image); the verifier is now a Python program in
+the deploy_verifier role, none of whose lines the scan matches (RealTreeCase holds that), so it
+needs no entry. The action's own array still lists the retired shell path, which names no file
+any more and passes nothing; it is dropped there in its own reviewed change. The mechanism is
+kept, and its tests run against EXAMPLE_ALLOWANCE, which is never a real entry.
+```

@@ -32,6 +32,9 @@ WORKFLOW_ERE = (
 # See test_plan_diff_scan.comments.md, block 2.
 RETIRED_MATCHES: dict[str, str] = {}
 # See test_plan_diff_scan.comments.md, block 3.
+# See test_plan_diff_scan.comments.md, block 11.
+DIGEST_ONLY_TREES: tuple[str, ...] = ("ansible/roles/export_bundler/files/ghost-platform/",)
+# See test_plan_diff_scan.comments.md, block 12.
 SCAN_ALLOWANCES: tuple[tuple[str, str], ...] = ()
 EXAMPLE_ALLOWANCE = (
     "ansible/roles/example/files/program.sh",
@@ -344,7 +347,13 @@ def findings_for(
                                 "secret scan, and sets no diff: false"
                             )
                             findings.add((*where, message))
-                        elif diff_is_off and not lines and not carries_secret and not old_text:
+                        elif (
+                            diff_is_off
+                            and not lines
+                            and not carries_secret
+                            and not old_text
+                            and not shown.as_posix().startswith(DIGEST_ONLY_TREES)
+                        ):
                             message = (
                                 f"sets diff: false but copies {shown}, which has no matching "
                                 "line, so its diff is hidden for nothing: split the loop"

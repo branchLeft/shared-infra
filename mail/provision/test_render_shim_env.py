@@ -337,6 +337,28 @@ class WriteEnvFileAtomicTests(unittest.TestCase):
             self.assertEqual(contents, "PORT=8080\n")
             self.assertNotIn("STALE", contents)
 
+    def test_a_chmod_failure_leaves_the_target_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "env")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("OLD=kept\n")
+            os.chmod(path, 0o640)
+            with mock.patch("os.chmod", side_effect=OSError("chmod refused")):
+                with self.assertRaises(OSError):
+                    write_env_file_atomic(path, "PORT=8080\n")
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "OLD=kept\n")
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o640)
+            self.assertEqual(os.listdir(tmp), ["env"])
+
+    def test_the_temp_file_is_created_in_the_target_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "env")
+            real_mkstemp = tempfile.mkstemp
+            with mock.patch("tempfile.mkstemp", wraps=real_mkstemp) as spy:
+                write_env_file_atomic(path, "PORT=8080\n")
+            self.assertEqual(spy.call_args.kwargs.get("dir"), os.path.dirname(path))
+
     def test_no_leftover_temp_file_after_a_successful_write(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "env")

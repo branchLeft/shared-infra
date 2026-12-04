@@ -1,12 +1,6 @@
 import * as hcloud from '@pulumi/hcloud';
 
-/**
- * The mail delivery host, hand-provisioned and imported here without ever
- * having been created or recreated by this program. It is not on GCP because
- * GCP blocks outbound port 25 unconditionally, which makes a delivery host
- * impossible there. See RUNBOOK-import-mail-host.md for the import procedure
- * and its zero-diff check.
- */
+/** See server.comments.md, block 1. */
 export const mx1 = new hcloud.Server(
   'mx1',
   {
