@@ -1,0 +1,59 @@
+#!/usr/bin/python3 -I
+"""Test stand-in for /usr/local/sbin/branchleft-deploy, installed by prepare.yml. It is not the
+real program and proves nothing about its verification or its rollback; it keeps the three
+behaviours the role's first delivery depends on. It refuses a host with no Compose file in the
+stack directory, as the real one does ("no compose file at ..."). It writes the pin as the one
+line IMAGE=<reference>, atomically and mode 0600. It restarts the unit branchleft-compose@edge.
+It logs one line to the stand-in's call log first, with the first twelve characters of the sha256
+of the Caddyfile and the Compose file at that moment and whether the unit's drop-in is there, so a
+test can see everything was on the host before the program ran.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import sys
+
+CALLS = "/var/log/docker-standin.calls"
+COMPOSE = "/opt/branchleft/edge/compose.yml"
+CADDYFILE = "/opt/branchleft/edge/caddy/Caddyfile"
+DROPIN = "/etc/systemd/system/branchleft-compose@edge.service.d/override.conf"
+IMAGE_ENV = "/etc/branchleft/edge.image.env"
+
+
+def short_sha(path: str) -> str:
+    """Return the first twelve hex digits of the file's sha256, or nothing if it is unreadable."""
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()[:12]
+    except OSError:
+        return ""
+
+
+def main(argv: list[str]) -> int:
+    """Pin the stack to the image and restart its unit, or refuse."""
+    if len(argv) != 2 or argv[0] != "edge":
+        print("usage: branchleft-deploy edge IMAGE", file=sys.stderr)
+        return 2
+    if not os.path.exists(COMPOSE):
+        print(f"branchleft-deploy: no compose file at {COMPOSE}", file=sys.stderr)
+        return 1
+    with open(CALLS, "a", encoding="utf-8") as handle:
+        handle.write(
+            f"DEPLOY edge {argv[1]} caddyfile={short_sha(CADDYFILE)} compose={short_sha(COMPOSE)} "
+            f"dropin={'yes' if os.path.exists(DROPIN) else 'no'}\n"
+        )
+    temporary = f"{IMAGE_ENV}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        handle.write(f"IMAGE={argv[1]}\n")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, IMAGE_ENV)
+    return subprocess.run(
+        ["systemctl", "restart", "branchleft-compose@edge"], check=False
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

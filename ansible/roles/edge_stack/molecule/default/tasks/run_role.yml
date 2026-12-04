@@ -27,6 +27,7 @@
       vars:
         edge_stack_source_dir: '{{ edge_stack_verify_run_source | default(edge_stack_verify_real_stack) }}'
         edge_stack_profile: estate
+        edge_stack_first_image: '{{ edge_stack_verify_run_first_image | default("") }}'
         edge_stack_lock_timeout: '{{ edge_stack_verify_run_timeout | default(600) }}'
         edge_stack_crowdsec_wait_tries: '{{ edge_stack_verify_run_tries | default(24) }}'
         edge_stack_crowdsec_wait_interval: '{{ edge_stack_verify_run_interval | default(5) }}'
@@ -39,6 +40,7 @@
           check_mode: '{{ edge_stack_verify_run_check | default(false) }}'
       vars:
         edge_stack_profile: tenant
+        edge_stack_first_image: '{{ edge_stack_verify_run_first_image | default("") }}'
         edge_stack_tenant_source_dir: '{{ edge_stack_verify_run_tenant_source | default(edge_stack_verify_real_tenant_stack) }}'
         edge_stack_lock_timeout: '{{ edge_stack_verify_run_timeout | default(600) }}'
         edge_stack_crowdsec_wait_tries: '{{ edge_stack_verify_run_tries | default(24) }}'
@@ -73,7 +75,8 @@
     edge_stack_verify_kinds: >-
       {%- set ns = namespace(out=[]) -%}
       {%- for line in edge_stack_verify_snap.lines[edge_stack_verify_run_before.lines | length :] -%}
-      {%- if line.startswith('docker run ') -%}{%- set _ = ns.out.append('validate-caddy') -%}
+      {%- if line.startswith('DEPLOY ') -%}{%- set _ = ns.out.append('deploy') -%}
+      {%- elif line.startswith('docker run ') -%}{%- set _ = ns.out.append('validate-caddy') -%}
       {%- elif line.endswith(' config -q') -%}{%- set _ = ns.out.append('validate-compose') -%}
       {%- elif line.startswith('UNIT-START ') -%}{%- set _ = ns.out.append('unit-start') -%}
       {%- elif line.startswith('UNIT-START-FAILED') -%}{%- set _ = ns.out.append('unit-start-failed') -%}

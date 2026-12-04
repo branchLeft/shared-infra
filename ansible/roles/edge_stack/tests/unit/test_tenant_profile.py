@@ -177,7 +177,14 @@ class ProfileSwitch(unittest.TestCase):
             message = "tasks/_run.yml is not a list"
             raise TypeError(message)
         self.assertEqual(
-            ["_assert.yml", "_classify.yml", "_decide.yml", "_deliver.yml"],
+            [
+                "_first_look.yml",
+                "_assert.yml",
+                "_classify.yml",
+                "_first.yml",
+                "_decide.yml",
+                "_deliver.yml",
+            ],
             [t["ansible.builtin.include_tasks"] for t in run if isinstance(t, dict)],
         )
 

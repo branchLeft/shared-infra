@@ -1,0 +1,26 @@
+---
+# Read only, so it runs in check mode too. Says whether this run is a host's first delivery: the
+# host has no image pin and the caller gave the image the first pin is made from (README, "The
+# first delivery"). A host that has a pin, of any content, is never a first delivery, so a pin
+# that is wrong is still refused by _assert.yml and a pin the owner or the pipeline moved is
+# never moved back.
+- name: Refuse a first image that is not the edge image pinned by digest
+  ansible.builtin.assert:
+    that:
+      - edge_stack_first_image is string
+      - edge_stack_first_image | length == 0 or edge_stack_first_image is match(edge_stack_first_image_pattern)
+    quiet: true
+    fail_msg: >-
+      edge_stack_first_image must be empty or exactly ghcr.io/branchleft/edge-caddy@sha256: followed by 64
+      lower-case hex digits. It is the image the first pin is made from, and no other name is accepted.
+
+- name: Look at the image pin file
+  ansible.builtin.stat:
+    path: '{{ edge_stack_image_env_file }}'
+    follow: false
+    get_checksum: false
+  register: edge_stack_first_pin_stat
+
+- name: Say whether this run is the host's first delivery
+  ansible.builtin.set_fact:
+    edge_stack_first_due: '{{ (edge_stack_first_image | length > 0) and not edge_stack_first_pin_stat.stat.exists }}'

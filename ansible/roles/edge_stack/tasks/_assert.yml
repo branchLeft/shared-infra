@@ -4,11 +4,15 @@
 
 # The pin is written by branchleft-deploy and by nothing else; the role reads it.
 # It is not a secret. The locked script reads it again inside the lock.
+# A host that has no pin and was given the image to make one from is a first delivery
+# (_first_look.yml): the deploy program writes the pin later in this run, and what it wrote is read
+# again by the locked module. Every other host with no pin, or with a pin that is wrong, is refused.
 - name: Read the image pin
   ansible.builtin.slurp:
     src: '{{ edge_stack_image_env_file }}'
   register: edge_stack_pin
   failed_when: false
+  when: not edge_stack_first_due | bool
 
 - name: Refuse a pin that is not exactly one IMAGE line holding a digest
   ansible.builtin.assert:
@@ -20,6 +24,7 @@
     fail_msg: >-
       {{ edge_stack_image_env_file }} must be exactly one line, IMAGE=<reference>@sha256:<64 hex digits>,
       written by branchleft-deploy. A tag, a second line or anything after the digest is refused.
+  when: not edge_stack_first_due | bool
 
 # The owner places this file (RUNBOOK-edge step 3). The role asserts what it must be
 # and no value of it comes into the run. Four things on the host read the file, and
