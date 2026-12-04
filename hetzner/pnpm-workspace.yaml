@@ -2,3 +2,7 @@
 # writes a warning from its postinstall and builds nothing this package reads.
 allowBuilds:
   protobufjs: false
+
+# Gives @pulumi/pulumi its own TypeScript 5.9.3: its bundled ts-node cannot drive
+# TypeScript 7 (workspace#4703). See the file for the full reason.
+pnpmfile: ../pulumi-typescript5.pnpmfile.ts
