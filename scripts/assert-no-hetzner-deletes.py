@@ -35,7 +35,7 @@ PROTECTED_TYPES = {
     # deliberately NOT protected: removing a record must stay an ordinary
     # apply, the same reasoning as the egress route below.
     "hcloud:index/zone:Zone",
-    # The release-records bucket (branchLeft/workspace#4493). Deleting or replacing
+    # The release-records bucket. Deleting or replacing
     # it drops every signed release record the ring controller reads, and a
     # versioning resource that is destroyed suspends versioning, so an overwritten
     # record would no longer keep its history. `forceDestroy` is false, which

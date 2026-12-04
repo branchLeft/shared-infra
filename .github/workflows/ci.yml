@@ -2592,13 +2592,13 @@ jobs:
   hetzner-release-records-plan:
     # The release-records stack (`branchleft-hetzner-release-records`,
     # hetzner/release-records/): the one private, versioned bucket that holds a
-    # signed release record per accepted release, with its access policy
-    # (branchLeft/workspace#4493). Applied from CI like every other stack here: a
+    # signed release record per accepted release, with its access policy.
+    # Applied from CI like every other stack here: a
     # plan on a merge to main that touches its inputs, then an apply paused in
     # `production` for the owner's approval. Like the tenants apply it is never
     # routed to the free environment: the spend gate does not class an object
     # storage resource as free, and changing a bucket's settings is the owner's
-    # (AUTHORISATIONS.md, the never-list), so the owner reads every plan.
+    # alone, so the owner reads every plan.
     name: Plan (hetzner release-records, pulumi preview)
     runs-on: ubuntu-latest
     timeout-minutes: 30

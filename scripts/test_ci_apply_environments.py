@@ -68,7 +68,7 @@ TENANTS_SECRETS = (
 TENANTS_SALT_SECRET = "PULUMI_SALT_HETZNER_TENANTS"
 SALT_STEP = "Restore the stack's encryption salt"
 SALT_FROM_STATE = "pulumi stack export --stack production"
-# The release-records stack's pair (branchLeft/workspace#4493). Its apply is in the
+# The release-records stack's pair. Its apply is in the
 # literal `production`, never routed, and its plan is in the literal
 # `release-records-plan` (main only, no reviewer), which holds the plan's credentials.
 RR_APPLY = "hetzner-release-records-apply"
@@ -2403,7 +2403,7 @@ class TenantsSabotageTests(unittest.TestCase):
         self.assertTrue(apply_gate_violations(swapped, TENANTS_APPLY))
 
 
-# The release-records stack's pair (branchLeft/workspace#4493): a plan on a merge to
+# The release-records stack's pair: a plan on a merge to
 # main and an apply that waits in the literal `production` for the owner.
 
 # Every job the release-records plan must wait on: the network, estate and tenants
