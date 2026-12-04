@@ -1,0 +1,326 @@
+---
+# The role installs the storage gateway on its private host as a container unit. It makes the
+# account the gateway runs as, its directories (the spool among them, on the local disk), the
+# tenant port's input rule, the two environment files of public values, the unit, and the probe
+# with its timer. It never writes the master secret, the upstream key or the TLS key: they are
+# files the owner places, and the role holds the unit off until all five are on the host.
+#
+# It touches only its own paths (vars/main.yml). Which host may apply it is the owner's list
+# (checks/host_roles/, R9); an in-role host test would be no control, because under the pull
+# inventory_hostname is localhost.
+
+# --- Inputs first, refused before any task changes anything. No message names a value (ANS-16).
+# The argument spec coerces a wrong type rather than rejecting it, so these reject it too.
+- name: Refuse an image that is not the gateway's image pinned by digest
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_image is string
+      - storage_gateway_image is match(storage_gateway_image_pattern)
+    quiet: true
+    fail_msg: storage_gateway_image must be ghcr.io/branchleft/priv/storage-gateway@sha256 and 64 lowercase hex digits.
+
+- name: Refuse an upstream endpoint that is not an https origin, or a region of the wrong shape
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_upstream_endpoint is string
+      - storage_gateway_upstream_endpoint is match(storage_gateway_origin_pattern)
+      - storage_gateway_region is string
+      - storage_gateway_region is match(storage_gateway_region_pattern)
+    quiet: true
+    fail_msg: >-
+      storage_gateway_upstream_endpoint must be an https origin with no path, credential, query or
+      fragment, and storage_gateway_region a lowercase region name.
+
+- name: Refuse a concurrent-upload limit that is not a whole number in range
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_max_concurrent_uploads is integer
+      - storage_gateway_max_concurrent_uploads >= storage_gateway_uploads_min
+      - storage_gateway_max_concurrent_uploads <= storage_gateway_uploads_max
+    quiet: true
+    fail_msg: storage_gateway_max_concurrent_uploads must be a whole number from 1 to 32.
+
+# --- The host's own private address. The play may run with gather_facts off (the pulled playbooks
+# do), so the role asks for the network facts itself, as node_exporter does. The result lists this
+# host's addresses, so no_log (ANS-16).
+- name: Gather this host's network facts
+  ansible.builtin.setup:
+    gather_subset:
+      - '!all'
+      - '!min'
+      - network
+  no_log: true
+
+- name: Find the address of this host in the estate subnet
+  ansible.builtin.set_fact:
+    storage_gateway_private_address: >-
+      {{ ansible_all_ipv4_addresses | default([])
+         | select('match', '^' ~ (storage_gateway_subnet_prefix | regex_escape))
+         | list | first | default('') }}
+
+- name: Refuse to run when the host has no address in the estate subnet
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_private_address | length > 0
+      - storage_gateway_private_address != storage_gateway_client_address
+    quiet: true
+    fail_msg: >-
+      storage_gateway refused to run (rule: private address): this host holds no address of its own
+      in the estate subnet, so the gateway would have no private address to bind.
+
+# --- What the role stands on. It asserts these and never makes or changes them.
+- name: Look at docker and the parent directories
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: '{{ [storage_gateway_docker] + storage_gateway_parents }}'
+  register: storage_gateway_stats
+  loop_control:
+    label: '{{ item }}'
+
+- name: Require docker to be a root-owned regular file that only root can change
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_stats.results[0].stat.exists
+      - storage_gateway_stats.results[0].stat.isreg
+      - storage_gateway_stats.results[0].stat.uid == 0
+      - not storage_gateway_stats.results[0].stat.wgrp
+      - not storage_gateway_stats.results[0].stat.woth
+    quiet: true
+    fail_msg: The docker client is missing, is not a regular file, is not root's or can be changed by others. The role does not install it.
+
+- name: Require each parent to be a root-owned directory that only root can change
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isdir
+      - item.stat.uid == 0
+      - not item.stat.wgrp
+      - not item.stat.woth
+    quiet: true
+    fail_msg: A parent directory of the role is missing, is a link, is not root's or can be changed by others. The role does not make or change it.
+  loop: '{{ storage_gateway_stats.results[1:] }}'
+  loop_control:
+    label: '{{ item.item }}'
+
+# --- The account. System, no login, no home: it owns the keys directory, the state, the spool and
+# the anchor, and nothing else.
+- name: Create the service group
+  ansible.builtin.group:
+    name: '{{ storage_gateway_account }}'
+    system: true
+
+- name: Create the service account
+  ansible.builtin.user:
+    name: '{{ storage_gateway_account }}'
+    group: '{{ storage_gateway_account }}'
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+# Read-only. A fresh host in check mode has no account yet, and a task that names its id would
+# fail there, so the tasks that need it run when it exists. On an apply it always does.
+- name: Look for the service account
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ storage_gateway_account }}'
+    fail_key: false
+
+- name: Note whether the service account exists, and its numeric ids
+  ansible.builtin.set_fact:
+    storage_gateway_account_present: '{{ getent_passwd[storage_gateway_account] is not none }}'
+    storage_gateway_uid: "{{ getent_passwd[storage_gateway_account][1] if getent_passwd[storage_gateway_account] is not none else '' }}"
+    storage_gateway_gid: "{{ getent_passwd[storage_gateway_account][2] if getent_passwd[storage_gateway_account] is not none else '' }}"
+
+# --- Directories. The configuration directory is root's and world-readable: it holds public text.
+# The keys, the state directory and, inside it, the spool and the anchor are the account's alone.
+- name: Make the configuration directory
+  ansible.builtin.file:
+    path: '{{ storage_gateway_config_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Make the directories the account owns, closed to everyone else
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: '{{ storage_gateway_account }}'
+    group: '{{ storage_gateway_account }}'
+    mode: '0700'
+  loop:
+    - '{{ storage_gateway_keys_dir }}'
+    - '{{ storage_gateway_state_dir }}'
+    - '{{ storage_gateway_spool_dir }}'
+    - '{{ storage_gateway_anchor_dir }}'
+  when: storage_gateway_account_present
+
+# --- The five files the owner places. The role reads their status and never their content: a
+# missing file keeps the gateway off, and a file that is there but wrongly owned, moded or linked
+# stops the run, because a file the gateway would refuse is a unit that can never start.
+- name: Look at the five files the owner places
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: '{{ storage_gateway_file_inputs }}'
+  register: storage_gateway_file_stats
+  loop_control:
+    label: '{{ item | basename }}'
+  when: storage_gateway_account_present
+
+- name: Note whether all five files are there
+  ansible.builtin.set_fact:
+    storage_gateway_files_present: >-
+      {{ storage_gateway_account_present | bool
+      and (storage_gateway_file_stats.results | map(attribute='stat.exists') | select | list | length)
+      == (storage_gateway_file_inputs | length) }}
+
+- name: Require each file that is there to be a regular file, not a link
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg
+      - not item.stat.islnk
+    quiet: true
+    fail_msg: One of the five files is a link or not a regular file. The gateway refuses it.
+  loop: '{{ storage_gateway_file_stats.results }}'
+  loop_control:
+    label: '{{ item.item | basename }}'
+  when:
+    - storage_gateway_account_present
+    - item.stat.exists
+
+- name: Require each file that holds a secret to be the account's own and closed to others
+  ansible.builtin.assert:
+    that:
+      - item.stat.pw_name == storage_gateway_account
+      - item.stat.mode in storage_gateway_secret_modes
+    quiet: true
+    fail_msg: One of the four secret files is not owned by the service account or is readable by group or others. The gateway refuses it.
+  loop: '{{ storage_gateway_file_stats.results }}'
+  loop_control:
+    label: '{{ item.item | basename }}'
+  when:
+    - storage_gateway_account_present
+    - item.stat.exists
+    - item.item in storage_gateway_secret_files
+
+# The gateway is meant to run only when the account exists and every file is there.
+- name: Note whether the gateway is meant to run
+  ansible.builtin.set_fact:
+    storage_gateway_run: '{{ storage_gateway_files_present | bool }}'
+
+# --- The tenant port's input rule, loaded before the unit that needs it is installed or started.
+- name: Install and load the tenant port's input rule
+  ansible.builtin.include_tasks: _listener_rule.yml
+
+# --- The two environment files. Public values and paths only, written whole.
+- name: Write the unit's environment file of public values
+  ansible.builtin.template:
+    src: service.env.j2
+    dest: '{{ storage_gateway_unit_env_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: storage_gateway_account_present
+  notify: Restart the storage gateway
+
+# The container's environment names the master secret and the upstream key by file, and the
+# scan of a plan's diff reads each of those names as a credential assignment. The names are the
+# gateway's own and cannot be reworded, so this file's diff is hidden (ANS-16). The file holds
+# paths and public values and no secret.
+- name: Write the container's environment file of paths and public values
+  ansible.builtin.template:
+    src: gateway.env.j2
+    dest: '{{ storage_gateway_container_env_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  diff: false
+  when: storage_gateway_account_present
+  notify: Restart the storage gateway
+
+# --- The units and the probe, static files.
+- name: Install the gateway unit
+  ansible.builtin.copy:
+    src: '{{ storage_gateway_unit }}'
+    dest: '{{ storage_gateway_unit_dir }}/{{ storage_gateway_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd manager
+    - Restart the storage gateway
+
+- name: Make the probe's directory
+  ansible.builtin.file:
+    path: '{{ storage_gateway_probe_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the probe program
+  ansible.builtin.copy:
+    src: '{{ storage_gateway_probe_program }}'
+    dest: '{{ storage_gateway_probe_file }}'
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the probe's service and timer units
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ storage_gateway_unit_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - '{{ storage_gateway_probe_service }}'
+    - '{{ storage_gateway_probe_timer }}'
+  notify:
+    - Reload systemd manager
+    - Restart the storage gateway probe timer
+
+# Without this the handlers run at the end of the play, and the tasks below would meet a unit
+# systemd has not read.
+- name: Load the units before they are handled
+  ansible.builtin.meta: flush_handlers
+
+- name: Look at the installed gateway unit
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_unit_dir }}/{{ storage_gateway_unit }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_unit_stat
+
+# The role owns this unit, so it converges it either way: on when every file is there, off when
+# any is missing. A fresh host in check mode has no unit file yet and is
+# skipped.
+- name: Hold the gateway to the state its files ask for
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_unit }}'
+    enabled: '{{ storage_gateway_run | bool }}'
+    state: "{{ 'started' if storage_gateway_run | bool else 'stopped' }}"
+  when:
+    - storage_gateway_unit_stat.stat.exists
+    - storage_gateway_account_present
+
+# The probe runs whether or not the gateway does: a gateway that should be up and is not is what
+# it reports. It starts once its environment file is on the host.
+- name: Hold the probe's timer enabled and started
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_probe_timer }}'
+    enabled: true
+    state: started
+  when:
+    - storage_gateway_account_present
+    - storage_gateway_unit_stat.stat.exists

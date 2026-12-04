@@ -5,6 +5,7 @@ import {
   EDGE_RULES,
   edgeRulesSshFrom,
   INTERNAL_RULES,
+  privateOnlyViolations,
   sshFromOneAddressViolations,
   sshRestrictedRules,
 } from './firewalls';
@@ -144,5 +145,68 @@ describe('sshFromOneAddressViolations (teeth)', () => {
 
   it('reports the unmodified edge set, whose SSH is open to all', () => {
     expect(sshFromOneAddressViolations(EDGE_RULES, EDGE1_PUBLIC)).not.toEqual([]);
+  });
+});
+
+/**
+ * The control for a host that must publish nothing: no public interface, no primary IP of
+ * its own, and inbound SSH and ICMP only. `privateOnlyViolations` is the checking
+ * function; each "teeth" case widens one input and requires a named violation, and each
+ * is followed by the restored input passing, so red then green is in CI.
+ */
+describe('privateOnlyViolations', () => {
+  const OFF = [{ ipv4Enabled: false, ipv6Enabled: false }];
+
+  it('passes the internal rule set on a host with no public interface and no primary IP', () => {
+    expect(privateOnlyViolations(INTERNAL_RULES, OFF, [])).toEqual([]);
+  });
+
+  it('is red for a service port allowed inbound, and green once it is removed', () => {
+    const opened = [
+      ...INTERNAL_RULES,
+      { direction: 'in', protocol: 'tcp', port: '8443', sourceIps: ANY } as Rule,
+    ];
+    expect(privateOnlyViolations(opened, OFF, [])).toEqual([
+      'tcp/8443 is allowed inbound: a private-only host publishes nothing',
+    ]);
+    expect(privateOnlyViolations(INTERNAL_RULES, OFF, [])).toEqual([]);
+  });
+
+  it('is red for a service port allowed from one address too: the host publishes nothing', () => {
+    const narrow = [
+      ...INTERNAL_RULES,
+      { direction: 'in', protocol: 'tcp', port: '8443', sourceIps: ['198.51.100.9/32'] } as Rule,
+    ];
+    expect(privateOnlyViolations(narrow, OFF, [])).not.toEqual([]);
+  });
+
+  it('is red for the edge rule set, which opens 80 and 443', () => {
+    expect(privateOnlyViolations(EDGE_RULES, OFF, [])).toHaveLength(2);
+  });
+
+  it('is red for an outbound rule, which would switch the host to default-deny egress', () => {
+    const out = [...INTERNAL_RULES, { direction: 'out', protocol: 'tcp', port: '443' } as Rule];
+    expect(privateOnlyViolations(out, OFF, [])).not.toEqual([]);
+  });
+
+  it('is red for a public IPv4 or IPv6 interface, each alone, and green when restored', () => {
+    expect(
+      privateOnlyViolations(INTERNAL_RULES, [{ ipv4Enabled: true, ipv6Enabled: false }], [])
+    ).toEqual(['the server has a public IPv4 interface']);
+    expect(
+      privateOnlyViolations(INTERNAL_RULES, [{ ipv4Enabled: false, ipv6Enabled: true }], [])
+    ).toEqual(['the server has a public IPv6 interface']);
+    expect(privateOnlyViolations(INTERNAL_RULES, OFF, [])).toEqual([]);
+  });
+
+  it('is red when the public-interface setting is missing, not merely when it is on', () => {
+    expect(privateOnlyViolations(INTERNAL_RULES, undefined, [])).not.toEqual([]);
+    expect(privateOnlyViolations(INTERNAL_RULES, [{}], [])).toHaveLength(2);
+  });
+
+  it('is red for a primary IP declared for the host', () => {
+    expect(privateOnlyViolations(INTERNAL_RULES, OFF, ['gw-t1-ipv4'])).toEqual([
+      'a primary IP is declared for the host: gw-t1-ipv4',
+    ]);
   });
 });

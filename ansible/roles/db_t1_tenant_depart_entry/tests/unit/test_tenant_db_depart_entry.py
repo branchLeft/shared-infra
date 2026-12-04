@@ -275,14 +275,20 @@ class StatementTests(unittest.TestCase):
     def test_the_drop_statements_are_exactly_these(self) -> None:
         self.assertEqual(
             entry.drop_statements("ghost_my_blog"),
-            "DROP USER IF EXISTS 'ghost_my_blog'@'10.20.1.201';\n"
             "DROP DATABASE IF EXISTS `ghost_my_blog`;\n"
+            "DROP USER IF EXISTS 'ghost_my_blog'@'10.20.1.201';\n"
             "FLUSH PRIVILEGES;\n",
         )
 
+    def test_the_database_is_dropped_before_the_account_so_a_stop_between_leaves_the_account(
+        self,
+    ) -> None:
+        sql = entry.drop_statements("ghost_blog")
+        self.assertEqual(re.findall(r"DROP (\w+)", sql), ["DATABASE", "USER"])
+
     def test_the_drop_names_one_database_one_account_and_no_pattern(self) -> None:
         sql = entry.drop_statements("ghost_blog")
-        self.assertEqual(re.findall(r"DROP (\w+)", sql), ["USER", "DATABASE"])
+        self.assertEqual(re.findall(r"DROP (\w+)", sql), ["DATABASE", "USER"])
         for forbidden in ["*", "%", "ALL", "mysql", "information_schema", "TABLE", "TRUNCATE"]:
             self.assertNotIn(forbidden, sql)
         self.assertEqual(set(re.findall(r"@'([^']+)'", sql)), {entry.TENANT_USER_HOST})
@@ -330,13 +336,17 @@ class DropTests(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), ["database=ghost_blog", "result=absent"])
         self.assertEqual(runtime.drops(), [])
 
-    def test_a_database_left_without_its_account_is_still_dropped(self) -> None:
+    def test_a_database_with_no_account_is_refused_and_nothing_is_dropped(self) -> None:
         runtime = FakeRuntime()
         runtime.databases.add("ghost_blog")
+        result = serve("drop-tenant-db blog", runtime)
+        self.assertEqual(result.status, entry.EXIT_FOREIGN)
+        self.assertEqual(result.stdout, "")
         self.assertEqual(
-            serve("drop-tenant-db blog", runtime).stdout.splitlines()[1], "result=dropped"
+            result.stderr, "branchleft-tenant-db-depart-entry: refused reason=orphan-database\n"
         )
-        self.assertEqual(runtime.databases, set())
+        self.assertEqual(runtime.drops(), [])
+        self.assertEqual(runtime.databases, {"ghost_blog"})
 
     def test_an_account_left_without_its_database_is_still_dropped(self) -> None:
         runtime = FakeRuntime()

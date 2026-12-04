@@ -9,7 +9,7 @@ Check the caller of the gated apply, and the environment that gates it (ANS-17).
 
 ``caller`` reads .github/workflows/ansible-delivery.yml and fails on anything that
 would let a pull request, a schedule or a manual run reach a host, float on a moved
-workflow, hand the call any secret but the twelve it names, pass a push playbook other than the
+workflow, hand the call any secret but the two it names, pass a push playbook other than the
 one fixed here, add a job or a ``needs`` to the one call (the preparation is the reusable
 workflow's own first job, so the delivery waits for one runner before its checks, not three),
 share an approval with the Pulumi applies, or widen the token. ``environment``
@@ -55,10 +55,11 @@ included, re-runs the lint and the shards it selected, or all of them.
 ## Block 5 (source lines 270-274)
 
 ```text
-    Check the call names its twelve secrets one by one.
+    Check the call names its two secrets, the apply keys, and no other.
 
-    The twelve are the keys, the per-host key maps, the push list, the jump pair and the second
-    hop's three.
+    Everything else the run reads is an environment secret of ansible-plan or ansible-hosts, which
+    the reusable workflow reads itself. A name passed here from a repository secret is a way round
+    the main-only policy of those environments.
 ```
 
 ## Block 6 (source lines 343-348)

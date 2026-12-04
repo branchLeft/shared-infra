@@ -262,6 +262,9 @@ class KeyLineTests(unittest.TestCase):
                 self.assertIs(task(part)["no_log"], True)
                 self.assertIs(task(part)["diff"], False)
 
+    def test_the_program_copy_hides_its_diff_as_its_sibling_role_does(self) -> None:
+        self.assertIs(task("Install the forced-command program")["diff"], False)
+
 
 class SudoersTests(unittest.TestCase):
     def rules(self) -> list[str]:

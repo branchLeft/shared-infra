@@ -32,16 +32,22 @@ name: Ansible delivery
 # where the three files are the output of `gh api` on repos/<owner>/<repo>/environments/
 # ansible-hosts, on its /deployment-branch-policies and on its /secrets.
 #
-# The apply key and the per-host apply keys are environment secrets, named here like the others:
-# only the job in the environment reads them, after approval. The per-host check keys,
-# ANSIBLE_HOST_CHECK_KEYS, are a repository secret that the drift caller passes too. The ten
-# repository secrets (the jump pair and the second hop's three: each set is both or neither, all
-# three or none; the push list: optional, and empty means every host is pulled) are named one by
-# one; `secrets: inherit` passes all. The second hop, edge-t behind edge1, reaches only the hosts
-# listed in ANSIBLE_JUMP2_HOSTS; the other hosts keep the one hop.
-# The push list, ANSIBLE_PUSH_HOSTS, is one user@host per line, a subset of ANSIBLE_HOSTS: the
-# hosts that never open a connection, reached through the jump host with push-playbook. The
-# owner creates it; its value is never written in this repository.
+# The plan job runs in a second environment, ansible-plan (deployment branches: main only, no
+# reviewer: a plan runs unattended after every push), named by the plan-environment input. It
+# holds the plan's secrets, and the drift check runs in it too. The call names only the apply key
+# and the per-host apply keys, which are secrets of ansible-hosts: only the job in that
+# environment reads them, after approval. Every other secret is an environment secret named by the
+# reusable workflow's input, without regard to case, and the call passes none of them:
+#   - ansible-plan: SSH_HOSTS, SSH_KNOWN_HOSTS, SSH_CHECK_KEY, SSH_HOST_CHECK_KEYS, SSH_PUSH_HOSTS,
+#     SSH_JUMP_HOST, SSH_JUMP_KEY, SSH_JUMP2_HOST, SSH_JUMP2_KEY, SSH_JUMP2_HOSTS;
+#   - ansible-hosts, beside the apply keys: the eight the apply job reads (those but SSH_CHECK_KEY
+#     and SSH_HOST_CHECK_KEYS).
+# The jump pair and the second hop's three are each both or neither, all three or none; the push
+# list is optional, and empty means every host is pulled. The second hop, edge-t behind edge1,
+# reaches only the hosts listed in SSH_JUMP2_HOSTS; the other hosts keep the one hop. The push list
+# is one user@host per line, a subset of SSH_HOSTS: the hosts that never open a connection,
+# reached through the jump host with push-playbook. The owner creates it; its value is never
+# written in this repository.
 
 on:
   push:
@@ -66,9 +72,10 @@ jobs:
   # more and never less. The plan starts beside the lint and the shards, and the apply waits for
   # all three.
   delivery:
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.3.3
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.4.0
     with:
       environment: ansible-hosts
+      plan-environment: ansible-plan
       push-playbook: ansible/playbooks/demo1.yml
       role-directories: |
         roles/*
@@ -82,15 +89,5 @@ jobs:
       skip-failed-hosts: true
       continue-past-failed-apply: true
     secrets:
-      ssh_hosts: ${{ secrets.ANSIBLE_HOSTS }}
-      ssh_known_hosts: ${{ secrets.ANSIBLE_KNOWN_HOSTS }}
-      ssh_check_key: ${{ secrets.ANSIBLE_CHECK_KEY }}
       ssh_apply_key: ${{ secrets.SSH_APPLY_KEY }}
-      ssh_host_check_keys: ${{ secrets.ANSIBLE_HOST_CHECK_KEYS }}
       ssh_host_apply_keys: ${{ secrets.SSH_HOST_APPLY_KEYS }}
-      ssh_push_hosts: ${{ secrets.ANSIBLE_PUSH_HOSTS }}
-      ssh_jump_host: ${{ secrets.SSH_JUMP_HOST }}
-      ssh_jump_key: ${{ secrets.SSH_JUMP_KEY }}
-      ssh_jump2_host: ${{ secrets.SSH_JUMP2_HOST }}
-      ssh_jump2_key: ${{ secrets.SSH_JUMP2_KEY }}
-      ssh_jump2_hosts: ${{ secrets.ANSIBLE_JUMP2_HOSTS }}

@@ -205,6 +205,21 @@ describe('the tenant Compose file', () => {
     expect(compose).not.toContain('CUSTOM_HOSTNAME: edge1');
   });
 
+  it('runs every service with a read-only root, no capabilities but those named, and limits (CON-5, CON-6, CON-10)', () => {
+    const services = ['caddy', 'crowdsec', 'media-cache'];
+    for (const name of services) {
+      const start = compose.indexOf(`\n  ${name}:\n`);
+      expect(start, `${name} is a service`).toBeGreaterThanOrEqual(0);
+      const after = compose.slice(start + 1).search(/\n(?: {2}[a-z-]+:|volumes:)\n/);
+      const block = after < 0 ? compose.slice(start) : compose.slice(start, start + 1 + after);
+      expect(block, `${name} read_only`).toContain('read_only: true');
+      expect(block, `${name} cap_drop`).toMatch(/cap_drop:\n\s+- ALL\n/);
+      expect(block, `${name} no-new-privileges`).toContain('no-new-privileges:true');
+      expect(block, `${name} pids_limit`).toMatch(/pids_limit: \d+/);
+      expect(block, `${name} cpus`).toMatch(/cpus: '[\d.]+'/);
+    }
+  });
+
   it('mounts every directory the stack holds for CrowdSec, and no parsers directory', () => {
     for (const mount of [
       './crowdsec/acquis.d:',

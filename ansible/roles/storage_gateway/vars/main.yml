@@ -1,0 +1,105 @@
+---
+# Fixed by the role, not by the inventory: these are not inputs. A path, a name, a port or a mode
+# the service depends on must not be moved by a play variable (ansible/README.md, variable
+# precedence). The role writes only under its own directories and its own unit and program files.
+#
+# The gateway runs as this account, in a container on the host network, with nothing else of the
+# host mounted. The account owns the master secret, the upstream key and the TLS key, so nothing
+# else on the host can read them.
+storage_gateway_account: storage-gateway
+
+# Asserted and never made or changed. /etc/branchleft is made by the host baseline and
+# /var/lib/branchleft, with the textfile directory below it, by the roles that run before this one.
+storage_gateway_parents:
+  - /etc/branchleft
+  - /var/lib/branchleft
+  - /var/lib/branchleft/backup-worker-exporter
+
+# The estate's private subnet, as node_exporter's default holds it (a test holds the copy equal).
+# The listen address is the host's own address in it, read from the host's facts: the role refuses
+# to run when there is none, so the gateway can never be told to bind a public interface.
+storage_gateway_subnet_prefix: '10.20.1.'
+# The one source admitted to the tenant port: the tenant app host, app-t1 (TENANTS_HOST_IPS.appT1
+# in hetzner-host/addressPlan.ts, held by a test).
+storage_gateway_client_address: 10.20.1.201
+
+# The role's own paths. The configuration directory is root's and world-readable: it holds public
+# text. The keys directory is the account's alone; the owner places the five files in it under the
+# names below and the role only reads their status. The state directory holds the credential store
+# and the write switches, and under it, in directories of their own, the spool and the store's
+# generation anchor. The host has one disk and no volume (the owner's decision on #1781), so all of
+# it is on the system disk, and the spool is sized to that disk (defaults/main.yml).
+storage_gateway_config_dir: /etc/branchleft/storage-gateway
+storage_gateway_unit_env_file: /etc/branchleft/storage-gateway/service.env
+storage_gateway_container_env_file: /etc/branchleft/storage-gateway/gateway.env
+storage_gateway_keys_dir: /etc/branchleft/storage-gateway-keys
+storage_gateway_state_dir: /var/lib/storage-gateway
+storage_gateway_store_file: /var/lib/storage-gateway/credentials.db
+storage_gateway_switches_file: /var/lib/storage-gateway/write-switches.json
+storage_gateway_spool_dir: /var/lib/storage-gateway/spool
+storage_gateway_anchor_dir: /var/lib/storage-gateway/anchor
+storage_gateway_anchor_file: /var/lib/storage-gateway/anchor/generation
+
+# The port the container listens on, on the host network. The admin interface is not served by
+# this role (README, named limits).
+storage_gateway_port: 8443
+
+# The tenant port's input rule: a program of this role, its boot unit and the chain it owns. The
+# gateway's unit requires the rule's unit, so it never starts without the rule loaded.
+storage_gateway_rule_program_src: branchleft_sgw_listener_rule.py
+storage_gateway_rule_program_dest: /usr/local/sbin/branchleft-sgw-listener-rule
+storage_gateway_rule_unit_name: branchleft-sgw-listener-rule.service
+storage_gateway_rule_unit_dest: /etc/systemd/system/branchleft-sgw-listener-rule.service
+storage_gateway_rule_chain: BRANCHLEFT-SGW-IN
+storage_gateway_rule_probe_differs_status: 3
+storage_gateway_systemd_running_path: /run/systemd/system
+
+# The profile the unit runs: the media profile is the only one this role runs. The state profile,
+# which is its own process with its own keys, is a later change.
+storage_gateway_profile: media
+
+storage_gateway_unit_dir: /etc/systemd/system
+storage_gateway_unit: storage-gateway.service
+storage_gateway_docker: /usr/bin/docker
+
+# The outside-reachability and health probe: one program, a oneshot service and a timer. The
+# program runs as root (it reads the unit's journal), writes one textfile that the host's
+# node_exporter reads, and changes nothing else.
+storage_gateway_probe_dir: /usr/local/lib/storage-gateway-probe
+storage_gateway_probe_program: storage_gateway_probe.py
+storage_gateway_probe_file: /usr/local/lib/storage-gateway-probe/storage_gateway_probe.py
+storage_gateway_probe_service: storage-gateway-probe.service
+storage_gateway_probe_timer: storage-gateway-probe.timer
+storage_gateway_metrics_file: /var/lib/branchleft/backup-worker-exporter/storage_gateway.prom
+
+# The five files the owner places, by fixed name in the keys directory. A file that holds a secret
+# is read by its owner only: the gateway refuses one that group or others can read, and one a link
+# points past. The certificate is public and is held to the first rule only.
+storage_gateway_master_secret_file: /etc/branchleft/storage-gateway-keys/master-secret
+storage_gateway_upstream_key_id_file: /etc/branchleft/storage-gateway-keys/upstream-key-id
+storage_gateway_upstream_secret_file: /etc/branchleft/storage-gateway-keys/upstream-secret
+storage_gateway_tls_key_file: /etc/branchleft/storage-gateway-keys/tls.key
+storage_gateway_tls_cert_file: /etc/branchleft/storage-gateway-keys/tls.crt
+storage_gateway_secret_files:
+  - /etc/branchleft/storage-gateway-keys/master-secret
+  - /etc/branchleft/storage-gateway-keys/upstream-key-id
+  - /etc/branchleft/storage-gateway-keys/upstream-secret
+  - /etc/branchleft/storage-gateway-keys/tls.key
+storage_gateway_file_inputs:
+  - /etc/branchleft/storage-gateway-keys/master-secret
+  - /etc/branchleft/storage-gateway-keys/upstream-key-id
+  - /etc/branchleft/storage-gateway-keys/upstream-secret
+  - /etc/branchleft/storage-gateway-keys/tls.key
+  - /etc/branchleft/storage-gateway-keys/tls.crt
+storage_gateway_secret_modes:
+  - '0400'
+  - '0600'
+
+# The shapes the inputs must have. They end in \Z, not $, so a trailing line break does not pass.
+# None admits a space, a quote, a backslash, a dollar sign or a hash, so a value is one plain word
+# in the environment files.
+storage_gateway_image_pattern: '^ghcr\.io/branchleft/priv/storage-gateway@sha256:[0-9a-f]{64}\Z'
+storage_gateway_origin_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?\Z'
+storage_gateway_region_pattern: '^[a-z][a-z0-9-]{1,30}\Z'
+storage_gateway_uploads_min: 1
+storage_gateway_uploads_max: 32

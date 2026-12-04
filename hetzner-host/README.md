@@ -25,6 +25,10 @@ each dependent creating its own copy of shared infrastructure.
   address is refused, before anything is created when the value is a plain
   string and when an output resolves otherwise. It is refused on a host with no
   public networking.
+- `privateOnlyViolations`, `PublicNets` — the function that states what a
+  private-only host must look like on its public side (no interface, no
+  primary IP, inbound SSH and ICMP only); the tenants program's gateway host is
+  held to it by a test.
 - `HostArgs.adopt`, `AdoptArgs`, `assertAdoption` — adopt a server made by hand
   instead of creating one ("Adopting a server made by hand" below).
 - `renderCloudInit`, `CloudInitArgs`, `assertDeployPublicKey` — the first-boot
@@ -35,12 +39,15 @@ each dependent creating its own copy of shared infrastructure.
   enrolment of an edge host into the gated pull, and its validation
   ("Enrolment" below).
 - `NETWORK_CIDR`, `SUBNET_CIDR`, `HOST_IPS`, `APP_HOST_IPS`,
-  `TENANTS_HOST_IPS`, `ESTATE_LOCATION`, `EuCentralLocation`,
+  `TENANTS_HOST_IPS`, `TENANTS_RESERVED_HOST_IPS`, `ESTATE_LOCATION`, `EuCentralLocation`,
   `EstateLocation` — the shared address plan every host and its peers are named
   from. The tenants project reuses the estate's range (a network does not span
   projects), so `ADDRESS_REGISTER` lists every private address of both projects,
   built from those constants, and `duplicateAddresses` finds an address held
-  twice; `addressRegister.test.ts` refuses one.
+  twice; `addressRegister.test.ts` refuses one. `TENANTS_RESERVED_HOST_IPS`
+  holds the address of a host that is declared but switched off: it is in the
+  register, and not in `TENANTS_HOST_IPS`, which the scrape and jump checks read
+  as the hosts that exist.
 
 ## `Host`
 
