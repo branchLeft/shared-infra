@@ -60,3 +60,10 @@ config:
   branchleft-hetzner-tenants:appt1Adopt:
     serverId: 174988938
     stage: converge
+  # gw-t1, the storage gateway's host, is declared in the program behind `gwt1Enabled`,
+  # which is absent and so off: no key below is set, and a merge of this file creates no
+  # server and no volume. Switching it on is the owner's change and sets, in this block:
+  # `gwt1Enabled: "true"`, `gwt1ServerType: cx23`, `gwt1DeployPublicKey` (the public half
+  # of the key made for it) and, only to differ from the 50 GB default, `gwt1SpoolGb`.
+  # The default holds 8 concurrent uploads at the 5 GiB ceiling (40 GiB); the owner
+  # chooses the size, and a volume can grow but never shrink.

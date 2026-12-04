@@ -12,7 +12,7 @@ import { EDGE_RULES, INTERNAL_RULES, sshRestrictedRules } from './firewalls';
  * The reasoning: hetzner-host/README.md, "Notes kept from the source".
  */
 
-export type HostRole = 'edge' | 'app' | 'db' | 'mon';
+export type HostRole = 'edge' | 'app' | 'db' | 'mon' | 'gateway';
 
 /**
  * Adopt a server the owner made by hand instead of creating one.
@@ -103,6 +103,44 @@ export function assertAdoption(
   };
 }
 
+/**
+ * A block-storage volume attached to the host. It is created empty-formatted (ext4) and
+ * attached without Hetzner's automount: mounting it is the host's own configuration, so a
+ * path the host's units depend on is a mount point only once that configuration says so.
+ */
+export interface HostVolume {
+  /** The volume is named `<host>-<suffix>`; lowercase letters, digits and hyphens. */
+  suffix: string;
+  /** Size in GB. Hetzner takes 10 to 10240, and a volume can grow but never shrink. */
+  sizeGb: number;
+}
+
+const VOLUME_SUFFIX = /^[a-z][a-z0-9-]{0,30}$/;
+const VOLUME_MIN_GB = 10;
+const VOLUME_MAX_GB = 10240;
+
+/** Checks the volumes before any resource exists: a refused size is otherwise found at apply time. */
+export function assertVolumes(host: string, volumes: readonly HostVolume[]): readonly HostVolume[] {
+  const seen = new Set<string>();
+  for (const { suffix, sizeGb } of volumes) {
+    if (!VOLUME_SUFFIX.test(suffix)) {
+      throw new Error(
+        `${host}: volume suffix ${JSON.stringify(suffix)} must be lowercase letters, digits and hyphens, starting with a letter.`
+      );
+    }
+    if (seen.has(suffix)) {
+      throw new Error(`${host}: two volumes are named ${suffix}.`);
+    }
+    seen.add(suffix);
+    if (!Number.isInteger(sizeGb) || sizeGb < VOLUME_MIN_GB || sizeGb > VOLUME_MAX_GB) {
+      throw new Error(
+        `${host}: volume ${suffix} size must be a whole number of GB from ${VOLUME_MIN_GB} to ${VOLUME_MAX_GB}; got ${JSON.stringify(sizeGb)}.`
+      );
+    }
+  }
+  return volumes;
+}
+
 export interface HostArgs {
   /** Hetzner server name, the hostname, and the prefix of every resource
    * name this component creates. */
@@ -187,11 +225,20 @@ export interface HostArgs {
    * have done is the owner's hand bootstrap.
    */
   adopt?: AdoptArgs;
+  /**
+   * Block-storage volumes to create and attach. Absent or empty, no volume resource is
+   * declared and the host is exactly what it was. Each is protected from deletion like the
+   * host (`protection`), and carries the host's labels. The volume does not hold the host's
+   * address or its firewall, so it adds nothing a network can reach.
+   */
+  volumes?: readonly HostVolume[];
 }
 
 export class Host extends pulumi.ComponentResource {
   public readonly server: hcloud.Server;
   public readonly firewall: hcloud.Firewall;
+  /** One per `volumes` entry, in order; empty when none was asked for. */
+  public readonly volumes: hcloud.Volume[] = [];
   /**
    * Present only when the host has public networking. A private-only host
    * carries its network inline on the server (see the `networks` input
@@ -228,6 +275,7 @@ export class Host extends pulumi.ComponentResource {
     } else if (args.sshSourceIp !== undefined) {
       rules = pulumi.output(args.sshSourceIp).apply((ip) => sshRestrictedRules(roleRules, ip));
     }
+    const volumes = assertVolumes(args.name, args.volumes ?? []);
     const protection = args.protection ?? true;
     const labels = {
       role: args.role,
@@ -417,6 +465,33 @@ export class Host extends pulumi.ComponentResource {
         },
         { parent: this }
       );
+    }
+
+    // Created after the server and attached with no automount: the host's own configuration
+    // mounts each one. The location is the host's, because a volume attaches only within it.
+    for (const { suffix, sizeGb } of volumes) {
+      const volume = new hcloud.Volume(
+        `${args.name}-${suffix}`,
+        {
+          name: `${args.name}-${suffix}`,
+          size: sizeGb,
+          location: args.location,
+          format: 'ext4',
+          deleteProtection: protection,
+          labels,
+        },
+        { parent: this }
+      );
+      new hcloud.VolumeAttachment(
+        `${args.name}-${suffix}-attachment`,
+        {
+          volumeId: volume.id.apply((id) => Number(id)),
+          serverId: this.server.id.apply((id) => Number(id)),
+          automount: false,
+        },
+        { parent: this }
+      );
+      this.volumes.push(volume);
     }
 
     if (wantsPublicNetworking) {

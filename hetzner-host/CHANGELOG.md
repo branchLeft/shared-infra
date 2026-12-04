@@ -14,6 +14,18 @@ version beside this one, or the install is refused. `@pulumi/pulumi` moved to
 `^3.275.0`. The licence is now PolyForm Shield 1.0.0 (`LICENSE` is in the
 package).
 
+**A host can carry volumes, and a gateway role exists.**
+
+- **Additive:** `Host` takes an optional `volumes` (`HostVolume`: a suffix and a
+  size in GB), each created ext4-formatted in the host's location, protected
+  like the host and attached with no automount. `assertVolumes` and
+  `Host.volumes` are exported. Absent, no volume resource is declared.
+- **Additive:** `HostRole` admits `'gateway'`, a label only: the host gets the
+  internal rule set, like `app`, `db` and `mon`.
+- **Additive:** `privateOnlyViolations` states what a private-only host must
+  look like on its public side. `TENANTS_RESERVED_HOST_IPS` registers a
+  tenants address for a host that is declared but switched off.
+
 **Hosts can be adopted instead of created.**
 
 - **Additive:** `Host` takes an optional `adopt` (`AdoptArgs`): the numeric

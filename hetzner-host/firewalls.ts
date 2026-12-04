@@ -200,3 +200,50 @@ export function sshFromOneAddressViolations(rules: readonly Rule[], address: str
   }
   return violations;
 }
+
+/** What a host's two public-side inputs look like once resolved, for `privateOnlyViolations`. */
+export interface PublicNets {
+  ipv4Enabled?: boolean;
+  ipv6Enabled?: boolean;
+}
+
+/**
+ * What a private-only host must look like on its public side: returns one message per
+ * departure, so an empty list is a pass. The host has no public interface (both address
+ * families off), no primary IP of its own, and a firewall whose only inbound rules are
+ * SSH and ICMP. A Hetzner firewall filters the public interface only, so a rule for a
+ * service port on a host with no public interface does nothing today, and is exactly the
+ * line someone adds when they mean to publish that service: it is refused here, so the
+ * day a public address and such a rule arrive together is a red test, not a review
+ * finding. It reads resolved values, so a caller resolves outputs first.
+ */
+export function privateOnlyViolations(
+  rules: readonly Rule[],
+  publicNets: readonly PublicNets[] | undefined,
+  primaryIpNames: readonly string[]
+): string[] {
+  const violations: string[] = [];
+  const net = publicNets?.[0];
+  if (publicNets === undefined || publicNets.length !== 1) {
+    violations.push('the server declares no single public-interface setting');
+  } else {
+    if (net?.ipv4Enabled !== false) {
+      violations.push('the server has a public IPv4 interface');
+    }
+    if (net?.ipv6Enabled !== false) {
+      violations.push('the server has a public IPv6 interface');
+    }
+  }
+  for (const name of primaryIpNames) {
+    violations.push(`a primary IP is declared for the host: ${name}`);
+  }
+  for (const rule of plain(rules)) {
+    const label = rule.protocol === 'icmp' ? 'icmp' : `${rule.protocol}/${rule.port ?? ''}`;
+    if (rule.direction !== 'in') {
+      violations.push(`${rule.direction} rule ${label}: only inbound rules are declared`);
+    } else if (label !== 'icmp' && label !== 'tcp/22') {
+      violations.push(`${label} is allowed inbound: a private-only host publishes nothing`);
+    }
+  }
+  return violations;
+}
