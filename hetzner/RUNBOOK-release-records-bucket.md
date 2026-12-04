@@ -5,17 +5,21 @@ Creates `branchleft-release-records` in `nbg1`: private, versioned, never force-
 `hetzner/releaseRecordsBucket.ts`. Issue: branchLeft/workspace#4493.
 
 What it is for. One writer puts one signed release record per accepted release into the folder `release-records/v1/`,
-and the ring controller on ops1 reads it. The writer key's holder follows the owner's decision recorded on [ISSUE branchLeft/workspace#4285](https://github.com/branchLeft/workspace/issues/4285).
+and the ring controller on ops1 reads it. The writer is the `publish` job of the Release record workflow in
+`branchLeft/ghost-platform`, which holds the write-only key as secrets of the GitHub environment
+`release-record-publish`: GitHub pushes the record to our storage, and nothing on our servers asks GitHub for it (the
+owner's decision of 4 December 2026, [comment](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7422664632),
+which keeps the route of 28 November, [comment](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7246322380)).
 The bucket and its policy name a writer key, not a holder. The record, its signature and the reader are
 `ghost-platform/services/release-record/`.
 
 Three keys, each alone in a Hetzner project of its own, because object ownership is by project:
 
-| Key      | Held by                    | May                                                   |
-| -------- | -------------------------- | ----------------------------------------------------- |
-| writer   | decided on #4285           | `PutObject` under `release-records/v1/`, nothing else |
-| reader   | the ring controller (ops1) | read and list; never write or delete                  |
-| operator | the bucket-admin key       | configure and delete                                  |
+| Key      | Held by                                                                   | May                                                   |
+| -------- | ------------------------------------------------------------------------- | ----------------------------------------------------- |
+| writer   | GitHub environment `release-record-publish` (`branchLeft/ghost-platform`) | `PutObject` under `release-records/v1/`, nothing else |
+| reader   | the ring controller (ops1)                                                | read and list; never write or delete                  |
+| operator | the bucket-admin key                                                      | configure and delete                                  |
 
 ## What the gated apply does, and what it cannot
 
@@ -32,8 +36,8 @@ policy (the old Parts 2 and 3). It cannot do the rest, each for a reason:
 - Hetzner has no API for projects or S3 keys, so the keys are made in the Console (Part 1), and Hetzner shows a secret
   key once. No Pulumi resource can make a key.
 - A repository secret, an environment and a protection rule are GitHub settings: the owner's (Parts 2 and 5).
-- The writer's and the reader's secret keys are held by the writer (decided on #4285) and the ring controller, never by
-  the apply, so the key probes (Part 4) cannot run in it.
+- The writer's secret key is held by the `release-record-publish` GitHub environment and the reader's by the ring
+  controller, never by the apply, so the key probes (Part 4) cannot run in it.
 - The apply is paused in `production` for the owner, and its first run is the owner's by rule: a bucket's settings and
   a stack's first deploy are on the never-list in `AUTHORISATIONS.md`, and the spend gate does not class an object
   storage resource as free, so the reviewer App never answers this stack.
@@ -117,12 +121,14 @@ that holds the text `probe`. Record the results on branchLeft/workspace#4493.
 Remove the throwaway object last, with the bucket-admin key (`s3api delete-object --version-id` for each version;
 versioning keeps a delete marker otherwise).
 
-## Part 5. Where the writer key goes (owner), after the decision on #4285
+## Part 5. Where the writer key goes (owner)
 
-The writer key's holder follows the owner's decision recorded on [ISSUE branchLeft/workspace#4285](https://github.com/branchLeft/workspace/issues/4285). Do nothing in this part until that
-decision is recorded. The steps below put the key in the `release-record-publish` environment of
-`branchLeft/ghost-platform`: use them only if the recorded decision calls for that, and otherwise follow the steps of
-the role the decision names.
+The writer is a GitHub environment: the owner's decision of 4 December 2026 on [ISSUE branchLeft/workspace#4285](https://github.com/branchLeft/workspace/issues/4285)
+([comment](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7422664632)) keeps the 28 November route, in which GitHub hands a
+signed record to our storage. The steps below put the writer key in the `release-record-publish` environment of
+`branchLeft/ghost-platform`, where only the `publish` job of its Release record workflow reads it. The key can only
+write under `release-records/v1/` (it is the writer key of this bucket's policy), so a leak of it cannot read or delete
+a record.
 
 A job that names an environment that does not exist makes GitHub create it with no protection, so the two environments
 are made first, limited to `main`, with no required reviewer. In `branchLeft/ghost-platform`:
@@ -145,8 +151,8 @@ it never sits in a process list:
     gh variable set RELEASE_RECORD_S3_REGION --env release-record-publish --repo branchLeft/ghost-platform --body nbg1
     gh variable set RELEASE_RECORD_S3_BUCKET --env release-record-publish --repo branchLeft/ghost-platform --body branchleft-release-records
 
-Kept by hand: the writer's secret key is shown once, in the Console, so it is placed by the owner, once, wherever #4285
-puts the writer.
+Kept by hand: the writer's secret key is shown once, in the Console, so it is placed by the owner, once, in
+`release-record-publish`.
 
 ## Part 6. The signing key (owner)
 
