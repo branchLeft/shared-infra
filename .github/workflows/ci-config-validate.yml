@@ -368,6 +368,7 @@ jobs:
           cid=$(docker run -d --rm --label branchleft.agent=ci-ntfy-validate \
             --tmpfs /var/lib/ntfy \
             -v "$PWD/hetzner/monitoring/stack/ntfy/server.yml:/etc/ntfy/server.yml:ro" \
+            -v "$PWD/hetzner/monitoring/stack/ntfy/templates:/etc/ntfy/templates:ro" \
             "$image" serve)
           trap 'docker rm -f -v "$cid" >/dev/null' EXIT
           for _ in $(seq 1 20); do
@@ -405,6 +406,11 @@ jobs:
             echo "$published"
             grep -q '"click":"https://status.branchleft.co.uk"' <<<"$published"
             grep -q '"action":"view"' <<<"$published"
+            if [ "$status" = firing ]; then
+              # ntfy omits the field at its default priority, so a firing page
+              # without it would reach the phone without bypassing do-not-disturb.
+              grep -q '"priority":5' <<<"$published"
+            fi
           done
           grep -qi '"title":"[^"]*resolved' <<<"$published"
 
