@@ -1,19 +1,6 @@
 """Check that each network has exactly one NAT gateway, and no other host plays that role.
 
-The role installs the gateway half (the NAT reconciler and its unit) only when
-`egress_nat_gateway_enabled` is true, and its default is false. A second gateway on one network
-is a routing loop that takes that network's egress (`hetzner/provision/branchleft_nat.sh`), so
-the switch is set in one place per network: the gateway's own play vars, pinned by
-`HOST_PLAY_VARS` in the owner-only checks (R2). A network does not span hcloud projects, so the
-estate's network (gateway edge1) and the tenants network (gateway edget, the server edge-t) each
-have one. This test holds each playbook, the table, the host's list in `host_roles/` and
-every other file under `ansible/` to that one home per network. A change to one alone fails
-here, a host that names the switch without being a listed gateway is refused by name whichever
-file it is written in, and a second gateway for a network that already has one is refused.
-
-The role itself is not the switch. A host that is not a gateway may apply `egress_nat` as a bare
-role entry with the switch unset: the host egress reconciler alone, which the role installs with
-the switch at its default. db-t1 does this (`dbt1`), and the tests below pin it.
+See test_egress_nat_single_gateway.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -41,7 +28,6 @@ SWITCH_HOMES = {ANSIBLE / "playbooks" / f"{host}.yml" for host in GATEWAYS}
 
 def _mapping(value: object) -> dict[str, object]:
     """Return the mapping with string keys.
-
     Raises:
         TypeError: the value is not a mapping.
     """
@@ -53,7 +39,6 @@ def _mapping(value: object) -> dict[str, object]:
 
 def _play(host: str) -> dict[str, object]:
     """Return the one play of the host's playbook.
-
     Raises:
         TypeError: the playbook is not a list of one play.
     """
@@ -94,11 +79,7 @@ def _other_hosts() -> list[str]:
 def _files_naming_the_switch_outside_its_homes() -> list[str]:
     """The paths under ansible/ that name the switch outside its homes.
 
-    Its homes are the role, the checks and each gateway's own playbook.
-
-    Markdown is prose and is not read. Every other file is, so an inventory, a group or host
-    variable file, an owner_vars or trust file, a pattern, another role or another playbook
-    that sets the switch is found whatever its name.
+    See test_egress_nat_single_gateway.comments.md, block 2.
     """
     found: list[str] = []
     for path in sorted(ANSIBLE.rglob("*")):
@@ -204,6 +185,24 @@ class EgressNatSingleGateway(unittest.TestCase):
         self.assertIn({"role": f"../roles/{ROLE}"}, role_list)
         self.assertNotIn(SWITCH, _play_vars("appt1"))
         self.assertNotIn(SWITCH, HOST_PLAY_VARS.get("appt1", {}))
+
+    # The same positive case for the two private-only hosts of the estate network, db1 and ops1:
+    # the host egress half after host_baseline, and no gateway half. They are not gateways (edge1
+    # is the estate's one), so the switch stays off and out of their play vars and table rows.
+    def test_db1_and_ops1_apply_the_role_once_bare_after_host_baseline_and_set_no_switch(
+        self,
+    ) -> None:
+        for host in ("db1", "ops1"):
+            with self.subTest(host=host):
+                names = _role_names(host)
+                self.assertEqual(names.count(ROLE), 1)
+                self.assertLess(names.index("host_baseline"), names.index(ROLE))
+                roles = _play(host).get("roles")
+                role_list = roles if isinstance(roles, list) else []
+                self.assertIn({"role": f"../roles/{ROLE}"}, role_list)
+                self.assertNotIn(SWITCH, _play_vars(host))
+                self.assertNotIn(SWITCH, HOST_PLAY_VARS.get(host, {}))
+                self.assertEqual(_listed_roles()[host].count(ROLE), 1)
 
     def test_the_role_entry_is_bare_so_the_switch_cannot_hide_in_it(self) -> None:
         for host in GATEWAYS:

@@ -1,8 +1,6 @@
-"""Read the deploy_tooling role's constants for the checks that compare them with other files.
+"""Read the deploy_tooling role's constants from `vars/main.yml`, the one home of each value.
 
-The role's `vars/main.yml` is the single home of the paths, modes and sources the role
-installs. The checks in `test_deploy_tooling_*.py` read it through this module and never
-restate a path or a mode, so a value changes in one place.
+The checks in `test_deploy_tooling_*.py` read them through this module and restate none.
 """
 
 from __future__ import annotations
@@ -35,11 +33,9 @@ class RoleVarsError(Exception):
 
 @dataclass(frozen=True)
 class Target:
-    """One path the role makes true: where it is, its mode, and for a file the program it is.
-
-    ``home`` is where the program's file is held: ``provision`` (hetzner/provision, the default)
-    or ``role`` (the role's own files/). ``hand_source`` is the file name a hand-run installer
-    installs the same path from, when that differs from ``program``; it is empty otherwise.
+    """One path the role makes true: its location, mode and, for a file, its program.
+    ``home`` is ``provision`` or ``role``; ``hand_source`` is set only when a hand installer's
+    name differs.
     """
 
     group: str
@@ -53,7 +49,7 @@ class Target:
 
 
 def load_vars(role: Path = ROLE) -> dict[str, object]:
-    """Return the top-level mapping of the role's `vars/main.yml`.
+    """Return the top-level mapping of `vars/main.yml`; raise RoleVarsError if it is not one.
 
     Raises:
         RoleVarsError: the file is not a mapping.
@@ -87,7 +83,7 @@ def _text(entry: dict[object, object], key: str, variables: dict[str, object]) -
 
 
 def targets(variables: dict[str, object]) -> list[Target]:
-    """Return every target of the role's three lists, with its path resolved.
+    """Return every target of the three lists, path resolved; raise RoleVarsError on a bad shape.
 
     Raises:
         RoleVarsError: a list or an entry of it is not the shape the role declares.
@@ -118,10 +114,9 @@ def targets(variables: dict[str, object]) -> list[Target]:
 
 
 def file_targets_for_class(variables: dict[str, object], host_class: str) -> list[Target]:
-    """Return the file targets a host of ``host_class`` gets, in the order the role lists them.
+    """Return the file targets a host of ``host_class`` gets, in the role's list order.
 
-    Every class gets the common file targets. Only class app also gets the policy program and
-    its unit (the app list). The directories are not files and are left out.
+    Class app also gets the policy program and unit. Raises RoleVarsError for an unknown class.
 
     Raises:
         RoleVarsError: the class is not one the role takes.
@@ -136,10 +131,9 @@ def file_targets_for_class(variables: dict[str, object], host_class: str) -> lis
 
 
 def program_names(variables: dict[str, object]) -> tuple[str, ...]:
-    """Return the file name of every program the role installs, from the target lists.
+    """Return the file name of every program the role installs, from the file targets.
 
-    The `program` field of the file targets is the one home of these names, so a program
-    added there is covered by every check that reads this, and no check restates the list.
+    The `program` field is the one home of these names; no check restates the list.
     """
     return tuple(sorted({target.program for target in targets(variables) if target.program}))
 

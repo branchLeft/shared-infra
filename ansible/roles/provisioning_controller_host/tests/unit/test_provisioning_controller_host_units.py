@@ -29,8 +29,12 @@ CONFIG_TEMPLATE = ROLE / "templates" / "config.json.j2"
 SSH_CONFIG_TEMPLATE = ROLE / "templates" / "ssh_config.j2"
 KNOWN_HOSTS_TEMPLATE = ROLE / "templates" / "known_hosts.j2"
 PREFIX = "provisioning_controller_host_"
-# The two jump account names. They are host inputs (ops1's private inputs file), not defaults.
-HOST_INPUT_NAMES = (PREFIX + "edge1_jump_user", PREFIX + "edget_jump_user")
+# The two jump account names and the demo tenant's owner address: host inputs, not defaults.
+HOST_INPUT_NAMES = (
+    PREFIX + "edge1_jump_user",
+    PREFIX + "edget_jump_user",
+    PREFIX + "demo_tenant_owner_email",
+)
 
 # The keys the controller's run configuration accepts, copied from `runConfig.ts` and
 # `sshEntryConfig.ts` in branchLeft/ghost-platform (services/provisioning-controller). The

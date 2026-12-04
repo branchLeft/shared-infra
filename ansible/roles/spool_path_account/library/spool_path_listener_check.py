@@ -37,15 +37,13 @@ attributes:
     description: The module only reads.
   diff_mode:
     support: none
-    description: The module changes nothing.
-"""
+    description: The module changes nothing."""
 
 EXAMPLES = r"""
 - name: Check the drain port is loopback only
   spool_path_listener_check:
     port: 8095
-  register: spool_path_account_listener
-"""
+  register: spool_path_account_listener"""
 
 RETURN = r"""
 loopback:
@@ -56,8 +54,7 @@ others:
   description: Local addresses other than the loopback that hold the port.
   returned: success
   type: list
-  elements: str
-"""
+  elements: str"""
 
 SS: Final = "ss"
 LOCAL_ADDRESS_FIELD: Final = 3

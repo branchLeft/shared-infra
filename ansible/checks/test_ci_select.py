@@ -1,8 +1,6 @@
 """Tests for the choice of Ansible shards (ci_select.py).
 
-A shard wrongly left out is a gate that passes without running, so these tests are written
-from that side: each rule is shown to run what it must, on the real tree, and the controls
-show that a run which should be narrow is narrow.
+See test_ci_select.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -36,6 +34,8 @@ SHARD_READS = (
 
 def real_shards() -> list[dict[str, str]]:
     """Return the shards of the real tree, listed by the program the workflow runs.
+
+    See test_ci_select.comments.md, block 2.
 
     Raises:
         AssertionError: list_shards.py cannot be loaded.
@@ -1136,9 +1136,7 @@ LINK_CASE = Case(
 class SabotageTest(unittest.TestCase):
     """Each rule of the structured scan, broken in the source, turns its own case red.
 
-    A selection that wrongly skips a shard is a gate that passes without running, so each rule
-    is shown to be the thing that keeps its case right: the real source selects what the case
-    expects, and the source with that one rule removed does not.
+    See test_ci_select.comments.md, block 3.
     """
 
     def prove(self, marker: str, replacement: str, case: Case, mutant_chooses: list[str]) -> None:

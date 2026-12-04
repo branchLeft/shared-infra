@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Deploys Stalwart via Docker Compose. Idempotent: `docker compose up -d`
-# is itself a no-op when the running container already matches the compose
-# file, so this script just keeps the on-box copy of the compose file in
-# sync with the one committed here and lets compose decide whether anything
-# needs to change.
+# Deploys Stalwart via Docker Compose. Idempotent: the on-box compose file is kept in sync
+# with the committed one, and `docker compose up -d` decides whether anything changes.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,16 +9,9 @@ DEST_COMPOSE="$DEST_DIR/docker-compose.yml"
 
 mkdir -p "$DEST_DIR"
 
-# The compose file requires STALWART_PROMETHEUS_SECRET and has no default, so
-# a rebuilt host with no .env would abort run-all.sh here -- at step 4 of 13,
-# before mailboxes or any submission credential exists. Mint one instead.
-#
-# A generated secret nobody has copied to edge1 yet is the safe failure: the
-# exporter is authenticated against a credential no client holds, so the
-# endpoint is closed rather than open. Scraping resumes when an operator
-# copies this value across, which is a monitoring gap, not a mail outage.
-# Never overwrite an existing file -- that would silently break a working
-# scrape on every re-run.
+# The compose file requires STALWART_PROMETHEUS_SECRET with no default, so mint one on a fresh host.
+# An uncopied secret fails closed (a monitoring gap, not a mail outage) until it reaches edge1.
+# Never overwrite an existing file: that would silently break a working scrape on re-run.
 ENV_FILE="$DEST_DIR/.env"
 if [[ ! -f "$ENV_FILE" ]]; then
     umask 077

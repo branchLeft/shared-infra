@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """The promote route reaches the real wrapper's attestation check before any pin moves.
 
-The applier builds the wrapper's argv; here that argv drives the real
-branchleft_deploy.main, with only the verifier and systemctl faked. A ledger
-entry the verifier refuses must leave the pin file untouched and never reach
-systemctl, and the same route with an accepted image must advance.
+See test_branchleft_promote_wrapper_contract.comments.md, block 1.
 """
 
 import contextlib

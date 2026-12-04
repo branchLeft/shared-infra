@@ -1,9 +1,6 @@
 """tunnel_account_inputs_ancestors must be exactly the directories above the inputs directory.
 
-The role refuses an inputs path whose parent is not a real, root-owned, not group- or
-other-writable directory. That only protects the path if the list names every parent, root first;
-a hand-kept list could drift from `tunnel_account_inputs_dir` unnoticed. This derives the list
-from the directory and compares.
+See test_tunnel_account_ancestors.comments.md, block 1.
 """
 
 from __future__ import annotations

@@ -97,10 +97,12 @@ sudoers lines.
 
 ## How it is delivered
 
-Only through the gated workflow (ANS-17): the role is on the host list of each of the six hosts the
-look may be asked of (`checks/host_roles/<host>.yml`: `app1`, `appt1`, `db1`, `dbt1`, `demo1`,
-`ops1`) and applied by that host's playbook. The plan shows the sudoers diff first. Never `mx1`, and
-never `edge1`.
+Only through the gated workflow (ANS-17): the role is on the host list of each of the eight hosts the
+look may be asked of (`checks/host_roles/<host>.yml`: `app1`, `appt1`, `db1`, `dbt1`, `demo1`, `edge1`,
+`edget`, `ops1`) and applied by that host's playbook. The plan shows the sudoers diff first. Never `mx1`.
+On `edge1` and `edget`, which face the internet, the role is the same as everywhere else, with no
+branch on the host; the owner's ruling that allowed it is the `Read-only look at the estate's hosts`
+row of `AUTHORISATIONS.md`.
 
 ## Named limits
 

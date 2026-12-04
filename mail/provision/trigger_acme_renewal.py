@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Manually triggers an AcmeRenewal task for the mail domain -- not part of
-run-all.sh, since Stalwart schedules its own renewals automatically once a
-certificate has been issued (see mail/RUNBOOK-mx1-provision.md's "What
-remains owner-gated" section). Use this only for testing, or if a
-scheduling problem is suspected.
-
-Looks up the domain id live rather than assuming it (registry ids are not
-guaranteed stable across a rebuild). Usage:
+"""Manually triggers an AcmeRenewal task for the mail domain. See trigger_acme_renewal.comments.md, block 1.
     python3 trigger_acme_renewal.py
 """
 from __future__ import annotations

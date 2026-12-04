@@ -42,6 +42,10 @@ ENV_ALLOW_LIST = [
     "RING_CONTROLLER_RECORD_SIGNING_KEY_NAME",
     "RING_CONTROLLER_RECORD_PUBLIC_KEY_FILE",
     "RING_CONTROLLER_STATE_DIR",
+    "RING_CONTROLLER_HOLD_GAUGE_DIR",
+    "RING_CONTROLLER_HOLD_APP_ID",
+    "RING_CONTROLLER_HOLD_APP_INSTALLATION_ID",
+    "RING_CONTROLLER_HOLD_APP_KEY_FILE",
 ]
 # The one input the role used to take that nothing read. The old name is refused, never ignored.
 RETIRED_INPUT = "ring_controller_host_ledger_url"
@@ -254,8 +258,21 @@ class UnitFileTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(self.values(key), [value])
         self.assertEqual(
-            self.values("ReadWritePaths"), [role_vars()["ring_controller_host_state_dir"]]
+            self.values("ReadWritePaths"),
+            [
+                role_vars()["ring_controller_host_state_dir"],
+                role_vars()["ring_controller_host_hold_gauge_dir"],
+            ],
         )
+
+    def test_the_gauge_file_is_readable_by_node_exporter_under_the_units_umask(self) -> None:
+        # The sink writes the textfile gauge at 0644 and the unit's umask applies on top.
+        # node-exporter is another account, so group and other read must survive the mask.
+        # Without it the textfile collector drops the file and no hold alert can fire on ops1.
+        (umask,) = self.values("UMask")
+        mode = 0o644 & ~int(umask, 8) & 0o777
+        message = f"the gauge would be {mode:04o} under UMask={umask}, unreadable by node-exporter"
+        self.assertEqual(mode & 0o044, 0o044, message)
 
     def test_the_unit_does_not_set_a_private_network_because_the_lock_lives_there(self) -> None:
         # processLock.ts binds an abstract-namespace socket in the network namespace. A private

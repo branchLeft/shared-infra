@@ -1,9 +1,6 @@
 """Tests for the proof that the merge queue passed the commit a delivery would ship.
 
-The fixtures are shaped like the live answer of the runs call of ``ansible.yml``. The one
-green case is a completed, successful ``merge_group`` run on the exact commit, from the Ansible
-workflow, on a queue branch; every other case drops exactly one of those clauses, so a check
-that has gone blind to one clause fails its own test here and not in a review.
+See test_merge_group_proof.comments.md, block 1.
 """
 
 from __future__ import annotations

@@ -1,14 +1,6 @@
 """Check the caller of the gated apply, and the environment that gates it (ANS-17).
 
-``caller`` reads .github/workflows/ansible-delivery.yml and fails on anything that
-would let a pull request, a schedule or a manual run reach a host, float on a moved
-workflow, hand the call any secret but the twelve it names, pass a push playbook other than the
-one fixed here, add a job or a ``needs`` to the one call (the preparation is the reusable
-workflow's own first job, so the delivery waits for one runner before its checks, not three),
-share an approval with the Pulumi applies, or widen the token. ``environment``
-reads the answers of up to four read-only GitHub calls and fails unless the deployment environment
-is protected as the reusable workflow assumes, because that workflow cannot read the protection
-itself and a missing environment is created unprotected by the first run that names it.
+See check_delivery.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -33,11 +25,7 @@ REUSABLE = re.compile(
     r"branchLeft/github-workflows/\.github/workflows/ansible-gated-apply\.yml@v(\d+)\.(\d+)\.(\d+)",
     re.ASCII,
 )
-# The oldest release of the reusable workflows a caller may pin: the first that declares the
-# ssh_host_check_keys and ssh_host_apply_keys secrets (the ssh_push_hosts secret, the push-playbook
-# input, the jump secrets and the shard-timeout-minutes input came before it). A call that passes a
-# secret or an input the called workflow does not declare fails on GitHub, so a pin below this is a
-# broken delivery. The drift caller's test imports it: this is its one home.
+# See check_delivery.comments.md, block 2.
 MIN_RELEASE = (1, 0, 23)
 # The first release that declares the prepare-command input and starts the plan beside the lint and
 # the shards. The delivery call is held to it; the drift caller is not.
@@ -50,13 +38,7 @@ PUSH_PLAYBOOK = "ansible/playbooks/demo1.yml"
 # two lines as its full answer. The call passes them as the input, and the reusable workflow tests
 # them whenever the preparation names no fewer (it takes the preparation's list in their place).
 ROLE_DIRECTORIES = ["roles/*", "patterns/*"]
-# The one expression C4 reads in an environment name, and it reads this shape alone:
-#   ${{ needs.<job>.outputs.<name> == '<A>' && '<A>' || '<B>' }}
-# A and B are plain literals (an ASCII letter or digit first, then letters, digits, dot,
-# underscore or hyphen), and A is the same literal in the test and in the result, so the
-# value is A or B and nothing else. Used with fullmatch and in ASCII mode: another operator,
-# a branch that is not a literal, a third branch, another context (github, inputs, vars),
-# concatenation, a function call, a nested expression or any text around it does not match.
+# See check_delivery.comments.md, block 3.
 ENVIRONMENT_LITERAL = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 CHOSEN_ENVIRONMENT = re.compile(
     r"\$\{\{[ \t]+needs\.[A-Za-z_][A-Za-z0-9_-]*\.outputs\.[A-Za-z_][A-Za-z0-9_-]*"
@@ -132,13 +114,7 @@ INPUT_KEYS = frozenset(
         CONTINUE_INPUT,
     }
 )
-# The delivery skips its lint and Molecule re-run only when both are true: the preparation
-# (delivery_prepare.py, which the reusable workflow's discover job runs) found that no file
-# changed since the last tested delivery is read by any shard, and found a green merge queue run
-# of this exact commit (merge_group_proof.py). The queue runs the lint and the unit tests, so it
-# vouches for the lint; nothing needs the containers. The skip input is the boolean true and the
-# reusable workflow applies that rule itself; anything else the preparation says, a failure
-# included, re-runs the lint and the shards it selected, or all of them.
+# See check_delivery.comments.md, block 4.
 PREPARE_SCRIPT = "ansible/checks/delivery_prepare.py"
 # The check run the merge queue publishes for the gate: the name of the gate job of ansible.yml
 # (test_check_delivery.py reads it from there). The reusable workflow looks for it by this name.
@@ -269,8 +245,7 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
 def secret_findings(secrets: object) -> list[str]:
     """Check the call names its twelve secrets one by one.
 
-    The twelve are the keys, the per-host key maps, the push list, the jump pair and the second
-    hop's three.
+    See check_delivery.comments.md, block 5.
     """
     if secrets == "inherit":
         return [
@@ -342,9 +317,7 @@ def caller_findings(workflow: object, other_environments: frozenset[str]) -> lis
 def chosen_environments(expression: str) -> tuple[str, str] | None:
     """Return the two environments the one accepted expression names, else None.
 
-    The accepted expression is ``CHOSEN_ENVIRONMENT``: a job output picks between two literals.
-    Nothing else is read, so a caller that has to be sure which environment a job releases
-    treats None as unreadable.
+    See check_delivery.comments.md, block 6.
     """
     found = CHOSEN_ENVIRONMENT.fullmatch(expression)
     if found is None:
@@ -355,12 +328,7 @@ def chosen_environments(expression: str) -> tuple[str, str] | None:
 def environments_used(workflows: Path, skip: str) -> tuple[frozenset[str], list[str]]:
     """Return the environments every other workflow's jobs run in, and what could not be read.
 
-    A job names its environment as a job key or as ``with.environment`` of a call, as a string
-    or a mapping's ``name``. An expression cannot be read, so it is a finding, except the closed
-    shape of ``CHOSEN_ENVIRONMENT``, whose two literals are both judged (see the README).
-
-    Named limit: a remote reusable workflow (``uses: org/repo/...@tag``) may run in an
-    environment named inside it, and nothing here can see that.
+    See check_delivery.comments.md, block 7.
     """
     names: set[str] = set()
     findings: list[str] = []
@@ -411,8 +379,7 @@ def check_caller(root: Path) -> list[str]:
 def app_rule_present(protection_rules: object | None) -> bool:
     """Return True when the answer lists an enabled protection rule of the reviewer App.
 
-    Fails closed: None (the call was not made), an answer of another shape, a rule that is not
-    exactly enabled, or a rule of any other app is not the rule.
+    See check_delivery.comments.md, block 8.
     """
     listed = as_mapping(protection_rules)
     entries = listed.get("custom_deployment_protection_rules") if listed is not None else None
@@ -438,12 +405,7 @@ def environment_findings(
 ) -> list[str]:
     """Judge the answers of the environment, branch-policy, secret-list and protection-rule calls.
 
-    A missing environment answers with a body that has no name, and the same goes for a
-    branch-policy list of an environment with no branch policy, so a 404 is a finding and
-    not a pass. ``secrets`` is None when the caller could not list the secrets. The apply waits
-    when the environment has a required reviewers rule or an enabled custom protection rule of
-    the reviewer App; ``protection_rules`` is None when that call was not made, and then only
-    the reviewers rule counts.
+    See check_delivery.comments.md, block 9.
     """
     described = as_mapping(environment)
     if described is None or described.get("name") != name:

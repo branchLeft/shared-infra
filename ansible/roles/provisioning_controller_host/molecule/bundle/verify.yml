@@ -75,6 +75,53 @@
         quiet: true
       no_log: true
 
+    # --- The controller's two input files: the stack file is the role's public file, the secrets
+    # file holds the template and the one literal, and both are the account's and closed.
+    - name: Look at the two input files
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - '{{ scenario_stack_file }}'
+        - '{{ scenario_secrets_file }}'
+      register: provisioning_controller_host_v_inputs
+      no_log: true
+
+    - name: Require both to be regular files of the account, closed to everyone else
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.pw_name == scenario_account
+          - item.stat.mode == '0600'
+        quiet: true
+        fail_msg: An input file of the controller is missing, or is not the account's and closed.
+      loop: '{{ provisioning_controller_host_v_inputs.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Read the secrets file the way the controller does
+      ansible.builtin.slurp:
+        src: '{{ scenario_secrets_file }}'
+      register: provisioning_controller_host_v_secrets_read
+      no_log: true
+
+    - name: Parse the secrets file
+      ansible.builtin.set_fact:
+        provisioning_controller_host_v_secrets: '{{ provisioning_controller_host_v_secrets_read.content | b64decode | from_json }}'
+      no_log: true
+
+    - name: Require the template and the owner address, and no other literal
+      ansible.builtin.assert:
+        that:
+          - provisioning_controller_host_v_secrets.keys() | list | sort == ['literals', 'template']
+          - provisioning_controller_host_v_secrets.literals.keys() | list == ['demo-tenant']
+          - provisioning_controller_host_v_secrets.literals['demo-tenant'].keys() | list == ['GHOST_OWNER_EMAIL']
+          - provisioning_controller_host_v_secrets.literals['demo-tenant'].GHOST_OWNER_EMAIL == scenario_owner_email
+          - "'GHOST_DB_PASSWORD=' in provisioning_controller_host_v_secrets.template"
+        quiet: true
+        fail_msg: The controller's secrets file does not hold the template and the owner address alone.
+      no_log: true
+
     - name: Read the pinned host keys and the ssh client file
       ansible.builtin.slurp:
         src: '{{ item }}'

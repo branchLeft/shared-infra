@@ -1,9 +1,6 @@
 """The Test the checks step prints the slowest checks, so the step's time can be attributed.
 
-The steps run every test of ansible/checks through run_check_tests.py, and this test reads that
-runner. The request changes no result, so removing it would drop the timing in silence: this
-test fails then. The call is read by parsing the source, so a change that keeps the text but
-drops the argument from the call fails too.
+The runner call is read from source; dropping the timing argument fails this test.
 """
 
 from __future__ import annotations

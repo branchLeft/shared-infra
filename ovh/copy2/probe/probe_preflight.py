@@ -1,10 +1,5 @@
 """Reads the probe project's roles with the probe's own OVHcloud credential.
-
-`up` runs this before Pulumi touches anything. The OVH provider wraps a failed
-role read without its HTTP status, so a refused read would only say "calling
-Get". This module makes the same two calls the provider makes, token first and
-then `GET /cloud/project/<id>/role`, and reports the status in plain words.
-Nothing is created: it is a read. Offline tests pass a fake `Send`.
+See probe_preflight.comments.md, block 1. Nothing is created: it is a read.
 """
 
 from __future__ import annotations

@@ -1,8 +1,7 @@
 """List the shards of the Ansible workflow from the repository tree.
 
 Prints the job matrix as one line of JSON. Standard library only, because the
-discovery job installs nothing. See ansible/README.md for what a shard is.
-"""
+discovery job installs nothing. See ansible/README.md for what a shard is."""
 
 from __future__ import annotations
 
@@ -28,9 +27,7 @@ def directories(parent: Path) -> list[Path]:
 def scenarios_of(directory: Path) -> list[str]:
     """Return the scenarios a role or pattern is run with: ``default``, then every other one.
 
-    ``default`` is always listed, whether or not the directory has a ``molecule/``
-    directory: a role with no scenario still gets a shard, and the harness fails it at
-    ``scenario-limits``, so it cannot pass untested.
+    See list_shards.comments.md, block 1.
     """
     others = [
         entry.name
@@ -59,8 +56,7 @@ def shards(repo_root: Path) -> list[dict[str, str]]:
     """Return one shard per (directory, scenario) pair, then the fresh-role skeleton.
 
     Raises:
-        NothingToTestError: no role or pattern directory exists.
-    """
+        NothingToTestError: no role or pattern directory exists."""
     found: list[dict[str, str]] = []
     for group in GROUPS:
         for directory in directories(repo_root / "ansible" / group):

@@ -13,8 +13,8 @@ import sys
 def parse_min_version(spec: str) -> tuple[int, int]:
     """Parse 'MAJOR.MINOR' into a (major, minor) int tuple.
 
-    Raises ValueError on anything else -- including a patch component, which
-    this check never needs: nothing here compares below minor granularity.
+    Raises:
+        ValueError: on anything else, including a patch component: nothing compares below minor.
     """
     parts = spec.split(".")
     if len(parts) != 2:

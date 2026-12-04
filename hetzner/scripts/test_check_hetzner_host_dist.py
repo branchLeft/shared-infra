@@ -1,13 +1,8 @@
 #!/usr/bin/python3 -I
 """Unit tests for check-hetzner-host-dist.
 
-The fault this checker exists for is silent: a pull changes hetzner-host/*.ts,
-the compiled dist/ still holds the old program, and a preview plans against
-code nobody reads. So each test builds the stale layout and asserts the checker
-refuses it. A checker that has stopped refusing looks the same as a fresh build.
-
-No network. No subprocess.
-"""
+Each test builds a stale dist/ layout and asserts the checker refuses it: a checker that
+has stopped refusing looks the same as a fresh build. No network. No subprocess."""
 
 from __future__ import annotations
 

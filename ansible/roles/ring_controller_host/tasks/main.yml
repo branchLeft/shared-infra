@@ -40,6 +40,18 @@
     quiet: true
     fail_msg: ring_controller_host_bundle_url must be empty or an https URL with no user name, password, query or fragment.
 
+# The hold sink's App ids are digits or empty. Empty is inert: the sink cannot file, and the record
+# stays unfiled. A refusal names the input, never a value.
+- name: Refuse a hold sink App id that is not digits or empty
+  ansible.builtin.assert:
+    that:
+      - ring_controller_host_hold_app_id is string
+      - ring_controller_host_hold_app_id is match('^[0-9]*\Z')
+      - ring_controller_host_hold_installation_id is string
+      - ring_controller_host_hold_installation_id is match('^[0-9]*\Z')
+    quiet: true
+    fail_msg: ring_controller_host_hold_app_id and ring_controller_host_hold_installation_id must be empty or digits.
+
 # A digest names a bundle to run, and a bundle with nowhere to fetch it from cannot be run. The
 # missing input is named.
 - name: Refuse a bundle digest with no bundle URL
@@ -123,6 +135,18 @@
     owner: '{{ ring_controller_host_account }}'
     group: '{{ ring_controller_host_account }}'
     mode: '0700'
+  when: ring_controller_host_account_present
+
+# The hold gauge directory, read by node_exporter and written by the controller under the account. The
+# owner is the account, so the controller can write it; node_exporter's role makes it without an owner
+# and never changes that owner. Made only with the account, as the state directory is.
+- name: Make the hold gauge directory, owned by the service account so the controller can write it
+  ansible.builtin.file:
+    path: '{{ ring_controller_host_hold_gauge_dir }}'
+    state: directory
+    owner: '{{ ring_controller_host_account }}'
+    group: '{{ ring_controller_host_account }}'
+    mode: '0755'
   when: ring_controller_host_account_present
 
 # --- The record-signing key. One module makes it inside one process and never returns a private

@@ -1,24 +1,12 @@
 #!/usr/bin/env bash
-# Installs Docker CE from Docker's own apt repo (trixie's stable branch ships
-# no docker.io package, and the distro package lags upstream). Idempotent.
-#
-# Versions are deliberately unpinned. That is only defensible because
-# 10-harden-updates-fail2ban.sh adds Docker's origin to the
-# unattended-upgrades list -- without that, this repo is outside Debian's
-# security origins and the container runtime under every tenant would freeze
-# at whatever version first provisioning happened to install. Pin here only
-# alongside a mechanism that surfaces the pin falling behind.
+# Installs Docker CE from Docker's own apt repo. Idempotent.
+# Versions are unpinned: 10-harden-updates-fail2ban.sh enrols Docker's origin in unattended-upgrades. Pin only with an alarm for lag.
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
 
-# The keyring is re-fetched and compared on every run, before the
-# already-installed check below, and replaced when it differs. Gating it on
-# the file merely existing would mean a host where Docker is already running
-# can never have a rotated signing key repaired by re-running this script --
-# which is the one situation where re-running it is the obvious remedy, and
-# the one this script is pointed at when `apt-get update` starts failing
-# verification.
+# The keyring is re-fetched and compared on every run, before the already-installed check,
+# so a rotated signing key is repaired by re-running this script.
 KEYRING=/etc/apt/keyrings/docker.asc
 # Overridable so the tests point the keyring at a throwaway file and never
 # read or write the host's own copy.

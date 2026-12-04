@@ -10,6 +10,7 @@ input of every check and holds that none reaches its output.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -86,8 +87,15 @@ class TableTests(unittest.TestCase):
                     self.assertLessEqual(int(step.argv[step.argv.index("-n") + 1]), 500)
                     self.assertNotIn("-f", step.argv)
 
-    def test_the_inspect_format_never_reads_the_environment_or_a_mount(self) -> None:
-        for forbidden in (".Config.Env", ".Mounts", ".Config.Labels", ".HostConfig"):
+    def test_the_inspect_format_never_reads_the_environment_or_a_label(self) -> None:
+        for forbidden in (".Config.Env", ".Config.Labels", ".HostConfig"):
+            self.assertNotIn(forbidden, look.INSPECT_FORMAT)
+
+    def test_the_inspect_format_reads_only_the_name_and_destination_of_volume_mounts(self) -> None:
+        self.assertIn('{{if eq .Type "volume"}}', look.INSPECT_FORMAT)
+        self.assertIn("{{.Name}}", look.INSPECT_FORMAT)
+        self.assertIn("{{.Destination}}", look.INSPECT_FORMAT)
+        for forbidden in (".Source", ".Driver", ".Options", ".Labels", ".Env", ".Config"):
             self.assertNotIn(forbidden, look.INSPECT_FORMAT)
 
     def test_the_sudoers_grant_is_the_one_program_with_no_argument(self) -> None:
@@ -255,6 +263,92 @@ class SabotageTests(unittest.TestCase):
             client.read_inputs(env)
 
 
+DELIVERED_FILES = {
+    "/opt/branchleft/db/provision/bounded_snapshot.py": "sha256_db_bounded_snapshot",
+    "/opt/branchleft/db/provision/rewrite_media_links.py": "sha256_db_rewrite_media_links",
+    "/opt/branchleft/website/compose.yml": "sha256_website_compose",
+}
+# Paths a digest could be guessed back from, or that no delivery put there. Each must be refused.
+SECRET_DIGEST_PATHS = (
+    "/etc/branchleft/db.env",
+    "/etc/branchleft/secrets/restore-drill-primary-secret-access-key",
+    "/etc/branchleft/website.env",
+    "/opt/branchleft/db/provision/db.env",
+    "/opt/branchleft/db/provision/../../../etc/shadow",
+    "/opt/branchleft/db/provision/backup-token.py",
+    "/opt/branchleft/website/compose.yml/",
+    "/root/.ssh/id_ed25519",
+)
+
+
+class DeliveredFileDigestTests(unittest.TestCase):
+    """The digest of a delivered file lets an agent compare it with the file on `main`."""
+
+    def test_each_delivered_file_has_its_named_digest_field_in_both_checks(self) -> None:
+        for check in ("files-sha256", "delivery"):
+            with self.subTest(check):
+                text = look.run_check(check, hostile_runner, HostileFiles())
+                got = dict(allowed_lines(check, text))
+                for path, field in DELIVERED_FILES.items():
+                    self.assertIn(path, look.DIGEST_PATHS)
+                    self.assertEqual(got[field], DIGEST_A)
+
+    def test_a_delivered_file_that_is_absent_says_absent_and_a_path_is_never_printed(self) -> None:
+        class Files(look.Files):
+            def digest(self, path: str) -> look.Raw:
+                if path in DELIVERED_FILES:
+                    return look.Raw(0, ("absent",))
+                return look.Raw(0, (path,))
+
+        got = dict(
+            allowed_lines("files-sha256", look.run_check("files-sha256", hostile_runner, Files()))
+        )
+        for field in DELIVERED_FILES.values():
+            self.assertEqual(got[field], "absent")
+        self.assertEqual(got["sha256_pull_trigger"], "unreadable", "a path is not a digest")
+        self.assertNotIn("/", "".join(got.values()))
+
+    def test_every_digest_path_is_a_delivered_program_or_config_never_a_secret(self) -> None:
+        look.validate_table()
+        for path in look.DIGEST_PATHS:
+            with self.subTest(path):
+                look.assert_digest_path(path)
+
+    def test_without_the_guard_a_secret_path_is_digested_with_it_the_table_is_refused(self) -> None:
+        for path in SECRET_DIGEST_PATHS:
+            with self.subTest(path):
+                poisoned = {**look.DIGEST_FIELDS, path: "planted"}
+                recorder = Recorder()
+
+                class Files(look.Files):
+                    def __init__(self) -> None:
+                        self.read: list[str] = []
+
+                    def digest(self, step_path: str) -> look.Raw:
+                        self.read.append(step_path)
+                        return look.Raw(0, (DIGEST_A,))
+
+                red = Files()
+                with (
+                    mock.patch.object(look, "DIGEST_FIELDS", poisoned),
+                    mock.patch.object(look, "DIGEST_PATHS", tuple(poisoned)),
+                    mock.patch.object(look, "CHECKS", {"files-sha256": (look.Digest(path),)}),
+                    mock.patch.object(look, "assert_digest_path", lambda candidate: None),
+                ):
+                    # Red: the guard removed, the secret file is opened.
+                    look.run_check("files-sha256", recorder, red)
+                self.assertEqual(red.read, [path])
+                green = Files()
+                with (
+                    mock.patch.object(look, "DIGEST_FIELDS", poisoned),
+                    mock.patch.object(look, "DIGEST_PATHS", tuple(poisoned)),
+                    mock.patch.object(look, "CHECKS", {"files-sha256": (look.Digest(path),)}),
+                    self.assertRaises(look.NotReadOnly),
+                ):
+                    look.run_check("files-sha256", recorder, green)
+                self.assertEqual(green.read, [], "the secret file was never opened")
+
+
 def _journal_line(minute: int, ident: str, message: str) -> str:
     return f"2026-12-02T10:{minute:02d}:00+0000 ops1 {ident}[12]: {message}"
 
@@ -312,10 +406,26 @@ RUN_STOPPED = {
     "ran": [],
     "notApplicable": [],
     "skipped": ["z", "w"],
-    "stoppedAt": {"key": SECRET_PATH, "reason": "step-failed"},
+    "stoppedAt": {"key": f"{TENANT}/render-host-secrets", "reason": "step-failed"},
     "reportFailures": 2,
 }
+STEP_FAILED_OPEN = {
+    "type": "step-failed",
+    "key": f"{TENANT}/render-host-secrets",
+    "attempt": 3,
+    "reason": f"TrustedFileError: {SECRET_PATH} cannot be trusted: it cannot be opened.",
+}
+STEP_FAILED_OTHER = {
+    "type": "step-failed",
+    "key": SECRET_PATH,
+    "attempt": 1,
+    "reason": f"Error: {TENANT} {IP} {BLOB}",
+}
+STEP_RETRYING = {**STEP_FAILED_OPEN, "type": "step-retrying", "attempt": 1}
 CONTROLLER_MESSAGES = (
+    json.dumps(STEP_RETRYING),
+    json.dumps(STEP_FAILED_OPEN),
+    json.dumps(STEP_FAILED_OTHER),
     json.dumps(RUN_COMPLETE),
     json.dumps(RUN_STOPPED),
     json.dumps({"error": "RunConfigError", "message": f"{TENANT} {IP} {SECRET_PATH}"}),
@@ -400,6 +510,14 @@ class HostileFiles(look.Files):
         if path == look.PROGRAM_PATH:
             return look.Raw(0, (TENANT,))
         return look.Raw(0, (DIGEST_A,))
+
+    def document(self, path: str) -> look.Raw:
+        if path == look.DEMO_REGISTER_PATH:
+            demos = {"demos": [{"tenantId": TENANT, "address": IP, "demoId": LOGIN}]}
+            return look.Raw(0, ("0644 0 0", json.dumps(demos)))
+        requests = [{"state": "pending", "tenant_id": TENANT}, {"state": "approved"}]
+        requests.append({"state": "pending", "address": IP})
+        return look.Raw(0, ("0600 1000 1000", json.dumps({"requests": requests})))
 
     def names(self, directory: str) -> look.Raw:
         if directory.endswith("secrets"):
@@ -546,6 +664,30 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(got["containers_inspected"], "0")
         self.assertEqual(got["containers_skipped"], "1")
 
+    def test_container_volumes_print_the_name_and_destination_only(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1:3] == ("ps", "--format"):
+                return 0, f"{CONTAINER}\n"
+            return 0, f"{INSPECT_OUT} volume=ghost-data dest=/var/lib/ghost\n"
+
+        got = dict(allowed_lines("container-health", look.run_check("container-health", runner)))
+        self.assertEqual(got["container_1_volumes"], "1")
+        self.assertEqual(got["container_1_volume_1_name"], "ghost-data")
+        self.assertEqual(got["container_1_volume_1_dest"], "/var/lib/ghost")
+        self.assertEqual(got["containers_inspected"], "1")
+
+    def test_a_bind_mount_or_a_source_path_is_never_printed(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1:3] == ("ps", "--format"):
+                return 0, f"{CONTAINER}\n"
+            return 0, f"{INSPECT_OUT} bind source=/etc/secret dest=/mnt\n"
+
+        text = look.run_check("container-health", runner)
+        self.assertNotIn("/etc/secret", text)
+        got = dict(allowed_lines("container-health", text))
+        self.assertEqual(got["containers_inspected"], "0")
+        self.assertEqual(got["containers_skipped"], "1")
+
     def test_image_digests_give_digests_never_a_repository(self) -> None:
         got = self.fields("image-digests")
         self.assertEqual(got["images_listed"], "2")
@@ -555,8 +697,55 @@ class FieldTests(unittest.TestCase):
 
     def test_files_sha256_has_one_named_field_per_delivered_file(self) -> None:
         got = self.fields("files-sha256")
-        self.assertEqual(len(got), len(look.DIGEST_FIELDS))
+        digests = {name: value for name, value in got.items() if name.startswith("sha256_")}
+        self.assertEqual(len(digests), len(look.DIGEST_FIELDS))
         self.assertEqual(got["sha256_sudoers_ansible_ci"], DIGEST_A)
+        self.assertEqual(got["sha256_db_dump_nightly"], DIGEST_A)
+
+    def test_the_demo_register_gives_mode_owner_and_a_digest_of_each_id_never_the_id(self) -> None:
+        got = self.fields("files-sha256")
+        self.assertEqual(got["demo_register_status"], "ok")
+        self.assertEqual(got["demo_register_parse"], "ok")
+        self.assertEqual(got["demo_register_mode"], "0644")
+        self.assertEqual(got["demo_register_owner_uid"], "0")
+        self.assertEqual(got["demo_register_owner_gid"], "0")
+        self.assertEqual(got["demo_register_entries"], "1")
+        digest = hashlib.sha256(TENANT.encode()).hexdigest()
+        self.assertEqual(got["demo_register_1_tenant_sha256"], digest)
+
+    def test_the_pending_store_is_counts_by_state_and_nothing_else(self) -> None:
+        got = self.fields("files-sha256")
+        self.assertEqual(got["pending_store_status"], "ok")
+        self.assertEqual(got["pending_requests_total"], "3")
+        self.assertEqual(got["pending_requests_pending"], "2")
+        self.assertEqual(got["pending_requests_approved"], "1")
+        self.assertEqual(got["pending_requests_other"], "0")
+
+    def test_a_document_that_is_absent_or_unparsed_is_a_word_not_a_count(self) -> None:
+        class Absent(HostileFiles):
+            def document(self, path: str) -> look.Raw:
+                if path == look.DEMO_REGISTER_PATH:
+                    return look.Raw(1)
+                return look.Raw(0, ("0600 0 0", "not json"))
+
+        text = look.run_check("files-sha256", hostile_runner, Absent())
+        got = dict(allowed_lines("files-sha256", text))
+        self.assertEqual(got["demo_register_status"], "absent")
+        self.assertNotIn("demo_register_mode", got)
+        self.assertEqual(got["pending_store_parse"], "unreadable")
+        self.assertNotIn("pending_requests_total", got)
+        self.assertEqual(got["sha256_db_dump_nightly"], DIGEST_A)
+
+    def test_a_document_path_outside_the_list_is_refused_before_any_read(self) -> None:
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Document("/etc/shadow"))
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Document(look.DEMO_REGISTER_PATH + ".bak"))
+
+    def test_no_tenant_id_or_address_of_a_document_reaches_the_output(self) -> None:
+        text = look.run_check("files-sha256", hostile_runner, HostileFiles())
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
 
     def test_etc_branchleft_gives_counts_and_a_root_only_boolean(self) -> None:
         got = self.fields("etc-branchleft")
@@ -617,6 +806,32 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(got["controller_errors_run_config"], "1")
         self.assertEqual(got["controller_errors_other"], "1")
         self.assertEqual(got["journal_ssh_accepted"], "1")
+
+    def test_a_stopped_run_names_its_step_from_the_closed_list_and_nothing_else(self) -> None:
+        got = self.fields("controller-pass")
+        self.assertEqual(got["controller_run_1_stopped_step"], "none")
+        self.assertEqual(got["controller_run_2_stopped_step"], "render-host-secrets")
+
+    def test_a_stopped_key_that_is_not_a_known_step_is_other(self) -> None:
+        stopped = {**RUN_STOPPED, "stoppedAt": {"key": f"{TENANT}/{SECRET_FILE}", "reason": "x"}}
+        text = _journal_text("provisioning-controller.service", (json.dumps(stopped),))
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 0, text
+
+        got = dict(allowed_lines("controller-pass", look.run_check("controller-pass", runner)))
+        self.assertEqual(got["controller_run_1_stopped_step"], "other")
+        self.assertEqual(got["controller_run_1_stop_reason"], "none")
+
+    def test_the_failed_steps_are_counted_by_step_and_by_why_never_by_text(self) -> None:
+        got = self.fields("controller-pass")
+        # Two `step-failed` events; the `step-retrying` one is not counted.
+        self.assertEqual(got["controller_step_failed_render_host_secrets"], "1")
+        self.assertEqual(got["controller_step_failed_other"], "1")
+        self.assertEqual(got["controller_step_failed_create_database"], "0")
+        self.assertEqual(got["controller_step_failed_why_input_file_unopenable"], "1")
+        self.assertEqual(got["controller_step_failed_why_other"], "1")
+        self.assertEqual(got["controller_step_failed_why_no_database_credential"], "0")
 
     def test_the_entry_points_results_are_counted_by_verb_and_never_name_a_tenant(self) -> None:
         got = self.fields("controller-pass")
@@ -695,6 +910,21 @@ class RealFilesTests(unittest.TestCase):
             with mock.patch.dict(look.TAIL_PATHS, {str(path): 2}):
                 raw = look.Files().tail(str(path))
         self.assertEqual(raw, look.Raw(0, ("line7", "line8")))
+
+    def test_document_gives_mode_owner_and_text_and_a_link_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "doc.json"
+            path.write_text('{"demos": []}')
+            path.chmod(0o640)
+            raw = look.Files().document(str(path))
+            link = Path(scratch) / "link.json"
+            link.symlink_to(path)
+            linked = look.Files().document(str(link))
+        self.assertEqual(raw.code, 0)
+        self.assertEqual(raw.lines[0].split()[0], "0640")
+        self.assertEqual(raw.lines[1], '{"demos": []}')
+        self.assertEqual(linked, look.Raw(3))
+        self.assertEqual(look.Files().document(scratch + "/none.json"), look.Raw(1))
 
 
 class FieldSabotageTests(unittest.TestCase):

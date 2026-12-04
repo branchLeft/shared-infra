@@ -1,20 +1,6 @@
 #!/usr/bin/env python3
 """Pins who may reach the mailgun-shim's bulk-mail port in mail/firewall.ts.
-
-Port 8443 is the shim's TLS endpoint. Exactly two sources may reach it, each
-read from the stack that names it and never typed into this repository:
-
-- app1's own public IPv4, from the application hosts stack's `app1PublicIpv4`.
-  The blog's Ghost on app1 is the caller; app1 has its own public interface, so
-  it reaches mx1 from its own address, not through edge1's NAT.
-- edge1's public IPv4, from the estate stack's `edge1PublicIpv4`. edge1 runs
-  the blackbox probe of this port and certificate, and is the NAT of the
-  estate's private-only hosts (the ops1 collector).
-
-Anything else, a wildcard, an IPv6 source, a third address, or either binding
-read from the other host's stack, is refused. IPv6 is not allowed at all.
-Stdlib only, like the port parity test beside this file, whose rule parsing
-this one does not reuse so that neither test depends on the other's parser.
+See test_firewall_bulk_mail_source.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -55,10 +41,7 @@ def code_lines(text: str) -> str:
 
 def rules_for_port(text: str, port: str) -> list[list[str]]:
     """The `sourceIps` entries of every rule object whose port is `port`.
-
-    Raises:
-        AssertionError: a rule for the port has no `sourceIps: [...]` list,
-            which would be a rule this parser cannot judge."""
+    See test_firewall_bulk_mail_source.comments.md, block 2."""
     found: list[list[str]] = []
     for rule in RULE_OBJECT.findall(code_lines(text)):
         port_match = RULE_PORT.search(rule)
@@ -72,12 +55,8 @@ def rules_for_port(text: str, port: str) -> list[list[str]]:
 
 
 def binding_origin(text: str, binding: str) -> tuple[str, str]:
-    """The (stack, output) a `const <binding> = <ref>.requireOutput('<out>')...;`
-    reads, following the reference variable to the stack it names.
-
-    Raises:
-        AssertionError: the binding, its reference variable or its stack
-            reference is absent, so the origin cannot be judged."""
+    """The (stack, output) a `requireOutput` binding reads.
+    See test_firewall_bulk_mail_source.comments.md, block 3."""
     code = code_lines(text)
     stacks = dict(STACK_REFERENCE.findall(code))
     declared = re.search(rf"const {binding} = (\w+)\s*\.requireOutput\('([^']*)'\)", code)

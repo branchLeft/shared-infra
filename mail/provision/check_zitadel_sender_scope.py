@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Proves the sign-in service credential's sender scope on the live server:
-one SMTP session over STARTTLS, one sender it must accept, two it must refuse.
-No message body is ever sent (the session stops after RCPT and resets), so the
-check costs no sending reputation and delivers nothing.
-Mechanism: provision_zitadel_submission_credential.md.
+"""Proves the sign-in service credential's sender scope on the live server.
+See check_zitadel_sender_scope.comments.md, block 1.
 """
 from __future__ import annotations
 

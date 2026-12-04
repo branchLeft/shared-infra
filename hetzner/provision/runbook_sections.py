@@ -1,9 +1,6 @@
 """Find a section of a runbook by that section's own heading.
 
-A test that needs one section of a runbook must not define the section by the
-text of a neighbouring one. Splitting on the next section's heading means that
-renumbering or rewording the neighbour moves the slice, and the failure then
-names something the edit never touched.
+See runbook_sections.comments.md, block 1.
 """
 
 import pathlib

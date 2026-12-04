@@ -1,16 +1,6 @@
 """Tests for the Ansible path filter.
 
-The filter in .github/workflows/ansible.yml decides whether the Ansible lint job runs, and
-ci_select.py decides which shards run. A role test that reads a file outside ansible/ must
-run when that file changes, so every such path has to be inside what the filter watches. The
-scan that finds those paths is ci_select.reads_by_path, the one the shard choice uses, so the
-filter and the choice cannot disagree about what a role reads. These tests fail when a path
-a role reads is outside the filter.
-
-The lint job also runs checks that read the whole tree, not a named path: one lists every
-tracked file, two walk the checkout. A change to any file can break such a check, so when one
-exists the filter must cover every tracked file, which its ``.`` entry does. The scan that finds
-those checks reads the checks' own sources, so a new one is found with no list to edit.
+See test_ci_watched_paths.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -51,9 +41,7 @@ def parse_watched(workflow_text: str) -> list[str]:
 def uncovered(reads: set[str], watched: list[str]) -> list[str]:
     """Return the reads the filter does not name.
 
-    A read is named when the filter lists it exactly, lists a directory that holds it, or
-    lists files under it (a directory a verify step only reads the parts of). The ``.`` entry
-    names every path.
+    See test_ci_watched_paths.comments.md, block 2.
     """
     if WHOLE_TREE in watched:
         return []
@@ -102,8 +90,7 @@ def tracked_files(root: Path) -> set[str]:
 def lint_reads(root: Path) -> set[str]:
     """Return the paths the lint job's checks read: the whole tree, or the paths they name.
 
-    A check that enumerates the checkout reads every tracked file. Otherwise the paths outside
-    ansible/ that the checks' own text names are the reads.
+    See test_ci_watched_paths.comments.md, block 3.
     """
     sources = lint_sources(root)
     if whole_tree_readers(sources):

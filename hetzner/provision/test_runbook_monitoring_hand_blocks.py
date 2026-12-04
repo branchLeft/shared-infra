@@ -1,12 +1,6 @@
 """The runbook's interim hand blocks for the monitoring roles are named and checked.
 
-Each hand block that writes the secrets file, copies the stack or installs a drop-in
-carries `<!-- interim-hand-block: NAME -->` above its fence, and NAME is listed in
-INTERIM below. An unmarked fence, an unlisted or unfenced marker, or a listed name
-without a marker fails. The STALWART block is also run as bash against a temporary file.
-The SNDS rotation is not a hand block: it goes through the seeding tool into the host's
-inputs file, so the runbook's section 14 must hold no fence that writes the secrets file.
-The roles are the target; see ansible/roles/monitoring_stack/README.md.
+See test_runbook_monitoring_hand_blocks.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -45,9 +39,7 @@ HAND_WRITES = (
 
 def bash_fences(text: str) -> list[tuple[int, str, str | None]]:
     """Return (line, body, marker name or None) for each bash fence.
-
-    The marker is the name on the nearest non-blank line above the fence, when that line is a
-    marker.
+    The marker is the name on the nearest non-blank line above the fence, when that line is a marker.
     """
     lines = text.splitlines()
     found: list[tuple[int, str, str | None]] = []
@@ -111,9 +103,7 @@ def block_named(text: str, name: str) -> str:
 
 def remote_script(body: str) -> str:
     """Cut out the part of a replace block that runs on the host.
-
-    It is the text between the single quote that ends the ssh line and the single quote that
-    ends the last line of the script.
+    It is the text between the single quote that ends the ssh line and the single quote that ends the script's last line.
     """
     start = body.index("ssh ")
     start = body.index("'\n", start) + 2

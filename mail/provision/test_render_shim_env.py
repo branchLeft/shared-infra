@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for render_shim_env.py. The parsing, composition and
-token-provisioning functions are pure (or, for generate_drain_token, have
-their one impure call isolated to a single call site) and get full coverage
-with no network and minimal real filesystem state; write_env_file_atomic,
-append_credential_atomic and main() are exercised against a real temp
-directory since their entire job is a real filesystem write -- mocking that
-away would leave the atomicity and permission guarantees unverified.
+"""Unit tests for render_shim_env.py. See test_render_shim_env.comments.md, block 1.
 Run with: python3 -m unittest discover -s mail/provision -p 'test_*.py' -v
 """
 from __future__ import annotations
@@ -245,6 +239,14 @@ class ContractTableTests(unittest.TestCase):
         contract = contract_for_compose(compose_text, real_table())
         self.assertEqual(SMTP_LABEL, contract["secret_label"])
 
+    def test_a_name_tag_and_digest_pin_selects_the_same_contract(self):
+        text = (
+            "services:\n  mailgun-shim:\n    image: ghcr.io/branchleft/mailgun-shim:"
+            "ddaeb39a85fdb8dda6331ba5f49a4d75de30285b@sha256:"
+            "37c60999cd3bad612f5f1d4947ddf88716e138b17ddf9dd29a23964b88b7c21d\n"
+        )
+        self.assertEqual(SMTP_LABEL, contract_for_compose(text, real_table())["secret_label"])
+
     def test_a_malformed_table_is_refused(self):
         good = real_table()
         bad_tables = {
@@ -342,6 +344,28 @@ class WriteEnvFileAtomicTests(unittest.TestCase):
                 contents = f.read()
             self.assertEqual(contents, "PORT=8080\n")
             self.assertNotIn("STALE", contents)
+
+    def test_a_chmod_failure_leaves_the_target_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "env")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("OLD=kept\n")
+            os.chmod(path, 0o640)
+            with mock.patch("os.chmod", side_effect=OSError("chmod refused")):
+                with self.assertRaises(OSError):
+                    write_env_file_atomic(path, "PORT=8080\n")
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "OLD=kept\n")
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o640)
+            self.assertEqual(os.listdir(tmp), ["env"])
+
+    def test_the_temp_file_is_created_in_the_target_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "env")
+            real_mkstemp = tempfile.mkstemp
+            with mock.patch("tempfile.mkstemp", wraps=real_mkstemp) as spy:
+                write_env_file_atomic(path, "PORT=8080\n")
+            self.assertEqual(spy.call_args.kwargs.get("dir"), os.path.dirname(path))
 
     def test_no_leftover_temp_file_after_a_successful_write(self):
         with tempfile.TemporaryDirectory() as tmp:

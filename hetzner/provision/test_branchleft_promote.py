@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for branchleft_promote.
 
-The signature tests run the real ssh-keygen, because a stub that agrees with the
-code proves nothing about the signature format the controller will produce. The
-wrapper is never run here: its calls are recorded, and test_branchleft_promote_
-wrapper_contract.py drives the real wrapper.
+See test_branchleft_promote.comments.md, block 1.
 """
 
 from __future__ import annotations

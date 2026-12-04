@@ -62,7 +62,7 @@ def _evaluate(name: str, openssh: str | None, host: str | None = None) -> str:
     return str(templar.template(trust_as_template(VARS[name]))).strip()
 
 
-def _skip_reason(openssh: str | None, host: str | None = None) -> str:
+def _skip_reason(openssh: str | None, host: str | None = "edge1") -> str:
     return _evaluate("host_baseline_kex_skip_reason", openssh, host)
 
 
@@ -84,8 +84,14 @@ class WhichHostsGetThePin(unittest.TestCase):
     def test_another_named_host_gets_the_pin(self) -> None:
         self.assertEqual(_skip_reason("1:10.0p1-7", "edge1"), "")
 
-    def test_a_run_that_names_no_host_is_not_excluded(self) -> None:
-        self.assertEqual(_skip_reason("1:10.0p1-7", None), "")
+    def test_a_run_that_names_no_host_gets_no_pin(self) -> None:
+        # Fail closed: with no enrolled_host the mail host cannot be ruled out, so no pin.
+        for version in ("1:10.0p1-7", None):
+            with self.subTest(version=version):
+                self.assertIn("enrolled_host is not set", _skip_reason(version, None))
+
+    def test_an_empty_enrolled_host_gets_no_pin(self) -> None:
+        self.assertIn("enrolled_host is not set", _skip_reason("1:10.0p1-7", ""))
 
     def test_an_older_openssh_is_left_alone(self) -> None:
         for version in ("1:9.2p1-2+deb12u10", "1:9.8p1-1", "1:8.4p1-5"):

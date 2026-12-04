@@ -555,7 +555,7 @@ jobs:
       # The no-op gate's contract is checked by the shared action, which reads
       # only this workflow file, so this repo keeps no test of its own for it.
       - name: Check the no-op gate contract
-        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           workflow: .github/workflows/ci.yml
           pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply
@@ -836,6 +836,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       # Fail closed on every secret this job depends on, before any of them is
       # used: each produces its own opaque failure downstream (Pulumi reports
@@ -895,7 +897,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -991,6 +993,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1066,6 +1070,13 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_network == 'true'
+
+    # The plan reads the network stack credentials, so it has an environment of its
+    # own, as `mail-plan` and `dns-plan` do: no reviewer (a plan runs
+    # unattended after every merge) and deployments from `main` only. Until
+    # the environment holds a name, the job still reads the repository-level
+    # secret of that name.
+    environment: network-plan
 
     # See mail-plan: the apply job is skipped only when this is the string 'false'.
     outputs:
@@ -1158,6 +1169,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1205,7 +1218,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           working-directory: hetzner
@@ -1250,7 +1263,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -1368,6 +1381,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1411,7 +1426,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           working-directory: hetzner
@@ -1489,6 +1504,13 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_estate == 'true' &&
       !failure() && !cancelled()
+
+    # The plan reads the estate stack credentials, so it has an environment of its
+    # own, as `mail-plan` and `dns-plan` do: no reviewer (a plan runs
+    # unattended after every merge) and deployments from `main` only. Until
+    # the environment holds a name, the job still reads the repository-level
+    # secret of that name.
+    environment: estate-plan
 
     # See mail-plan: the apply job is skipped only when this is the string 'false'.
     outputs:
@@ -1579,6 +1601,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1623,7 +1647,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           working-directory: hetzner/estate
@@ -1664,7 +1688,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -1778,6 +1802,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |
@@ -1815,7 +1841,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@231e592397f4c94668c64646c14160d9d497bdde # v1.2.2
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           working-directory: hetzner/estate
@@ -1902,8 +1928,9 @@ jobs:
 
     # The token is the DNS Hetzner project's alone (id 16139783); dnsZone.ts
     # refuses any other project's. The state bucket credentials are the Hetzner
-    # backend's, shared with the sibling stacks, and stay at repository level
-    # (they open the state bucket; they cannot write a zone).
+    # backend's, shared with the sibling stacks, and are held by `dns-plan` and
+    # `production-dns` as well (they open the state bucket; they cannot write
+    # a zone).
     env:
       PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
       PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
@@ -1977,6 +2004,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |
@@ -2021,7 +2050,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -2123,6 +2152,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |
@@ -2216,6 +2247,13 @@ jobs:
       needs.changes.outputs.hetzner_tenants == 'true' &&
       !failure() && !cancelled()
 
+    # The plan reads the tenants stack credentials, so it has an environment of its
+    # own, as `mail-plan` and `dns-plan` do: no reviewer (a plan runs
+    # unattended after every merge) and deployments from `main` only. Until
+    # the environment holds a name, the job still reads the repository-level
+    # secret of that name.
+    environment: tenants-plan
+
     # See mail-plan: the apply job is skipped only when this is the string 'false'.
     outputs:
       has_changes: ${{ steps.noop.outputs.has_changes }}
@@ -2302,6 +2340,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |
@@ -2351,11 +2391,19 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@c6eb228a21574bbb754642a4aff70d1817f3e078 # v1.3.3
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
           working-directory: hetzner/tenants
+
+      # Prints the exact value the apply gate reads, so a skipped apply can be
+      # matched to what the plan wrote.
+      - name: Echo the value the apply gate reads
+        if: always()
+        env:
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+        run: echo "tenants plan has_changes=${HAS_CHANGES}"
 
       - name: Write the plan to the job summary
         if: always()
@@ -2456,6 +2504,8 @@ jobs:
 
       - name: Install Pulumi CLI
         uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |

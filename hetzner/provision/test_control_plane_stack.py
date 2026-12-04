@@ -124,10 +124,8 @@ def published_ports(block: list[str]) -> list[str]:
 
 def hba_wiring() -> tuple[str, str]:
     """How compose.yml wires the rules into the db container: (host source, container file).
-
-    The container file is the one `-c hba_file=` selects; the host source is the left side
-    of the single read-only mount whose container side is that file's directory. The one
-    home of this wiring: the real-server test reads it from here and restates nothing.
+    The container file is the one `-c hba_file=` selects; the host source is the single read-only mount whose
+    container side is its directory. This is the one home of the wiring; the real-server test reads it from here.
     """
     block = "\n".join(service_blocks(compose_text())["db"])
     selected = re.findall(r"'hba_file=(/[^']+)'", block)
@@ -154,13 +152,9 @@ def hba_rules() -> list[list[str]]:
     return rules
 
 
-# The portal's four logins, the ones the applications image's program creates
-# (ghost-platform portal/data/provision/manifest.ts): the tenant portal's, the
-# operator console's, the provisioner's and the migrator's. The provisioner is
-# connected to after provisioning commits, so it needs its rule as much as the other
-# two. The migrator is the login the full provision's step 5 and every migrate-only
-# run connect as, so it needs its rule too; it is not a superuser, and the file
-# admits it to the portal database alone.
+# The four portal logins (ghost-platform portal/data/provision/manifest.ts) each need a rule. The provisioner
+# connects after provisioning commits, and the migrator is what the full provision and migrate-only runs use.
+# The migrator is not a superuser; the file admits it to the portal database alone.
 PORTAL_LOGINS = {"portal_tenant_login", "portal_owner_login", "portal_provisioner_login", "portal_migrator_login"}
 
 # Every reference to the migrator's credential: the login's name and the names of the
@@ -374,9 +368,8 @@ class ControlPlaneStackTests(unittest.TestCase):
 
     def test_the_applications_trust_the_edge_as_their_one_proxy(self):
         """The compose gives each application its proxy list, and the list is the edge alone.
-
-        The applications read it from the container environment; the env file only fills
-        ${VAR} references, so a variable the compose does not name never reaches them.
+        The applications read it from the container environment; the env file only fills ${VAR} references,
+        so a variable the compose does not name never reaches them.
         """
         edge = EDGE_PRIVATE_IP_PATTERN.search(ADDRESS_PLAN.read_text(encoding="utf-8"))
         self.assertIsNotNone(edge, "addressPlan.ts no longer lists edge1 in HOST_IPS")
@@ -393,10 +386,8 @@ class ControlPlaneStackTests(unittest.TestCase):
 
     def test_the_portal_support_mail_goes_to_sales_through_mx1_as_its_own_login(self):
         """The rendered portal environment names the Professional enquiry recipient and the mx1 login.
-
-        The support mailer (ghost-platform supportConfig.ts) turns itself off when the sender and the
-        login differ, so both are pinned to the one sales@ account. The password is a file in a
-        directory the portal mounts; the environment never names a secret.
+        The support mailer turns itself off when the sender and login differ, so both are pinned to one sales@ account.
+        The password is a file in a directory the portal mounts; the environment never names a secret.
         """
         services = yaml.safe_load(compose_text())["services"]
         environment = {key: str(value) for key, value in services["portal"]["environment"].items()}

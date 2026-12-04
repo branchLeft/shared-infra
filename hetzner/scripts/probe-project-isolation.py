@@ -253,9 +253,7 @@ def render(result: Result, label: str) -> str:
 def detected_reach(result: Result, row: str, source: str) -> bool:
     """Whether the swapped row was caught reaching into the source's project.
 
-    Any FAIL is not enough: a probe whose cross-reach check is broken still
-    fails the swapped row on its missing own marker, and would pass as a
-    control while being unable to see the one thing it exists to see.
+    Any FAIL is not enough: a broken cross-reach check still fails on the missing own marker.
     """
     return any(
         cell.row == row

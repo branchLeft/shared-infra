@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# Installs the private-host-egress reconciler and the unit that reasserts it
-# at boot, then runs it once. Unlike nat-gateway.sh, this belongs in
-# run-all.sh: the reconciler it installs is a no-op on any host with a public
-# interface, so running it everywhere is safe, and every private-only host
-# needs it -- there is no single designated host the way there is for the
-# NAT gateway.
-#
-# Placed ahead of 10-harden-updates-fail2ban.sh on purpose: that script is
-# the first one in the set that needs apt, and apt is exactly what a
-# private-only host cannot reach until this has run.
-#
-# Idempotent: both installed files are compared byte-for-byte before being
-# replaced, and the reconciler it installs is itself idempotent.
+# Installs the host-egress reconciler and its boot unit, then runs it once. Called from run-all.sh
+# ahead of 10-harden-updates-fail2ban.sh: a private-only host cannot reach apt until this has run.
+# Idempotent: installed files are compared byte-for-byte before replacement.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +9,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RECONCILER=/usr/local/sbin/branchleft-host-egress
 UNIT=/etc/systemd/system/branchleft-host-egress.service
 TIMER=/etc/systemd/system/branchleft-host-egress.timer
+
+# Refuse to replace the Python reconciler. The egress_nat role installs
+# files/branchleft_host_egress.py at this path; running this script on such a host
+# would put the bash program back, and the next gated plan would report the
+# reconciler changed. A host the role applies to needs nothing from this script.
+if [[ -f "$RECONCILER" ]]; then
+    IFS= read -r first_line < "$RECONCILER" || true
+    if [[ "$first_line" == *python* ]]; then
+        echo "05-configure-host-egress: $RECONCILER is the Python program from the egress_nat role (ansible/roles/egress_nat); refusing to replace it with the bash one" >&2
+        exit 1
+    fi
+fi
 
 # Mode 0755 with root ownership is load-bearing rather than conventional:
 # systemd runs this file as root at every boot, so a group- or world-writable

@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for the NAT gateway reconciler, branchleft_nat.py in the egress_nat role.
 
-The suite was written for the bash program it replaced and is kept as its specification: every
-case runs the program as a subprocess, with the same fakes and the same expectations.
-
-The script writes forwarding rules on the host that terminates public traffic,
-so the return-path rule and the refusal on a private default route are
-asserted directly. Routing, netfilter and sysctl are faked on PATH; PATH omits
-/usr/sbin, where the real iptables and ip live, so the missing-iptables case
-is testable on any machine.
+See test_branchleft_nat.comments.md, block 1.
 """
 
 import os
@@ -39,8 +32,7 @@ for arg in "$@"; do
         addr) printf '%s\\n' "$FAKE_IP_ADDR"; exit 0 ;;
     esac
 done
-exit 0
-"""
+exit 0\n"""
 
 FAKE_IPTABLES = """#!/usr/bin/env bash
 args="$*"
@@ -53,8 +45,7 @@ case "$args" in
         exit "${FAKE_IPTABLES_CHECK_EXIT:-1}" ;;
     *" -I "*) exit "${FAKE_IPTABLES_INSERT_EXIT:-0}" ;;
 esac
-exit 0
-"""
+exit 0\n"""
 
 FAKE_SYSCTL = """#!/usr/bin/env bash
 case "$*" in
@@ -63,8 +54,7 @@ case "$*" in
         printf '%s\\n' "${FAKE_SYSCTL_FORWARDING:-0}"; exit 0 ;;
 esac
 printf '%s\\n' "$*" >> "$FAKE_SYSCTL_LOG"
-exit 0
-"""
+exit 0\n"""
 
 # `nft list table ip branchleft_edge_nat`: the edge_firewall role's table. FAKE_NFT_TABLE is what
 # it prints; a missing table exits 1 with nothing on stdout, as the real program does.
@@ -76,8 +66,7 @@ case "$*" in
         if [[ -z "${FAKE_NFT_TABLE:-}" ]]; then exit 1; fi
         printf '%s\\n' "$FAKE_NFT_TABLE"; exit 0 ;;
 esac
-exit 1
-"""
+exit 1\n"""
 
 # What the role's table prints when it holds the masquerade, and when it was loaded without one.
 ROLE_NAT_TABLE_LISTING = (
@@ -96,8 +85,7 @@ case "$*" in
         if [[ -n "${FAKE_SYSTEMCTL_HANG:-}" ]]; then exec sleep 40; fi
         exit "${FAKE_SYSTEMCTL_DOCKER_ACTIVE_EXIT:-1}" ;;
 esac
-exit 0
-"""
+exit 0\n"""
 
 # `ip -4 route show default` on a host whose default route leaves through the
 # public interface, and `ip -4 -o addr show scope global` on the same host.
@@ -246,11 +234,8 @@ class NatGatewayTests(unittest.TestCase):
         self.assertTrue(all("-I DOCKER-USER 1" in call for call in filtered))
 
     def test_refuses_when_docker_is_active_but_docker_user_is_absent(self):
-        # This is what Docker's nftables firewall backend looks like from
-        # here: the daemon is up, but it never created DOCKER-USER, because
-        # under nftables it is not iptables it enforces through at all.
-        # Falling back to FORWARD would write a rule Docker's own chains
-        # never consult and report success while doing it.
+        # Docker's nftables backend never creates DOCKER-USER and does not enforce through iptables at all.
+        # Falling back to FORWARD would write a rule Docker's chains never consult and still report success.
         result = self.run_script(docker_user=False, docker_active=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no DOCKER-USER chain", result.stderr)
@@ -381,11 +366,9 @@ class NatGatewayTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.sysctl_conf))
 
     def test_refuses_a_public_host_whose_default_route_leaves_the_private_nic(self):
-        # The discriminating case for the guard's scoping. This host *does*
-        # hold a public address, so a check of the weaker form -- "is there a
-        # public address anywhere on this host" -- would pass it and rebuild
-        # the routing loop. Publicness has to be a property of the interface
-        # the default route actually leaves through.
+        # The discriminating case for the guard's scoping: this host holds a public address, so a weaker check
+        # ("any public address on this host") would pass it and rebuild the routing loop. Publicness must be
+        # a property of the interface the default route leaves through.
         result = self.run_script(
             route="default via 10.20.1.1 dev enp7s0 proto dhcp metric 100",
             addresses="\n".join(
@@ -452,12 +435,10 @@ class NatGatewayTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(all("ens3" in call for call in self.inserted()))
 
-    # An address line the program cannot parse is ignored, never read as a permission. It is not
-    # refused outright, because at boot a refusal is the end of the matter: the rules live only in
-    # the kernel, branchleft-nat.service is a oneshot with no Restart=, so one garbled line beside
-    # a well-formed public uplink would leave edge1, the estate's only gateway, with no NAT until
-    # someone ran the unit by hand. The decision then rests on the well-formed lines alone, and
-    # the existing refusals still stop a host those lines do not qualify.
+    # An unparseable address line is ignored, never read as a permission. It is not a refusal, because at
+    # boot a refusal is final: the rules live only in the kernel and the oneshot has no Restart=, so one
+    # garbled line beside a well-formed uplink would leave edge1 with no NAT until someone ran it by hand.
+    # The decision rests on the well-formed lines; the existing refusals still stop unqualified hosts.
     MALFORMED_LINES = {
         "too few fields": "4: wg0",
         "no address field": "4: wg0    inet",
@@ -587,12 +568,9 @@ def _extract_gateway_check_patterns():
     return [(flag == " -E", pattern) for flag, pattern in matches]
 
 
-# The two DOCKER-USER lines are copied verbatim from a real `iptables -S`
-# capture taken against edge1 in its known-correct state. The POSTROUTING
-# line is not itself a capture, but it is not a free guess either: iptables
-# renders an insert's flags back in the order they were given, with no
-# reordering possible for a rule that carries only one flag of each kind --
-# which is exactly what `branchleft_nat.sh` passes for the masquerade rule.
+# The two DOCKER-USER lines are verbatim from a real `iptables -S` capture of edge1 in its known-correct state.
+# The POSTROUTING line is not a capture, but iptables renders an insert's flags in the order given, and
+# branchleft_nat.sh passes only one flag of each kind for the masquerade rule, so no reordering is possible.
 NAT_POSTROUTING_SNAPSHOT = "-A POSTROUTING -s 10.20.1.0/24 -o eth0 -j MASQUERADE\n"
 DOCKER_USER_SNAPSHOT = (
     "-A DOCKER-USER -d 10.20.1.0/24 -i eth0 -m conntrack "
@@ -602,12 +580,9 @@ DOCKER_USER_SNAPSHOT = (
 
 
 class RunbookGatewayCheckTests(unittest.TestCase):
-    """§3 of RUNBOOK-provision-host.md is pasted into an operator's shell
-    verbatim, so these run the same `grep` invocations against a real
-    `iptables -S` capture. The fake `iptables` above echoes back whatever
-    arguments it is given, so it cannot catch a pattern that only fails
-    against genuine kernel output -- which is what happened to the
-    conntrack-state check this class covers.
+    """RUNBOOK-provision-host.md section 3 is pasted into an operator shell verbatim, so these run the same
+    `grep` invocations against a real `iptables -S` capture. The fake `iptables` echoes its arguments and
+    cannot catch a pattern that fails only on genuine kernel output, as the conntrack-state check once did.
     """
 
     def setUp(self):
@@ -716,28 +691,20 @@ case "$*" in
         ;;
     "restart docker.service") exit 0 ;;
 esac
-exit 0
-"""
+exit 0\n"""
 
 FAKE_IPTABLES_SHOW = """#!/usr/bin/env bash
 case "$*" in
     "-t nat -S POSTROUTING") printf '%s' "$NAT_POSTROUTING_SHOW"; exit 0 ;;
     "-t filter -S DOCKER-USER") printf '%s' "$DOCKER_USER_SHOW"; exit 0 ;;
 esac
-exit 1
-"""
+exit 1\n"""
 
 
 class RunbookRestartCheckExecutionTests(unittest.TestCase):
-    """Runs the pasted restart-and-reverify block for real, against fakes,
-    rather than only checking it names the right commands. A block that
-    merely mentions `systemctl restart docker.service` would still print
-    success on a host where nothing re-ran the reconciler: Docker never
-    flushes DOCKER-USER on its own, and the masquerade rule lives in the
-    nat table Docker never touches, so the three rule checks alone pass
-    whether or not PartOf=docker.service actually fired. Both scenarios are
-    exercised here by controlling only what the fake `systemctl show`
-    reports for branchleft-nat.service's activation timestamp.
+    """Runs the pasted restart-and-reverify block for real, against fakes. The three rule checks alone pass
+    even when PartOf=docker.service never fires, since Docker does not flush DOCKER-USER or the nat table.
+    Only the unchanged activation timestamp, which the fake `systemctl show` reports, proves the reconciler ran.
     """
 
     def setUp(self):
@@ -786,11 +753,8 @@ class RunbookRestartCheckExecutionTests(unittest.TestCase):
         self.assertIn("gateway survives a docker restart", result.stdout)
 
     def test_fails_when_the_reconciler_never_restarted(self):
-        # The scenario the review round demonstrated: PartOf=docker.service
-        # missing or broken, docker restarts, and DOCKER-USER and the
-        # masquerade rule survive on their own -- so the three rule checks
-        # would still pass. Only the unchanged timestamp catches it, and it
-        # has to abort before those checks get a chance to print success.
+        # The review round showed the case: PartOf=docker.service broken, docker restarts, and the rules survive.
+        # The three rule checks would still pass, so only the unchanged timestamp catches it; abort before them.
         same_timestamp = "Thu 2026-08-20 09:00:00 UTC"
         result = self.run_block(same_timestamp, same_timestamp)
         self.assertNotEqual(result.returncode, 0)
@@ -823,12 +787,9 @@ def _extract_scp_commands():
 
 
 class RunbookScpCommandTests(unittest.TestCase):
-    """RUNBOOK-provision-host.md's `scp` commands copy hetzner/provision/
-    onto a host that may already carry a copy from an earlier run, and scp's
-    own semantics make the exact command shape the whole difference between
-    refreshing that copy in place and nesting a stale one under it. A test
-    process cannot exercise real scp/SFTP semantics without a real sshd, so
-    this asserts the command shape itself rather than the copy behaviour.
+    """RUNBOOK-provision-host.md's `scp` commands copy hetzner/provision/ onto a host that may carry an earlier
+    copy; scp's exact command shape decides between refreshing it in place and nesting a stale copy under it.
+    A test cannot exercise real scp/SFTP semantics without sshd, so this asserts the command shape instead.
     """
 
     def test_every_scp_site_copies_provision_dot_to_a_slash_free_destination(self):
@@ -877,12 +838,9 @@ PYCACHE_CLEANUP = (
 
 
 def _scp_sites_with_following_context():
-    """Pair each provisioning `scp` line with the text between it and the
-    closing ``` of its code fence -- the same technique
-    `rsync_commands_with_following_context` uses in
-    test_runbook_rsync_commands.py, reused here because `scp` carries no
-    exclude flag either, so a `__pycache__/` this workstation's own test
-    runs left under `hetzner/provision/` travels in the same copy."""
+    """Pair each provisioning `scp` line with the text up to the closing ``` of its fence, as
+    `rsync_commands_with_following_context` does in test_runbook_rsync_commands.py. scp has no exclude flag,
+    so a __pycache__/ left by local test runs travels in the same copy."""
     with open(RUNBOOK, encoding="utf-8") as handle:
         lines = handle.readlines()
     sites = []
@@ -900,13 +858,9 @@ def _scp_sites_with_following_context():
 
 
 class RunbookPycacheCleanupTests(unittest.TestCase):
-    """CPython recompiles a `.pyc` on a source size/mtime mismatch rather
-    than trusting a foreign one, so a workstation-built `__pycache__/`
-    reaching a host is hygiene, not a live defect -- but nothing available
-    to CI can observe whether one reaches a host, so the cleanup command's
-    presence and position after every `scp -r hetzner/provision/.` site is
-    the only thing a test can pin, the same reasoning `RunbookScpCommandTests`
-    already applies to the `scp` lines themselves.
+    """CPython recompiles a .pyc on a source mismatch, so a workstation __pycache__/ reaching a host is hygiene,
+    not a live defect. Nothing in CI can see whether one reaches a host, so only the cleanup command's presence
+    and position after each `scp -r hetzner/provision/.` site can be pinned, as RunbookScpCommandTests does.
     """
 
     def test_every_scp_site_is_followed_by_the_pycache_cleanup(self):

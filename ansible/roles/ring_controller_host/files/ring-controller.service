@@ -34,7 +34,10 @@ ExecStart=/opt/branchleft/ring-controller/current/bin/ring-controller
 # slowest step is one tenant's bump (60 minutes, plus its abort save and a hold) or a bake pass over
 # a full ring with reverts (67 minutes); the controller's own test holds this number above that.
 TimeoutStartSec=5400
-UMask=0077
+# 0022, not 0077: the controller writes the hold gauge (ring_controller_holds.prom) at 0644, and node-exporter,
+# another account, reads it through the textfile collector. The state directory stays 0700, so the hold
+# records and the promotion log stay closed to everyone but the service account.
+UMask=0022
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -43,4 +46,6 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+# The state directory, then the gauge directory the hold sink writes its textfile to (node_exporter reads it).
 ReadWritePaths=/var/lib/branchleft/ring-controller
+ReadWritePaths=/var/lib/branchleft/ring-controller-exporter

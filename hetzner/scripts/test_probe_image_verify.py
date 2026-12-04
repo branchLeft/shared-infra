@@ -1,7 +1,6 @@
-"""Tests for probe-image-verify against the real wrapper code and a model of the host's verifier.
+"""Tests for probe-image-verify against the real wrapper code and a host verifier model.
 
-A check that cannot fail is not a check, so SabotageTests runs the probe against hosts whose
-verifier is broken in each way that matters and expects red.
+A check that cannot fail is no check: SabotageTests runs broken verifiers and expects red.
 """
 
 from __future__ import annotations

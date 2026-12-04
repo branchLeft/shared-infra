@@ -1,11 +1,6 @@
 """The whole-directory type check of ansible/patterns, run the way the workflow's tests run it.
 
-mypy reads its configuration from the directory it is started in, so the check names the
-typed_module pattern's pyproject.toml with --config-file: that file holds the exclude for
-the symbolic link in molecule/, which would otherwise register the same module twice. The
-first test runs the check over the shipped tree and must pass. The second copies the tree,
-seeds a second file with the module's name, and must fail with mypy's named error, so the
-gate cannot pass in silence.
+See test_patterns_typecheck.comments.md, block 1.
 """
 
 from __future__ import annotations

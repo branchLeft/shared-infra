@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Provisions the sign-in service's (Zitadel's) submission credential: an
-account `noreply@publicpress.co.uk` with no password of its own and one app
-password that can authenticate and submit mail, and nothing else. It can send
-as that one address and no other.
-Mechanism, refusals and failure modes: provision_zitadel_submission_credential.md.
+"""Provisions the sign-in service's submission credential (one send-only address).
+See provision_zitadel_submission_credential.comments.md, block 1.
 """
 from __future__ import annotations
 
@@ -75,11 +72,8 @@ def _normalise(text: Any) -> str:
 
 
 def check_must_match_sender(current: Any, address: str) -> None:
-    """Refused unless the exact-address rule applies to `address`. It does when
-    the expression's fallback is the shipped `true` and no branch names this
-    address: another account's branch (the collector's) is none of this
-    script's business, but a branch for this account, or a fallback of
-    `false`, would let it send as anyone."""
+    """Refused unless the exact-address rule applies to `address`.
+    See provision_zitadel_submission_credential.comments.md, block 2."""
     if current is None:
         return
     if not isinstance(current, dict):

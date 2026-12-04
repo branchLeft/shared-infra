@@ -52,8 +52,8 @@ OWN_ENVIRONMENT_APPLIES = {
 DNS_APPLY = "hetzner-dns-apply"
 DNS_PLAN = "hetzner-dns-plan"
 # The tenants stack's pair. Its apply is in the literal `production`, never
-# routed to `production-free`, and its plan has no environment (it reads its
-# credentials from repository secrets, as the estate plan does).
+# routed to `production-free`, and its plan is in the literal `tenants-plan`
+# (main only, no reviewer), which holds the plan's credentials.
 TENANTS_APPLY = "hetzner-tenants-apply"
 TENANTS_PLAN = "hetzner-tenants-plan"
 TENANTS_SECRETS = (
@@ -67,8 +67,14 @@ TENANTS_SALT_SECRET = "PULUMI_SALT_HETZNER_TENANTS"
 SALT_STEP = "Restore the stack's encryption salt"
 SALT_FROM_STATE = "pulumi stack export --stack production"
 # The plan jobs that read their credentials from an environment of their own:
-# main-only, no reviewer (issue #2195 for mail; the DNS plan mirrors it).
-PLAN_ENVIRONMENTS = {"mail-plan": "mail-plan", DNS_PLAN: "dns-plan"}
+# main-only, no reviewer (issue #2195 for mail; every other plan mirrors it).
+PLAN_ENVIRONMENTS = {
+    "mail-plan": "mail-plan",
+    DNS_PLAN: "dns-plan",
+    "hetzner-network-plan": "network-plan",
+    "hetzner-estate-plan": "estate-plan",
+    TENANTS_PLAN: "tenants-plan",
+}
 # The three secrets that can write the DNS zone. They live in `dns-plan` and
 # `production-dns`, so only these two jobs may name them.
 DNS_SECRETS = ("HCLOUD_TOKEN_DNS", "PULUMI_PASSPHRASE_HETZNER_DNS", "PULUMI_SALT_HETZNER_DNS")
@@ -121,11 +127,7 @@ def workflow_text() -> str:
     return CI_YML.read_text(encoding="utf-8")
 
 
-# Check jobs that once stood in ci.yml and now stand in a file of their own,
-# with ci.yml's triggers. Nothing in ci.yml `needs` them. The gate tests that
-# are about every check job read ci.yml and these files as one list of jobs
-# (ci_jobs_text); the plan and apply jobs, and the `changes` job they read,
-# stay in ci.yml and are read from it alone (workflow_text).
+# See test_ci_apply_environments.comments.md, block 1.
 SPLIT_OUT_WORKFLOWS = ("ci-config-validate.yml",)
 CHECK_WORKFLOWS = ("ci.yml", *SPLIT_OUT_WORKFLOWS)
 
@@ -263,9 +265,10 @@ class StructureTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertEqual(environment_of(job_block(self.text, job)), expected)
 
-    def test_only_the_five_applies_and_the_mail_and_dns_plans_declare_an_environment(self):
+    def test_only_the_five_applies_and_the_five_plans_declare_an_environment(self):
         # mail-plan has its own environment since #2195 (no reviewer, main only);
-        # the DNS plan mirrors it with `dns-plan`.
+        # every other plan mirrors it: `dns-plan`, `network-plan`, `estate-plan`,
+        # `tenants-plan`.
         declared = re.findall(r"^    environment: (.+?)[ \t]*$", self.text, re.M)
         self.assertEqual(
             sorted(declared), sorted([*APPLY_JOBS.values(), *PLAN_ENVIRONMENTS.values()])
@@ -275,9 +278,29 @@ class StructureTests(unittest.TestCase):
         for job, expected in PLAN_ENVIRONMENTS.items():
             with self.subTest(job=job):
                 self.assertEqual(environment_of(job_block(self.text, job)), expected)
-        for job in (*ROUTED_PLAN_JOBS, TENANTS_PLAN):
-            with self.subTest(job=job):
-                self.assertIsNone(environment_of(job_block(self.text, job)))
+
+    def test_each_plan_environment_is_held_by_its_own_plan_job_alone(self):
+        for job, expected in PLAN_ENVIRONMENTS.items():
+            with self.subTest(environment=expected):
+                self.assertEqual(self.text.count(f"    environment: {expected}\n"), 1)
+                holders = [
+                    j for j in all_jobs(self.text) if environment_of(job_block(self.text, j)) == expected
+                ]
+                self.assertEqual(holders, [job])
+
+    def test_the_tenants_dispatch_workflows_use_the_tenants_plan_environment(self):
+        # `plan` in tenants-preview and `inspect` in tenants-state-rewrap read the
+        # tenants plan's credentials (the state bucket's key for the inspect), so
+        # they share its environment; their applies stay in `production`.
+        for name, job, expected in (
+            ("tenants-preview.yml", "plan", "tenants-plan"),
+            ("tenants-preview.yml", "apply", "production"),
+            ("tenants-state-rewrap.yml", "inspect", "tenants-plan"),
+            ("tenants-state-rewrap.yml", "rewrap", "production"),
+        ):
+            with self.subTest(workflow=name, job=job):
+                text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+                self.assertEqual(environment_of(job_block(text, job)), expected)
 
     def test_dns_plan_is_the_only_job_in_dns_plan(self):
         self.assertEqual(
@@ -677,12 +700,7 @@ class CancelStepStructureTests(unittest.TestCase):
             )
 
     def test_workflow_concurrency_is_keyed_per_run_and_cancels_only_pull_requests(self):
-        # A run paused for approval counts as in progress. A workflow-level
-        # group that push runs share would queue a newer apply behind it, and
-        # a cancel on a non-PR run would cancel an apply that had started. The
-        # rule lives in one place, the parsed checker in
-        # test_workflow_concurrency.py, and this calls it on ci.yml: no second
-        # copy of the rule, so no two pins that can disagree.
+        # See test_ci_apply_environments.comments.md, block 2.
         self.assertEqual(concurrency_rules.violations("ci.yml", self.text), [])
 
 
@@ -1089,11 +1107,10 @@ PLAN_OF_ROUTED_APPLY = {
 
 
 def resolve_environment(expression: str, outputs: dict[str, str]) -> str:
-    """Evaluate a routed `environment:` value the way GitHub does, for the one
-    shape the workflow uses: `A == 'production-free' && 'production-free' ||
-    'production'`, where A is the plan job's `apply_environment` output (an
-    output that was never set is the empty string). Any other shape raises, so
-    a rewrite of the expression cannot slip past the replay."""
+    """Evaluate a routed `environment:` value the way GitHub does.
+
+    See test_ci_apply_environments.comments.md, block 3.
+    """
     match = re.fullmatch(
         r"\$\{\{ needs\.([A-Za-z0-9_-]+)\.outputs\.apply_environment == 'production-free' "
         r"&& 'production-free' \|\| 'production' \}\}",
@@ -1410,27 +1427,12 @@ class RouteReplayTests(unittest.TestCase):
         self.assertEqual(resolve_environment(expression, {}), "production")
 
 
-# ---------------------------------------------------------------------------
-# The DNS apply's own environment, and the lint that keeps it that way.
-#
-# GitHub approves per environment per run: an approval given for the network
-# apply releases every job waiting in the same environment of that run. A DNS
-# apply in `production` would therefore be released by an approval the owner
-# gave for a network change. `production-dns` is the DNS apply's alone, and
-# its gate accepts a required-reviewer rule only, never the reviewer App's
-# custom rule that `production` and `production-free` also accept.
-# ---------------------------------------------------------------------------
+# See test_ci_apply_environments.comments.md, block 4.
 
 ROUTED_ENVIRONMENT_NAMES = {"production", "production-free"}
 ENVIRONMENT_NAME = re.compile(r"production(?:-[a-z]+)?")
 
-# What each apply's gate step may contain, per job:
-#   environment  the literal environment the gate reads, or None when the job
-#                is routed and the gate reads ${APPLY_ENVIRONMENT}
-#   custom_rule  whether the gate may read the reviewer App's custom rule
-#   bare_eq_ok   whether a numeric `-eq` on an unsanitised count is tolerated
-# The mail gate's bare `-eq` is grandfathered here and filed as tech debt; it
-# is not tolerated anywhere else.
+# See test_ci_apply_environments.comments.md, block 5.
 GATE_ALLOWANCES = {
     "mail-apply": {"environment": "production-mail", "custom_rule": False, "bare_eq_ok": True},
     DNS_APPLY: {"environment": "production-dns", "custom_rule": False, "bare_eq_ok": False},
@@ -1521,11 +1523,10 @@ def environment_isolation_violations(text: str) -> list[str]:
 
 
 def plan_environment_violations(text: str) -> list[str]:
-    """The DNS plan reads the zone-writing secrets from `dns-plan` (main only,
-    no reviewer, as `mail-plan`), so: `dns-plan` is the literal environment of
-    the DNS plan alone; the plan starts on a push to main only, which is what
-    keeps the main-only policy from ever meeting a branch; the plan is never in
-    the apply's environment; and no other job names the DNS secrets."""
+    """The DNS plan's environment and secrets, as the workflow must set them.
+
+    See test_ci_apply_environments.comments.md, block 6.
+    """
     found = []
     own = environment_of(job_block(text, DNS_PLAN))
     if own != "dns-plan":
@@ -1899,15 +1900,7 @@ class SplitOutWorkflowTests(unittest.TestCase):
         self.assertEqual(sorted(keys), sorted(set(keys)))
 
 
-# ---------------------------------------------------------------------------
-# The tenants stack's plan and apply, and the lint that keeps them gated.
-#
-# The tenants apply runs in the literal `production`, so the owner reads every
-# tenants plan: it is never routed to `production-free`, which the reviewer App
-# answers alone. It waits behind the estate apply because the tenants program
-# reads the estate stack's outputs. Nothing but these two jobs may hold the
-# tenants project's token, passphrase or salt.
-# ---------------------------------------------------------------------------
+# See test_ci_apply_environments.comments.md, block 7.
 
 # Every job the tenants plan must wait on: the network pair, because a failed
 # network plan leaves both estate jobs skipped, and the estate pair, because the
@@ -1949,8 +1942,11 @@ def tenants_violations(text: str) -> list[str]:
     own = environment_of(apply)
     if own != "production":
         found.append(f"{TENANTS_APPLY}: the environment must be the literal production, not {own!r}")
-    if environment_of(plan) is not None:
-        found.append(f"{TENANTS_PLAN}: the plan must have no environment of its own")
+    plan_own = environment_of(plan)
+    if plan_own != "tenants-plan":
+        found.append(
+            f"{TENANTS_PLAN}: the environment must be the literal tenants-plan, not {plan_own!r}"
+        )
     for name, block in ((TENANTS_PLAN, plan), (TENANTS_APPLY, apply)):
         for word in ("production-free", "apply_environment", "APPLY_ENVIRONMENT", "spend-gate"):
             if word in block:
@@ -2344,6 +2340,12 @@ class TenantsSabotageTests(unittest.TestCase):
             ),
             "(25) the tenants plan restores the salt from nowhere": self.mutate(
                 text, TENANTS_PLAN, SALT_FROM_STATE, "printf ''"
+            ),
+            "(26) the tenants plan names no environment": self.mutate(
+                text, TENANTS_PLAN, "    environment: tenants-plan\n", ""
+            ),
+            "(27) the tenants plan is moved into the apply's environment": self.mutate(
+                text, TENANTS_PLAN, "    environment: tenants-plan\n", "    environment: production\n"
             ),
         }
 

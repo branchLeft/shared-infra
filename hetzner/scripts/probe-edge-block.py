@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 """Send one known-bad request to the public edge and report blocked or allowed.
 
-Read-only: a single GET, no redirects followed, no body. It proves nothing about
-config on a host; it reports what the public edge answers today. One request
-only, because a second distinct rule hit within 60 seconds can ban the address.
-
-Exit codes: 0 blocked (403), 1 allowed (2xx), 2 anything else or no answer.
-"""
+Read-only: one GET, no redirects, no body. One request only: a second distinct
+rule hit within 60 seconds can ban the address. Exit: 0 blocked (403), 1 allowed (2xx), 2 other or no answer."""
 
 from __future__ import annotations
 

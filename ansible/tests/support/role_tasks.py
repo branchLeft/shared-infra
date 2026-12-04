@@ -30,6 +30,5 @@ def all_task_lines(tasks_file: Path) -> list[tuple[str, list[str]]]:
     """Return (name, body lines) for every task at any depth, in file order.
 
     A task inside a block or an always section is found too. A block's own body ends
-    at its first inner task, so its inner tasks are listed after it, not inside it.
-    """
+    at its first inner task, so its inner tasks are listed after it, not inside it."""
     return _split(tasks_file, NESTED_TASK_LINE)

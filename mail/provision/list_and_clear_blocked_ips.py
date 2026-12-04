@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
-"""Lists IPs that Stalwart's built-in scan-ban has blocked, and clears them on request; reasoning is in list_and_clear_blocked_ips.md.
-Usage:
-    python3 list_and_clear_blocked_ips.py                    # list only
-    python3 list_and_clear_blocked_ips.py --list-only         # same, explicit
-    python3 list_and_clear_blocked_ips.py --ip 1.2.3.4        # clear one IP
-    python3 list_and_clear_blocked_ips.py --ip 1.2.3.4 --ip 5.6.7.8
-    python3 list_and_clear_blocked_ips.py --reason portScanning   # clear every entry with that reason
-    python3 list_and_clear_blocked_ips.py --reason portScanning --ip 1.2.3.4   # union of both selectors
-    python3 list_and_clear_blocked_ips.py --all               # clear every blocked IP
+"""Lists and clears IPs blocked by Stalwart's built-in scan-ban.
+See list_and_clear_blocked_ips.comments.md, block 1.
 """
 from __future__ import annotations
 
@@ -31,14 +24,8 @@ CREDENTIALS_PATH = os.environ.get(
 def select_ids_to_clear(
     blocked: list[dict[str, Any]], ips: list[str], reasons: list[str], clear_all: bool
 ) -> list[str]:
-    """Pure selection logic: which blocked-entry ids to destroy, given the
-    live blocked list and the caller's --ip/--reason/--all choice. Raises
-    ValueError if the request is ambiguous or unsafe rather than guessing --
-    no all-clear without `clear_all` explicitly set, no silent no-op for an
-    --ip that isn't actually blocked, and no silent no-op when a selection
-    matches nothing overall (a caller mistake -- e.g. a typo'd reason --
-    worth surfacing, not swallowing). --ip and --reason are a union: both
-    selectors may be used together, each contributing whatever it matches.
+    """Pure selection logic: which blocked-entry ids to destroy, or ValueError.
+    See list_and_clear_blocked_ips.comments.md, block 2.
     """
     if clear_all and (ips or reasons):
         raise ValueError("pass --all or --ip/--reason, not both")
@@ -168,10 +155,8 @@ def describe_cause(exc: Exception) -> str:
 
 
 def describe_failure(exc: Exception) -> str:
-    """One line for a failure of main(), by what it says about the server:
-    an HTTP error status (it answered), no answer at all (a restart is the
-    likely cause), or anything else an OSError can be (a local file or
-    binary, never blamed on the server).
+    """One line for a failure of main(), classified by what it says about the server.
+    See list_and_clear_blocked_ips.comments.md, block 3.
     """
     if isinstance(exc, urllib.error.HTTPError):
         line = (

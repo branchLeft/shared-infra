@@ -1,21 +1,7 @@
 #!/usr/bin/env python3
 """Runs the unit tests of every Ansible role that ships a tests/unit directory.
 
-Usage: run_role_unit_tests.py <ansible-dir>
-  PYTHON  the interpreter that runs the tests (the pinned tool venv in CI).
-
-Discovery is a directory listing, so a new role is picked up with no edit here. The run
-fails when no role has a tests/unit directory, when a tests/unit is not a directory or holds
-no test_*.py, when a suite runs zero tests or its unittest summary is missing or not the one
-result line after the last Ran line, when any suite fails, and when a suite skips or
-expected-fails a test: a role suite is a control, so a skipped test is a control that does
-not run. Each suite runs from its role's directory with files/ and library/ on PYTHONPATH,
-because the roles' tests import from both.
-
-The roles run side by side, one worker each, so the step takes as long as its slowest role
-rather than the sum of all of them. Each role writes its own log, and the logs are printed in
-role order once every role has finished, so the output reads the same as a serial run. A role's
-verdict is its own.
+See run_role_unit_tests.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -118,8 +104,7 @@ def summarise(name: str, status: int, output: str) -> tuple[bool, str]:
 def run_role(unit: Path, python: str) -> tuple[bool, str]:
     """Runs one role's unit suites; returns whether the role failed, and its log.
 
-    The log is returned and not printed, so roles can run side by side and the caller prints
-    the logs in role order.
+    The log is returned, not printed, so the caller can print the logs in role order.
     """
     role = unit.parent.parent
     name = role.name

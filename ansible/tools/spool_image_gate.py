@@ -1,9 +1,8 @@
 """Stop a bootstrap that would start the mail spool with no image on the host.
 
-`ref` prints the digest-pinned image the host would run: the one in the host's pin file when
-that file exists, else the one the vendored Compose file names. `check` reads the output of
-`docker image inspect REF` on stdin and prints `gate=pass` or `gate=STOP reason=CODE`. It
-reads and prints nothing else. Standard library only. See ansible/tools/README.md."""
+`ref` prints the digest-pinned image; `check` reads `docker image inspect` output on stdin and
+prints the gate verdict.
+Nothing else is read or printed. See ansible/tools/README.md."""
 
 from __future__ import annotations
 

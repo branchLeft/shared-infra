@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Choose the environment a Hetzner apply job runs in.
+"""Choose the apply job's environment: `production-free` only when every input is exactly good.
 
-Prints `production-free` only when every input is exactly the good value;
-anything missing or odd picks `production`. Rule: decide().
-A non-zero exit writes nothing, and the workflow reads that as `production`.
-Narrative and reasons: scripts/choose-apply-environment.md.
+Anything else, or a non-zero exit (no output), is `production`.
 """
 
 import argparse
@@ -16,10 +13,7 @@ OWNER_ENVIRONMENT = "production"
 
 
 def decide(spend_verdict, preview_outcome, delete_guard_outcome, free_environment_ready):
-    """Return (environment, reason). Only exact strings count as good.
-
-    The reason is fixed text: no input is ever copied into it, so a hostile
-    value cannot add a line to the output file.
+    """Return (environment, reason). Only exact strings count; the reason is never input text.
     """
     if preview_outcome != "success":
         return OWNER_ENVIRONMENT, "the preview did not succeed, so the plan is not read as free"

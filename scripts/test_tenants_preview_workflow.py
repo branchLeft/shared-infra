@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Pin tests for .github/workflows/tenants-preview.yml, read as parsed YAML.
 
-The workflow is the manual way to plan and apply the tenants stack. These tests hold that
-it starts only by `workflow_dispatch`, that neither job can run off main, that the apply
-waits in `production` behind the ungated-environment check, and that every step is the
-step ci.yml's own tenants jobs run.
+See test_tenants_preview_workflow.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -111,8 +108,9 @@ class ApplyGateTests(unittest.TestCase):
     def test_the_apply_waits_in_the_literal_production_environment(self) -> None:
         self.assertEqual(self.apply["environment"], "production")
 
-    def test_the_plan_names_no_environment(self) -> None:
-        self.assertNotIn("environment", job(PREVIEW, "plan"))
+    def test_the_plan_is_in_the_tenants_plan_environment(self) -> None:
+        # Main only, no reviewer: the same environment as hetzner-tenants-plan in ci.yml.
+        self.assertEqual(job(PREVIEW, "plan")["environment"], "tenants-plan")
 
     def test_the_apply_shares_the_tenants_group_and_never_cancels(self) -> None:
         self.assertEqual(self.apply["concurrency"], {"group": GROUP, "cancel-in-progress": False})
