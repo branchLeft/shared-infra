@@ -307,6 +307,33 @@ class RuleTest(unittest.TestCase):
         self.assertIn("Before=storage-gateway.service", text)
         self.assertNotIn("ExecStop=", text)
 
+    def test_every_call_of_the_rule_program_in_the_tasks_names_all_three_required_arguments(
+        self,
+    ) -> None:
+        """A check call without `--self-address` exits 2 and fails the run on a host."""
+        dest = "{{ storage_gateway_rule_program_dest }}"
+        calls = []
+        for task in tasks("_listener_rule.yml"):
+            command = task.get("ansible.builtin.command")
+            if isinstance(command, dict) and command["argv"][0] == dest:
+                calls.append((str(task["name"]), [str(word) for word in command["argv"]]))
+        self.assertEqual(len(calls), 2, calls)
+        for name, argv in calls:
+            with self.subTest(name):
+                self.assertEqual(
+                    argv,
+                    [
+                        dest,
+                        "--allow-source",
+                        "{{ storage_gateway_client_address }}",
+                        "--self-address",
+                        "{{ storage_gateway_private_address }}",
+                        "--port",
+                        "{{ storage_gateway_port }}",
+                        "--check",
+                    ],
+                )
+
     def test_the_client_is_the_app_host_and_is_not_the_gateway_host(self) -> None:
         plan = ADDRESS_PLAN_TS.read_text(encoding="utf-8")
         client = re.search(r"TENANTS_HOST_IPS = \{[^}]*appT1: '([0-9.]+)'", plan)

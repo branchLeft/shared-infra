@@ -77,6 +77,8 @@
       - '{{ storage_gateway_rule_program_dest }}'
       - --allow-source
       - '{{ storage_gateway_client_address }}'
+      - --self-address
+      - '{{ storage_gateway_private_address }}'
       - --port
       - '{{ storage_gateway_port }}'
       - --check
@@ -141,6 +143,8 @@
       - '{{ storage_gateway_rule_program_dest }}'
       - --allow-source
       - '{{ storage_gateway_client_address }}'
+      - --self-address
+      - '{{ storage_gateway_private_address }}'
       - --port
       - '{{ storage_gateway_port }}'
       - --check
