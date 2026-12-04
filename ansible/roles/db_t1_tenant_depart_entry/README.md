@@ -49,6 +49,9 @@ The program refuses, and changes and prints nothing:
 - a name that has an account at any host other than the application host (reason
   `foreign-account`; exit 3). Onboarding makes the account for that one host only, so an account
   elsewhere was not made by it and is not this program's to drop;
+- a database of that name with no account at the application host (reason `orphan-database`;
+  exit 3). The drop removes the database before the account, so a departure that stops half way
+  leaves the account, and a retry removes it; a database without one did not come from a departure;
 - a request made while another is running (`busy`; exit 4), and one made when the database
   container is not found, a statement fails, or the tenant is still there after the drop
   (`no-database`, `sql-failed`, `still-present`; exit 5).

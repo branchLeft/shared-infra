@@ -502,9 +502,12 @@ class FailureTests(HostTestCase):
         self.assertEqual(status, entry.EXIT_FAILED)
         self.assertEqual(err.getvalue(), "failed: program-missing\n")
 
-    def test_the_detail_of_a_failed_step_is_cut_short(self) -> None:
-        outcome = entry.Outcome(1, "", "x" * 5000)
-        self.assertEqual(len(entry.detail_of(outcome)), entry.DETAIL_LIMIT)
+    def test_a_failed_step_never_relays_the_program_output_it_got_back(self) -> None:
+        self.host.fail_on.add("stop")
+        result = request(self.host, f"depart {SLUG}")
+        self.assertEqual(result.status, entry.EXIT_FAILED)
+        self.assertNotIn("systemctl stop failed", result.err)
+        self.assertNotIn("systemctl", result.err)
 
 
 class RefusalTests(HostTestCase):

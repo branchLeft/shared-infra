@@ -18,8 +18,9 @@ container's environment, and no statement carries a secret.
 
 Standard error carries one line, `branchleft-tenant-db-depart-entry: <outcome> reason=<code>`.
 Exit status: 0 served, 2 refused request, 3 an account of that name that onboarding did not make,
-4 busy, 5 the database could not be reached, a statement failed or the tenant was still there
-afterwards. The role's README holds the full reasoning.
+or a database of that name with no account, 4 busy, 5 the database could not be reached, a
+statement failed or the tenant was still there afterwards. The role's README holds the full
+reasoning.
 """
 
 from __future__ import annotations
@@ -177,9 +178,10 @@ def drop_statements(database: str) -> str:
     """The statements that remove the account (and with it its grant) and the database."""
     account = f"'{database}'@'{TENANT_USER_HOST}'"
     # `database` is built from a validated tenant name.
+    # The database goes first: a stop after it leaves the account, which a retry removes.
     return (
-        f"DROP USER IF EXISTS {account};\n"
         f"DROP DATABASE IF EXISTS `{database}`;\n"
+        f"DROP USER IF EXISTS {account};\n"
         "FLUSH PRIVILEGES;\n"
     )
 
@@ -299,13 +301,18 @@ def drop_tenant_database(tenant_name: str, *, run: Runner = run_command) -> Serv
 
     Raises:
         RefusalError: the container is not found, the name has an account the onboarding did not
-            make, a statement failed, or the tenant was still there afterwards.
+            make, the name has a database and no account, a statement failed, or the tenant was
+            still there afterwards.
     """
     database = database_name(tenant_name)
     container = find_container(run)
     before = read_counts(run, container, database)
     if before.foreign_accounts:
         raise RefusalError("foreign-account", EXIT_FOREIGN)
+    # The statements drop the database before the account, so a departure that stops half way
+    # leaves the account and a retry removes it. A database with no account did not come from one.
+    if before.accounts == 0 and before.databases:
+        raise RefusalError("orphan-database", EXIT_FOREIGN)
     if before.accounts == 0 and before.databases == 0:
         return Served((f"database={database}", "result=absent"))
     run_sql(run, container, drop_statements(database))

@@ -232,7 +232,7 @@ class KeyLineTests(unittest.TestCase):
         self.assertEqual(
             self.line(),
             'restrict,from="192.0.2.10,198.51.100.0/24",'
-            'command="sudo /usr/local/sbin/branchleft-tenant-depart-entry --from-ssh" '
+            'command="/usr/bin/sudo /usr/local/sbin/branchleft-tenant-depart-entry --from-ssh" '
             f"{KEY}\n",
         )
 
@@ -257,7 +257,7 @@ class KeyLineTests(unittest.TestCase):
         self,
     ) -> None:
         program = var(f"{PREFIX}program")
-        self.assertIn(f'command="sudo {program} --from-ssh"', self.line())
+        self.assertIn(f'command="/usr/bin/sudo {program} --from-ssh"', self.line())
         copied = as_dict(task("Install the departure program")["ansible.builtin.copy"])
         self.assertEqual(copied["dest"], "{{ tenant_depart_entry_program }}")
         self.assertIn(f"NOPASSWD: {program} --from-ssh", template("sudoers.j2"))
