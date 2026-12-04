@@ -52,6 +52,15 @@ edge_firewall_bridge_tcp_ports:
   - 6060
   - 9091
 
+# TCP ports of the tenant metrics tunnel: tenant_scrape_tunnel binds them on edge1's private address
+# (10.20.1.10, one per tenant node_exporter: dbt1, appt1, edget). Prometheus on the monitoring
+# stack's bridge scrapes them, so they are accepted from br-* only. No Compose file publishes them,
+# so they are kept out of edge_firewall_bridge_tcp_ports, which the flows test holds to the Compose files.
+edge_firewall_tunnel_tcp_ports:
+  - 19100
+  - 19101
+  - 19102
+
 # Published ports that reach their container by DNAT alone and need no input rule. Empty today.
 # A port listed here must be published by a Compose file (the flows test fails otherwise).
 edge_firewall_dnat_only_tcp_ports: []
