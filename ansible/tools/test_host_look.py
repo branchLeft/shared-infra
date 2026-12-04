@@ -86,8 +86,15 @@ class TableTests(unittest.TestCase):
                     self.assertLessEqual(int(step.argv[step.argv.index("-n") + 1]), 500)
                     self.assertNotIn("-f", step.argv)
 
-    def test_the_inspect_format_never_reads_the_environment_or_a_mount(self) -> None:
-        for forbidden in (".Config.Env", ".Mounts", ".Config.Labels", ".HostConfig"):
+    def test_the_inspect_format_never_reads_the_environment_or_a_label(self) -> None:
+        for forbidden in (".Config.Env", ".Config.Labels", ".HostConfig"):
+            self.assertNotIn(forbidden, look.INSPECT_FORMAT)
+
+    def test_the_inspect_format_reads_only_the_name_and_destination_of_volume_mounts(self) -> None:
+        self.assertIn('{{if eq .Type "volume"}}', look.INSPECT_FORMAT)
+        self.assertIn("{{.Name}}", look.INSPECT_FORMAT)
+        self.assertIn("{{.Destination}}", look.INSPECT_FORMAT)
+        for forbidden in (".Source", ".Driver", ".Options", ".Labels", ".Env", ".Config"):
             self.assertNotIn(forbidden, look.INSPECT_FORMAT)
 
     def test_the_sudoers_grant_is_the_one_program_with_no_argument(self) -> None:
@@ -645,6 +652,30 @@ class FieldTests(unittest.TestCase):
             return 0, f"/{CONTAINER} image={IMAGE} {INSPECT_OUT}\n"
 
         got = dict(allowed_lines("container-health", look.run_check("container-health", runner)))
+        self.assertEqual(got["containers_inspected"], "0")
+        self.assertEqual(got["containers_skipped"], "1")
+
+    def test_container_volumes_print_the_name_and_destination_only(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1:3] == ("ps", "--format"):
+                return 0, f"{CONTAINER}\n"
+            return 0, f"{INSPECT_OUT} volume=ghost-data dest=/var/lib/ghost\n"
+
+        got = dict(allowed_lines("container-health", look.run_check("container-health", runner)))
+        self.assertEqual(got["container_1_volumes"], "1")
+        self.assertEqual(got["container_1_volume_1_name"], "ghost-data")
+        self.assertEqual(got["container_1_volume_1_dest"], "/var/lib/ghost")
+        self.assertEqual(got["containers_inspected"], "1")
+
+    def test_a_bind_mount_or_a_source_path_is_never_printed(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[1:3] == ("ps", "--format"):
+                return 0, f"{CONTAINER}\n"
+            return 0, f"{INSPECT_OUT} bind source=/etc/secret dest=/mnt\n"
+
+        text = look.run_check("container-health", runner)
+        self.assertNotIn("/etc/secret", text)
+        got = dict(allowed_lines("container-health", text))
         self.assertEqual(got["containers_inspected"], "0")
         self.assertEqual(got["containers_skipped"], "1")
 
