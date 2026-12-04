@@ -43,12 +43,15 @@ const at = (text: string, needle: string): number => {
 
 /** The cache's nginx configuration as the Compose file holds it, with Compose's `$$` undone. */
 function nginxConfig(): string {
-  const start = at(compose, '    content: |\n') + '    content: |\n'.length;
-  const end = compose.indexOf('\nvolumes:', start);
+  const start =
+    at(compose, "        cat > /tmp/nginx.conf <<'CONF'\n") +
+    "        cat > /tmp/nginx.conf <<'CONF'\n".length;
+  const end = compose.indexOf('\n        CONF\n', start);
+  expect(end, 'the config heredoc closes').toBeGreaterThan(start);
   return compose
     .slice(start, end)
     .split('\n')
-    .map((line) => line.replace(/^ {6}/, ''))
+    .map((line) => line.replace(/^ {8}/, ''))
     .join('\n')
     .replaceAll('$$', '$');
 }
@@ -281,8 +284,9 @@ describe('the media cache in the tenant Compose file', () => {
     expect(compose).toMatch(
       /image: docker\.io\/nginxinc\/nginx-unprivileged:[\d.]+-alpine@sha256:[0-9a-f]{64}/
     );
-    const cacheService = compose.slice(at(compose, '  media-cache:\n'), at(compose, '\nconfigs:'));
+    const cacheService = compose.slice(at(compose, '  media-cache:\n'), at(compose, '\nvolumes:'));
     expect(cacheService).not.toContain('ports:');
+    expect(cacheService).not.toContain('configs:');
   });
 
   it('gives Caddy the host’s media directory read-only and nothing else writable of it', () => {
