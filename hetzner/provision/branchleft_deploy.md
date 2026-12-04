@@ -319,11 +319,13 @@ a service, because a volume of that type runs an image no `image:` key names.
 The `${IMAGE}` wiring text check on `compose.yml` itself (`resolves_image_from_env`)
 is unchanged and still runs first.
 
-**Sidecars and the exemption list.** Four sidecars run beside a pin in the committed
-stacks. Three are third-party, and each is named for its own stack in
+**Sidecars and the exemption list.** Five sidecars run beside a pin in the committed
+stacks. Four are third-party, and each is named for its own stack in
 `UNATTESTED_STACK_IMAGES` because no workflow here signs it:
-`docker.io/crowdsecurity/crowdsec` (edge), and `docker.io/library/postgres` and
-`ghcr.io/zitadel/zitadel` (control-plane). The fourth, the `db` stack's exporter, is
+`docker.io/crowdsecurity/crowdsec` (edge), `docker.io/nginxinc/nginx-unprivileged` (edge:
+the tenant edge's media cache in `hetzner/edge-t/stack`, which the wrapper deploys under
+the same stack name; the estate's edge stack does not run it), and
+`docker.io/library/postgres` and `ghcr.io/zitadel/zitadel` (control-plane). The fifth, the `db` stack's exporter, is
 `ghcr.io/branchleft/mysqld-exporter`: it is in `ATTESTED_IMAGES`, signed by
 ghost-platform's `mysqld-exporter-image.yml`, and verified like any registered
 sidecar. The tests render every committed stack and prove it verifies with the shipped

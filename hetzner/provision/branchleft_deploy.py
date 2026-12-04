@@ -84,8 +84,16 @@ ATTESTED_IMAGES: dict[str, str] = {
 # Keyed by stack so one stack's exemption opens no other. Each entry is a gap. See branchleft_deploy.md.
 UNATTESTED_STACK_IMAGES: dict[str, frozenset[str]] = {
     "publicpress-website": frozenset({"ghcr.io/branchleft/publicpress-website"}),
-    # The CrowdSec sidecar beside the edge image: third-party, and nothing here builds it.
-    "edge": frozenset({"ghcr.io/branchleft/edge-caddy", "docker.io/crowdsecurity/crowdsec"}),
+    # The CrowdSec sidecar beside the edge image: third-party, and nothing here builds it. The tenant
+    # edge's stack (hetzner/edge-t/stack) also runs the third-party nginx media cache beside the same
+    # image, so it is named too. The estate's stack runs neither nginx nor any image this list adds.
+    "edge": frozenset(
+        {
+            "ghcr.io/branchleft/edge-caddy",
+            "docker.io/crowdsecurity/crowdsec",
+            "docker.io/nginxinc/nginx-unprivileged",
+        }
+    ),
     "db": frozenset({"mysql"}),
     # The control-plane stack's database and identity provider are third-party sidecars beside its
     # registered portal-apps image. No workflow here signs either.

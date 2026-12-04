@@ -1206,7 +1206,11 @@ class AttestationTests(unittest.TestCase):
             {
                 "publicpress-website": frozenset({"ghcr.io/branchleft/publicpress-website"}),
                 "edge": frozenset(
-                    {"ghcr.io/branchleft/edge-caddy", "docker.io/crowdsecurity/crowdsec"}
+                    {
+                        "ghcr.io/branchleft/edge-caddy",
+                        "docker.io/crowdsecurity/crowdsec",
+                        "docker.io/nginxinc/nginx-unprivileged",
+                    }
                 ),
                 "db": frozenset({"mysql"}),
                 "control-plane": frozenset(
@@ -2541,6 +2545,9 @@ COMMITTED_STACKS = {
     "db": "ansible/roles/db1_stack/templates/compose.yml.j2",
 }
 
+# The tenant edge's Compose file: the wrapper deploys it as the stack `edge` too.
+TENANT_EDGE_COMPOSE = "hetzner/edge-t/stack/compose.yml"
+
 # Stacks whose Compose file has no `${IMAGE}`: the wrapper refuses to deploy them, so
 # no sidecar of theirs reaches it.
 NOT_DEPLOYED_BY_THE_WRAPPER = {
@@ -2635,6 +2642,36 @@ class CommittedStackTests(unittest.TestCase):
                             stack, directory, EDGE_PIN, run=FakeRun([0] * 4), render=self.render
                         )
                 self.assertTrue(any(name in str(raised.exception) for name in names))
+
+    def test_the_tenant_edge_stack_verifies_under_the_edge_stack_name(self):
+        """hetzner/edge-t/stack is deployed as `edge`; its nginx media cache is named for that stack."""
+        directory = self.stack_directory(TENANT_EDGE_COMPOSE)
+        _pin_seen, literals = bd.model_images(self.render(directory), EDGE_PIN)
+        self.assertEqual(
+            {bd.attested_name(reference) for _service, reference in literals},
+            {"docker.io/crowdsecurity/crowdsec", "docker.io/nginxinc/nginx-unprivileged"},
+        )
+        bd.verify_compose_images(
+            "edge", directory, EDGE_PIN, run=FakeRun([0] * 4), render=self.render
+        )
+
+    def test_the_tenant_edge_media_cache_is_refused_without_its_exemption(self):
+        directory = self.stack_directory(TENANT_EDGE_COMPOSE)
+        trimmed = {
+            key: listed - {"docker.io/nginxinc/nginx-unprivileged"}
+            for key, listed in bd.UNATTESTED_STACK_IMAGES.items()
+        }
+        with mock.patch.dict(bd.UNATTESTED_STACK_IMAGES, trimmed):
+            with self.assertRaises(bd.DeployError) as raised:
+                bd.verify_compose_images(
+                    "edge", directory, EDGE_PIN, run=FakeRun([0] * 4), render=self.render
+                )
+        self.assertIn("nginx-unprivileged", str(raised.exception))
+
+    def test_the_nginx_exemption_opens_no_other_stack(self):
+        for stack, names in bd.UNATTESTED_STACK_IMAGES.items():
+            with self.subTest(stack=stack):
+                self.assertEqual("docker.io/nginxinc/nginx-unprivileged" in names, stack == "edge")
 
     def test_the_stacks_the_wrapper_cannot_deploy_have_no_image_pin(self):
         for stack, relative in NOT_DEPLOYED_BY_THE_WRAPPER.items():
