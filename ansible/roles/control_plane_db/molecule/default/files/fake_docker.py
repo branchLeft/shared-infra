@@ -64,7 +64,7 @@ PG_START: dict[str, object] = {
 }
 PRINCIPALS_ADDED = [
     "pre-check passed: no difference from the manifest but the absent principals",
-    "created portal_provisioner, portal_prospect",
+    "created portal_provisioner, portal_prospect, portal_documents_reader",
     "granted what the manifest gives the created principals on what exists",
     "post-check passed: the server matches the manifest",
     "no password held for the created logins: they were not smoke-tested",
@@ -74,6 +74,7 @@ PRINCIPALS_ADDED = [
 GIVABLE = {
     "PORTAL_PROVISIONER_PASSWORD_FILE": "portal_provisioner_login",
     "PORTAL_PROSPECT_PASSWORD_FILE": "portal_prospect_login",
+    "PORTAL_DOCUMENTS_READER_PASSWORD_FILE": "portal_documents_reader_login",
 }
 PRINCIPALS_NONE = ["no principal is absent", "portal principals complete"]
 PROVISION_LINES = [
