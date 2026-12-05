@@ -425,6 +425,15 @@ Which check shows which field, with no new check name (the workflow's menu is un
 | `etc-branchleft`           | `run_branchleft_*`: the slot wrapper's lock directory as a listing, with `run_branchleft_files_not_private` (lock files that are not root-owned and closed to group and others). `counter_volume_*`, `counter_file_*` and `run_branchleft_dir_*`: kind, mode, owner uid and group gid of the website's counter volume directory and its counter file (app1) and of the lock directory, by `lstat`; the file is never opened. |
 | `listeners`                | `default_route_v4_*` and `default_route_v6_count`: how many default routes the kernel holds and the kind of each IPv4 gateway (`onlink`, `private`, `public`, `loopback`, `link-local`, `other`) and its metric; `resolver_nameservers_*`: the resolver file's nameservers counted by kind of address. No address is printed.                                                                                                |
 
+**`ssh-effective`** is a check of its own (it is in the workflow's menu). It runs `sshd -T` and
+`sshd -V`, each as the one exact argument list and nothing else (no `-f`, no `-C`, no path, user or
+address), and prints `openssh_major` and `openssh_minor` (the version), `kexalgorithms` (the key
+exchange the daemon resolves across every drop-in, as names from the closed list `KEX_NAMES`, any other
+name printed as `other`), `kexalgorithms_lines`, `kex_count`, `kex_other`, `kex_post_quantum_first` (a
+hybrid is first) and `kex_curve25519_offered` (a client without a hybrid can still connect). Nothing
+else that `sshd -T` prints (a key path, a user, an address, a banner) is printed. The exit code of
+either command is printed only when it is not 0.
+
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
 and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,

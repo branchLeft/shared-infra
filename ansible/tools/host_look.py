@@ -494,6 +494,13 @@ SYSTEMCTL: Final = "/usr/bin/systemctl"
 DOCKER: Final = "/usr/bin/docker"
 JOURNALCTL: Final = "/usr/bin/journalctl"
 SS: Final = "/usr/bin/ss"
+SSHD: Final = "/usr/sbin/sshd"
+# `sshd -T` prints the configuration the daemon resolves (every drop-in, first value wins) and
+# `sshd -V` prints its version. Each is the one exact argument list; neither reads or changes a
+# file, and neither is given a path, a user or an address.
+SSHD_EFFECTIVE_ARGV: Final[tuple[str, ...]] = (SSHD, "-T")
+SSHD_VERSION_ARGV: Final[tuple[str, ...]] = (SSHD, "-V")
+SSHD_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset({SSHD_EFFECTIVE_ARGV, SSHD_VERSION_ARGV})
 VOLUME_LS_ARGV: Final[tuple[str, ...]] = (DOCKER, "volume", "ls", "--format", "{{.Name}}")
 
 
@@ -577,6 +584,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "etc-branchleft": (*(Names(directory) for directory in LIST_DIRECTORIES), Fact("owners")),
     # The listening sockets, and the host's way out: its default routes and its resolver.
     "listeners": (Run((SS, "-H", "-l", "-t", "-n")), Fact("routes"), Fact("resolver")),
+    # What sshd resolves for its key exchange and which OpenSSH it is. The output of `sshd -T` is
+    # read here and only the exchange names (from the closed list `KEX_NAMES`) are printed.
+    "ssh-effective": (Run(SSHD_EFFECTIVE_ARGV), Run(SSHD_VERSION_ARGV)),
     # `journalctl -u UNIT -n N` of the units whose lines the Town 1 evidence is read from.
     "journal-docker": (_journal_unit("docker.service", 200),),
     "journal-ssh": (_journal_unit("ssh.service", 200),),
@@ -708,6 +718,9 @@ def _assert_command(argv: Sequence[str]) -> None:
     elif program == SS:
         if tuple(args) != ("-H", "-l", "-t", "-n"):
             raise NotReadOnly("ss-takes-its-one-fixed-argument-list")
+    elif program == SSHD:
+        if tuple(argv) not in SSHD_ARGVS:
+            raise NotReadOnly("sshd-takes-t-or-v-and-nothing-else")
     else:
         raise NotReadOnly("program-not-allowed")
 
@@ -939,6 +952,32 @@ GATEWAY_CLASS: Final = ("onlink", "private", "public", "loopback", "link-local",
 PROTECT_SYSTEM: Final = ("yes", "full", "strict", "no", OTHER)
 # The controller's register entry for the test tenant keeps this slot (its `appHostSlot`).
 DEMO_TENANT_SLOT: Final = "demo-tenant"
+
+# The key exchange names a look may print, and nothing else: a name outside this list is counted and
+# printed as `other`. The hybrids are the post-quantum ones; `KEX_CURVE25519` are the classical
+# exchanges nearly every client offers, so a client without a hybrid still connects.
+KEX_HYBRIDS: Final[tuple[str, ...]] = (
+    "mlkem768x25519-sha256",
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+)
+KEX_CURVE25519: Final[tuple[str, ...]] = ("curve25519-sha256", "curve25519-sha256@libssh.org")
+KEX_NAMES: Final[tuple[str, ...]] = (
+    *KEX_HYBRIDS,
+    *KEX_CURVE25519,
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group-exchange-sha1",
+    "diffie-hellman-group14-sha256",
+    "diffie-hellman-group14-sha1",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group1-sha1",
+)
+_KEX_ONE: Final = "(?:" + "|".join(re.escape(name) for name in (*KEX_NAMES, OTHER)) + ")"
+_KEX_LIST: Final = re.compile(f"{_KEX_ONE}(?:,{_KEX_ONE}){{0,31}}")
 # The three paths the demo edge refuses for every slot, as the site renderer writes them.
 FEDERATION_PATHS: Final = (
     "/.ghost/activitypub*",
@@ -1249,6 +1288,20 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "listeners_exit": _INT,
         },
         _EGRESS_SCHEMA,
+    ),
+    "ssh-effective": _schema(
+        {
+            "sshd_effective_exit": _INT,
+            "sshd_version_exit": _INT,
+            "openssh_major": _INT,
+            "openssh_minor": _INT,
+            "kexalgorithms_lines": _INT,
+            "kexalgorithms": _KEX_LIST,
+            "kex_count": _INT,
+            "kex_other": _INT,
+            "kex_post_quantum_first": _BOOL,
+            "kex_curve25519_offered": _BOOL,
+        }
     ),
     "journal-docker": _schema(_journal_schema("journal_docker")),
     "journal-ssh": _schema(_journal_schema("journal_ssh", ssh=True)),
@@ -2200,6 +2253,36 @@ def fmt_listeners(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"tcp_listeners_{kind}", classes.count(kind))
 
 
+_OPENSSH_VERSION: Final = re.compile(r"OpenSSH_(\d{1,3})\.(\d{1,3})")
+
+
+def fmt_ssh_effective(out: Out, results: Sequence[Raw]) -> None:
+    """The OpenSSH version as two numbers and the key exchange the daemon resolves, as names from
+    the closed list `KEX_NAMES` (any other name is `other`). No other line of `sshd -T` is
+    printed."""
+    effective, version = results
+    _exit(out, "sshd_effective_exit", effective)
+    _exit(out, "sshd_version_exit", version)
+    found = next((m for m in map(_OPENSSH_VERSION.search, version.lines) if m), None)
+    if found:
+        out.put("openssh_major", found[1])
+        out.put("openssh_minor", found[2])
+    if effective.code != 0:
+        return
+    rows = [line.split() for line in effective.lines]
+    values = [row[1] for row in rows if len(row) == 2 and row[0] == "kexalgorithms"]
+    out.put("kexalgorithms_lines", len(values))
+    if len(values) != 1:
+        return
+    names = values[0].split(",")
+    shown = [name if name in KEX_NAMES else OTHER for name in names]
+    out.put("kexalgorithms", ",".join(shown))
+    out.put("kex_count", len(names))
+    out.put("kex_other", shown.count(OTHER))
+    out.put("kex_post_quantum_first", names[0] in KEX_HYBRIDS)
+    out.put("kex_curve25519_offered", any(name in KEX_CURVE25519 for name in names))
+
+
 def _journal_formatter(prefix: str, *, ssh: bool = False) -> Formatter:
     def fmt(out: Out, results: Sequence[Raw]) -> None:
         _journal(out, prefix, results[0], ssh=ssh)
@@ -2636,6 +2719,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "files-sha256": fmt_files_sha256,
     "etc-branchleft": fmt_etc_branchleft,
     "listeners": fmt_listeners,
+    "ssh-effective": fmt_ssh_effective,
     "journal-docker": _journal_formatter("journal_docker"),
     "journal-ssh": _journal_formatter("journal_ssh", ssh=True),
     "journal-broker": _journal_formatter("journal_broker"),
