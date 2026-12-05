@@ -43,14 +43,7 @@ const AUTHORING_API_PATHS = ['/ghost/api/admin/*'];
  */
 const MEMBERS_MAGIC_LINK_PATHS = ['/members/api/send-magic-link', '/members/api/send-magic-link/'];
 
-/**
- * Ghost's first-run owner setup, in the unversioned
- * form and the versioned form (`/ghost/api/<version>/admin/...`). A fresh
- * Ghost has no owner, and this route creates one for whoever calls it first.
- * Caddy's path matcher lowercases, cleans dot segments and decodes escapes
- * before matching, and `*` stops at a slash, hence the `/*` forms for deeper
- * paths. Why: `render.md`.
- */
+/** See render.comments.md, block 1. */
 const GHOST_SETUP_PATHS = [
   '/ghost/api/admin/authentication/setup',
   '/ghost/api/admin/authentication/setup/*',
@@ -58,22 +51,12 @@ const GHOST_SETUP_PATHS = [
   '/ghost/api/*/admin/authentication/setup/*',
 ];
 
-/**
- * POST is the claim and PUT is the second setup step. GET is the status read
- * Ghost's own admin sign-in makes before it shows a form, so refusing it would
- * break every tenant's admin login.
- */
+/** See render.comments.md, block 2. */
 const GHOST_SETUP_METHODS = ['POST', 'PUT'];
 
 const GHOST_SETUP_REFUSAL_STATUS = 403;
 
-/**
- * Ghost serves what a tenant uploads from the tenant's own origin, under these
- * three prefixes, so an uploaded `.js` satisfies `script-src 'self'` and an
- * uploaded `.html` or `.svg` is a document that runs script. The edge refuses
- * the request for any file of an active type below them. Why, and why a
- * refusal and not a download: `render.md`.
- */
+/** See render.comments.md, block 3. */
 const UPLOAD_PATH_PREFIXES = ['/content/files/', '/content/images/', '/content/media/'];
 const ACTIVE_CONTENT_EXTENSIONS = [
   'js',
@@ -94,11 +77,7 @@ const ACTIVE_CONTENT_EXTENSIONS = [
   'gpx',
 ];
 
-/**
- * Over the path as received: any depth below a prefix, any case, any run of
- * slashes. The glob matchers cover what Caddy cleans (dot segments, escapes)
- * that this one does not.
- */
+/** See render.comments.md, block 4. */
 const UPLOAD_ACTIVE_PATH_REGEXP = `(?i)^/+content/+(?:files|images|media)/.*\\.(?:${ACTIVE_CONTENT_EXTENSIONS.join('|')})/*$`;
 
 const UPLOAD_REFUSAL_STATUS = 403;
@@ -114,13 +93,7 @@ const MEMBERS_MAGIC_LINK_HOURLY_ZONE = 'members_magic_link_hourly_per_ip';
 /** Where Caddy writes the access log CrowdSec parses. */
 export const ACCESS_LOG = '/var/log/caddy/access.log';
 
-/**
- * The probe listener's log, deliberately a different file: CrowdSec acquires
- * the access log above, and a rate-limit verification run is several hundred
- * rejected requests from one address in a minute. Fed into the same pipeline it
- * would read as probing and ban the address the host's own container traffic
- * arrives from.
- */
+/** See render.comments.md, block 5. */
 const PROBE_LOG = '/var/log/caddy/probe.log';
 
 /** Loopback-published port the runbook's verification commands talk to. */
@@ -136,42 +109,20 @@ const PROBE_MARKER_HEADER = 'X-Edge-Probe';
 export const PROBE_MARKER_HOST = 'host-routed';
 export const PROBE_MARKER_BARE = 'bare-port';
 
-/**
- * Port carrying Caddy's own Prometheus metrics, on a listener separate from
- * every public site. Compose publishes it on `edge1`'s private address only
- * (`../monitoring/stack/compose.yml`'s Prometheus scrapes it from there) --
- * never on the public interface, and never through the site blocks above, so
- * a metrics request cannot reach it by way of a hostname a client controls.
- */
+/** See render.comments.md, block 6. */
 const METRICS_PORT = 9091;
 
-/**
- * Service names on the Compose network. The AppSec component is an HTTP server
- * inside the CrowdSec agent, on its own port; neither is published off that
- * network.
- */
+/** See render.comments.md, block 7. */
 const CROWDSEC_LAPI_URL = 'http://crowdsec:8080';
 const CROWDSEC_APPSEC_URL = 'http://crowdsec:7422';
 
-/**
- * Bodies larger than this are not forwarded to AppSec. Media upload through the
- * Ghost admin API is tens of megabytes, and copying that into a WAF on a 2-vCPU
- * edge costs more than the inspection is worth on a binary payload.
- */
+/** See render.comments.md, block 8. */
 const APPSEC_MAX_BODY_BYTES = 65536;
 
-/**
- * Bounds the added latency of an AppSec verdict. The token is `appsec_timeout`;
- * upstream's README documents `appsec_max_timeout`, which its own Caddyfile
- * parser rejects. Read the parser, not the table.
- */
+/** See render.comments.md, block 9. */
 const APPSEC_TIMEOUT = '1s';
 
-/**
- * Certificate issuance is pinned rather than left to Caddy's default issuer
- * list, whose fallback is a second CA that has not been through the supplier
- * rubric every other component here has.
- */
+/** See render.comments.md, block 10. */
 const ACME_DIRECTORY = 'https://acme-v02.api.letsencrypt.org/directory';
 
 /**
@@ -180,89 +131,41 @@ const ACME_DIRECTORY = 'https://acme-v02.api.letsencrypt.org/directory';
  */
 const APPSEC_CONFIG_INBAND = 'crowdsecurity/appsec-default';
 
-/**
- * Out-of-band AppSec configuration: OWASP CRS, evaluated after the request has
- * been answered, feeding the scenario that bans a repeat offender. Loaded in
- * every posture, because detection is what the detect-only period is for.
- */
+/** See render.comments.md, block 11. */
 const APPSEC_CONFIG_OUT_OF_BAND = 'crowdsecurity/crs';
 
-/**
- * Our own AppSec configuration: hooks only, no rules. It narrows two Core Rule
- * Set rules on one Ghost admin request shape and nothing else. Named first in
- * the acquisition, because CrowdSec merges the named configurations in order
- * and the last one's options (`default_remediation`) win; the hub's stay last.
- * Why, and what it narrows: `render.md`, "Ghost admin preview exclusion".
- */
+/** See render.comments.md, block 12. */
 const APPSEC_CONFIG_GHOST_ADMIN = 'branchleft/ghost-admin-previews';
 
-/**
- * The Core Rule Set rules Ghost admin's design and announcement-bar previews
- * trip, found by replaying the request in CI (`test_crowdsec_replay.py`):
- * 920420 (request content type not allowed: `text/html`) and 920180 (a POST
- * with no Content-Length, which is how the bouncer forwards a bodiless POST).
- */
+/** See render.comments.md, block 13. */
 const GHOST_PREVIEW_CRS_RULE_IDS = [920420, 920180] as const;
 
 /** Ghost's admin API prefix, as Caddy's access log writes the request URI. */
 const GHOST_ADMIN_API_PREFIX = '/ghost/api/admin/';
 
-/**
- * Our own scenario that bans an address for repeated failed Ghost admin
- * sign-ins and admin API key failures. Its name is deliberately not
- * `HUB_ADMIN_PROBING_SCENARIO`, so the post-overflow that silences that one
- * never drops it. Why, and
- * what each number is: `render.md`, "Ghost admin brute force".
- */
+/** See render.comments.md, block 14. */
 const GHOST_BRUTE_FORCE_SCENARIO = 'branchleft/ghost-admin-login-bruteforce';
 
-/**
- * The tenth failure inside the bucket bans (capacity 9), and one failure drains
- * every 30 seconds. Ghost's own limiter allows five sign-in attempts per address
- * and then answers 429, so a person who mistypes does not reach ten; a burst does.
- */
+/** See render.comments.md, block 15. */
 const GHOST_BRUTE_FORCE_CAPACITY = 9;
 const GHOST_BRUTE_FORCE_LEAKSPEED = '30s';
 
-/**
- * The statuses Ghost answers a failed sign-in (`POST /ghost/api/admin/session/`)
- * with: 422 a wrong password, 404 an unknown email address, 401 no credentials
- * or a locked account, 429 its own limiter. Not 403: a right password from a new
- * device is answered 403 (2FA_NEW_DEVICE_DETECTED) and is not a failure.
- */
+/** See render.comments.md, block 16. */
 const GHOST_FAILED_SIGNIN_STATUSES = [401, 404, 422, 429] as const;
 
-/**
- * The hub scenario that reads a 403 or 404 on any path containing `/admin` as a
- * probe. Ours below reads the same requests; this one is silenced so that only
- * ours bans.
- */
+/** See render.comments.md, block 17. */
 const HUB_ADMIN_PROBING_SCENARIO = 'crowdsecurity/http-admin-interface-probing';
 
-/**
- * Our copy of the hub's admin-interface probing scenario, which does not count
- * Ghost's own admin API on a Ghost hostname. The only admin-probing scenario
- * that bans. Why: `render.md`, "Ghost admin API and admin-interface probing".
- */
+/** See render.comments.md, block 18. */
 const ADMIN_PROBING_SCENARIO = 'branchleft/http-admin-interface-probing';
 
-/**
- * The Caddy variable a verified session sets, and the top-level access-log
- * field it is written to. Only the verification call's 2xx JSON answer sets it
- * to `1`. Why it cannot be forged from a request: `render.md`, "Verified
- * sessions".
- */
+/** See render.comments.md, block 19. */
 export const TRUSTED_SESSION_VAR = 'edge_trusted';
 
 /** Ghost's staff session cookie. Scoped by Ghost to `/ghost`. */
 const GHOST_STAFF_SESSION_COOKIE = 'ghost-admin-api-session';
 
-/**
- * Where a Ghost staff session is checked: Ghost's own "who am I" endpoint,
- * which answers 2xx JSON only for a signed-in, origin-matching, verified staff
- * session. The trailing `?` empties the query, so nothing the client sent
- * reaches Ghost's handler but the headers.
- */
+/** See render.comments.md, block 20. */
 const GHOST_STAFF_VERIFY_URI = '/ghost/api/admin/users/me/?';
 
 /** The paths a Ghost staff session is checked on: where its cookie is sent. */
@@ -278,37 +181,15 @@ const TRUSTED_SESSION_RESPONSE_TIMEOUT = '10s';
 /** Where the whitelist that keeps verified requests out of every bucket sits. */
 const TRUSTED_SESSION_WHITELIST = 'branchleft/edge-trusted-session';
 
-/**
- * A hostname is written straight into a Caddyfile site address, where a space
- * or a brace would start a new address or a new block. The registry is
- * reviewed, so this is not the control that stops a hostile entry — it is what
- * stops a malformed one from producing a config that parses into something
- * other than what the entry says.
- */
+/** See render.comments.md, block 21. */
 const HOSTNAME = /^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/;
 
 const PRIVATE_ADDRESSES: Record<string, string> = { ...HOST_IPS, ...APP_HOST_IPS };
 
-/**
- * `mx1` is not behind this edge and never can be: it lives in its own hcloud
- * project, and networks do not span projects, so it has no address on the
- * plan this renderer resolves against. Named here anyway, because it is a
- * plausible thing to type and the message it earns says why rather than
- * `unknown upstream host`.
- */
+/** See render.comments.md, block 22. */
 const NOT_AN_UPSTREAM = new Set(['mx1']);
 
-/**
- * `edge1` is this host, so it is refused as an upstream except on the ports a
- * service on this host is deliberately published for: the monitoring stack's
- * pager (2586) and the Sweego receiver's webhook port (18080, the
- * `sweego_receiver_port` of `ansible/owner_vars/edge1.yml`). The receiver's
- * drain port (18081) is never listed: it is reachable from ops1 alone, and an
- * edge upstream on it would put it on a public route. Any other port on its own
- * address is the edge's own listener (a proxy loop) or an internal service
- * (Grafana, Prometheus) that must not be exposed by a registry typo. Widening
- * this is a decision, not a convenience.
- */
+/** See render.comments.md, block 23. */
 const EDGE_HOST = 'edge1';
 export const EDGE_HOST_ALLOWED_PORTS: ReadonlySet<number> = new Set([2586, 18080]);
 
@@ -352,11 +233,7 @@ export interface Block {
 // See render.md §"logDirective: break-glass token redaction and strip".
 const BREAK_GLASS_PARAM = 'bl_break_glass';
 
-/**
- * The one place the parameter name is spelled. Each character is itself or its
- * percent form, with either hex case accepted for the percent form; letters stay
- * case-sensitive. Uses no backslash or brace, so Caddyfile quoting leaves it alone.
- */
+/** See render.comments.md, block 24. */
 function paramNamePattern(): string {
   return [...BREAK_GLASS_PARAM]
     .map((ch) => {
@@ -372,33 +249,15 @@ function paramNamePattern(): string {
 /** The log fields the token can appear in: the request line, a refused sign-in's Referer, Ghost's 302. */
 const BREAK_GLASS_LOG_FIELDS = ['request>uri', 'request>headers>Referer', 'resp_headers>Location'];
 
-/**
- * Retention of every edge log, set explicitly rather than left to Caddy's own
- * defaults. The owner decided 30 days on 2026-08-24: well inside the 90-day
- * ceiling the website privacy notice commits to, and far
- * longer than abuse investigation or incident response needs. Caddy's default
- * happens to be about 90 days, so leaving it unset would keep the notice true by
- * coincidence rather than by policy.
- */
+/** See render.comments.md, block 25. */
 const LOG_RETENTION = '720h';
 
-/**
- * Rotation. `roll_keep_for` only prunes files that have already been rolled, so a
- * roll must happen even on a quiet edge. `roll_at 00:00` (UTC) rolls daily on the
- * clock; `roll_interval` would not, because it rolls only on the next write. Caddy
- * v2.11.4 accepts `roll_at` (github.com/DeRuina/timberjack v1.4.2, rotation on a
- * background timer). The count is 31, so 30 daily rolls are kept: Caddy's default
- * of 10 would cap a daily roll at 10 days and silently shorten the retention.
- */
+/** See render.comments.md, block 26. */
 const LOG_ROLL_AT = '00:00';
 const LOG_ROLL_SIZE = '100MiB';
 const LOG_ROLL_KEEP = 31;
 
-/**
- * The encoder every edge log shares: Caddy's JSON, with the break-glass parameter's
- * value replaced in the fields the token can reach. Unindented, so each caller
- * nests it at its own depth.
- */
+/** See render.comments.md, block 27. */
 function redactingFormat(): string[] {
   // Any parameter whose name starts with the token's, in any case, loses its value.
   const pattern = `(?i)([?&]${paramNamePattern()})[^&#]*`;
@@ -424,16 +283,7 @@ export function logDirective(path: string): string[] {
   ];
 }
 
-/**
- * Caddy's default logger, set in the global options. Two lines reach it that no
- * site's `log` block sees: the `http.log.error` line written when a handler fails
- * (a 502 from a refused upstream), which carries the whole request including its
- * URI and headers, and the line for a request whose Host matches no site block.
- * Left alone it writes both to stderr, and so to the container log, with a
- * break-glass token in clear. Same encoder and fields as `logDirective`, so no log
- * path the token can reach is left unfiltered. See render.md
- * §"defaultLogDirective: the error and no-site lines".
- */
+/** See render.comments.md, block 28. */
 function defaultLogDirective(): string[] {
   return ['log {', '\toutput stderr', ...redactingFormat().map((line) => `\t${line}`), '}'];
 }
@@ -442,13 +292,7 @@ function tlsDirective(): string[] {
   return ['tls {', `\tprotocols ${TLS_PROTOCOLS.join(' ')}`, '}'];
 }
 
-/**
- * `max-age=31536000` (365 days) with `includeSubDomains` is the standard
- * baseline every browser vendor documents for this header. `preload` is
- * deliberately absent -- submitting to a browser's preload list is a
- * separate, slow-to-reverse decision (removal takes months to propagate),
- * not a rendering default this file should choose unilaterally.
- */
+/** See render.comments.md, block 29. */
 const HSTS_VALUE = 'max-age=31536000; includeSubDomains';
 
 // Why: first in route (before reverse_proxy) to survive 429/403 responses; only
@@ -486,12 +330,7 @@ const STATIC_SITE_REQUEST_BODY_MAX_SIZE = '1KiB';
 
 const STATIC_SITE_CONTENT_TYPE = 'text/html; charset=utf-8';
 
-/**
- * Page content for each `StaticSite` in `sites.ts`, keyed by `name`. Kept as
- * a map rather than a field on `StaticSite` itself so that registry (hostname
- * and addressing) and content stay in separate files, the same split the
- * rest of `sites.ts` draws.
- */
+/** See render.comments.md, block 30. */
 const STATIC_SITE_CONTENT: Record<string, string> = {};
 
 function staticSiteContent(site: StaticSite): string {
@@ -538,25 +377,12 @@ function ghostSetupMatcher(): string[] {
   ];
 }
 
-/**
- * Answers the matcher above with a refusal and nothing else. After the
- * protection chain on purpose: a client probing for an open setup is
- * throttled, and CrowdSec still sees it, rather than being answered for free.
- */
+/** See render.comments.md, block 31. */
 function ghostSetupRefusal(): string {
   return `respond @ghost_setup ${GHOST_SETUP_REFUSAL_STATUS}`;
 }
 
-/**
- * The refusal of an uploaded file a browser would run, as lines for a Ghost
- * site's `route`. Two overlapping matchers, each followed by a 403: Caddy's
- * cleaning, case-insensitive `path` (a nested `route` makes the prefix and the
- * extension an AND, since two `path` lines in one matcher are an OR), and a
- * `path_regexp` over the path as received. Every method is refused. Placed
- * after the protection chain, so a client probing for an upload is throttled
- * and CrowdSec still sees it. The refusal names active types only; `nosniff`
- * (below) is what covers every other type Ghost lets a tenant upload.
- */
+/** See render.comments.md, block 32. */
 function uploadGuard(): string[] {
   const prefixes = UPLOAD_PATH_PREFIXES.map((prefix) => `${prefix}*`).join(' ');
   const extensions = ACTIVE_CONTENT_EXTENSIONS.map((extension) => `*.${extension}`).join(' ');
@@ -577,17 +403,7 @@ function uploadGuard(): string[] {
   ];
 }
 
-/**
- * Ghost's front-end widgets (Portal, search, comments, the announcement bar,
- * the signup form, the admin toolbar), served from the tenant's own hostname so
- * a reader's browser contacts no CDN. The files are the pinned bundles of
- * `branchLeft/ghost-platform`'s `widgets/dist/`, baked into the edge image at
- * `/srv/bl-assets/` by `hetzner/edge/Dockerfile`; the tenant environment names
- * them as `<siteUrl>/bl-assets/<file>`. A name the image does not hold is a
- * 404 from here, never passed to Ghost. The cache is an hour, not a year: the
- * names are not content-addressed, and a re-pin replaces the bytes under them.
- * Why each line: `render.md`, "Widget assets".
- */
+/** See render.comments.md, block 33. */
 export const WIDGET_ASSET_PATH = '/bl-assets/';
 export const WIDGET_ASSET_ROOT = '/srv';
 const WIDGET_ASSET_CACHE_CONTROL = 'public, max-age=3600';
@@ -606,19 +422,7 @@ function widgetAssets(): string[] {
   ];
 }
 
-/**
- * A Ghost tenant's uploads (`/content/images/`, `/content/media/`,
- * `/content/files/`) answered from the tenant's own hostname by fetching them
- * from its object-storage bucket, so a reader's browser contacts no storage
- * host. Ghost's S3 adapter answers these paths with a 301 to the bucket; this
- * route answers first, and a bucket object is read exactly as Ghost would have
- * linked it (path-style, key = the request path). Only `GET` and `HEAD`, never
- * a client query string (an S3 query selects a version or a sub-resource), never
- * a cookie or credential, and none of the bucket's own response headers. A
- * missing object is a 404 here; a missing resized copy (`/content/images/size/`)
- * is first asked of Ghost, which makes it, and then read again from the bucket,
- * once. Why each line: `render.md`, "Tenant media".
- */
+/** See render.comments.md, block 34. */
 const MEDIA_PATHS = ['/content/images/*', '/content/media/*', '/content/files/*'];
 const MEDIA_RESIZE_PATH = '/content/images/size/*';
 const MEDIA_BUCKET = /^branchleft-media-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
@@ -631,17 +435,7 @@ const MEDIA_STRIPPED_RESPONSE_HEADERS = [
   'x-rgw-object-type',
   'Strict-Transport-Security',
 ];
-/**
- * Three reads of the one request, because the bucket path is built from the
- * decoded one (`{http.request.uri.path}`) and Caddy's `path` matcher cleans
- * its own copy, so no single read sees every form. The URI as received: a
- * `..` segment, plain or percent-encoded, after a slash plain or encoded.
- * The decoded path: a `..` segment, however the separators and dots were
- * written. The decoded path again: an escape left in it (`%2e`, `%2f`, `%25`)
- * was escaped twice, and the edge's own rewrites (to the bucket after a Ghost
- * round, to Ghost on a missing resized copy) read it a second time into a
- * dot segment. Ghost writes no `%` into an upload's name.
- */
+/** See render.comments.md, block 35. */
 const MEDIA_TRAVERSAL_EXPRESSION = [
   "{http.request.orig_uri}.matches('(?i)(?:^|/|%2f)(?:[.]|%2e){2}(?:/|%2f|[?]|$)')",
   "{http.request.uri.path}.matches('(?:^|/)[.]{2}(?:/|$)')",
@@ -711,13 +505,7 @@ function tenantMedia(media: SiteMedia, ghostAddress: string): string[] {
   ];
 }
 
-/**
- * `nosniff` on every response of a Ghost-backed site, deferred (`>`) so it
- * replaces Ghost's own copy instead of doubling it. The extension refusal
- * cannot list every type Ghost accepts (`.txt`, `.md`, `.json`, `.pdf`, `.zip`,
- * `.py` too), and a browser runs a same-origin `<script src>` of any response
- * not typed image, audio, video or text/csv unless this header is set.
- */
+/** See render.comments.md, block 36. */
 function nosniffDirective(): string[] {
   return ['header >X-Content-Type-Options "nosniff"'];
 }
@@ -744,12 +532,7 @@ function breakGlassStrip(): string {
   return `uri @break_glass_strip query -${BREAK_GLASS_PARAM}`;
 }
 
-/**
- * The tighter, second throttle on top of the general per-site one above.
- * Independent zone, independent counter: a client can spend its general
- * budget on ordinary page requests and still trip this one separately on the
- * one path that costs mx1 deliverability rather than edge compute.
- */
+/** See render.comments.md, block 37. */
 function membersMagicLinkRateLimitDirective(): string[] {
   return [
     'rate_limit @members_magic_link {',
@@ -762,11 +545,7 @@ function membersMagicLinkRateLimitDirective(): string[] {
   ];
 }
 
-/**
- * The longer, hourly cap on the same path. Its own zone and its own counter, so
- * the per-minute budget and this one are independent; the same matcher, so it
- * applies to exactly the requests the per-minute throttle sees.
- */
+/** See render.comments.md, block 38. */
 function membersMagicLinkHourlyRateLimitDirective(): string[] {
   return [
     'rate_limit @members_magic_link {',
@@ -779,12 +558,7 @@ function membersMagicLinkHourlyRateLimitDirective(): string[] {
   ];
 }
 
-/**
- * The tight, dedicated throttle of an inbound-webhook site, in a zone no other
- * block names and keyed on the direct peer like the others. Not keyed on
- * posture: it guards a route that is public the moment it exists, so no
- * setting in `posture.ts` can switch it off. See `render.md`.
- */
+/** See render.comments.md, block 39. */
 function webhookRateLimitDirective(zone: string): string[] {
   return [
     'rate_limit @webhook {',
@@ -809,20 +583,12 @@ export function protectionChain(
     membersMagicLink?: boolean;
     webhookZone?: string;
     beforeAppsec?: string[];
-    /**
-     * The session verification (`sessionVerification`), placed after the
-     * throttles and before the bouncer. When present, the bouncer and AppSec
-     * run only on a request it did not verify.
-     */
+    /** See render.comments.md, block 40. */
     verification?: string[];
   }
 ): string[] {
   const lines: string[] = [];
-  // Two independent conditions, not one nested in the other. The magic-link
-  // throttle protects mx1's deliverability and the general one sheds load off
-  // two vCPUs; they are the same Caddy module at opposite risk profiles, and
-  // nesting them meant the narrow control could not be enabled without the
-  // broad one.
+  // See render.comments.md, block 41.
   if (posture.rateLimit === 'enforcing') {
     lines.push(...rateLimitDirective(zone, options.rateLimitEvents));
   }
@@ -851,11 +617,7 @@ export function protectionChain(
   return lines;
 }
 
-/**
- * Site-scope matchers for a site whose sessions the edge verifies: which
- * requests are worth a verification call, and which were not verified. Why:
- * `render.md`, "Verified sessions".
- */
+/** See render.comments.md, block 42. */
 function sessionVerificationMatchers(site: EdgeSite): string[] {
   if (site.trustedSession !== 'ghost-staff') {
     return [];
@@ -869,15 +631,7 @@ function sessionVerificationMatchers(site: EdgeSite): string[] {
   ];
 }
 
-/**
- * The verification call, written out as `reverse_proxy` by hand rather than
- * `forward_auth`: `forward_auth` sends a non-2xx answer to the browser, which
- * would break Ghost's own sign-in page for an expired cookie. Here a 2xx JSON
- * answer sets the variable and any other answer leaves it at 0; either way the
- * request carries on down the route. `method GET` drops the body from the
- * verification call only; the request itself keeps it. Why each line:
- * `render.md`, "Verified sessions".
- */
+/** See render.comments.md, block 43. */
 function sessionVerification(site: EdgeSite, upstream: string): string[] | undefined {
   if (site.trustedSession === undefined) {
     return undefined;
@@ -965,23 +719,11 @@ function discardRouteResponses(): string[] {
   return ['header @discard Allow POST', 'respond @discard_post 204', 'respond @discard 405'];
 }
 
-/**
- * A `.` or `..` segment in the path of the request as it arrived, written
- * literally or percent-encoded, with the separator before or after it also
- * literal or encoded (`%2F`). Wider than `GATEWAY_DOT_SEGMENT_REGEXP`, which
- * reads only a literal separator: a path allow-list is judged on a path with its
- * dot segments resolved while the upstream is sent the path as written, so a
- * request that could resolve either way is refused outright. No sign-in request
- * carries one. Matched on the original URI for the reason the gateway's is.
- */
+/** See render.comments.md, block 44. */
 const PUBLIC_PATH_DOT_SEGMENT_REGEXP =
   '^[^?]*(?:/|%2[Ff])(?:[.]|%2[Ee])(?:[.]|%2[Ee])?(?:/|%2[Ff]|[?]|$)';
 
-/**
- * A path an allow-list entry may name: a literal path, or a literal prefix
- * ending in `/*`. No other wildcard, no dot segment, nothing that is not a plain
- * URL path character, so an entry can only ever widen by a whole segment tree.
- */
+/** See render.comments.md, block 45. */
 const PUBLIC_PATH_PATTERN = /^\/(?:[A-Za-z0-9_~.-]+\/)*[A-Za-z0-9_~.-]*$/;
 
 function assertPublicPath(site: EdgeSite, path: string): void {
@@ -993,14 +735,7 @@ function assertPublicPath(site: EdgeSite, path: string): void {
   }
 }
 
-/**
- * The matchers and answers of a site's public path allow-list
- * (`EdgeSite.publicPaths`), or nothing for a site without one. The answers
- * are placed before AppSec, after the throttle and the bouncer, so a request for
- * a path that is not public is counted against its address and refused without
- * reaching a WAF or the upstream. Why: `render.md`, "`siteBlock`: public path
- * allow-list".
- */
+/** See render.comments.md, block 46. */
 function publicPathRefusal(site: EdgeSite): { matchers: string[]; responses: string[] } {
   const readOnly = site.publicReadOnlyPaths ?? [];
   if (site.publicPaths === undefined) {
@@ -1036,12 +771,7 @@ function publicPathRefusal(site: EdgeSite): { matchers: string[]; responses: str
 
 const WEBHOOK_METHOD = 'POST';
 
-/**
- * A site that only receives signed callbacks (`EdgeSite.inboundWebhookPath`).
- * Deliberately not a Ghost block with a path matcher added: it carries none of
- * the Ghost matchers, so it names no zone, matcher or path of the login-mail
- * route. Why each line is where it is, and what it lets through: `render.md`.
- */
+/** See render.comments.md, block 47. */
 function webhookSiteBlock(
   site: EdgeSite,
   path: string,
@@ -1094,12 +824,7 @@ function webhookSiteBlock(
   };
 }
 
-/**
- * The request methods a signed object gateway is sent: the reads, `PUT` for an
- * object and a multipart part, `POST` for the multipart calls, `DELETE` for a
- * lock object. Any other method is answered by the edge. Why each, and what the
- * gateway itself still refuses: `render.md`, "`siteBlock`: signed object gateway".
- */
+/** See render.comments.md, block 48. */
 const GATEWAY_READ_METHODS = ['GET', 'HEAD'] as const;
 const GATEWAY_WRITE_METHODS = ['PUT', 'POST', 'DELETE'] as const;
 const GATEWAY_METHODS = [...GATEWAY_READ_METHODS, ...GATEWAY_WRITE_METHODS] as const;
@@ -1107,45 +832,17 @@ const GATEWAY_METHODS = [...GATEWAY_READ_METHODS, ...GATEWAY_WRITE_METHODS] as c
 /** The two paths the gateway answers for the edge's own probes; reads only. */
 const GATEWAY_PROBE_PATHS = ['/healthz', '/readyz'] as const;
 
-/**
- * A path-style request is `/<bucket>` or `/<bucket>/<key>`: one non-empty first
- * segment. `/` (a bucket listing) and `//x` (an empty first segment) are not
- * request shapes the gateway serves, so they do not match. The probe paths
- * match too, which is why a write to one is answered before this matcher is
- * reached.
- */
+/** See render.comments.md, block 49. */
 const GATEWAY_PATH_REGEXP = '^/[^/]+(?:/.*)?$';
 
-/**
- * A `.` or `..` segment in the path of the request as it arrived, written
- * literally or percent-encoded. Matched on the original URI and not with
- * `path_regexp`, because Caddy matches `path` and `path_regexp` against the path
- * with its dot segments already resolved while it proxies the path as it was
- * sent: a request for `/bucket/..` is matched as `/` and forwarded as
- * `/bucket/..`. A signature covers the path as the client canonicalised it, so
- * a server that resolves dot segments differently from the client reads a
- * different object than the one the client signed for. The expression carries
- * no brace, because a placeholder reads one.
- */
+/** See render.comments.md, block 50. */
 const GATEWAY_DOT_SEGMENT_REGEXP = '^[^?]*/(?:[.]|%2[Ee])(?:[.]|%2[Ee])?(?:/|[?]|$)';
 
-/**
- * Upstream timeouts of a gateway route. A checkpoint is a few hundred
- * kilobytes, so neither bound is generous: the dial is a hop on the private
- * network, and the first response byte of a state write is bounded by the
- * object store behind the gateway.
- */
+/** See render.comments.md, block 51. */
 const GATEWAY_DIAL_TIMEOUT = '5s';
 const GATEWAY_RESPONSE_HEADER_TIMEOUT = '30s';
 
-/**
- * A signed object gateway (`EdgeSite.signedObjectGateway`). Deliberately not the
- * generic block with matchers added: it carries none of the Ghost matchers, and
- * it forwards a request unchanged or answers it itself. It sets no `header_up`,
- * rewrites no path and strips no query parameter, because the client's
- * signature covers the method, the path, the query and the signed headers, and
- * the gateway recomputes it. Why each line is where it is: `render.md`.
- */
+/** See render.comments.md, block 52. */
 function gatewaySiteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): Block {
   const upstream = site.privateUpstream;
   if (upstream === undefined) {
@@ -1249,15 +946,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
   }
   const publicPaths = publicPathRefusal(site);
   body.push(...publicPaths.matchers);
-  // Defined for every site, not only Ghost tenants: the matcher only ever
-  // matches Ghost's own path, so a non-Ghost site (e.g. the marketing site)
-  // carries an inert matcher rather than needing a flag to opt in. That is
-  // what makes this apply to a future tenant by construction, with no entry
-  // in `sites.ts` needed beyond `privateUpstream`.
-  //
-  // Gated on the magic-link field, not the general one: the matcher exists only
-  // to be referenced by `rate_limit @members_magic_link`, so emitting it under
-  // the wrong condition either leaves a dangling reference or an orphan matcher.
+  // See render.comments.md, block 53.
   if (posture.membersMagicLinkRateLimit === 'enforcing') {
     body.push(...membersMagicLinkMatcher());
   }
@@ -1321,12 +1010,7 @@ function redirectBlock(redirect: HostRedirect, zone: string, posture: EdgePostur
 // would end the heredoc early, so the renderer refuses one. See render.md §"staticFilesBlock".
 const SHARED_FILE_HEREDOC = 'SHARED_TENANT_FILE_EOF';
 
-// Why: a fixed-file hostname with the same TLS, throttle, HSTS and body-size posture as
-// staticBlock, and its own CSP (no script, style or font of any kind, since a text file
-// runs none). Each file is one literal path answered with its own media type; every other
-// path gets 404. Bodies are heredocs, whose lines are not indented, so each body line is
-// written at column 0 and only the `respond` line carries the block's indentation. See
-// render.md §"staticFilesBlock".
+// See render.comments.md, block 54.
 function staticFilesBlock(
   site: StaticSite,
   files: readonly StaticTextFile[],
@@ -1442,15 +1126,7 @@ export function probeBlock(
       membersMagicLink: true,
     }).map((line) => `\t${line}`),
     `\t${ghostSetupRefusal()}`,
-    // Names which block answered. Without it the two probes are
-    // indistinguishable on the wire: a bare `:port` address matches every
-    // Host, so it answers a request for the host-qualified name identically
-    // whenever that block is missing -- and a verification step that passes
-    // with the thing it verifies absent is not a verification step. This is
-    // what makes RUNBOOK-edge.md §8b(4a) discriminating, and it is why the
-    // marker is a plain `header` line here rather than something that depends
-    // on the general throttle zones: those render only under `rateLimit:
-    // 'enforcing'`, and a marker has to survive a posture that turns them off.
+    // See render.comments.md, block 55.
     `\theader ${PROBE_MARKER_HEADER} ${marker}`,
     '\trespond 204',
     '}',
@@ -1460,13 +1136,7 @@ export function probeBlock(
   return { addresses: [address], body };
 }
 
-/**
- * Serves the metrics `servers { metrics }` above collects. Address is a bare
- * port, same as `probeBlock` -- Compose, not this file, decides which host
- * interface it is reachable on. No protection chain: this is not
- * user-facing traffic, and there is nothing here for the throttle or
- * CrowdSec to usefully evaluate.
- */
+/** See render.comments.md, block 56. */
 export function metricsBlock(): Block {
   return {
     addresses: [`:${METRICS_PORT}`],
@@ -1482,15 +1152,7 @@ export function globalOptions(): string[] {
     // is: an address in a public tree is an address in a scraper's list.
     '\temail {env.ACME_EMAIL}',
     `\tacme_ca ${ACME_DIRECTORY}`,
-    // HTTP/3 is off because the host firewall opens tcp/443 and no UDP port.
-    // Left on, Caddy advertises `Alt-Svc: h3` on every response and clients
-    // retry QUIC against a port Hetzner drops upstream — which browsers survive
-    // by falling back, after caching the advertisement and stalling first
-    // connections in a way that looks like anything but a firewall rule.
-    //
-    // `metrics` here only turns on collection of the per-server request
-    // counters; it opens no listener of its own. The `metrics` handler in the
-    // dedicated block below is the listener that actually serves them.
+    // See render.comments.md, block 57.
     '\tservers {',
     '\t\tprotocols h1 h2',
     '\t\tmetrics',
@@ -1512,13 +1174,7 @@ export function globalOptions(): string[] {
     // `handle_errors` ever sees it; with it the refusal is a Caddy error, so the page in
     // `blockedPageErrorBlock` answers. Status and logged line are unchanged.
     '\t\tenable_caddy_error',
-    // A bare flag. Without it the bouncer counts nothing: its own counters of
-    // AppSec calls and failed calls (`crowdsec_appsec_lapi_requests_total`,
-    // `crowdsec_appsec_lapi_requests_failures_total`) are only registered in
-    // Caddy's registry, and so served by the `metrics` listener, when it is on.
-    // The failure counter is the one signal of a request that was let through
-    // uninspected, and it is what AppSecFailOpenSustained in
-    // hetzner/monitoring/render.ts reads.
+    // See render.comments.md, block 58.
     '\t\tenable_caddy_metrics',
     '\t}',
     '}',
@@ -1567,13 +1223,7 @@ function assertHostnamesAreDistinct(servable: readonly EdgeSite[]): void {
   }
 }
 
-/**
- * A static site's hostname must not be one an `EdgeSite` already serves --
- * Caddy would happily bind two site blocks to the same address, and whichever
- * one it picked would silently shadow the other. Optional and defaulted to
- * `[]` in `renderCaddyfile` so every existing caller -- committed fixtures
- * and every test that predates this registry -- keeps rendering unchanged.
- */
+/** See render.comments.md, block 59. */
 function assertStaticHostnamesAreDistinct(
   staticSites: readonly StaticSite[],
   servableHostnames: ReadonlySet<string>
@@ -1652,16 +1302,7 @@ export function renderCaddyfile(
   return `${lines.join('\n')}\n`;
 }
 
-/**
- * The AppSec acquisition file — the other half of the posture, and the reason
- * detect-only is a real mode rather than a claim.
- *
- * In-band versus out-of-band is a property of the AppSec *configuration*, not
- * of the datasource, so which configurations this file names is what decides
- * whether a rule can block. Detect-only names only the out-of-band one; the
- * in-band one is named in every posture past it, with or without the
- * IP-decision handler.
- */
+/** See render.comments.md, block 60. */
 export function renderAppsecAcquisition(posture: EdgePosture): string {
   const configs =
     posture.crowdsec !== 'detect-only'
@@ -1694,24 +1335,11 @@ export function renderCaddyLogAcquisition(): string {
   ].join('\n')}\n`;
 }
 
-/**
- * Which hostnames a Ghost-specific CrowdSec file narrows to. The estate's edge
- * serves more than Ghost, so its files name the registry's Ghost hostnames.
- * `EVERY_HOST` is for an edge on which every site is a tenant's Ghost and the
- * names are data this repository does not hold (the tenant edge,
- * `hetzner/edge-t/`): the file then carries no hostname at all, so no name of
- * the estate can be written into it. Why: `render.md`, "Host scope of the
- * Ghost files".
- */
+/** See render.comments.md, block 61. */
 export const EVERY_HOST = 'every-host' as const;
 export type HostScope = EdgeSite[] | typeof EVERY_HOST;
 
-/**
- * The hostnames of every Ghost tenant, for the three CrowdSec files below, or
- * `null` when the scope is `EVERY_HOST`. Each is checked against `HOSTNAME`,
- * which admits no quote, so it can be written into an expression as a quoted
- * literal.
- */
+/** See render.comments.md, block 62. */
 function ghostHostnames(entries: HostScope): string[] | null {
   if (entries === EVERY_HOST) {
     return null;
@@ -1730,14 +1358,7 @@ function ghostHostnames(entries: HostScope): string[] | null {
 const quotedList = (values: readonly string[]): string =>
   `[${values.map((value) => `'${value}'`).join(', ')}]`;
 
-/**
- * The AppSec configuration that lets Ghost admin's previews through the Core
- * Rule Set without a ban (`APPSEC_CONFIG_GHOST_ADMIN`). Every condition narrows:
- * out-of-band only, a Ghost hostname, a bodiless POST to the site root with
- * exactly the preview's content type and the preview header. Any other request,
- * including the same one with a body, is evaluated by every rule. Why:
- * `render.md`, "Ghost admin preview exclusion".
- */
+/** See render.comments.md, block 63. */
 export function renderGhostAdminAppsecConfig(entries: HostScope): string {
   const hosts = ghostHostnames(entries);
   return `${[
@@ -1759,15 +1380,7 @@ export function renderGhostAdminAppsecConfig(entries: HostScope): string {
   ].join('\n')}\n`;
 }
 
-/**
- * The post-overflow whitelist that drops every overflow of the hub's
- * admin-interface probing scenario, so that `renderAdminProbingScenario`, which
- * reads the same requests, is the only one that bans. The hub item stays
- * installed and untouched, so its upgrades are unaffected. The file keeps the
- * name `ghost-admin-api-postoverflow.yaml` from when it did something narrower:
- * the lists the edge stack is applied from carry that path. Why:
- * `render.md`, "Ghost admin API and admin-interface probing".
- */
+/** See render.comments.md, block 64. */
 export function renderHubAdminProbingPostoverflow(): string {
   return `${[
     ...GENERATED_BANNER,
@@ -1780,16 +1393,7 @@ export function renderHubAdminProbingPostoverflow(): string {
   ].join('\n')}\n`;
 }
 
-/**
- * The admin-interface probing scenario: the hub's, line for line, but a 403 or
- * 404 on Ghost's own admin API prefix, on a Ghost hostname and with no dot
- * segment (literal or percent-encoded), is not counted at all. Not pouring those
- * requests into the bucket is the point: a post-overflow that drops an overflow
- * after the fact leaves the scenario's blackhole running, and the blackhole is
- * kept per address across every host, so three admin API answers would mute the
- * scenario for that address everywhere for a minute. Why, and what the copy
- * costs: `render.md`, "Ghost admin API and admin-interface probing".
- */
+/** See render.comments.md, block 65. */
 export function renderAdminProbingScenario(entries: HostScope): string {
   const hosts = ghostHostnames(entries);
   return `${[
@@ -1828,14 +1432,7 @@ export function renderAdminProbingScenario(entries: HostScope): string {
   ].join('\n')}\n`;
 }
 
-/**
- * The `s02-enrich` whitelist that keeps a verified request out of every
- * CrowdSec bucket. It drops a Caddy access-log line whose top-level
- * `TRUSTED_SESSION_VAR` field is `1`, before any scenario reads it. Only Caddy
- * writes a top-level field: everything a client sends is escaped into the line
- * under `request`, where `JsonExtract` on a top-level key never looks. Why:
- * `render.md`, "Verified sessions".
- */
+/** See render.comments.md, block 66. */
 export function renderTrustedSessionWhitelist(): string {
   return `${[
     ...GENERATED_BANNER,
@@ -1849,14 +1446,7 @@ export function renderTrustedSessionWhitelist(): string {
   ].join('\n')}\n`;
 }
 
-/**
- * The scenario that bans an address after repeated failed Ghost admin sign-ins
- * or admin API 401s (a bad or unknown Admin API key, a wrong sign-in
- * verification code) on our Ghost hostnames. Separate from the hub's admin
- * probing scenario so the post-overflow that silences that one cannot drop it,
- * and from ours, which does not count these paths at all. Why, and the
- * limits it carries: `render.md`, "Ghost admin brute force".
- */
+/** See render.comments.md, block 67. */
 export function renderGhostBruteForceScenario(entries: HostScope): string {
   const hosts = ghostHostnames(entries);
   return `${[
@@ -1891,27 +1481,13 @@ export function renderGhostBruteForceScenario(entries: HostScope): string {
   ].join('\n')}\n`;
 }
 
-/**
- * Where the two remediation files below are mounted in the CrowdSec container,
- * outside `/etc/crowdsec` for the reason the acquisition mount gives in
- * `compose.yml`. `config.yaml.local` points CrowdSec at both.
- */
+/** See render.comments.md, block 68. */
 export const REMEDIATION_DIR = '/etc/crowdsec-remediation';
 
 /** The hub's out-of-band Core Rule Set scenario, the "sixth note bans" rule. */
 const OUT_OF_BAND_SCENARIO = 'crowdsecurity/crowdsec-appsec-outofband';
 
-/**
- * CrowdSec's profiles: every ban lasts the next rung of `BAN_LADDER_MINUTES`,
- * chosen by how many decisions the address already had within
- * `BAN_LADDER_WINDOW`. Replaces the image's flat four hours. Why: `posture.md`,
- * "Ban length", and `render.md`, "Ban length and watch-only scenarios".
- *
- * One profile for both scopes the image's two default profiles covered, an
- * address and a range: a decision with no `scope` takes its alert's, so one
- * document does what the image's two did, and the file stays a single YAML
- * document.
- */
+/** See render.comments.md, block 69. */
 export function renderProfiles(): string {
   const rungs = BAN_LADDER_MINUTES.join(', ');
   const last = BAN_LADDER_MINUTES.length - 1;
@@ -1932,11 +1508,7 @@ export function renderProfiles(): string {
   ].join('\n')}\n`;
 }
 
-/**
- * CrowdSec's simulation file: the scenarios in `WATCH_ONLY_SCENARIOS` record
- * their would-be bans as simulated decisions that no bouncer receives; every
- * other scenario bans. Why: `posture.md`, "Watch-only scenarios".
- */
+/** See render.comments.md, block 70. */
 export function renderSimulation(): string {
   if (!WATCH_ONLY_SCENARIOS.every((name) => name === OUT_OF_BAND_SCENARIO)) {
     throw new Error(
@@ -1964,13 +1536,7 @@ function nextcloudHostnames(entries: EdgeSite[]): string[] {
   return hostnames;
 }
 
-/**
- * Nextcloud's own normal traffic that the hub's log scenarios read as probing:
- * WebDAV sync and file browsing, Talk's API, and previews, avatars and
- * thumbnails. Each is a path family Nextcloud itself answers, with the
- * statuses it answers a signed-in client; a 401 is never in a list, so password
- * guessing still counts. Why each line: `render.md`, "Nextcloud profile".
- */
+/** See render.comments.md, block 71. */
 const NEXTCLOUD_NORMAL_TRAFFIC: readonly { path: string; statuses: readonly number[] }[] = [
   {
     path: '^/(?:remote|public)[.]php/(?:web)?dav(?:/|[?]|$)',
@@ -1989,12 +1555,7 @@ const NEXTCLOUD_NORMAL_TRAFFIC: readonly { path: string; statuses: readonly numb
   },
 ];
 
-/**
- * The `s02-enrich` whitelist that keeps Nextcloud's own normal traffic out of
- * every log scenario, on our Nextcloud hostnames only. A request whose path has
- * a dot segment, encoded or not, is never dropped. Why: `render.md`,
- * "Nextcloud profile".
- */
+/** See render.comments.md, block 72. */
 export function renderNextcloudWhitelist(entries: EdgeSite[]): string {
   const hosts = nextcloudHostnames(entries);
   if (hosts.length === 0) {

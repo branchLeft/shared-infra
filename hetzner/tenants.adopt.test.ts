@@ -3,16 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { type Created, installTenantsMocks, ofType, settle, TYPES } from './tenants.fixtures';
 
-/**
- * The tenants program with edge-t, db-t1 and app-t1 adopted from servers the owner made by
- * hand. A separate file, because the program reads its config once, at import.
- *
- * `ignoreChanges` and the import id are fields of the request the SDK sends the
- * engine, which the mocks do not hand to `newResource`, so they are read where the
- * request passes the monitor. A Pulumi preview against the real project is the
- * owner's; this is the offline half of it, and it is what goes red if adoption
- * could plan to replace a live server.
- */
+/** See tenants.adopt.test.comments.md, block 1. */
 
 const FIREWALL_ATTACHMENT = 'hcloud:index/firewallAttachment:FirewallAttachment';
 

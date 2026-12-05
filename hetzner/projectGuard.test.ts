@@ -9,12 +9,7 @@ import {
   mailProjectServersIn,
 } from './projectGuard';
 
-/**
- * What is not covered here is one line — handing `hcloud.getServers()` to
- * `checkServersResult` — because it needs a live token, which is the one thing
- * CI never has. Everything either side of it is: the decision itself, and the
- * shape-reading that feeds it.
- */
+/** See projectGuard.test.comments.md, block 1. */
 describe('mailProjectServersIn', () => {
   it('finds nothing in an empty project', () => {
     expect(mailProjectServersIn([])).toEqual([]);
@@ -54,11 +49,7 @@ describe('assertEstateProject', () => {
     expect(() => assertEstateProject(['edge1', 'mx1'])).toThrow(/it can see mx1/);
   });
 
-  /**
-   * The list the guard is handed is the mail project's inventory, and a failed
-   * preview is the kind of output that gets pasted into an issue. Only the
-   * sentinel names — already public in this repository — may appear.
-   */
+  /** See projectGuard.test.comments.md, block 2. */
   it('never repeats the other servers it was shown', () => {
     let message = '';
     try {
@@ -75,11 +66,7 @@ describe('assertEstateProject', () => {
   });
 });
 
-/**
- * The seam between the provider's result shape and the decision. A guard that
- * reads the wrong field does not fail loudly — it passes everything, which is
- * indistinguishable from a correct guard right up until it matters.
- */
+/** See projectGuard.test.comments.md, block 3. */
 describe('checkServersResult', () => {
   it('accepts a project with no servers at all', () => {
     expect(checkServersResult({ servers: [] })).toBe(true);

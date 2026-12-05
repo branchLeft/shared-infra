@@ -2,12 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-/**
- * Compiles this project's `index.ts` the way `pulumi preview` does, through the
- * ts-node and TypeScript that @pulumi/pulumi picks. A TypeScript the bundled
- * ts-node cannot drive makes every preview and apply fail before a provider is
- * called; the reasoning is in pulumiCompile.test.md beside this file.
- */
+/** See pulumiCompile.test.comments.md, block 1. */
 
 const projectDir = resolve(__dirname);
 const probe = join(projectDir, '..', 'scripts', 'pulumi-compile-probe.ts');

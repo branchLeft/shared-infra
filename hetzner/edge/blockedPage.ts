@@ -5,11 +5,7 @@
 /** The status the page answers with: the status of the refusal it replaces. */
 export const BLOCKED_PAGE_STATUS = 403;
 
-/**
- * The words on the page are the owner's. Each is an ALL_CAPS placeholder until
- * the owner supplies the copy; the pull request that ships this lists them. A
- * placeholder is plain text, so the page works, unfinished, as it stands.
- */
+/** See blockedPage.comments.md, block 1. */
 export const BLOCKED_PAGE_PLACEHOLDERS = [
   'BLOCKED_PAGE_TITLE',
   'BLOCKED_PAGE_HEADING',
@@ -19,13 +15,7 @@ export const BLOCKED_PAGE_PLACEHOLDERS = [
   'BLOCKED_PAGE_REFERENCE_LABEL',
 ] as const;
 
-/**
- * The one runtime value on the page: the time the edge answered, in UTC. It is
- * what a person can quote and the owner can look up in `cscli alerts list` and
- * `cscli decisions list`, since the owner knows the address they were using. It
- * names neither the address nor the reason, so the page gives nothing to an
- * attacker that a bare 403 did not.
- */
+/** See blockedPage.comments.md, block 2. */
 export const BLOCKED_PAGE_TIME_PLACEHOLDER = '{time.now.http}';
 
 // Why: the heredoc marker the page is closed by. The body has no line equal to it,
@@ -35,12 +25,7 @@ const BLOCKED_PAGE_HEREDOC = 'EDGE_BLOCKED_PAGE_EOF';
 /** The matcher that picks a 403 out of every error Caddy routes to `handle_errors`. */
 const BLOCKED_MATCHER = '@refused';
 
-// Why: a static page with no asset of any kind. Styling is inline `style`
-// attributes, never a `<style>` block: Caddy replaces every `{...}` in a
-// `respond` body with its placeholder value (empty when it names nothing), and
-// a CSS rule is written in braces. No `<script>`, `<link>`, `<img>`, font or
-// URL, so a person whose address is banned loads nothing from anywhere else,
-// and the policy below forbids it as well.
+// See blockedPage.comments.md, block 3.
 const BLOCKED_PAGE_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -71,19 +56,7 @@ export function blockedPageHtml(): string {
 const BLOCKED_PAGE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/**
- * The site-level `handle_errors` block of a site that carries a protection
- * chain. Caddy refuses `handle_errors` inside a `route`, and allows one per site,
- * so everything the site needs on an error it writes itself goes here.
- *
- * It matches a Caddy error of status 403, which is what the CrowdSec bouncer
- * and AppSec raise once `enable_caddy_error` is set (`globalOptions`). A `respond
- * 403` of the renderer's own (the Ghost setup and upload refusals) is not an
- * error and keeps its bare answer, and every other error keeps what it had.
- *
- * Unindented: each caller nests it at its own depth. The heredoc body is at
- * column 0 whatever the depth, which is what Caddy reads.
- */
+/** See blockedPage.comments.md, block 4. */
 export function blockedPageErrorBlock(options: { nosniff: boolean }): string[] {
   return [
     'handle_errors {',

@@ -3,12 +3,7 @@ import { join } from 'node:path';
 
 import { extractQueriedMetrics } from './metricCrosscheck';
 
-/**
- * Reads the Grafana dashboards committed under
- * `stack/grafana/provisioning/dashboard-json` and names every query they run,
- * so `dashboards.test.ts` can hold each one to a series a rule or an exporter
- * really emits. See dashboards.md for the design and what it cannot see.
- */
+/** See dashboards.comments.md, block 1. */
 
 /** The directory the dashboard files are committed in, beside the provider file. */
 export const DASHBOARD_DIR = join(__dirname, 'stack', 'grafana', 'provisioning', 'dashboard-json');
@@ -108,12 +103,7 @@ export function queriedByDashboards(
   return result;
 }
 
-/**
- * The series Prometheus itself writes for every alerting rule, and the names
- * of any recording rules, read from a rendered rules document: `ALERTS` and
- * `ALERTS_FOR_STATE` exist exactly when at least one `alert:` does, and a
- * `record:` rule's name is a series it writes.
- */
+/** See dashboards.comments.md, block 2. */
 export function extractRuleEmittedSeries(rulesYamlText: string): Set<string> {
   const names = new Set<string>();
   const lines = rulesYamlText.split('\n');
@@ -128,12 +118,7 @@ export function extractRuleEmittedSeries(rulesYamlText: string): Set<string> {
   return names;
 }
 
-/**
- * Metric names the dashboards query that no alert rule does, and that this
- * repo does not own the source of: each is written by a third-party exporter
- * or by Caddy, so a rename can only come from upstream. Reasoned per entry, and
- * never a copy of the alert rules' own `EXTERNAL_METRICS`, which the test adds.
- */
+/** See dashboards.comments.md, block 3. */
 export const DASHBOARD_EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   node_load1: 'node_exporter (loadavg collector, on by default)',
   node_boot_time_seconds: 'node_exporter (stat collector, on by default)',

@@ -22,11 +22,7 @@ import {
 } from './render';
 import { loadPostmortems } from './postmortems';
 
-/**
- * `stack/` is what the `status_page` role copies onto ops1, so the committed
- * files are the deployment. `npm run render` rewrites them; `npm test` fails
- * if they drift, and if Prettier would rewrite them.
- */
+/** See render.test.comments.md, block 1. */
 
 const site = (overrides: Partial<EdgeSite> = {}): EdgeSite => ({
   name: 'example',

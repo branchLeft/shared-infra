@@ -10,11 +10,7 @@ import {
   TENANTS_RESERVED_HOST_IPS,
 } from './addressPlan';
 
-/**
- * The tenants project reuses the estate's address range (the owner, 2 Nov 2026,
- * ruling 5a), so a register that every private address passes through is the
- * only thing that stops two hosts in two projects claiming one address.
- */
+/** See addressRegister.test.comments.md, block 1. */
 
 const subnetPrefix = SUBNET_CIDR.replace(/\.0\/24$/, '.');
 

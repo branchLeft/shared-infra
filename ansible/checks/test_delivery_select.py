@@ -112,13 +112,10 @@ class FakeGitHub:
 
 
 def failing(path: str, fields: dict[str, str]) -> object:
-    """Stand in for GitHub when it cannot be reached.
-
-    See test_delivery_select.comments.md, block 2.
+    """Stand in for GitHub when it cannot be reached. See test_delivery_select.comments.md, block 2.
 
     Raises:
-        SelectionError: always.
-    """
+        SelectionError: always."""
     message = f"gh api {path} failed {fields}"
     raise delivery_select.SelectionError(message)
 

@@ -85,13 +85,10 @@ class DemoFetchError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
-
-    See test_demo1_no_github_fetch.comments.md, block 2.
+    """Stop the check with a message. See test_demo1_no_github_fetch.comments.md, block 2.
 
     Raises:
-        DemoFetchError: always, carrying the message.
-    """
+        DemoFetchError: always, carrying the message."""
     raise DemoFetchError(message)
 
 

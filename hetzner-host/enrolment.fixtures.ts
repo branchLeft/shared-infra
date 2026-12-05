@@ -16,11 +16,7 @@ export const APPLY_KEY = `${SSH_ED25519} apply@edge2`;
 export const CHECK_KEY =
   'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICHECKCHECKCHECKCHECKCHECKCHECKCHEC check@edge2';
 
-/**
- * GitHub's public signing key for commits it makes, read from edge1's trust file, the one place
- * the signer allowlist lives, so the tests check the key the first boot will really be given
- * and not a copy.
- */
+/** See enrolment.fixtures.comments.md, block 1. */
 function productionSignerKey(): string {
   const variables = readFileSync(join(__dirname, '..', 'ansible', 'trust', 'edge1.yml'), 'utf8');
   const found =

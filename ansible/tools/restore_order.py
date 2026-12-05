@@ -153,9 +153,8 @@ def build_plan(
 ) -> Plan:
     """Professional sites first, then the rest, each group by slug.
 
-    A site's dump is the newest one taken inside the window and not after `now`, a tie on the time
-    going to the greater key. A site with none
-    is listed as unrestorable, never dropped."""
+    See restore_order.comments.md, block 1.
+    """
     window = parse_window_days(window_days)
     oldest = now - timedelta(days=window)
     steps: list[Step] = []
