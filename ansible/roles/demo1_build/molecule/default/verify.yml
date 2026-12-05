@@ -58,7 +58,7 @@
     - name: Compare the files found with the pins
       ansible.builtin.assert:
         that:
-          - demo1_build_verify_release_tree.files | length == 10
+          - demo1_build_verify_release_tree.files | length == 12
           - demo1_build_verify_release_tree.files | map(attribute='path') | select('search', '__pycache__|[.]pyc') | list | length == 0
         quiet: true
         fail_msg: The release holds a file that is not one of the twelve pinned programs, or Python wrote bytecode into it.

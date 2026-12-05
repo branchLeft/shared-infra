@@ -125,6 +125,9 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "registered because the scan reads the path as a stack name. No Compose "
         "file exists for it anywhere."
     ),
+    "demo-gate": (
+        "A ghost-platform demo-host stack, vendored: branchLeft/ghost-platform owns it."
+    ),
     "demo-sidecar": (
         "Not an instance of the template: `/etc/branchleft/demo-sidecar.image.env` "
         "is the image pin the drain sidecar of branchLeft/ghost-platform's "
