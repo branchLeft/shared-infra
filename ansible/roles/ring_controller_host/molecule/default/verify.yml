@@ -116,6 +116,89 @@
         quiet: true
         fail_msg: node_exporter cannot enter the hold gauge directory, so it cannot read the gauge.
 
+    # --- The ledger writer key. The role made it from the host input, in a directory of its own that
+    # only the account can enter: the copy module makes a new file at the umask mode and sets 0400
+    # afterwards, so a directory another account could enter would show the key in between. The
+    # controls come with each probe: root can reach the file, so a probe that fails for another
+    # account is a probe that looked at a file that is there.
+    - name: Look at the ledger writer key directory and file
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ scenario_ledger_writer_dir }}'
+        - '{{ scenario_ledger_writer_file }}'
+      register: ring_controller_host_v_ledger_stats
+
+    - name: Require the directory to be the account's and 0700, and the file the account's, 0400 and one link
+      ansible.builtin.assert:
+        that:
+          - ring_controller_host_v_ledger_stats.results[0].stat.isdir
+          - ring_controller_host_v_ledger_stats.results[0].stat.mode == '0700'
+          - ring_controller_host_v_ledger_stats.results[0].stat.pw_name == scenario_account
+          - ring_controller_host_v_ledger_stats.results[0].stat.gr_name == scenario_account
+          - ring_controller_host_v_ledger_stats.results[1].stat.isreg
+          - ring_controller_host_v_ledger_stats.results[1].stat.mode == '0400'
+          - ring_controller_host_v_ledger_stats.results[1].stat.pw_name == scenario_account
+          - ring_controller_host_v_ledger_stats.results[1].stat.gr_name == scenario_account
+          - ring_controller_host_v_ledger_stats.results[1].stat.nlink == 1
+          - ring_controller_host_v_ledger_stats.results[1].stat.size == (scenario_ledger_writer_id ~ scenario_ledger_writer_secret) | length + 2
+        quiet: true
+
+    - name: List the ledger writer key directory, to require that nothing else is in it
+      ansible.builtin.find:
+        paths: '{{ scenario_ledger_writer_dir }}'
+        hidden: true
+        file_type: any
+      register: ring_controller_host_v_ledger_listing
+
+    - name: Require exactly the key and no temporary file
+      ansible.builtin.assert:
+        that:
+          - ring_controller_host_v_ledger_listing.files | map(attribute='path') | list == [scenario_ledger_writer_file]
+        quiet: true
+
+    - name: Try to read the ledger writer key as the service account, as another account and as root
+      ansible.builtin.command:
+        argv: [runuser, -u, '{{ item }}', --, test, -r, '{{ scenario_ledger_writer_file }}']
+      loop: ['{{ scenario_account }}', nobody, root]
+      register: ring_controller_host_v_ledger_reads
+      changed_when: false
+      failed_when: false
+
+    - name: Try to enter the ledger writer key directory as another account
+      ansible.builtin.command:
+        argv: [runuser, -u, nobody, --, test, -x, '{{ scenario_ledger_writer_dir }}']
+      register: ring_controller_host_v_ledger_enter
+      changed_when: false
+      failed_when: false
+
+    - name: Require the account and root to read the key and another account to be unable to reach it
+      ansible.builtin.assert:
+        that:
+          - ring_controller_host_v_ledger_reads.results[0].rc == 0
+          - ring_controller_host_v_ledger_reads.results[1].rc != 0
+          - ring_controller_host_v_ledger_reads.results[2].rc == 0
+          - ring_controller_host_v_ledger_enter.rc != 0
+        quiet: true
+        fail_msg: Another account can reach the ledger writer key, or the account cannot read it, or the probe cannot tell.
+
+    - name: Read the ledger writer key file
+      ansible.builtin.slurp:
+        src: '{{ scenario_ledger_writer_file }}'
+      register: ring_controller_host_v_ledger_read
+      no_log: true
+
+    - name: Require the file to be the two lines, the access key id then the secret key
+      ansible.builtin.assert:
+        that:
+          - (ring_controller_host_v_ledger_read.content | b64decode) == scenario_ledger_writer_id ~ '\n' ~ scenario_ledger_writer_secret ~ '\n'
+        quiet: true
+      no_log: true
+
     # --- Inert: no digest means no link, no release, a disabled and stopped timer.
     - name: Look for the current link and any release
       ansible.builtin.find:
@@ -353,6 +436,26 @@
         quiet: true
       no_log: true
 
+    # The ledger writer key's secret and the base64 form of its file, which slurp prints, are held
+    # to the same log. The tree scan below leaves them out: the scenario's inventory names the
+    # made-up input, as it must for the role to read it.
+    - name: Hold the ledger writer key's tokens
+      ansible.builtin.set_fact:
+        ring_controller_host_v_ledger_tokens: >-
+          {{ [scenario_ledger_writer_secret, ring_controller_host_v_ledger_read.content] }}
+      no_log: true
+      diff: false
+
+    - name: Require the log to hold no part of the ledger writer key and to show its tasks ran
+      ansible.builtin.assert:
+        that:
+          - ring_controller_host_v_ledger_tokens | select('in', ring_controller_host_v_log) | list | length == 0
+          - "'Write the ledger writer key file' in ring_controller_host_v_log"
+          - "'Make the ledger writer key directory' in ring_controller_host_v_log"
+        fail_msg: The ledger writer key is in the Ansible log, or the log does not show the role's key tasks.
+        quiet: true
+      no_log: true
+
     - name: Look in every file this run left on the controller for each token
       delegate_to: localhost
       ansible.builtin.find:
@@ -387,3 +490,27 @@
         fail_msg: The private key is in a file on the controller, or the control scan found nothing.
         quiet: true
       no_log: true
+
+    # --- Last: the owner unsets the input. The file the role wrote is removed and nothing else is
+    # touched; the empty directory stays. Run last because it changes the host the checks above read.
+    - name: Apply the role with the ledger writer key unset
+      ansible.builtin.include_role:
+        name: branchleft.ring_controller_host
+      vars:
+        ring_controller_host_ledger_writer_key: ''
+
+    - name: Look at the ledger writer key directory and file after the key is unset
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ scenario_ledger_writer_dir }}'
+        - '{{ scenario_ledger_writer_file }}'
+      register: ring_controller_host_v_ledger_unset
+
+    - name: Require the file to be gone and the directory to remain
+      ansible.builtin.assert:
+        that:
+          - ring_controller_host_v_ledger_unset.results[0].stat.isdir
+          - not ring_controller_host_v_ledger_unset.results[1].stat.exists
+        quiet: true

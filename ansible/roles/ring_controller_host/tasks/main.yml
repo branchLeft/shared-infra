@@ -233,9 +233,25 @@
 
 # --- The ledger writer key file. Written only when the owner has set the input: unset, this writes no
 # file, the controller finds none, and it refuses to publish (its tick names the missing file and runs
-# nothing). The file is two lines, the access key id then the secret key, made in one step as the
-# account's, mode 0400, so no other account can read it at any moment. Every task that names the key is
-# hidden (no_log) with its diff off (ANS-16); the role never reads the file back.
+# nothing). The file is two lines, the access key id then the secret key, mode 0400, the account's.
+# The copy module makes a new file at the umask mode (0644) and only then sets the mode and owner, so the
+# key is not made in the world-readable config directory. It is made in a directory of its own, the
+# account's and mode 0700, made first: no other account can enter that directory, so none can reach the
+# file at any moment, whatever mode it has while it is made. Every task that names the key is hidden
+# (no_log) with its diff off (ANS-16); the role never reads the file back.
+- name: Make the ledger writer key directory, the account's alone, before the key is written
+  ansible.builtin.file:
+    path: '{{ ring_controller_host_ledger_writer_key_directory }}'
+    state: directory
+    owner: '{{ ring_controller_host_account }}'
+    group: '{{ ring_controller_host_account }}'
+    mode: '{{ ring_controller_host_ledger_writer_key_directory_mode }}'
+  no_log: true
+  diff: false
+  when:
+    - ring_controller_host_ledger_writer_key | default('', true) | length > 0
+    - ring_controller_host_account_present
+
 - name: Write the ledger writer key file, as two lines, only when the owner has set the key
   ansible.builtin.copy:
     content: "{{ ring_controller_host_ledger_writer_key.split(' ')[0] }}\n{{ ring_controller_host_ledger_writer_key.split(' ')[1] ~ '\n' }}"
@@ -243,6 +259,7 @@
     owner: '{{ ring_controller_host_account }}'
     group: '{{ ring_controller_host_account }}'
     mode: '0400'
+  register: ring_controller_host_ledger_writer_key_write
   no_log: true
   diff: false
   when:
@@ -262,6 +279,9 @@
   diff: false
   when: ring_controller_host_ledger_writer_key | default('', true) | length > 0
 
+# In check mode the copy makes nothing, so the file is checked there only when it exists and the copy
+# would change nothing about it: a file that is absent is not yet made, and one that a plan would
+# put right (a loose mode, another owner) is the apply's to fix, so neither fails the plan.
 - name: Stop if the ledger writer key file is not the account's and mode 0400
   ansible.builtin.assert:
     that:
@@ -273,7 +293,29 @@
     fail_msg: The ledger writer key file is not the account's, mode 0400. The role's file is the only one it checks; the value is not shown.
   no_log: true
   diff: false
+  when:
+    - ring_controller_host_ledger_writer_key | default('', true) | length > 0
+    - >-
+      not ansible_check_mode or (ring_controller_host_ledger_writer_key_stat.stat.exists
+      and ring_controller_host_ledger_writer_key_write is not changed)
+
+# The copy's result holds a digest of the key, and no_log does not empty a variable, so it is emptied.
+- name: Forget the result of the ledger writer key write
+  ansible.builtin.set_fact:
+    ring_controller_host_ledger_writer_key_write: {}
+  no_log: true
+  diff: false
   when: ring_controller_host_ledger_writer_key | default('', true) | length > 0
+
+# The file is the role's own, and the owner unsetting the input means no key. A file left behind would
+# keep the controller publishing with a key the owner has withdrawn.
+- name: Remove the ledger writer key file when the owner has not set the key
+  ansible.builtin.file:
+    path: '{{ ring_controller_host_ledger_writer_key_file }}'
+    state: absent
+  no_log: true
+  diff: false
+  when: ring_controller_host_ledger_writer_key | default('', true) | length == 0
 
 # --- The bundle, only when a digest is set. get_url holds the download to the digest, so a
 # wrong one stops the role here, before anything is unpacked and before the link moves. In check
