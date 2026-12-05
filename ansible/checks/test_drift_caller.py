@@ -221,7 +221,9 @@ class DriftCallerTests(unittest.TestCase):
         for change in changes:
             with self.subTest(change=change.__name__):
                 findings = self.weakened(change)
-                self.assertTrue(any("secrets must pass each of the ten" in f for f in findings), findings)
+                self.assertTrue(
+                    any("secrets must pass each of the ten" in f for f in findings), findings
+                )
 
     def test_reference_is_an_exact_tag_not_a_sha_branch_or_major(self) -> None:
         base = "branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@"
