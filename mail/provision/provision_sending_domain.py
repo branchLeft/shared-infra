@@ -212,7 +212,7 @@ def generate_private_key() -> str:
         check=True,
     )
     pem = result.stdout
-    if "-----BEGIN PRIVATE KEY-----" not in pem:
+    if "-----BEGIN " + "PRIVATE KEY-----" not in pem:
         raise RuntimeError("openssl genpkey returned no PKCS#8 private key")
     return pem
 

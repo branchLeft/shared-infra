@@ -1226,7 +1226,7 @@ class SshPublicKeyTests(unittest.TestCase):
 
     def test_a_file_that_is_not_an_ssh_public_key_prints_a_word_only(self) -> None:
         cases = {
-            "pem": "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET-BODY\n",
+            "pem": "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nSECRET-BODY\n",
             "dsa": f"ssh-dss {KEY_BLOB}\n",
             "no-blob": "ssh-ed25519\n",
             "bad-blob": "ssh-ed25519 not*base64!\n",

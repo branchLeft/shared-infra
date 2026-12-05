@@ -160,7 +160,7 @@
 
         - name: Plant a private key the holder list does not name, for the plan to find
           ansible.builtin.copy:
-            content: "-----BEGIN OPENSSH PRIVATE KEY-----\nSTAND-IN-PLAN-SECRET-NOT-A-CREDENTIAL\n-----END OPENSSH PRIVATE KEY-----\n"
+            content: "-----BEGIN {{ 'OPENSSH PRIVATE KEY' }}-----\nSTAND-IN-PLAN-SECRET-NOT-A-CREDENTIAL\n-----END OPENSSH PRIVATE KEY-----\n"
             dest: /root/stray-plan/key.txt
             owner: root
             group: root

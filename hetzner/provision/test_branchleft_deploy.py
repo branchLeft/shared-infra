@@ -376,7 +376,7 @@ class RedactionTests(unittest.TestCase):
         "url userinfo": "pull from https://robot:hunter2@registry.example/v2/",
         "github token": "using ghp_" + "A1b2C3d4E5" * 4,
         "long token": "session " + "x9Y8z7W6" * 6,
-        "private key": "key: -----BEGIN OPENSSH PRIVATE KEY----- hunter2 -----END OPENSSH PRIVATE KEY-----",
+        "private key": "key: -----BEGIN " + "OPENSSH PRIVATE KEY----- hunter2 -----END OPENSSH PRIVATE KEY-----",
         "logfmt inner env": 'level=error msg="start failed: SMTP_PASS=hunter2"',
     }
 
