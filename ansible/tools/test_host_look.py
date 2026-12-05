@@ -1406,7 +1406,7 @@ class SshEffectiveTests(unittest.TestCase):
         self.assertEqual(got["openssh_major"], "10")
 
     def test_only_t_and_v_are_read_only_and_each_alone(self) -> None:
-        for argv in (
+        refused: tuple[tuple[str, ...], ...] = (
             (look.SSHD, "-T", "-f", "/etc/ssh/sshd_config"),
             (look.SSHD, "-T", "-C", f"user={LOGIN}"),
             (look.SSHD, "-T", "-V"),
@@ -1414,11 +1414,12 @@ class SshEffectiveTests(unittest.TestCase):
             (look.SSHD, "-G"),
             (look.SSHD,),
             ("sshd", "-T"),
-        ):
+        )
+        for argv in refused:
             with self.subTest(argv=argv), self.assertRaises(look.NotReadOnly):
                 look.assert_read_only(look.Run(argv))
-        for argv in look.SSHD_ARGVS:
-            look.assert_read_only(look.Run(argv))
+        for allowed in look.SSHD_ARGVS:
+            look.assert_read_only(look.Run(allowed))
 
     def test_red_then_green_a_wider_guard_lets_a_path_through_the_real_one_refuses(self) -> None:
         wide = (look.SSHD, "-T", "-C", f"user={LOGIN}")
@@ -1458,9 +1459,9 @@ class SshEffectiveTests(unittest.TestCase):
         self.assertIn(",other\n", green)
 
     def test_the_known_names_include_everything_the_role_pins(self) -> None:
-        pinned = yaml.safe_load(
-            (ROOT / "ansible/roles/host_baseline/vars/main.yml").read_text()
-        )["host_baseline_kex_algorithms"]
+        pinned = yaml.safe_load((ROOT / "ansible/roles/host_baseline/vars/main.yml").read_text())[
+            "host_baseline_kex_algorithms"
+        ]
         self.assertEqual(set(pinned) - set(look.KEX_NAMES), set())
         self.assertEqual(pinned[: len(look.KEX_HYBRIDS)], list(look.KEX_HYBRIDS))
 
