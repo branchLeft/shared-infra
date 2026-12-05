@@ -74,6 +74,9 @@ SPOOL_JUMP_HOSTS = frozenset(("edget",))
 # its pin made by hand, and the role's input is the owner's per host.
 EDGE_STACK_FIRST_IMAGE_KEY = "edge_stack_first_image"
 EDGE_STACK_FIRST_IMAGE_HOSTS = frozenset(("edget",))
+# The owner's switch for edge-t's edge stack: a bool the role reads. Required on edget, where the
+# file ships it false; edge1 has no such key and its role applies as before (role default true).
+EDGE_STACK_SWITCH_KEY = "edge_stack_enabled"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
 CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
@@ -165,7 +168,7 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
 )
 _BASE_OWNER_KEYS = {
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS,
-    "edget": frozenset((EDGE_STACK_FIRST_IMAGE_KEY,)),
+    "edget": frozenset((EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY)),
     "ops1": frozenset(
         (
             "pull_trigger_steps",
@@ -1060,6 +1063,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     if EDGE_STACK_FIRST_IMAGE_KEY in doc and not isinstance(doc[EDGE_STACK_FIRST_IMAGE_KEY], str):
         problems.append(f"{EDGE_STACK_FIRST_IMAGE_KEY} must be text")
     # A bool is an int in Python, but the role reads this one as a switch: only true or false.
+    if EDGE_STACK_SWITCH_KEY in doc and not isinstance(doc[EDGE_STACK_SWITCH_KEY], bool):
+        problems.append(f"{EDGE_STACK_SWITCH_KEY} must be a bool")
     if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
         doc[CONTROL_PLANE_PROVISIONING_KEY], bool
     ):

@@ -11,14 +11,16 @@
 # until the owner turns it on in owner_vars/edget.yml), then the deploy verifier and the deploy
 # tooling (deploy_tooling, class internal: only edge1 names class gateway), then the edge stack
 # (edge_stack, with edge_stack_profile tenant, so it delivers hetzner/edge-t/stack, which names no
-# hostname). The gateway follows the baseline because its
-# reconciler needs Docker and iptables from it. The edge stack needs Docker from the baseline and
-# the compose unit and deploy wrapper from the deploy tooling, and it refuses to run, changing
-# nothing, until the owner has placed /etc/branchleft/edge.env and branchleft-deploy has written
-# edge.image.env (roles/edge_stack/README.md, "How it is delivered"). edget is the gateway of the tenants network, which is
-# not the estate's network (a network does not span hcloud projects), so the switch is on here and
-# on edge1 and nowhere else: one gateway per network, pinned in checks/check_enrolment.py and
-# tested in checks/test_egress_nat_single_gateway.py.
+# hostname). The gateway follows the baseline because its reconciler needs Docker and iptables from
+# it. The edge stack is held back by the owner's switch edge_stack_enabled, which owner_vars/edget.yml
+# ships false: while it is false every task of the role is skipped and nothing about the stack is
+# planned. Turned on, the role needs Docker from the baseline and the compose unit and deploy wrapper
+# from the deploy tooling, and it refuses to run, changing nothing, until the owner has placed
+# /etc/branchleft/edge.env and branchleft-deploy has written edge.image.env (roles/edge_stack/README.md,
+# "How it is delivered"). edget is the gateway of the tenants network, which is not the estate's
+# network (a network does not span hcloud projects), so the switch is on here and on edge1 and
+# nowhere else: one gateway per network, pinned in checks/check_enrolment.py and tested in
+# checks/test_egress_nat_single_gateway.py.
 #
 # The pipeline reaches edge-t in two hops, through edge1 and then through this host's jump account
 # (ws#2899). ci_jump is the same role edge1 applies, with no branch on the host

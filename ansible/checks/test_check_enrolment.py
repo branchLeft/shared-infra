@@ -149,6 +149,7 @@ class Sabotage(unittest.TestCase):
         self._write(
             "owner_vars/edget.yml",
             "---\n"
+            "edge_stack_enabled: false\n"
             "ci_jump_manage_keys: false\n"
             "ci_jump_own_address: ''\n"
             "ci_jump_destinations: []\n"
@@ -1853,6 +1854,21 @@ class Sabotage(unittest.TestCase):
             "edge_stack_first_image: 7  # '",
         )
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_first_image must be text")
+
+    def test_r10_edget_must_hold_the_edge_stack_switch(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_stack_enabled: false\n", "")
+        self._assert_one("R10 owner_vars/edget.yml: must hold exactly")
+
+    def test_r10_edget_switch_is_a_bool(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_stack_enabled: false", "edge_stack_enabled: 'no'")
+        self._assert_one("R10 owner_vars/edget.yml: edge_stack_enabled must be a bool")
+
+    def test_r10_edge1_may_not_set_the_edge_stack_switch(self) -> None:
+        path = self.ansible / "owner_vars" / "edge1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "edge_stack_enabled: false\n", encoding="utf-8"
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     def test_r10_edge1_may_not_set_the_first_image(self) -> None:
         path = self.ansible / "owner_vars" / "edge1.yml"

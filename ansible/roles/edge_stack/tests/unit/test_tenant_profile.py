@@ -134,8 +134,8 @@ class ProfileSwitch(unittest.TestCase):
         ]
         self.assertEqual(2, len(includes), "one include per profile, and both run _run.yml")
         tenant, estate = includes
-        self.assertEqual("edge_stack_profile == 'tenant'", tenant["when"])
-        self.assertEqual("edge_stack_profile != 'tenant'", estate["when"])
+        self.assertEqual("edge_stack_enabled and edge_stack_profile == 'tenant'", tenant["when"])
+        self.assertEqual("edge_stack_enabled and edge_stack_profile != 'tenant'", estate["when"])
         self.assertNotIn("vars", estate, "the estate profile sets nothing")
         facts = tenant["vars"]
         if not isinstance(facts, dict):

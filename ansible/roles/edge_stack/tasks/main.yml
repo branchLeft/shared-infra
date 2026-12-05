@@ -14,8 +14,8 @@
     edge_stack_source_dir: '{{ edge_stack_tenant_source_dir }}'
     edge_stack_crowdsec_files: '{{ edge_stack_tenant_crowdsec_files }}'
     edge_stack_dirs: '{{ edge_stack_tenant_dirs }}'
-  when: edge_stack_profile == 'tenant'
+  when: edge_stack_enabled and edge_stack_profile == 'tenant'
 
 - name: Run the role with the estate profile
   ansible.builtin.include_tasks: _run.yml
-  when: edge_stack_profile != 'tenant'
+  when: edge_stack_enabled and edge_stack_profile != 'tenant'

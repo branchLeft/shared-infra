@@ -1,6 +1,10 @@
 ---
 # None of the role's inputs is a secret. The README says what each is for.
 edge_stack_source_dir: '{{ role_path }}/files/stack'
+# The owner's switch. true (the default) applies the role as before; false skips every task of the
+# role on the host, so nothing about the stack is planned or changed. owner_vars/edget.yml ships
+# it false until the owner turns it on for edge-t, so only that host's stack waits behind it.
+edge_stack_enabled: true
 # Which edge the role delivers: `estate` (edge1, the default) or `tenant` (edge-t). The profile
 # picks the stack directory below and the class lists in vars/main.yml (README, "Profiles").
 edge_stack_profile: estate
