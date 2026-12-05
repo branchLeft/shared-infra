@@ -20,6 +20,7 @@ from check_enrolment import (
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
+    JOURNEY_USER_KEY,
     JUMP_HOSTS,
     JUMP_VARS,
     MAIL_COLLECTOR_KEYS,
@@ -2066,6 +2067,33 @@ class Sabotage(unittest.TestCase):
                 path = self.ansible / "owner_vars" / f"{host}.yml"
                 path.write_text(
                     path.read_text(encoding="utf-8") + "health_collector_host_hosts: []\n",
+                    encoding="utf-8",
+                )
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    # The journey test user is an optional mapping on ops1 alone. The real file sets it, so the
+    # real tree must pass; a file that omits it must pass too; another host must refuse it.
+    def test_r10_ops1_may_set_the_journey_user_and_may_omit_it(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self.assertIn(JOURNEY_USER_KEY, OWNER_VARS_KEYS["ops1"])
+        self.assertIn(JOURNEY_USER_KEY, OPTIONAL_OWNER_KEYS["ops1"])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_db_identity_journey_user:\n  username: journey-test\n"
+            "  givenName: Journey\n  familyName: Test\n"
+            "  email: journey-test@example.invalid\n",
+            "",
+        )
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_the_journey_user_is_ops1s_alone(self) -> None:
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                path.write_text(
+                    path.read_text(encoding="utf-8") + f"{JOURNEY_USER_KEY}: {{}}\n",
                     encoding="utf-8",
                 )
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
