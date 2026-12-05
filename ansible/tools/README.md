@@ -137,7 +137,7 @@ python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --hos
 
 The ledger writer key (`ring_controller_host_ledger_writer_key`) is typed the same way, once, as one hidden line:
 the Proton Pass entry's access key id, one space, then its secret key. The role writes the two-line key file
-(`/etc/branchleft/ring-controller/ledger-writer.key`, `0400`, owned by `ring-controller`) from it. Until it is
+(`/etc/branchleft/ring-controller/ledger-writer/ledger-writer.key`, `0400`, owned by `ring-controller`, in a `0700` directory of its own) from it. Until it is
 set, the ledger is off and the ops1 run goes on.
 
 ```text
