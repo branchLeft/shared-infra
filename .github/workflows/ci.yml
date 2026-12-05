@@ -558,7 +558,7 @@ jobs:
         uses: branchLeft/github-workflows/.github/actions/check-apply-gate@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
           workflow: .github/workflows/ci.yml
-          pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply
+          pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply hetzner-release-records-plan:hetzner-release-records-apply
           verdict-step: noop
           summary-step: Write the plan to the job summary
           plan-file: preview-plan.json
@@ -624,6 +624,7 @@ jobs:
       hetzner_estate: ${{ steps.filter.outputs.hetzner_estate }}
       hetzner_dns: ${{ steps.filter.outputs.hetzner_dns }}
       hetzner_tenants: ${{ steps.filter.outputs.hetzner_tenants }}
+      hetzner_release_records: ${{ steps.filter.outputs.hetzner_release_records }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -721,6 +722,26 @@ jobs:
               - 'hetzner-host/**'
               - 'scripts/assert-no-hetzner-deletes.py'
               - '.github/workflows/ci.yml'
+            # The release-records program (releaseRecords.ts, project dir
+            # hetzner/release-records/) imports releaseRecordsBucket.ts,
+            # releaseRecordsBucketResources.ts and mediaBucketResources.ts (the
+            # S3-compatible provider), and mediaBuckets.ts through them. It reads
+            # no other stack. The runbook is not an input: a docs-only edit parks no
+            # apply. Pinned against the real import graph by
+            # scripts/test_ci_apply_environments.py (ReleaseRecordsFilterTests).
+            hetzner_release_records:
+              - 'hetzner/releaseRecords.ts'
+              - 'hetzner/releaseRecordsBucket.ts'
+              - 'hetzner/releaseRecordsBucketResources.ts'
+              - 'hetzner/mediaBucketResources.ts'
+              - 'hetzner/mediaBuckets.ts'
+              - 'hetzner/release-records/Pulumi.yaml'
+              - 'hetzner/package.json'
+              - 'hetzner/pnpm-lock.yaml'
+              - 'hetzner/.nvmrc'
+              - 'hetzner/tsconfig.json'
+              - 'scripts/assert-no-hetzner-deletes.py'
+              - '.github/workflows/ci.yml'
 
   mail-plan:
     name: Plan (mail, pulumi preview)
@@ -796,6 +817,7 @@ jobs:
           PLANS_ESTATE: ${{ needs.changes.outputs.hetzner_estate }}
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
+          PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -805,7 +827,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -1129,6 +1151,7 @@ jobs:
           PLANS_ESTATE: ${{ needs.changes.outputs.hetzner_estate }}
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
+          PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -1138,7 +1161,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -1557,6 +1580,7 @@ jobs:
           PLANS_ESTATE: ${{ needs.changes.outputs.hetzner_estate }}
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
+          PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -1566,7 +1590,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -1960,6 +1984,7 @@ jobs:
           PLANS_ESTATE: ${{ needs.changes.outputs.hetzner_estate }}
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
+          PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -1969,7 +1994,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -2297,6 +2322,7 @@ jobs:
           PLANS_ESTATE: ${{ needs.changes.outputs.hetzner_estate }}
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
+          PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -2306,7 +2332,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -2552,6 +2578,431 @@ jobs:
         run: |
           {
             echo '## Hetzner tenants deploy'
+            echo
+            echo "Commit: \`${COMMIT_SHA}\`"
+            echo
+            echo '### Plan this run applied'
+            echo
+            echo '```json'
+            python3 -m json.tool preview.json 2>/dev/null \
+              || echo '(no plan captured — the run failed before preview)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  hetzner-release-records-plan:
+    # The release-records stack (`branchleft-hetzner-release-records`,
+    # hetzner/release-records/): the one private, versioned bucket that holds a
+    # signed release record per accepted release, with its access policy.
+    # Applied from CI like every other stack here: a
+    # plan on a merge to main that touches its inputs, then an apply paused in
+    # `production` for the owner's approval. Like the tenants apply it is never
+    # routed to the free environment: the spend gate does not class an object
+    # storage resource as free, and changing a bucket's settings is the owner's
+    # alone, so the owner reads every plan.
+    name: Plan (hetzner release-records, pulumi preview)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Serialised behind the tenants apply, and so behind the network's and the
+    # estate's: this apply waits in the same `production` environment as theirs,
+    # and one approval releases every job waiting in an environment for a run, so
+    # it must never be waiting beside them. The program reads no other stack. All
+    # six jobs are listed, for the reason the estate plan gives: `failure()`
+    # inspects direct needs only.
+    needs:
+      [
+        changes,
+        hetzner-typecheck,
+        scripts-tests,
+        pulumi-inventory-audit,
+        hetzner-network-plan,
+        hetzner-network-apply,
+        hetzner-estate-plan,
+        hetzner-estate-apply,
+        hetzner-tenants-plan,
+        hetzner-tenants-apply,
+      ]
+    # See hetzner-estate-plan: `!failure() && !cancelled()` because a
+    # release-records-only change leaves the jobs above skipped, which the default
+    # gate reads as a failure.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.hetzner_release_records == 'true' &&
+      !failure() && !cancelled()
+
+    # The plan reads the stack's credentials, so it has an environment of its own,
+    # as `mail-plan` and `dns-plan` do: no reviewer (a plan runs unattended after
+    # every merge) and deployments from `main` only. Until the environment holds
+    # a name, the job still reads the repository-level secret of that name.
+    environment: release-records-plan
+
+    # See mail-plan: the apply job is skipped only when this is the string 'false'.
+    outputs:
+      has_changes: ${{ steps.noop.outputs.has_changes }}
+
+    # See mail-plan: `actions: write` is only for the cancel step.
+    permissions:
+      contents: read
+      packages: read
+      actions: write
+
+    defaults:
+      run:
+        working-directory: hetzner/release-records
+
+    # The credential scope. This stack's own passphrase (its salt is read from the
+    # state). The state bucket's Object Storage key, which is the estate's too (one
+    # backend, pinned in hetzner/release-records/Pulumi.yaml). The bucket-admin key
+    # of the `branchLeft storage` Hetzner project, which the program uses over the
+    # S3 interface to make the bucket and its policy. And the three access-key
+    # identifiers the policy names: the writer, the reader and the operator, each
+    # `PROJECT:ACCESS_KEY`. No Hetzner Cloud token: this stack holds no server. The
+    # writer's and the reader's own secret keys are never here, because Hetzner shows
+    # a secret key once, at creation in the Console, and the writer's is held by the
+    # release workflow's GitHub environment alone.
+    env:
+      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+      AWS_REGION: hel1
+      RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+      RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+      RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+      RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+      RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # See hetzner-estate-plan: hygiene, not a gate.
+      - name: Cancel older runs that are still waiting for approval
+        continue-on-error: true
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLANS_MAIL: ${{ needs.changes.outputs.mail }}
+          PLANS_NETWORK: ${{ needs.changes.outputs.hetzner_network }}
+          PLANS_ESTATE: ${{ needs.changes.outputs.hetzner_estate }}
+          PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
+          PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
+          PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
+        run: |
+          api="repos/${GITHUB_REPOSITORY}/actions"
+          older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
+            jq -r --argjson current "${GITHUB_RUN_NUMBER}" \
+              '.workflow_runs[] | select(.status == "waiting" and .head_branch == "main" and .event == "push" and .run_number < $current) | .id')
+          for run in ${older}; do
+            decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
+              python3 scripts/cancel-superseded-waiting.py \
+                --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
+              decision="keep: the jobs of run ${run} could not be read"
+            verdict=${decision%%:*}
+            if [ "${verdict}" = "cancel" ]; then
+              gh api --method POST "${api}/runs/${run}/cancel" --silent
+              echo "cancelled superseded run ${run}: ${decision#*: }"
+              echo "- Cancelled run ${run}: ${decision#*: }" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "kept run ${run}: ${decision#*: }"
+              echo "- Kept run ${run}: ${decision#*: }" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+          cache: pnpm
+          cache-dependency-path: hetzner/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      # The release-records project shares hetzner/'s node_modules by design, as
+      # the estate and tenants projects do: its program file sits in the package
+      # root, so every project resolves one @pulumi/aws.
+      - name: Install dependencies
+        working-directory: hetzner
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      - name: Verify the deploy secrets are present
+        run: |
+          fail=0
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS is empty or unset" ; fail=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" ] || { echo "::error::RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY" ] || { echo "::error::RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_ADMIN_KEY" ] || { echo "::error::RELEASE_RECORDS_ADMIN_KEY is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_WRITER_KEY" ] || { echo "::error::RELEASE_RECORDS_WRITER_KEY is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_READER_KEY" ] || { echo "::error::RELEASE_RECORDS_READER_KEY is empty or unset" ; fail=1; }
+          exit "$fail"
+
+      # The stack does not exist before its first plan, and the plan is the one place
+      # that makes it: an empty stack holds nothing and changes nothing, and the apply
+      # that follows is the owner's to approve. `stack init` is for a stack that does
+      # not exist only (hetzner/RUNBOOK-new-stack.md, step 3), so it runs only when the
+      # state lists no stack of this name AND an export of it fails. A stack that
+      # exists takes its salt from its own state (`stack export` needs no passphrase
+      # and prints no secret), so a rewrite of the secrets provider needs no secret
+      # change.
+      - name: Open the stack, creating it only when the state holds none
+        run: |
+          set -euo pipefail
+          stacks=$(pulumi stack ls --json)
+          if printf '%s' "$stacks" | jq -e 'map(select(.name | test("(^|/)production$"))) | length > 0' > /dev/null; then
+            salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
+            case "$salt" in
+              v1:*) ;;
+              *) echo "::error::the release-records stack's state holds no encryption salt starting with 'v1:'" ; exit 1;;
+            esac
+            echo "::add-mask::${salt}"
+            printf '\nencryptionsalt: %s\n' "$salt" >> Pulumi.production.yaml
+          else
+            if pulumi stack export --stack production > /dev/null 2>&1; then
+              echo "::error::the stack list shows no production stack but an export of it succeeds; refusing to run stack init over it" >&2
+              exit 1
+            fi
+            pulumi stack init production --secrets-provider passphrase
+          fi
+
+      # Each value goes in on standard input, so it is never an argument on a command
+      # line. The two secrets are stored encrypted; the three identifiers are not
+      # secret, and stay out of the repository because they name every principal the
+      # policy admits. The file this writes is on the runner only.
+      - name: Set the stack's configuration
+        run: |
+          set -euo pipefail
+          printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret releaseRecords:accessKey
+          printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY" | pulumi config set --stack production --secret releaseRecords:secretKey
+          printf '%s' "$RELEASE_RECORDS_ADMIN_KEY" | pulumi config set --stack production releaseRecords:adminKey
+          printf '%s' "$RELEASE_RECORDS_WRITER_KEY" | pulumi config set --stack production releaseRecords:writerKey
+          printf '%s' "$RELEASE_RECORDS_READER_KEY" | pulumi config set --stack production releaseRecords:readerKey
+
+      - name: Preview the plan
+        id: preview
+        run: pulumi preview --stack production --json > preview.json
+
+      # See mail-plan: a second preview saves the update plan, best effort.
+      - name: Save the update plan for the no-change check
+        continue-on-error: true
+        run: pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+
+      - name: Refuse a plan that destroys the release-records bucket
+        id: deletes
+        run: |
+          python3 ../../scripts/assert-no-hetzner-deletes.py --self-test
+          python3 ../../scripts/assert-no-hetzner-deletes.py --verify-coverage ..
+
+          if ! python3 ../../scripts/assert-no-hetzner-deletes.py preview.json; then
+            echo "--- full plan follows ---"
+            python3 -m json.tool preview.json
+            exit 1
+          fi
+
+      # See mail-plan: fails closed, and writes the summary's first line.
+      - name: Decide whether the plan changes anything
+        id: noop
+        if: always()
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        with:
+          preview-json: preview.json
+          plan-file: preview-plan.json
+          working-directory: hetzner/release-records
+
+      # Prints the exact value the apply gate reads, so a skipped apply can be
+      # matched to what the plan wrote.
+      - name: Echo the value the apply gate reads
+        if: always()
+        env:
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+        run: echo "release-records plan has_changes=${HAS_CHANGES}"
+
+      - name: Write the plan to the job summary
+        if: always()
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          {
+            echo '## Hetzner release-records plan — read before approving the apply'
+            echo
+            echo "Commit: \`${COMMIT_SHA}\`"
+            echo
+            echo '```json'
+            python3 -m json.tool preview.json 2>/dev/null \
+              || echo '(no plan captured — the run failed before preview)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  hetzner-release-records-apply:
+    name: Apply (hetzner release-records, pulumi up)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [hetzner-release-records-plan]
+    # See mail-apply: a no-op plan skips this job before its environment is asked.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.hetzner-release-records-plan.outputs.has_changes != 'false'
+
+    # Always `production`, a literal: this apply is never routed to the free
+    # environment, so the owner approves each one. The network, estate and tenants
+    # applies share this environment, and an approval releases every job waiting in
+    # it for a run; this job needs the tenants apply, so it is never waiting beside
+    # them.
+    environment: production
+
+    concurrency:
+      group: pulumi-hetzner-release-records-deploy
+      cancel-in-progress: false
+
+    defaults:
+      run:
+        working-directory: hetzner/release-records
+
+    env:
+      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+      AWS_REGION: hel1
+      RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+      RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+      RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+      RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+      RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
+
+    steps:
+      # The environment must pause this job: a required-reviewer rule, or an
+      # enabled custom deployment protection rule of the reviewer App
+      # (integration id 5090756), either of which holds the job until
+      # something answers. The custom rule is not listed in the environment
+      # object's `protection_rules`; it has its own endpoint, read below. Any
+      # failure to read it counts as no rule, so this stays fail-closed.
+      - name: Refuse to apply through an ungated environment
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/${GITHUB_REPOSITORY}/environments/production"
+          reviewers=$(gh api "${api}" \
+            --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length')
+          custom=0
+          if out=$(gh api "${api}/deployment_protection_rules" \
+            --jq '[.custom_deployment_protection_rules[]? | select(.enabled == true and .app.id == 5090756)] | length' 2>/dev/null); then
+            custom="${out}"
+          fi
+          case "${reviewers}" in '' | *[!0-9]*) reviewers=0 ;; esac
+          case "${custom}" in '' | *[!0-9]*) custom=0 ;; esac
+          if [ "${reviewers}" -eq 0 ] && [ "${custom}" -eq 0 ]; then
+            echo "::error::the production environment has neither a required-reviewer rule nor an enabled custom deployment protection rule of the reviewer App -- the plan-approval gate is not real. Configure it in repo settings before any CI apply." >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+          cache: pnpm
+          cache-dependency-path: hetzner/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      - name: Install dependencies
+        working-directory: hetzner
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      - name: Verify the deploy secrets are present
+        run: |
+          fail=0
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS is empty or unset" ; fail=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" ] || { echo "::error::RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY" ] || { echo "::error::RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_ADMIN_KEY" ] || { echo "::error::RELEASE_RECORDS_ADMIN_KEY is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_WRITER_KEY" ] || { echo "::error::RELEASE_RECORDS_WRITER_KEY is empty or unset" ; fail=1; }
+          [ -n "$RELEASE_RECORDS_READER_KEY" ] || { echo "::error::RELEASE_RECORDS_READER_KEY is empty or unset" ; fail=1; }
+          exit "$fail"
+
+      # See hetzner-release-records-plan: the salt comes from the stack's state. The
+      # plan made the stack, so it exists here, and this job never creates one.
+      - name: Restore the stack's encryption salt
+        run: |
+          set -euo pipefail
+          salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
+          case "$salt" in
+            v1:*) ;;
+            *) echo "::error::the release-records stack's state holds no encryption salt starting with 'v1:'" ; exit 1;;
+          esac
+          echo "::add-mask::${salt}"
+          printf '\nencryptionsalt: %s\n' "$salt" >> Pulumi.production.yaml
+
+      # See hetzner-release-records-plan.
+      - name: Set the stack's configuration
+        run: |
+          set -euo pipefail
+          printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret releaseRecords:accessKey
+          printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY" | pulumi config set --stack production --secret releaseRecords:secretKey
+          printf '%s' "$RELEASE_RECORDS_ADMIN_KEY" | pulumi config set --stack production releaseRecords:adminKey
+          printf '%s' "$RELEASE_RECORDS_WRITER_KEY" | pulumi config set --stack production releaseRecords:writerKey
+          printf '%s' "$RELEASE_RECORDS_READER_KEY" | pulumi config set --stack production releaseRecords:readerKey
+
+      - name: Preview the plan
+        run: pulumi preview --stack production --json > preview.json
+
+      - name: Refuse to apply a plan that destroys the release-records bucket
+        run: |
+          python3 ../../scripts/assert-no-hetzner-deletes.py --self-test
+          python3 ../../scripts/assert-no-hetzner-deletes.py --verify-coverage ..
+
+          if ! python3 ../../scripts/assert-no-hetzner-deletes.py preview.json; then
+            echo "--- full plan follows ---"
+            python3 -m json.tool preview.json
+            exit 1
+          fi
+
+      - name: Apply
+        run: pulumi up --stack production --yes
+
+      # The apply is not proof: Hetzner can store something other than what was sent
+      # (hetzner/RUNBOOK-release-records-bucket.md, Part 3). A preview that first
+      # refreshes every resource from the live bucket reads versioning, ACL, lifecycle
+      # and policy back from Hetzner, and `--expect-no-changes` fails the job when any
+      # of them differs from the program. A red here means do not apply again over it:
+      # fix the program through a pull request.
+      - name: Read the bucket back from Hetzner and compare it with the program
+        run: pulumi preview --stack production --refresh --expect-no-changes
+
+      - name: Write outcome to job summary
+        if: always()
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          {
+            echo '## Hetzner release-records deploy'
             echo
             echo "Commit: \`${COMMIT_SHA}\`"
             echo

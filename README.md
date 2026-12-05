@@ -78,6 +78,19 @@ secrets (`HCLOUD_TOKEN_TENANTS`, `PULUMI_PASSPHRASE_HETZNER_TENANTS`)
 that no other job reads (the stack's salt is read from its state at run
 time), plus the state bucket's Object Storage key it shares with the estate.
 
+The release-records stack (`hetzner/release-records/`, `hetzner-release-records-plan`
+and `hetzner-release-records-apply`) makes the bucket that holds one signed release
+record per accepted release. It is planned after the tenants apply, which shares its
+`production` environment, and its apply always waits there for the owner: it is never
+routed to `production-free`. The plan makes the stack on its first run. Its credential
+scope is six repository secrets that no other job reads (its own passphrase, the
+bucket-admin key's id and secret, and the three `PROJECT:ACCESS_KEY` identifiers of the
+writer, the reader and the operator), plus the state bucket's Object Storage key it
+shares with the estate and no Hetzner Cloud token. The apply ends by reading the bucket
+back from Hetzner and failing on any difference from the program. The keys themselves
+are made in the Hetzner Console, which has no API for them
+(`hetzner/RUNBOOK-release-records-bucket.md`).
+
 ```bash
 pnpm install --frozen-lockfile
 pnpm exec tsc --noEmit                        # what CI type-checks with

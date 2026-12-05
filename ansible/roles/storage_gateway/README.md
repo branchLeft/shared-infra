@@ -1,6 +1,6 @@
 # storage_gateway
 
-This role installs the storage gateway on its own private host (`gw-t1`): the account it runs as,
+This role installs the storage gateway on the private host `micros1`: the account it runs as,
 its directories (the spool on the host's own disk), the tenant port's input rule, two environment files, a
 systemd unit that runs the gateway's digest-pinned container image, and a probe with its timer that
 reports the gateway's health and whether it can be reached from outside the private network. The
@@ -91,7 +91,7 @@ or the slots above 8, is a change that rechecks that figure first (a unit test h
 Debian 13 with systemd. `docker` at `/usr/bin/docker` and the registry key at
 `/etc/branchleft/registry/docker` come from `host_baseline`; `node_exporter` makes the textfile
 directory the probe writes to and binds the private address; `iptables` comes from `host_baseline`.
-The roles run in the order of `ansible/checks/host_roles/gwt1.yml`. The role imports no other role
+The roles run in the order of `ansible/checks/host_roles/micros1.yml`. The role imports no other role
 (ANS-12).
 
 ## What it changes on a host
@@ -141,7 +141,7 @@ serves, with seven gauges:
 
 The alerts that read them are in `hetzner/monitoring/render.ts`, group `storage-gateway`
 (`hetzner/monitoring/render.md#the-storage-gateway-rule-group`): down, error rate, upstream deadline
-hits, disk space of the root filesystem (where the spool is) and reachable-from-outside. They select `expected_up="true"` on host `gw-t1`, so
+hits, disk space of the root filesystem (where the spool is) and reachable-from-outside. They select `expected_up="true"` on host `micros1`, so
 they are silent until the host is scraped and marked expected up.
 
 **The sabotage that proves the probe.** Open the gateway's port to every address, and
@@ -189,7 +189,7 @@ behind a flag that is off. The role is delivered, like every host role, by the g
 host, and a second run that must report zero changes. Nothing here applies the role by hand, and
 nobody reads or carries a key.
 
-The role is listed in `ansible/checks/host_roles/gwt1.yml`, which is what the host's playbook will
+The role is listed in `ansible/checks/host_roles/micros1.yml`, which is what the host's playbook will
 be held to when it is enrolled. Not done yet: the host's playbook, inventory entry and trust file,
 its row in `.claude/delivery-paths.json` (owner-merged), the monitoring scrape route, and the
 owner's placement of the five files.

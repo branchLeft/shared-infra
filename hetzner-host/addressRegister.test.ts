@@ -36,7 +36,7 @@ describe('the address register', () => {
       { project: 'tenants', name: 'dbT1', ip: TENANTS_HOST_IPS.dbT1 },
       { project: 'tenants', name: 'appT1', ip: TENANTS_HOST_IPS.appT1 },
       { project: 'tenants', name: 'edgeT', ip: TENANTS_HOST_IPS.edgeT },
-      { project: 'tenants', name: 'gwT1', ip: TENANTS_RESERVED_HOST_IPS.gwT1 },
+      { project: 'tenants', name: 'micros1', ip: TENANTS_RESERVED_HOST_IPS.micros1 },
     ]);
   });
 

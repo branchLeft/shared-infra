@@ -24,7 +24,7 @@ describe('tenants program declarations', () => {
     expect(source.match(/networkId: verified\(tenantsNetwork\.id\)/g)).toHaveLength(2);
   });
 
-  it('declares the Hosts, edge-t, db-t1, app-t1 and gw-t1, each with the gate transformation', () => {
+  it('declares the Hosts, edge-t, db-t1, app-t1 and micros1, each with the gate transformation', () => {
     expect([...source.matchAll(/new Host\(/g)].length).toBe(EXPECTED_HOST_COUNT);
     expect([...source.matchAll(/transformations: \[gateRegistration\]/g)]).toHaveLength(
       EXPECTED_HOST_COUNT
