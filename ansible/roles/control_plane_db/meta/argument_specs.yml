@@ -61,6 +61,14 @@ argument_specs:
             description: >-
               Hostname of the sign-in service. The reconciler container maps it to the
               loopback address and reaches the service on port 8300.
+      control_plane_db_identity_journey_user:
+        type: dict
+        default: null
+        description: >-
+          The journey sign-in test user the identity reconciler declares, as a dict with
+          username, givenName, familyName and email. Null declares none, and then the
+          reconciler is given no password file. The password is generated on the host and
+          installed root-only in the journey directory; it is never an input here.
       control_plane_db_identity_tenants:
         type: list
         elements: dict
