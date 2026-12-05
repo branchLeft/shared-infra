@@ -31,7 +31,7 @@ The source of truth is the directory `hetzner/edge/stack` (the link `files/stack
 **What it does not do.**
 
 - It never runs `docker compose up`. The unit `branchleft-compose@edge.service` is the only path that does (`up -d --remove-orphans --wait`, no force-recreate), and the role only restarts it. `branchleft-deploy` restarts the same unit when the image digest changes, so `edge.image.env` is in no fingerprint.
-- It never writes `/etc/branchleft/edge.image.env` (`branchleft-deploy` does) and never writes `/etc/branchleft/edge.env` (the owner places it). No value of `edge.env` comes into the Ansible run or its log; "Environment semantics" below says which processes read the file on the host. Only its sha256 comes back, for the Compose fingerprint, so a rotated key reaches the containers by restarting the unit, which recreates them. Every task that handles that hash has `no_log: true`.
+- It never writes `/etc/branchleft/edge.image.env` (`branchleft-deploy` does) and writes `/etc/branchleft/edge.env` only on edge-t, where the owner's opt-in makes it when it is absent ("Generated secrets file"). On edge1 the owner places it (RUNBOOK-edge step 3), and this role never writes it there. No value of `edge.env` comes into the Ansible run or its log; "Environment semantics" below says which processes read the file on the host. Only its sha256 comes back, for the Compose fingerprint, so a rotated key reaches the containers by restarting the unit, which recreates them. Every task that handles that hash has `no_log: true`.
 - It never restarts Caddy for a config change, and it does not apply a posture flip. A posture flip (`docker restart` of Caddy, RUNBOOK-edge 10a) stays an owner step, verified by step 8a.
 - It starts no unit that is not enabled, installs no package, and removes nothing outside `crowdsec/acquis.d`. It restarts the unit for no change to the unit's drop-in.
 - It has no saved-file or rollback path (see "Rollback").
@@ -243,7 +243,7 @@ Named limits. The files are placed before the deploy program takes the deploy lo
 A role reaches a host only through the gated workflow (ANS-17), never by running `ansible-playbook` by hand. `playbooks/edge1.yml` applies this role after `host_baseline` (which installs Docker), `ci_login` and `deploy_tooling` (which installs the `branchleft-deploy` wrapper that writes `edge.image.env` and the `branchleft-compose@.service` template unit). A merge changes no host; the gated run does, after the owner approves it. The owner order for the first live apply is:
 
 1. edge1's bootstrap (the owner's step).
-2. The owner places `/etc/branchleft/edge.env` (root, 0600). The role asserts it and fails the run loudly until it is there.
+2. The owner places `/etc/branchleft/edge.env` (root, 0600). The role asserts it and fails the run loudly until it is there. (On edge-t the role makes this file itself; see "Generated secrets file".)
 3. `branchleft-deploy` writes `edge.image.env` with the live digest.
 4. The check-mode output for edge1 is put on the PR before the approval; every class that would be acted on is named in it.
 5. The gated run on `main`. It installs the edge unit's drop-in itself ("The unit's drop-in"), so nothing else needs to have placed it. The first apply adopts the host's existing files where they equal `hetzner/edge/stack` and acts only on a class that differs (see "Adoption"): if the plan job shows a Caddy restart rather than an adoption, reject the apply and read the difference first.
@@ -254,9 +254,23 @@ A role reaches a host only through the gated workflow (ANS-17), never by running
 
 edge-t's owner file, `owner_vars/edget.yml`, holds `edge_stack_enabled: false`, the owner's switch. While it is false, the role's two task includes are skipped on edge-t, so the plan has no edge stack tasks and reads, changes and refuses nothing here; the other roles on edge-t still run. The switch defaults to true in the role, so edge1 (which has no such key) applies the role as before. The owner turns edge-t on by setting the key to `true` in `owner_vars/edget.yml` (a pull request, then the gated run). From then on the steps below apply exactly as they do on edge1, including the refusal of a missing secrets file.
 
-1. The plan refuses at "Refuse a pin that is not exactly one IMAGE line holding a digest" until the owner has a pin on the host, and at "Refuse a secrets file that is missing" until the owner has placed `/etc/branchleft/edge.env` (root, 0600).
-2. With both placed, the first apply adopts each class whose files equal `hetzner/edge-t/stack`, acts only on a class that differs (the Compose class restarts `branchleft-compose@edge.service`, the Caddy class reloads Caddy, the CrowdSec class restarts CrowdSec), and places the files and leaves the Compose class `pending` if the unit is not enabled.
+1. The plan refuses at "Refuse a pin that is not exactly one IMAGE line holding a digest" until the owner has a pin on the host, and at "Refuse a secrets file that is missing" until `/etc/branchleft/edge.env` (root, 0600) is there. On edge-t that file is generated by this role in the same run, before the check (see below), so only the mailbox is the owner's to supply.
+2. With both in place, the first apply adopts each class whose files equal `hetzner/edge-t/stack`, acts only on a class that differs (the Compose class restarts `branchleft-compose@edge.service`, the Caddy class reloads Caddy, the CrowdSec class restarts CrowdSec), and places the files and leaves the Compose class `pending` if the unit is not enabled.
 3. Read the plan before approving it: a Caddy restart rather than an adoption means a difference to read first.
+
+### Generated secrets file
+
+The rule is one line: edge-t's `/etc/branchleft/edge.env` is generated on the host; edge1's is still hand-placed.
+
+`edge_stack_generate_env` (default false) is the owner's opt-in. edge-t's playbook sets it true, and edge1's does not, so edge1 never runs the generation tasks at all: `_run.yml` includes them only when the option is on. With it on and the file absent, the role:
+
+1. refuses, before anything is made, unless `edge_stack_acme_email` (the owner's mailbox in `owner_vars/edget.yml`) is a plain address; an empty placeholder stops the run with nothing written;
+2. makes a 32-byte bouncer key on the host with `openssl rand -hex 32`;
+3. writes `/etc/branchleft/edge.env` root:root mode 0600 with `CROWDSEC_BOUNCER_KEY` and `ACME_EMAIL`, once, with `force: false`.
+
+Compose hands the same `CROWDSEC_BOUNCER_KEY` to the Caddy service and to the CrowdSec service, which registers the bouncer `caddy` from `BOUNCER_KEY_caddy` at start, so the bouncer and the LAPI it authenticates to hold one key from one file. The generating and writing tasks are `no_log` and `diff: false`, and no task prints the key.
+
+A file that is there, of any content, is never regenerated and its key is never rotated: the generation is due only while the file is absent, and the existing refusal of a file that is missing, not a plain file, not root's or not mode 0600 still applies to it. In check mode a file that would be generated is not planned further, as for a first delivery.
 
 ## How to change it safely
 

@@ -13,6 +13,13 @@ edge_stack_tenant_source_dir: '{{ role_path }}/files/stack-tenant'
 # (the default) is a host the owner delivers by hand, as edge1 was. Used only while the host has no
 # pin; a pin that is there is never moved (README, "The first delivery").
 edge_stack_first_image: ''
+# The owner's opt-in to generating /etc/branchleft/edge.env on the host (README, "Generated secrets
+# file"). false (the default) on every host; edge-t's playbook sets it true. Only then is the file
+# made, when it is absent; edge1's hand-placed file is never touched.
+edge_stack_generate_env: false
+# The mailbox the generated file's ACME_EMAIL takes, the owner's value in owner_vars/edget.yml. Read
+# only when the file is generated; the role refuses to generate it while this is empty.
+edge_stack_acme_email: ''
 edge_stack_lock_timeout: 600
 edge_stack_crowdsec_wait_tries: 24
 edge_stack_crowdsec_wait_interval: 5

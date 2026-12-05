@@ -1,0 +1,199 @@
+---
+# The generated secrets file (README, "Generated secrets file"), run on the host the default
+# scenario's converge built. The secrets file the default prepare placed is removed first, so each
+# case starts from the state it names. The cases, in order:
+#   1. the option off (edge1): the run refuses the missing file and writes none;
+#   2. the option on: the run writes the file root:root 0600 with a 64-hex key and the mailbox;
+#   3. the option on again: the file's sha256 is unchanged, so the key is never regenerated;
+#   4. a file of the wrong mode is refused and left as it was;
+#   5. a file of the wrong owner is refused and left as it was.
+# Every task that reads, registers or asserts on the file's content is no_log, so no key is shown.
+- name: Generated secrets file
+  hosts: all
+  gather_facts: false
+  vars:
+    edge_stack_envgen_source: '{{ playbook_dir }}/../../files/stack'
+    edge_stack_envgen_path: /etc/branchleft/edge.env
+    edge_stack_envgen_mailbox: validation@test.invalid
+    # The generated file's exact shape: one 64-hex key line, then the mailbox line, then nothing.
+    edge_stack_envgen_shape: '(?s)\ACROWDSEC_BOUNCER_KEY=[0-9a-f]{64}\nACME_EMAIL={{ edge_stack_envgen_mailbox | regex_escape }}\n\Z'
+  tasks:
+    - name: Remove the secrets file the default prepare placed, so generation starts from none
+      ansible.builtin.file:
+        path: '{{ edge_stack_envgen_path }}'
+        state: absent
+
+    # Case 1: edge1's path. The option is off, so the role must refuse the missing file and write none.
+    - name: Apply the role with the option off
+      block:
+        - name: Apply the role, option off
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+            edge_stack_profile: estate
+            edge_stack_generate_env: false
+            # A valid mailbox is passed, so the option is the only guard that keeps the file unwritten.
+            edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+      rescue:
+        - name: Note that the role refused, as it must
+          ansible.builtin.set_fact:
+            edge_stack_envgen_off_refused: true
+
+    - name: Look for a file after the option-off run
+      ansible.builtin.stat:
+        path: '{{ edge_stack_envgen_path }}'
+      register: edge_stack_envgen_off_stat
+
+    - name: Assert the option-off run refused and wrote no file
+      ansible.builtin.assert:
+        that:
+          - edge_stack_envgen_off_refused | default(false) | bool
+          - not edge_stack_envgen_off_stat.stat.exists
+        fail_msg: The option-off run wrote a secrets file or did not refuse the missing one.
+
+    # Case 2: the option on, no file. The role writes it, with a key it made and the mailbox.
+    - name: Apply the role with the option on, no file present
+      ansible.builtin.include_role:
+        name: branchleft.edge_stack
+      vars:
+        edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+        edge_stack_profile: estate
+        edge_stack_generate_env: true
+        edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+
+    - name: Look at the generated file
+      ansible.builtin.stat:
+        path: '{{ edge_stack_envgen_path }}'
+        checksum_algorithm: sha256
+      register: edge_stack_envgen_first_stat
+      no_log: true
+
+    - name: Assert the file is root:root 0600 and a regular file
+      ansible.builtin.assert:
+        that:
+          - edge_stack_envgen_first_stat.stat.exists
+          - edge_stack_envgen_first_stat.stat.isreg
+          - edge_stack_envgen_first_stat.stat.pw_name == 'root'
+          - edge_stack_envgen_first_stat.stat.gr_name == 'root'
+          - edge_stack_envgen_first_stat.stat.mode == '0600'
+        quiet: true
+        fail_msg: The generated secrets file is not a root:root 0600 regular file.
+      no_log: true
+
+    - name: Read the generated file for the shape check only
+      ansible.builtin.slurp:
+        src: '{{ edge_stack_envgen_path }}'
+      register: edge_stack_envgen_first_content
+      no_log: true
+
+    - name: Assert the file holds one 64-hex key and the mailbox, and nothing else
+      ansible.builtin.assert:
+        that:
+          - (edge_stack_envgen_first_content.content | b64decode) is match(edge_stack_envgen_shape)
+        quiet: true
+        fail_msg: The generated secrets file does not have the expected two lines.
+      no_log: true
+
+    # Case 3: the option on again. The file is there, so nothing is generated and the bytes are kept.
+    - name: Apply the role again with the option on
+      ansible.builtin.include_role:
+        name: branchleft.edge_stack
+      vars:
+        edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+        edge_stack_profile: estate
+        edge_stack_generate_env: true
+        edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+
+    - name: Look at the file after the second run
+      ansible.builtin.stat:
+        path: '{{ edge_stack_envgen_path }}'
+        checksum_algorithm: sha256
+      register: edge_stack_envgen_second_stat
+      no_log: true
+
+    - name: Assert the second run kept the same key
+      ansible.builtin.assert:
+        that:
+          - edge_stack_envgen_second_stat.stat.checksum == edge_stack_envgen_first_stat.stat.checksum
+        quiet: true
+        fail_msg: The second run changed the secrets file, so the key was regenerated.
+      no_log: true
+
+    # Case 4: a wrong mode. The role refuses it and leaves the mode as it was.
+    - name: Make the secrets file mode 0644
+      ansible.builtin.file:
+        path: '{{ edge_stack_envgen_path }}'
+        mode: '0644'
+
+    - name: Apply the role over a file of the wrong mode
+      block:
+        - name: Apply the role, wrong mode
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+            edge_stack_profile: estate
+            edge_stack_generate_env: true
+            edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+      rescue:
+        - name: Note that the role refused the wrong mode
+          ansible.builtin.set_fact:
+            edge_stack_envgen_mode_refused: true
+
+    - name: Look at the mode after the refused run
+      ansible.builtin.stat:
+        path: '{{ edge_stack_envgen_path }}'
+      register: edge_stack_envgen_mode_stat
+
+    - name: Assert the wrong mode was refused and kept
+      ansible.builtin.assert:
+        that:
+          - edge_stack_envgen_mode_refused | default(false) | bool
+          - edge_stack_envgen_mode_stat.stat.mode == '0644'
+        fail_msg: The role did not refuse a secrets file of mode 0644.
+
+    - name: Restore the mode to 0600
+      ansible.builtin.file:
+        path: '{{ edge_stack_envgen_path }}'
+        mode: '0600'
+
+    # Case 5: a wrong owner. The role refuses it and leaves the owner as it was.
+    - name: Give the secrets file to another account
+      ansible.builtin.file:
+        path: '{{ edge_stack_envgen_path }}'
+        owner: daemon
+        group: daemon
+
+    - name: Apply the role over a file of the wrong owner
+      block:
+        - name: Apply the role, wrong owner
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+            edge_stack_profile: estate
+            edge_stack_generate_env: true
+            edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+      rescue:
+        - name: Note that the role refused the wrong owner
+          ansible.builtin.set_fact:
+            edge_stack_envgen_owner_refused: true
+
+    - name: Look at the owner after the refused run
+      ansible.builtin.stat:
+        path: '{{ edge_stack_envgen_path }}'
+      register: edge_stack_envgen_owner_stat
+
+    - name: Assert the wrong owner was refused and kept
+      ansible.builtin.assert:
+        that:
+          - edge_stack_envgen_owner_refused | default(false) | bool
+          - edge_stack_envgen_owner_stat.stat.pw_name == 'daemon'
+        fail_msg: The role did not refuse a secrets file owned by another account.
+
+    - name: Restore the owner to root
+      ansible.builtin.file:
+        path: '{{ edge_stack_envgen_path }}'
+        owner: root
+        group: root
