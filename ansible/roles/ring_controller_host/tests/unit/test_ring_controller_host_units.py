@@ -104,6 +104,7 @@ def role_vars() -> dict[str, object]:
 
 
 WRITER_KEY = "ring_controller_host_ledger_writer_key"
+ENDPOINT_DEFAULT = "https://nbg1.your-objectstorage.com"
 
 
 def role_defaults() -> dict[str, object]:
@@ -420,6 +421,47 @@ class EnvironmentFileTests(unittest.TestCase):
 class TaskTests(unittest.TestCase):
     """The tasks keep the key material hidden, touch only the role's paths and refuse early."""
 
+    def test_the_writer_key_file_is_written_only_when_set_as_the_accounts_mode_0400_and_hidden(
+        self,
+    ) -> None:
+        """The control: a mode, an owner, a hide or a guard on the set case goes red here."""
+        task = named("Write the ledger writer key file")
+        self.assertEqual(module_of(task), "copy")
+        args = args_of(task)
+        self.assertEqual(args["dest"], "{{ ring_controller_host_ledger_writer_key_file }}")
+        self.assertEqual(args["mode"], "0400")
+        self.assertEqual(args["owner"], "{{ ring_controller_host_account }}")
+        self.assertEqual(args["group"], "{{ ring_controller_host_account }}")
+        self.assertIs(task.get("no_log"), True)
+        self.assertIs(task.get("diff"), False)
+        self.assertIn("ring_controller_host_ledger_writer_key | default('', true) | length > 0", str(task.get("when")))
+        self.assertIn("ring_controller_host_account_present", str(task.get("when")))
+
+    def test_every_task_that_names_the_writer_key_hides_it_and_its_diff(self) -> None:
+        named_key = [t for t in tasks() if "ledger_writer_key" in str(t)]
+        self.assertGreaterEqual(len(named_key), 4)
+        for task in named_key:
+            self.assertIs(task.get("no_log"), True, task.get("name"))
+            self.assertIs(task.get("diff"), False, task.get("name"))
+
+    def test_the_refusal_names_the_input_and_never_its_value(self) -> None:
+        task = named("Refuse a ledger writer key that is set")
+        self.assertEqual(module_of(task), "assert")
+        message = str(args_of(task).get("fail_msg", ""))
+        self.assertNotIn("ring_controller_host_ledger_writer_key }}", message)
+        self.assertIn("ring_controller_host_ledger_writer_key must be one line", message)
+
+    def test_the_only_task_that_writes_the_key_path_is_the_guarded_copy(self) -> None:
+        writers = [t for t in tasks() if "ledger_writer_key_file" in str(t) and module_of(t) == "copy"]
+        self.assertEqual([t.get("name") for t in writers], ["Write the ledger writer key file, as two lines, only when the owner has set the key"])
+
+    def test_the_writer_key_shape_takes_two_tokens_and_nothing_more(self) -> None:
+        pattern = re.compile(str(role_vars()["ring_controller_host_ledger_writer_key_pattern"]))
+        self.assertTrue(pattern.match("AKIAEXAMPLE wJalrXUtnFEMI/K7MDENG+bPxRfiCY="))
+        for bad in ("AKIAEXAMPLE", "a  b", "a b c", "a\nb", "a b\n", " a b", "a\tb"):
+            self.assertIsNone(pattern.match(bad), repr(bad))
+
+
     def test_the_key_module_task_is_hidden_and_its_diff_is_off_and_it_is_the_only_one(self) -> None:
         users = [t for t in tasks() if module_of(t) == "ring_controller_host_record_key"]
         self.assertEqual(len(users), 1)
@@ -718,7 +760,9 @@ class InterfaceTests(unittest.TestCase):
         for name, option in spec.items():
             self.assertEqual(option["default"], defaults[name], name)
             self.assertEqual(option["type"], "str", name)
-            self.assertEqual(defaults[name], "", name)
+            # The endpoint is the account's own origin; every other input stays empty.
+            expected = ENDPOINT_DEFAULT if name == "ring_controller_host_ledger_endpoint" else ""
+            self.assertEqual(defaults[name], expected, name)
             self.assertNotIn("no_log", option, name)
 
     def pattern(self, name: str) -> re.Pattern[str]:
