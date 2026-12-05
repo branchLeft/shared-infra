@@ -769,8 +769,8 @@ groups:
     rules:
       - alert: StorageGatewayDown
         expr: >-
-          branchleft_storage_gateway_up{job="node", expected_up="true", host="gw-t1"} == 0
-          or time() - branchleft_storage_gateway_probe_timestamp_seconds{job="node", expected_up="true", host="gw-t1"} > 600
+          branchleft_storage_gateway_up{job="node", expected_up="true", host="micros1"} == 0
+          or time() - branchleft_storage_gateway_probe_timestamp_seconds{job="node", expected_up="true", host="micros1"} > 600
         for: 5m
         labels:
           severity: critical
@@ -785,9 +785,9 @@ groups:
 
       - alert: StorageGatewayErrorRateHigh
         expr: >-
-          branchleft_storage_gateway_window_server_errors{job="node", expected_up="true", host="gw-t1"}
-          / branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="gw-t1"} > 0.05
-          and branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="gw-t1"} >= 20
+          branchleft_storage_gateway_window_server_errors{job="node", expected_up="true", host="micros1"}
+          / branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="micros1"} > 0.05
+          and branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="micros1"} >= 20
         for: 10m
         labels:
           severity: warning
@@ -801,7 +801,7 @@ groups:
 
       - alert: StorageGatewayUpstreamDeadlineHit
         expr: >-
-          branchleft_storage_gateway_window_deadline_hits{job="node", expected_up="true", host="gw-t1"} >= 3
+          branchleft_storage_gateway_window_deadline_hits{job="node", expected_up="true", host="micros1"} >= 3
         for: 10m
         labels:
           severity: warning
@@ -814,8 +814,8 @@ groups:
 
       - alert: StorageGatewaySpoolDiskLow
         expr: >-
-          node_filesystem_avail_bytes{job="node", expected_up="true", host="gw-t1", mountpoint="/"}
-          / node_filesystem_size_bytes{job="node", expected_up="true", host="gw-t1", mountpoint="/"} < 0.15
+          node_filesystem_avail_bytes{job="node", expected_up="true", host="micros1", mountpoint="/"}
+          / node_filesystem_size_bytes{job="node", expected_up="true", host="micros1", mountpoint="/"} < 0.15
         for: 5m
         labels:
           severity: critical
@@ -831,8 +831,8 @@ groups:
 
       - alert: StorageGatewayReachableFromOutside
         expr: >-
-          branchleft_storage_gateway_outside_reachable{job="node", expected_up="true", host="gw-t1"} > 0
-          or branchleft_storage_gateway_public_addresses{job="node", expected_up="true", host="gw-t1"} > 0
+          branchleft_storage_gateway_outside_reachable{job="node", expected_up="true", host="micros1"} > 0
+          or branchleft_storage_gateway_public_addresses{job="node", expected_up="true", host="micros1"} > 0
         for: 2m
         labels:
           severity: critical

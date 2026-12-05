@@ -56,7 +56,7 @@ export const TENANTS_HOST_IPS = {
  * across, with the scrape and the jump entries it then needs.
  */
 export const TENANTS_RESERVED_HOST_IPS = {
-  gwT1: '10.20.1.202',
+  micros1: '10.20.1.202',
 } as const;
 
 export type AddressProject = 'org' | 'tenants';

@@ -17,8 +17,9 @@ import { checkProjectResults } from './projectGuard';
  * The tenants project's network, its base host edge-t (web edge, SSH entry and
  * NAT gateway), the network's default route via edge-t, its one database
  * host, db-t1, which is declared only once `dbt1Enabled` is true, its app
- * host, app-t1, which is declared only once `appt1Enabled` is true, and the storage
- * gateway's host, gw-t1, which is declared only once `gwt1Enabled` is true.
+ * host, app-t1, which is declared only once `appt1Enabled` is true, and micros1, the private
+ * host of the storage gateway and our later internal services, which is declared only once
+ * `micros1Enabled` is true.
  * Gated on the project check: the network, subnet and route, the Hosts'
  * network wiring, and each Host's firewall, server and PrimaryIp (the
  * transformation below). A resource declared outside a Host must depend on the
@@ -272,47 +273,49 @@ export const appT1Location = appT1?.server.location;
 export const appT1PrivateIp = TENANTS_HOST_IPS.appT1;
 
 /**
- * gw-t1, the storage gateway's host, is declared only when `gwt1Enabled` is true, and
- * it defaults to false: the stack file carries no key for it, so a merge creates no
- * server and no firewall. A server costs money, so switching it on is the owner's change,
- * reviewed on its own, and the apply stays the owner's.
- * Nothing existing may hold the gateway: it keeps the one real Object Storage key and
- * the master secret, so it never shares a host with the NAT, the jump or tenant code.
+ * micros1, the host of the storage gateway and our later internal services, is declared
+ * only when `micros1Enabled` is true, and it defaults to false: the stack file carries no
+ * key for it, so a merge creates no server and no firewall. A server costs money, so
+ * switching it on is reviewed on its own, and the apply stays the owner's.
+ * The gateway keeps the one real Object Storage key and the master secret, so micros1
+ * never shares a host with the NAT, the jump or tenant code. Any other service on it is our
+ * own code, on the private network only, as its own user, and none may read the gateway's
+ * key (the lead's co-location rule, ghost-platform-docs 21-storage-decision.md).
  */
-const gwt1Enabled = config.getBoolean('gwt1Enabled') ?? false;
+const micros1Enabled = config.getBoolean('micros1Enabled') ?? false;
 
 /**
- * The storage gateway's host. Private only, like db-t1: `publicNetworking` is fixed
+ * micros1, a single CX23. Private only, like db-t1: `publicNetworking` is fixed
  * at creation, and it leaves for Object Storage through edge-t's NAT, so it waits on
  * the egress route for the same reason db-t1 does. Hetzner backups stay off: the real
  * key and the master secret exist on this host and in the owner's password manager
  * only. The server has no volume: the spool is on its local disk, and the gateway's
  * concurrent-upload limit is sized for that disk (ansible/roles/storage_gateway).
  */
-export const gwT1 = gwt1Enabled
+export const micros1 = micros1Enabled
   ? new Host(
       {
-        name: 'gw-t1',
+        name: 'micros1',
         role: 'gateway',
         location: ESTATE_LOCATION,
         image,
         ownerSshKeyNames,
         networkId: hostNetworkId,
-        serverType: config.require('gwt1ServerType'),
-        privateIp: TENANTS_RESERVED_HOST_IPS.gwT1,
-        deployPublicKey: config.require('gwt1DeployPublicKey'),
+        serverType: config.require('micros1ServerType'),
+        privateIp: TENANTS_RESERVED_HOST_IPS.micros1,
+        deployPublicKey: config.require('micros1DeployPublicKey'),
         publicNetworking: false,
         environment: 'production',
         protection: true,
         backups: false,
-        adopt: adoptionOf('gwt1Adopt'),
+        adopt: adoptionOf('micros1Adopt'),
       },
       { transformations: [gateRegistration], dependsOn: [tenantsEgressRoute] }
     )
   : undefined;
 
-export const gwT1Location = gwT1?.server.location;
-export const gwT1PrivateIp = TENANTS_RESERVED_HOST_IPS.gwT1;
+export const micros1Location = micros1?.server.location;
+export const micros1PrivateIp = TENANTS_RESERVED_HOST_IPS.micros1;
 
 export const edgeTPublicIpv4 = edgeT.publicIpv4;
 export const edgeTPrivateIp = TENANTS_HOST_IPS.edgeT;

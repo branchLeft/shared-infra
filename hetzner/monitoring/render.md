@@ -517,14 +517,14 @@ rendered `prometheus.yml` and `alerts.yml` are applied to edge1.
 
 ## The storage-gateway rule group
 
-The storage gateway is one host (`gw-t1`, `ansible/roles/storage_gateway`) that every tenant's media
-upload passes through. It runs no exporter of its own: the role's probe writes
+The storage gateway runs on `micros1` (`ansible/roles/storage_gateway`), and every tenant's media
+upload passes through it. It runs no exporter of its own: the role's probe writes
 `branchleft_storage_gateway_*` gauges to a node_exporter textfile, so Prometheus sees them with the
 host's node target labels. The five rules are `StorageGatewayDown`, `StorageGatewayErrorRateHigh`,
 `StorageGatewayUpstreamDeadlineHit`, `StorageGatewaySpoolDiskLow` and
 `StorageGatewayReachableFromOutside`.
 
-Every rule selects `job="node", expected_up="true", host="gw-t1"`. The host does not exist yet and
+Every rule selects `job="node", expected_up="true", host="micros1"`. The host does not exist yet and
 is in neither `MONITORED_NODE_HOSTS` nor the scrape list, so no series matches and the group is
 silent: it is tested by promtool (`alert_rules_test.yml`) and by the `metricCrosscheck` list of
 external metrics, and nothing fires until the owner has created the host, flipped it to
