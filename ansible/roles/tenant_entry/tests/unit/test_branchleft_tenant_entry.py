@@ -1257,9 +1257,11 @@ class StackTests(EntryTestCase):
             ("field-environment", {"environment": []}),
             (
                 "field-environment",
-                {"environment": dict.fromkeys(
-                    [*contract_names()[: entry.MAX_ENVIRONMENT], "NODE_OPTIONS"], "v"
-                )},
+                {
+                    "environment": dict.fromkeys(
+                        [*contract_names()[: entry.MAX_ENVIRONMENT], "NODE_OPTIONS"], "v"
+                    )
+                },
             ),
             ("field-environment", {"environment": {"user: 0": "v"}}),
             ("field-environment", {"environment": {"a b": "v"}}),
