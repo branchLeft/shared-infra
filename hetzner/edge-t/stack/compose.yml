@@ -93,6 +93,11 @@ services:
       - ./crowdsec/scenarios:/etc/crowdsec/scenarios/branchleft:ro
       - ./crowdsec/remediation:/etc/crowdsec-remediation:ro
       - crowdsec-data:/var/lib/crowdsec/data
+      # The image's preloaded hub data. Its start script links each file in /var/lib/crowdsec/data
+      # to the copy here, so a hub upgrade writes through those links. Under the read-only root
+      # this directory is writable only as this volume, which Docker fills from the image on
+      # first use.
+      - crowdsec-staging-data:/staging/var/lib/crowdsec/data
       - caddy-logs:/var/log/caddy:ro
     healthcheck:
       test: ['CMD', 'cscli', 'lapi', 'status']
@@ -206,4 +211,5 @@ volumes:
   caddy-logs:
   crowdsec-config:
   crowdsec-data:
+  crowdsec-staging-data:
   media-cache:

@@ -89,6 +89,40 @@ estate pair, and why:
   `estate-plan`.
 - It has no pull-request plan, for the reason in the next section.
 
+## The release-records stack
+
+`hetzner-release-records-plan` and `hetzner-release-records-apply` deliver
+`branchleft-hetzner-release-records` (`hetzner/release-records/`: one private, versioned
+Object Storage bucket for the signed release records, and its access policy), with the
+guardrails above. What differs from the tenants pair, and why:
+
+- It reads no other stack. It still waits behind the tenants apply, and so behind the
+  estate's and the network's, because its apply waits in the same `production`
+  environment as theirs and one approval releases every job waiting in an environment
+  for a run.
+- Its apply is never routed. It runs in the literal `production`, so the owner approves
+  every plan: the spend gate does not class an object storage resource as free, and
+  changing a bucket's settings is on the owner's never-list. The spend gate is not run.
+- It holds no Hetzner Cloud token. Its credential scope, written in the plan and apply
+  jobs' `env:`, is six repository secrets (`PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS`,
+  `RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID`, `RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY`
+  and the identifiers `RELEASE_RECORDS_ADMIN_KEY`, `RELEASE_RECORDS_WRITER_KEY` and
+  `RELEASE_RECORDS_READER_KEY`) and the state bucket's Object Storage key it shares with
+  the estate. The plan reads them from its own `release-records-plan` environment (main
+  only, no reviewer). Only these two jobs name the secrets, pinned by
+  `scripts/test_ci_apply_environments.py` (`release_records_violations`).
+- Its stack has no committed config file. Both jobs set the five configuration keys the
+  program reads from those secrets, each on standard input, after the salt is read from
+  the state. The plan creates the stack when, and only when, the state lists none and an
+  export of it fails; the apply never creates one.
+- The delete guard also protects the bucket and its versioning (`aws:s3/bucket:Bucket`,
+  `aws:s3/bucketVersioning:BucketVersioning`).
+- The apply ends with a read-back: a preview that first refreshes every resource from
+  the live bucket and fails on any difference from the program, because Hetzner can store
+  something other than what was sent.
+- The keys are not made here: Hetzner has no API for projects or S3 keys, and the
+  writer's and the reader's secret keys are never held by this pair.
+
 ## Why there is no preview job on pull requests
 
 There is deliberately no `pulumi preview` job on pull requests. It is the obvious

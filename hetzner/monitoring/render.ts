@@ -233,7 +233,7 @@ const SCANNER_SELECTOR = 'job="node", expected_up="true"';
  * silent until the host is in `MONITORED_NODE_HOSTS` and confirmed live; see
  * render.md#the-storage-gateway-rule-group. The spool is on the host's root filesystem: it has no volume.
  */
-const STORAGE_GATEWAY_HOST = 'gw-t1';
+const STORAGE_GATEWAY_HOST = 'micros1';
 const STORAGE_GATEWAY_SELECTOR = `job="node", expected_up="true", host="${STORAGE_GATEWAY_HOST}"`;
 const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
 

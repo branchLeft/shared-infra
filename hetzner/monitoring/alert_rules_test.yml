@@ -3516,9 +3516,9 @@ tests:
   # marked expected_up="false" is silent however its series look.
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_up{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_up{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '0+0x10'
-      - series: 'branchleft_storage_gateway_probe_timestamp_seconds{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_probe_timestamp_seconds{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '0+60x10'
     alert_rule_test:
       - eval_time: 4m
@@ -3530,7 +3530,7 @@ tests:
           - exp_labels:
               severity: critical
               expected_up: 'true'
-              host: gw-t1
+              host: micros1
               instance: 10.20.1.202:9100
               job: node
             exp_annotations:
@@ -3538,7 +3538,7 @@ tests:
               description: "Every tenant's media upload goes through this one host, so a gateway that does not answer stops them all while cached serving carries on. The probe on the host asks the gateway's readiness endpoint every minute; either that answer is not 200, or the probe's own file has stopped being rewritten for over 10 minutes, which is the probe or the host itself being down."
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_up{job="node", expected_up="false", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_up{job="node", expected_up="false", host="micros1", instance="10.20.1.202:9100"}'
         values: '0+0x10'
     alert_rule_test:
       - eval_time: 8m
@@ -3549,9 +3549,9 @@ tests:
   # last write, then nothing for over 10 minutes.
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_up{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_up{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '1+0x25'
-      - series: 'branchleft_storage_gateway_probe_timestamp_seconds{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_probe_timestamp_seconds{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '0+0x25'
     alert_rule_test:
       - eval_time: 5m
@@ -3563,7 +3563,7 @@ tests:
           - exp_labels:
               severity: critical
               expected_up: 'true'
-              host: gw-t1
+              host: micros1
               instance: 10.20.1.202:9100
               job: node
             exp_annotations:
@@ -3574,9 +3574,9 @@ tests:
   # 20 requests and is silent; 1 of 100 is under the ratio.
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_window_server_errors{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_window_server_errors{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '10+0x15'
-      - series: 'branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '100+0x15'
     alert_rule_test:
       - eval_time: 9m
@@ -3588,7 +3588,7 @@ tests:
           - exp_labels:
               severity: warning
               expected_up: 'true'
-              host: gw-t1
+              host: micros1
               instance: 10.20.1.202:9100
               job: node
             exp_annotations:
@@ -3596,9 +3596,9 @@ tests:
               description: "Counted from the gateway's own request log over the last 5 minutes, at least 20 requests so that a quiet spell with one failure does not alert. The 5% and the 20 are starting values, not the owner's targets: tighten them from live logs."
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_window_server_errors{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_window_server_errors{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '10+0x15'
-      - series: 'branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '10+0x15'
     alert_rule_test:
       - eval_time: 14m
@@ -3606,9 +3606,9 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_window_server_errors{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_window_server_errors{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '1+0x15'
-      - series: 'branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_window_requests{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '100+0x15'
     alert_rule_test:
       - eval_time: 14m
@@ -3618,7 +3618,7 @@ tests:
   # StorageGatewayUpstreamDeadlineHit: 3 hits in the window for 10 minutes fires, 2 does not.
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_window_deadline_hits{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_window_deadline_hits{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '3+0x15'
     alert_rule_test:
       - eval_time: 9m
@@ -3630,7 +3630,7 @@ tests:
           - exp_labels:
               severity: warning
               expected_up: 'true'
-              host: gw-t1
+              host: micros1
               instance: 10.20.1.202:9100
               job: node
             exp_annotations:
@@ -3638,7 +3638,7 @@ tests:
               description: "The gateway always answers within its deadline, and each hit means the object storage service did not answer in time, so a tenant's upload was refused as a timeout. Three in a window is a starting value, not the owner's target."
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_window_deadline_hits{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_window_deadline_hits{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '2+0x15'
     alert_rule_test:
       - eval_time: 14m
@@ -3648,9 +3648,9 @@ tests:
   # StorageGatewaySpoolDiskLow: 10% free on the root filesystem fires, 50% free does not.
   - interval: 1m
     input_series:
-      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/"}'
+      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100", mountpoint="/"}'
         values: '10+0x10'
-      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/"}'
+      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100", mountpoint="/"}'
         values: '100+0x10'
     alert_rule_test:
       - eval_time: 4m
@@ -3662,7 +3662,7 @@ tests:
           - exp_labels:
               severity: critical
               expected_up: 'true'
-              host: gw-t1
+              host: micros1
               instance: 10.20.1.202:9100
               job: node
               mountpoint: /
@@ -3671,9 +3671,9 @@ tests:
               description: "The gateway spools each upload body larger than a few MiB to the host's local disk, a CX23's 40 GB with no volume, up to 8 slots at the tenant's upload ceiling, which is 128 MiB by default (1 GiB at the default). The gateway does not warn before the disk is full: each upload that needs a spool file then fails with a 503, and the credential store shares the disk. A tenant ceiling raised above the default multiplies the spool by 8."
   - interval: 1m
     input_series:
-      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/"}'
+      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100", mountpoint="/"}'
         values: '50+0x10'
-      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100", mountpoint="/"}'
+      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100", mountpoint="/"}'
         values: '100+0x10'
     alert_rule_test:
       - eval_time: 8m
@@ -3685,9 +3685,9 @@ tests:
   # opened (1), then put back (0).
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_outside_reachable{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_outside_reachable{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '0+0x3 1+0x6 0+0x10'
-      - series: 'branchleft_storage_gateway_public_addresses{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_public_addresses{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '0+0x20'
     alert_rule_test:
       - eval_time: 2m
@@ -3699,7 +3699,7 @@ tests:
           - exp_labels:
               severity: critical
               expected_up: 'true'
-              host: gw-t1
+              host: micros1
               instance: 10.20.1.202:9100
               job: node
             exp_annotations:
@@ -3710,9 +3710,9 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
-      - series: 'branchleft_storage_gateway_outside_reachable{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_outside_reachable{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '0+0x10'
-      - series: 'branchleft_storage_gateway_public_addresses{job="node", expected_up="true", host="gw-t1", instance="10.20.1.202:9100"}'
+      - series: 'branchleft_storage_gateway_public_addresses{job="node", expected_up="true", host="micros1", instance="10.20.1.202:9100"}'
         values: '1+0x10'
     alert_rule_test:
       - eval_time: 4m
@@ -3721,7 +3721,7 @@ tests:
           - exp_labels:
               severity: critical
               expected_up: 'true'
-              host: gw-t1
+              host: micros1
               instance: 10.20.1.202:9100
               job: node
             exp_annotations:

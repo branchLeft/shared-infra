@@ -60,9 +60,9 @@ config:
   branchleft-hetzner-tenants:appt1Adopt:
     serverId: 174988938
     stage: converge
-  # gw-t1, the storage gateway's host, is declared in the program behind `gwt1Enabled`,
-  # which is absent and so off: no key below is set, and a merge of this file creates no
-  # server. Switching it on is the owner's change and sets, in this block:
-  # `gwt1Enabled: "true"`, `gwt1ServerType: cx23` and `gwt1DeployPublicKey` (the public half
-  # of the key made for it). The server has no volume: the gateway's spool is on its local
-  # disk, and its concurrent-upload limit is sized for that disk.
+  # micros1, the private host for the storage gateway and our later internal services, is
+  # declared in the program behind `micros1Enabled`, which is absent and so off: no key below
+  # is set, and a merge of this file creates no server. Switching it on sets, in this block:
+  # `micros1Enabled: "true"`, `micros1ServerType: cx23` and `micros1DeployPublicKey` (the public
+  # half of the key made for it). One CX23 and no volume (decision-1781-c, option a): the
+  # gateway's spool is on its local disk, and its concurrent-upload limit is sized for that disk.
