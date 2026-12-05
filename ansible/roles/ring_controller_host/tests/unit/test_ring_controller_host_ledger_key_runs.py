@@ -3,7 +3,7 @@
 Not a host: the tasks run against a temporary directory as the account running the test, through
 Ansible's own local connection, and the play is made from `tasks/main.yml` and `vars/main.yml`
 themselves, so a change to either is what is run. Two things are held here that a read of the
-task text cannot hold (branchLeft/shared-infra#1330):
+task text cannot hold:
 
 - A plan (check mode) on a host that has the account and has not yet got the key directory or
   file, with the key set, passes. The check-mode copy makes nothing, so the checks after it must
@@ -239,6 +239,16 @@ def exposed(trace: list[dict[str, object]]) -> list[dict[str, object]]:
     ]
 
 
+def stamps(root: Path) -> list[str]:
+    """Return every path under root with its mode, owner, inode and times: a rewrite shows here."""
+    return sorted(
+        f"{path.relative_to(root)} {st.st_mode:o} {st.st_uid} {st.st_gid} {st.st_ino} "
+        f"{st.st_mtime_ns} {st.st_size}"
+        for path in root.rglob("*")
+        for st in [path.lstat()]
+    )
+
+
 def seen(trace: list[dict[str, object]]) -> list[dict[str, object]]:
     """Return the trace entries that name the key file at all."""
     return [entry for entry in trace if str(entry["file"]).endswith("ledger-writer.key")]
@@ -305,6 +315,14 @@ class LedgerKeyRunTests(unittest.TestCase):
         code, _ = self.lab.run(check=True)
         self.assertEqual(code, 0)
         self.assertEqual(self.lab.listing(), before)
+
+    def test_a_second_apply_with_the_same_inputs_changes_no_path(self) -> None:
+        """Molecule's verify compares inode and time too, so a rewrite is a change here as well."""
+        self.assertEqual(self.lab.run(check=False)[0], 0)
+        before = stamps(self.lab.root)
+        code, _ = self.lab.run(check=False)
+        self.assertEqual(code, 0)
+        self.assertEqual(stamps(self.lab.root), before)
 
     def test_a_plan_passes_when_the_file_has_drifted_and_the_apply_puts_it_right(self) -> None:
         self.assertEqual(self.lab.run(check=False)[0], 0)

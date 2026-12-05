@@ -45,5 +45,9 @@ provisioner:
         # Well-formed values for the inputs, and a digest of nothing that exists.
         scenario_digest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         scenario_bundle_url: https://bundle.example.test/ring-controller.tar.gz
+        # The role's own default for the ledger endpoint, spelled out so that a case which names no
+        # endpoint runs with the same input the converge had. A control that forced an empty one
+        # rewrote the environment file. The unit tests hold this to defaults/main.yml.
+        scenario_ledger_endpoint: https://nbg1.your-objectstorage.com
 verifier:
   name: ansible

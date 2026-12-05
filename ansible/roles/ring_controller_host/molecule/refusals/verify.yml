@@ -5,7 +5,7 @@
 # role must stop with (absent for a control that must be accepted); commands, argv lists that make
 # the bad state; files, to put in place after the commands (path, content, mode); restore, argv
 # lists that put the host back; changes, true for the one accepted case that may change a path;
-# the three inputs (digest, url, endpoint), each empty unless the case sets it; retired_ledger, the text to
+# the three inputs (digest and url, empty unless the case sets them; endpoint, the role's default unless the case sets it); retired_ledger, the text to
 # give the retired ledger URL input, which the role must refuse even when it is empty; forbidden, texts the message must not hold; absent, paths that must not
 # exist afterwards; modes, paths and the mode each must still have.
 #

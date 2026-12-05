@@ -434,7 +434,10 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(args["group"], "{{ ring_controller_host_account }}")
         self.assertIs(task.get("no_log"), True)
         self.assertIs(task.get("diff"), False)
-        self.assertIn("ring_controller_host_ledger_writer_key | default('', true) | length > 0", str(task.get("when")))
+        self.assertIn(
+            "ring_controller_host_ledger_writer_key | default('', true) | length > 0",
+            str(task.get("when")),
+        )
         self.assertIn("ring_controller_host_account_present", str(task.get("when")))
 
     def test_every_task_that_names_the_writer_key_hides_it_and_its_diff(self) -> None:
@@ -452,10 +455,45 @@ class TaskTests(unittest.TestCase):
         self.assertIn("ring_controller_host_ledger_writer_key must be one line", message)
 
     def test_the_only_task_that_writes_the_key_path_is_the_guarded_copy(self) -> None:
-        writers = [t for t in tasks() if "ledger_writer_key_file" in str(t) and module_of(t) == "copy"]
-        self.assertEqual([t.get("name") for t in writers], ["Write the ledger writer key file, as two lines, only when the owner has set the key"])
+        writers = [
+            t for t in tasks() if "ledger_writer_key_file" in str(t) and module_of(t) == "copy"
+        ]
+        self.assertEqual(
+            [t.get("name") for t in writers],
+            ["Write the ledger writer key file, as two lines, only when the owner has set the key"],
+        )
 
-    def test_the_key_is_made_in_a_directory_of_its_own_that_only_the_account_can_enter(self) -> None:
+    def test_the_refusals_control_gives_each_case_the_roles_endpoint_default_unless_it_names_one(
+        self,
+    ) -> None:
+        """A case that names no endpoint runs with the role's default, as the converge did.
+
+        Forcing an empty endpoint on every case rewrote the environment file on the control run
+        (the default is an origin), so the control changed the host. The sabotage: `default('')`.
+        """
+        case = (ROLE / "molecule" / "refusals" / "tasks" / "case.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "ring_controller_host_ledger_endpoint: "
+            "'{{ ring_controller_host_refusals_case.endpoint | "
+            "default(scenario_ledger_endpoint) }}'",
+            case,
+        )
+        self.assertNotIn("endpoint | default('')", case)
+
+    def test_the_refusals_scenario_spells_out_the_roles_endpoint_default(self) -> None:
+        """The scenario's copy of the default must equal the role's, so a change of one fails."""
+        scenario = cast(
+            "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
+            load(ROLE / "molecule" / "refusals" / "molecule.yml"),
+        )["provisioner"]["inventory"]["group_vars"]["all"]
+        defaults = cast("dict[str, object]", load(ROLE / "defaults" / "main.yml"))
+        self.assertEqual(
+            scenario["scenario_ledger_endpoint"], defaults["ring_controller_host_ledger_endpoint"]
+        )
+
+    def test_the_key_is_made_in_a_directory_of_its_own_that_only_the_account_can_enter(
+        self,
+    ) -> None:
         """The copy module makes a new file at the umask mode first: the directory must be closed.
 
         The control: a directory mode another account can enter, an owner that is not the
@@ -535,7 +573,6 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(pattern.match("AKIAEXAMPLE wJalrXUtnFEMI/K7MDENG+bPxRfiCY="))
         for bad in ("AKIAEXAMPLE", "a  b", "a b c", "a\nb", "a b\n", " a b", "a\tb"):
             self.assertIsNone(pattern.match(bad), repr(bad))
-
 
     def test_the_key_module_task_is_hidden_and_its_diff_is_off_and_it_is_the_only_one(self) -> None:
         users = [t for t in tasks() if module_of(t) == "ring_controller_host_record_key"]
