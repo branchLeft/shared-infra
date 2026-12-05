@@ -1404,5 +1404,121 @@ class InterfaceTests(unittest.TestCase):
                 )
 
 
+class JourneyUserTests(unittest.TestCase):
+    """The journey test user's password file, its directory, and the reconciler's sign-in URL."""
+
+    def _journey_directory_task(self) -> Task:
+        matches = [
+            t
+            for t in _tasks(ROLE / "tasks" / "_identity.yml")
+            if _module(t) == "file"
+            and cast(Task, t["ansible.builtin.file"]).get("path")
+            == "{{ control_plane_db_journey_dir }}"
+        ]
+        self.assertEqual(len(matches), 1)
+        return matches[0]
+
+    def test_the_journey_directory_is_declared_root_owned_and_mode_0700(self) -> None:
+        self.assertEqual(
+            _vars()["control_plane_db_journey_dir"],
+            "/var/lib/branchleft/control-plane/journey",
+        )
+        task = self._journey_directory_task()
+        args = cast(Task, task["ansible.builtin.file"])
+        self.assertEqual(args["state"], "directory")
+        self.assertEqual(args["owner"], "root")
+        self.assertEqual(args["group"], "root")
+        self.assertEqual(args["mode"], "0700")
+
+    def test_the_journey_directory_is_made_before_the_reconciler_runs(self) -> None:
+        names = _names(ROLE / "tasks" / "_identity.yml")
+        made = names.index(str(self._journey_directory_task()["name"]))
+        self.assertLess(made, names.index("Run the identity reconciler"))
+
+    def test_the_test_user_is_an_input_that_defaults_to_nothing(self) -> None:
+        defaults = cast(dict[str, object], _load(ROLE / "defaults" / "main.yml"))
+        self.assertIsNone(defaults["control_plane_db_identity_journey_user"])
+
+    def test_the_configuration_declares_the_test_user_only_when_it_is_set(self) -> None:
+        config = _vars()["control_plane_db_identity_config"]
+        self.assertIsInstance(config, str)
+        self.assertIn("journeyTestUser", cast(str, config))
+        self.assertIn("control_plane_db_identity_journey_user", cast(str, config))
+        self.assertIn("if control_plane_db_identity_journey_user", cast(str, config))
+
+    def test_the_reconciler_is_given_the_password_file_inside_the_journey_mount_only_when_declared(
+        self,
+    ) -> None:
+        text = _text("_identity.yml")
+        self.assertIn(
+            "'ZITADEL_JOURNEY_PASSWORD_FILE=/work/' ~ control_plane_db_journey_password_name", text
+        )
+        self.assertIn("if control_plane_db_identity_journey_user", text)
+        self.assertNotIn("journey_dir ~ ':", text)
+
+    def test_a_second_run_mounts_the_installed_file_read_only_and_points_at_it(self) -> None:
+        # The work directory is fresh on every run, so once the file is installed the
+        # reconciler must see it again. It is mounted read-only from the root-only path.
+        text = _text("_identity.yml")
+        self.assertIn(
+            "'-v', control_plane_db_journey_password_file ~ ':/journey/' "
+            "~ control_plane_db_journey_password_name ~ ':ro'",
+            text,
+        )
+        self.assertIn(
+            "'ZITADEL_JOURNEY_PASSWORD_FILE=/journey/' ~ control_plane_db_journey_password_name",
+            text,
+        )
+        self.assertIn("control_plane_db_journey_installed_stat.stat.exists", text)
+
+    def test_the_installed_file_is_looked_for_before_the_run_and_only_read_by_stat(self) -> None:
+        names = _names(ROLE / "tasks" / "_identity.yml")
+        look = next(
+            t
+            for t in _tasks(ROLE / "tasks" / "_identity.yml")
+            if cast(Task, t.get("ansible.builtin.stat") or {}).get("path")
+            == "{{ control_plane_db_journey_password_file }}"
+        )
+        self.assertEqual(look["register"], "control_plane_db_journey_installed_stat")
+        self.assertIs(cast(Task, look["ansible.builtin.stat"])["get_checksum"], False)
+        self.assertLess(names.index(str(look["name"])), names.index("Run the identity reconciler"))
+
+    def test_the_password_file_is_installed_root_only_from_the_work_directory_after_the_run(
+        self,
+    ) -> None:
+        names = _names(ROLE / "tasks" / "_identity.yml")
+        install = next(
+            t
+            for t in _tasks(ROLE / "tasks" / "_identity.yml")
+            if cast(Task, t.get("ansible.builtin.copy") or {}).get("dest")
+            == "{{ control_plane_db_journey_password_file }}"
+        )
+        args = cast(Task, install["ansible.builtin.copy"])
+        self.assertEqual(args["src"], "{{ control_plane_db_journey_staged_file }}")
+        self.assertIs(args["remote_src"], True)
+        self.assertEqual(args["owner"], "root")
+        self.assertEqual(args["group"], "root")
+        self.assertEqual(args["mode"], "0400")
+        self.assertIs(install.get("no_log"), True)
+        run = names.index("Run the identity reconciler")
+        self.assertLess(run, names.index(str(install["name"])))
+        self.assertLess(
+            names.index(str(install["name"])),
+            names.index("Refuse a reconciler run that failed or reported drift"),
+        )
+
+    def test_the_sign_in_url_is_the_identity_hostname_pinned_to_loopback_on_the_host_network(
+        self,
+    ) -> None:
+        text = _text("_identity.yml")
+        self.assertIn("'--network', 'host'", text)
+        self.assertIn("control_plane_db_identity_hostnames.identity ~ ':127.0.0.1'", text)
+        self.assertIn(
+            "'ZITADEL_URL=http://' ~ control_plane_db_identity_hostnames.identity "
+            "~ ':' ~ control_plane_db_identity_port",
+            text,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

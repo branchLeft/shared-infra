@@ -31,6 +31,14 @@
 #
 # control_plane_db_identity_hostnames is not set here. With it unset the identity step refuses
 # by name.
+#
+# The journey sign-in test user. These are agent-written test values, not the owner's, and the
+# email is on the reserved .invalid domain: no real mailbox is named here.
+control_plane_db_identity_journey_user:
+  username: journey-test
+  givenName: Journey
+  familyName: Test
+  email: journey-test@example.invalid
 pull_trigger_steps:
   - id: migrate
     tag: control_plane_db_migrate

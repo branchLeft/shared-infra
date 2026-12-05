@@ -48,6 +48,16 @@
             - portal
             - identity
 
+        # Root-owned and closed to everyone else: the password file is written here as root.
+        - name: Make the journey directory when a journey test user is declared
+          ansible.builtin.file:
+            path: '{{ control_plane_db_journey_dir }}'
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+          when: control_plane_db_identity_journey_user is not none
+
         - name: Look at the service account's token
           ansible.builtin.stat:
             path: '{{ control_plane_db_pat_file }}'
@@ -88,6 +98,16 @@
             group: '{{ control_plane_db_image_user.split(":")[1] }}'
             mode: '0600'
 
+        # The work directory is fresh on every run, so an installed file is mounted from its
+        # root-only path. The reconciler only inspects it (lstat), never reads it, so mode 0400
+        # is enough for uid 1000.
+        - name: Look for the installed journey password file
+          ansible.builtin.stat:
+            path: '{{ control_plane_db_journey_password_file }}'
+            get_checksum: false
+          register: control_plane_db_journey_installed_stat
+          when: control_plane_db_identity_journey_user is not none
+
         - name: Run the identity reconciler
           ansible.builtin.command:
             argv: >-
@@ -99,8 +119,13 @@
                     '-v', control_plane_db_pat_file ~ ':/state/reconciler.pat:ro',
                     '-v', control_plane_db_work_dir ~ ':/work',
                     '-e', 'ZITADEL_URL=http://' ~ control_plane_db_identity_hostnames.identity ~ ':' ~ control_plane_db_identity_port,
-                    '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat',
-                    control_plane_db_apps_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
+                    '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat']
+                 + (['-v', control_plane_db_journey_password_file ~ ':/journey/' ~ control_plane_db_journey_password_name ~ ':ro',
+                     '-e', 'ZITADEL_JOURNEY_PASSWORD_FILE=/journey/' ~ control_plane_db_journey_password_name]
+                    if control_plane_db_identity_journey_user is not none and control_plane_db_journey_installed_stat.stat.exists
+                    else (['-e', 'ZITADEL_JOURNEY_PASSWORD_FILE=/work/' ~ control_plane_db_journey_password_name]
+                          if control_plane_db_identity_journey_user is not none else []))
+                 + [control_plane_db_apps_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
           register: control_plane_db_run
           environment:
             DOCKER_CONFIG: '{{ control_plane_db_registry_docker_config }}'
@@ -108,6 +133,31 @@
           failed_when: false
           no_log: true
           when: not ansible_check_mode
+
+        # Before the refusal, so a password the reconciler wrote before a failure is kept.
+        # force false: an existing file is never replaced, so a password is not rotated here.
+        - name: Look for the journey password file the reconciler wrote
+          ansible.builtin.stat:
+            path: '{{ control_plane_db_journey_staged_file }}'
+            get_checksum: false
+          register: control_plane_db_journey_staged_stat
+          when: control_plane_db_identity_journey_user is not none and not ansible_check_mode
+
+        - name: Install the journey password file root-only
+          ansible.builtin.copy:
+            src: '{{ control_plane_db_journey_staged_file }}'
+            dest: '{{ control_plane_db_journey_password_file }}'
+            remote_src: true
+            owner: root
+            group: root
+            mode: '0400'
+            force: false
+            diff: false
+          no_log: true
+          when:
+            - control_plane_db_identity_journey_user is not none
+            - not ansible_check_mode
+            - control_plane_db_journey_staged_stat.stat.exists
 
         - name: Refuse a reconciler run that failed or reported drift
           ansible.builtin.assert:

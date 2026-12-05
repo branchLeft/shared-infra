@@ -141,6 +141,13 @@ control_plane_db_pat_file: '{{ control_plane_db_stack_state_dir }}/zitadel-state
 control_plane_db_work_dir: '{{ control_plane_db_stack_state_dir }}/reconciler-work'
 control_plane_db_outputs_file: '{{ control_plane_db_config_dir }}/identity-outputs.json'
 control_plane_db_identity_port: 8300
+# The journey test user's password file. The reconciler writes it into its work
+# directory (the image user cannot write a root directory); the step installs it here,
+# root-only, after the run.
+control_plane_db_journey_dir: /var/lib/branchleft/control-plane/journey
+control_plane_db_journey_password_name: test-password
+control_plane_db_journey_password_file: '{{ control_plane_db_journey_dir }}/{{ control_plane_db_journey_password_name }}'
+control_plane_db_journey_staged_file: '{{ control_plane_db_work_dir }}/{{ control_plane_db_journey_password_name }}'
 
 # Every container the role starts runs as the image's user with no added
 # privilege, a memory cap, and nothing writable but what a step mounts.
@@ -164,8 +171,14 @@ control_plane_db_hostname_pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a
 # The reconciler's configuration, rendered once. The identity marker is keyed by
 # the hash of exactly this text, so a changed hostname or tenant list is a new
 # request and an unchanged one is skipped.
-control_plane_db_identity_config:
+control_plane_db_identity_config_base:
   hostnames: '{{ control_plane_db_identity_hostnames }}'
   tenants: '{{ control_plane_db_identity_tenants }}'
+# The journey user is added only when declared, so a configuration without one keeps the
+# text, and therefore the marker, it had before.
+control_plane_db_identity_config: >-
+  {{ control_plane_db_identity_config_base
+     | combine({'journeyTestUser': control_plane_db_identity_journey_user}
+               if control_plane_db_identity_journey_user is not none else {}) }}
 control_plane_db_identity_config_json: '{{ control_plane_db_identity_config | ansible.builtin.to_json(sort_keys=True) }}'
 control_plane_db_identity_config_hash: '{{ control_plane_db_identity_config_json | ansible.builtin.hash("sha256") }}'
