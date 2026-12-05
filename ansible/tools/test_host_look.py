@@ -1177,8 +1177,7 @@ class ClientTests(unittest.TestCase):
     def test_an_input_outside_the_lists_is_refused_before_any_connection(self) -> None:
         for host, check in (
             ("mx1", "units"),
-            ("edge1", "units"),
-            ("edget", "units"),
+            ("unknown-host", "units"),
             ("ops1; id", "units"),
             ("ops1", "restart"),
             ("ops1", "units; id"),
@@ -1301,6 +1300,43 @@ class ClientTests(unittest.TestCase):
         (argv,) = recorder.calls
         self.assertIn("ProxyJump=jump_hop,jump_hop2", argv)
         self.assertEqual(argv[-2], "ansible-look@198.51.100.8")
+
+    def test_edge1_whose_address_is_not_its_jump_secret_is_refused_loudly(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edge1",
+            "TARGETS": json.dumps({"edge1": "ansible-look@203.0.113.9"}),
+        }
+        recorder = Recorder()
+        code, text = client.look_at(env, recorder)
+        self.assertEqual(code, 2)
+        self.assertIn("refused", text)
+        self.assertEqual(recorder.calls, [])
+
+    def test_edget_whose_address_is_not_its_second_hop_secret_is_refused_loudly(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.3",
+            "JUMP2_KEY": "K2",
+        }
+        recorder = Recorder()
+        code, text = client.look_at(env, recorder)
+        self.assertEqual(code, 2)
+        self.assertIn("refused", text)
+        self.assertEqual(recorder.calls, [])
+
+    def test_the_cut_is_by_name_not_by_address(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "app1",
+            "TARGETS": json.dumps({"app1": "ansible-look@203.0.113.1"}),
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop", argv)
 
     def test_the_key_files_are_private_and_gone_after(self) -> None:
         seen: list[Path] = []
