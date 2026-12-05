@@ -34,6 +34,7 @@ APPLY_JOBS = {
     "hetzner-dns-apply": "production-dns",
     "hetzner-tenants-apply": "production",
     "hetzner-release-records-apply": "production",
+    "hetzner-promotion-ledger-apply": "production",
 }
 ROUTED_APPLY_JOBS = ("hetzner-network-apply", "hetzner-estate-apply")
 PLAN_JOBS = [
@@ -43,6 +44,7 @@ PLAN_JOBS = [
     "hetzner-dns-plan",
     "hetzner-tenants-plan",
     "hetzner-release-records-plan",
+    "hetzner-promotion-ledger-plan",
 ]
 ROUTED_PLAN_JOBS = ("hetzner-network-plan", "hetzner-estate-plan")
 # The two stacks whose applies each have an environment of their own, never
@@ -81,6 +83,17 @@ RR_SECRETS = (
     "RELEASE_RECORDS_WRITER_KEY",
     "RELEASE_RECORDS_READER_KEY",
 )
+# The promotion-ledger stack's pair: the same shape as the release-records pair, with
+# two keys (the writer and the operator) and no reader.
+PL_APPLY = "hetzner-promotion-ledger-apply"
+PL_PLAN = "hetzner-promotion-ledger-plan"
+PL_SECRETS = (
+    "PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER",
+    "PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID",
+    "PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY",
+    "PROMOTION_LEDGER_ADMIN_KEY",
+    "PROMOTION_LEDGER_WRITER_KEY",
+)
 # The plan jobs that read their credentials from an environment of their own:
 # main-only, no reviewer (issue #2195 for mail; every other plan mirrors it).
 PLAN_ENVIRONMENTS = {
@@ -90,6 +103,7 @@ PLAN_ENVIRONMENTS = {
     "hetzner-estate-plan": "estate-plan",
     TENANTS_PLAN: "tenants-plan",
     RR_PLAN: "release-records-plan",
+    PL_PLAN: "promotion-ledger-plan",
 }
 # The three secrets that can write the DNS zone. They live in `dns-plan` and
 # `production-dns`, so only these two jobs may name them.
@@ -281,10 +295,10 @@ class StructureTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertEqual(environment_of(job_block(self.text, job)), expected)
 
-    def test_only_the_six_applies_and_the_six_plans_declare_an_environment(self):
+    def test_only_the_seven_applies_and_the_seven_plans_declare_an_environment(self):
         # mail-plan has its own environment since #2195 (no reviewer, main only);
         # every other plan mirrors it: `dns-plan`, `network-plan`, `estate-plan`,
-        # `tenants-plan`, `release-records-plan`.
+        # `tenants-plan`, `release-records-plan`, `promotion-ledger-plan`.
         declared = re.findall(r"^    environment: (.+?)[ \t]*$", self.text, re.M)
         self.assertEqual(
             sorted(declared), sorted([*APPLY_JOBS.values(), *PLAN_ENVIRONMENTS.values()])
@@ -686,8 +700,8 @@ class CancelStepStructureTests(unittest.TestCase):
                 names = [n for n, _ in step_blocks(block)]
                 self.assertEqual(names[names.index("Checkout") + 1], CANCEL_NAME)
                 bodies.append(step(block, CANCEL_NAME))
-        self.assertEqual(len(bodies), 6)
-        self.assertEqual(len(set(bodies)), 1, "the six copies must not drift")
+        self.assertEqual(len(bodies), 7)
+        self.assertEqual(len(set(bodies)), 1, "the seven copies must not drift")
         self.assertIn("PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}", bodies[0])
         self.assertIn('--dns "${PLANS_DNS}"', bodies[0])
         self.assertIn("PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}", bodies[0])
@@ -696,12 +710,17 @@ class CancelStepStructureTests(unittest.TestCase):
             "PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}", bodies[0]
         )
         self.assertIn('--release-records "${PLANS_RELEASE_RECORDS}"', bodies[0])
+        self.assertIn(
+            "PLANS_PROMOTION_LEDGER: ${{ needs.changes.outputs.hetzner_promotion_ledger }}",
+            bodies[0],
+        )
+        self.assertIn('--promotion-ledger "${PLANS_PROMOTION_LEDGER}"', bodies[0])
 
     def test_cancel_step_cannot_fail_the_plan(self):
         body = step(job_block(self.text, "mail-plan"), CANCEL_NAME)
         self.assertIn("continue-on-error: true", body)
 
-    def test_actions_write_is_on_the_six_plan_jobs_only(self):
+    def test_actions_write_is_on_the_seven_plan_jobs_only(self):
         header = self.text.split("\njobs:\n", 1)[0]
         self.assertNotIn("actions:", header)
         current, granted = None, []
@@ -768,11 +787,15 @@ class CancelBehaviourTests(unittest.TestCase):
         self.script = run_script(step(job_block(text, "mail-plan"), CANCEL_NAME))
         self.stub = StubGh(self)
 
-    def run_with(self, runs, jobs_by_run, plans=("true", "true", "true", "true", "true", "true")):
-        # A four-value tuple predates the tenants stack and a five-value one the
-        # release-records stack: each plans the stack it does not name.
+    def run_with(
+        self, runs, jobs_by_run, plans=("true", "true", "true", "true", "true", "true", "true")
+    ):
+        # A four-value tuple predates the tenants stack, a five-value one the
+        # release-records stack and a six-value one the promotion-ledger stack: each
+        # plans the stack it does not name.
         plans = (*plans, "true") if len(plans) == 4 else plans
         plans = (*plans, "true") if len(plans) == 5 else plans
+        plans = (*plans, "true") if len(plans) == 6 else plans
         self.stub.put("runs.json", {"workflow_runs": runs})
         for run_id, jobs in jobs_by_run.items():
             self.stub.put(f"jobs-{run_id}.json", {"jobs": jobs})
@@ -787,6 +810,7 @@ class CancelBehaviourTests(unittest.TestCase):
             PLANS_DNS=plans[3],
             PLANS_TENANTS=plans[4],
             PLANS_RELEASE_RECORDS=plans[5],
+            PLANS_PROMOTION_LEDGER=plans[6],
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return [c for c in self.stub.calls() if c.startswith("POST ")]
@@ -969,6 +993,7 @@ class CancelBehaviourTests(unittest.TestCase):
             PLANS_DNS="true",
             PLANS_TENANTS="true",
             PLANS_RELEASE_RECORDS="true",
+            PLANS_PROMOTION_LEDGER="true",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return [c for c in self.stub.calls() if c.startswith("POST ")]
@@ -1000,6 +1025,7 @@ class CancelBehaviourTests(unittest.TestCase):
             PLANS_DNS="true",
             PLANS_TENANTS="true",
             PLANS_RELEASE_RECORDS="true",
+            PLANS_PROMOTION_LEDGER="true",
         )
         # The step itself goes red (it is continue-on-error, so the plan
         # still runs); the point is that nothing is cancelled on a bad read.
@@ -1014,6 +1040,7 @@ PLAN_OF_APPLY = {
     DNS_APPLY: DNS_PLAN,
     TENANTS_APPLY: TENANTS_PLAN,
     RR_APPLY: RR_PLAN,
+    PL_APPLY: PL_PLAN,
 }
 
 
@@ -1466,6 +1493,7 @@ GATE_ALLOWANCES = {
     "hetzner-estate-apply": {"environment": None, "custom_rule": True, "bare_eq_ok": False},
     TENANTS_APPLY: {"environment": "production", "custom_rule": True, "bare_eq_ok": False},
     RR_APPLY: {"environment": "production", "custom_rule": True, "bare_eq_ok": False},
+    PL_APPLY: {"environment": "production", "custom_rule": True, "bare_eq_ok": False},
 }
 
 
@@ -2902,6 +2930,535 @@ class ReleaseRecordsSabotageTests(unittest.TestCase):
             ),
             "(33) the plan is moved into the apply's environment": self.mutate(
                 text, RR_PLAN, "    environment: release-records-plan\n", "    environment: production\n"
+            ),
+        }
+
+    def test_the_real_workflow_is_clean_and_every_sabotage_is_flagged(self):
+        # GREEN: the real workflow is clean.
+        self.assertEqual(self.problems(self.text), [])
+        # RED: every mutation is flagged.
+        for name, mutated in self.mutations().items():
+            with self.subTest(mutation=name):
+                self.assertNotEqual(mutated, self.text, "the mutation changed nothing")
+                self.assertTrue(self.problems(mutated), f"not flagged: {name}")
+
+
+
+
+# The promotion-ledger stack's pair: a plan on a merge to
+# main and an apply that waits in the literal `production` for the owner.
+
+# Every job the promotion-ledger plan must wait on: the network, estate, tenants and
+# release-records pairs, because this apply shares their `production` environment and one approval
+# releases every job waiting in an environment for a run.
+PL_PLAN_NEEDS = {
+    "changes",
+    "hetzner-typecheck",
+    "scripts-tests",
+    "pulumi-inventory-audit",
+    "hetzner-network-plan",
+    "hetzner-network-apply",
+    "hetzner-estate-plan",
+    "hetzner-estate-apply",
+    TENANTS_PLAN,
+    TENANTS_APPLY,
+    RR_PLAN,
+    RR_APPLY,
+}
+# What a promotion-ledger job may read from `secrets`: its own six, the state bucket's
+# Object Storage key (one backend, shared with the estate) and the run's own token.
+PL_ALLOWED_SECRETS = {
+    *PL_SECRETS,
+    "HETZNER_S3_ACCESS_KEY_ID",
+    "HETZNER_S3_SECRET_ACCESS_KEY",
+    "GITHUB_TOKEN",
+}
+PL_DELETE_GUARD_PLAN = "Refuse a plan that destroys the promotion-ledger bucket"
+PL_DELETE_GUARD_APPLY = "Refuse to apply a plan that destroys the promotion-ledger bucket"
+PL_OPEN_STEP = "Open the stack, creating it only when the state holds none"
+PL_CONFIG_STEP = "Set the stack's configuration"
+PL_READBACK_STEP = "Read the bucket back from Hetzner and compare it with the program"
+# The four configuration keys the program reads (hetzner/promotionLedger.ts), each set
+# from standard input so no value is ever a command-line argument.
+PL_CONFIG_KEYS = (
+    ("PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID", "--secret promotionLedger:accessKey"),
+    ("PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY", "--secret promotionLedger:secretKey"),
+    ("PROMOTION_LEDGER_ADMIN_KEY", "promotionLedger:adminKey"),
+    ("PROMOTION_LEDGER_WRITER_KEY", "promotionLedger:writerKey"),
+)
+
+
+def promotion_ledger_violations(text: str) -> list[str]:
+    """Everything wrong with the promotion-ledger pair in `text`, as readable lines."""
+    found: list[str] = []
+    try:
+        plan, apply = job_block(text, PL_PLAN), job_block(text, PL_APPLY)
+    except AssertionError as error:
+        return [str(error)]
+
+    # Environments: the apply is the literal `production`, never routed.
+    own = environment_of(apply)
+    if own != "production":
+        found.append(f"{PL_APPLY}: the environment must be the literal production, not {own!r}")
+    plan_own = environment_of(plan)
+    if plan_own != "promotion-ledger-plan":
+        found.append(
+            f"{PL_PLAN}: the environment must be the literal promotion-ledger-plan, not {plan_own!r}"
+        )
+    for name, block in ((PL_PLAN, plan), (PL_APPLY, apply)):
+        for word in ("production-free", "apply_environment", "APPLY_ENVIRONMENT", "spend-gate"):
+            if word in block:
+                found.append(f"{name}: routes by the spend gate ({word} appears)")
+        if "HCLOUD_TOKEN" in block:
+            found.append(f"{name}: names a Hetzner Cloud token; this stack holds no server")
+
+    # Order and conditions.
+    if needs_of(apply) != [PL_PLAN]:
+        found.append(f"{PL_APPLY}: must need {PL_PLAN} alone, needs {needs_of(apply)}")
+    missing = sorted(PL_PLAN_NEEDS - set(needs_of(plan)))
+    if missing:
+        found.append(f"{PL_PLAN}: does not wait for {', '.join(missing)}")
+    plan_if = and_operands(job_if(plan))
+    for required in (
+        "github.event_name == 'push'",
+        "github.ref == 'refs/heads/main'",
+        "needs.changes.outputs.hetzner_promotion_ledger == 'true'",
+        "!failure()",
+        "!cancelled()",
+    ):
+        if required not in plan_if:
+            found.append(f"{PL_PLAN}: the condition lacks {required}")
+    apply_if = and_operands(job_if(apply))
+    for required in (
+        "github.event_name == 'push'",
+        "github.ref == 'refs/heads/main'",
+        "needs.hetzner-promotion-ledger-plan.outputs.has_changes != 'false'",
+    ):
+        if required not in apply_if:
+            found.append(f"{PL_APPLY}: the condition lacks {required}")
+
+    # Concurrency: one apply at a time, never cancelled part-way.
+    if "      group: pulumi-hetzner-promotion-ledger-deploy\n" not in apply:
+        found.append(f"{PL_APPLY}: its own concurrency group is missing")
+    if "      cancel-in-progress: false\n" not in apply:
+        found.append(f"{PL_APPLY}: the apply must never cancel in progress")
+
+    # Guards: the gate first, the delete guard immediately before `Apply`, the
+    # read-back straight after it, and none of them skippable.
+    names = [n for n, _ in step_blocks(apply)]
+    expected = [
+        GATE_NAME,
+        "Verify the deploy secrets are present",
+        SALT_STEP,
+        PL_CONFIG_STEP,
+        "Preview the plan",
+        PL_DELETE_GUARD_APPLY,
+        "Apply",
+        PL_READBACK_STEP,
+    ]
+    if any(n not in names for n in expected):
+        found.append(f"{PL_APPLY}: a guard step is missing: {[n for n in expected if n not in names]}")
+    else:
+        positions = [names.index(n) for n in expected]
+        if names[0] != GATE_NAME:
+            found.append(f"{PL_APPLY}: the environment gate must be the first step")
+        if positions != sorted(positions) or positions[5] + 1 != positions[6]:
+            found.append(f"{PL_APPLY}: guard steps are out of order or something sits before Apply")
+        if positions[6] + 1 != positions[7]:
+            found.append(f"{PL_APPLY}: the read-back must follow Apply directly")
+        guard = step(apply, PL_DELETE_GUARD_APPLY)
+        if re.search(r"^        if:", guard, re.M) or "continue-on-error" in guard:
+            found.append(f"{PL_APPLY}: the delete guard must not be skippable")
+        body = run_script(guard)
+        for command in (
+            "assert-no-hetzner-deletes.py --self-test",
+            "assert-no-hetzner-deletes.py --verify-coverage ..",
+            "assert-no-hetzner-deletes.py preview.json",
+        ):
+            if command not in body:
+                found.append(f"{PL_APPLY}: the delete guard does not run {command}")
+        if "pulumi up --stack production --yes" not in step(apply, "Apply"):
+            found.append(f"{PL_APPLY}: Apply is not `pulumi up --stack production --yes`")
+        readback = step(apply, PL_READBACK_STEP)
+        if re.search(r"^        if:", readback, re.M) or "continue-on-error" in readback:
+            found.append(f"{PL_APPLY}: the read-back must not be skippable")
+        for flag in ("--refresh", "--expect-no-changes"):
+            if flag not in readback:
+                found.append(f"{PL_APPLY}: the read-back does not pass {flag}")
+    plan_names = [n for n, _ in step_blocks(plan)]
+    plan_order = [
+        PL_OPEN_STEP,
+        PL_CONFIG_STEP,
+        "Preview the plan",
+        PL_DELETE_GUARD_PLAN,
+        "Decide whether the plan changes anything",
+        "Write the plan to the job summary",
+    ]
+    if any(n not in plan_names for n in plan_order):
+        found.append(f"{PL_PLAN}: a step is missing: {[n for n in plan_order if n not in plan_names]}")
+    else:
+        positions = [plan_names.index(n) for n in plan_order]
+        if positions != sorted(positions):
+            found.append(f"{PL_PLAN}: the delete guard must run before the verdict and summary")
+        if re.search(r"^        if:", step(plan, PL_DELETE_GUARD_PLAN), re.M):
+            found.append(f"{PL_PLAN}: the delete guard must not be skippable")
+        # `stack init` only for a stack the state does not hold: after a listing that
+        # shows none and an export that fails, never otherwise.
+        opening = run_script(step(plan, PL_OPEN_STEP))
+        if "pulumi stack init production --secrets-provider passphrase" not in opening:
+            found.append(f"{PL_PLAN}: the open step never runs stack init")
+        if opening.count("pulumi stack init") != 1:
+            found.append(f"{PL_PLAN}: stack init must appear once, in the open step")
+        if (
+            "stacks=$(pulumi stack ls --json)" not in opening
+            or "if pulumi stack export --stack production > /dev/null 2>&1; then" not in opening
+        ):
+            found.append(f"{PL_PLAN}: stack init is not guarded by a stack listing and an export")
+        if "set -euo pipefail" not in opening:
+            found.append(f"{PL_PLAN}: the open step does not fail closed")
+        if SALT_FROM_STATE not in opening or "::add-mask::" not in opening:
+            found.append(f"{PL_PLAN}: the open step does not read and mask the salt of an existing stack")
+    if "stack init" in apply:
+        found.append(f"{PL_APPLY}: the apply must never run stack init")
+
+    # The configuration: every key the program reads, set from standard input.
+    for name, block in ((PL_PLAN, plan), (PL_APPLY, apply)):
+        body = run_script(step(block, PL_CONFIG_STEP)) if PL_CONFIG_STEP in [n for n, _ in step_blocks(block)] else ""
+        if not body:
+            found.append(f"{name}: the step {PL_CONFIG_STEP!r} is missing")
+            continue
+        if "set -euo pipefail" not in body:
+            found.append(f"{name}: the configuration step does not fail closed")
+        for variable, key in PL_CONFIG_KEYS:
+            expected_line = f"printf '%s' \"${variable}\" | pulumi config set --stack production {key}"
+            if expected_line not in body:
+                found.append(f"{name}: {key.split()[-1]} is not set from {variable} on standard input")
+        for line in body.splitlines():
+            if "pulumi config set" in line and "printf '%s'" not in line:
+                found.append(f"{name}: a configuration value is not read from standard input: {line.strip()}")
+
+    # Credential scope: both jobs read this stack's secrets and nothing outside the
+    # allowed set; no other job reads them; no job reads the salt from a secret.
+    for name, block in ((PL_PLAN, plan), (PL_APPLY, apply)):
+        read = set(re.findall(r"secrets\.([A-Z0-9_]+)", block))
+        for secret in sorted(set(PL_SECRETS) - read):
+            found.append(f"{name}: does not read {secret}")
+        for secret in sorted(read - PL_ALLOWED_SECRETS):
+            found.append(f"{name}: reads {secret}, outside the promotion-ledger credential scope")
+        if "PULUMI_SALT" in block:
+            found.append(f"{name}: references a salt secret; the salt is read from the state")
+    apply_names = [n for n, _ in step_blocks(apply)]
+    if SALT_STEP in apply_names:
+        body = run_script(step(apply, SALT_STEP))
+        if SALT_FROM_STATE not in body:
+            found.append(f"{PL_APPLY}: the salt step does not read the state ({SALT_FROM_STATE})")
+        if ">> Pulumi.production.yaml" not in body:
+            found.append(f"{PL_APPLY}: the salt step does not write the salt into Pulumi.production.yaml")
+        if "::add-mask::" not in body:
+            found.append(f"{PL_APPLY}: the salt step does not mask the salt")
+    for job in all_jobs(text):
+        if job in (PL_PLAN, PL_APPLY):
+            continue
+        for secret in PL_SECRETS:
+            if secret in job_block(text, job):
+                found.append(f"{job}: names the promotion-ledger secret {secret}")
+
+    # The gate itself, against the promotion-ledger allowance.
+    found += apply_gate_violations(text, PL_APPLY)
+    return found
+
+
+class PromotionLedgerStructureTests(unittest.TestCase):
+    def setUp(self):
+        self.text = workflow_text()
+
+    def test_the_promotion_ledger_pair_is_clean_on_the_real_workflow(self):
+        self.assertEqual(promotion_ledger_violations(self.text), [])
+
+    def test_the_promotion_ledger_apply_is_the_literal_production(self):
+        self.assertEqual(environment_of(job_block(self.text, PL_APPLY)), "production")
+
+    def test_the_promotion_ledger_plan_publishes_has_changes_and_no_route(self):
+        plan = job_block(self.text, PL_PLAN)
+        self.assertIn("      has_changes: ${{ steps.noop.outputs.has_changes }}\n", plan)
+        self.assertNotIn("apply_environment", plan)
+
+    def test_the_promotion_ledger_gate_is_the_tenants_gate_word_for_word(self):
+        self.assertEqual(
+            run_script(step(job_block(self.text, PL_APPLY), GATE_NAME)),
+            run_script(step(job_block(self.text, TENANTS_APPLY), GATE_NAME)),
+        )
+
+    def test_the_promotion_ledger_jobs_run_in_the_stack_directory_and_install_from_the_package_root(self):
+        plan, apply = job_block(self.text, PL_PLAN), job_block(self.text, PL_APPLY)
+        for block in (plan, apply):
+            self.assertIn("      run:\n        working-directory: hetzner/promotion-ledger\n", block)
+            install = step(block, "Install dependencies")
+            self.assertIn("working-directory: hetzner\n", install)
+            self.assertIn("pnpm install --frozen-lockfile", install)
+        self.assertIn(
+            "working-directory: hetzner/promotion-ledger\n",
+            step(plan, "Decide whether the plan changes anything"),
+        )
+
+    def test_the_stack_pins_its_own_state_backend_and_main(self):
+        yaml = (ROOT / "hetzner/promotion-ledger/Pulumi.yaml").read_text(encoding="utf-8")
+        self.assertRegex(yaml, r"(?m)^main: \.\./promotionLedger\.ts$")
+        self.assertIn("name: branchleft-hetzner-promotion-ledger", yaml)
+        self.assertRegex(yaml, r"(?m)^backend:\n  url: ")
+
+    def test_the_configuration_keys_are_the_ones_the_program_reads(self):
+        program = (ROOT / "hetzner/promotionLedger.ts").read_text(encoding="utf-8")
+        read = set(re.findall(r"config\.(?:require|requireSecret)\('(\w+)'\)", program))
+        set_by_ci = {key.split(":")[-1] for _, key in PL_CONFIG_KEYS}
+        self.assertEqual(read, set_by_ci)
+
+    def test_the_delete_guard_protects_the_bucket_and_its_versioning(self):
+        guard = (ROOT / "scripts/assert-no-hetzner-deletes.py").read_text(encoding="utf-8")
+        for token in ("aws:s3/bucket:Bucket", "aws:s3/bucketVersioning:BucketVersioning"):
+            self.assertIn(f'"{token}",', guard)
+
+
+class PromotionLedgerFilterTests(unittest.TestCase):
+    """A wrong path filter skips a plan with no red anywhere, so the promotion-ledger
+    filter is pinned against the program's real import graph."""
+
+    @staticmethod
+    def missing(text: str) -> list[str]:
+        patterns = filter_patterns(text, "hetzner_promotion_ledger")
+        main = re.search(
+            r"^main:\s*(\S+)", (ROOT / "hetzner/promotion-ledger/Pulumi.yaml").read_text(), re.M
+        )
+        entry = str((ROOT / "hetzner/promotion-ledger" / main.group(1)).resolve().relative_to(ROOT))
+        graph = import_graph([entry])
+        files = sorted(graph)
+        files += [
+            "hetzner/promotion-ledger/Pulumi.yaml",
+            "hetzner/package.json",
+            "hetzner/pnpm-lock.yaml",
+            "hetzner/.nvmrc",
+            "hetzner/tsconfig.json",
+            "scripts/assert-no-hetzner-deletes.py",
+            ".github/workflows/ci.yml",
+        ]
+        return [rel for rel in files if not filter_matches(patterns, rel)]
+
+    def setUp(self):
+        self.text = workflow_text()
+
+    def test_the_changes_job_publishes_the_promotion_ledger_output(self):
+        self.assertIn(
+            "      hetzner_promotion_ledger: ${{ steps.filter.outputs.hetzner_promotion_ledger }}\n",
+            job_block(self.text, "changes"),
+        )
+
+    def test_the_filter_covers_the_promotion_ledger_import_graph(self):
+        self.assertEqual(self.missing(self.text), [])
+
+    def test_every_listed_path_exists(self):
+        for pattern in filter_patterns(self.text, "hetzner_promotion_ledger"):
+            with self.subTest(pattern=pattern):
+                target = pattern[:-3] if pattern.endswith("/**") else pattern
+                self.assertTrue((ROOT / target).exists(), f"{pattern} names nothing")
+
+    def test_a_runbook_edit_plans_nothing(self):
+        patterns = filter_patterns(self.text, "hetzner_promotion_ledger")
+        self.assertFalse(filter_matches(patterns, "hetzner/RUNBOOK-promotion-ledger-bucket.md"))
+
+    def test_the_other_stacks_filters_do_not_fire_on_a_promotion_ledger_only_change(self):
+        for stack in (
+            "mail",
+            "hetzner_network",
+            "hetzner_estate",
+            "hetzner_dns",
+            "hetzner_tenants",
+            "hetzner_release_records",
+        ):
+            patterns = filter_patterns(self.text, stack)
+            for rel in ("hetzner/promotionLedger.ts", "hetzner/promotionLedgerBucket.ts"):
+                with self.subTest(stack=stack, file=rel):
+                    self.assertFalse(filter_matches(patterns, rel))
+
+    def test_the_other_stacks_alone_do_not_fire_the_promotion_ledger_filter(self):
+        patterns = filter_patterns(self.text, "hetzner_promotion_ledger")
+        for rel in ("hetzner/tenants.ts", "hetzner/network.ts", "hetzner/estate.ts", "mail/server.ts"):
+            with self.subTest(file=rel):
+                self.assertFalse(filter_matches(patterns, rel))
+
+
+class PromotionLedgerSabotageTests(unittest.TestCase):
+    """THE SABOTAGE TEST for the promotion-ledger gate. Each case breaks one control
+    that keeps a bucket apply behind the owner's approval, or keeps a bucket's
+    credentials out of reach, on the real ci.yml text in memory, and must be flagged
+    (red); the unmutated text must be clean (green)."""
+
+    def setUp(self):
+        self.text = workflow_text()
+
+    @staticmethod
+    def problems(text: str) -> list[str]:
+        found = promotion_ledger_violations(text)
+        found += PromotionLedgerFilterTests.missing(text)
+        found += environment_isolation_violations(text)
+        found += plan_environment_violations(text)
+        return found
+
+    mutate = staticmethod(TenantsSabotageTests.mutate)
+
+    def mutations(self) -> dict[str, str]:
+        text = self.text
+        apply = job_block(text, PL_APPLY)
+        plan = job_block(text, PL_PLAN)
+        guard = step(apply, PL_DELETE_GUARD_APPLY)
+        readback = step(apply, PL_READBACK_STEP)
+        start = text.index("            hetzner_promotion_ledger:\n")
+        filter_less = (
+            text[:start]
+            + text[start:].replace("              - 'hetzner/mediaBucketResources.ts'\n", "", 1)
+        )
+        return {
+            "(1) the apply is routed to the free environment": self.mutate(
+                text, PL_APPLY, "    environment: production\n", f"    environment: {routed(PL_PLAN)}\n"
+            ),
+            "(2) the apply names no environment": self.mutate(
+                text, PL_APPLY, "    environment: production\n", ""
+            ),
+            "(3) the apply is moved into the mail environment": self.mutate(
+                text, PL_APPLY, "    environment: production\n", "    environment: production-mail\n"
+            ),
+            "(4) the gate is swapped for one that reads another environment": self.mutate(
+                text, PL_APPLY, 'environments/production"', 'environments/production-dns"'
+            ),
+            "(5) the gate loses its reviewer-rule lookup": self.mutate(
+                text, PL_APPLY, 'select(.type == "required_reviewers")', 'select(.type == "wait_timer")'
+            ),
+            "(6) the delete guard is skippable": self.mutate(
+                text,
+                PL_APPLY,
+                f"      - name: {PL_DELETE_GUARD_APPLY}\n",
+                f"      - name: {PL_DELETE_GUARD_APPLY}\n        if: always()\n",
+            ),
+            "(7) the delete guard no longer checks the plan": self.mutate(
+                text,
+                PL_APPLY,
+                "if ! python3 ../../scripts/assert-no-hetzner-deletes.py preview.json; then",
+                "if ! true; then",
+            ),
+            "(8) the delete guard is removed from the apply": self.mutate(text, PL_APPLY, guard, ""),
+            "(9) the read-back is removed": self.mutate(text, PL_APPLY, readback, ""),
+            "(10) the read-back no longer refreshes from Hetzner": self.mutate(
+                text, PL_APPLY, "--refresh --expect-no-changes", "--expect-no-changes"
+            ),
+            "(11) the read-back may fail without failing the job": self.mutate(
+                text,
+                PL_APPLY,
+                f"      - name: {PL_READBACK_STEP}\n",
+                f"      - name: {PL_READBACK_STEP}\n        continue-on-error: true\n",
+            ),
+            "(12) the apply no longer waits for its plan alone": self.mutate(
+                text, PL_APPLY, "    needs: [hetzner-promotion-ledger-plan]\n", "    needs: []\n"
+            ),
+            "(13) the plan stops waiting for the release-records apply": self.mutate(
+                text, PL_PLAN, "        hetzner-release-records-apply,\n", ""
+            ),
+            "(14) the plan may start on a branch": self.mutate(
+                text,
+                PL_PLAN,
+                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
+                "github.event_name == 'push' &&\n",
+            ),
+            "(15) the apply may start on a branch": self.mutate(
+                text,
+                PL_APPLY,
+                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
+                "github.event_name == 'push' &&\n",
+            ),
+            "(16) the apply can be cancelled part-way": self.mutate(
+                text, PL_APPLY, "      cancel-in-progress: false\n", "      cancel-in-progress: true\n"
+            ),
+            "(17) the apply shares the tenants concurrency group": self.mutate(
+                text,
+                PL_APPLY,
+                "      group: pulumi-hetzner-promotion-ledger-deploy\n",
+                "      group: pulumi-hetzner-tenants-deploy\n",
+            ),
+            "(18) the plan reads the tenants passphrase": self.mutate(
+                text,
+                PL_PLAN,
+                "secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER",
+                "secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS",
+            ),
+            "(19) the tenants plan reads a promotion-ledger secret": self.mutate(
+                text,
+                TENANTS_PLAN,
+                "      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}\n",
+                "      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}\n"
+                "      WRITER: ${{ secrets.PROMOTION_LEDGER_WRITER_KEY }}\n",
+            ),
+            "(19b) the release-records plan reads a promotion-ledger secret": self.mutate(
+                text,
+                RR_PLAN,
+                "      AWS_REGION: hel1\n",
+                "      AWS_REGION: hel1\n"
+                "      WRITER: ${{ secrets.PROMOTION_LEDGER_WRITER_KEY }}\n",
+            ),
+            "(20) the apply is run behind a spend-gate route": self.mutate(
+                text,
+                PL_APPLY,
+                "    environment: production\n",
+                "    environment: production\n    # routed by spend-gate\n",
+            ),
+            "(21) the filter stops listing the provider file": filter_less,
+            "(22) the plan reads the salt from a repository secret": self.mutate(
+                text,
+                PL_PLAN,
+                "      AWS_REGION: hel1\n",
+                "      AWS_REGION: hel1\n      SALT: ${{ secrets.PULUMI_SALT_HETZNER_PROMOTION_LEDGER }}\n",
+            ),
+            "(23) the apply no longer restores the salt": self.mutate(
+                text, PL_APPLY, step(apply, SALT_STEP), ""
+            ),
+            "(24) the apply restores the salt from nowhere": self.mutate(
+                text, PL_APPLY, SALT_FROM_STATE, "printf ''"
+            ),
+            "(25) the apply may run stack init": self.mutate(
+                text,
+                PL_APPLY,
+                f"      - name: {PL_CONFIG_STEP}\n",
+                f"      - name: {PL_CONFIG_STEP}\n        # pulumi stack init production\n",
+            ),
+            "(26) the plan runs stack init without looking": self.mutate(
+                text, PL_PLAN, "stacks=$(pulumi stack ls --json)", "stacks='[]'"
+            ),
+            "(27) the plan runs stack init without an export check": self.mutate(
+                text, PL_PLAN, "pulumi stack export --stack production > /dev/null 2>&1", "false"
+            ),
+            "(28) the plan's open step does not fail closed": self.mutate(
+                text, PL_PLAN, "          set -euo pipefail\n          stacks=", "          stacks="
+            ),
+            "(29) the writer key goes in on the command line": self.mutate(
+                text,
+                PL_APPLY,
+                "printf '%s' \"$PROMOTION_LEDGER_WRITER_KEY\" | pulumi config set --stack production promotionLedger:writerKey",
+                "pulumi config set --stack production promotionLedger:writerKey \"$PROMOTION_LEDGER_WRITER_KEY\"",
+            ),
+            "(30) the operator key is never set": self.mutate(
+                text,
+                PL_PLAN,
+                "          printf '%s' \"$PROMOTION_LEDGER_ADMIN_KEY\" | pulumi config set --stack production promotionLedger:adminKey\n",
+                "",
+            ),
+            "(31) the plan names a Hetzner Cloud token": self.mutate(
+                text,
+                PL_PLAN,
+                "      AWS_REGION: hel1\n",
+                "      AWS_REGION: hel1\n      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}\n",
+            ),
+            "(32) the plan names no environment": self.mutate(
+                text, PL_PLAN, "    environment: promotion-ledger-plan\n", ""
+            ),
+            "(33) the plan is moved into the apply's environment": self.mutate(
+                text, PL_PLAN, "    environment: promotion-ledger-plan\n", "    environment: production\n"
             ),
         }
 
