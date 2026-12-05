@@ -66,6 +66,21 @@ argument_specs:
           hetzner/edge/stack in this repository. A caller has no reason to change it;
           the role's container test points it at fixture directories.
         default: '{{ role_path }}/files/stack'
+      edge_stack_generate_env:
+        type: bool
+        description: >-
+          The owner's opt-in to generating /etc/branchleft/edge.env on this host. false (the default)
+          leaves the file to the owner, as on edge1. true makes it, when it is absent, with a strong
+          bouncer key made on the host and the owner's edge_stack_acme_email; a file that is there is
+          never rewritten. edge-t's playbook sets it true.
+        default: false
+      edge_stack_acme_email:
+        type: str
+        description: >-
+          The mailbox for the generated file's ACME_EMAIL, the owner's value in owner_vars/edget.yml.
+          Read only when the file is generated; empty is refused then, and nothing is written. Not a
+          secret.
+        default: ''
       edge_stack_lock_timeout:
         type: int
         description: >-

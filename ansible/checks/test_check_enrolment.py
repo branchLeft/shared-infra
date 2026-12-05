@@ -151,6 +151,7 @@ class Sabotage(unittest.TestCase):
             "owner_vars/edget.yml",
             "---\n"
             "edge_stack_enabled: false\n"
+            "edge_stack_acme_email: ''\n"
             "ci_jump_manage_keys: false\n"
             "ci_jump_own_address: ''\n"
             "ci_jump_destinations: []\n"
@@ -1870,6 +1871,25 @@ class Sabotage(unittest.TestCase):
         path = self.ansible / "owner_vars" / "edge1.yml"
         path.write_text(
             path.read_text(encoding="utf-8") + "edge_stack_enabled: false\n", encoding="utf-8"
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
+
+    def test_r10_edget_must_hold_the_acme_mailbox(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_stack_acme_email: 'acme@branchleft.co.uk'\n", "")
+        self._assert_one("R10 owner_vars/edget.yml: must hold exactly")
+
+    def test_r10_edget_acme_mailbox_is_text(self) -> None:
+        self._edit(
+            "owner_vars/edget.yml",
+            "edge_stack_acme_email: 'acme@branchleft.co.uk'",
+            "edge_stack_acme_email: 1",
+        )
+        self._assert_one("R10 owner_vars/edget.yml: edge_stack_acme_email must be text")
+
+    def test_r10_edge1_may_not_set_the_acme_mailbox(self) -> None:
+        path = self.ansible / "owner_vars" / "edge1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "edge_stack_acme_email: ''\n", encoding="utf-8"
         )
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 

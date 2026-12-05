@@ -1,0 +1,60 @@
+---
+# Generates /etc/branchleft/edge.env on a host whose owner turned generation on (README,
+# "Generated secrets file"). _run.yml includes this file only when edge_stack_generate_env is
+# true, so edge1, which leaves it false, never runs a task here. It runs only when the file is
+# absent: a file that is there, of any content, is never regenerated, and _assert.yml still
+# refuses a wrong owner, mode or kind of file.
+#
+# No task prints a value. The key is made on the host and held in one no_log register that only
+# the copy reads, and the copy is no_log and diff: false. The mailbox is checked before anything
+# is made, so an empty placeholder in owner_vars/edget.yml stops the run with nothing written.
+
+- name: Look for the secrets file before anything is generated
+  ansible.builtin.stat:
+    path: '{{ edge_stack_env_file }}'
+    follow: false
+    get_checksum: false
+  register: edge_stack_env_before
+
+- name: Say whether the secrets file is generated in this run
+  ansible.builtin.set_fact:
+    edge_stack_env_generate_due: '{{ not edge_stack_env_before.stat.exists }}'
+
+- name: Refuse to generate the secrets file without the owner's mailbox
+  ansible.builtin.assert:
+    that:
+      - edge_stack_acme_email is string
+      - edge_stack_acme_email is match('^[^@\s]+@[^@\s]+\.[^@\s]+\Z')
+    quiet: true
+    fail_msg: >-
+      edge_stack_acme_email in owner_vars/edget.yml must be the owner's mailbox before
+      {{ edge_stack_env_file }} can be generated. Nothing was written.
+  when: edge_stack_env_generate_due | bool
+
+# The key is made by the host's openssl and goes into the file in the next task. The register
+# is no_log, so the task's result, which holds the key, is never shown.
+- name: Make the bouncer key on the host
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - rand
+      - -hex
+      - '32'
+  register: edge_stack_bouncer_key_made
+  changed_when: true
+  no_log: true
+  when: edge_stack_env_generate_due | bool and not ansible_check_mode
+
+# force: false writes only where nothing is, so even a race with an operator's hand-placed file
+# leaves that file alone. The mode and owner are the ones _assert.yml demands.
+- name: Write the secrets file once, root:root 0600, and never over an existing one
+  ansible.builtin.copy:
+    dest: '{{ edge_stack_env_file }}'
+    content: "CROWDSEC_BOUNCER_KEY={{ edge_stack_bouncer_key_made.stdout }}\nACME_EMAIL={{ edge_stack_acme_email }}\n"
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  no_log: true
+  diff: false
+  when: edge_stack_env_generate_due | bool and not ansible_check_mode
