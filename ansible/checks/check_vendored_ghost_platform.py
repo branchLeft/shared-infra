@@ -30,13 +30,10 @@ class VendoredCheckError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
-
-    See check_vendored_ghost_platform.comments.md, block 2.
+    """Stop the check with a message. See check_vendored_ghost_platform.comments.md, block 2.
 
     Raises:
-        VendoredCheckError: always, carrying the message.
-    """
+        VendoredCheckError: always, carrying the message."""
     raise VendoredCheckError(message)
 
 
@@ -150,13 +147,10 @@ def run_checks(root: Path, upstream: dict[str, Path], url: str) -> list[str]:
 
 
 def parse_upstream(values: Sequence[str]) -> dict[str, Path]:
-    """Parse ``ROLE=DIR`` arguments.
-
-    See check_vendored_ghost_platform.comments.md, block 6.
+    """Parse ``ROLE=DIR`` arguments. See check_vendored_ghost_platform.comments.md, block 6.
 
     Raises:
-        VendoredCheckError: an argument is not ROLE=DIR for one of the two roles.
-    """
+        VendoredCheckError: an argument is not ROLE=DIR for one of the two roles."""
     parsed: dict[str, Path] = {}
     for value in values:
         role, _, directory = value.partition("=")
