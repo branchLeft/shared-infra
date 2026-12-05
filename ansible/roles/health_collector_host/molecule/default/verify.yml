@@ -1,6 +1,7 @@
 ---
-# Reads the host back: the program and the two units with their owner, mode and content against the
-# pins, no environment file, and the timer installed, disabled and not running.
+# Reads the host back with no host list set: the program and the two units with their owner, mode and
+# content against the pins, no environment file, and the timer installed, disabled and not running.
+# The enabled scenario reads the same role with a list.
 - name: Verify
   hosts: all
   gather_facts: false
@@ -16,7 +17,7 @@
           sha256: c340b121d566360afb205d452f957503586840242ed7b6ef0ddb0f45600d624d
         - path: '{{ scenario_service }}'
           mode: '0644'
-          sha256: 09f4ce690a806b4d8b0aeb80ca3008d811308b941b6d5b18c8bace43131b6e1d
+          sha256: 8f190bdfb3255db8592185297dbde445dcbdd078a134823ae41e185b30a0675e
         - path: '{{ scenario_timer }}'
           mode: '0644'
           sha256: 828901c365ec43c4e4a51a5c5c54edf0dc20a217107cf85de82ca48bb6d21fe8

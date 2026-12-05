@@ -1,0 +1,53 @@
+---
+# Reads the host back with the host list set: the environment file with its owner, mode and exact
+# line, and the timer loaded, enabled and active. The program and the units are read by the default
+# scenario, which applies the same role with no list.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the environment file
+      ansible.builtin.stat:
+        path: '{{ scenario_env_file }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: health_collector_host_env
+
+    - name: Require the environment file to be root's and closed to everyone else
+      ansible.builtin.assert:
+        that:
+          - health_collector_host_env.stat.exists
+          - health_collector_host_env.stat.isreg
+          - health_collector_host_env.stat.pw_name == 'root'
+          - health_collector_host_env.stat.gr_name == 'root'
+          - health_collector_host_env.stat.mode == '0600'
+        quiet: true
+        fail_msg: The environment file is missing or has the wrong owner or mode.
+
+    - name: Read the environment file
+      ansible.builtin.slurp:
+        src: '{{ scenario_env_file }}'
+      register: health_collector_host_env_content
+
+    - name: Require exactly the one line of host pairs
+      ansible.builtin.assert:
+        that:
+          - (health_collector_host_env_content.content | b64decode) == 'HEALTH_HOSTS="app-t1=10.20.1.201 app-t2=192.168.0.9"' ~ '\n'
+        quiet: true
+        fail_msg: The environment file is not the one HEALTH_HOSTS line of the listed hosts.
+
+    - name: Look at the timer's state
+      ansible.builtin.systemd_service:
+        name: branchleft-health-collect.timer
+      register: health_collector_host_timer
+
+    - name: Require the timer to be loaded, enabled and running
+      ansible.builtin.assert:
+        that:
+          - health_collector_host_timer.status.LoadState == 'loaded'
+          - health_collector_host_timer.status.UnitFileState == 'enabled'
+          - health_collector_host_timer.status.ActiveState == 'active'
+        quiet: true
+        fail_msg: The timer is not loaded, enabled and active.

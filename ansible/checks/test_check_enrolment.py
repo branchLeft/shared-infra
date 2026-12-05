@@ -17,6 +17,7 @@ from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
     CONTROL_PLANE_PROVISIONING_KEY,
+    HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     JUMP_HOSTS,
@@ -1663,6 +1664,7 @@ class Sabotage(unittest.TestCase):
                     "control_plane_app_image",
                     "control_plane_db_apps_image",
                     CONTROL_PLANE_PROVISIONING_KEY,
+                    HEALTH_COLLECTOR_HOSTS_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1770,7 +1772,13 @@ class Sabotage(unittest.TestCase):
         self.assertEqual(check(self.root), [])
         self.assertEqual(
             {
-                "ops1": frozenset(("control_plane_app_image", CONTROL_PLANE_PROVISIONING_KEY))
+                "ops1": frozenset(
+                    (
+                        "control_plane_app_image",
+                        CONTROL_PLANE_PROVISIONING_KEY,
+                        HEALTH_COLLECTOR_HOSTS_KEY,
+                    )
+                )
                 | MAIL_COLLECTOR_KEYS,
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
             },
@@ -1967,6 +1975,41 @@ class Sabotage(unittest.TestCase):
                 path = self.ansible / "owner_vars" / f"{host}.yml"
                 path.write_text(
                     path.read_text(encoding="utf-8") + "mail_collector_smtp_host: x\n",
+                    encoding="utf-8",
+                )
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    # The health collector's one input is ops1's owner value: the estate's tenant hosts and their
+    # private addresses. It is optional (an empty list is the role's inert default), a list, and
+    # ops1's alone. The real file sets it, so each case first replaces that block.
+    HEALTH_HOSTS_BLOCK = (
+        "health_collector_host_hosts:\n  - name: app-t1\n    address: '10.20.1.201'\n"
+    )
+
+    def _set_health_hosts(self, replacement: str) -> None:
+        self._edit("owner_vars/ops1.yml", self.HEALTH_HOSTS_BLOCK, replacement)
+
+    def test_r10_ops1_may_set_the_health_collector_hosts(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self.assertIn(HEALTH_COLLECTOR_HOSTS_KEY, OWNER_VARS_KEYS["ops1"])
+        self.assertIn(HEALTH_COLLECTOR_HOSTS_KEY, OPTIONAL_OWNER_KEYS["ops1"])
+        for replacement in ("health_collector_host_hosts: []\n", ""):
+            with self.subTest(replacement=replacement):
+                self._reset()
+                self._set_health_hosts(replacement)
+                self.assertEqual(check(self.root), [])
+
+    def test_r10_the_health_collector_hosts_must_be_a_list(self) -> None:
+        self._set_health_hosts("health_collector_host_hosts: app-t1\n")
+        self._assert_one("R10 owner_vars/ops1.yml: health_collector_host_hosts must be a list")
+
+    def test_r10_the_health_collector_hosts_are_ops1s_alone(self) -> None:
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                path.write_text(
+                    path.read_text(encoding="utf-8") + "health_collector_host_hosts: []\n",
                     encoding="utf-8",
                 )
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")

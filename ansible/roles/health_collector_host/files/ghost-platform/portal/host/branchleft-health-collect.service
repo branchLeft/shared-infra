@@ -17,5 +17,31 @@ EnvironmentFile=/etc/branchleft/health-collect.env
 ExecStart=/usr/local/sbin/branchleft-health-collect
 NoNewPrivileges=yes
 PrivateTmp=yes
+# Hardening that leaves the Docker socket reachable. Root without capabilities still
+# opens a socket its own user owns, so the capability set is empty. The program writes
+# no file (its output is the journal, the colours are asked over TCP and the report goes
+# through `docker exec`), so the whole file system is read-only and no path is writable.
+# ProtectHome=tmpfs, not yes: the docker client looks for ~/.docker/config.json, and a
+# hidden home answers "permission denied", which it prints as a warning on every call
+# into this unit's journal; an empty home answers "not found", which is silent.
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Unix for the Docker socket, IPv4 for each tenant host's health router.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
 # One run asks each colour in turn, each bounded at 5 seconds, and writes in 60.
 TimeoutStartSec=5min
