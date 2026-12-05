@@ -3453,6 +3453,11 @@ jobs:
       - name: Read the bucket back from Hetzner and compare it with the program
         run: pulumi preview --stack production --refresh --expect-no-changes
 
+      # The public folder, probed with no credential at all (hetzner/RUNBOOK-promotion-ledger-bucket.md, Part 4):
+      # the ledger object is readable and the bucket and its folder cannot be listed. Nothing here holds a key.
+      - name: Probe the public folder anonymously
+        run: python3 ../../scripts/promotion_ledger_probe.py
+
       - name: Write outcome to job summary
         if: always()
         env:
