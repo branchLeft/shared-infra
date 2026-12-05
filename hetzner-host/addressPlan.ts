@@ -1,12 +1,4 @@
-/**
- * Static private addressing for the Hetzner estate.
- *
- * Hetzner's DHCP hands out addresses from the low end of the subnet in
- * allocation order, so an address assigned that way changes if a host is
- * ever rebuilt. Firewall rules, Caddy upstreams, MySQL grants and Prometheus
- * scrape targets all name peers by address, so every host declares its own
- * fixed IP here instead and nothing derives one at runtime.
- */
+/** Static private addressing for the Hetzner estate. See addressPlan.comments.md, block 1. */
 
 /** The whole network. Deliberately outside 10.0.0.0/24 and 172.17.0.0/16 —
  * the first is the default a hand-created Hetzner network gets, and the
@@ -34,21 +26,7 @@ export const HOST_IPS = {
   ops1: '10.20.1.50',
 } as const;
 
-/**
- * `10.20.1.40` is not listed above and is not free either.
- *
- * It was mx1's reservation, from when the estate and the mail host were
- * expected to share this network. They cannot: mx1 lives in its own hcloud
- * project, networks do not span projects, and the only cross-project path
- * Hetzner offers is a Robot vSwitch this programme has no dedicated-server
- * side for. So the Ghost→shim hop stays on the public internet permanently,
- * and an address here for mx1 would be a number that resolves to nothing
- * while looking exactly like one that resolves to a host.
- *
- * It is left unallocated rather than handed to the next host, so that a
- * firewall rule or scrape target still carrying the old value fails to match
- * anything instead of quietly reaching whatever took the address over.
- */
+/** `10.20.1.40` is not listed above and is not free either. See addressPlan.comments.md, block 2. */
 
 /**
  * App hosts occupy .100 upwards, listed rather than computed: an address that
@@ -62,19 +40,24 @@ export const APP_HOST_IPS = {
   app3: '10.20.1.102',
 } as const;
 
-/**
- * The tenants project's hosts. The tenants project has its own network, and a
- * network does not span projects, so it reuses the estate's range
- * (`NETWORK_CIDR`, the owner's ruling 5a of 2 Nov 2026). The two projects therefore
- * share one address space without sharing a network, and nothing but the
- * register below stops one address being given to a host in each. Both sit
- * clear of the estate's own hosts, and `edgeT` is the tenants network's one
- * NAT gateway and public host.
- */
+/** The tenants project's hosts. See addressPlan.comments.md, block 3. */
 export const TENANTS_HOST_IPS = {
   dbT1: '10.20.1.200',
   appT1: '10.20.1.201',
   edgeT: '10.20.1.210',
+} as const;
+
+/**
+ * Tenants-project addresses held for a host that is declared but not yet enrolled: micros1
+ * is switched on in the stack, so its server is created at this address, but it is not in
+ * `TENANTS_HOST_IPS`. That is the list of hosts that are enrolled: the scrape tunnel, the
+ * jump lock and the monitoring checks read it, and a host with no enrolment must not be a
+ * scrape target or an SSH destination. The enrolment change moves the entry across, with
+ * the scrape and the jump entries it then needs. The address is in the address register
+ * either way, so no other host can be given it.
+ */
+export const TENANTS_RESERVED_HOST_IPS = {
+  micros1: '10.20.1.202',
 } as const;
 
 export type AddressProject = 'org' | 'tenants';
@@ -100,6 +83,7 @@ export const ADDRESS_REGISTER: readonly RegisteredAddress[] = [
   ...registered('org', HOST_IPS),
   ...registered('org', APP_HOST_IPS),
   ...registered('tenants', TENANTS_HOST_IPS),
+  ...registered('tenants', TENANTS_RESERVED_HOST_IPS),
 ];
 
 /** The addresses held by more than one entry of a register, each with its holders. */
@@ -113,14 +97,7 @@ export function duplicateAddresses(register: readonly RegisteredAddress[]): stri
     .map(([ip, names]) => `${ip} is used by ${names.join(' and ')}`);
 }
 
-/**
- * The locations in Hetzner's `eu-central` network zone, which is the zone
- * `SUBNET_CIDR` is scoped to. A server outside the zone cannot attach to the
- * subnet, and the provider reports that at apply time rather than in the
- * preview. `HostArgs.location` is typed as this, so it is a compile error
- * instead — the narrowing only bites because nothing widens it back to
- * `string` on the way through.
- */
+/** The locations in Hetzner's `eu-central` network zone, which is the zone `SUBNET_CIDR` is scoped to. See addressPlan.comments.md, block 4. */
 export type EuCentralLocation = 'fsn1' | 'nbg1' | 'hel1';
 
 /**
@@ -131,13 +108,5 @@ export type EuCentralLocation = 'fsn1' | 'nbg1' | 'hel1';
  */
 export type EstateLocation = 'nbg1' | 'hel1';
 
-/**
- * The one location every host in the estate is created in: Nuremberg, with the
- * mail host, so the bulk-mail hop stays inside the private network. `location`
- * is create-time-only, and a stack that has already applied keeps its hosts
- * where they were created, so `estateLocation` in the applied stack's outputs
- * is the fact and this constant is the intention. Why it is a constant, and
- * the substitute location, are in `hetzner-host/README.md`, "Where the estate
- * is placed".
- */
+/** See addressPlan.comments.md, block 5. */
 export const ESTATE_LOCATION: EstateLocation = 'nbg1';

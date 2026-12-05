@@ -1,0 +1,169 @@
+---
+# ops1's half of the portal's health collector: the program, its service and its timer. The
+# portal's own half (dist/collector/healthMain.js) runs inside the console container, which the
+# control plane role delivers; this role starts nothing of it. The program holds no credential:
+# it fetches each tenant's sidecar text and pipes it to the console container.
+#
+# The program reads its tenants from the portal's own placement record, never from an input of this
+# role: a tenant list the owner kept by hand would be a per-tenant step. It needs one per-host fact,
+# HEALTH_HOSTS, the estate's tenant hosts and their private addresses, which this role writes to the
+# service's environment file from health_collector_host_hosts. While that input is empty the role
+# writes no environment file, so the service could not start, and holds the timer disabled and
+# stopped; once it is set the role writes the file and enables and starts the timer. Which host may
+# apply the role is the owner's list (checks/host_roles/ops1.yml); an in-role host test would be no
+# control, because under the pull inventory_hostname is localhost.
+
+# --- The pinned files, before anything is written. Reading is not a change, so this runs in check
+# mode too. Each is hashed where the role runs: a digit flipped in a pin, or a file changed
+# without its pin, stops the role here.
+- name: Hash each vendored file where the role runs
+  ansible.builtin.stat:
+    path: '{{ health_collector_host_vendored_root }}/{{ item.path }}'
+    follow: false
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  loop: '{{ health_collector_host_files }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: health_collector_host_vendored_stats
+
+- name: Refuse a vendored file that is missing, is not a plain file or does not have its pinned sha256
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg
+      - not item.stat.islnk
+      - item.stat.checksum == item.item.sha256
+    quiet: true
+    fail_msg: >-
+      {{ item.item.path }} in the role's files/ghost-platform is missing, is not a plain file or
+      does not match its pin ({{ item.item.sha256 }}). Nothing has been written to the host.
+  loop: '{{ health_collector_host_vendored_stats.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'
+
+# --- The host list, before anything is written. argument_specs has checked its types and that each
+# entry holds a name and an address and nothing else; these are the shapes that a spec cannot hold.
+# A value is a public host name or private address, so none is secret and nothing here is hidden.
+- name: Refuse a host name or address that is not one the program takes
+  ansible.builtin.assert:
+    that:
+      - item.name is match(health_collector_host_name_pattern)
+      - item.address is match(health_collector_host_address_pattern)
+    quiet: true
+    fail_msg: >-
+      A host of health_collector_host_hosts needs a short lower-case name and a private IPv4
+      address (10/8, 172.16/12 or 192.168/16, no leading zeros). The entry's name is
+      {{ item.name }}.
+  loop: '{{ health_collector_host_hosts }}'
+  loop_control:
+    label: '{{ item.name }}'
+
+- name: Refuse a host named twice
+  ansible.builtin.assert:
+    that:
+      - (health_collector_host_hosts | map(attribute='name') | unique | list | length) == (health_collector_host_hosts | length)
+    quiet: true
+    fail_msg: health_collector_host_hosts names a host twice, and the program refuses that.
+
+# --- What the role stands on. It asserts it and never makes or changes it.
+- name: Look at /etc/branchleft
+  ansible.builtin.stat:
+    path: '{{ health_collector_host_config_parent }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: health_collector_host_parent
+
+- name: Refuse an /etc/branchleft that is missing, is a link or that someone else can change
+  ansible.builtin.assert:
+    that:
+      - health_collector_host_parent.stat.exists
+      - health_collector_host_parent.stat.isdir
+      - not health_collector_host_parent.stat.islnk
+      - health_collector_host_parent.stat.uid == 0
+      - not health_collector_host_parent.stat.wgrp
+      - not health_collector_host_parent.stat.woth
+    quiet: true
+    fail_msg: /etc/branchleft must be a directory, not a link, root's, and writable by no one else. host_inputs makes it, first in the play.
+
+# --- The program and the two units, byte for byte the pinned files.
+- name: Install the collector program, root's and closed to everyone else
+  ansible.builtin.copy:
+    src: '{{ health_collector_host_vendored_root }}/{{ health_collector_host_program_src }}'
+    dest: '{{ health_collector_host_program_dest }}'
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Install the service unit
+  ansible.builtin.copy:
+    src: '{{ health_collector_host_vendored_root }}/{{ health_collector_host_service_src }}'
+    dest: '{{ health_collector_host_unit_dir }}/{{ health_collector_host_service_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Install the timer unit
+  ansible.builtin.copy:
+    src: '{{ health_collector_host_vendored_root }}/{{ health_collector_host_timer_src }}'
+    dest: '{{ health_collector_host_unit_dir }}/{{ health_collector_host_timer_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+# Without this the handler runs at the end of the play, and the timer task below would meet a
+# unit systemd has not read.
+- name: Load the units before the timer is handled
+  ansible.builtin.meta: flush_handlers
+
+- name: Write the host list the service reads
+  ansible.builtin.copy:
+    dest: '{{ health_collector_host_env_dest }}'
+    content: "{{ health_collector_host_env_line }}\n"
+    owner: root
+    group: root
+    mode: '0600'
+  when: health_collector_host_hosts | length > 0
+
+- name: Say that the collector is NOT running until its host list is set
+  ansible.builtin.debug:
+    msg: >-
+      Health collector NOT running: the program and the units are installed, health_collector_host_hosts
+      is empty, so no environment file (HEALTH_HOSTS) is written and the timer is held disabled and
+      stopped. This is a stated skip, not a pass.
+  when: health_collector_host_hosts | length == 0
+
+- name: Look at the installed timer
+  ansible.builtin.stat:
+    path: '{{ health_collector_host_unit_dir }}/{{ health_collector_host_timer_unit }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: health_collector_host_timer_stat
+
+# The role owns this unit, so it converges it. A fresh host in check mode has no unit file yet and
+# is skipped (ANS-10, stated), both here and in the task that starts it.
+- name: Hold the timer disabled and stopped
+  ansible.builtin.systemd_service:
+    name: '{{ health_collector_host_timer_unit }}'
+    enabled: false
+    state: stopped
+  when:
+    - health_collector_host_timer_stat.stat.exists
+    - health_collector_host_hosts | length == 0
+
+# After the file above, so the first run of the service finds its host list. The service is a
+# oneshot that the timer starts; the timer is the only thing started here.
+- name: Enable and start the timer, the host list being written
+  ansible.builtin.systemd_service:
+    name: '{{ health_collector_host_timer_unit }}'
+    enabled: true
+    state: started
+  when:
+    - health_collector_host_timer_stat.stat.exists
+    - health_collector_host_hosts | length > 0

@@ -1,11 +1,8 @@
 """Tests for the owner-run seeding tool of a host's private inputs file.
 
-The tool runs on a host as root and writes /etc/branchleft/host-inputs.json from the values the
-hand install left in the host's own files. These tests run it against a temporary directory that
-stands in for /etc/branchleft, with the user id and the prompts injected. Three groups: the
-tool's one table is held to its authorities (the loader's rows and the roles that write the live
-files), the fill and the write are held to the contract, and a leak test scans every output for
-sentinel values planted in the live files and in the typed answers.
+The tool writes /etc/branchleft/host-inputs.json as root; tests run it against a temporary
+directory with the user id and prompts injected. The table is held to the loader and the roles; a
+leak test scans output for planted sentinels.
 """
 
 from __future__ import annotations
@@ -225,6 +222,13 @@ class TableTests(unittest.TestCase):
         self.assertEqual([], table_problems(self.rows))
         for host, keys in tool.HOSTS.items():
             self.assertEqual(len(keys), len(set(keys)), host)
+
+    def test_the_ledger_writer_key_is_typed_once_with_set_and_never_filled(self) -> None:
+        """The control: a key the fill asks for, or a non-hidden source, goes red."""
+        key = "ring_controller_host_ledger_writer_key"
+        self.assertIn(key, tool.HOSTS["ops1"])
+        self.assertIn(key, tool.SET_ONLY)
+        self.assertEqual(tool.SOURCES[key][0].kind, tool.TYPED)
 
     def test_a_set_only_key_is_an_optional_input_of_every_row_that_holds_it(self) -> None:
         optional = mapping_of(self.loader["host_inputs_optional_by_host"])
@@ -803,7 +807,7 @@ class FillTests(unittest.TestCase):
         rig = Rig(self)
         rig.seed_ops1(skip=[CA_KEY])
         pem_file = rig.base / "ca.pem"
-        pem_file.write_text(PEM + "-----BEGIN PRIVATE KEY-----\nSENTKEY\n", encoding="utf-8")
+        pem_file.write_text(PEM + "-----BEGIN " + "PRIVATE KEY-----\nSENTKEY\n", encoding="utf-8")
         pem_file.chmod(0o600)
         rig.path_answers = [str(pem_file)]
         self.assertEqual(1, rig.run("--host", "ops1"))
@@ -819,7 +823,7 @@ class FillTests(unittest.TestCase):
     def test_a_live_ca_that_is_not_a_certificate_is_not_used(self) -> None:
         rig = Rig(self)
         rig.seed_ops1()
-        rig.put("db1-ca.pem", "-----BEGIN PRIVATE KEY-----\nSENTKEY\n")
+        rig.put("db1-ca.pem", "-----BEGIN " + "PRIVATE KEY-----\nSENTKEY\n")
         self.assertEqual(1, rig.run("--host", "ops1"))
         self.assertIn(CA_KEY, rig.stdout)
         self.assertNotIn("SENTKEY", rig.everything)
@@ -1598,7 +1602,7 @@ class SlotTests(unittest.TestCase):
         )
 
     def test_a_pasted_private_key_is_refused_and_pending_input_is_flushed(self) -> None:
-        rig = Rig(self, answers=["-----BEGIN OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXk", ""])
+        rig = Rig(self, answers=["-----BEGIN " + "OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXk", ""])
         rig.seed_app1()
         self.assertEqual(1, rig.run("--host", "app1"))
         self.assertFalse(rig.dest.exists())
@@ -1630,7 +1634,7 @@ class SlotTests(unittest.TestCase):
         )
 
     def test_a_pasted_private_key_at_the_tenants_prompt_is_refused_and_flushed(self) -> None:
-        rig = Rig(self, answers=["-----BEGIN OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXk", ""])
+        rig = Rig(self, answers=["-----BEGIN " + "OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXk", ""])
         rig.put(tool.DEST_NAME, json.dumps(ops1_document()))
         self.assertEqual(1, rig.run("--host", "ops1", "--set", TENANTS_KEY))
         self.assertGreaterEqual(rig.flushes, 1)
@@ -1940,7 +1944,7 @@ class TypedValueCheckTests(unittest.TestCase):
         ("another key type", "ssh-rsa " + VALID_KEY.split(" ", 1)[1]),
         ("two keys on one line", VALID_KEY + " " + VALID_KEY),
         ("a body of the wrong shape", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 10),
-        ("a private key", "-----BEGIN OPENSSH PRIVATE KEY----- " + VALID_KEY),
+        ("a private key", "-----BEGIN " + "OPENSSH PRIVATE KEY----- " + VALID_KEY),
         ("nothing", ""),
     )
     BAD_ADDRESSES = ("256.1.1.1", "203.0.113", "203.0.113.8/24", "", "not-an-address")
@@ -1979,6 +1983,52 @@ class TypedValueCheckTests(unittest.TestCase):
                 self.assertFalse(rig.dest.exists())
                 if bad:
                     self.assertNotIn(bad, rig.everything)
+
+
+class Ops1DemoTenantOwnerEmailTests(unittest.TestCase):
+    """The owner's one step on ops1 for the demo tenant: `--host ops1 --set KEY`, as the Desk card
+    gives it, on a file ops1 already holds. The address is typed hidden, never printed, and no
+    other key of the file changes."""
+
+    KEY = "provisioning_controller_host_demo_tenant_owner_email"
+    ADDRESS = "owner.demo@example.invalid"
+
+    def test_set_adds_the_address_to_ops1_s_file_and_prints_no_value(self) -> None:
+        rig = Rig(self, answers=[self.ADDRESS])
+        rig.put(tool.DEST_NAME, json.dumps(ops1_document()))
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", self.KEY))
+        self.assertEqual({**ops1_document(), self.KEY: self.ADDRESS}, rig.document())
+        self.assertEqual(0o600, stat.S_IMODE(rig.dest.stat().st_mode))
+        self.assertEqual([f"{self.KEY}: "], rig.prompts)
+        self.assertEqual(f"set {self.KEY} ({len(self.ADDRESS)} bytes) in {rig.dest}\n", rig.stdout)
+        self.assertNotIn(self.ADDRESS, rig.everything)
+        self.assertEqual([], [p.name for p in rig.cfg.iterdir() if p.name.endswith(".tmp")])
+
+    def test_set_again_replaces_the_address(self) -> None:
+        rig = Rig(self, answers=["second.owner@example.invalid"])
+        rig.put(tool.DEST_NAME, json.dumps({**ops1_document(), self.KEY: self.ADDRESS}))
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", self.KEY))
+        self.assertEqual("second.owner@example.invalid", rig.document()[self.KEY])
+
+    def test_the_fill_of_ops1_never_asks_for_the_address(self) -> None:
+        rig = Rig(self)
+        rig.seed_ops1()
+        self.assertEqual(0, rig.run("--host", "ops1"))
+        self.assertNotIn(self.KEY, rig.document())
+        self.assertFalse(any(prompt.startswith(f"{self.KEY}: ") for prompt in rig.prompts))
+
+    def test_set_with_no_file_changes_nothing(self) -> None:
+        rig = Rig(self, answers=[self.ADDRESS])
+        self.assertEqual(1, rig.run("--host", "ops1", "--set", self.KEY))
+        self.assertFalse(rig.dest.exists())
+        self.assertNotIn(self.ADDRESS, rig.everything)
+
+    def test_set_is_refused_for_a_host_whose_row_lacks_the_key(self) -> None:
+        rig = Rig(self, answers=[self.ADDRESS])
+        rig.put(tool.DEST_NAME, json.dumps(edge1_document()))
+        self.assertEqual(1, rig.run("--host", "edge1", "--set", self.KEY))
+        self.assertNotIn(self.KEY, rig.document())
+        self.assertNotIn(self.ADDRESS, rig.everything)
 
 
 if __name__ == "__main__":

@@ -32,8 +32,7 @@ tests:
       - eval_time: 2h
         alertname: B
       - eval_time: 3h
-        alertname: C
-"""
+        alertname: C\n"""
 
 
 class SplitTest(unittest.TestCase):

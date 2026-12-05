@@ -280,13 +280,7 @@ describe('the page itself', () => {
   });
 });
 
-// A real Caddy, built from the public pinned image, loading the renderer's own
-// error block with the errors the bouncer and AppSec raise. The full edge image
-// needs two modules this check has no use for: the module's refusal, with
-// `enable_caddy_error` set, is `caddyhttp.Error(403, ...)`, which the `error`
-// directive raises the same way. CI loads every rendered file through the real
-// image (`edge-config-validate`) and replays a real ban against it
-// (`test_trusted_session_replay.py`).
+// See blockedPage.test.comments.md, block 1.
 const CADDY_IMAGE =
   'caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648';
 const LABEL = 'branchleft.agent=edge-blocked-page-test';
@@ -338,12 +332,7 @@ function get(port: number, host: string, path: string, headers: Record<string, s
 const GHOST_HOST = 'ghost.test';
 const PLAIN_HOST = 'plain.test';
 
-/**
- * One site per kind of error block, each answering what the renderer's own block
- * does, behind a route that raises the errors the bouncer, AppSec and the proxy
- * raise. The `vars` are the ones the bouncer sets on a refusal: the page must not
- * show them.
- */
+/** See blockedPage.test.comments.md, block 2. */
 function liveCaddyfile(): string {
   const ghost = errorBlockOf(topLevelBlocks(renderCaddyfile([tenant()], [], ENFORCING))[0]!.text);
   const plain = errorBlockOf(

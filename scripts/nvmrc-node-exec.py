@@ -1,15 +1,7 @@
 #!/usr/bin/env python3
-"""Runs a command under the Node version named in the repository's .nvmrc.
+"""Run a command under the Node version named in .nvmrc, never whichever `node` is first on PATH.
 
-Never under whichever `node` happens to be first on PATH. The commit hooks that run Node
-go through this, so a commit made from a shell on another Node cannot change which runtime
-the suites run under.
-
-Usage: scripts/nvmrc-node-exec.py <command> [args...]
-
-Resolves the binary from the nvm install layout
-($HOME/.nvm/versions/node/v<version>/bin). When that version is not installed,
-prints one line naming the required version and exits 1.
+Usage: scripts/nvmrc-node-exec.py <command> [args...]. Exits 1, naming the version, if it is not installed.
 """
 
 from __future__ import annotations

@@ -1,14 +1,6 @@
 """Pins on the host_look role: the forced command and the read-only sudoers grant.
 
-The role's constants are held equal to their home, `ansible/tools/host_look.py`, and each control is
-shown to fail by sabotage: a judge reads the lines the role would write (the sudoers file and the
-key line), and the same judge is run over a corpus of sabotaged lines, each of which must be refused
-(red), then over the role's own lines, which must pass (green). The same judge is also run over a
-copy of the role with one file changed, so a change to the role's files, not only to a string in the
-test, goes red.
-
-The forced command needs an SSH server, which the role's container test has not, so this test is the
-control on the key line; the container test proves what sudo does for the account.
+See test_host_look_pins.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -324,6 +316,74 @@ class RoleTests(unittest.TestCase):
                 self.assertEqual(role_findings(copy), [], "the copy starts clean (green)")
                 _edit(copy / relative, old, new)
                 self.assertNotEqual(role_findings(copy), [], "the sabotaged copy is refused (red)")
+
+
+EDGE_HOSTS = ("edge1", "edget")
+
+
+def _applied_plainly(host: str, playbook_text: str, list_text: str, owner_text: str) -> list[str]:
+    """See test_host_look_pins.comments.md, block 2."""
+    findings: list[str] = []
+    listed = yaml.safe_load(list_text)
+    if not isinstance(listed, list) or listed.count("host_look") != 1:
+        findings.append(f"{host}: host_look is not on the host's list exactly once")
+    plays = yaml.safe_load(playbook_text)
+    roles = plays[0].get("roles", []) if isinstance(plays, list) and plays else []
+    entries = [
+        r for r in roles if isinstance(r, dict) and str(r.get("role", "")).endswith("/host_look")
+    ]
+    if len(entries) != 1:
+        findings.append(f"{host}: the playbook applies host_look {len(entries)} times")
+    elif set(entries[0]) != {"role"}:
+        findings.append(f"{host}: the host_look entry carries more than its role")
+    if "host_look_" in owner_text:
+        findings.append(f"{host}: the owner file sets a host_look variable")
+    return findings
+
+
+class EdgeHostTests(unittest.TestCase):
+    """edge1 and edget apply the role as the other hosts do, with nothing that moves a constant."""
+
+    def _texts(self, host: str) -> tuple[str, str, str]:
+        base = ROOT / "ansible"
+        return (
+            (base / "playbooks" / f"{host}.yml").read_text(encoding="utf-8"),
+            (base / "checks" / "host_roles" / f"{host}.yml").read_text(encoding="utf-8"),
+            (base / "owner_vars" / f"{host}.yml").read_text(encoding="utf-8"),
+        )
+
+    def test_each_edge_host_applies_the_role_plainly(self) -> None:
+        for host in EDGE_HOSTS:
+            self.assertEqual(_applied_plainly(host, *self._texts(host)), [], host)
+
+    def test_each_sabotaged_edge_host_is_refused(self) -> None:
+        for host in EDGE_HOSTS:
+            playbook, listing, owner = self._texts(host)
+            entry = "    - role: ../roles/host_look # noqa: role-name[path]\n"
+            self.assertIn(entry, playbook)
+            cases = {
+                "the role is off the host's list": (
+                    playbook,
+                    listing.replace("- host_look\n", ""),
+                    owner,
+                ),
+                "the playbook does not apply it": (playbook.replace(entry, ""), listing, owner),
+                "the playbook gives it a parameter": (
+                    playbook.replace(
+                        entry, entry + "      vars:\n        host_look_public_key: ''\n"
+                    ),
+                    listing,
+                    owner,
+                ),
+                "the owner file sets its key": (
+                    playbook,
+                    listing,
+                    owner + "host_look_public_key: x\n",
+                ),
+            }
+            for label, texts in cases.items():
+                with self.subTest(host=host, case=label):
+                    self.assertNotEqual(_applied_plainly(host, *texts), [], label)
 
 
 if __name__ == "__main__":

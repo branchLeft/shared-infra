@@ -5,7 +5,8 @@
 as `rob@branchleft.co.uk`. This runbook brings them under the tenants stack
 (`hetzner/tenants.ts`) without creating, replacing or rebuilding any of them.
 Everything here is the platform owner's: it reads and changes production, and
-nothing in it is run by an agent.
+nothing in it is run by an agent. `micros1` is a fourth hand-made server, made later, with its
+own section at the end.
 
 CI plans and applies the tenants stack on a merge to `main` that changes its inputs
 (`hetzner-tenants-plan` and `hetzner-tenants-apply` in `.github/workflows/ci.yml`):
@@ -996,6 +997,286 @@ approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each en
 
 As for `db-t1` (main runbook step 10), `hold-no-inbound` is not detached from `app-t1`, and the stack attaches no
 firewall to it. The final delete of `hold-no-inbound` is not part of this series.
+
+## micros1
+
+`micros1` is the private host for the storage gateway and our later internal services. The owner
+made it by hand in the Console on 5 Dec 2026, in the `tenants` project: one CX23 in `nbg1` on
+Debian 13, named `micros1`, with the same registered SSH key as the other three, no volume, no
+IPv4 address and one public IPv6 address. It is declared in `hetzner/tenants.ts` behind
+`micros1Enabled`, which the stack file sets, with `micros1Adopt` at `stage: import`, so the stack
+imports the server by id and never creates or replaces it. Its register address is `10.20.1.202`
+(`TENANTS_RESERVED_HOST_IPS.micros1`), its type is CX23 and its location is `nbg1`. It is adopted
+the same way as `app-t1`, with the same `adopt` argument on the same `Host`.
+
+### Its console state is case B
+
+The server's id is in `Pulumi.production.yaml` as `micros1Adopt.serverId`. Its console state is
+**case B**: no IPv4 address, one public IPv6 address and nothing else public, attached to no
+network and to no volume. The public address is not written down anywhere in this repository:
+every command below reads it from Hetzner. Where the steps below read `MICROS1_SERVER_ID`, paste
+that id.
+
+What is code and what is the owner's:
+
+- **Code, in the change that carries this section.** The register address, the `Host` declaration
+  with its network at `10.20.1.202` declared on the server (`hetzner-host/host.ts` attaches a
+  private-only host's network inline), the `micros1` firewall, the adopt id and the deploy public
+  key. At `stage: converge` the stack compares the live network attachment with that declaration,
+  so a hand attachment at any other address plans an update. The host's playbook, its trust file
+  and its enrolment rows are not in that change: step 6 says why.
+- **An agent's.** The two pull requests that change `Pulumi.production.yaml` (steps 4 and 8). An
+  agent never connects to the server, never reads the Console and never approves an apply.
+- **The owner's.** Every command below, the merge of each stack change and the approval of each
+  apply. The import stage ignores `networks` on a private-only host (`hetzner-host/README.md`,
+  "Two stages"), and the bootstrap needs the private path, so the first attachment is a hand step,
+  as in main runbook step 9.
+
+### The steps, in this order
+
+This section's steps are numbered 1 to 9. Every other step number below is written "main runbook
+step N" and means a numbered section of this file above this one (`## 0.` to `## 11.`).
+
+Run main runbook step 0 first, for the `tenants` context. The stops are those of main runbook
+steps 2 and 5: any answer other than the one expected is a stop. The shell variables below live in
+the terminal that set them: in a new terminal, run step 1's reads again.
+
+1. **Read the ids, and check the case.** Paste `micros1`'s id, and `edge-t`'s, which step 5 reaches
+   `micros1` through:
+
+   ```bash
+   read -r MICROS1_SERVER_ID
+   ```
+
+   ```bash
+   read -r EDGET_SERVER_ID
+   ```
+
+   `edge-t`'s public address, as main runbook step 3 reads it:
+
+   ```bash
+   EDGET_IPV4=$(hcloud server describe "${EDGET_SERVER_ID}" -o format='{{.PublicNet.IPv4.IP}}')
+   ```
+
+   The public IPv4 address SSH to `edge-t` is accepted from, as in main runbook step 3. Step 5 needs
+   it only if `bootstrap-ssh-edge-t` has been removed, and reading it now means no variable is unset
+   there:
+
+   ```bash
+   read -r OWNER_IPV4
+   ```
+
+   ```bash
+   case "${OWNER_IPV4}" in ''|*[^0-9.]*) echo "not an IPv4 address: ${OWNER_IPV4}"; false;; esac
+   ```
+
+   ```bash
+   hcloud server describe "${MICROS1_SERVER_ID}" -o format='{{.Name}} {{.ServerType.Name}} {{.Datacenter.Location.Name}} {{len .PrivateNet}} {{len .Volumes}} {{.PublicNet.IPv4.ID}}{{"\n"}}'
+   ```
+
+   Good is `micros1 cx23 nbg1 0 0 0`: the name, the type and the location the stack declares, no
+   network, no volume and no IPv4 address. A `1` in the fourth place means the server is already on
+   the network: skip step 2, and read its address as step 2 does. Anything else is a stop: the
+   stack declares exactly those three, and a server that differs would plan a replace. Then the
+   firewalls on the server must be `hold-no-inbound` alone. The first command lists the ids of the
+   firewalls the server carries, the second is `hold-no-inbound`'s id, and good is the same single
+   id from both:
+
+   ```bash
+   hcloud server describe "${MICROS1_SERVER_ID}" -o format='{{range .PublicNet.Firewalls}}{{.Firewall.ID}}{{"\n"}}{{end}}'
+   ```
+
+   ```bash
+   hcloud firewall describe hold-no-inbound -o format='{{.ID}}{{"\n"}}'
+   ```
+
+   If the server carries no firewall, it is open on its public IPv6 address: attach
+   `hold-no-inbound` in the Console before anything else, and ask again.
+
+2. **Attach it to the network at the register address.** Works on a running server:
+
+   ```bash
+   hcloud server attach-to-network "${MICROS1_SERVER_ID}" --network tenants --ip 10.20.1.202
+   ```
+
+   ```bash
+   hcloud server describe "${MICROS1_SERVER_ID}" -o format='{{range .PrivateNet}}{{.IP}}{{"\n"}}{{end}}'
+   ```
+
+   Good is exactly `10.20.1.202`. Any other address is a stop: detach it in the Console and ask again.
+   Undo: `hcloud server detach-from-network "${MICROS1_SERVER_ID}" --network tenants`. Nothing else
+   is changed on the server, and the stack does not know about the attachment until step 8.
+
+3. **Check the deploy key.** The owner made the key already: its public half is in the stack file
+   as `micros1DeployPublicKey`, and its private half stays on the workstation and is never pasted
+   anywhere. Paste the path of the private key file you made, then prove it is the key the stack
+   carries. Run this in `shared-infra`, at the merged `main`:
+
+   ```bash
+   read -r MICROS1_DEPLOY_KEY_FILE
+   ```
+
+   ```bash
+   grep -c -F "$(ssh-keygen -y -f "${MICROS1_DEPLOY_KEY_FILE}" | cut -d' ' -f2)" hetzner/tenants/Pulumi.production.yaml
+   ```
+
+   Good is `1`. `0` means the file is not the key in the stack file: stop and find the right file,
+   because a host bootstrapped with another key cannot be reached by the deploy key the stack
+   records. An `ssh-keygen` error is a wrong path.
+
+4. **First apply, at `stage: import`, through CI.** There is no command to run. The first deploy of
+   a stack change that adopts a server is the owner's, so three things are yours, in this order:
+
+   - **Merge the stack change.** It is the pull request that sets `micros1Enabled`,
+     `micros1ServerType`, `micros1DeployPublicKey` and `micros1Adopt` at `stage: import` in
+     `hetzner/tenants/Pulumi.production.yaml`. The merge starts a run of the `CI` workflow
+     (`ci.yml`) in `branchLeft/shared-infra`.
+   - **Read the plan.** Open that run from the merge commit's checks. The job `Plan (hetzner tenants,
+pulumi preview)` has finished and its summary, titled `Hetzner tenants plan — read before
+approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each entry in `steps`.
+     Good is: one `import` whose `urn` ends `hcloud:index/server:Server::micros1`, one `create` of the
+     `branchleft:hetzner:Host` component (a Pulumi grouping, no Hetzner API call), one `create` whose
+     `urn` ends `hcloud:index/firewall:Firewall::micros1-firewall` (declared, never attached), and
+     every other entry, if the summary lists any, `same`. A `create` of a server, any `replace` or
+     `delete`, any primary IP, any volume, any attachment, or an import warning is a stop: a replace
+     of this server destroys the server you made. The plan job also runs the delete guard
+     (`scripts/assert-no-hetzner-deletes.py`) and fails on a delete, so a red plan job is a stop and
+     nothing is waiting for you.
+   - **Approve the apply.** On the run's page press **Review deployments**, tick `production`,
+     write nothing, and press **Approve and deploy**. To refuse, press **Reject** in the same
+     dialog and hand back the summary. The job `Apply (hetzner tenants, pulumi up)` then re-reads
+     the plan, runs the delete guard again and applies. Good is that job green. The server's cost
+     (about €5.49 a month) is already running: it is the cost of the server you made, not of this
+     apply.
+
+   The apply puts `micros1` into the stack's state and creates the `branchleft:hetzner:Host` component
+   and one firewall; it changes nothing on the server. Undo: "Rolling an adopted host back out of the stack" below.
+
+5. **Bootstrap it through `edge-t`.** Main runbook step 9's "Case A and B: bootstrap db-t1" block (its
+   two `ssh` commands), with three substitutions and no others: the address `10.20.1.202` for
+   `10.20.1.200`, `HOST_NAME=micros1` for `HOST_NAME=db-t1`, and the public file of the deploy key
+   from step 3 (the file at `${MICROS1_DEPLOY_KEY_FILE}` with `.pub` added) for the `db-t1` key. It
+   uses `EDGET_IPV4`, set in step 1 of this section. If main runbook step 11
+   has already removed `bootstrap-ssh-edge-t` (`hcloud firewall list`), the workstation cannot reach
+   `edge-t`: first run main runbook step 3's `hcloud firewall create`, `add-rule` and
+   `apply-to-resource` commands, which use `OWNER_IPV4`, set in step 1 of this section, and after step 7
+   of this section run main runbook step 11's two commands that detach and delete it again. Good is
+   `bootstrap ok`, with the `apt-get` lines having succeeded through the gateway.
+
+6. **Enrolment is a separate change, and nothing here waits on it.** The gated Ansible run needs a
+   `micros1` playbook, trust file and enrolment rows in `shared-infra`, `10.20.1.202` in
+   `ci_jump_destinations` in `ansible/owner_vars/edget.yml`, and a `micros1` section in
+   [`ansible-enrol-host-for-ci-runbook.md`](https://github.com/branchLeft/ghost-platform-docs/blob/main/ansible-enrol-host-for-ci-runbook.md)
+   in `ghost-platform-docs`. None of them exists yet: the host's role list is only
+   `ansible/checks/host_roles/micros1.yml`, which the playbook will be held to. Do not run that
+   page's host steps for this host, and do not install the storage gateway or any service by hand:
+   the roles install the same files, and a hand copy would be a second writer of them. Good is
+   nothing to do here today. Steps 7 to 9 do not depend on it.
+
+7. **Remove the leftover public IPv6 address**, only after the private path has been proven on its
+   own, below, and only before any service runs on the host: the shutdown below interrupts it. The
+   public IPv6 address is the way back in if the private path fails, so this step proves the private
+   path first and deletes second.
+
+   **Prove the private path on its own.** `micros1` has no public IPv4 address (case B, as the Console
+   showed), so an IPv4 reply from the internet can only have come
+   back through `edge-t`'s masquerade. Both commands go through `edge-t` to the private address
+   and name no public address of `micros1`, and neither uses IPv6. The first reaches the host over SSH
+   by its private address and reads its default route:
+
+   ```bash
+   ssh -i ~/.ssh/id_ed25519_hetzner -o ProxyCommand="ssh -i ~/.ssh/id_ed25519_hetzner -W %h:%p root@${EDGET_IPV4}" root@10.20.1.202 'hostname; ip -4 route show default'
+   ```
+
+   Good is `micros1`, then one line starting `default via`. No output, a timeout, or no `default`
+   line is a stop: leave the IPv6 address alone and go back to steps 2 and 5.
+
+   The second, from `micros1`, makes an outbound fetch forced over IPv4, so it can only leave by the
+   gateway (the NAT path through `edge-t`), and says what it got back:
+
+   ```bash
+   ssh -i ~/.ssh/id_ed25519_hetzner -o ProxyCommand="ssh -i ~/.ssh/id_ed25519_hetzner -W %h:%p root@${EDGET_IPV4}" root@10.20.1.202 'curl -4 -fsS --max-time 20 -o /dev/null -w "%{http_code}\n" https://api.github.com/zen'
+   ```
+
+   Good is exactly `200`. A `curl:` error, a timeout or any other number is a stop: the gateway is
+   not proven for this host, so leave the IPv6 address alone and go back to main runbook step 7
+   (`RUNBOOK-edget-gateway-proof.md`).
+
+   **This deletion is irreversible.** Deleting a primary IP gives its address back to Hetzner for
+   good. The address `micros1` has now is gone: the same address cannot be got back, and a new
+   primary IP would be a different address. Run what follows only when both commands above gave
+   the good answer, and not before.
+
+   The leftover address is the host's only primary IP, and its id is read from the server:
+
+   ```bash
+   MICROS1_LEFTOVER_IPV6_ID=$(hcloud server describe "${MICROS1_SERVER_ID}" -o format='{{.PublicNet.IPv6.ID}}')
+   ```
+
+   ```bash
+   hcloud primary-ip describe "${MICROS1_LEFTOVER_IPV6_ID}" -o format='{{.Type}} {{.AssigneeID}}{{"\n"}}'
+   ```
+
+   Good is `ipv6` and the number in `${MICROS1_SERVER_ID}`; anything else is a stop, and nothing has
+   been deleted yet. Then, as for `db-t1` in main runbook step 9 (it holds no data yet): shut down,
+   check `off`, unassign, delete, power on.
+
+   ```bash
+   hcloud server shutdown "${MICROS1_SERVER_ID}"
+   ```
+
+   ```bash
+   hcloud server describe "${MICROS1_SERVER_ID}" -o format='{{.Status}}{{"\n"}}'
+   ```
+
+   Expect `off` (ask again until it is): an address cannot be unassigned from a running server. If
+   it will not stop, use `hcloud server poweroff "${MICROS1_SERVER_ID}"`: `micros1` holds no data yet.
+
+   ```bash
+   hcloud primary-ip unassign "${MICROS1_LEFTOVER_IPV6_ID}"
+   ```
+
+   The next command is the irreversible one:
+
+   ```bash
+   hcloud primary-ip delete "${MICROS1_LEFTOVER_IPV6_ID}"
+   ```
+
+   ```bash
+   hcloud server poweron "${MICROS1_SERVER_ID}"
+   ```
+
+   Good is `0 0` from this:
+
+   ```bash
+   hcloud server describe "${MICROS1_SERVER_ID}" -o format='{{.PublicNet.IPv4.ID}} {{.PublicNet.IPv6.ID}}{{"\n"}}'
+   ```
+
+   Then run the two probe commands above again, once the server is back (give it a minute). The same
+   `micros1` and `default via` line, and `200`, show the private path answering with no public address
+   left. If either fails now, the server has no public address to fall back on: use the Console's
+   server page (its **Console** button) and hand back the output.
+
+8. **Converge, through CI.** Only after step 7 has given `0 0`. An agent opens a signed pull request
+   that changes one line of `hetzner/tenants/Pulumi.production.yaml`: `stage: import` under
+   `micros1Adopt` becomes `stage: converge`. You merge it, then read and approve the apply exactly as
+   step 4 describes. Good in the plan summary is `update` steps on the `micros1` server only, and the
+   fields they change are protection and labels: nothing for the network or the public interface,
+   no `replace`, no `delete`, nothing on `edge-t`, `db-t1` or `app-t1`. Anything else is a stop: press
+   **Reject** and hand back the summary. Leave `stage: converge` set for the life of the host.
+   Undo: set the line back to `import` in another pull request; protection and labels are the only
+   changes to take back.
+
+9. **Prove nothing is left to change.** After the step 8 apply is green, bring your checkout of
+   `shared-infra` to the merged `main` and run main runbook step 11's two read-only commands in
+   `hetzner/tenants`, as that step gives them. Good is no changes from both, for `micros1`,
+   `app-t1`, `db-t1`, `edge-t` and the addresses. The stack file already holds `micros1Enabled`,
+   `micros1DeployPublicKey` and `micros1Adopt` at `stage: converge`, because steps 4 and 8 were
+   merged, so nothing is recorded by hand at the end. Do not set a config value by hand here: a
+   value set in the working copy is not what CI plans.
+
+As for `db-t1` (main runbook step 10), `hold-no-inbound` is not detached from `micros1`, and the
+stack attaches no firewall to it.
 
 ## If something goes wrong
 

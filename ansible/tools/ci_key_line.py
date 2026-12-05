@@ -1,8 +1,7 @@
 """Build and verify the two forced-command key lines of a CI account's authorized_keys.
 
-`build` makes one line from a public key file; `verify` rebuilds both lines and requires a
-read-back to equal them byte for byte. It prints reason codes only, never a key or a line read
-back. Standard library only. See ansible/tools/README.md."""
+See ci_key_line.comments.md, block 1.
+"""
 
 from __future__ import annotations
 

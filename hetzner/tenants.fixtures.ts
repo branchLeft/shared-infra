@@ -1,11 +1,6 @@
 import * as pulumi from '@pulumi/pulumi';
 
-/**
- * The mocks the tenants program tests share: what the program registers is read
- * from the requests the SDK sends the engine, and nothing leaves the process.
- * The config is supplied in the shape the stack file carries, so a key the
- * program requires and the stack file lacks fails the test.
- */
+/** See tenants.fixtures.comments.md, block 1. */
 
 export interface Created {
   type: string;
@@ -26,10 +21,12 @@ export const BASE_CONFIG: Record<string, string> = {
   'branchleft-hetzner-tenants:dbt1ServerType': 'cx23',
   'branchleft-hetzner-tenants:appt1ServerType': 'cx23',
   'branchleft-hetzner-tenants:edgetServerType': 'cx23',
+  'branchleft-hetzner-tenants:micros1ServerType': 'cx23',
   'branchleft-hetzner-tenants:ownerSshKeyNames': '["rob@branchleft.co.uk"]',
   'branchleft-hetzner-tenants:dbt1DeployPublicKey': DEPLOY_KEY,
   'branchleft-hetzner-tenants:appt1DeployPublicKey': DEPLOY_KEY,
   'branchleft-hetzner-tenants:edgetDeployPublicKey': DEPLOY_KEY,
+  'branchleft-hetzner-tenants:micros1DeployPublicKey': DEPLOY_KEY,
 };
 
 export interface TenantsMockOptions {
@@ -42,11 +39,7 @@ export interface TenantsMockOptions {
   edge1PublicIpv4?: string;
 }
 
-/**
- * Installs the config and the mocks, and returns the registrations the program
- * makes as it runs. Network and subnet ids are numeric strings, because the
- * program converts them with `Number`.
- */
+/** See tenants.fixtures.comments.md, block 2. */
 export function installTenantsMocks(options: TenantsMockOptions = {}): Created[] {
   const created: Created[] = [];
   let sequence = 4000;
@@ -102,4 +95,6 @@ export const TYPES = {
   network: 'hcloud:index/network:Network',
   subnet: 'hcloud:index/networkSubnet:NetworkSubnet',
   route: 'hcloud:index/networkRoute:NetworkRoute',
+  volume: 'hcloud:index/volume:Volume',
+  volumeAttachment: 'hcloud:index/volumeAttachment:VolumeAttachment',
 };

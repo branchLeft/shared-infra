@@ -122,8 +122,17 @@ demo1_build_candidate_unstaged_text: >-
   Production candidate NOT staged: the pinned site renderer is not staged on this host
   (check mode, first plan)
 
-# The modes a DNS token file may have: no group or other bit and no execute bit.
-demo1_build_dns_token_modes: ['0000', '0200', '0400', '0600']
+# The DNS token file the role leaves is root:65532, mode 0640: the demo edge image
+# (ghcr.io/branchleft/demo-edge) runs Caddy as uid and gid 65532, not as root, and reads the
+# token through its group. The gid is a constant here and not a default, so an inventory or
+# play variable cannot move it (vars/ outranks defaults/ and inventory). The owner places the
+# file root:root 0600; the role is what widens it, to this group and no one else.
+demo1_build_dns_token_gid: 65532
+demo1_build_dns_token_mode: '0640'
+# What the owner may have placed, before the role converges the file: owned by root, group root
+# or the image's group (a second run finds it already converged), and no other bit.
+demo1_build_dns_token_gids: [0, 65532]
+demo1_build_dns_token_modes: ['0000', '0200', '0400', '0600', '0640']
 
 # How the rendered text is judged (_candidate_refusal.yml). The role does not read the
 # Caddyfile for its sites or its certificate modes. It has the Caddy image adapt the text
@@ -351,9 +360,9 @@ demo1_build_edge_snippet_pattern: '(?m)^\(slot[0-9]+-upstream\) \{$'
 demo1_build_secret_holders:
   - name: DNS-01 token for the demo wildcard
     path_regex: '/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard'
-    reaches: "the DNS provider's API for the demo zone only (the demo DNS project)"
+    reaches: "the DNS provider's API for the demo zone only (the demo DNS project); group 65532, the demo edge image's user, reads it"
     owner: root
-    mode: '0600'
+    mode: '0640'
   - name: Mail spool drain token
     path_regex: '/etc/branchleft/mail-spool\.env'
     reaches: "the mail spool's drain port, which listens on this host's private address only"

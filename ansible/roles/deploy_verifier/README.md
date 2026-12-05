@@ -57,8 +57,8 @@ never a value. The role never writes, fetches or prints the key. `branchleft-com
 the same `DOCKER_CONFIG` for its pull, and the wrapper hands it to the verifier; the three are held
 to one path by a test in `hetzner/provision/test_branchleft_deploy.py`.
 
-The role is applied on every host that runs the wrapper, so all five (`app1`, `db1`, `dbt1`, `edge1`,
-`ops1`) are checked. `app1` pulls no private image yet, so for it the check is harmless and an
+The role is applied on every host that runs the wrapper, so all six (`app1`, `db1`, `dbt1`, `edge1`,
+`edget`, `ops1`) are checked. `app1` pulls no private image yet, so for it the check is harmless and an
 absent key stays anonymous.
 
 The directory is one constant here, `deploy_verifier_registry_docker_dir`. Every other task or

@@ -36,6 +36,11 @@ jobs:
     # A dispatch of any other ref stops here, and `apply` needs this job.
     if: github.ref == 'refs/heads/main'
 
+    # The same environment as hetzner-tenants-plan in ci.yml: no reviewer, deployments from
+    # `main` only. Until it holds a name, the job still reads the repository-level secret
+    # of that name.
+    environment: tenants-plan
+
     # See hetzner-tenants-plan in ci.yml: the apply job is skipped only when this is the
     # string 'false'.
     outputs:
@@ -78,7 +83,9 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |
@@ -128,11 +135,17 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@291ad35742f009d1bdcdb39dcc96f1e2d35c5c7d # v1.2.6
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
           working-directory: hetzner/tenants
+
+      - name: Echo the value the apply gate reads
+        if: always()
+        env:
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+        run: echo "tenants plan has_changes=${HAS_CHANGES}"
 
       - name: Write the plan to the job summary
         if: always()
@@ -229,7 +242,9 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Pulumi CLI
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7 # v7.1.0
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
         run: |

@@ -1,0 +1,46 @@
+---
+# Not part of the interface: role vars outrank inventory vars, so a caller cannot change these.
+# Nothing here is shared with tenant_entry (ANS-12): its own account, program, sudoers file and
+# key, so the key that sets a tenant up cannot remove one and the key that removes one cannot
+# set one up. The values the program copies from that role are held equal by tests/unit.
+
+# The account the departure key logs in as. It has a shell because sshd runs a forced command
+# through the account's shell, a password entry no value can match, and a home that is root's and not writable by it,
+# so the account cannot add a key or change its own restrictions.
+tenant_depart_entry_user: tenant-depart
+tenant_depart_entry_shell: /bin/bash
+tenant_depart_entry_home: /home/tenant-depart
+tenant_depart_entry_ssh_directory: /home/tenant-depart/.ssh
+tenant_depart_entry_authorized_keys_path: /home/tenant-depart/.ssh/authorized_keys
+
+# sudo ignores a file whose name holds a dot or ends in a tilde; this one holds neither.
+tenant_depart_entry_sudoers_path: /etc/sudoers.d/tenant-depart
+
+# The program this role installs, and the one argument the forced command and the sudoers grant
+# both carry. The program refuses any other argument list.
+tenant_depart_entry_program_source: branchleft_tenant_depart_entry.py
+tenant_depart_entry_program: /usr/local/sbin/branchleft-tenant-depart-entry
+tenant_depart_entry_serve_flag: --from-ssh
+
+# The forced command names sudo by its full path, as the database role does: sshd runs the command
+# through a shell, so a bare name would follow the PATH of whoever runs it.
+tenant_depart_entry_sudo: /usr/bin/sudo
+
+# Exactly two lines: the one that keeps the request text through sudo, and one grant of one
+# argument list. sudo matches a command with arguments exactly, so no other argument passes.
+tenant_depart_entry_sudoers_lines:
+  - 'Defaults!{{ tenant_depart_entry_program }} env_keep += "SSH_ORIGINAL_COMMAND"'
+  - '{{ tenant_depart_entry_user }} ALL=(root) NOPASSWD: {{ tenant_depart_entry_program }} {{ tenant_depart_entry_serve_flag }}'
+
+# restrict switches off forwarding, a terminal, the agent and the user rc file.
+tenant_depart_entry_key_options: restrict
+
+# One ed25519 public key on one line and nothing else: the type, the 25 characters every ed25519
+# key starts with, then 43 more. No comment, no option in front. \Z, not $, so a trailing line
+# break does not pass.
+tenant_depart_entry_key_pattern: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z'
+
+# One source address: a dotted IPv4 address, or a range of at most 256 addresses (a /24 to a /32).
+# No wildcard, no negation, no name and no wider range. Held equal to tenant_entry's by a test.
+tenant_depart_entry_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+tenant_depart_entry_address_pattern: '^{{ tenant_depart_entry_octet }}(\.{{ tenant_depart_entry_octet }}){3}(/(2[4-9]|3[0-2]))?\Z'

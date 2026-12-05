@@ -90,6 +90,15 @@
 
 # The unit's drop-in is the repository's and systemd holds it, so a case that changed it
 # (p29, p30) does not leak into the next.
+# A fresh-host case (no_pin_host.yml) removes the directory, so it is made again here.
+- name: Make the directory of the unit's drop-in
+  ansible.builtin.file:
+    path: /etc/systemd/system/branchleft-compose@edge.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
 - name: Put the unit's drop-in back
   ansible.builtin.copy:
     src: '{{ edge_stack_verify_dropin_source }}'

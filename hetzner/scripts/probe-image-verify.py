@@ -1,8 +1,7 @@
 #!/usr/bin/python3 -I
 """Host proof that the deploy wrapper refuses an unsigned or wrong-identity image.
 
-Run as root on a wrapper host. Usage, output and what each line proves are in
-probe-image-verify.md beside this file. Read-only: it deploys nothing and writes nothing.
+Run as root on a wrapper host; usage and output are in probe-image-verify.md. Read-only.
 """
 
 from __future__ import annotations

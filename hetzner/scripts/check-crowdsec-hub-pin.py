@@ -29,13 +29,9 @@ class CheckError(Exception):
 
 
 def pinned_version(compose_text: str) -> str:
-    """The crowdsec image tag pinned in a compose.yml's text.
-
-    Raises rather than returning a fallback: a pin this cannot find -- or
-    finds more than one distinct value for -- is a reason to stop, not a
-    reason to report "not stale" about nothing. Comment lines are skipped
-    before matching, so a commented-out previous pin left above the live
-    line can never silently win an unanchored search.
+    """The crowdsec image tag pinned in a compose.yml's text. Raises rather than falling back: a pin not found, or found
+    with more than one value, is a reason to stop. Comment lines are skipped first, so a commented-out previous pin
+    above the live line can never silently win an unanchored search.
     """
     matches = {
         found.group(1)
@@ -74,12 +70,8 @@ _PRERELEASE_RUN = re.compile(r"\d+|\D+")
 
 
 def _prerelease_key(prerelease: str) -> tuple:
-    """A natural-sort key for a prerelease suffix: alternating digit and
-    non-digit runs, digit runs compared by value rather than by byte.
-
-    Without this, 'rc10' sorts before 'rc2' the same way 'v1.7.10' would sort
-    before 'v1.7.8' as a plain string -- the exact trap the release-triple
-    comparison below exists to avoid, left unfixed for the suffix.
+    """A natural-sort key for a prerelease suffix: digit runs compared by value, not byte, so rc10 sorts after rc2.
+    Without it the suffix sorts as a plain string, the same trap the release-triple comparison below avoids.
     """
     return tuple(
         (0, int(run)) if run.isdigit() else (1, run)
@@ -89,21 +81,8 @@ def _prerelease_key(prerelease: str) -> tuple:
 
 def compare(a: str, b: str) -> int:
     """-1/0/1 for the release triple exactly as `chooseBranch`'s own
-    `semver.Compare` would: numeric release components, and a release
-    outranking a prerelease of the same X.Y.Z. Prerelease-vs-prerelease
-    ordering (an 'rc2' against an 'rc10') is this script's own natural,
-    digit-aware comparison -- not a verified match for
-    `golang.org/x/mod/semver`'s own algorithm, which this script does not
-    read. Neither CrowdSec's tag scheme nor this repository's pinned image
-    exercises that path today: compose.yml only ever pins a GA release, and
-    an upstream release candidate never becomes `version.crowdsec.net/latest`
-    while it is still a candidate.
 
-    Comparing the numeric release components as ints, not the tag as a
-    string, is load-bearing: 'v1.7.10' sorts before 'v1.7.8' as a string but
-    is the newer release. A release also outranks a prerelease of the same
-    X.Y.Z, matching semver precedence -- so a pinned pre-release build never
-    reads as "behind" the stable tag it precedes.
+    See check-crowdsec-hub-pin.comments.md, block 1.
     """
     a_release, a_pre = _parse_release(a)
     b_release, b_pre = _parse_release(b)
@@ -126,13 +105,8 @@ def is_pin_stale(pinned: str, latest: str) -> bool:
 
 
 def _parse_latest_payload(raw: bytes) -> str:
-    """The release name from `version.crowdsec.net/latest`'s JSON body.
-
-    e.g. `{"name":"v1.7.8", "tag_name":"v1.7.8", "published_at":"..."}`.
-    Cross-checked against `tag_name` when the response carries one: the two
-    have never been observed to differ, and a response where they do reads
-    as a schema change rather than a release, so it is treated as
-    unparsable rather than silently trusted on `name` alone.
+    """The release name from `version.crowdsec.net/latest`'s JSON body, e.g. `{"name":"v1.7.8", ...}`.
+    Cross-checked against `tag_name` when present: a response where they differ reads as a schema change, so it is unparsable.
     """
     try:
         data = json.loads(raw)
@@ -151,12 +125,8 @@ def _parse_latest_payload(raw: bytes) -> str:
 
 
 def _fetch_latest_release(url: str = LATEST_URL) -> str:
-    """Thin, mechanical wrapper around urllib -- the parsing this depends on
-    is `_parse_latest_payload`, tested on its own without a network call.
-
-    The endpoint 403s urllib's default `Python-urllib/x.y` User-Agent
-    outright (verified live), so a request without one fails every time,
-    indistinguishably from an outage -- any other User-Agent string clears it.
+    """Thin, mechanical wrapper around urllib; the parsing is `_parse_latest_payload`, tested without a network call.
+    The endpoint 403s urllib's default User-Agent outright, indistinguishable from an outage; any other string clears it.
     """
     req = urllib.request.Request(
         url,
@@ -214,13 +184,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    # report() is inside this try, not after it: is_pin_stale() -> compare()
-    # -> _parse_release() can itself raise CheckError, on either an
-    # --pinned-version override this script did not validate or a
-    # latest-release name that _parse_latest_payload accepted as "a
-    # non-empty string" without confirming it parses as semver. Either one
-    # must land on exit 2, never fall through to exit 1's "the pin is stale"
-    # claim about a version nothing has actually understood.
+    # report() stays inside this try: is_pin_stale() can raise CheckError on a --pinned-version override this script did
+    # not validate, or on a latest name that parses as semver only later. Both must land on exit 2, never exit 1's
+    # 'the pin is stale' claim about a version nothing has understood.
     try:
         pinned = args.pinned_version or pinned_version(_read_compose_text())
         latest = _fetch_latest_release()

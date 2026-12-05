@@ -23,3 +23,19 @@ argument_specs:
         description: >-
           Where the bundle is fetched from at apply time, an https URL with no credential, user
           name, query or fragment. The download must have the digest above or the role stops.
+      ring_controller_host_ledger_endpoint:
+        type: str
+        default: 'https://nbg1.your-objectstorage.com'
+        description: >-
+          The Object Storage address the signed promotion ledger is published to, an https origin
+          (a host and an optional port, no path, user name, query or fragment), or empty. Empty
+          means the controller publishes no ledger. It is public data. The default is the account's
+          Object Storage origin. Publishing also needs the writer key, which the role writes only
+          when it is set.
+      ring_controller_host_ledger_writer_key:
+        type: str
+        no_log: true
+        description: >-
+          The ledger writer's two lines as one hidden value, the access key id and the secret key
+          separated by one space, from host_inputs. Empty means no key file is written and the
+          controller publishes nothing. A secret: never printed, diffed or logged.

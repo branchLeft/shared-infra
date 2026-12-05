@@ -1,13 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for assert-min-python-version.
 
-The claim this script makes is "this interpreter is new enough to import
-every module in the suite". A false PASS here (the guard reporting healthy
-when it should have failed, or vice versa) is worse than the defect it
-guards against, because it looks like proof of a check that never actually
-ran -- so most of what follows exercises `check()` and `parse_min_version()`
-directly, plus a handful of subprocess-level tests that prove the CLI wiring
-(exit codes, argument handling) matches the pure-function behaviour.
+A false PASS is worse than the defect it guards: most tests drive check() directly.
 """
 
 from __future__ import annotations

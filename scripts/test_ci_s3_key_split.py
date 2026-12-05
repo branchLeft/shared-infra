@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Guard the S3 key split in ci.yml.
 
-mail-* jobs read MAIL_S3_* secrets; hetzner-* jobs read HETZNER_S3_*. No job
-may read both, so code running in one stack cannot reach the other's key.
-ci.yml is read as text (stdlib only): jobs are the two-space keys under `jobs:`.
+See test_ci_s3_key_split.comments.md, block 1.
 """
 
 import pathlib

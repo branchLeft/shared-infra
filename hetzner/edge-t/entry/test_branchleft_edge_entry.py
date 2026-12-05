@@ -1,8 +1,6 @@
 """Unit tests for branchleft_edge_entry.
 
-The program is the only writer of the descriptor directory the certificate
-check reads, so its refusals (slug, size, shape) and its atomic write are
-covered here rather than left to a live host to discover.
+As the only writer of the descriptor directory the certificate check reads, its refusals (slug, size, shape) and atomic write are covered here, not left to a live host.
 """
 
 import contextlib

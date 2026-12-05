@@ -123,6 +123,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
+        "ring_controller_host_ledger_writer_key",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -157,6 +158,7 @@ SET_ONLY: Final = frozenset(
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
+        "ring_controller_host_ledger_writer_key",
     }
 )
 
@@ -262,6 +264,9 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "broker_deploy_owner_due_diligence_email": (Source(TYPED, ""),),
     # ops1's public key for demo1's export route: one ssh-ed25519 line, typed once with --set.
     "export_bundler_controller_key": (Source(KEYLINE, ""),),
+    # The ledger writer key: one hidden line, the access key id and the secret key split by a space.
+    # Typed once with --set; the role writes it as the two-line file.
+    "ring_controller_host_ledger_writer_key": (Source(TYPED, ""),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.
@@ -645,13 +650,7 @@ PRIVATE_KEY_MARK: Final = "PRIVATE KEY"
 
 
 def parse_slot_line(line: str) -> dict[str, str | bool] | None:
-    """A stack, an ed25519 public key (type, then base64), an optional comment, then the literal
-    word adopt if the stack is already run.
-
-    The comment is dropped, as the role drops it. A comment that is exactly the word adopt cannot
-    be told from the flag and is read as the flag. The role still checks the key and the stack on
-    the host; this refuses a line that cannot be one at the prompt.
-    """
+    """See seed_host_inputs.comments.md, block 1."""
     words = line.split()
     if len(words) < 3 or words[1] != SLOT_KEY_TYPE or not SLOT_KEY_BLOB.fullmatch(words[2]):
         return None

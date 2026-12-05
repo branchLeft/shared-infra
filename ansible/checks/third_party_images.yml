@@ -1,0 +1,137 @@
+---
+# Every third-party image a host runs, and how each one reaches it. Held to the tree by
+# test_third_party_images.py: an image added anywhere a host runs it is red until it is listed.
+# Decided 4 Dec 2026: a host gets third-party images by the same control-plane push that delivers
+# our own, and checks each by digest on arrival. It holds no registry credential and no Docker Hub
+# account for them. There is no exemption: route is push and check is digest for every entry.
+images:
+  # Not a registry image: the host's own label for our demo edge image, which the owner loads on
+  # demo1 by hand. Any name that is not fully qualified under ghcr.io/branchleft/ is listed here.
+  - image: demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d
+    hosts: [demo1]
+    route: push
+    check: digest
+  - image: docker.io/binwiederhier/ntfy:v2.28.0@sha256:6ef4b819f722fccdc036af611c4774cfdc2de821ab74fdd48bbf4c9d6f8973da
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/crowdsecurity/crowdsec:v1.8.2@sha256:65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4
+    hosts: [edge1, edget]
+    route: push
+    check: digest
+  - image: docker.io/grafana/grafana:12.4.9@sha256:615caa575e7272e2f65f423f4c6b2c901334c5ba72bbae71f4bab1b7c3211fe9
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/library/nextcloud:32-apache@sha256:5413dbd0a34e0cd2ba85d9434fb6ef7e9a918c37fd8553f0a419a66981141502
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: docker.io/library/postgres:16-alpine@sha256:3c5c8892d184f738f4fe282d14ddaa613a38f00f4189d2d94725ebe6f2909ddb
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: docker.io/library/postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: docker.io/library/redis:7-alpine@sha256:520775a41a63e77e06c73e35d2fd9cc15921a609516818796b4ecbb813078bc7
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+    hosts: [edget]
+    route: push
+    check: digest
+  - image: docker.io/prom/alertmanager:v0.34.0@sha256:268d4bf0e4bc0fe6dbdef6a59ce81a2918c88458bf8edf7dd0572ad372a093e6
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/prom/blackbox-exporter:v0.28.0@sha256:43027b43fb785b7c5adc53bd3b5dbc1a258270a2e8aff24f477b45c4e38dac68
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/prom/prometheus:v3.14.0@sha256:e906cef998316bbe319f98711e1b4d8613ad37e14b08ff831d7036e77b7464f9
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: ghcr.io/google/cadvisor:v0.60.5@sha256:763aecf1c32c2be8a1a75f9abfc2fc461005c9dbbaa39cb356b354aac1296dbe
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: ghcr.io/prymitive/karma:v0.134@sha256:479c7bfad3c176b9c35c5a48c2ad8fa72d748f204314daff748fb51488f043da
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: ghcr.io/twin/gatus:v5.37.0@sha256:094eb186e55235db367e90e9d56140e5897b7044c41de23cde4cc18e6da1242e
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: ghcr.io/zitadel/zitadel:v4.19.4@sha256:90a3045b80a2b5b395e1e770302076906af3a5911225af7c464b4f3bd00d0a1b
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+    hosts: [app1, demo1]
+    route: push
+    check: digest
+  - image: node:26.13.1-alpine@sha256:a90bda2938f2b57112d94ee2e3722c5346efca76e4a034042b5223197567a16c
+    hosts: [app1, ops1]
+    route: push
+    check: digest
+# Every place a host makes a pull itself, by any mechanism: docker pull, image pull and compose pull;
+# docker run, create and compose up, run and create, which fetch a missing image; --pull or
+# pull_policy always or missing; and the docker_compose_v2, docker_container, docker_image and
+# related modules. Each ends when the image is delivered by push and the site is changed to refuse a
+# missing image, not to fetch it. The count of entries is held by PULL_SITE_CEILING and only falls.
+pull_sites:
+  - path: ansible/patterns/compose_stack/tasks/main.yml
+    ends_when: the image arrives by push and the module says pull never, so a missing image fails the task and is never fetched
+  - path: ansible/roles/breakglass_grant_host/tasks/main.yml
+    ends_when: the node image arrives by push and the role refuses a host that lacks it, in place of the pull
+  - path: ansible/roles/breakglass_mint_host/tasks/main.yml
+    ends_when: the node image arrives by push and the role refuses a host that lacks it, in place of the pull
+  - path: ansible/roles/control_plane_db/library/control_plane_db_admin_run.py
+    ends_when: the module requires the caller's run to carry --pull never and refuses one that does not
+  - path: ansible/roles/control_plane_db/tasks/_identity.yml
+    ends_when: the image arrives by push and the run carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/control_plane_db/tasks/_image.yml
+    ends_when: the image arrives by push and the role refuses a host that lacks it, in place of the pull; the check run carries --pull never
+  - path: ansible/roles/control_plane_db/tasks/_migrate.yml
+    ends_when: the image arrives by push and the run carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/control_plane_db/tasks/_principals.yml
+    ends_when: the image arrives by push and the run carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/control_plane_db/tasks/_provision.yml
+    ends_when: the image arrives by push and the run carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/demo1_build/files/ghost-platform/demo-host/provision/render_colour_units.py
+    ends_when: the unit this writes starts the stack with --pull never, and demo1 reaches no registry
+  - path: ansible/roles/edge_stack/library/edge_stack_apply.py
+    ends_when: the image arrives by push and the Caddyfile check carries --pull never, so a missing image refuses the candidate and is never fetched
+  - path: ansible/roles/export_bundler/files/ghost-platform/services/export-bundler/dist/containerRunner.js
+    ends_when: the image arrives by push and the argv carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/export_bundler/files/ghost-platform/services/export-bundler/dist/mediaSource.js
+    ends_when: the image arrives by push and the argv carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/export_bundler/files/ghost-platform/services/export-bundler/dist/scratchDatabase.js
+    ends_when: the image arrives by push and the argv carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/export_bundler/files/ghost-platform/services/export-bundler/dist/supportAccountProbe.js
+    ends_when: the image arrives by push and the argv carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/mail_collector/files/mail-collector.service
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: ansible/roles/mx1_stack/tasks/_classes.yml
+    ends_when: the image arrives by push and the module says pull never, so a missing image fails the task and is never fetched
+  - path: ansible/roles/safety_service/files/content-safety.service
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: ansible/roles/status_page/tasks/main.yml
+    ends_when: the image arrives by push and the module says pull never, so a missing image fails the task and is never fetched
+  - path: ansible/roles/storage_gateway/files/storage-gateway.service
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: hetzner/monitoring/systemd/monitoring.override.conf
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: hetzner/nextcloud1/systemd/nextcloud1.override.conf
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: hetzner/provision/branchleft-compose@.service
+    ends_when: the unit drops the pull step and starts every stack from the pushed image with --pull never, so a missing image fails the start

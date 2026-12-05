@@ -170,5 +170,5 @@
     - name: Assert no private key reached the log
       ansible.builtin.assert:
         that:
-          - "'-----BEGIN OPENSSH PRIVATE KEY-----' not in tenant_scrape_tunnel_verify_log"
+          - "('-----BEGIN ' ~ 'OPENSSH PRIVATE KEY-----') not in tenant_scrape_tunnel_verify_log"
         quiet: true

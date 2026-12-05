@@ -5,6 +5,10 @@ edge_stack_source_dir: '{{ role_path }}/files/stack'
 # picks the stack directory below and the class lists in vars/main.yml (README, "Profiles").
 edge_stack_profile: estate
 edge_stack_tenant_source_dir: '{{ role_path }}/files/stack-tenant'
+# The image a host's first pin is made from, as ghcr.io/branchleft/edge-caddy@sha256:<64 hex>. Empty
+# (the default) is a host the owner delivers by hand, as edge1 was. Used only while the host has no
+# pin; a pin that is there is never moved (README, "The first delivery").
+edge_stack_first_image: ''
 edge_stack_lock_timeout: 600
 edge_stack_crowdsec_wait_tries: 24
 edge_stack_crowdsec_wait_interval: 5

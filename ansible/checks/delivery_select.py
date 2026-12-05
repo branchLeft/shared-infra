@@ -1,25 +1,6 @@
 """Choose the Molecule shards a delivery run executes, from the commits it delivers.
 
-The delivery used to run every shard on every push to main. This program reads the files
-changed since the last commit whose delivery checks passed, hands them to ``ci_select.py`` (the
-rules the pull request gate uses), and prints the two job outputs as ``name=value`` lines:
-``shards`` (``true`` when any shard must run) and ``directories`` (the role directories to
-test, one per line, relative to ``ansible/``, in the form the reusable workflow's
-``role-directories`` input takes).
-
-Two rules keep a narrow run honest, and both err towards running more.
-
-The base is not simply the commit before the push. A delivery run is cancelled when the next
-push arrives, so the commit before may never have had its shards run: its changes would then
-reach the host untested by the push that follows. The base is the nearest first-parent ancestor
-of the previous tip whose delivery run finished its lint and every shard green (``tested_base``),
-or, with the lint and shards skipped, whose discover job's merge-queue confirm step succeeded.
-
-Any failure of any step prints the full selection: every role and pattern. The step of the
-reusable workflow that runs ``delivery_prepare.py`` (which calls this program) does the same when
-the program itself cannot run. Nothing here may print an
-empty selection except for a diff that names no file a shard reads. The rules are in
-ansible/checks/delivery_select.md.
+See delivery_select.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -159,8 +140,7 @@ def job_name(job: dict[str, object]) -> str:
 def confirm_succeeded(job: dict[str, object]) -> bool:
     """Return whether the job lists its merge-queue confirm step exactly once, and it succeeded.
 
-    A job with no step list, a step that is not a mapping, a missing step or a repeated one is
-    not a proof: the answer is False, never a guess.
+    See delivery_select.comments.md, block 2.
     """
     steps = job.get("steps")
     if not isinstance(steps, list):
@@ -178,13 +158,7 @@ def confirm_succeeded(job: dict[str, object]) -> bool:
 def checks_passed(jobs: Sequence[object]) -> bool:
     """Return whether the jobs of one delivery run show its lint and shards finished green.
 
-    The discover job must have succeeded. The lint job must have succeeded, and then at least
-    one shard must exist and every shard must have succeeded; or the lint job was skipped, which
-    is how a run that the merge queue vouched for shows. Then no shard may be anything but
-    skipped or succeeded, and the discover job's confirm step must have concluded success: that
-    step is the only proof the queue passed the commit, and it is skipped on a run that tested
-    its own tree. A job that is cancelled, failed, still running or missing is not a pass, so a
-    run that the next push cancelled is never taken as the base.
+    See delivery_select.comments.md, block 3.
     """
     named: dict[str, list[str | None]] = {}
     shard_results: list[str | None] = []
@@ -215,6 +189,8 @@ def checks_passed(jobs: Sequence[object]) -> bool:
 def read_jobs(api: Api, run_id: int) -> list[object]:
     """Return every job of the latest attempt of a run, across pages.
 
+    See delivery_select.comments.md, block 4.
+
     Raises:
         SelectionError: the answer is not the list of jobs GitHub documents, or is too long to read.
     """
@@ -243,6 +219,8 @@ def read_jobs(api: Api, run_id: int) -> list[object]:
 def run_tested(api: Api, sha: str) -> bool:
     """Return whether a delivery run of ``sha`` finished its lint and shards green.
 
+    See delivery_select.comments.md, block 5.
+
     Raises:
         SelectionError: a run list or a job list cannot be read.
     """
@@ -270,9 +248,7 @@ def run_tested(api: Api, sha: str) -> bool:
 def tested_base(api: Api, history: Sequence[str]) -> str | None:
     """Return the first commit of ``history`` whose delivery checks passed, else None.
 
-    ``history`` is the previous tip and its first-parent ancestors, newest first. The first
-    one that passes is the base: everything after it has had no delivery shard run. A commit
-    that is not a commit id is skipped, never taken as a base.
+    See delivery_select.comments.md, block 6.
 
     Raises:
         SelectionError: a run list or a job list cannot be read.
@@ -285,6 +261,8 @@ def tested_base(api: Api, history: Sequence[str]) -> str | None:
 
 def git(root: Path, *args: str) -> bytes:
     """Return the standard output of one git command in ``root``.
+
+    See delivery_select.comments.md, block 7.
 
     Raises:
         SelectionError: git exits with an error.
@@ -331,6 +309,8 @@ def gh_api(repo: str) -> Api:
 def history_of(root: Path, before: str) -> list[str]:
     """Return ``before`` and its first-parent ancestors, newest first, up to the walk limit.
 
+    See delivery_select.comments.md, block 8.
+
     Raises:
         SelectionError: ``before`` is not a commit this checkout holds.
     """
@@ -343,6 +323,8 @@ def history_of(root: Path, before: str) -> list[str]:
 
 def changed_since(root: Path, base: str, sha: str) -> list[str]:
     """Return the files that differ between two commits, renames shown as a delete and an add.
+
+    See delivery_select.comments.md, block 9.
 
     Raises:
         SelectionError: git cannot diff the two commits.
@@ -368,10 +350,7 @@ def indent(line: str) -> int:
 def settings_lines(text: str) -> list[str] | None:
     """Return the lines of a YAML settings file that are not blank and not full-line comments.
 
-    None when the text cannot be shown to hold only plain settings: a block scalar, a line with
-    an odd number of quote marks or a backslash in a double-quoted string, and a plain scalar's
-    continuation after a blank or comment line may carry a ``#`` line or a blank line as content,
-    so the comparison is refused.
+    See delivery_select.comments.md, block 11.
     """
     kept: list[str] = []
     skipped = False  # a blank or comment line lies between the last kept line and this one
@@ -420,6 +399,8 @@ def without_comment_only_edits(root: Path, base: str, sha: str, changed: list[st
 
 def listed_shards(root: Path) -> list[dict[str, str]]:
     """Return the shards of the tree, listed by the program the workflows run.
+
+    See delivery_select.comments.md, block 10.
 
     Raises:
         SelectionError: the list is empty or malformed.

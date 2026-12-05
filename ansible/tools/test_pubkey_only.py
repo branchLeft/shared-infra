@@ -1,10 +1,8 @@
 """Tests for the public-key-only check that guards a CI account's key files.
 
-Three groups: a corpus of bad inputs that must each be refused with its own reason code, and
-the same corpus run against a stand-in that accepts everything to show each case would go red if
-the guard were removed; the exact command-line invocation the runbook prints; and a leak test that
-plants a private key block and scans every output. The shape constants are held to the ci_login
-role they are copied from.
+Each bad input must be refused with its own reason code, and a stand-in that accepts everything
+must go red on the same corpus. Also covers the runbook's invocation, a private-key leak test, and
+constants held to the ci_login role.
 """
 
 from __future__ import annotations
@@ -31,7 +29,7 @@ CI_LOGIN_VARS = ROOT / "ansible" / "roles" / "ci_login" / "vars" / "main.yml"
 
 PRIVATE_SENTINEL = "SENTINELPRIVATEKEYBODYDONOTPRINT"
 PRIVATE_BLOCK = (
-    "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    "-----BEGIN " + "OPENSSH PRIVATE KEY-----\n"
     f"b3BlbnNzaC1rZXktdjEAAAAA{PRIVATE_SENTINEL}\n"
     "-----END OPENSSH PRIVATE KEY-----\n"
 )

@@ -1,8 +1,6 @@
 """Tests for check_enrolment: the real tree, and one sabotage per rule.
 
-Each sabotage edits a copy of the real ansible/ tree and asserts that the named rule
-fails. A sabotage that does not hit its text fails the test, so an edit that matched
-nothing cannot pass for a red run.
+A sabotage edits a copy of ansible/ and must hit its text, so an edit that matched nothing fails.
 """
 
 from __future__ import annotations
@@ -19,6 +17,7 @@ from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
     CONTROL_PLANE_PROVISIONING_KEY,
+    HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     JUMP_HOSTS,
@@ -28,6 +27,7 @@ from check_enrolment import (
     OWNER_VARS_KEYS,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
+    RING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     RING_CONTROLLER_TEXT_KEYS,
     ROOT,
     SEED_TOOL_DEST,
@@ -133,10 +133,9 @@ class Sabotage(unittest.TestCase):
         path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
     def _reset(self) -> None:
-        """Put the owner_vars files back as they are on main, between two sabotages of one test.
+        """Put the owner_vars files back as on main, between two sabotages of one test.
 
-        The ci_jump sabotages that need edget's file in its empty shape call _inert_edget; edge1's
-        file has the role turned on by the owner, and so has edget's, as the owner filled it in.
+        The ci_jump sabotages that need edget's file in its empty shape call _inert_edget.
         """
         shutil.copytree(
             ROOT / "ansible" / "owner_vars",
@@ -195,6 +194,28 @@ class Sabotage(unittest.TestCase):
             "playbooks/edget.yml",
             "egress_nat_gateway_enabled: true",
             "egress_nat_gateway_enabled: 'true'",
+        )
+        self._assert_rule("R2 edget.yml")
+
+    # R2: edget delivers the tenant stack, and its deploy tooling is class internal (only edge1 is
+    # the estate's gateway). Each value is pinned exactly: dropped, or changed to the estate's.
+    def test_r2_edget_edge_stack_profile_removed(self) -> None:
+        self._edit("playbooks/edget.yml", "    edge_stack_profile: tenant\n", "")
+        self._assert_rule("R2 edget.yml")
+
+    def test_r2_edget_edge_stack_profile_set_to_the_estate(self) -> None:
+        self._edit(
+            "playbooks/edget.yml",
+            "edge_stack_profile: tenant",
+            "edge_stack_profile: estate",
+        )
+        self._assert_rule("R2 edget.yml")
+
+    def test_r2_edget_deploy_tooling_class_set_to_gateway(self) -> None:
+        self._edit(
+            "playbooks/edget.yml",
+            "deploy_tooling_host_class: internal",
+            "deploy_tooling_host_class: gateway",
         )
         self._assert_rule("R2 edget.yml")
 
@@ -1649,7 +1670,7 @@ class Sabotage(unittest.TestCase):
                 )
 
     # ops1's owner_vars file holds the step allow-list and the applications image the steps run
-    # (wiring ws#2531), and nothing else. The positive control first: the real file passes, and it
+    # and nothing else. The positive control first: the real file passes, and it
     # is the two keys, so a check that refused every ops1 file would not pass for a strict one.
     def test_r10_ops1_owner_vars_holds_only_the_step_allowlist_the_images_and_the_ring_inputs(
         self,
@@ -1666,6 +1687,7 @@ class Sabotage(unittest.TestCase):
                     "control_plane_app_image",
                     "control_plane_db_apps_image",
                     CONTROL_PLANE_PROVISIONING_KEY,
+                    HEALTH_COLLECTOR_HOSTS_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1766,18 +1788,23 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
-    # The control plane's image pin is the one value that moves the running image. It is
-    # optional: a file without it leaves the host on the image its deploy wrapper last pinned, so
-    # allowing the key changes nothing until the owner sets it. The positive controls come first:
-    # the real file passes without the key, and passes with it, so a check that refused the key
-    # would not pass for a strict one.
+    # The control plane's image pin is optional: without it the host stays on its last pinned image,
+    # so allowing the key changes nothing until the owner sets it. The real file must pass with and
+    # without the key, so a check that refused the key would not pass for a strict one.
     def test_r10_ops1_control_plane_pin_is_optional_and_ops1s_alone(self) -> None:
         self.assertEqual(check(self.root), [])
         self.assertEqual(
             {
-                "ops1": frozenset(("control_plane_app_image", CONTROL_PLANE_PROVISIONING_KEY))
+                "ops1": frozenset(
+                    (
+                        "control_plane_app_image",
+                        CONTROL_PLANE_PROVISIONING_KEY,
+                        HEALTH_COLLECTOR_HOSTS_KEY,
+                    )
+                )
+                | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
                 | MAIL_COLLECTOR_KEYS,
-                "edget": SPOOL_JUMP_VARS,
+                "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
             },
             dict(OPTIONAL_OWNER_KEYS),
         )
@@ -1801,6 +1828,38 @@ class Sabotage(unittest.TestCase):
             "ring_controller_host_bundle_url: ''\n" + PIN_LINE,
         )
         self.assertEqual(check(self.root), [])
+
+    # The edge image the first pin of edge-t is made from is optional and edget's alone: without it
+    # a host with no pin is refused by the role as before, and with it the role pins that image
+    # once. The real file must pass with and without the key; its shape is the role's, here only
+    # its type.
+    def test_r10_edget_first_image_is_optional_and_edgets_alone(self) -> None:
+        self.assertEqual(check(self.root), [])
+        path = self.ansible / "owner_vars" / "edget.yml"
+        text = path.read_text(encoding="utf-8")
+        kept = "".join(
+            line
+            for line in text.splitlines(keepends=True)
+            if not line.startswith("edge_stack_first_image:")
+        )
+        self.assertNotEqual(text, kept, "the sabotage removed nothing")
+        path.write_text(kept, encoding="utf-8")
+        self.assertEqual(check(self.root), [])
+        path.write_text(text, encoding="utf-8")
+        self.assertEqual(check(self.root), [])
+        self._edit(
+            "owner_vars/edget.yml",
+            "edge_stack_first_image: '",
+            "edge_stack_first_image: 7  # '",
+        )
+        self._assert_one("R10 owner_vars/edget.yml: edge_stack_first_image must be text")
+
+    def test_r10_edge1_may_not_set_the_first_image(self) -> None:
+        path = self.ansible / "owner_vars" / "edge1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "edge_stack_first_image: x\n", encoding="utf-8"
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     # The provisioning switch is an optional bool on ops1: the control_plane role turns the
     # API's scale on from it, and an absent key keeps the API off. The positive controls come
@@ -1861,7 +1920,39 @@ class Sabotage(unittest.TestCase):
                 )
                 self._assert_one("R10 owner_vars/ops1.yml: must hold exactly")
 
-    # The mail collector role's eight inputs are ops1's owner values (ws#3501): the owner sets the
+    # The ring controller's ledger endpoint is ops1's optional owner value: absent is the
+    # role's inert default (no ledger is published), and it is text and ops1's alone.
+    def test_r10_ops1_ring_controller_ledger_endpoint_is_optional_text(self) -> None:
+        key = "ring_controller_host_ledger_endpoint"
+        self.assertEqual(check(self.root), [])
+        self.assertIn(key, OWNER_VARS_KEYS["ops1"])
+        self.assertIn(key, OPTIONAL_OWNER_KEYS["ops1"])
+        for value in ("''", "'https://nbg1.your-objectstorage.com'"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    f"ring_controller_host_bundle_url: ''\n{key}: {value}\n",
+                )
+                self.assertEqual(check(self.root), [])
+        for value in ("7", "true", "[a]"):
+            with self.subTest(wrong=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    f"ring_controller_host_bundle_url: ''\n{key}: {value}\n",
+                )
+                self._assert_one(f"R10 owner_vars/ops1.yml: {key} must be text")
+
+    def test_r10_the_ring_controller_ledger_endpoint_is_ops1s_alone(self) -> None:
+        key = "ring_controller_host_ledger_endpoint"
+        for host in ("edge1", "edget", "demo1"):
+            with self.subTest(host=host):
+                self.assertNotIn(key, OWNER_VARS_KEYS[host])
+
+    # The mail collector role's eight inputs are ops1's owner values: the owner sets the
     # image, the sending host, the demo domain and the drained hosts there. Each is optional, as
     # an absent key leaves the role's own inert default. The positive control: a file that sets
     # all eight passes. Without the keys in the allowed set it is refused as an inexact key set,
@@ -1940,6 +2031,41 @@ class Sabotage(unittest.TestCase):
                 path = self.ansible / "owner_vars" / f"{host}.yml"
                 path.write_text(
                     path.read_text(encoding="utf-8") + "mail_collector_smtp_host: x\n",
+                    encoding="utf-8",
+                )
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    # The health collector's one input is ops1's owner value: the estate's tenant hosts and their
+    # private addresses. It is optional (an empty list is the role's inert default), a list, and
+    # ops1's alone. The real file sets it, so each case first replaces that block.
+    HEALTH_HOSTS_BLOCK = (
+        "health_collector_host_hosts:\n  - name: app-t1\n    address: '10.20.1.201'\n"
+    )
+
+    def _set_health_hosts(self, replacement: str) -> None:
+        self._edit("owner_vars/ops1.yml", self.HEALTH_HOSTS_BLOCK, replacement)
+
+    def test_r10_ops1_may_set_the_health_collector_hosts(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self.assertIn(HEALTH_COLLECTOR_HOSTS_KEY, OWNER_VARS_KEYS["ops1"])
+        self.assertIn(HEALTH_COLLECTOR_HOSTS_KEY, OPTIONAL_OWNER_KEYS["ops1"])
+        for replacement in ("health_collector_host_hosts: []\n", ""):
+            with self.subTest(replacement=replacement):
+                self._reset()
+                self._set_health_hosts(replacement)
+                self.assertEqual(check(self.root), [])
+
+    def test_r10_the_health_collector_hosts_must_be_a_list(self) -> None:
+        self._set_health_hosts("health_collector_host_hosts: app-t1\n")
+        self._assert_one("R10 owner_vars/ops1.yml: health_collector_host_hosts must be a list")
+
+    def test_r10_the_health_collector_hosts_are_ops1s_alone(self) -> None:
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                path.write_text(
+                    path.read_text(encoding="utf-8") + "health_collector_host_hosts: []\n",
                     encoding="utf-8",
                 )
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
@@ -2184,14 +2310,10 @@ def _outcome(text: str, loader: type) -> tuple[str, object]:
 
 
 class LoaderParity(unittest.TestCase):
-    """The reader is libyaml's C parser where PyYAML has it. It must give, for every file the
-    check reads, what the pure-Python SafeLoader gives, or a safety check would judge
-    a different document in CI than the one the pure parser reads. One divergence is known and
-    pinned below: a tab inside a plain scalar (`a: x<TAB>y`) is refused by the pure loader and
-    read by libyaml, which Ansible itself uses. On a runner whose PyYAML has no libyaml the check
-    falls back to the pure loader (see `_BASE_LOADER`) and refuses such a file, so its verdict
-    can differ from one reached with libyaml. The pinned wheel has libyaml, and
-    test_the_loader_is_libyaml_when_pyyaml_has_it says which loader a run used."""
+    """The reader is libyaml where PyYAML has it; it must agree with the pure SafeLoader.
+
+    One known divergence is pinned below: a tab inside a plain scalar, which libyaml reads.
+    """
 
     def _texts(self) -> list[tuple[Path, str]]:
         paths = sorted((*ROOT.glob("ansible/**/*.yml"), *ROOT.glob("ansible/**/*.yaml")))

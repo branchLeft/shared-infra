@@ -63,6 +63,15 @@ provisioner:
         scenario_current: /opt/branchleft/ring-controller/current
         scenario_service: /etc/systemd/system/ring-controller.service
         scenario_timer: /etc/systemd/system/ring-controller.timer
+        # The ledger writer key, set so that every run of this scenario writes it: the plan on the
+        # fresh container (check-fresh) with the key set and neither its directory nor its file yet
+        # made, the apply, the rerun and the plan on the configured one. A made-up pair of the right
+        # shape, never a key. The log is held to carry no part of the secret (verify.yml).
+        scenario_ledger_writer_dir: /etc/branchleft/ring-controller/ledger-writer
+        scenario_ledger_writer_file: /etc/branchleft/ring-controller/ledger-writer/ledger-writer.key
+        scenario_ledger_writer_id: EXAMPLEKEYIDSCENARIO
+        scenario_ledger_writer_secret: EXAMPLEsecretNOTarealKEY0123456789abcdef/+=_.-
+        ring_controller_host_ledger_writer_key: '{{ scenario_ledger_writer_id }} {{ scenario_ledger_writer_secret }}'
         # The exact names the unit's environment file may hold.
         scenario_env_names:
           - RING_CONTROLLER_RECORD_PUBLIC_KEY_FILE
@@ -72,6 +81,8 @@ provisioner:
           - RING_CONTROLLER_HOLD_APP_ID
           - RING_CONTROLLER_HOLD_APP_INSTALLATION_ID
           - RING_CONTROLLER_HOLD_APP_KEY_FILE
+          - RING_CONTROLLER_LEDGER_S3_ENDPOINT
+          - RING_CONTROLLER_LEDGER_WRITER_KEY_FILE
         # Files of other roles and of the owner's data. The role must not touch them: each keeps
         # its inode, mtime, mode, owner and content across the role's runs.
         scenario_canaries:

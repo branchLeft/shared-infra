@@ -29,68 +29,36 @@ WORKFLOW = ROOT / ".github" / "workflows" / "copy-secrets-to-environments.yml"
 # --- The plan this repository's script must match: the secret -> environment map ------------
 # Each row is (source name, target name, environments). It is written out here a second time
 # on purpose: a change to the script's map alone must fail until the plan is changed too.
-_S3 = [
-    "network-plan",
-    "estate-plan",
-    "tenants-plan",
-    "dns-plan",
-    "production-dns",
-    "production",
-    "production-free",
-]
-_NET = ["network-plan", "production", "production-free"]
-_EST = ["estate-plan", "production", "production-free"]
-_TEN = ["tenants-plan", "production"]
-_ANS = ["ansible-plan", "ansible-hosts"]
+_ANSIBLE = ["ansible-plan", "ansible-hosts"]
 PLAN: list[tuple[str, str, list[str]]] = [
-    (
-        "HCLOUD_TOKEN_ESTATE",
-        "HCLOUD_TOKEN_ESTATE",
-        ["network-plan", "estate-plan", "production", "production-free"],
-    ),
-    ("HCLOUD_TOKEN_TENANTS", "HCLOUD_TOKEN_TENANTS", _TEN),
-    ("HETZNER_S3_ACCESS_KEY_ID", "HETZNER_S3_ACCESS_KEY_ID", _S3),
-    ("HETZNER_S3_SECRET_ACCESS_KEY", "HETZNER_S3_SECRET_ACCESS_KEY", _S3),
-    ("PULUMI_PASSPHRASE_HETZNER_NETWORK", "PULUMI_PASSPHRASE_HETZNER_NETWORK", _NET),
-    ("PULUMI_SALT_HETZNER_NETWORK", "PULUMI_SALT_HETZNER_NETWORK", _NET),
-    ("PULUMI_PASSPHRASE_HETZNER_ESTATE", "PULUMI_PASSPHRASE_HETZNER_ESTATE", _EST),
-    ("PULUMI_SALT_HETZNER_ESTATE", "PULUMI_SALT_HETZNER_ESTATE", _EST),
-    ("PULUMI_PASSPHRASE_HETZNER_TENANTS", "PULUMI_PASSPHRASE_HETZNER_TENANTS", _TEN),
-    ("ANSIBLE_HOSTS", "SSH_HOSTS", _ANS),
-    ("ANSIBLE_KNOWN_HOSTS", "SSH_KNOWN_HOSTS", _ANS),
-    ("ANSIBLE_PUSH_HOSTS", "SSH_PUSH_HOSTS", _ANS),
-    ("SSH_JUMP_HOST", "SSH_JUMP_HOST", _ANS),
-    ("SSH_JUMP_KEY", "SSH_JUMP_KEY", _ANS),
-    ("SSH_JUMP2_HOST", "SSH_JUMP2_HOST", _ANS),
-    ("SSH_JUMP2_KEY", "SSH_JUMP2_KEY", _ANS),
-    ("ANSIBLE_JUMP2_HOSTS", "SSH_JUMP2_HOSTS", _ANS),
+    ("ANSIBLE_HOSTS", "SSH_HOSTS", _ANSIBLE),
+    ("ANSIBLE_KNOWN_HOSTS", "SSH_KNOWN_HOSTS", _ANSIBLE),
+    ("ANSIBLE_PUSH_HOSTS", "SSH_PUSH_HOSTS", _ANSIBLE),
+    ("SSH_JUMP_HOST", "SSH_JUMP_HOST", _ANSIBLE),
+    ("SSH_JUMP_KEY", "SSH_JUMP_KEY", _ANSIBLE),
+    ("SSH_JUMP2_HOST", "SSH_JUMP2_HOST", _ANSIBLE),
+    ("SSH_JUMP2_KEY", "SSH_JUMP2_KEY", _ANSIBLE),
+    ("ANSIBLE_JUMP2_HOSTS", "SSH_JUMP2_HOSTS", _ANSIBLE),
     ("ANSIBLE_CHECK_KEY", "SSH_CHECK_KEY", ["ansible-plan"]),
     ("ANSIBLE_HOST_CHECK_KEYS", "SSH_HOST_CHECK_KEYS", ["ansible-plan"]),
 ]
-PLAN_PLACEMENTS = 52
+# Ten secrets for ansible-plan and the eight the apply job reads for ansible-hosts, by the
+# reusable workflows' input names.
+PLAN_PLACEMENTS = 18
 PLAN_ENVIRONMENTS = {
-    "network-plan": 5,
-    "estate-plan": 5,
-    "tenants-plan": 4,
-    "dns-plan": 2,
-    "production-dns": 2,
-    "production": 9,
-    "production-free": 7,
     "ansible-plan": 10,
     "ansible-hosts": 8,
 }
-# GEMINI_API_KEY is a ghost-platform secret and the organisation secret is not a repository one.
-EXCLUDED = {"GEMINI_API_KEY", "GH_PAT_GHOST_PLATFORM_READ", "SSH_APPLY_KEY", "SSH_HOST_APPLY_KEYS"}
+# The apply keys are secrets of ansible-hosts already; the organisation secret is not a repository one.
+EXCLUDED = {"SSH_APPLY_KEY", "SSH_HOST_APPLY_KEYS", "GH_PAT_GHOST_PLATFORM_READ"}
 REPOSITORY = "branchLeft/shared-infra"
-# Names the cases below use: an environment holding two secrets, the first environment, and a
-# secret whose sentinel is a multi-line key.
-SMALL_ENV = "tenants-plan"
-SECRET_A, SECRET_B = "HCLOUD_TOKEN_TENANTS", "PULUMI_PASSPHRASE_HETZNER_TENANTS"
-SMALL_NAMES = (
-    "HCLOUD_TOKEN_TENANTS, HETZNER_S3_ACCESS_KEY_ID, HETZNER_S3_SECRET_ACCESS_KEY, "
-    "PULUMI_PASSPHRASE_HETZNER_TENANTS"
-)
-FIRST_ENV = "network-plan"
+# Names the cases below use: the environment the apply job reads, two secrets in it that keep
+# their names, its names as the verify step lists them, the first environment, and a secret
+# whose sentinel is a multi-line key.
+SMALL_ENV = "ansible-hosts"
+SECRET_A, SECRET_B = "SSH_JUMP_HOST", "SSH_JUMP_KEY"
+SMALL_NAMES = ", ".join(sorted(t for _s, t, e in PLAN if SMALL_ENV in e))
+FIRST_ENV = "ansible-plan"
 PEM_SOURCE = "SSH_JUMP_KEY"
 # --- End of the per-repository part ----------------------------------------------------------
 
@@ -121,6 +89,10 @@ class FakeEnvironment:
     policies: list[dict[str, str]] | None = None  # None: no custom branch policy at all
     rules: list[str] = field(default_factory=list)
     secrets: dict[str, str] = field(default_factory=dict)
+    reviewers: list[tuple[str, int]] = field(default_factory=list)
+    wait_timer: int = 0
+    prevent_self_review: bool = False
+    can_admins_bypass: bool = True
 
 
 def main_only() -> FakeEnvironment:
@@ -134,6 +106,15 @@ class FakeApi:
         self.environments = dict(environments or {})
         self.calls: list[tuple[str, str, object]] = []
 
+    @staticmethod
+    def sent_reviewers(body: Mapping[str, object]) -> list[tuple[str, int]]:
+        listed = body.get("reviewers")
+        found: list[tuple[str, int]] = []
+        if isinstance(listed, list):
+            for entry in listed:
+                found.append((str(entry["type"]), int(entry["id"])))
+        return found
+
     def request(self, method: str, path: str, body: Mapping[str, object] | None = None) -> Response:
         self.calls.append((method, path, body))
         pattern = r"/repos/[^/]+/[^/]+/environments/([^/?]+)(/[^?]*)?(\?.*)?$"
@@ -142,17 +123,41 @@ class FakeApi:
         name, rest = found.group(1), found.group(2) or ""
         env = self.environments.get(name)
         if method == "PUT" and rest == "":
-            self.environments[name] = FakeEnvironment(policies=[])
-            return Response(201, {})
+            if env is None or body is None or "deployment_branch_policy" not in body:
+                self.environments[name] = FakeEnvironment(policies=[])
+                return Response(201, {})
+            # Like GitHub: a PUT replaces the protection rules, so what it omits is cleared.
+            env.reviewers = self.sent_reviewers(body)
+            env.wait_timer = int(str(body.get("wait_timer", 0)))
+            env.prevent_self_review = bool(body.get("prevent_self_review", False))
+            env.can_admins_bypass = bool(body.get("can_admins_bypass", True))
+            if env.policies is None:
+                env.policies = []
+            return Response(200, {})
         if env is None:
             return Response(404, {"message": "Not Found"})
         if method == "GET" and rest == "":
             policy = None if env.policies is None else {"custom_branch_policies": True}
+            rules: list[dict[str, object]] = [{"type": rule} for rule in env.rules]
+            if env.reviewers:
+                rules.append(
+                    {
+                        "type": "required_reviewers",
+                        "prevent_self_review": env.prevent_self_review,
+                        "reviewers": [
+                            {"type": kind, "reviewer": {"id": ident, "login": f"u{ident}"}}
+                            for kind, ident in env.reviewers
+                        ],
+                    }
+                )
+            if env.wait_timer:
+                rules.append({"type": "wait_timer", "wait_timer": env.wait_timer})
             return Response(
                 200,
                 {
                     "deployment_branch_policy": policy,
-                    "protection_rules": [{"type": rule} for rule in env.rules],
+                    "protection_rules": rules,
+                    "can_admins_bypass": env.can_admins_bypass,
                 },
             )
         if rest == "/deployment-branch-policies":
@@ -262,23 +267,49 @@ class WritesTheMappedSecrets(unittest.TestCase):
         opened = public.SealedBox(private).decrypt(base64.b64decode(sealed)).decode()
         self.assertEqual(opened, PEM)
 
-    def test_an_empty_secret_is_skipped_named_and_the_run_is_red(self) -> None:
+    def test_an_empty_source_refuses_by_name_before_anything_is_written(self) -> None:
+        for source, _target, _environments in PLAN:
+            api = all_environments()
+            code, out = run_main([], run_environ(**{source: ""}), api)
+            self.assertEqual(code, 1, source)
+            self.assertIn(f"REFUSED: source secret empty in this run: {source}; nothing written", out)
+            # Not even a read: no environment is created, restricted or written, and none is read.
+            self.assertEqual(api.calls, [], source)
+            for env in api.environments.values():
+                self.assertEqual(env.secrets, {}, source)
+
+    def test_every_empty_source_is_named_once_in_order(self) -> None:
         api = all_environments()
-        code, out = run_main([], run_environ(**{SECRET_B: ""}), api)
+        empties = {"SSH_JUMP2_KEY": "", "ANSIBLE_HOSTS": "", "ANSIBLE_CHECK_KEY": ""}
+        code, out = run_main([], run_environ(**empties), api)
         self.assertEqual(code, 1)
-        self.assertIn(f"SKIPPED {SECRET_B}: empty in this run", out)
-        self.assertNotIn(SECRET_B, api.environments[SMALL_ENV].secrets)
-        self.assertIn(SECRET_A, api.environments[SMALL_ENV].secrets)
+        self.assertIn(
+            "REFUSED: source secret empty in this run: ANSIBLE_CHECK_KEY, ANSIBLE_HOSTS, SSH_JUMP2_KEY;", out
+        )
+        self.assertEqual(api.calls, [])
+
+    def test_a_source_absent_from_the_run_is_empty(self) -> None:
+        environ = run_environ()
+        del environ[SECRET_A]
+        api = all_environments()
+        code, out = run_main([], environ, api)
+        self.assertEqual(code, 1)
+        self.assertIn(f"source secret empty in this run: {SECRET_A};", out)
+        self.assertEqual(api.calls, [])
+
+    def test_a_refusal_names_no_value(self) -> None:
+        _code, out = run_main([], run_environ(**{SECRET_B: ""}), all_environments())
+        self.assertNotIn(values_for_run()[SECRET_A], out)
 
 
 class DryRun(unittest.TestCase):
     def test_a_dry_run_writes_nothing(self) -> None:
-        api = FakeApi({"production": FakeEnvironment(policies=[{"name": "main", "type": "branch"}], rules=["required_reviewers"])})
+        api = FakeApi({"ansible-hosts": FakeEnvironment(policies=[{"name": "main", "type": "branch"}], rules=["required_reviewers"])})
         code, out = run_main([], run_environ(DRY_RUN="true"), api)
         self.assertEqual(code, 0)
         self.assertEqual({c[0] for c in api.calls}, {"GET"})
         self.assertIn("would create, main only", out)
-        self.assertIn("would set HCLOUD_TOKEN_ESTATE", out)
+        self.assertIn("would set SSH_HOSTS (from ANSIBLE_HOSTS)", out)
         self.assertIn("exists, main only", out)
 
     def test_dry_run_is_the_default(self) -> None:
@@ -294,10 +325,12 @@ class DryRun(unittest.TestCase):
             run_main([], run_environ(DRY_RUN=word), api)
             self.assertEqual({c[0] for c in api.calls}, {"GET"}, word)
 
-    def test_a_dry_run_names_an_empty_secret_and_fails(self) -> None:
-        code, out = run_main([], run_environ(DRY_RUN="true", **{SECRET_A: ""}), all_environments())
+    def test_a_dry_run_names_an_empty_secret_and_fails_before_reading_anything(self) -> None:
+        api = all_environments()
+        code, out = run_main([], run_environ(DRY_RUN="true", **{SECRET_A: ""}), api)
         self.assertEqual(code, 1)
-        self.assertIn(f"SKIPPED {SECRET_A}", out)
+        self.assertIn(f"REFUSED: source secret empty in this run: {SECRET_A}; nothing written", out)
+        self.assertEqual(api.calls, [])
 
 
 class CreatesAndNeverWeakens(unittest.TestCase):
@@ -316,23 +349,14 @@ class CreatesAndNeverWeakens(unittest.TestCase):
             self.assertEqual(env.policies, [{"name": "main", "type": "branch"}])
         self.assertIn("created, main only", out)
 
-    def test_an_existing_environment_is_never_put(self) -> None:
-        api = all_environments(production=FakeEnvironment(policies=[{"name": "main", "type": "branch"}], rules=["required_reviewers"]))
+    def test_an_existing_main_only_environment_is_never_put(self) -> None:
+        api = all_environments(**{"ansible-hosts": FakeEnvironment(policies=[{"name": "main", "type": "branch"}], rules=["required_reviewers"])})
         run_main([], run_environ(), api)
         for method, path, _body in api.calls:
             if method == "PUT":
                 self.assertIn("/secrets/", path)
             self.assertNotIn(method, ("POST", "DELETE", "PATCH"), path)
-        self.assertEqual(api.environments["production"].rules, ["required_reviewers"])
-
-    def test_an_environment_with_no_branch_policy_is_refused_and_gets_no_secret(self) -> None:
-        api = all_environments(production=FakeEnvironment(policies=None, rules=["required_reviewers"]))
-        code, out = run_main([], run_environ(), api)
-        self.assertEqual(code, 1)
-        self.assertIn("environment production: REFUSED", out)
-        self.assertEqual(api.environments["production"].secrets, {})
-        self.assertEqual(api.environments["production"].rules, ["required_reviewers"])
-        self.assertTrue(api.environments["production-free"].secrets)
+        self.assertEqual(api.environments["ansible-hosts"].rules, ["required_reviewers"])
 
     def test_a_policy_that_allows_more_than_main_is_refused(self) -> None:
         for policies in (
@@ -341,26 +365,176 @@ class CreatesAndNeverWeakens(unittest.TestCase):
             [{"name": "*", "type": "branch"}],
             [],
         ):
-            api = all_environments(**{"production-free": FakeEnvironment(policies=policies)})
+            api = all_environments(**{"ansible-hosts": FakeEnvironment(policies=policies)})
             code, out = run_main([], run_environ(), api)
             self.assertEqual(code, 1, policies)
-            self.assertIn("environment production-free: REFUSED", out)
-            self.assertEqual(api.environments["production-free"].secrets, {})
+            self.assertIn("environment ansible-hosts: REFUSED", out)
+            self.assertEqual(api.environments["ansible-hosts"].secrets, {})
 
     def test_a_tag_policy_named_main_is_refused(self) -> None:
         # The name alone is not enough: a tag called main lets a tag, not the branch, deploy.
-        api = all_environments(production=FakeEnvironment(policies=[{"name": "main", "type": "tag"}]))
+        api = all_environments(**{"ansible-hosts": FakeEnvironment(policies=[{"name": "main", "type": "tag"}])})
         code, out = run_main([], run_environ(), api)
         self.assertEqual(code, 1)
-        self.assertIn("environment production: REFUSED (branch policy allows more than main)", out)
-        self.assertEqual(api.environments["production"].secrets, {})
+        self.assertIn("environment ansible-hosts: REFUSED (branch policy allows more than main)", out)
+        self.assertEqual(api.environments["ansible-hosts"].secrets, {})
 
     def test_no_call_other_than_a_get_touches_a_refused_environment(self) -> None:
-        api = all_environments(production=FakeEnvironment(policies=None))
+        api = all_environments(**{"ansible-hosts": FakeEnvironment(policies=[{"name": "*", "type": "branch"}])})
         run_main([], run_environ(), api)
-        touched = [c for c in api.calls if "/environments/production/" in c[1] or c[1].endswith("/environments/production")]
+        touched = [c for c in api.calls if "/environments/ansible-hosts/" in c[1] or c[1].endswith("/environments/ansible-hosts")]
         self.assertTrue(touched)
         self.assertEqual({c[0] for c in touched}, {"GET"})
+
+
+REVIEWERS = [("Team", 77), ("User", 12)]
+
+
+def unrestricted(**kept: object) -> FakeEnvironment:
+    """An environment with reviewers and a wait timer but no deployment branch policy at all."""
+    env = FakeEnvironment(policies=None, reviewers=list(REVIEWERS), wait_timer=15, prevent_self_review=True)
+    for key, value in kept.items():
+        setattr(env, key, value)
+    return env
+
+
+def environment_puts(api: FakeApi, environment: str) -> list[tuple[str, str, object]]:
+    return [c for c in api.calls if c[0] == "PUT" and c[1].endswith(f"/environments/{environment}")]
+
+
+def one_unrestricted(api_class: type[FakeApi] = FakeApi) -> FakeApi:
+    """Every planned environment main-only, except ansible-plan, which has no branch policy."""
+    api = api_class({name: main_only() for name in PLAN_ENVIRONMENTS})
+    api.environments["ansible-plan"] = unrestricted()
+    return api
+
+
+class RestrictsAnEnvironmentWithNoBranchPolicy(unittest.TestCase):
+    def test_it_is_restricted_to_main_and_keeps_its_reviewers_and_wait_timer(self) -> None:
+        api = all_environments(**{"ansible-plan": unrestricted(), "ansible-hosts": unrestricted()})
+        code, out = run_main([], run_environ(), api)
+        self.assertEqual(code, 0)
+        for name in ("ansible-plan", "ansible-hosts"):
+            env = api.environments[name]
+            self.assertEqual(env.policies, [{"name": "main", "type": "branch"}])
+            self.assertEqual(sorted(env.reviewers), sorted(REVIEWERS))
+            self.assertEqual(env.wait_timer, 15)
+            self.assertTrue(env.prevent_self_review)
+            self.assertTrue(env.can_admins_bypass)
+            self.assertIn(f"environment {name}: restricted to main", out)
+        self.assertTrue(api.environments["ansible-plan"].secrets)
+
+    def test_the_put_resends_reviewers_and_wait_timer_unchanged(self) -> None:
+        api = all_environments(**{"ansible-plan": unrestricted()})
+        run_main([], run_environ(), api)
+        (put,) = environment_puts(api, "ansible-plan")
+        self.assertEqual(
+            put[2],
+            {
+                "wait_timer": 15,
+                "reviewers": [{"type": "Team", "id": 77}, {"type": "User", "id": 12}],
+                "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+                "prevent_self_review": True,
+                "can_admins_bypass": True,
+            },
+        )
+
+    def test_an_environment_with_no_rules_is_restricted_too(self) -> None:
+        api = all_environments(**{"ansible-hosts": FakeEnvironment(policies=None)})
+        code, _out = run_main([], run_environ(), api)
+        self.assertEqual(code, 0)
+        self.assertEqual(api.environments["ansible-hosts"].policies, [{"name": "main", "type": "branch"}])
+        self.assertEqual(api.environments["ansible-hosts"].reviewers, [])
+
+    def test_a_dry_run_says_it_would_restrict_writes_nothing_and_does_not_fail(self) -> None:
+        names = ("ansible-plan", "ansible-hosts")
+        api = all_environments(**{name: unrestricted() for name in names})
+        code, out = run_main([], run_environ(DRY_RUN="true"), api)
+        self.assertEqual(code, 0)
+        self.assertEqual({c[0] for c in api.calls}, {"GET"})
+        for name in names:
+            self.assertIn(f"would restrict {name} to main", out)
+            self.assertIsNone(api.environments[name].policies)
+        self.assertNotIn("REFUSED", out)
+
+    def test_a_policy_set_by_a_human_is_still_refused_in_a_dry_run(self) -> None:
+        api = all_environments(**{"ansible-plan": FakeEnvironment(policies=[{"name": "release/*", "type": "branch"}])})
+        code, out = run_main([], run_environ(DRY_RUN="true"), api)
+        self.assertEqual(code, 1)
+        self.assertIn("environment ansible-plan: REFUSED (branch policy allows more than main)", out)
+
+    def test_a_policy_set_by_a_human_is_never_put(self) -> None:
+        human = FakeEnvironment(policies=[{"name": "v*", "type": "tag"}], reviewers=list(REVIEWERS))
+        api = all_environments(**{"ansible-plan": human})
+        code, _out = run_main([], run_environ(), api)
+        self.assertEqual(code, 1)
+        self.assertEqual(environment_puts(api, "ansible-plan"), [])
+        self.assertEqual(api.environments["ansible-plan"].secrets, {})
+
+    def test_a_stale_branch_policy_left_behind_leaves_it_red_and_without_secrets(self) -> None:
+        class Stale(FakeApi):
+            def request(self, method: str, path: str, body: Mapping[str, object] | None = None) -> Response:
+                reply = super().request(method, path, body)
+                env = self.environments.get("ansible-plan")
+                if method == "PUT" and path.endswith("/environments/ansible-plan") and env is not None:
+                    env.policies = [{"name": "release/*", "type": "branch"}]
+                return reply
+
+        api = one_unrestricted(Stale)
+        code, out = run_main([], run_environ(), api)
+        self.assertEqual(code, 1)
+        self.assertIn("environment ansible-plan: REFUSED (restricted, but not main only", out)
+        self.assertEqual(api.environments["ansible-plan"].secrets, {})
+
+    def test_reviewers_lost_by_the_api_are_caught_and_no_secret_is_written(self) -> None:
+        class Forgetful(FakeApi):
+            def request(self, method: str, path: str, body: Mapping[str, object] | None = None) -> Response:
+                reply = super().request(method, path, body)
+                env = self.environments.get("ansible-plan")
+                if method == "PUT" and path.endswith("/environments/ansible-plan") and env is not None:
+                    env.reviewers = []
+                return reply
+
+        api = one_unrestricted(Forgetful)
+        code, out = run_main([], run_environ(), api)
+        self.assertEqual(code, 1)
+        self.assertIn("environment ansible-plan: REFUSED (restricted, but protection was lost: 2 of 2 reviewers", out)
+        self.assertEqual(api.environments["ansible-plan"].secrets, {})
+
+    def test_reviewers_that_cannot_be_read_back_are_not_rewritten(self) -> None:
+        class Opaque(FakeApi):
+            def request(self, method: str, path: str, body: Mapping[str, object] | None = None) -> Response:
+                reply = super().request(method, path, body)
+                if method == "GET" and path.endswith("/environments/ansible-plan") and isinstance(reply.data, dict):
+                    reply.data["protection_rules"][0]["reviewers"] = [{"type": "User", "reviewer": {}}]
+                return reply
+
+        api = one_unrestricted(Opaque)
+        code, out = run_main([], run_environ(), api)
+        self.assertEqual(code, 1)
+        self.assertIn("environment ansible-plan: REFUSED", out)
+        self.assertEqual(environment_puts(api, "ansible-plan"), [])
+        self.assertIsNone(api.environments["ansible-plan"].policies)
+
+    def test_a_failed_put_stops_the_run_naming_the_call(self) -> None:
+        class Refusing(FakeApi):
+            def request(self, method: str, path: str, body: Mapping[str, object] | None = None) -> Response:
+                if method == "PUT" and path.endswith("/environments/ansible-plan"):
+                    self.calls.append((method, path, body))
+                    return Response(403, {"message": "no"})
+                return super().request(method, path, body)
+
+        api = one_unrestricted(Refusing)
+        code, out = run_main([], run_environ(), api)
+        self.assertEqual(code, 1)
+        self.assertIn("stopped: PUT /repos/branchLeft/shared-infra/environments/ansible-plan: status 403", out)
+        self.assertEqual(api.environments["ansible-plan"].reviewers, list(REVIEWERS))
+
+    def test_the_verify_step_after_a_restricting_run_passes(self) -> None:
+        api = one_unrestricted()
+        run_main([], run_environ(), api)
+        code, _out = run_main(["--verify"], run_environ(), api)
+        self.assertEqual(code, 0)
 
 
 class RefusesToRunOffMain(unittest.TestCase):
@@ -407,7 +581,7 @@ class NoValueInAnyLog(unittest.TestCase):
     def test_a_live_run_logs_no_value(self) -> None:
         _code, out = run_main([], run_environ(), all_environments())
         self.assert_clean(out)
-        self.assertIn("set HCLOUD_TOKEN_ESTATE", out)
+        self.assertIn("set SSH_HOSTS (from ANSIBLE_HOSTS)", out)
 
     def test_a_dry_run_and_a_verify_log_no_value(self) -> None:
         _code, out = run_main([], run_environ(DRY_RUN="true"), all_environments())
@@ -476,7 +650,8 @@ class VerifyStep(unittest.TestCase):
 
     def test_it_fails_naming_a_missing_secret(self) -> None:
         api = all_environments()
-        run_main([], run_environ(**{SECRET_B: ""}), api)
+        run_main([], run_environ(), api)
+        del api.environments[SMALL_ENV].secrets[SECRET_B]
         code, out = run_main(["--verify"], run_environ(), api)
         self.assertEqual(code, 1)
         self.assertIn(f"missing: {SECRET_B}", out)

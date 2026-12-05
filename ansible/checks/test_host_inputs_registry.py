@@ -1,11 +1,6 @@
 """Tests that the host_inputs loader, its per-host rows and the host role lists agree.
 
-The rows in the role's vars/main.yml, the literal keys of its one set_fact task and the
-host's list in checks/host_roles/HOST.yml must say the same thing. A name in a row must be a
-required argument, with no default (ANS-16), of a role on that host's list, and a host with
-a row must apply the loader. The role's tasks are held to structure too: nothing skippable,
-content-touching tasks hidden, every check before the first input is set. Each mutation
-edits a small copy of the tree and must produce its own finding.
+See test_host_inputs_registry.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -338,6 +333,7 @@ class RealTree(unittest.TestCase):
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
+                    "ring_controller_host_ledger_writer_key",
                 ],
                 "db1": [
                     "db1_stack_exporter_password",
@@ -380,6 +376,7 @@ class RealTree(unittest.TestCase):
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
+                    "ring_controller_host_ledger_writer_key",
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],
                 "mx1": ["mx1_abuse_page_token"],
@@ -391,13 +388,7 @@ class RealTree(unittest.TestCase):
         )
 
     def test_app1_applies_the_loader_then_the_website_role_and_the_deploy_roles(self) -> None:
-        # The order is the point: the loader sets the four SMTP facts the website role requires and
-        # the slots the slot-keys role requires, so both must follow it, and all must follow the
-        # two pull roles (check_enrolment R11). The host baseline installs Docker, which the
-        # website role needs, so it too sits before the role. The deploy tooling goes before the
-        # slot keys: the slot program needs the wrapper the tooling installs. The host applier
-        # (promote_host) follows the slot keys, because it hands each move to that wrapper. The
-        # export bundler follows, then the node exporter, last of all.
+        # See test_host_inputs_registry.comments.md, block 2.
         playbook = _mapping_list(_read(ROOT / "ansible" / "playbooks" / "app1.yml"))
         applied = [Path(str(entry.get("role", entry))).name for entry in playbook]
         self.assertEqual(
@@ -458,6 +449,8 @@ class Mutations(unittest.TestCase):
             "broker_tunnel_client",
             "export_bundler",
             "provisioning_controller_host",
+            "ring_controller_host",
+            "health_collector_host",
         ):
             shutil.copytree(real / "roles" / role, self.ansible / "roles" / role, ignore=leave_out)
         (self.ansible / "checks").mkdir()

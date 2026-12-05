@@ -319,7 +319,7 @@ it.
    reloads sshd and then proves, with sshd's own answer, that remote forwarding is off. If the report
    shows lines whose `permitopen` sets differ, the second step is not opened and the owner rules first.
 
-**Recovery.** Once the jump pair is set, every host in `ANSIBLE_HOSTS` is reached through the jump,
+**Recovery.** Once the jump pair is set, every host in `SSH_HOSTS` is reached through the jump,
 `edge1` included. A destination list that drops or misspells a host fails the plan of every host
 (one unreachable host fails them all), and the pull that would correct it is one of those plans, so
 the correction cannot be delivered by the gated route. The role therefore refuses a list that lacks
@@ -461,17 +461,17 @@ runner  --ssh -F config -o ProxyJump=jump_hop-->  edge1 (the jump account's key 
   - The host lists, the push list and the keys: secrets the owner sets (shapes next).
 - **The secrets of the route, and their shapes.** A GitHub secret cannot be read back, so each is
   set whole, and its shape is what the workflow's own checks read before any host is contacted.
-  - `ANSIBLE_HOSTS` (repository): one `user@host` per line, every host the run asks, pushed hosts
-    included.
-  - `ANSIBLE_PUSH_HOSTS` (repository): one `user@host` per line, each also a line of
-    `ANSIBLE_HOSTS`. Empty leaves every host on the pull route.
-  - `ANSIBLE_HOST_CHECK_KEYS` (repository; the drift caller passes it too): one JSON object,
-    `{"user@host": "PRIVATE_KEY_TEXT"}`, each name an exact line of `ANSIBLE_HOSTS`.
+  - `SSH_HOSTS` (the `ansible-plan` and `ansible-hosts` environments, never the repository): one
+    `user@host` per line, every host the run asks, pushed hosts included.
+  - `SSH_PUSH_HOSTS` (the same two environments): one `user@host` per line, each also a line of
+    `SSH_HOSTS`. Empty leaves every host on the pull route.
+  - `SSH_HOST_CHECK_KEYS` (the `ansible-plan` environment, which the drift check runs in too): one
+    JSON object, `{"user@host": "PRIVATE_KEY_TEXT"}`, each name an exact line of `SSH_HOSTS`.
   - `SSH_HOST_APPLY_KEYS` (the `ansible-hosts` environment, never the repository): the same shape,
     for the apply keys.
 
   A host with an entry in a map is reached with that key and no other. A host with no entry keeps
-  the shared key (`ANSIBLE_CHECK_KEY`, `SSH_APPLY_KEY`). Within a map no key repeats, and none
+  the shared key (`SSH_CHECK_KEY`, `SSH_APPLY_KEY`). Within a map no key repeats, and none
   equals the shared key or a jump key, or the run stops before it contacts a host. A key's text is
   the whole private key, header and footer lines included, with its line breaks kept. Setting a map
   again replaces all of it, so the owner resubmits the entries already there. demo1's own CI key is

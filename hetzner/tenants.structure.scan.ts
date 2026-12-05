@@ -5,19 +5,15 @@ import * as ts from 'typescript-5';
 export type ReasonCode =
   'forbidden-constructor' | 'unresolved-constructor' | 'host-count' | 'host-gate' | 'route-gate';
 
-/**
- * The only members `new` may construct, by module. Host is counted and gate-checked
- * separately, and so is NetworkRoute. StackReference reads another stack's outputs
- * and registers no provider resource.
- */
+/** See tenants.structure.scan.comments.md, block 1. */
 const ALLOWED_MEMBERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['@pulumi/hcloud', new Set(['Network', 'NetworkSubnet', 'NetworkRoute'])],
   ['@pulumi/pulumi', new Set(['Config', 'StackReference'])],
   ['@branchleft/hetzner-host', new Set(['Host'])],
 ]);
 
-/** The number of `new Host(...)` the program declares: edge-t, and db-t1 and app-t1 each behind its switch. */
-export const EXPECTED_HOST_COUNT = 3;
+/** The number of `new Host(...)` the program declares: edge-t, and db-t1, app-t1 and micros1 each behind its switch. */
+export const EXPECTED_HOST_COUNT = 4;
 
 const HOST_MODULE = '@branchleft/hetzner-host';
 const ROUTE_MODULE = '@pulumi/hcloud';
@@ -379,12 +375,7 @@ function describeViolation(code: ReasonCode, node: ts.Node, sourceFile: ts.Sourc
   return `${code} line ${line}: ${firstLine.trimEnd()}`;
 }
 
-/**
- * A route is gated when its props are an object literal whose single `networkId`
- * is a call of the file's own `verified` (possibly followed by `.apply(...)`),
- * with no spread after it that could replace it. An ungated route is created
- * even when the project check refuses.
- */
+/** See tenants.structure.scan.comments.md, block 2. */
 function isGatedRoute(route: ts.NewExpression, index: DeclarationIndex): boolean {
   const args = route.arguments ?? [];
   const props = args[1];
@@ -464,12 +455,7 @@ function collectNewExpressions(sourceFile: ts.SourceFile): ts.NewExpression[] {
   return found;
 }
 
-/**
- * Reads TypeScript source text and returns one message per violation: a `new`
- * of anything but Network, NetworkSubnet, NetworkRoute, Config, StackReference
- * or Host; a route whose network id is not gated by `verified`; or a Host count
- * that is not exactly EXPECTED_HOST_COUNT, or a Host without the gate. Parses only.
- */
+/** See tenants.structure.scan.comments.md, block 3. */
 export function scanTenantsSource(text: string): string[] {
   const sourceFile = ts.createSourceFile(
     'tenants.ts',

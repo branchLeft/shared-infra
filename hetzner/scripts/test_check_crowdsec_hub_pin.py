@@ -1,17 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for check-crowdsec-hub-pin.
 
-The failure mode this guards against is silent: a stale pin does not crash
-anything, it just serves an older agent hub content built for a newer one.
-So the case that matters most is not "does it detect a stale pin" alone but
-"does it stay quiet on every shape of *not* stale" -- a checker that cries
-wolf on a current pin gets ignored by the time it is ever right. Each test
-below is aimed at one of those two directions.
-
-No network. `_fetch_latest_release` is the only thing that makes a request,
-and it is a thin, mechanical wrapper around urllib -- same reasoning as
-`mail/provision/rotate_admin_credential.py`'s equivalent -- so it is not
-exercised here; `_parse_latest_payload` carries the logic and is.
+See test_check_crowdsec_hub_pin.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -200,11 +190,10 @@ class ReportTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
-    """`--pinned-version` is what demonstrates the guard firing without
-    waiting for a real upstream release -- prove it actually overrides the
-    compose file rather than being ignored. `_fetch_latest_release` is
-    monkeypatched rather than called for real: this test file makes no
-    network request, on the same reasoning as the rest of this suite."""
+    """`--pinned-version` demonstrates the guard firing: it must override the compose file.
+
+    _fetch_latest_release is monkeypatched; this suite makes no network request.
+    """
 
     def test_pinned_version_override_can_report_stale(self):
         original = chp._fetch_latest_release
@@ -231,12 +220,7 @@ class MainTests(unittest.TestCase):
         self.assertIn("OK", buffer.getvalue())
 
     def test_unparsable_pinned_version_override_is_exit_2_not_1(self):
-        # Regression: report() used to sit outside main()'s try/except, so a
-        # CheckError raised inside is_pin_stale() -> compare() ->
-        # _parse_release() -- reachable from an override this script never
-        # validates, or from a latest-release name that only passed "is a
-        # non-empty string" -- went uncaught and the interpreter's own exit
-        # status (1) was indistinguishable from a genuine stale finding.
+        # See test_check_crowdsec_hub_pin.comments.md, block 2.
         original = chp._fetch_latest_release
         chp._fetch_latest_release = lambda: "v1.7.8"
         try:
@@ -249,11 +233,8 @@ class MainTests(unittest.TestCase):
         self.assertNotEqual(status, 1)
 
     def test_unreadable_compose_file_is_exit_2_not_a_crash(self):
-        # Regression: COMPOSE_PATH.read_text() raised a bare OSError that
-        # `except CheckError` could not catch, so main() (and the CLI's
-        # `sys.exit`) surfaced Python's own exit code for an uncaught
-        # exception -- 1, the same code as a genuine stale finding -- for a
-        # compose file that was simply missing or moved.
+        # Regression: a bare OSError from COMPOSE_PATH.read_text() escaped
+        # `except CheckError`, so the exit status was 1, same as a stale finding.
         original_path = chp.COMPOSE_PATH
         chp.COMPOSE_PATH = pathlib.Path("/nonexistent/does-not-exist/compose.yml")
         original_fetch = chp._fetch_latest_release

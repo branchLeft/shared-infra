@@ -1,0 +1,45 @@
+---
+argument_specs:
+  main:
+    short_description: Install the portal's health collector on ops1, its timer started once the estate's tenant hosts are listed
+    description:
+      - >-
+        Installs the collector's program (root, 0700), its service and its timer from the role's own
+        copies of branchLeft/ghost-platform's portal/host files, each held to a pinned sha256 before
+        anything is written. Fetches nothing.
+      - >-
+        The collector reads its tenants from the platform's own record, never from an input of this
+        role. It needs HEALTH_HOSTS, the estate's tenant hosts and their private addresses, which the
+        role writes to /etc/branchleft/health-collect.env (root, 0600) from health_collector_host_hosts,
+        then enables and starts the timer. While that input is empty the role writes no environment
+        file, holds the timer disabled and stopped, and says so in the run.
+    author: branchLeft
+    options:
+      health_collector_host_hosts:
+        type: list
+        elements: dict
+        default: []
+        description: >-
+          The estate's hosts that run tenants, one entry each. This is a fact about hosts, never
+          about a tenant: a new tenant on a listed host adds nothing here. Empty keeps the
+          collector off. Each entry holds exactly the two keys below. The names must be distinct.
+        options:
+          name:
+            type: str
+            required: true
+            description: >-
+              The host's short name as the portal records it in a tenant's placement, lower-case
+              letters, digits and hyphens, starting with a letter.
+          address:
+            type: str
+            required: true
+            description: >-
+              The host's private IPv4 address in the estate subnet, as four dotted numbers with no
+              leading zero, in 10/8, 172.16/12 or 192.168/16. Where the program asks each tenant's
+              health router.
+      health_collector_host_source_sha:
+        type: str
+        description: >-
+          The ghost-platform commit the role's copies were taken from. Provenance only: nothing
+          fetches it at run time. ansible/checks/check_vendored_ghost_platform.py reads it.
+        default: 3c48e4ee6b16aa54d6dce393b43b5c978ac594db

@@ -1,9 +1,6 @@
-"""Pin tests for publish-hetzner-host.yml: it attests the tarball it publishes, and holds no more than that needs.
+"""Pin tests for publish-hetzner-host.yml: it attests the tarball it publishes.
 
-The workflow is parsed with the strict loader from test_workflow_concurrency, never
-grepped, except the one `uses:` line, whose version comment a parser drops.
-problems() is the whole set of pins, so a damaged copy of the file can be fed to
-it. The rules are written up in test_publish_hetzner_host.md.
+See test_publish_hetzner_host.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -20,12 +17,13 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 WORKFLOW = WORKFLOWS / "publish-hetzner-host.yml"
 
 ATTEST_ACTION = "branchLeft/github-workflows/.github/actions/attest-npm-tarball"
-ATTEST_SHA = "231e592397f4c94668c64646c14160d9d497bdde"
 ATTEST_USES = re.compile(
     rf"^\s*uses:\s*{re.escape(ATTEST_ACTION)}@(?P<ref>\S+)\s*(?P<comment>#.*)?$",
     re.MULTILINE,
 )
-PINNED_COMMENT = re.compile(r"^#\s*v1\.2\.2\s*$")
+ATTEST_SHA = "97d842affb6ca6a556cc727d1a56dcac15db76af"
+ATTEST_TAG = "v1.3.4"
+PINNED_COMMENT = re.compile(rf"^#\s*{re.escape(ATTEST_TAG)}\s*$")
 JOB = "publish"
 JOB_PERMISSIONS = {
     "contents": "read",
@@ -106,7 +104,7 @@ def problems(text: str, *, other_workflows: dict[str, str] | None = None) -> lis
         or not PINNED_COMMENT.match(lines[0][1] or "")
     ):
         found.append(
-            f"the attest step must be pinned to {ATTEST_SHA} with a `# v1.2.2` comment, found {lines}"
+            f"the attest step must be pinned to {ATTEST_SHA} with a `# {ATTEST_TAG}` comment, found {lines}"
         )
     if step.get("with") != ATTEST_WITH:
         found.append(
@@ -190,12 +188,12 @@ class PublishHetznerHostSabotageTests(unittest.TestCase):
 
     def test_a_tag_instead_of_a_sha_is_red(self) -> None:
         self.assert_red(
-            self.mutate(f"@{ATTEST_SHA} # v1.2.2", "@v1.2.0"), "must be pinned"
+            self.mutate(f"@{ATTEST_SHA} # {ATTEST_TAG}", "@v1.2.0"), "must be pinned"
         )
 
     def test_a_sha_with_no_version_comment_is_red(self) -> None:
         self.assert_red(
-            self.mutate(f"@{ATTEST_SHA} # v1.2.2", f"@{ATTEST_SHA}"), "must be pinned"
+            self.mutate(f"@{ATTEST_SHA} # {ATTEST_TAG}", f"@{ATTEST_SHA}"), "must be pinned"
         )
 
     def test_dropping_id_token_is_red(self) -> None:

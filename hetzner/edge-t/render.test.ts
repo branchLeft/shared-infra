@@ -29,11 +29,7 @@ const ESTATE_STACK = path.join(__dirname, '..', 'edge', 'stack');
 /** The files of the tenant stack that a person writes, so nothing renders them. */
 const HAND_WRITTEN = ['compose.yml', 'crowdsec/config.yaml.local'];
 
-/**
- * Every name the estate's registry serves or redirects. The tenant edge must never carry
- * one: its own names are data the repository does not hold. A tenant's name under
- * `sites.publicpress.co.uk` is not on this list, and is not meant to be.
- */
+/** See render.test.comments.md, block 1. */
 const ESTATE_HOSTNAMES: readonly string[] = [
   ...sites.flatMap((site) => site.hostnames),
   ...hostRedirects.flatMap((redirect) => [redirect.from, redirect.to]),
@@ -203,6 +199,29 @@ describe('the tenant Compose file', () => {
     expect(compose).not.toContain(HOST_IPS.edge1);
     expect(compose).toContain('CUSTOM_HOSTNAME: edge-t');
     expect(compose).not.toContain('CUSTOM_HOSTNAME: edge1');
+  });
+
+  it('keeps the CrowdSec hub data writable under the read-only root, so a hub upgrade can refresh it', () => {
+    // The image preloads its hub data under /staging and links each file into the data
+    // directory at start. Those links resolve into /staging, which the read-only root
+    // makes unwritable, so the data directory's own volume must cover the staging copy.
+    expect(compose).toContain('crowdsec-staging-data:/staging/var/lib/crowdsec/data');
+    expect(compose).toMatch(/\n {2}crowdsec-staging-data:\n/);
+  });
+
+  it('runs every service with a read-only root, no capabilities but those named, and limits (CON-5, CON-6, CON-10)', () => {
+    const services = ['caddy', 'crowdsec', 'media-cache'];
+    for (const name of services) {
+      const start = compose.indexOf(`\n  ${name}:\n`);
+      expect(start, `${name} is a service`).toBeGreaterThanOrEqual(0);
+      const after = compose.slice(start + 1).search(/\n(?: {2}[a-z-]+:|volumes:)\n/);
+      const block = after < 0 ? compose.slice(start) : compose.slice(start, start + 1 + after);
+      expect(block, `${name} read_only`).toContain('read_only: true');
+      expect(block, `${name} cap_drop`).toMatch(/cap_drop:\n\s+- ALL\n/);
+      expect(block, `${name} no-new-privileges`).toContain('no-new-privileges:true');
+      expect(block, `${name} pids_limit`).toMatch(/pids_limit: \d+/);
+      expect(block, `${name} cpus`).toMatch(/cpus: '[\d.]+'/);
+    }
   });
 
   it('mounts every directory the stack holds for CrowdSec, and no parsers directory', () => {

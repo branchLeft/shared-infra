@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """The runbooks' `rsync` commands must not carry workstation permissions onto a host.
-
-A plain `rsync -av` copies the workstation's modes and uid/gid, so this test asserts
-the command shape. The incident and the reasoning are in test_runbook_rsync_commands.md.
+A plain `rsync -av` copies the workstation modes and uid/gid, so this test asserts the command shape.
+The reasoning is in test_runbook_rsync_commands.md.
 """
 
 import pathlib
@@ -31,26 +30,18 @@ ADDRESS_WORD = re.compile(r"(?:^|[^a-z])(?:ip|ipv4|address|addr)$", re.IGNORECAS
 # Excludes the base address of a CIDR or a `/32` (the lookahead), so this is
 # disjoint from anything shaped like a subnet or a single-host mask.
 BARE_IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b(?!/)")
-# The specific, known literal values a committed file must not carry --
-# genuinely different from the placeholder check above, so it stays a
-# separate function and a separate regex rather than folded in. Pinning a
-# real value here is not the anti-pattern this file guards against: this is
-# a test recognising a regression, not a runbook pasted into an operator's
-# terminal.
+# Known literal values a committed file must not carry. Pinning one here is a regression test, not a runbook
+# pasted into a terminal, so this stays a separate function and regex rather than folded into the placeholder check.
 FIXED_HOST_LITERALS = {
     "edge1": "46.225.95.167",
     "edge1 (private)": "10.20.1.10",
     "db1": "10.20.1.20",
     "mx1": "167.233.252.240",
 }
-# The files this check enforces the threaded-value pattern over. An explicit
-# list, not a glob over every `RUNBOOK-*.md` in the repo: three sibling
-# runbooks (`hetzner/RUNBOOK-existing-stack-migration.md`,
-# `hetzner/RUNBOOK-new-stack.md`, `mail/RUNBOOK-import-mail-host.md`) are
-# mid-fix in other open PRs, and a glob would start failing CI on content
-# this fix does not touch the moment one of them merges an untouched
-# literal or placeholder. A repo-wide sweep is separate work, tracked
-# outside this file.
+# The files this check enforces the threaded-value pattern over: an explicit list, not a glob over RUNBOOK-*.md.
+# Three sibling runbooks (hetzner/RUNBOOK-existing-stack-migration.md, hetzner/RUNBOOK-new-stack.md,
+# mail/RUNBOOK-import-mail-host.md) are mid-fix in other open PRs, and a glob would fail CI on untouched literals.
+# A repo-wide sweep is separate work, tracked outside this file.
 THREADED_VALUE_RUNBOOKS = (
     HETZNER / "RUNBOOK-provision-host.md",
     HETZNER / "RUNBOOK-edge.md",
@@ -94,13 +85,10 @@ def command_blocks(text: str) -> list[str]:
 
 
 def address_placeholders(block_text: str) -> list[str]:
-    """Every unresolved, address-shaped placeholder token in `block_text`,
-    wherever it sits -- an assignment's entire value, `export`ed, `local`,
-    quoted, or an argument inside a larger command. Hostname and position
-    are not the property that makes one of these wrong: it reads as an
-    address (`ADDRESS_WORD` matches its trailing word) and nothing has
-    substituted it, and that is true independent of where in the line, or
-    for which host, it appears."""
+    """Every unresolved, address-shaped placeholder token in `block_text`, wherever it sits: an assignment value,
+    `export`ed, `local`, quoted, or an argument. Hostname and position are not what makes it wrong: it reads as an
+    address (`ADDRESS_WORD` matches its trailing word) and nothing has substituted it, for any host or position.
+    """
     found = []
     for match in PLACEHOLDER.finditer(block_text):
         token = match.group(0)
@@ -111,12 +99,10 @@ def address_placeholders(block_text: str) -> list[str]:
 
 
 def fixed_host_literals(block_text: str) -> list[str]:
-    """Bare IPv4 literals in `block_text` equal to a specific, known
-    address this file pins in `FIXED_HOST_LITERALS` -- the anti-pattern the
-    placeholder check above exists to catch, committed instead of left
-    unresolved. A threaded `$VARIABLE` holds no such literal and never
-    matches; the `/32` form a verification block greps real `iptables -S`
-    output for is excluded by `BARE_IPV4` itself, not filtered out here."""
+    """Bare IPv4 literals in `block_text` equal to an address pinned in `FIXED_HOST_LITERALS`: the anti-pattern
+    the placeholder check exists to catch, committed instead of left unresolved. A threaded `$VARIABLE` never matches;
+    the `/32` form in verification blocks is excluded by `BARE_IPV4` itself.
+    """
     found = []
     for match in BARE_IPV4.finditer(block_text):
         value = match.group(0)
@@ -127,11 +113,8 @@ def fixed_host_literals(block_text: str) -> list[str]:
 
 def rsync_commands_with_following_context() -> list[tuple[pathlib.Path, str, str]]:
     """Find rsync commands and capture the text that follows them within the same code fence.
-
-    Returns tuples of (runbook_path, rsync_command, following_context).
-    The following_context includes lines after the rsync until the closing ``` of the code fence.
-    This ensures the assertion only checks commands that are intended to follow this rsync,
-    not other commands that might appear later in the same runbook section.
+    Returns (runbook_path, rsync_command, following_context), the context running to the fence's closing ```.
+    Only commands meant to follow this rsync are checked, not others later in the same runbook section.
     """
     found = []
     for runbook in runbooks():
@@ -205,15 +188,9 @@ class RunbookRsyncCommandTests(unittest.TestCase):
                 )
 
     def test_monitoring_chown_is_safe_from_alertmanager_yml_clobber(self):
-        """alertmanager.yml is generated by render_alertmanager_config.py and must remain
-        owned by uid 65534 (the nobody user that Alertmanager runs as). A root-owned 0600
-        file becomes unreadable through a bind mount, and Alertmanager crashes on startup.
-
-        A chown -R on /opt/branchleft/monitoring/ is safe only if EITHER:
-        1. It's immediately preceded by an rsync --delete that removes alertmanager.yml, OR
-        2. It's followed by a systemctl restart so ExecStartPre regenerates the file.
-
-        This guard prevents introducing a third pattern that breaks the invariant.
+        """alertmanager.yml must stay owned by uid 65534 (Alertmanager's nobody user): a root-owned 0600 file becomes
+        unreadable through a bind mount. A chown -R on /opt/branchleft/monitoring/ is safe only if an rsync --delete
+        precedes it (removing alertmanager.yml) or a systemctl restart follows it (ExecStartPre regenerates it).
         """
         text = (HETZNER / "RUNBOOK-monitoring.md").read_text(encoding="utf-8")
 
@@ -246,9 +223,7 @@ class RunbookRsyncCommandTests(unittest.TestCase):
 
     def test_the_monitoring_copy_step_says_a_restart_is_mandatory(self):
         """A copy step whose effect depends on a later restart must say so in its body.
-
-        Prometheus and Alertmanager read config only at start, so a copied change
-        needs the restart. The reasoning is in test_runbook_rsync_commands.md.
+        Prometheus and Alertmanager read config only at start, so a copied change needs the restart.
         """
         text = (HETZNER / "RUNBOOK-monitoring.md").read_text(encoding="utf-8")
         match = re.search(
@@ -302,13 +277,10 @@ class RunbookRsyncCommandTests(unittest.TestCase):
 
 
 class RunbookFixedHostPlaceholderTests(unittest.TestCase):
-    """Two checks against the same defect, deliberately not three: a fenced
-    bash command must carry no unresolved address placeholder, anywhere in
-    the line and regardless of which host it names or whether it names one,
-    and must carry no specific, known address as a committed literal
-    either. Either one silently breaks every command that reaches it; the
-    fix threads the value through a `$VARIABLE` populated by a lookup,
-    which trips neither check."""
+    """Two checks against the same defect, deliberately not three: a fenced bash command must carry no unresolved
+    address placeholder anywhere in the line, whatever host it names, and no specific known address as a committed literal.
+    Either silently breaks every command that reaches it; the fix threads the value through a `$VARIABLE`, which trips neither.
+    """
 
     def test_the_threaded_value_runbooks_were_actually_found(self):
         """A list of paths that resolved to nothing would pass every
@@ -489,11 +461,8 @@ class RunbookFixedHostPlaceholderTests(unittest.TestCase):
         self.assertEqual(fixed_host_literals(blocks[0]), [])
 
     def test_self_scanner_leaves_the_verification_slash_32_form_alone(self):
-        # iptables -S renders an unmasked -d <addr> back with a /32 -- a
-        # verification block reading real remote state, not a connection
-        # target pasted into the command, and the drift gate in
-        # hetzner/scripts/check-address-plan-drift.py is what keeps this
-        # one honest against the address plan instead.
+        # iptables -S renders an unmasked -d <addr> back with /32: a verification block reading real remote state,
+        # not a connection target pasted in. The drift gate in hetzner/scripts/check-address-plan-drift.py keeps it honest.
         sample = (
             "```bash\n"
             'iptables -t filter -S DOCKER-USER | grep -- "-d 10.20.1.20/32 -j ACCEPT"\n'

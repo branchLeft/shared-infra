@@ -95,7 +95,8 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # private address, so it follows the drop's role), backup_worker and backup_restore (the restore
 # reads the worker's
 # variables, so it follows), then the node exporter, mail_collector_inputs (it only reads),
-# mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host, then
+# mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host,
+# provisioning_controller_host, health_collector_host (inert until its host list is written), then
 # broker_tunnel_client last of all (inert until the owner seeds it), and demo1's broker_deploy
 # (first: demo1_build reads what it leaves behind), two build roles and
 # spool_path_account. ops1 and db1 also apply
@@ -105,6 +106,7 @@ APPLIED_ON_MAIN = {
     "edge1": [
         "host_inputs",
         "host_baseline",
+        "host_look",
         "edge_firewall",
         "egress_nat",
         "ci_login",
@@ -145,6 +147,7 @@ APPLIED_ON_MAIN = {
         "node_runtime",
         "ring_controller_host",
         "provisioning_controller_host",
+        "health_collector_host",
         "broker_tunnel_client",
     ],
     "app1": [
@@ -493,6 +496,7 @@ class HostRoleLists(unittest.TestCase):
                 "pull_trigger",
                 "host_inputs",
                 "host_baseline",
+                "host_look",
                 "edge_firewall",
                 "egress_nat",
                 "ci_login",
@@ -528,6 +532,38 @@ class HostRoleLists(unittest.TestCase):
         self.assertLess(names.index("host_baseline"), names.index("egress_nat"))
         self.assertLess(names.index("egress_nat"), names.index("ci_login"))
         self.assertLess(names.index("egress_nat"), names.index("edge_stack"))
+        self.assertEqual(check(ROOT), [])
+
+    # edget (edge-t) applies the loader first, the NAT gateway after the baseline, then the deploy
+    # verifier and the deploy tooling, which install the compose unit and deploy wrapper the edge
+    # stack uses, then the edge stack, then the scrape tunnel and the node exporter, so a refusal in
+    # either cannot hold the stack back. Red when the stack is dropped from the playbook or moves
+    # ahead of the tooling, green with the roles named in this order.
+    def test_edget_applies_the_edge_stack_after_the_deploy_tooling(self) -> None:
+        text = (ROOT / "ansible" / "playbooks" / "edget.yml").read_text(encoding="utf-8")
+        names = [Path(entry["role"]).name for entry in yaml.safe_load(text)[0]["roles"]]
+        self.assertEqual(
+            names,
+            [
+                "ansible_runtime",
+                "pull_trigger",
+                "host_inputs",
+                "host_baseline",
+                "host_look",
+                "egress_nat",
+                "ci_jump",
+                "deploy_verifier",
+                "deploy_tooling",
+                "edge_stack",
+                "tenant_scrape_tunnel",
+                "node_exporter",
+            ],
+        )
+        self.assertLess(names.index("host_baseline"), names.index("edge_stack"))
+        self.assertLess(names.index("deploy_verifier"), names.index("deploy_tooling"))
+        self.assertLess(names.index("deploy_tooling"), names.index("edge_stack"))
+        self.assertLess(names.index("edge_stack"), names.index("tenant_scrape_tunnel"))
+        self.assertEqual(names[-1], "node_exporter")
         self.assertEqual(check(ROOT), [])
 
     # ops1 applies the loader first (R11), the roles it had before (the status page follows
@@ -570,6 +606,7 @@ class HostRoleLists(unittest.TestCase):
                 "node_runtime",
                 "ring_controller_host",
                 "provisioning_controller_host",
+                "health_collector_host",
                 "broker_tunnel_client",
             ],
         )

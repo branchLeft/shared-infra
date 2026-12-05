@@ -1,9 +1,4 @@
-/**
- * The public status page's probe-to-incident rule. Pure: a probe result goes
- * in and an incident transition comes out. Incidents open and close from
- * probe state only, never from a person or an agent. Nothing here touches a
- * host; the rule is rendered into the probe runner's config by a later change.
- */
+/** See statusIncidents.comments.md, block 1. */
 
 /** A probe reading: `at` is whole seconds since the epoch, `ok` is whether the target answered healthy. */
 export interface ProbeResult {

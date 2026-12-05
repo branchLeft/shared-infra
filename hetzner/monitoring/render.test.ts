@@ -45,12 +45,7 @@ import {
 import { EDGE_RULES, HOST_IPS, INTERNAL_RULES, TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
 import { PAGE_REGISTER } from './pageRegister';
 
-/**
- * The file-snapshot assertions at the bottom are not snapshots in the usual
- * sense: `stack/` is what gets copied onto `edge1`, so those files *are* the
- * deployment, same discipline as `../edge/render.test.ts`. `pnpm run render`
- * updates them; `pnpm run test` fails if they drift.
- */
+/** See render.test.comments.md, block 1. */
 
 const site = (overrides: Partial<EdgeSite> = {}): EdgeSite => ({
   name: 'example',
@@ -240,12 +235,7 @@ describe('the rendered Prometheus config', () => {
     expect(renderPrometheusConfig(sites)).toContain('/etc/prometheus/alerts.yml');
   });
 
-  /**
-   * Extracted so the exemption mechanism is testable on its own -- proving a
-   * job missing the label gets caught is not the same as proving a named
-   * exemption actually suppresses that catch for the job it names, and only
-   * that job. See the test below.
-   */
+  /** See render.test.comments.md, block 2. */
   function jobsMissingExpectedUp(rendered: string, exempt: readonly string[]): string[] {
     const jobSections = rendered
       .split(/\n(?=  - job_name: )/)
@@ -257,20 +247,7 @@ describe('the rendered Prometheus config', () => {
     });
   }
 
-  // Jobs deliberately rendered without an expected_up label, named here
-  // rather than skipped inline inside the assertion loop below. An inline
-  // skip reads as "this job doesn't need checking" and survives unnoticed
-  // when a new job is added; a named list is something a reviewer has to
-  // look at and defend. Every other scrape job this estate runs carries the
-  // label, so a job missing it is exactly the defect this test exists to
-  // catch.
-  //
-  // release_watcher is the one entry: it reads a file on GitHub's raw-content
-  // host, not a host of ours. `true` would page the owner critical for five
-  // minutes of someone else's outage, and `false` would raise
-  // ExpectedDownTargetAnswering the moment it answered. Unmarked, the generic
-  // TargetDownUnmarked warning reads it at 24 hours, and ReleaseWatcherStale
-  // is the signal that matters.
+  // See render.test.comments.md, block 3.
   const JOBS_WITHOUT_EXPECTED_UP: readonly string[] = ['release_watcher'];
 
   it('gives every scrape job an expected_up label, so HostOrServiceDown can see it, unless the job is named in the exemption list above', () => {
@@ -372,13 +349,7 @@ describe('the rendered Prometheus config', () => {
     });
 
     it('targets the IPv4 address rather than the hostname, because the AAAA record is refused', () => {
-      // Not a preference for addresses over names -- blackbox_mail right
-      // above deliberately goes by name. Stalwart's access-control rule
-      // admits edge1's public IPv4 only, so a scrape that resolves
-      // mx1.branchleft.co.uk and reaches for its AAAA record first gets a
-      // 421 from a server that is otherwise answering correctly. That is not
-      // hypothetical: it is what happened to curl during the live
-      // verification that built this endpoint.
+      // See render.test.comments.md, block 4.
       const section = stalwartSection(renderPrometheusConfig(sites));
       expect(section).toContain("targets: ['167.233.252.240:443']");
       expect(section).not.toContain("targets: ['mx1.branchleft.co.uk:443']");
@@ -490,11 +461,7 @@ describe('the rendered alert rules', () => {
     const labelIfFlipped = `labels: {host: ops1, ${selectorKey}: '${selectorTrueValue}'}`;
     const opsTargetPrefix = `targets: ['${opsHost!.address}:${NODE_EXPORTER_PORT}']\n        `;
 
-    // ops1 is expected up, so its target must carry exactly the label the
-    // rule selects on, written where nodeTarget() writes it. A selector key
-    // typo ('exp3cted_up') or a targetLabels() key typo ('expected__up')
-    // each break this differently, and either way this assertion, not a
-    // live host, is what catches it.
+    // See render.test.comments.md, block 5.
     expect(opsHost!.expectedUp).toBe(true);
     expect(promConfig).toContain(opsTargetPrefix + labelIfFlipped);
     expect(promConfig).not.toContain(
@@ -1088,11 +1055,7 @@ describe('the Alertmanager template', () => {
   });
 
   it('routes MailHostDown and AlertEmailDeliveryFailing to the mx1-independent receiver in addition to email, not instead of it', () => {
-    // Alertmanager's route tree falls back to the root's own receiver only
-    // when no child route matches at all -- a single matching child with
-    // continue: true does not also reach it. Proving that requires two
-    // sibling routes on the same matcher, not just the matcher's presence,
-    // which is why this checks for both rather than one string.
+    // See render.test.comments.md, block 6.
     const routeSection = rendered.split('receivers:')[0];
     const matcherLine = 'alertname =~ "^(MailHostDown|AlertEmailDeliveryFailing)$"';
     const matches = routeSection.split(matcherLine).length - 1;

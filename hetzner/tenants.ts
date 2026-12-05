@@ -5,6 +5,7 @@ import {
   NETWORK_CIDR,
   SUBNET_CIDR,
   TENANTS_HOST_IPS,
+  TENANTS_RESERVED_HOST_IPS,
 } from '@branchleft/hetzner-host';
 import * as hcloud from '@pulumi/hcloud';
 import * as pulumi from '@pulumi/pulumi';
@@ -15,8 +16,10 @@ import { checkProjectResults } from './projectGuard';
 /**
  * The tenants project's network, its base host edge-t (web edge, SSH entry and
  * NAT gateway), the network's default route via edge-t, its one database
- * host, db-t1, which is declared only once `dbt1Enabled` is true, and its app
- * host, app-t1, which is declared only once `appt1Enabled` is true.
+ * host, db-t1, which is declared only once `dbt1Enabled` is true, its app
+ * host, app-t1, which is declared only once `appt1Enabled` is true, and micros1, the private
+ * host of the storage gateway and our later internal services, which is declared only once
+ * `micros1Enabled` is true.
  * Gated on the project check: the network, subnet and route, the Hosts'
  * network wiring, and each Host's firewall, server and PrimaryIp (the
  * transformation below). A resource declared outside a Host must depend on the
@@ -268,6 +271,53 @@ export const appT1 = appt1Enabled
 
 export const appT1Location = appT1?.server.location;
 export const appT1PrivateIp = TENANTS_HOST_IPS.appT1;
+
+/**
+ * micros1, the host of the storage gateway and our later internal services, is declared
+ * only when `micros1Enabled` is true, and it defaults to false. The stack file switches it
+ * on with `micros1Adopt`: the owner made the server by hand in the Console, so the stack
+ * imports it by id and never creates or replaces it, and creates only its firewall, which is
+ * never attached (`RUNBOOK-adopt-console-servers.md`, "micros1"). A server costs money, so
+ * the switch is reviewed on its own, and the apply stays the owner's.
+ * The gateway keeps the one real Object Storage key and the master secret, so micros1
+ * never shares a host with the NAT, the jump or tenant code. Any other service on it is our
+ * own code, on the private network only, as its own user, and none may read the gateway's
+ * key (the lead's co-location rule, ghost-platform-docs 21-storage-decision.md).
+ */
+const micros1Enabled = config.getBoolean('micros1Enabled') ?? false;
+
+/**
+ * micros1, a single CX23. Private only, like db-t1: `publicNetworking` is fixed
+ * at creation, and it leaves for Object Storage through edge-t's NAT, so it waits on
+ * the egress route for the same reason db-t1 does. Hetzner backups stay off: the real
+ * key and the master secret exist on this host and in the owner's password manager
+ * only. The server has no volume: the spool is on its local disk, and the gateway's
+ * concurrent-upload limit is sized for that disk (ansible/roles/storage_gateway).
+ */
+export const micros1 = micros1Enabled
+  ? new Host(
+      {
+        name: 'micros1',
+        role: 'gateway',
+        location: ESTATE_LOCATION,
+        image,
+        ownerSshKeyNames,
+        networkId: hostNetworkId,
+        serverType: config.require('micros1ServerType'),
+        privateIp: TENANTS_RESERVED_HOST_IPS.micros1,
+        deployPublicKey: config.require('micros1DeployPublicKey'),
+        publicNetworking: false,
+        environment: 'production',
+        protection: true,
+        backups: false,
+        adopt: adoptionOf('micros1Adopt'),
+      },
+      { transformations: [gateRegistration], dependsOn: [tenantsEgressRoute] }
+    )
+  : undefined;
+
+export const micros1Location = micros1?.server.location;
+export const micros1PrivateIp = TENANTS_RESERVED_HOST_IPS.micros1;
 
 export const edgeTPublicIpv4 = edgeT.publicIpv4;
 export const edgeTPrivateIp = TENANTS_HOST_IPS.edgeT;

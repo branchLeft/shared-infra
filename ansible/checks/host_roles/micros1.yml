@@ -1,0 +1,19 @@
+---
+# micros1, the private host that runs the storage gateway and, later, our other small internal
+# services. It has no host_inputs: the gateway's inputs are fixed
+# paths the owner places files at, and the role reads none of them from the loader. host_baseline
+# brings Docker and the registry key the image is pulled with, host_look the read-only look, and
+# egress_nat is applied bare with its gateway switch unset: this host is no gateway, and its
+# way out is edge-t's NAT. ci_login, deploy_verifier and deploy_tooling are the delivery path on a
+# host with no public address. node_exporter binds the private address and makes the textfile
+# directory the gateway's probe writes to, so it comes before storage_gateway, which asserts both.
+# The host has no playbook and no inventory entry yet: creating the server is the owner's, and
+# this list is what the playbook will be held to when it is enrolled.
+- host_baseline
+- host_look
+- egress_nat
+- ci_login
+- deploy_verifier
+- deploy_tooling
+- node_exporter
+- storage_gateway

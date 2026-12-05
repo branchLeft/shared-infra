@@ -515,6 +515,39 @@ nothing alerted. The alert rule is an owner merge; the gauge appears in
 Prometheus once the
 rendered `prometheus.yml` and `alerts.yml` are applied to edge1.
 
+## The storage-gateway rule group
+
+The storage gateway runs on `micros1` (`ansible/roles/storage_gateway`), and every tenant's media
+upload passes through it. It runs no exporter of its own: the role's probe writes
+`branchleft_storage_gateway_*` gauges to a node_exporter textfile, so Prometheus sees them with the
+host's node target labels. The five rules are `StorageGatewayDown`, `StorageGatewayErrorRateHigh`,
+`StorageGatewayUpstreamDeadlineHit`, `StorageGatewaySpoolDiskLow` and
+`StorageGatewayReachableFromOutside`.
+
+Every rule selects `job="node", expected_up="true", host="micros1"`. The host does not exist yet and
+is in neither `MONITORED_NODE_HOSTS` nor the scrape list, so no series matches and the group is
+silent: it is tested by promtool (`alert_rules_test.yml`) and by the `metricCrosscheck` list of
+external metrics, and nothing fires until the owner has created the host, flipped it to
+`expected_up` and given it an address. Prometheus on `edge1` has no route to the tenants network
+yet, so the scrape route is a separate piece of work (an address-plan entry and a route); until it
+exists the rules stay inert even once the host is up.
+
+The window gauges (`window_requests`, `window_server_errors`, `window_deadline_hits`) are counted by
+the probe from the gateway unit's journal over the last 5 minutes, not read from a counter. The 5%
+error rate over at least 20 requests, and 3 deadline hits, are starting values to be tightened from
+live logs, not the owner's targets.
+
+`StorageGatewaySpoolDiskLow` reads the host's root filesystem (`mountpoint="/"`), because the host has no
+volume (the owner's decision on workspace#1781): the spool is under `/var/lib/storage-gateway` on the same
+40 GB disk as the system and the credential store. At the decided default upload ceiling of 128 MiB
+(`ghost-platform-docs` `21-storage-decision.md`, Decision 1, "Body size"), 8 slots spool 1 GiB at most; a
+tenant ceiling raised above the default multiplies that by 8, so raising one rechecks this disk first. The
+generic `HostDiskSpaceLow` rule warns at 70% on any filesystem, so it warns on this one earlier.
+
+`StorageGatewayReachableFromOutside` is the alert behind the probe's sabotage proof: open the
+gateway's port to every address and `outside_reachable` reads 1; put it back and it reads 0
+(`ansible/roles/storage_gateway/README.md`).
+
 ## renderAlertmanagerTemplate
 
 Alertmanager's config template. `__SMTP_USERNAME__`, `__SMTP_PASSWORD__`,

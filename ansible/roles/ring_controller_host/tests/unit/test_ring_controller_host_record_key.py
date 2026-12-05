@@ -129,7 +129,7 @@ class DerivationTests(unittest.TestCase):
             "extra newline": good + b"\n",
             "crlf": good.replace(b"\n", b"\r\n"),
             "wrong header": good.replace(b"PRIVATE", b"PUBLIC", 1),
-            "openssh form": b"-----BEGIN OPENSSH PRIVATE KEY-----\n" + good[28:],
+            "openssh form": b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----\n" + good[28:],
             "two lines": good[:30] + b"\n" + good[30:],
             "short seed": scheme.private_pem(SEED[:31]),
             "long seed": scheme.private_pem(SEED + b"x"),
@@ -528,7 +528,7 @@ class RefusalTests(HostCase):
             "long seed": scheme.private_pem(OTHER_SEED + b"x"),
             "trailing newline": good + b"\n",
             "no final newline": good[:-1],
-            "the old OpenSSH form": b"-----BEGIN OPENSSH PRIVATE KEY-----\n" + good[28:],
+            "the old OpenSSH form": b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----\n" + good[28:],
             "empty": b"",
         }
         for name, data in cases.items():

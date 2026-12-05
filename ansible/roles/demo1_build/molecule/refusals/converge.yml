@@ -497,7 +497,18 @@
     converge_case:
       plant: owner
       owner: broker
-      expect: 'is not root:root.'
+      expect: 'is not owned by root with group root or 65532.'
+
+# A group the role does not name is refused, so the file is never left readable by a group that
+# only happens to have the mode. daemon (gid 1) is a group the test container has.
+- name: Case refused_token_other_group, refuse a DNS token file whose group is neither root nor 65532
+  ansible.builtin.import_playbook: refused_token.yml
+  vars:
+    converge_case:
+      plant: owner
+      group: daemon
+      mode: '0640'
+      expect: 'is not owned by root with group root or 65532.'
 
 - name: Case refused_token_mode_0644, refuse a DNS token file open to group and others
   ansible.builtin.import_playbook: refused_token.yml

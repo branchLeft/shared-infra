@@ -240,6 +240,7 @@
     provisioning_controller_host_edge1_jump_user: "{{ host_inputs_doc['provisioning_controller_host_edge1_jump_user'] | default(omit) }}"
     provisioning_controller_host_edget_jump_user: "{{ host_inputs_doc['provisioning_controller_host_edget_jump_user'] | default(omit) }}"
     provisioning_controller_host_demo_tenant_owner_email: "{{ host_inputs_doc['provisioning_controller_host_demo_tenant_owner_email'] | default(omit) }}"
+    ring_controller_host_ledger_writer_key: "{{ host_inputs_doc['ring_controller_host_ledger_writer_key'] | default(omit) }}"
     db1_stack_exporter_password: "{{ host_inputs_doc['db1_stack_exporter_password'] | default(omit) }}"
     db1_grants_tenants: "{{ host_inputs_doc['db1_grants_tenants'] | default(omit) }}"
     db1_grants_ops1_host: "{{ host_inputs_doc['db1_grants_ops1_host'] | default(omit) }}"

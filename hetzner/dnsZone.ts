@@ -3,11 +3,7 @@ import * as pulumi from '@pulumi/pulumi';
 
 import { checkProjectResults } from './projectGuard';
 
-/**
- * The checked-in zone file, validated into the rrsets the Hetzner zone is
- * built from. Everything here is pure so that it is covered by Vitest; the
- * program in `dns.ts` only constructs resources from what this returns.
- */
+/** See dnsZone.comments.md, block 1. */
 
 export interface RrsetSpec {
   name: string;
@@ -50,11 +46,7 @@ const TARGET_FIELD: Record<string, number> = { CNAME: 0, NS: 0, PTR: 0, MX: 1, S
 const NAME =
   /^(@|\*|(\*\.)?[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*)$/;
 
-/**
- * Every rule here refuses a zone that would apply cleanly and serve something
- * other than what the registrar serves today, which is the one outcome the
- * cutover cannot survive: the API accepts all of these.
- */
+/** See dnsZone.comments.md, block 2. */
 export function validateZone(input: unknown): ZoneSpec {
   const data = input as { zone?: unknown; rrsets?: unknown };
   if (typeof data?.zone !== 'string' || !Array.isArray(data.rrsets)) {
@@ -122,16 +114,7 @@ function unescapedLength(text: string): number {
   return text.replace(/\\(\d{3}|.)/g, 'x').length;
 }
 
-/**
- * One stable resource name per rrset. It is part of the URN, so it must not
- * change when anything but the owner and type does -- a value edit is then an
- * update in place, never a delete-and-create that briefly serves nothing.
- *
- * `prefix` keeps a second zone's names apart from the first's. The first
- * zone passes none, because its names are already live: adding a prefix there
- * would rename every URN, which Pulumi reads as delete-and-create of every
- * live record, mail included.
- */
+/** See dnsZone.comments.md, block 3. */
 export function rrsetResourceName(
   rrset: Pick<RrsetSpec, 'name' | 'type'>,
   prefix?: string
@@ -141,11 +124,7 @@ export function rrsetResourceName(
   return prefix ? `${prefix}-${name}` : name;
 }
 
-/**
- * Every zone this stack manages, one checked-in zone file each, built by the
- * same code in `dns.ts`. `zoneResource` and `rrsetPrefix` are URN parts: the
- * first entry's are frozen at what is already applied, and a test pins them.
- */
+/** See dnsZone.comments.md, block 4. */
 export interface ZoneFile {
   /** File name under `dns/`. */
   file: string;
@@ -164,32 +143,11 @@ export const ZONE_FILES: readonly ZoneFile[] = [
   },
 ];
 
-/**
- * Fixed instructions for the `dns` project's own-marker check, below.
- * `projectGuard.ts` prints this after its own message rather than deriving a
- * per-project command, since only the caller knows the runbook to point at.
- */
+/** See dnsZone.comments.md, block 5. */
 const DNS_PROJECT_FIX =
   "Export the dns project's token as HCLOUD_TOKEN; see hetzner/dns/RUNBOOK-dns-cutover.md";
 
-/**
- * Throws unless the token addresses the `dns` project, proven by its own
- * marker firewall (`project-marker-dns`) rather than only the absence of
- * servers.
- *
- * The zone lives in a project of its own because a Hetzner token has full
- * power over its project: a DNS-only project bounds a leaked token to DNS.
- * A servers-only check rules in the *shape* dns is meant to have, but every
- * other zero-server project (tenants and demos before their first apply,
- * backup, demo-dns) has that same shape — a token minted for any of them
- * would pass a servers-only check identically to the dns project's own
- * token, and a preview run against the wrong empty project plans a clean
- * create of the whole zone *there*, every record succeeding. Requiring the
- * project's own marker (`projectGuard.ts`'s `assertProject` with
- * `requireOwnMarker: true`) is what tells two empty projects apart. The
- * message names no server: a preview's output gets pasted into issues, and
- * a project's inventory does not belong there.
- */
+/** See dnsZone.comments.md, block 6. */
 export function assertDnsOnlyProject(
   serverNames: readonly string[],
   firewallNames: readonly string[]

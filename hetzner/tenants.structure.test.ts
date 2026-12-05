@@ -5,14 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { EXPECTED_HOST_COUNT, type ReasonCode, scanTenantsSource } from './tenants.structure.scan';
 
-/**
- * The gate covers the resources the program declares. A provider resource
- * added outside the Host, and not wired to the verified value, would register
- * under a wrong-project token. This test reads the source and fails on any
- * provider resource declared directly, so the gap is a red test, not a review
- * finding. The three declared directly (network, subnet, route) are gated in
- * their own inputs.
- */
+/** See tenants.structure.test.comments.md, block 1. */
 
 const source = readFileSync(join(__dirname, 'tenants.ts'), 'utf8');
 
@@ -24,7 +17,7 @@ describe('tenants program declarations', () => {
     expect(source.match(/networkId: verified\(tenantsNetwork\.id\)/g)).toHaveLength(2);
   });
 
-  it('declares the Hosts, edge-t, db-t1 and app-t1, each with the gate transformation', () => {
+  it('declares the Hosts, edge-t, db-t1, app-t1 and micros1, each with the gate transformation', () => {
     expect([...source.matchAll(/new Host\(/g)].length).toBe(EXPECTED_HOST_COUNT);
     expect([...source.matchAll(/transformations: \[gateRegistration\]/g)]).toHaveLength(
       EXPECTED_HOST_COUNT
@@ -44,6 +37,7 @@ interface FixtureOptions {
   edgeHostArgs?: string;
   soloHost?: boolean;
   dropAppHost?: boolean;
+  dropGatewayHost?: boolean;
   hostFirstArgument?: string;
   hostImport?: string;
   hostPrefix?: string;
@@ -71,6 +65,7 @@ function buildProgram(options: FixtureOptions): string {
     edgeHostArgs = DEFAULT_HOST_ARGS,
     soloHost = false,
     dropAppHost = false,
+    dropGatewayHost = false,
     hostFirstArgument = 'args',
     hostImport = HOST_IMPORT,
     hostPrefix = '',
@@ -89,6 +84,7 @@ function buildProgram(options: FixtureOptions): string {
     `${hostPrefix}export const db = new ${hostConstructor}(${hostFirstArgument}${hostArgs});`,
     soloHost ? '' : `export const edge = new Host(args${edgeHostArgs});`,
     soloHost || dropAppHost ? '' : `export const app = new Host(args${DEFAULT_HOST_ARGS});`,
+    soloHost || dropGatewayHost ? '' : `export const gw = new Host(args${DEFAULT_HOST_ARGS});`,
     extra,
   ].join('\n');
 }
@@ -205,6 +201,7 @@ const VIOLATION_ROWS: ViolationRow[] = [
   },
   { id: 'H6b-only-one-host', soloHost: true, code: 'host-count' },
   { id: 'H6e-app-host-missing', dropAppHost: true, code: 'host-count' },
+  { id: 'H6f-gateway-host-missing', dropGatewayHost: true, code: 'host-count' },
   {
     id: 'H6c-edge-host-ungated',
     edgeHostArgs: ', { transformations: [] }',

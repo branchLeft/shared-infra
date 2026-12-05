@@ -74,12 +74,8 @@ _IPV4_RE = re.compile(r"^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1
 
 
 def parse_diagnostic_sources(raw: str) -> tuple[str, ...]:
-    """The source addresses allowed to reach the JMAP path on the public
-    listener, from a comma-separated list of single IPv4 addresses. Empty
-    means the route is closed. Refuses anything else (a range, IPv6, an
-    unspecified or loopback address, more than MAX_DIAGNOSTIC_SOURCES) rather
-    than guess, because a malformed value would otherwise widen or silently
-    drop a live access-control rule."""
+    """Parses the diagnostic source IPv4 allow-list; refuses anything else.
+    See configure_stalwart.comments.md, block 1."""
     items = [item.strip() for item in raw.split(",") if item.strip()]
     if len(items) > MAX_DIAGNOSTIC_SOURCES or len(set(items)) != len(items):
         raise ValueError(f"{DIAGNOSTIC_SOURCES_ENV} takes 1 to {MAX_DIAGNOSTIC_SOURCES} distinct addresses")
@@ -139,12 +135,10 @@ _DAY_MS = 86400000  # Duration fields serialise as a u64 of milliseconds
 _MINUTE_MS = 60000
 _HOUR_MS = 3600000
 
-# The delivery schedule and virtual queue named "report". Stalwart's stock
-# schedule expression answers 'report' for DMARC, TLS and failure reports;
-# the shipped seed for that schedule is rejected by the server's own
-# validation, so it never exists. Values are the seed's own, with the one
-# rejected field (an empty notify list) replaced by the stock default.
-# Reasoning: see configure_stalwart.md, "Report delivery schedule".
+# Stalwart's shipped seed for the "report" schedule is rejected by the server's
+# validation, so it never exists. The values are the seed's, with its one
+# rejected field (an empty notify list) set to the stock default.
+# See configure_stalwart.md, "Report delivery schedule".
 REPORT_NAME = "report"
 REPORT_QUEUE_TARGET: dict[str, Any] = {
     "name": REPORT_NAME,
@@ -166,21 +160,15 @@ REPORT_SCHEDULE_TARGET: dict[str, Any] = {
     },
 }
 
-# Managed ban-rate policy on the Security singleton -- reasoning and full
-# posture: mail/RUNBOOK-mx1-provision.md's "Scan-ban" section. Every
-# *BanPeriod is set even when its rate is untouched, because unset means
-# the ban never expires.
-#
-# auth/abuse/loiter rates are deliberately left unmanaged here: their
-# shipped defaults aren't verifiable against the pinned schema, and writing
-# an unverified threshold onto a live ban control is the risk this removes.
+# Managed ban-rate policy on the Security singleton. Every *BanPeriod is set,
+# even when its rate is untouched, because unset means the ban never expires.
+# auth/abuse/loiter rates stay unmanaged: their defaults are unverifiable
+# against the pinned schema. See mail/RUNBOOK-mx1-provision.md, "Scan-ban".
 SECURITY_TARGET: dict[str, Any] = {
     "scanBanRate": None,
-    # scanBanPaths (below, unmanaged) is documented to ban on the first
-    # matching HTTP request; it's not established whether a null
-    # scanBanRate also suppresses that. Setting the period is correct
-    # under either reading and is what guarantees no ban from this
-    # category is ever permanent.
+    # scanBanPaths (unmanaged) bans on the first matching request; whether a
+    # null scanBanRate also suppresses that is unknown. The period is set under
+    # either reading, so no ban from this category is ever permanent.
     "scanBanPeriod": _DAY_MS,
     "authBanPeriod": _DAY_MS,
     "abuseBanPeriod": _DAY_MS,
@@ -200,19 +188,15 @@ ALLOWED_IPS: list[tuple[str, str]] = [
 
 
 def _field_diff(current: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
-    """Field-by-field diff of only the fields `target` cares about --
-    ignores every field the listener has that isn't part of the managed
-    spec (socketBacklog, maxConnections, etc. are Stalwart's own defaults
-    and none of this script's business).
+    """Field-by-field diff of only the managed listener fields.
+    See configure_stalwart.comments.md, block 2.
     """
     return {field: value for field, value in target.items() if current.get(field) != value}
 
 
 def plan_listener_changes(listeners: list[dict[str, Any]]) -> dict[str, Any]:
-    """Pure diff: given the live NetworkListener list, return the
-    x:NetworkListener/set arguments needed to reach the target state, or an
-    empty dict if nothing needs to change. No network I/O -- this is the
-    part covered by the unit tests.
+    """Pure diff: x:NetworkListener/set arguments to reach the target, or {}.
+    See configure_stalwart.comments.md, block 3.
     """
     by_name = {item["name"]: item for item in listeners}
     update: dict[str, dict[str, Any]] = {}
@@ -248,12 +232,8 @@ def plan_listener_changes(listeners: list[dict[str, Any]]) -> dict[str, Any]:
 def plan_http_change(
     http_singletons: list[dict[str, Any]], diagnostic_sources: tuple[str, ...] = ()
 ) -> dict[str, Any]:
-    """Pure diff: return the x:Http/set arguments needed so the Http
-    singleton carries this platform's endpoint policy, or an empty dict if
-    it already does. `allowedEndpoints` and `useXForwarded` are managed --
-    the second because the first matches on `remote_ip`, and a spoofable
-    client address makes the pin decorative. Rate limits and everything
-    else on the object are left as found.
+    """Pure diff: x:Http/set arguments for the managed endpoint policy, or {}.
+    See configure_stalwart.comments.md, block 4.
     """
     target = {
         "allowedEndpoints": build_http_endpoint_policy(diagnostic_sources),
@@ -270,10 +250,8 @@ def plan_http_change(
 
 
 def _prometheus_is_reconciled(current: Any) -> bool:
-    """Whether the live `prometheus` value already means "enabled, with our
-    username, authenticated".
-
-    Reasoning: see configure_stalwart.md, "Prometheus reconciliation".
+    """Whether the live `prometheus` value is already enabled, with our user and auth.
+    See configure_stalwart.comments.md, block 5.
     """
     if not isinstance(current, dict):
         return False
@@ -289,10 +267,8 @@ def _prometheus_is_reconciled(current: Any) -> bool:
 
 
 def plan_metrics_change(metrics_singletons: list[dict[str, Any]]) -> dict[str, Any]:
-    """Pure diff: return the x:Metrics/set arguments needed so the Metrics
-    singleton exports Prometheus with authentication, or an empty dict if it
-    already does. Only `prometheus` is managed -- `openTelemetry`,
-    `metrics` and `metricsPolicy` are left as found.
+    """Pure diff: x:Metrics/set arguments for authenticated Prometheus export, or {}.
+    See configure_stalwart.comments.md, block 6.
     """
     if not metrics_singletons:
         return {"create": {"singleton": {**METRICS_CREATE_DEFAULTS, **METRICS_TARGET}}}
@@ -304,10 +280,8 @@ def plan_metrics_change(metrics_singletons: list[dict[str, Any]]) -> dict[str, A
 
 
 def plan_acme_provider(providers: list[dict[str, Any]]) -> tuple[dict[str, Any], str | None]:
-    """Pure diff: return the x:AcmeProvider/set arguments needed so exactly
-    one provider matches ACME_PROVIDER_TARGET (matched by directory URL,
-    the closest thing this object type has to a natural key), plus the id
-    that provider will have (None if it still needs creating).
+    """Pure diff: x:AcmeProvider/set arguments for the managed provider.
+    See configure_stalwart.comments.md, block 7.
     """
     for provider in providers:
         if provider.get("directory") == ACME_DIRECTORY:
@@ -322,12 +296,8 @@ def plan_acme_provider(providers: list[dict[str, Any]]) -> tuple[dict[str, Any],
 def plan_domain_sans(
     domain: dict[str, Any], required_sans: set[str], acme_provider_id: str | None
 ) -> dict[str, Any] | None:
-    """Pure diff: return the x:Domain/set update needed so the domain's
-    certificate covers `required_sans` and uses `acme_provider_id`, or None
-    if it already does. `acme_provider_id` of None means the caller hasn't
-    resolved/created the managed provider yet (its own x:AcmeProvider/set
-    call hasn't run); the domain update is deferred to the next run rather
-    than pointed at a provider that doesn't exist.
+    """Pure diff: x:Domain/set update for the domain's certificate, or None.
+    See configure_stalwart.comments.md, block 8.
     """
     cert = domain.get("certificateManagement", {})
     if cert.get("@type") != "Automatic":
@@ -378,10 +348,8 @@ def plan_tracer_change(tracers: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def plan_security_change(current: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
-    """Pure diff: return the x:Security/set arguments needed so the ban-rate
-    singleton matches `target`, or an empty dict if it already does.
-
-    Reasoning: see configure_stalwart.md, "Security ban-rate diff".
+    """Pure diff: x:Security/set arguments for the ban-rate singleton, or {}.
+    See configure_stalwart.comments.md, block 9.
     """
     diff = _field_diff(current, target)
     if not diff:
@@ -392,12 +360,8 @@ def plan_security_change(current: dict[str, Any], target: dict[str, Any]) -> dic
 def plan_allowed_ips(
     current_entries: list[dict[str, Any]], target: list[tuple[str, str]]
 ) -> dict[str, Any]:
-    """Pure diff: return the x:AllowedIp/set `create` arguments for every
-    (address, reason) pair in `target` not already present, matched on
-    address alone. Additive only -- an entry this script doesn't know
-    about (e.g. one an operator added by hand during an incident) is never
-    destroyed, so a second run against the same live state creates
-    nothing further.
+    """Pure diff: x:AllowedIp/set `create` arguments for missing entries. Additive only.
+    See configure_stalwart.comments.md, block 10.
     """
     present = {entry["address"] for entry in current_entries}
     create = {
@@ -424,10 +388,8 @@ def plan_report_queue(queues: list[dict[str, Any]]) -> tuple[dict[str, Any], str
 
 
 def plan_report_schedule(schedules: list[dict[str, Any]], queue_id: str) -> dict[str, Any]:
-    """Pure diff: return the x:MtaDeliverySchedule/set arguments needed so a
-    schedule named "report" exists on `queue_id`, or an empty dict if one
-    does. Create-only: an existing schedule is never rewritten, so an
-    operator's tuning of it survives.
+    """Pure diff: x:MtaDeliverySchedule/set arguments for the report schedule, or {}.
+    See configure_stalwart.comments.md, block 11.
     """
     if _has_report_schedule(schedules):
         return {}
@@ -488,14 +450,8 @@ def _read_bootstrap_password() -> str:
 
 
 def _write_credentials_file(username: str, secret: str) -> None:
-    """Save the credentials at CREDENTIALS_PATH, never readable by anyone but the owner.
-
-    The text is written to a uniquely named sibling created with O_EXCL at mode 0600
-    and then moved over CREDENTIALS_PATH, so a re-run over an existing file replaces
-    it atomically and a leftover from an earlier crash can never block a later run.
-
-    Raises:
-        OSError: the temporary file could not be created, written or moved into place.
+    """Save the credentials at CREDENTIALS_PATH, readable only by the owner.
+    See configure_stalwart.comments.md, block 12.
     """
     directory = os.path.dirname(CREDENTIALS_PATH) or "."
     temporary_path = os.path.join(
@@ -520,12 +476,8 @@ def _write_credentials_file(username: str, secret: str) -> None:
 
 
 def _complete_bootstrap() -> tuple[str, str]:
-    """Finishes Stalwart's setup wizard with its own inferred defaults
-    (hostname/domain/storage -- all already correct from the
-    STALWART_HOSTNAME env var and the container's fresh volumes) and
-    returns the resulting permanent admin credential. Only runs once per
-    fresh deployment; a re-run against an already-bootstrapped server
-    never reaches this path.
+    """Finishes Stalwart's setup wizard and returns the permanent admin credential.
+    See configure_stalwart.comments.md, block 13.
     """
     temp_auth = ("admin", _read_bootstrap_password())
     result = _jmap_call(temp_auth, "x:Bootstrap/set", {"update": {"singleton": {}}})
@@ -676,13 +628,8 @@ def _reconcile_report_delivery(auth: tuple[str, str]) -> bool:
 def _wait_for_stalwart_ready(
     auth: tuple[str, str], timeout: float = 60.0, poll_interval: float = 2.0
 ) -> None:
-    """Polls the loopback admin API until it serves a real response, rather
-    than assuming a fixed delay is long enough. A restarting container can
-    accept a TCP connection and then reset or refuse it before the JMAP
-    stack itself is serving -- a socket accepting is not the same as the
-    service being ready, so only a parsed response to an authenticated call
-    counts; a connection error of any kind is treated as "not yet" and
-    retried, never as success.
+    """Polls the loopback admin API until it serves a real response.
+    See configure_stalwart.comments.md, block 14.
     """
     import time
 
@@ -756,11 +703,8 @@ NO_ANSWER_ERRORS = (
 
 
 def describe_failure(exc: Exception) -> str:
-    """One line for a failure of main(), by what it says about the server:
-    an HTTP error status (it answered), no answer at all (a restart is the
-    likely cause), or anything else an OSError can be (a local file or
-    binary, never blamed on the server). Never includes the request headers
-    or the response body.
+    """One line for a failure of main(), classified by what it says about the server.
+    See configure_stalwart.comments.md, block 15.
     """
     if isinstance(exc, urllib.error.HTTPError):
         line = (

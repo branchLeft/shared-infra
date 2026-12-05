@@ -1,10 +1,6 @@
 """Tests for the tool that carries a verified broker release into the broker_deploy role.
 
-A release is built in memory as a gzip tarball. The bad ones (a link, a device, a path that is not
-plain, a repeat, a missing entry point, a wrong digest) are each refused with their own reason
-code and write nothing. A good one is carried into a scratch copy of the role and then judged by
-the role's own pin check, run for real with ansible-playbook, so the tool and the role cannot
-drift apart. A missing ansible-playbook is a failure, not a skip.
+See test_carry_broker_release.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -67,7 +63,7 @@ def ansible_playbook() -> Path:
     """Return the ansible-playbook beside the interpreter that runs the tests.
 
     Raises:
-        AssertionError: the interpreter's environment has no ansible-playbook.
+        AssertionError: if the interpreter's environment has no ansible-playbook.
     """
     found = Path(sys.executable).parent / "ansible-playbook"
     if not found.exists():
@@ -501,8 +497,7 @@ class RoleAgrees(Lab):
     def play(self, directory: Path) -> Outcome:
         """Run the real pin check against the carried release with the written defaults.
 
-        The pin check runs inside a scratch role, because it can end the role (a role that
-        carries no release waits) and a play cannot run `end_role` outside one.
+        See test_carry_broker_release.comments.md, block 2.
         """
         roles = self.root / "roles"
         scratch_tasks = roles / "pin_probe" / "tasks"

@@ -5,16 +5,12 @@ import {
   EDGE_RULES,
   edgeRulesSshFrom,
   INTERNAL_RULES,
+  privateOnlyViolations,
   sshFromOneAddressViolations,
   sshRestrictedRules,
 } from './firewalls';
 
-/**
- * The control: SSH to a host that serves the web is accepted from one address
- * only. `sshFromOneAddressViolations` is the checking function, and the
- * "teeth" cases feed it a widened rule set and require a violation, so the red
- * is visible in CI without anyone editing the mechanism by hand.
- */
+/** See firewalls.test.comments.md, block 1. */
 
 const EDGE1_PUBLIC = '203.0.113.10';
 
@@ -144,5 +140,63 @@ describe('sshFromOneAddressViolations (teeth)', () => {
 
   it('reports the unmodified edge set, whose SSH is open to all', () => {
     expect(sshFromOneAddressViolations(EDGE_RULES, EDGE1_PUBLIC)).not.toEqual([]);
+  });
+});
+
+/** See firewalls.test.comments.md, block 2. */
+describe('privateOnlyViolations', () => {
+  const OFF = [{ ipv4Enabled: false, ipv6Enabled: false }];
+
+  it('passes the internal rule set on a host with no public interface and no primary IP', () => {
+    expect(privateOnlyViolations(INTERNAL_RULES, OFF, [])).toEqual([]);
+  });
+
+  it('is red for a service port allowed inbound, and green once it is removed', () => {
+    const opened = [
+      ...INTERNAL_RULES,
+      { direction: 'in', protocol: 'tcp', port: '8443', sourceIps: ANY } as Rule,
+    ];
+    expect(privateOnlyViolations(opened, OFF, [])).toEqual([
+      'tcp/8443 is allowed inbound: a private-only host publishes nothing',
+    ]);
+    expect(privateOnlyViolations(INTERNAL_RULES, OFF, [])).toEqual([]);
+  });
+
+  it('is red for a service port allowed from one address too: the host publishes nothing', () => {
+    const narrow = [
+      ...INTERNAL_RULES,
+      { direction: 'in', protocol: 'tcp', port: '8443', sourceIps: ['198.51.100.9/32'] } as Rule,
+    ];
+    expect(privateOnlyViolations(narrow, OFF, [])).not.toEqual([]);
+  });
+
+  it('is red for the edge rule set, which opens 80 and 443', () => {
+    expect(privateOnlyViolations(EDGE_RULES, OFF, [])).toHaveLength(2);
+  });
+
+  it('is red for an outbound rule, which would switch the host to default-deny egress', () => {
+    const out = [...INTERNAL_RULES, { direction: 'out', protocol: 'tcp', port: '443' } as Rule];
+    expect(privateOnlyViolations(out, OFF, [])).not.toEqual([]);
+  });
+
+  it('is red for a public IPv4 or IPv6 interface, each alone, and green when restored', () => {
+    expect(
+      privateOnlyViolations(INTERNAL_RULES, [{ ipv4Enabled: true, ipv6Enabled: false }], [])
+    ).toEqual(['the server has a public IPv4 interface']);
+    expect(
+      privateOnlyViolations(INTERNAL_RULES, [{ ipv4Enabled: false, ipv6Enabled: true }], [])
+    ).toEqual(['the server has a public IPv6 interface']);
+    expect(privateOnlyViolations(INTERNAL_RULES, OFF, [])).toEqual([]);
+  });
+
+  it('is red when the public-interface setting is missing, not merely when it is on', () => {
+    expect(privateOnlyViolations(INTERNAL_RULES, undefined, [])).not.toEqual([]);
+    expect(privateOnlyViolations(INTERNAL_RULES, [{}], [])).toHaveLength(2);
+  });
+
+  it('is red for a primary IP declared for the host', () => {
+    expect(privateOnlyViolations(INTERNAL_RULES, OFF, ['micros1-ipv4'])).toEqual([
+      'a primary IP is declared for the host: micros1-ipv4',
+    ]);
   });
 });

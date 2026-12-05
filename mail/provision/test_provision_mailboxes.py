@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for provision_mailboxes.py. Most of these cover the pure diff
-functions (no network access, no live server needed); a smaller set uses
-unittest.mock to exercise the credential resolve/persist ordering and
-main()'s orchestration against a fake JMAP layer -- see the module-level
-comment on ReconcileAccountsOrderingTests for why that split, not full
-parity with the pure-function coverage, was judged sufficient here.
+"""Unit tests for provision_mailboxes.py. See test_provision_mailboxes.comments.md, block 1.
 Run with: python3 -m unittest discover -s mail/provision -p 'test_*.py' -v
 """
 import io
@@ -79,11 +74,7 @@ class BuildAccountCreateArgsTests(unittest.TestCase):
         self.assertEqual(args["domainId"], "d1")
 
     def test_credentials_is_an_index_keyed_object_not_a_json_array(self):
-        # registry::types::list::List<T> (the schema type backing
-        # UserAccount.credentials) serializes as {"0": ..., "1": ...}, not
-        # a JSON array -- confirmed from Stalwart's own source. Getting
-        # this wrong is exactly the by-analogy mistake this story's brief
-        # warned against, so it's pinned here explicitly.
+        # Serialises as {"0": ...}, not a JSON array (Stalwart's registry List<T>).
         args = build_account_create_args("contact", "d1", "s3cr3t")
 
         self.assertIsInstance(args["credentials"], dict)
@@ -97,12 +88,7 @@ class BuildAccountCreateArgsTests(unittest.TestCase):
         self.assertEqual(len(args["credentials"]), 1)
 
     def test_no_roles_or_permissions_are_set(self):
-        # Deliberately absent, not just unset -- Stalwart's own
-        # UserAccount::default() already resolves to UserRoles::User and
-        # Permissions::Inherit (a plain, non-admin mailbox), confirmed from
-        # source. Setting them here would be redundant, and duplicating the
-        # default in two places is exactly the kind of drift this story's
-        # source-verification requirement exists to avoid.
+        # Left unset on purpose: Stalwart's UserAccount::default() is already a plain, non-admin user.
         args = build_account_create_args("contact", "d1", "s3cr3t")
 
         self.assertNotIn("roles", args)
@@ -132,12 +118,7 @@ class MissingMailboxesTests(unittest.TestCase):
         self.assertEqual(result, [m for m in MAILBOXES if m not in existing])
 
     def test_unrelated_existing_accounts_are_ignored(self):
-        # e.g. the Stalwart admin bootstrap account, or some other domain's
-        # mailbox that happens to share a local part -- the caller is
-        # expected to have already filtered `existing_names` to this
-        # domain, but this function shouldn't behave surprisingly either
-        # way since it only ever looks *up* names in the set, never treats
-        # its size as meaningful.
+        # Only membership is checked, so unrelated names (admin, other domains) are harmless.
         existing = {"rob", "admin", "postmaster"}
 
         result = missing_mailboxes(MAILBOXES, existing)
@@ -188,11 +169,7 @@ class PlanSieveActionTests(unittest.TestCase):
 
 
 class ResolveMailboxSecretTests(unittest.TestCase):
-    """The crux of the credential-loss-on-partial-failure fix: a secret
-    already on disk for a mailbox must be reused, never silently replaced
-    with a freshly generated one that wouldn't match what Stalwart may
-    already have been told (see _reconcile_accounts's docstring).
-    """
+    """A secret already on disk for a mailbox is reused, never regenerated (see _reconcile_accounts)."""
 
     def test_reuses_a_recorded_secret_instead_of_generating_a_new_one(self):
         recorded = {"contact": "already-on-disk-from-a-previous-attempt"}
@@ -258,21 +235,8 @@ class LoadRecordedSecretsTests(unittest.TestCase):
 
 
 class ReconcileAccountsOrderingTests(unittest.TestCase):
-    """_reconcile_accounts is the orchestration this round's review found a
-    real bug in (secret persisted after, not before, the network write that
-    uses it) -- these tests exercise it against a fake JMAP layer
-    (unittest.mock, no live call) to pin the fix: record-before-create, and
-    reuse-on-retry for a secret a previous partial run already recorded.
-
-    Deliberately not covered here or elsewhere: the raw HTTP/JMAP mechanics
-    in _request/_jmap_call/_upload_blob/_download_blob/_get_sieve_script.
-    That layer is a thin, mechanical wrapper around urllib (build a request,
-    add an auth header, parse JSON) with no branching logic of its own to
-    get wrong -- configure_stalwart.py's existing test suite draws the same
-    line (its _request/_jmap_call are equally untested), and this PR's own
-    live validation against mx1 already exercised every JMAP call this
-    script makes end to end. The risk this review surfaced was in the
-    orchestration logic around that layer, which is what these tests cover.
+    """Orchestration of _reconcile_accounts, tested against a fake JMAP layer.
+    See test_provision_mailboxes.comments.md, block 2.
     """
 
     ADMIN_AUTH = ("admin", "admin-secret-not-real")
@@ -464,12 +428,7 @@ class MainOrchestrationTests(unittest.TestCase):
 
 
 class OneRedirectPerScriptTests(unittest.TestCase):
-    """Stalwart caps an untrusted Sieve script at `maxRedirects` (default 1)
-    redirections per execution. A script with two `redirect` commands still
-    compiles, activates, and diffs clean on a re-run -- the second is dropped
-    at delivery, silently. Nothing else in this suite would notice, so the cap
-    is asserted where it is visible rather than trusted to a comment.
-    """
+    """Stalwart silently drops a second `redirect` in an untrusted Sieve script (maxRedirects 1), so assert the count here."""
 
     def test_the_rendered_script_carries_exactly_one_redirect(self):
         self.assertEqual(sieve_script_contents(FORWARD_TARGET).count("redirect"), 1)
@@ -477,14 +436,7 @@ class OneRedirectPerScriptTests(unittest.TestCase):
 
 class CredentialLabelUniquenessTests(unittest.TestCase):
     """Every wrapper's CREDENTIAL_LABEL must be distinct.
-
-    They share one flat `label:secret` file; `_load_recorded_secret` returns the
-    first line whose label matches and `_record_secret` appends unconditionally.
-    A duplicate label therefore mints a real app password, appends it, and from
-    then on returns *another service's* secret to both -- while every run
-    reports success and the new secret is unrecoverable. Copy-pasting a wrapper
-    is exactly how a new caller gets written, so this is checked rather than
-    left to review.
+    See test_provision_mailboxes.comments.md, block 3.
     """
 
     def _labels(self):
@@ -515,11 +467,8 @@ class CredentialLabelUniquenessTests(unittest.TestCase):
 
 
 class DmarcMailboxTests(unittest.TestCase):
-    """dmarc@branchleft.co.uk receives DMARC aggregate reports only. It is a
-    real mailbox and has no copy-forward to rob@ (the owner's ruling on
-    DMARC reports). The forward is decided by ROLE_ADDRESSES alone, so the
-    check is that main() reconciles a forwarding script for every role
-    address and for no other mailbox."""
+    """dmarc@ gets DMARC reports only, with no copy-forward to rob@ (owner ruling).
+    Forwarding follows ROLE_ADDRESSES alone, so main() reconciles role addresses and no others."""
 
     def test_main_reconciles_a_forwarding_script_for_role_addresses_only(self):
         sieve_locals = []
@@ -540,11 +489,7 @@ BLOG = "blog.branchleft.co.uk"
 
 
 class TargetedRunValidationTests(unittest.TestCase):
-    """`--domain D --only L`: the closed domain set and the strict local part
-    are the two controls that stop a mailbox being minted where nobody
-    listed. Each refusal below is a case the control must catch; the
-    sabotage proof for each is recorded in the PR.
-    """
+    """`--domain D --only L`: the closed domain set and strict local part stop a mailbox minted where nobody listed."""
 
     def test_neither_flag_is_the_default_run(self):
         self.assertIsNone(pm.validate_target(None, None))

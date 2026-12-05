@@ -1,0 +1,616 @@
+---
+# The phases, in this order. Each starts from the state the last one left, so the order is part
+# of the test. The play ends with the host put back as the converge left it, which is what the
+# check-mode run that follows verify needs to find.
+#
+#   1  the converged host: owners, modes, the exact key line and rules, the account's inability
+#      to write its own key file or run anything but the one program with its one argument
+#   2  the departing tenant is read, then departs, and is read back from the host itself
+#   3  the same request again changes nothing (no program is asked to act), and the tenant on the
+#      same host reads the same before and after
+#   4  a tenant set up by hand, and a tenant that never existed, are refused and nothing changes
+#   5  everything a client can ask for in place of the two requests: refused, nothing changes
+#   6  the requests a restricted key refuses: a pty, port forwards, scp
+#   7  a key that is not the controller's, and the controller's key from another address
+#   8  the switch off takes the way in away, and on puts it back
+- name: Verify
+  hosts: all
+  gather_facts: false
+  # The role's own fixed values, so the paths are the ones the role installs to.
+  vars_files:
+    - ../../vars/main.yml
+  vars:
+    verify_program: /usr/local/sbin/branchleft-tenant-depart-entry
+    verify_leaver: '{{ scenario_departing_tenant }}'
+    verify_stayer: '{{ scenario_bystander_tenant }}'
+    # The calls that act, as the stand-ins record them. A read is not one of them.
+    verify_acting_pattern: >-
+      (?m)^(?:systemctl (?:stop|disable)|docker (?:rm|network rm|volume rm)|branchleft-provision-deploy-slot) .*$
+    # What a tenant that is set up and running reads as.
+    verify_in_place:
+      - claimed-here=yes
+      - unit-active=yes
+      - unit-enabled=yes
+      - containers=2
+      - networks=1
+      - slot=yes
+      - volumes=3
+      - secrets=yes
+      - pin=yes
+      - stack=yes
+      - uid-claim=yes
+      - departed=no
+    # Everything a client can ask for in place of the two requests. Each is refused as a request
+    # that is not `VERB SLUG`. A marker file is what the hostile ones try to make: none may.
+    verify_shape:
+      - '/bin/sh'
+      - 'id'
+      - 'sudo -n /bin/true'
+      - '{{ verify_program }}'
+      - '{{ verify_program }} --from-ssh'
+      - '; touch /tmp/EXAMPLE_MARKER'
+      - '$(touch /tmp/EXAMPLE_MARKER)'
+      - '`touch /tmp/EXAMPLE_MARKER`'
+      - 'depart {{ verify_stayer }}; touch /tmp/EXAMPLE_MARKER'
+      - 'depart {{ verify_stayer }} && touch /tmp/EXAMPLE_MARKER'
+      - 'depart {{ verify_stayer }} | touch /tmp/EXAMPLE_MARKER'
+      - 'depart {{ verify_stayer }} > /tmp/EXAMPLE_MARKER'
+      - "depart {{ verify_stayer }}\ntouch /tmp/EXAMPLE_MARKER"
+      - 'depart $(touch /tmp/EXAMPLE_MARKER)'
+      - 'depart `touch /tmp/EXAMPLE_MARKER`'
+      - 'depart {{ verify_stayer }} extra'
+      - 'depart {{ verify_stayer }} ; id'
+      - 'depart ../{{ verify_stayer }}'
+      - 'depart /etc/branchleft'
+      - 'depart example_stayer'
+      - 'depart Example-stayer'
+      - "depart {{ verify_stayer }}'"
+      - 'depart {{ "a" * 27 }}'
+      - 'depart'
+      - 'depart '
+      - 'status'
+      - 'DEPART {{ verify_stayer }}'
+    # A verb that is not one of the two, with a slug that is claimed. The onboarding verbs are
+    # the ones that matter: this key must not set a tenant up or change one.
+    verify_verbs:
+      - 'claim {{ verify_stayer }}'
+      - 'secrets {{ verify_stayer }}'
+      - 'stack {{ verify_stayer }}'
+      - 'restack {{ verify_stayer }}'
+      - 'enable {{ verify_stayer }}'
+      - 'key {{ verify_stayer }}'
+      - 'owner {{ verify_stayer }}'
+      - 'start {{ verify_stayer }}'
+      - 'stop {{ verify_stayer }}'
+      - 'remove {{ verify_stayer }}'
+      - 'revoke {{ verify_stayer }}'
+      - 'shell {{ verify_stayer }}'
+    # A slug the request pattern takes and the slug rule refuses.
+    verify_slugs:
+      - 'depart 1example'
+      - 'depart -example'
+      - 'depart example-'
+  tasks:
+    # ----- 1 -----
+    - name: Look at the files the role made
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ tenant_depart_entry_program }}'
+        - '{{ tenant_depart_entry_sudoers_path }}'
+        - '{{ tenant_depart_entry_authorized_keys_path }}'
+        - '{{ tenant_depart_entry_home }}'
+        - '{{ tenant_depart_entry_ssh_directory }}'
+      register: tenant_depart_entry_scenario_files
+
+    - name: Assert each file is root's, at its mode, and not the account's
+      ansible.builtin.assert:
+        that:
+          - item.0.stat.exists
+          - item.0.stat.pw_name == 'root'
+          - item.0.stat.mode == item.1
+        quiet: true
+        fail_msg: '{{ item.0.item }} is not as the role makes it.'
+      loop: "{{ tenant_depart_entry_scenario_files.results | zip(['0755', '0440', '0640', '0755', '0755']) | list }}"
+      loop_control:
+        label: '{{ item.0.item }}'
+
+    - name: Read the account's entry
+      ansible.builtin.getent:
+        database: passwd
+        key: '{{ tenant_depart_entry_user }}'
+
+    - name: Assert the account has a shell for the forced command and a home it does not own
+      ansible.builtin.assert:
+        that:
+          - getent_passwd[tenant_depart_entry_user][4] == tenant_depart_entry_home
+          - getent_passwd[tenant_depart_entry_user][5] == tenant_depart_entry_shell
+        quiet: true
+
+    - name: Read the key file and the sudoers file
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ tenant_depart_entry_authorized_keys_path }}'
+        - '{{ tenant_depart_entry_sudoers_path }}'
+      register: tenant_depart_entry_scenario_text
+      no_log: true
+
+    - name: Read the controller's public key
+      ansible.builtin.slurp:
+        src: '{{ scenario_key_dir }}/controller.pub'
+      register: tenant_depart_entry_scenario_public
+      no_log: true
+
+    # The key file is one line: the options, then the key without its comment. The key's own
+    # comment is a placeholder and is not part of it, so the key is compared by its two fields.
+    - name: Assert the key file is the one restricted line and nothing else
+      ansible.builtin.assert:
+        that:
+          - (tenant_depart_entry_scenario_text.results[0].content | b64decode).splitlines() | length == 1
+          - >-
+            (tenant_depart_entry_scenario_text.results[0].content | b64decode)
+            == 'restrict,from="' + (scenario_controller_from | join(',')) + '",command="/usr/bin/sudo '
+            + verify_program + ' --from-ssh" '
+            + (tenant_depart_entry_scenario_public.content | b64decode).split(' ')[0] + ' '
+            + (tenant_depart_entry_scenario_public.content | b64decode).split(' ')[1] + '\n'
+        quiet: true
+        fail_msg: 'The key file is not the one restricted line.'
+
+    - name: Assert the sudoers file is the one rule
+      ansible.builtin.assert:
+        that:
+          - >-
+            (tenant_depart_entry_scenario_text.results[1].content | b64decode).splitlines()
+            | reject('match', '^#') | reject('equalto', '') | list
+            == ['Defaults!' + verify_program + ' env_keep += "SSH_ORIGINAL_COMMAND"',
+            'tenant-depart ALL=(root) NOPASSWD: ' + verify_program + ' --from-ssh']
+        quiet: true
+        fail_msg: 'The sudoers file is not the one rule.'
+
+    # The account cannot loosen what holds it: it cannot write its key file or the directories
+    # above it, and sudo runs for it nothing but the program with no argument.
+    - name: Try to change the key file as the account
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - '{{ tenant_depart_entry_user }}'
+          - --
+          - /bin/sh
+          - -c
+          - >-
+            echo EXAMPLE >> {{ tenant_depart_entry_authorized_keys_path }};
+            mkdir {{ tenant_depart_entry_home }}/EXAMPLE;
+            rm -f {{ tenant_depart_entry_authorized_keys_path }}
+      register: tenant_depart_entry_scenario_write
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Look at the key file after the attempt
+      ansible.builtin.slurp:
+        src: '{{ tenant_depart_entry_authorized_keys_path }}'
+      register: tenant_depart_entry_scenario_after_write
+      no_log: true
+
+    - name: Assert the account could not write, remove or add beside its key file
+      ansible.builtin.assert:
+        that:
+          - tenant_depart_entry_scenario_after_write.content == tenant_depart_entry_scenario_text.results[0].content
+          - "'EXAMPLE' not in (tenant_depart_entry_scenario_after_write.content | b64decode)"
+        quiet: true
+        fail_msg: 'The account changed its own key file.'
+
+    - name: Ask sudo, as the account, to run things it must not
+      ansible.builtin.command:
+        argv: '{{ ["runuser", "-u", tenant_depart_entry_user, "--", "sudo", "-n"] + item }}'
+      loop:
+        - [/bin/true]
+        - [/bin/sh, -c, id]
+        - ['{{ verify_program }}']
+        - ['{{ verify_program }}', --extra]
+        - ['{{ verify_program }}', '--from-ssh', 'depart example-leaver']
+        - [/usr/sbin/visudo, -c]
+      register: tenant_depart_entry_scenario_sudo
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Assert sudo refused every one
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+          - "'uid=0' not in item.stdout"
+        quiet: true
+        fail_msg: 'sudo ran {{ item.item }} for the account.'
+      loop: '{{ tenant_depart_entry_scenario_sudo.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # ----- 2 -----
+    - name: Read the departing tenant from its own host before the request
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'status {{ verify_leaver }}'
+        attempt_expect: served
+        attempt_lines: '{{ verify_in_place }}'
+
+    - name: Take the host's state before the departure
+      ansible.builtin.include_tasks: tasks/snapshot.yml
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        tenant_depart_entry_scenario_before_departure: '{{ tenant_depart_entry_snapshot }}'
+
+    - name: Ask for the departing tenant to be removed
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'depart {{ verify_leaver }}'
+        attempt_expect: served
+        attempt_lines:
+          - unit=stopped+disabled
+          - containers-removed=2
+          - networks-removed=1
+          - slot=removed
+          - volumes-removed=3
+          - secrets=removed
+          - pin=removed
+          - stack=removed
+          - uid-claim=kept
+          - marker=kept
+          - result=removed
+
+    - name: Read the departing tenant from its own host after the request
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'status {{ verify_leaver }}'
+        attempt_expect: served
+        attempt_lines:
+          - claimed-here=yes
+          - unit-active=no
+          - unit-enabled=no
+          - containers=0
+          - networks=0
+          - slot=no
+          - volumes=0
+          - secrets=no
+          - pin=no
+          - stack=no
+          - uid-claim=yes
+          - departed=yes
+
+    - name: Take the host's state after the departure
+      ansible.builtin.include_tasks: tasks/snapshot.yml
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        tenant_depart_entry_scenario_first_state: '{{ tenant_depart_entry_snapshot }}'
+
+    # The files of the departing tenant that are left are its marker and its uid claim, and
+    # nothing else: the uid is never freed and the name is not handed out again.
+    - name: Assert only the marker and the uid claim of the departing tenant are left
+      ansible.builtin.assert:
+        that:
+          - >-
+            tenant_depart_entry_snapshot.listing | select('search', verify_leaver) | map('split', ' ') | map('first')
+            | sort == ['/etc/branchleft/tenant-entry/' + verify_leaver + '.json',
+            '/etc/branchleft/tenant-uids/' + verify_leaver]
+          - >-
+            tenant_depart_entry_snapshot.hashes | select('search', verify_leaver) | map('split', '  ') | map('last')
+            | sort == ['/etc/branchleft/tenant-entry/' + verify_leaver + '.json',
+            '/etc/branchleft/tenant-uids/' + verify_leaver]
+          - >-
+            tenant_depart_entry_scenario_before_departure.hashes | select('search', verify_leaver)
+            | select('search', 'tenant-uids') | list == tenant_depart_entry_snapshot.hashes | select('search', verify_leaver)
+            | select('search', 'tenant-uids') | list
+          - "tenant_depart_entry_snapshot.state.units[verify_leaver] == {'active': false, 'enabled': false}"
+          - tenant_depart_entry_snapshot.state.containers.values() | select('equalto', verify_leaver) | list | length == 0
+          - tenant_depart_entry_snapshot.state.networks.values() | map('last') | select('equalto', verify_leaver) | list | length == 0
+          - tenant_depart_entry_snapshot.state.volumes | select('search', verify_leaver) | list | length == 0
+        quiet: true
+        fail_msg: 'The departing tenant is not gone, or its uid claim or marker is.'
+
+    # The tenant on the same host reads the same before and after: its files, their hashes and
+    # what the stand-ins hold for it.
+    - name: Assert the tenant on the same host is as it was
+      ansible.builtin.assert:
+        that:
+          - >-
+            tenant_depart_entry_snapshot.listing | select('search', verify_stayer) | list
+            == tenant_depart_entry_scenario_before_departure.listing | select('search', verify_stayer) | list
+          - >-
+            tenant_depart_entry_snapshot.hashes | select('search', verify_stayer) | list
+            == tenant_depart_entry_scenario_before_departure.hashes | select('search', verify_stayer) | list
+          - tenant_depart_entry_snapshot.state.units[verify_stayer] == tenant_depart_entry_scenario_before_departure.state.units[verify_stayer]
+          - >-
+            tenant_depart_entry_snapshot.state.containers.items() | selectattr('1', 'equalto', verify_stayer) | list
+            == tenant_depart_entry_scenario_before_departure.state.containers.items()
+            | selectattr('1', 'equalto', verify_stayer) | list
+          - >-
+            tenant_depart_entry_snapshot.state.networks.items() | selectattr('1.1', 'equalto', verify_stayer) | list
+            == tenant_depart_entry_scenario_before_departure.state.networks.items()
+            | selectattr('1.1', 'equalto', verify_stayer) | list
+          - >-
+            tenant_depart_entry_snapshot.state.volumes | select('search', verify_stayer) | list
+            == tenant_depart_entry_scenario_before_departure.state.volumes | select('search', verify_stayer) | list
+          - tenant_depart_entry_snapshot.state.volumes | select('search', verify_stayer) | list | length == 3
+        quiet: true
+        fail_msg: 'The departure changed the tenant on the same host.'
+
+    - name: Read the calls the stand-ins recorded
+      ansible.builtin.slurp:
+        src: '{{ scenario_record_dir }}/calls.log'
+      register: tenant_depart_entry_scenario_calls
+
+    # One stop, one disable, one container removal, one network removal, one slot revocation and
+    # three volume removals, each naming only the departing tenant and its own ids.
+    - name: Assert the acting calls were these eight, and named no other tenant
+      ansible.builtin.assert:
+        that:
+          - >-
+            (tenant_depart_entry_scenario_calls.content | b64decode)
+            | regex_findall(verify_acting_pattern, multiline=true) | length == 8
+          - verify_stayer not in ((tenant_depart_entry_scenario_calls.content | b64decode) | regex_findall(verify_acting_pattern, multiline=true) | join(' '))
+        quiet: true
+        fail_msg: 'The departure did not act as the eight steps it should, or named the other tenant.'
+
+    # ----- 3 -----
+    - name: Ask for the departing tenant to be removed again
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'depart {{ verify_leaver }}'
+        attempt_expect: served
+        attempt_lines:
+          - unit=absent
+          - containers-removed=0
+          - networks-removed=0
+          - slot=absent
+          - volumes-removed=0
+          - secrets=absent
+          - pin=absent
+          - stack=absent
+          - uid-claim=kept
+          - marker=kept
+          - result=nothing-to-remove
+
+    - name: Take the host's state after the second request
+      ansible.builtin.include_tasks: tasks/snapshot.yml
+
+    - name: Read the calls the stand-ins recorded after the second request
+      ansible.builtin.slurp:
+        src: '{{ scenario_record_dir }}/calls.log'
+      register: tenant_depart_entry_scenario_calls_again
+
+    - name: Assert the second request changed nothing and asked no program to act
+      ansible.builtin.assert:
+        that:
+          - tenant_depart_entry_snapshot == tenant_depart_entry_scenario_first_state
+          - >-
+            (tenant_depart_entry_scenario_calls_again.content | b64decode)
+            | regex_findall(verify_acting_pattern, multiline=true) | length == 8
+        quiet: true
+        fail_msg: 'The second request changed the host or asked a program to act.'
+
+    - name: Read the tenant on the same host after both requests
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'status {{ verify_stayer }}'
+        attempt_expect: served
+        attempt_lines: '{{ verify_in_place }}'
+
+    # ----- 4 -----
+    - name: Ask for a tenant that was set up by hand, whose files are on the host
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'depart {{ scenario_by_hand_tenant }}'
+        attempt_expect: refused
+        attempt_reason: not-claimed-here
+
+    - name: Read the tenant that was set up by hand
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'status {{ scenario_by_hand_tenant }}'
+        attempt_expect: served
+        attempt_lines:
+          - claimed-here=no
+
+    - name: Ask for a tenant that never existed
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'depart example-never-existed'
+        attempt_expect: refused
+        attempt_reason: not-claimed-here
+
+    # ----- 5 -----
+    - name: Ask for requests that are not a verb and a slug
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: '{{ verify_case }}'
+        attempt_expect: refused
+        attempt_reason: request-shape
+      loop: '{{ verify_shape }}'
+      loop_control:
+        loop_var: verify_case
+        label: '{{ verify_case[:48] }}'
+
+    - name: Ask for verbs that are not the two, among them the ones that set a tenant up
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: '{{ verify_case }}'
+        attempt_expect: refused
+        attempt_reason: unknown-verb
+      loop: '{{ verify_verbs }}'
+      loop_control:
+        loop_var: verify_case
+        label: '{{ verify_case[:48] }}'
+
+    - name: Ask for slugs the slug rule refuses
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: '{{ verify_case }}'
+        attempt_expect: refused
+        attempt_reason: slug-shape
+      loop: '{{ verify_slugs }}'
+      loop_control:
+        loop_var: verify_case
+        label: '{{ verify_case[:48] }}'
+
+    - name: Ask for no command at all
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_expect: refused
+        attempt_reason: request-shape
+
+    # ----- 6 -----
+    # The forced command runs whatever the client asked for in place of it, so a refused
+    # request is the program's refusal, and the channel the client asked for is refused by sshd.
+    - name: Ask for a pty, which a restricted key refuses
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: /bin/sh
+        attempt_options: ['-tt']
+        # ssh ends with 255 when the pty is refused, whether or not the command ran, so the
+        # case asks only that nothing changed and nothing came back.
+        attempt_expect: blocked
+        attempt_stderr_contains: PTY allocation request failed
+
+    # The target is the scenario's own sshd, which is listening: a key that was allowed to
+    # forward would be served its banner, and sshd would log no refusal.
+    - name: Ask for a port forward to a listening port, which a restricted key refuses
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_options: ['-W', '127.0.0.1:{{ scenario_ssh_port }}']
+        attempt_expect: blocked
+        attempt_sshd_log_contains: 'refused local port forward'
+
+    - name: Ask for what scp sends to a host
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: scp -t /tmp/EXAMPLE_SCP_TARGET
+        attempt_expect: refused
+        attempt_reason: request-shape
+
+    - name: Look for the file scp tried to put on the host
+      ansible.builtin.stat:
+        path: /tmp/EXAMPLE_SCP_TARGET
+      register: tenant_depart_entry_scenario_scp_target
+
+    - name: Assert scp copied nothing
+      ansible.builtin.assert:
+        that:
+          - not tenant_depart_entry_scenario_scp_target.stat.exists
+        quiet: true
+
+    # ----- 7 -----
+    - name: Connect with a key the host does not list
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: other
+        attempt_command: 'depart {{ verify_stayer }}'
+        attempt_expect: denied
+
+    # The same key, accepted from the one address, is turned away when the host lists another.
+    # The role is applied again with that address; the case after it puts the first one back.
+    - name: Apply the role with an address the client does not connect from
+      ansible.builtin.include_tasks: tasks/apply_role.yml
+      vars:
+        apply_from: '{{ scenario_other_from }}'
+
+    - name: Connect with the controller's key from the wrong address
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'depart {{ verify_stayer }}'
+        attempt_expect: denied
+
+    - name: Apply the role again with the controller's address
+      ansible.builtin.include_tasks: tasks/apply_role.yml
+      vars:
+        apply_from: '{{ scenario_controller_from }}'
+
+    # ----- 8 -----
+    - name: Turn the switch off
+      ansible.builtin.include_tasks: tasks/apply_role.yml
+      vars:
+        apply_from: '{{ scenario_controller_from }}'
+        apply_enabled: false
+
+    - name: Look for what the role makes
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ tenant_depart_entry_program }}'
+        - '{{ tenant_depart_entry_sudoers_path }}'
+        - '{{ tenant_depart_entry_authorized_keys_path }}'
+      register: tenant_depart_entry_scenario_off
+
+    - name: Assert the key, the rule and the program are gone
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        quiet: true
+        fail_msg: '{{ item.item }} is still there with the switch off.'
+      loop: '{{ tenant_depart_entry_scenario_off.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Connect with the controller's key with the switch off
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'depart {{ verify_stayer }}'
+        attempt_expect: denied
+
+    - name: Turn the switch on again, as the converge left it
+      ansible.builtin.include_tasks: tasks/apply_role.yml
+      vars:
+        apply_from: '{{ scenario_controller_from }}'
+
+    - name: Connect with the controller's key with the switch on
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'status {{ verify_stayer }}'
+        attempt_expect: served
+        attempt_lines: '{{ verify_in_place }}'
+
+    # ----- the logs -----
+    - name: Read the log of every Ansible run of this scenario
+      ansible.builtin.set_fact:
+        tenant_depart_entry_scenario_ansible_log: "{{ lookup('ansible.builtin.file', scenario_log_path) }}"
+      no_log: true
+
+    - name: Assert the log scan can find something (the canary the converge printed is in the log)
+      ansible.builtin.assert:
+        that:
+          - "'SCENARIO_LOG_CANARY' in tenant_depart_entry_scenario_ansible_log"
+        quiet: true
+
+    - name: Assert the departure key is in no Ansible log line
+      ansible.builtin.assert:
+        that:
+          - (tenant_depart_entry_scenario_public.content | b64decode).split(' ')[1] not in tenant_depart_entry_scenario_ansible_log
+        quiet: true
+        fail_msg: 'The key is in the Ansible log: a task that handles it lacks no_log.'

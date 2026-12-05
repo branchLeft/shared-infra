@@ -1,19 +1,6 @@
 """Check demo1's vendored files are the bytes ghost-platform has at the pinned commit.
 
-demo1_build and demo1_egress_spool carry copies of ghost-platform files under
-files/ghost-platform, at the paths they have upstream, and pin each copy's sha256 in this
-repository. The role holds a file to its pin on the host, and test_demo1_no_github_fetch holds the
-file list to the pins, but a file and its pin changed together pass both. This check closes that:
-it reads each role's `<role>_source_sha`, fetches that commit of branchLeft/ghost-platform, and
-fails, naming the file, when any vendored file differs from the same path at that commit by even
-one byte, or when the commit has no such file.
-
-The bytes are read with `git cat-file blob`, so no checkout filter (line endings, attributes)
-can make a changed file look the same. A role with no vendored file fails too: a check that
-compares nothing passes everything.
-
-The fetch is the runner's, over HTTPS, of one public commit and no credential; demo1's own
-allowlist is untouched. `--upstream ROLE=DIR` reads the commit from a local clone instead.
+See check_vendored_ghost_platform.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -32,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 ROLES_DIR = Path("ansible/roles")
 VENDORED = Path("files/ghost-platform")
 # The roles that carry upstream files. The pin of each is `<role>_source_sha` in its defaults.
-ROLES = ("demo1_build", "demo1_egress_spool")
+ROLES = ("demo1_build", "demo1_egress_spool", "health_collector_host")
 UPSTREAM_URL = "https://github.com/branchLeft/ghost-platform.git"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 GIT_TIMEOUT_SECONDS = 120
@@ -43,16 +30,17 @@ class VendoredCheckError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
+    """Stop the check with a message. See check_vendored_ghost_platform.comments.md, block 2.
 
     Raises:
-        VendoredCheckError: always, carrying the message.
-    """
+        VendoredCheckError: always, carrying the message."""
     raise VendoredCheckError(message)
 
 
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
     """Run git in ``repo`` and return the completed process, whatever its status.
+
+    See check_vendored_ghost_platform.comments.md, block 3.
 
     Raises:
         VendoredCheckError: git cannot be run or does not finish.
@@ -75,6 +63,8 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 def read_pin(role_dir: Path, role: str) -> str:
     """Return the commit ``<role>_source_sha`` names in the role's defaults.
+
+    See check_vendored_ghost_platform.comments.md, block 4.
 
     Raises:
         VendoredCheckError: the defaults are missing or do not hold exactly one 40-hex pin.
@@ -126,6 +116,8 @@ def compare_role(role_dir: Path, role: str, repo: Path) -> list[str]:
 def fetch_commit(sha: str, url: str, into: Path) -> Path:
     """Fetch the one commit ``sha`` from ``url`` into a new repository in ``into`` and return it.
 
+    See check_vendored_ghost_platform.comments.md, block 5.
+
     Raises:
         VendoredCheckError: the commit cannot be fetched.
     """
@@ -155,11 +147,10 @@ def run_checks(root: Path, upstream: dict[str, Path], url: str) -> list[str]:
 
 
 def parse_upstream(values: Sequence[str]) -> dict[str, Path]:
-    """Parse ``ROLE=DIR`` arguments.
+    """Parse ``ROLE=DIR`` arguments. See check_vendored_ghost_platform.comments.md, block 6.
 
     Raises:
-        VendoredCheckError: an argument is not ROLE=DIR for one of the two roles.
-    """
+        VendoredCheckError: an argument is not ROLE=DIR for one of the two roles."""
     parsed: dict[str, Path] = {}
     for value in values:
         role, _, directory = value.partition("=")

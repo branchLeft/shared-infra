@@ -1,14 +1,6 @@
 """Check that the deploy_tooling role is the single owner of the programs it installs.
 
-The programs each have one home in `hetzner/provision/` and one installing role. Another role
-is a second writer of the same host files if it links to or copies a program, reads one from its
-home (by path, file name or variable), or names a path this role installs under any key, in a
-free-form string, a shell string or an argument list. A playbook is read as a role's code is.
-A command that only runs the wrapper is not a write and is not found. The README's named
-limits say what these checks cannot see. One role is allowed for now, and only for the policy
-program and its unit: it is retired by its own follow-up after this role has run on the host.
-demo1_build is allowed to read and name the compose template unit, and nothing else of the
-owner's, as ALLOWED_SECOND_OWNER_PROGRAMS says; it is still refused a copy or a link of it.
+See test_deploy_tooling_single_owner.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -36,7 +28,6 @@ ALLOWED_SECOND_OWNERS: dict[str, frozenset[str]] = {
 # which no second role may name, so demo1_build is exempt by program and not by that group.
 # The exemption is for reads and names of the file only. A byte copy or a link of it in
 # demo1_build is still refused, so the role must read the template from hetzner/provision.
-# Ruled 4 Nov on ws#2364 (comment 6630331961): scoped exemption for demo1, role keeps no copy.
 ALLOWED_SECOND_OWNER_PROGRAMS: dict[str, frozenset[str]] = {
     "demo1_build": frozenset({"branchleft-compose@.service"}),
 }
@@ -59,7 +50,6 @@ _PATH_WORD = re.compile(r"[\w.@%+~-]*(?:/[\w.@%+~-]*)+")
 
 def _pieces(node: object, key: str = "") -> Iterator[tuple[str, str, tuple[str, ...] | None]]:
     """Yield every (key, text, argument list) of a loaded YAML document, however deep.
-
     An argument list under `argv` is one piece, its words joined by spaces, with the words
     beside it, so that a command is read as a command and not as separate strings.
     """
@@ -121,9 +111,7 @@ def _shared_variables(ansible: Path) -> dict[str, object]:
 def _variables(role: Path, shared: dict[str, object]) -> dict[str, object]:
     """Return the variables a role's code can see, as far as they load: shared, then its own.
 
-    Every YAML file under the role's `defaults/` and `vars/` is read, at any depth, not only
-    `main.yml`: a file there is loaded by `include_vars` or `vars_files`, so a path set in
-    `vars/other.yml` is as much the role's as one in `vars/main.yml`.
+    See test_deploy_tooling_single_owner.comments.md, block 2.
     """
     merged = dict(shared)
     for directory in ("defaults", "vars"):
@@ -146,7 +134,6 @@ def _code_files(role: Path) -> Iterator[Path]:
 
 def _names_a_program(text: str, programs: Iterable[str]) -> str | None:
     """Return the program a string is, or a path into its home names; None for any other string.
-
     A path the program is installed at is not one: two units are installed under the file
     name they are read by, and a path is the other rule's to find.
     """
@@ -174,10 +161,7 @@ def _tidy(match: re.Match[str]) -> str:
 def _normalised(text: str) -> str:
     """Return ``text`` with every path-shaped word written in its one normal spelling.
 
-    `/usr/local//sbin/x` and `/usr/local/./sbin/x` name the same file as `/usr/local/sbin/x`,
-    so a path is compared only after `posixpath.normpath`. A word is a run of characters a path
-    is made of that holds a slash, wherever it sits in the string (a `dest=...` or a shell
-    string included).
+    See test_deploy_tooling_single_owner.comments.md, block 3.
     """
     return _PATH_WORD.sub(_tidy, text)
 
@@ -185,10 +169,7 @@ def _normalised(text: str) -> str:
 def _mentions(key: str, text: str, path: str) -> bool:
     """Say whether a string names an install path.
 
-    The value of a `name` key is a task's label unless it is the path alone (the file module
-    takes `name` for `path`). Anywhere else the path is looked for inside the string, so a
-    free-form `dest=...`, a shell string and an argument all count, and a longer name that only
-    begins with the path does not.
+    See test_deploy_tooling_single_owner.comments.md, block 4.
     """
     if key == "name":
         return text == path
@@ -207,7 +188,6 @@ def _after_sudo(words: Sequence[str]) -> Sequence[str]:
 
 def _runs(key: str, text: str, argv: tuple[str, ...] | None, path: str) -> bool:
     """Say whether a command key only runs the program at ``path`` (a read, not a write).
-
     A command string is a run only when it has no shell syntax and the program is its first
     word (after sudo): any other place the path appears in it is not.
     """
@@ -233,7 +213,6 @@ def reference_problems(
     exempt_programs: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Return each place code reads a program from its home or names a path this role installs.
-
     Raises nothing: a file that is not YAML is a problem returned, not an error, because what
     it installs is then unknown.
     """

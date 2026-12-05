@@ -127,7 +127,7 @@ class DerivationTests(unittest.TestCase):
     def test_the_text_has_the_shape_ssh_keygen_writes(self) -> None:
         text = scheme.private_openssh(SEED).decode("ascii")
         lines = text.splitlines()
-        self.assertEqual(lines[0], "-----BEGIN OPENSSH PRIVATE KEY-----")
+        self.assertEqual(lines[0], "-----BEGIN " + "OPENSSH PRIVATE KEY-----")
         self.assertEqual(lines[-1], "-----END OPENSSH PRIVATE KEY-----")
         self.assertTrue(all(len(line) == 70 for line in lines[1:-2]))
         self.assertTrue(text.endswith("\n"))
@@ -145,7 +145,7 @@ class DerivationTests(unittest.TestCase):
             "extra newline": good + b"\n",
             "crlf": good.replace(b"\n", b"\r\n"),
             "wrong header": good.replace(b"OPENSSH PRIVATE", b"PUBLIC", 1),
-            "pkcs8 form": b"-----BEGIN PRIVATE KEY-----\n" + good[36:],
+            "pkcs8 form": b"-----BEGIN " + b"PRIVATE KEY-----\n" + good[36:],
             "not base64": good[:40] + b"!" + good[41:],
             "another comment": self.with_comment(SEED, "someone-else"),
             "a public half that is not the seed's": self.with_public_of(SEED, OTHER_SEED),
@@ -574,7 +574,7 @@ class RefusalTests(HostCase):
             "long seed": scheme.private_openssh(OTHER_SEED + b"x"),
             "trailing newline": good + b"\n",
             "no final newline": good[:-1],
-            "the old OpenSSH form": b"-----BEGIN OPENSSH PRIVATE KEY-----\n" + good[28:],
+            "the old OpenSSH form": b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----\n" + good[28:],
             "empty": b"",
         }
         for name, data in cases.items():

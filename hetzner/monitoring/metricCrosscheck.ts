@@ -1,14 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-/**
- * Cross-checks the metric names an alert rule expression queries against
- * the metric names a collector this repo owns actually emits -- catching
- * a rule and its collector each internally consistent yet disagreeing on
- * a name, a failure otherwise silent in production (a broken selector
- * returns no results, which reads exactly like "nothing is wrong").
- * See metricCrosscheck.md for the full design and disclosed limitations.
- */
+/** See metricCrosscheck.comments.md, block 1. */
 
 export interface NamedSeries {
   name: string;
@@ -21,11 +14,7 @@ export interface NamedSeries {
  * `extractQueriedMetrics` -- because they are always call syntax. */
 const PROMQL_BARE_KEYWORDS = new Set(['and', 'or', 'unless', 'bool', 'offset']);
 
-/** Vector-matching modifiers whose parenthesised argument names labels, not
- * a metric or a value -- `on(ip)`, `by(job)`, `without(instance)`,
- * `ignoring(x)`, `group_left(x)`, `group_right(x)`. The whole span is
- * stripped before metric-name extraction so its arguments are never misread
- * as bare metric names. */
+/** See metricCrosscheck.comments.md, block 2. */
 const VECTOR_MATCH_MODIFIER = /\b(?:on|ignoring|by|without|group_left|group_right)\s*\([^)]*\)/g;
 
 function stripExprNoise(expr: string): string {
@@ -36,11 +25,7 @@ function stripExprNoise(expr: string): string {
     .replace(VECTOR_MATCH_MODIFIER, ' ');
 }
 
-/**
- * Parses one PromQL expression into the set of metric names it queries and,
- * per name, the label keys a selector constrained it by. A name with no
- * `{...}` of its own still appears, with an empty label-key set.
- */
+/** See metricCrosscheck.comments.md, block 3. */
 export function extractQueriedMetrics(expr: string): NamedSeries[] {
   let text = stripExprNoise(expr);
   const byName = new Map<string, Set<string>>();
@@ -75,16 +60,7 @@ export function extractQueriedMetrics(expr: string): NamedSeries[] {
   return [...byName.entries()].map(([name, labelKeys]) => ({ name, labelKeys }));
 }
 
-/**
- * Extracts every `expr:` value from a rendered alert-rules YAML document
- * (i.e. `renderAlertRules()`'s own output), including a folded (`>-`) or
- * literal (`|-`) block scalar spanning several lines. A small hand-rolled
- * reader rather than a YAML library: this project has never taken a YAML
- * dependency, and the shape read here is exactly the shape `renderAlertRules`
- * itself produces -- the same discipline `render.test.ts` already relies on
- * by comparing that function's output to a committed file with no parser in
- * between.
- */
+/** See metricCrosscheck.comments.md, block 4. */
 export function extractExprValues(rulesYamlText: string): string[] {
   const lines = rulesYamlText.split('\n');
   const exprs: string[] = [];
@@ -134,19 +110,10 @@ export function extractAllQueriedMetrics(rulesYamlText: string): Map<string, Set
 // one quote character ahead of the `#` a real Prometheus scrape would see.
 const TYPE_DECLARATION = /^\s*['"]?#\s*TYPE\s+([a-zA-Z_:][a-zA-Z0-9_:]*)\s+\S+/;
 
-/** The label keys a collector's own source uses on a value-emitting line for
- * `name` -- matched on `name{{...}}`, the doubled-brace shape an f-string
- * literal produces for a real (single-braced, at scrape time) Prometheus
- * label list, with no space between the metric name and the opening brace,
- * matching the exposition format itself. A metric with no such line (no
- * labels of its own) yields an empty set, correctly. */
+/** See metricCrosscheck.comments.md, block 5. */
 function labelKeysAdjacentTo(name: string, sourceText: string): Set<string> {
   const keys = new Set<string>();
-  // Non-greedy up to the first literal `}}`, not a `[^}]*` character class:
-  // a real label value routinely carries its own single-brace interpolation
-  // (an f-string's `{row.region}`), and a class that excludes `}` entirely
-  // would stop at that inner brace instead of the outer pair closing the
-  // label list.
+  // See metricCrosscheck.comments.md, block 6.
   const pattern = new RegExp(`${name}\\{\\{(.*?)\\}\\}`, 'g');
   for (const match of sourceText.matchAll(pattern)) {
     for (const keyMatch of match[1].matchAll(/([a-zA-Z_][a-zA-Z0-9_]*)\s*=/g)) {
@@ -156,28 +123,12 @@ function labelKeysAdjacentTo(name: string, sourceText: string): Set<string> {
   return keys;
 }
 
-/**
- * Removes every triple-quoted string span (`"""..."""` / `'''...'''`) before
- * `# TYPE` scanning. This codebase's docstrings are exclusively
- * triple-quoted -- a collector's real exposition text lives in
- * single-quoted string literals inside a list that gets joined and written
- * (see `render_prometheus_text` in `collect_snds_metrics.py`) -- so this
- * removes documentation examples without touching any real declaration. It
- * does not remove a single-quoted string sitting in genuinely dead code;
- * see this module's docstring for that residual limitation.
- */
+/** See metricCrosscheck.comments.md, block 7. */
 function stripDocstrings(sourceText: string): string {
   return sourceText.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/g, '');
 }
 
-/**
- * The metric names a single collector script's source declares, each with
- * the label keys it emits that name under. Reads only `# TYPE` lines to
- * decide which names this file emits -- deliberately not the value-emitting
- * lines, so a rename that only touches the value line (and not its own
- * `# TYPE`/`# HELP` pair) is a different, already-invalid exposition
- * document, not something this function needs to special-case.
- */
+/** See metricCrosscheck.comments.md, block 8. */
 export function extractEmittedMetrics(sourceText: string): NamedSeries[] {
   const withoutDocstrings = stripDocstrings(sourceText);
   const names = new Set<string>();
@@ -191,11 +142,7 @@ export function extractEmittedMetrics(sourceText: string): NamedSeries[] {
   }));
 }
 
-/** Every non-test `.py` file beneath `rootDir` -- the convention this module
- * uses to mean "a collector this repo owns", never a specific filename. A
- * file is excluded as a test, not a collector, the same way
- * `.claude/delivery-paths.json`'s exclude list treats `test_*.py`: changing
- * one alters no exposition output. */
+/** See metricCrosscheck.comments.md, block 9. */
 export function findCollectorPythonFiles(rootDir: string): string[] {
   const results: string[] = [];
   const walk = (dir: string): void => {
@@ -228,11 +175,7 @@ export function emittedMetricsUnder(rootDir: string): Map<string, Set<string>> {
   return result;
 }
 
-/**
- * Metric names this repo's alert rules query but does not own the source
- * of -- reasoned individually, never a wholesale copy of `alerts.yml`'s
- * query list. See metricCrosscheck.md#external_metrics.
- */
+/** See metricCrosscheck.comments.md, block 10. */
 export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   up: 'built into Prometheus itself, for every scrape target',
   probe_success: 'blackbox_exporter',
@@ -308,6 +251,21 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
   ring_controller_hold_records_unreadable:
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
+  // See metricCrosscheck.comments.md, block 11.
+  branchleft_storage_gateway_up:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_probe_timestamp_seconds:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_window_requests:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_window_server_errors:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_window_deadline_hits:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_public_addresses:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_outside_reachable:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   // db1's own dump and binlog shipper, written by the two scripts named
   // here to the textfile directory db1's node_exporter reads. The source
   // is branchLeft/ghost-platform's db/provision, not scannable from here.
@@ -317,20 +275,12 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'dump_nightly.py, in branchLeft/ghost-platform db/provision, on db1',
   db_binlog_ship_last_success_timestamp_seconds:
     'ship_binlogs.py, in branchLeft/ghost-platform db/provision, on db1',
-  // The edge ban classifier's two textfile metrics, written on edge1 by the program the
-  // edge_ban_owner Ansible role installs (ansible/roles/edge_ban_owner/files): one `owned`
-  // sample per ban, labelled with the scenario and never an address, and the time of its last
-  // run. The program lives outside this directory, so nothing here can scan it; a unit test in
-  // the role pins both names to the rules' expressions in alerts.yml.
+  // See metricCrosscheck.comments.md, block 12.
   edge_ban_owned:
     "the edge_ban_owner Ansible role's program (branchleft_edge_ban_owner.py), a textfile gauge on edge1",
   edge_ban_owner_last_run_timestamp_seconds:
     "the edge_ban_owner Ansible role's program (branchleft_edge_ban_owner.py), a textfile gauge on edge1",
-  // The control-plane backup's two textfile gauges, written on ops1 by the program the
-  // control_plane_backup Ansible role installs (ansible/roles/control_plane_backup/files): the success
-  // times by its `run`, the failure time by its `mark-failed`, which the service's OnFailure= starts.
-  // The program lives outside this directory, so nothing here can scan it; a unit test in the role
-  // pins both names, and the stage label values, to the rules' expressions in alerts.yml.
+  // See metricCrosscheck.comments.md, block 13.
   control_plane_backup_last_success_timestamp_seconds:
     "the control_plane_backup Ansible role's program (branchleft_control_plane_backup.py), a textfile gauge on ops1",
   control_plane_backup_last_failure_timestamp_seconds:
@@ -345,14 +295,7 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
   binlog_pull_unshipped_logs:
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
-  // The scanning storage adapter's textfile export, written by each tenant's
-  // Ghost process on its app host. Names and label values are the contract in
-  // branchLeft/ghost-platform adapters/scanning-storage/src/metrics.md; the
-  // source is JavaScript in another repository, so nothing here can scan it.
-  // The release watcher's poll-age gauge, written by services/release-watcher in
-  // branchLeft/ghost-platform (core.render_age_metric) and committed by a
-  // scheduled GitHub Actions run to release-watcher.prom on the state/release-watcher
-  // branch, which the release_watcher scrape job reads. Python, but in another repository.
+  // See metricCrosscheck.comments.md, block 14.
   ghost_release_watcher_last_success_timestamp_seconds:
     'the release watcher, services/release-watcher in branchLeft/ghost-platform, scraped by the release_watcher job from the state/release-watcher branch (no source under this root to check against)',
   scanning_storage_unconfigured_instances:
@@ -365,11 +308,7 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the scanning storage adapter's textfile export, branchLeft/ghost-platform (src/metrics.md)",
 };
 
-/**
- * The queried metric names with no emitter: neither a collector under the
- * scanned root nor a reasoned entry in `external`. Non-empty means an alert
- * rule queries a name that production will never see a sample for.
- */
+/** See metricCrosscheck.comments.md, block 15. */
 export function findUncoveredMetricNames(
   queried: ReadonlyMap<string, ReadonlySet<string>>,
   emitted: ReadonlyMap<string, ReadonlySet<string>>,
@@ -378,16 +317,7 @@ export function findUncoveredMetricNames(
   return [...queried.keys()].filter((name) => !emitted.has(name) && !(name in external)).sort();
 }
 
-/**
- * For every queried metric this repo does own the emission of (i.e. present
- * in `emitted`), the label keys a rule selects on that the collector never
- * emits for that metric. A metric absent from `emitted` (third-party, or
- * already reported by `findUncoveredMetricNames`) is out of scope here --
- * this repo has no source to check a third-party exporter's label set
- * against. Deliberately name-only beyond that: a label whose emitted VALUES
- * never match a selector's pattern (the `remote_ip`/IPv6 shape) is a live
- * failure mode this cannot see, since values are only known at scrape time.
- */
+/** See metricCrosscheck.comments.md, block 16. */
 export function findUnemittedLabelKeys(
   queried: ReadonlyMap<string, ReadonlySet<string>>,
   emitted: ReadonlyMap<string, ReadonlySet<string>>

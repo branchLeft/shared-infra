@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for probe-project-isolation, against a real HTTP server on loopback.
+"""Tests for probe-project-isolation against a real HTTP server on loopback.
 
-The fake speaks the Cloud API's shapes -- paginated `servers` and `firewalls`
-lists, `GET /firewalls/{id}`, `{"error": {"code": ...}}` bodies -- and scopes
-every answer to the project whose token made the request, the property under
-test. Each test bends one piece of that scoping and asserts the probe notices.
-Requests go through the probe's real `urllib` path; nothing is mocked below it.
-"""
+The fake scopes every answer to the project whose token made the request; each test
+bends one piece of that scoping and asserts the probe notices. Nothing is mocked below urllib."""
 
 from __future__ import annotations
 
@@ -181,13 +177,7 @@ class IsolatedEstate(ProbeTestCase):
         self.assertIn("HCLOUD_PROBE_TOKEN_DEMO_DNS", self.environ)
 
     def test_demo_dns_marker_keeps_its_hyphen(self):
-        # Against a literal, not `probe.marker()` itself -- the whole run
-        # above uses `marker()` to build its own fixtures and its own
-        # expectations, so it would stay green even if `marker()` started
-        # translating '-' to '_' the way `token_env` correctly does. The
-        # marker is a Console-created firewall name, unlike the env var: it
-        # must keep the project's own hyphen, or the runbook's step 3 name
-        # and the probe's expectation would silently diverge.
+        # See test_probe_project_isolation.comments.md, block 1.
         self.assertEqual(probe.marker("demo-dns"), "project-marker-demo-dns")
 
 

@@ -4,12 +4,7 @@ import { delimiter, join, relative, sep } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-// The commit hook runs `pnpm run test` with PRE_COMMIT=1 (set by the pre-commit
-// framework), and CI runs the same script without it. The script excludes the
-// Docker-backed suites only on the hook path. This test pins both halves: a
-// suite that starts a container must stay out of the hook's collection, and
-// must stay in CI's. It asks vitest which files it would collect (`list
-// --filesOnly` imports nothing), so it does not start a container itself.
+// See preCommitScope.test.comments.md, block 1.
 
 const root = __dirname;
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {

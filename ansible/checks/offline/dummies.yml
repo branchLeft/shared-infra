@@ -66,6 +66,18 @@ overrides:
   mail_collector_gid:
     type: str
     value: '991'
+  # The storage gateway's numeric account ids, read from the host's account database while the
+  # role runs, and the host's own private address in the estate subnet, read from its network
+  # facts. Throwaway ids, and the reserved address of the gateway's host.
+  storage_gateway_uid:
+    type: str
+    value: '992'
+  storage_gateway_gid:
+    type: str
+    value: '992'
+  storage_gateway_private_address:
+    type: str
+    value: 10.20.1.202
   # One throwaway host for the descriptor template to render. A tenant entry, because a demo
   # entry needs the demo mail domain, which this render does not set. The address is in 10/8.
   mail_collector_hosts:
@@ -147,6 +159,21 @@ overrides:
   db_t1_tenant_entry_controller_address:
     type: str
     value: 192.0.2.20
+  # The two departure entry points' inputs, of the same shape: a throwaway public key with no
+  # comment and documentation addresses.
+  db_t1_tenant_depart_entry_key:
+    type: str
+    value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  db_t1_tenant_depart_entry_address:
+    type: str
+    value: 192.0.2.20
+  tenant_depart_entry_key:
+    type: str
+    value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  tenant_depart_entry_from:
+    type: list
+    value:
+      - 192.0.2.20
   # The export bundler's restricted login takes ops1's public key from the host's inputs: one
   # throwaway key, no comment, as the role requires.
   export_bundler_controller_key:

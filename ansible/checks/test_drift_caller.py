@@ -1,10 +1,6 @@
 """Structure tests for the nightly drift-check caller (.github/workflows/ansible-drift-check.yml).
 
-The caller runs the check-only reusable workflow of branchLeft/github-workflows at an exact
-tag. The committed caller must pass ``caller_findings``, and each weakening of it must be
-named by it, so a check that has gone blind fails here and not in a review. The live proof
-(a manual run, a scheduled run, a pinned-tag run and a drifted host) is the owner's and is
-not a test here.
+See test_drift_caller.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -16,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from check_delivery import MIN_RELEASE, PUSH_PLAYBOOK
+from check_delivery import MIN_RELEASE, PLAN_ENVIRONMENT, PLAN_ENVIRONMENT_RELEASE, PUSH_PLAYBOOK
 from check_pins import load_yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -25,23 +21,23 @@ JOB = "drift-check"
 HOST_LABEL = "ansible-estate"
 TRIGGERS = frozenset({"schedule", "workflow_dispatch"})
 PERMISSIONS = {"actions": "read", "contents": "read", "issues": "write"}
-SECRETS = {
-    "ssh_hosts": "${{ secrets.ANSIBLE_HOSTS }}",
-    "ssh_known_hosts": "${{ secrets.ANSIBLE_KNOWN_HOSTS }}",
-    "ssh_check_key": "${{ secrets.ANSIBLE_CHECK_KEY }}",
-    # The per-host check keys, the value the delivery gets too. An unset secret is empty, and a
-    # host with no entry keeps the shared check key.
-    "ssh_host_check_keys": "${{ secrets.ANSIBLE_HOST_CHECK_KEYS }}",
-    # An unset repository secret is empty, and empty means every host is pulled.
-    "ssh_push_hosts": "${{ secrets.ANSIBLE_PUSH_HOSTS }}",
-    # Both or neither: an unset repository secret is empty, and empty means no jump.
-    "ssh_jump_host": "${{ secrets.SSH_JUMP_HOST }}",
-    "ssh_jump_key": "${{ secrets.SSH_JUMP_KEY }}",
-    # The second hop, all three or none: an unset secret is empty and means no second hop.
-    "ssh_jump2_host": "${{ secrets.SSH_JUMP2_HOST }}",
-    "ssh_jump2_key": "${{ secrets.SSH_JUMP2_KEY }}",
-    "ssh_jump2_hosts": "${{ secrets.ANSIBLE_JUMP2_HOSTS }}",
-}
+# The ten secrets the check reads. They are secrets of the ansible-plan environment, which the
+# reusable workflow's drift job runs in. GitHub reads an environment secret for a name the caller
+# passes (an unpassed name resolves empty in the job), so the caller passes each as the same-named
+# repository secret and the environment's value replaces it. No name is fed from a differently
+# named repository secret, which a job on any branch can read.
+PLAN_SECRETS = (
+    "ssh_hosts",
+    "ssh_known_hosts",
+    "ssh_check_key",
+    "ssh_host_check_keys",
+    "ssh_push_hosts",
+    "ssh_jump_host",
+    "ssh_jump_key",
+    "ssh_jump2_host",
+    "ssh_jump2_key",
+    "ssh_jump2_hosts",
+)
 # An exact tag (CI-5, and check_delivery.py), never a branch, a commit id or a major version.
 REUSABLE = re.compile(
     r"branchLeft/github-workflows/\.github/workflows/ansible-drift-check\.yml"
@@ -50,6 +46,7 @@ REUSABLE = re.compile(
 )
 TOP_KEYS = frozenset({"name", "on", "permissions", "jobs"})
 JOB_KEYS = frozenset({"uses", "with", "secrets"})
+FLOOR = max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE)
 
 
 def as_mapping(value: object) -> dict[str, object] | None:
@@ -87,7 +84,7 @@ def caller_findings(workflow: object) -> list[str]:
     findings += [
         f"job {JOB} has {key}, which is not allowed"
         + (
-            " (a named environment would hold the call to an approval)"
+            " (a job that calls a reusable workflow cannot carry an environment: name it in with)"
             if key == "environment"
             else ""
         )
@@ -100,27 +97,32 @@ def caller_findings(workflow: object) -> list[str]:
         findings.append(
             f"job {JOB} must call ansible-drift-check.yml at an exact tag, got {uses!r}"
         )
-    elif tuple(int(part) for part in pinned.groups()) < MIN_RELEASE:
+    elif tuple(int(part) for part in pinned.groups()) < FLOOR:
         findings.append(
-            f"job {JOB} calls {uses!r}, older than the first release that declares the push "
-            "list secret and the push-playbook input, so passing them would fail the call"
+            f"job {JOB} calls {uses!r}, older than the first release that declares the "
+            "environment input of the drift check, so the call would fail"
         )
-    if job.get("with") != {"host-label": HOST_LABEL, "push-playbook": PUSH_PLAYBOOK}:
+    expected = {
+        "environment": PLAN_ENVIRONMENT,
+        "host-label": HOST_LABEL,
+        "push-playbook": PUSH_PLAYBOOK,
+    }
+    if job.get("with") != expected:
         findings.append(
-            f"with must be exactly host-label: {HOST_LABEL} and push-playbook: {PUSH_PLAYBOOK}, "
-            f"got {job.get('with')!r}"
+            f"with must be exactly environment: {PLAN_ENVIRONMENT}, host-label: {HOST_LABEL} and "
+            f"push-playbook: {PUSH_PLAYBOOK}, got {job.get('with')!r}"
         )
-    if job.get("secrets") != SECRETS:
+    expected_secrets = {name: "${{ secrets." + name.upper() + " }}" for name in PLAN_SECRETS}
+    if job.get("secrets") != expected_secrets:
         findings.append(
-            "secrets must name exactly the ten repository secrets and no apply key or inherit, "
-            f"got {job.get('secrets')!r}"
+            f"secrets must pass each of the ten {PLAN_ENVIRONMENT} secrets by the expression of "
+            f"its own name (an unpassed name is empty in the job), got {job.get('secrets')!r}"
         )
     return findings
 
 
 def committed() -> dict[str, object]:
     """Return a fresh copy of the committed caller.
-
     Raises:
         AssertionError: the caller cannot be read as YAML, or it is not a mapping.
     """
@@ -165,29 +167,69 @@ class DriftCallerTests(unittest.TestCase):
                 findings = self.weakened(change)
                 self.assertTrue(any("permissions must be exactly" in f for f in findings), findings)
 
-    def test_no_environment_on_the_caller_job(self) -> None:
-        findings = self.weakened(lambda doc: self.job(doc).update(environment="ansible-hosts"))
-        self.assertTrue(any("environment" in f for f in findings), findings)
+    def test_the_environment_is_an_input_of_the_call_never_a_job_key(self) -> None:
+        findings = self.weakened(lambda doc: self.job(doc).update(environment=PLAN_ENVIRONMENT))
+        self.assertTrue(any("cannot carry an environment" in f for f in findings), findings)
 
-    def test_no_apply_key_and_no_inherited_secrets(self) -> None:
-        def pass_apply_key(doc: dict[str, object]) -> None:
-            self.job(doc)["secrets"] = {
-                **SECRETS,
-                "ssh_apply_key": "${{ secrets.ANSIBLE_APPLY_KEY }}",
-            }
+    def test_the_environment_input_is_the_plan_environment_alone(self) -> None:
+        # Never the apply's environment, never a Pulumi one: the check key must not sit behind an
+        # approval, and a production environment is not main-only with no reviewer.
+        for value in ("ansible-hosts", "production", "production-free", "", None, "Ansible-Plan"):
+            with self.subTest(environment=value):
+
+                def set_environment(doc: dict[str, object], value: object = value) -> None:
+                    cast("dict[str, object]", self.job(doc)["with"])["environment"] = value
+
+                findings = self.weakened(set_environment)
+                self.assertTrue(any("with must be exactly" in f for f in findings), findings)
+
+        def drop_environment(doc: dict[str, object]) -> None:
+            del cast("dict[str, object]", self.job(doc)["with"])["environment"]
+
+        findings = self.weakened(drop_environment)
+        self.assertTrue(any("with must be exactly" in f for f in findings), findings)
+
+    def test_every_secret_is_passed_by_its_own_name_and_none_is_inherited(self) -> None:
+        # Left out, a name is empty in the drift job whatever the environment holds (the plan job
+        # of the delivery found no host this way). Fed from another name, it is a repository
+        # secret, which a job on any branch can read.
+        self.assertEqual(10, len(PLAN_SECRETS))
 
         def inherit(doc: dict[str, object]) -> None:
             self.job(doc)["secrets"] = "inherit"
 
-        for change in (pass_apply_key, inherit):
+        def drop_all(doc: dict[str, object]) -> None:
+            del self.job(doc)["secrets"]
+
+        def extra(doc: dict[str, object]) -> None:
+            cast("dict[str, object]", self.job(doc)["secrets"])["ssh_apply_key"] = (
+                "${{ secrets.SSH_APPLY_KEY }}"
+            )
+
+        changes = [inherit, drop_all, extra]
+        for name in PLAN_SECRETS:
+
+            def drop_secret(doc: dict[str, object], name: str = name) -> None:
+                del cast("dict[str, object]", self.job(doc)["secrets"])[name]
+
+            def other_name(doc: dict[str, object], name: str = name) -> None:
+                cast("dict[str, object]", self.job(doc)["secrets"])[name] = "${{ secrets.OTHER }}"
+
+            drop_secret.__name__ = f"drop_{name}"
+            other_name.__name__ = f"feed_{name}_from_another_name"
+            changes += [drop_secret, other_name]
+        for change in changes:
             with self.subTest(change=change.__name__):
                 findings = self.weakened(change)
-                self.assertTrue(any("secrets must name exactly" in f for f in findings), findings)
+                self.assertTrue(
+                    any("secrets must pass each of the ten" in f for f in findings), findings
+                )
 
     def test_reference_is_an_exact_tag_not_a_sha_branch_or_major(self) -> None:
         base = "branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@"
         sha = "0123456789abcdef0123456789abcdef01234567"
-        self.assertEqual([], self.weakened(lambda doc: self.job(doc).update(uses=base + "v1.0.23")))
+        floor = "v" + ".".join(str(part) for part in FLOOR)
+        self.assertEqual([], self.weakened(lambda doc: self.job(doc).update(uses=base + floor)))
         for ref in (sha, "main", "v1", "v1.0"):
             with self.subTest(ref=ref):
 
@@ -197,9 +239,11 @@ class DriftCallerTests(unittest.TestCase):
                 findings = self.weakened(point_at)
                 self.assertTrue(any("exact tag" in f for f in findings), findings)
 
-    def test_a_pin_below_the_jump_release_is_named(self) -> None:
+    def test_a_pin_below_the_environment_release_is_named(self) -> None:
+        # v1.3.3 and v1.2.2 declare no environment input: a call that passes one fails on GitHub,
+        # and so does a call that passes no secret to a release whose three are required.
         base = "branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@"
-        for ref in ("v1.0.15", "v1.0.18", "v1.0.19", "v1.0.22", "v0.9.99"):
+        for ref in ("v1.3.4", "v1.3.3", "v1.2.2", "v1.0.23", "v0.9.99"):
             with self.subTest(ref=ref):
 
                 def point_at(doc: dict[str, object], uses: str = base + ref) -> None:
@@ -208,111 +252,13 @@ class DriftCallerTests(unittest.TestCase):
                 findings = self.weakened(point_at)
                 self.assertTrue(any("first release that declares" in f for f in findings), findings)
 
-    def test_a_caller_without_a_jump_secret_is_named(self) -> None:
-        for name in ("ssh_jump_host", "ssh_jump_key"):
-            with self.subTest(name=name):
-
-                def drop_secret(doc: dict[str, object], name: str = name) -> None:
-                    secrets = cast("dict[str, object]", self.job(doc)["secrets"])
-                    del secrets[name]
-
-                findings = self.weakened(drop_secret)
-                self.assertTrue(any("secrets must name exactly" in f for f in findings), findings)
-
-    def test_a_caller_without_a_second_jump_secret_is_named(self) -> None:
-        for name in ("ssh_jump2_host", "ssh_jump2_key", "ssh_jump2_hosts"):
-            with self.subTest(name=name):
-
-                def drop_secret(doc: dict[str, object], name: str = name) -> None:
-                    secrets = cast("dict[str, object]", self.job(doc)["secrets"])
-                    del secrets[name]
-
-                findings = self.weakened(drop_secret)
-                self.assertTrue(any("secrets must name exactly" in f for f in findings), findings)
-
-    def test_a_wrong_second_jump_secret_expression_is_named(self) -> None:
-        # The second hop's key is its own: never the first hop's, the check key or the apply key.
-        wrong = (
-            "",
-            "literal-value",
-            "${{ secrets.SSH_JUMP_KEY }}",
-            "${{ secrets.ANSIBLE_CHECK_KEY }}",
-            "${{ secrets.SSH_APPLY_KEY }}",
-            "${{ secrets.ANSIBLE_HOSTS }}",
-        )
-        for name in ("ssh_jump2_host", "ssh_jump2_key", "ssh_jump2_hosts"):
-            for value in wrong:
-                with self.subTest(name=name, value=value):
-
-                    def set_secret(
-                        doc: dict[str, object], name: str = name, value: str = value
-                    ) -> None:
-                        secrets = cast("dict[str, object]", self.job(doc)["secrets"])
-                        secrets[name] = value
-
-                    findings = self.weakened(set_secret)
-                    self.assertTrue(
-                        any("secrets must name exactly" in f for f in findings), findings
-                    )
-
-    def test_a_wrong_jump_secret_expression_is_named(self) -> None:
-        # The jump key must never be the check key, and a literal is no secret.
-        wrong = (
-            "",
-            "literal-value",
-            "${{ secrets.ANSIBLE_CHECK_KEY }}",
-            "${{ secrets.SSH_APPLY_KEY }}",
-        )
-        for name in ("ssh_jump_host", "ssh_jump_key"):
-            for value in wrong:
-                with self.subTest(name=name, value=value):
-
-                    def set_secret(
-                        doc: dict[str, object], name: str = name, value: str = value
-                    ) -> None:
-                        secrets = cast("dict[str, object]", self.job(doc)["secrets"])
-                        secrets[name] = value
-
-                    findings = self.weakened(set_secret)
-                    self.assertTrue(
-                        any("secrets must name exactly" in f for f in findings), findings
-                    )
-
-    def test_the_push_list_secret_and_playbook_are_fixed(self) -> None:
-        # The control: each line is weakened from the committed caller, which is green. The push
-        # list must be the ANSIBLE_PUSH_HOSTS secret and the playbook the one constant, and a
-        # caller on a release that does not declare them fails on GitHub.
-        def drop_secret(doc: dict[str, object]) -> None:
-            secrets = cast("dict[str, object]", self.job(doc)["secrets"])
-            del secrets["ssh_push_hosts"]
-
+    def test_the_push_playbook_is_fixed(self) -> None:
         def drop_playbook(doc: dict[str, object]) -> None:
             inputs = cast("dict[str, object]", self.job(doc)["with"])
             del inputs["push-playbook"]
 
-        self.assertEqual([], self.weakened(lambda doc: None))
-        for change, mechanism in (
-            (drop_secret, "secrets must name exactly"),
-            (drop_playbook, "with must be exactly"),
-        ):
-            with self.subTest(change=change.__name__):
-                findings = self.weakened(change)
-                self.assertTrue(any(mechanism in f for f in findings), findings)
-        for value in (
-            "",
-            "literal-value",
-            "${{ secrets.ANSIBLE_HOSTS }}",
-            "${{ secrets.ANSIBLE_CHECK_KEY }}",
-            "${{ secrets.SSH_APPLY_KEY }}",
-        ):
-            with self.subTest(secret=value):
-
-                def set_secret(doc: dict[str, object], value: str = value) -> None:
-                    secrets = cast("dict[str, object]", self.job(doc)["secrets"])
-                    secrets["ssh_push_hosts"] = value
-
-                findings = self.weakened(set_secret)
-                self.assertTrue(any("secrets must name exactly" in f for f in findings), findings)
+        findings = self.weakened(drop_playbook)
+        self.assertTrue(any("with must be exactly" in f for f in findings), findings)
         for path in ("ansible/playbooks/edge1.yml", "../ansible/playbooks/demo1.yml", "", None):
             with self.subTest(playbook=path):
 
@@ -334,9 +280,17 @@ class DriftCallerTests(unittest.TestCase):
                 findings = self.weakened(change)
                 self.assertTrue(any("on must name exactly" in f for f in findings), findings)
 
-    def test_host_label_is_the_one_input(self) -> None:
+    def test_host_label_is_an_input(self) -> None:
         findings = self.weakened(
-            lambda doc: self.job(doc).update({"with": {"host-label": "other"}})
+            lambda doc: self.job(doc).update(
+                {
+                    "with": {
+                        "environment": PLAN_ENVIRONMENT,
+                        "host-label": "other",
+                        "push-playbook": PUSH_PLAYBOOK,
+                    }
+                }
+            )
         )
         self.assertTrue(any("host-label" in f for f in findings), findings)
 

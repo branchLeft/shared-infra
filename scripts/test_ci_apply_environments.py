@@ -33,6 +33,7 @@ APPLY_JOBS = {
     "hetzner-estate-apply": routed("hetzner-estate-plan"),
     "hetzner-dns-apply": "production-dns",
     "hetzner-tenants-apply": "production",
+    "hetzner-release-records-apply": "production",
 }
 ROUTED_APPLY_JOBS = ("hetzner-network-apply", "hetzner-estate-apply")
 PLAN_JOBS = [
@@ -41,6 +42,7 @@ PLAN_JOBS = [
     "hetzner-estate-plan",
     "hetzner-dns-plan",
     "hetzner-tenants-plan",
+    "hetzner-release-records-plan",
 ]
 ROUTED_PLAN_JOBS = ("hetzner-network-plan", "hetzner-estate-plan")
 # The two stacks whose applies each have an environment of their own, never
@@ -52,8 +54,8 @@ OWN_ENVIRONMENT_APPLIES = {
 DNS_APPLY = "hetzner-dns-apply"
 DNS_PLAN = "hetzner-dns-plan"
 # The tenants stack's pair. Its apply is in the literal `production`, never
-# routed to `production-free`, and its plan has no environment (it reads its
-# credentials from repository secrets, as the estate plan does).
+# routed to `production-free`, and its plan is in the literal `tenants-plan`
+# (main only, no reviewer), which holds the plan's credentials.
 TENANTS_APPLY = "hetzner-tenants-apply"
 TENANTS_PLAN = "hetzner-tenants-plan"
 TENANTS_SECRETS = (
@@ -66,9 +68,29 @@ TENANTS_SECRETS = (
 TENANTS_SALT_SECRET = "PULUMI_SALT_HETZNER_TENANTS"
 SALT_STEP = "Restore the stack's encryption salt"
 SALT_FROM_STATE = "pulumi stack export --stack production"
+# The release-records stack's pair. Its apply is in the
+# literal `production`, never routed, and its plan is in the literal
+# `release-records-plan` (main only, no reviewer), which holds the plan's credentials.
+RR_APPLY = "hetzner-release-records-apply"
+RR_PLAN = "hetzner-release-records-plan"
+RR_SECRETS = (
+    "PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS",
+    "RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID",
+    "RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY",
+    "RELEASE_RECORDS_ADMIN_KEY",
+    "RELEASE_RECORDS_WRITER_KEY",
+    "RELEASE_RECORDS_READER_KEY",
+)
 # The plan jobs that read their credentials from an environment of their own:
-# main-only, no reviewer (issue #2195 for mail; the DNS plan mirrors it).
-PLAN_ENVIRONMENTS = {"mail-plan": "mail-plan", DNS_PLAN: "dns-plan"}
+# main-only, no reviewer (issue #2195 for mail; every other plan mirrors it).
+PLAN_ENVIRONMENTS = {
+    "mail-plan": "mail-plan",
+    DNS_PLAN: "dns-plan",
+    "hetzner-network-plan": "network-plan",
+    "hetzner-estate-plan": "estate-plan",
+    TENANTS_PLAN: "tenants-plan",
+    RR_PLAN: "release-records-plan",
+}
 # The three secrets that can write the DNS zone. They live in `dns-plan` and
 # `production-dns`, so only these two jobs may name them.
 DNS_SECRETS = ("HCLOUD_TOKEN_DNS", "PULUMI_PASSPHRASE_HETZNER_DNS", "PULUMI_SALT_HETZNER_DNS")
@@ -121,11 +143,7 @@ def workflow_text() -> str:
     return CI_YML.read_text(encoding="utf-8")
 
 
-# Check jobs that once stood in ci.yml and now stand in a file of their own,
-# with ci.yml's triggers. Nothing in ci.yml `needs` them. The gate tests that
-# are about every check job read ci.yml and these files as one list of jobs
-# (ci_jobs_text); the plan and apply jobs, and the `changes` job they read,
-# stay in ci.yml and are read from it alone (workflow_text).
+# See test_ci_apply_environments.comments.md, block 1.
 SPLIT_OUT_WORKFLOWS = ("ci-config-validate.yml",)
 CHECK_WORKFLOWS = ("ci.yml", *SPLIT_OUT_WORKFLOWS)
 
@@ -263,9 +281,10 @@ class StructureTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertEqual(environment_of(job_block(self.text, job)), expected)
 
-    def test_only_the_five_applies_and_the_mail_and_dns_plans_declare_an_environment(self):
+    def test_only_the_six_applies_and_the_six_plans_declare_an_environment(self):
         # mail-plan has its own environment since #2195 (no reviewer, main only);
-        # the DNS plan mirrors it with `dns-plan`.
+        # every other plan mirrors it: `dns-plan`, `network-plan`, `estate-plan`,
+        # `tenants-plan`, `release-records-plan`.
         declared = re.findall(r"^    environment: (.+?)[ \t]*$", self.text, re.M)
         self.assertEqual(
             sorted(declared), sorted([*APPLY_JOBS.values(), *PLAN_ENVIRONMENTS.values()])
@@ -275,9 +294,29 @@ class StructureTests(unittest.TestCase):
         for job, expected in PLAN_ENVIRONMENTS.items():
             with self.subTest(job=job):
                 self.assertEqual(environment_of(job_block(self.text, job)), expected)
-        for job in (*ROUTED_PLAN_JOBS, TENANTS_PLAN):
-            with self.subTest(job=job):
-                self.assertIsNone(environment_of(job_block(self.text, job)))
+
+    def test_each_plan_environment_is_held_by_its_own_plan_job_alone(self):
+        for job, expected in PLAN_ENVIRONMENTS.items():
+            with self.subTest(environment=expected):
+                self.assertEqual(self.text.count(f"    environment: {expected}\n"), 1)
+                holders = [
+                    j for j in all_jobs(self.text) if environment_of(job_block(self.text, j)) == expected
+                ]
+                self.assertEqual(holders, [job])
+
+    def test_the_tenants_dispatch_workflows_use_the_tenants_plan_environment(self):
+        # `plan` in tenants-preview and `inspect` in tenants-state-rewrap read the
+        # tenants plan's credentials (the state bucket's key for the inspect), so
+        # they share its environment; their applies stay in `production`.
+        for name, job, expected in (
+            ("tenants-preview.yml", "plan", "tenants-plan"),
+            ("tenants-preview.yml", "apply", "production"),
+            ("tenants-state-rewrap.yml", "inspect", "tenants-plan"),
+            ("tenants-state-rewrap.yml", "rewrap", "production"),
+        ):
+            with self.subTest(workflow=name, job=job):
+                text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+                self.assertEqual(environment_of(job_block(text, job)), expected)
 
     def test_dns_plan_is_the_only_job_in_dns_plan(self):
         self.assertEqual(
@@ -647,18 +686,22 @@ class CancelStepStructureTests(unittest.TestCase):
                 names = [n for n, _ in step_blocks(block)]
                 self.assertEqual(names[names.index("Checkout") + 1], CANCEL_NAME)
                 bodies.append(step(block, CANCEL_NAME))
-        self.assertEqual(len(bodies), 5)
-        self.assertEqual(len(set(bodies)), 1, "the five copies must not drift")
+        self.assertEqual(len(bodies), 6)
+        self.assertEqual(len(set(bodies)), 1, "the six copies must not drift")
         self.assertIn("PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}", bodies[0])
         self.assertIn('--dns "${PLANS_DNS}"', bodies[0])
         self.assertIn("PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}", bodies[0])
         self.assertIn('--tenants "${PLANS_TENANTS}"', bodies[0])
+        self.assertIn(
+            "PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}", bodies[0]
+        )
+        self.assertIn('--release-records "${PLANS_RELEASE_RECORDS}"', bodies[0])
 
     def test_cancel_step_cannot_fail_the_plan(self):
         body = step(job_block(self.text, "mail-plan"), CANCEL_NAME)
         self.assertIn("continue-on-error: true", body)
 
-    def test_actions_write_is_on_the_five_plan_jobs_only(self):
+    def test_actions_write_is_on_the_six_plan_jobs_only(self):
         header = self.text.split("\njobs:\n", 1)[0]
         self.assertNotIn("actions:", header)
         current, granted = None, []
@@ -677,12 +720,7 @@ class CancelStepStructureTests(unittest.TestCase):
             )
 
     def test_workflow_concurrency_is_keyed_per_run_and_cancels_only_pull_requests(self):
-        # A run paused for approval counts as in progress. A workflow-level
-        # group that push runs share would queue a newer apply behind it, and
-        # a cancel on a non-PR run would cancel an apply that had started. The
-        # rule lives in one place, the parsed checker in
-        # test_workflow_concurrency.py, and this calls it on ci.yml: no second
-        # copy of the rule, so no two pins that can disagree.
+        # See test_ci_apply_environments.comments.md, block 2.
         self.assertEqual(concurrency_rules.violations("ci.yml", self.text), [])
 
 
@@ -730,9 +768,11 @@ class CancelBehaviourTests(unittest.TestCase):
         self.script = run_script(step(job_block(text, "mail-plan"), CANCEL_NAME))
         self.stub = StubGh(self)
 
-    def run_with(self, runs, jobs_by_run, plans=("true", "true", "true", "true", "true")):
-        # A four-value tuple predates the tenants stack: it plans tenants.
+    def run_with(self, runs, jobs_by_run, plans=("true", "true", "true", "true", "true", "true")):
+        # A four-value tuple predates the tenants stack and a five-value one the
+        # release-records stack: each plans the stack it does not name.
         plans = (*plans, "true") if len(plans) == 4 else plans
+        plans = (*plans, "true") if len(plans) == 5 else plans
         self.stub.put("runs.json", {"workflow_runs": runs})
         for run_id, jobs in jobs_by_run.items():
             self.stub.put(f"jobs-{run_id}.json", {"jobs": jobs})
@@ -746,6 +786,7 @@ class CancelBehaviourTests(unittest.TestCase):
             PLANS_ESTATE=plans[2],
             PLANS_DNS=plans[3],
             PLANS_TENANTS=plans[4],
+            PLANS_RELEASE_RECORDS=plans[5],
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return [c for c in self.stub.calls() if c.startswith("POST ")]
@@ -927,6 +968,7 @@ class CancelBehaviourTests(unittest.TestCase):
             PLANS_ESTATE="true",
             PLANS_DNS="true",
             PLANS_TENANTS="true",
+            PLANS_RELEASE_RECORDS="true",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return [c for c in self.stub.calls() if c.startswith("POST ")]
@@ -957,6 +999,7 @@ class CancelBehaviourTests(unittest.TestCase):
             PLANS_ESTATE="true",
             PLANS_DNS="true",
             PLANS_TENANTS="true",
+            PLANS_RELEASE_RECORDS="true",
         )
         # The step itself goes red (it is continue-on-error, so the plan
         # still runs); the point is that nothing is cancelled on a bad read.
@@ -970,6 +1013,7 @@ PLAN_OF_APPLY = {
     "hetzner-estate-apply": "hetzner-estate-plan",
     DNS_APPLY: DNS_PLAN,
     TENANTS_APPLY: TENANTS_PLAN,
+    RR_APPLY: RR_PLAN,
 }
 
 
@@ -1035,8 +1079,8 @@ class NoOpGateStructureTests(unittest.TestCase):
     def setUp(self):
         self.text = workflow_text()
 
-    def test_the_gated_apply_jobs_are_the_five_known_ones(self):
-        # A sixth gated apply must be added to APPLY_JOBS and PLAN_OF_APPLY
+    def test_the_gated_apply_jobs_are_the_six_known_ones(self):
+        # A seventh gated apply must be added to APPLY_JOBS and PLAN_OF_APPLY
         # here, so it cannot arrive without the no-op condition below.
         self.assertEqual(sorted(gated_apply_jobs(self.text)), sorted(APPLY_JOBS))
 
@@ -1089,11 +1133,10 @@ PLAN_OF_ROUTED_APPLY = {
 
 
 def resolve_environment(expression: str, outputs: dict[str, str]) -> str:
-    """Evaluate a routed `environment:` value the way GitHub does, for the one
-    shape the workflow uses: `A == 'production-free' && 'production-free' ||
-    'production'`, where A is the plan job's `apply_environment` output (an
-    output that was never set is the empty string). Any other shape raises, so
-    a rewrite of the expression cannot slip past the replay."""
+    """Evaluate a routed `environment:` value the way GitHub does.
+
+    See test_ci_apply_environments.comments.md, block 3.
+    """
     match = re.fullmatch(
         r"\$\{\{ needs\.([A-Za-z0-9_-]+)\.outputs\.apply_environment == 'production-free' "
         r"&& 'production-free' \|\| 'production' \}\}",
@@ -1410,33 +1453,19 @@ class RouteReplayTests(unittest.TestCase):
         self.assertEqual(resolve_environment(expression, {}), "production")
 
 
-# ---------------------------------------------------------------------------
-# The DNS apply's own environment, and the lint that keeps it that way.
-#
-# GitHub approves per environment per run: an approval given for the network
-# apply releases every job waiting in the same environment of that run. A DNS
-# apply in `production` would therefore be released by an approval the owner
-# gave for a network change. `production-dns` is the DNS apply's alone, and
-# its gate accepts a required-reviewer rule only, never the reviewer App's
-# custom rule that `production` and `production-free` also accept.
-# ---------------------------------------------------------------------------
+# See test_ci_apply_environments.comments.md, block 4.
 
 ROUTED_ENVIRONMENT_NAMES = {"production", "production-free"}
 ENVIRONMENT_NAME = re.compile(r"production(?:-[a-z]+)?")
 
-# What each apply's gate step may contain, per job:
-#   environment  the literal environment the gate reads, or None when the job
-#                is routed and the gate reads ${APPLY_ENVIRONMENT}
-#   custom_rule  whether the gate may read the reviewer App's custom rule
-#   bare_eq_ok   whether a numeric `-eq` on an unsanitised count is tolerated
-# The mail gate's bare `-eq` is grandfathered here and filed as tech debt; it
-# is not tolerated anywhere else.
+# See test_ci_apply_environments.comments.md, block 5.
 GATE_ALLOWANCES = {
     "mail-apply": {"environment": "production-mail", "custom_rule": False, "bare_eq_ok": True},
     DNS_APPLY: {"environment": "production-dns", "custom_rule": False, "bare_eq_ok": False},
     "hetzner-network-apply": {"environment": None, "custom_rule": True, "bare_eq_ok": False},
     "hetzner-estate-apply": {"environment": None, "custom_rule": True, "bare_eq_ok": False},
     TENANTS_APPLY: {"environment": "production", "custom_rule": True, "bare_eq_ok": False},
+    RR_APPLY: {"environment": "production", "custom_rule": True, "bare_eq_ok": False},
 }
 
 
@@ -1521,11 +1550,10 @@ def environment_isolation_violations(text: str) -> list[str]:
 
 
 def plan_environment_violations(text: str) -> list[str]:
-    """The DNS plan reads the zone-writing secrets from `dns-plan` (main only,
-    no reviewer, as `mail-plan`), so: `dns-plan` is the literal environment of
-    the DNS plan alone; the plan starts on a push to main only, which is what
-    keeps the main-only policy from ever meeting a branch; the plan is never in
-    the apply's environment; and no other job names the DNS secrets."""
+    """The DNS plan's environment and secrets, as the workflow must set them.
+
+    See test_ci_apply_environments.comments.md, block 6.
+    """
     found = []
     own = environment_of(job_block(text, DNS_PLAN))
     if own != "dns-plan":
@@ -1899,15 +1927,7 @@ class SplitOutWorkflowTests(unittest.TestCase):
         self.assertEqual(sorted(keys), sorted(set(keys)))
 
 
-# ---------------------------------------------------------------------------
-# The tenants stack's plan and apply, and the lint that keeps them gated.
-#
-# The tenants apply runs in the literal `production`, so the owner reads every
-# tenants plan: it is never routed to `production-free`, which the reviewer App
-# answers alone. It waits behind the estate apply because the tenants program
-# reads the estate stack's outputs. Nothing but these two jobs may hold the
-# tenants project's token, passphrase or salt.
-# ---------------------------------------------------------------------------
+# See test_ci_apply_environments.comments.md, block 7.
 
 # Every job the tenants plan must wait on: the network pair, because a failed
 # network plan leaves both estate jobs skipped, and the estate pair, because the
@@ -1949,8 +1969,11 @@ def tenants_violations(text: str) -> list[str]:
     own = environment_of(apply)
     if own != "production":
         found.append(f"{TENANTS_APPLY}: the environment must be the literal production, not {own!r}")
-    if environment_of(plan) is not None:
-        found.append(f"{TENANTS_PLAN}: the plan must have no environment of its own")
+    plan_own = environment_of(plan)
+    if plan_own != "tenants-plan":
+        found.append(
+            f"{TENANTS_PLAN}: the environment must be the literal tenants-plan, not {plan_own!r}"
+        )
     for name, block in ((TENANTS_PLAN, plan), (TENANTS_APPLY, apply)):
         for word in ("production-free", "apply_environment", "APPLY_ENVIRONMENT", "spend-gate"):
             if word in block:
@@ -2081,7 +2104,7 @@ class TenantsStructureTests(unittest.TestCase):
     def test_the_tenants_apply_is_the_literal_production(self):
         self.assertEqual(environment_of(job_block(self.text, TENANTS_APPLY)), "production")
 
-    def test_the_shared_no_op_gate_check_covers_the_tenants_pair(self):
+    def test_the_shared_no_op_gate_check_covers_every_pair(self):
         # scripts-tests runs the shared action's contract check over every
         # plan/apply pair; a pair left out of its list is a pair never checked.
         check = step(job_block(self.text, "scripts-tests"), "Check the no-op gate contract")
@@ -2345,6 +2368,12 @@ class TenantsSabotageTests(unittest.TestCase):
             "(25) the tenants plan restores the salt from nowhere": self.mutate(
                 text, TENANTS_PLAN, SALT_FROM_STATE, "printf ''"
             ),
+            "(26) the tenants plan names no environment": self.mutate(
+                text, TENANTS_PLAN, "    environment: tenants-plan\n", ""
+            ),
+            "(27) the tenants plan is moved into the apply's environment": self.mutate(
+                text, TENANTS_PLAN, "    environment: tenants-plan\n", "    environment: production\n"
+            ),
         }
 
     def test_the_real_workflow_is_clean_and_every_sabotage_is_flagged(self):
@@ -2372,6 +2401,518 @@ class TenantsSabotageTests(unittest.TestCase):
         routed_gate = step(job_block(self.text, "hetzner-network-apply"), GATE_NAME)
         swapped = self.mutate(self.text, TENANTS_APPLY, step(job_block(self.text, TENANTS_APPLY), GATE_NAME), routed_gate)
         self.assertTrue(apply_gate_violations(swapped, TENANTS_APPLY))
+
+
+# The release-records stack's pair: a plan on a merge to
+# main and an apply that waits in the literal `production` for the owner.
+
+# Every job the release-records plan must wait on: the network, estate and tenants
+# pairs, because this apply shares their `production` environment and one approval
+# releases every job waiting in an environment for a run.
+RR_PLAN_NEEDS = {
+    "changes",
+    "hetzner-typecheck",
+    "scripts-tests",
+    "pulumi-inventory-audit",
+    "hetzner-network-plan",
+    "hetzner-network-apply",
+    "hetzner-estate-plan",
+    "hetzner-estate-apply",
+    TENANTS_PLAN,
+    TENANTS_APPLY,
+}
+# What a release-records job may read from `secrets`: its own six, the state bucket's
+# Object Storage key (one backend, shared with the estate) and the run's own token.
+RR_ALLOWED_SECRETS = {
+    *RR_SECRETS,
+    "HETZNER_S3_ACCESS_KEY_ID",
+    "HETZNER_S3_SECRET_ACCESS_KEY",
+    "GITHUB_TOKEN",
+}
+RR_DELETE_GUARD_PLAN = "Refuse a plan that destroys the release-records bucket"
+RR_DELETE_GUARD_APPLY = "Refuse to apply a plan that destroys the release-records bucket"
+RR_OPEN_STEP = "Open the stack, creating it only when the state holds none"
+RR_CONFIG_STEP = "Set the stack's configuration"
+RR_READBACK_STEP = "Read the bucket back from Hetzner and compare it with the program"
+# The five configuration keys the program reads (hetzner/releaseRecords.ts), each set
+# from standard input so no value is ever a command-line argument.
+RR_CONFIG_KEYS = (
+    ("RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID", "--secret releaseRecords:accessKey"),
+    ("RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY", "--secret releaseRecords:secretKey"),
+    ("RELEASE_RECORDS_ADMIN_KEY", "releaseRecords:adminKey"),
+    ("RELEASE_RECORDS_WRITER_KEY", "releaseRecords:writerKey"),
+    ("RELEASE_RECORDS_READER_KEY", "releaseRecords:readerKey"),
+)
+
+
+def release_records_violations(text: str) -> list[str]:
+    """Everything wrong with the release-records pair in `text`, as readable lines."""
+    found: list[str] = []
+    try:
+        plan, apply = job_block(text, RR_PLAN), job_block(text, RR_APPLY)
+    except AssertionError as error:
+        return [str(error)]
+
+    # Environments: the apply is the literal `production`, never routed.
+    own = environment_of(apply)
+    if own != "production":
+        found.append(f"{RR_APPLY}: the environment must be the literal production, not {own!r}")
+    plan_own = environment_of(plan)
+    if plan_own != "release-records-plan":
+        found.append(
+            f"{RR_PLAN}: the environment must be the literal release-records-plan, not {plan_own!r}"
+        )
+    for name, block in ((RR_PLAN, plan), (RR_APPLY, apply)):
+        for word in ("production-free", "apply_environment", "APPLY_ENVIRONMENT", "spend-gate"):
+            if word in block:
+                found.append(f"{name}: routes by the spend gate ({word} appears)")
+        if "HCLOUD_TOKEN" in block:
+            found.append(f"{name}: names a Hetzner Cloud token; this stack holds no server")
+
+    # Order and conditions.
+    if needs_of(apply) != [RR_PLAN]:
+        found.append(f"{RR_APPLY}: must need {RR_PLAN} alone, needs {needs_of(apply)}")
+    missing = sorted(RR_PLAN_NEEDS - set(needs_of(plan)))
+    if missing:
+        found.append(f"{RR_PLAN}: does not wait for {', '.join(missing)}")
+    plan_if = and_operands(job_if(plan))
+    for required in (
+        "github.event_name == 'push'",
+        "github.ref == 'refs/heads/main'",
+        "needs.changes.outputs.hetzner_release_records == 'true'",
+        "!failure()",
+        "!cancelled()",
+    ):
+        if required not in plan_if:
+            found.append(f"{RR_PLAN}: the condition lacks {required}")
+    apply_if = and_operands(job_if(apply))
+    for required in (
+        "github.event_name == 'push'",
+        "github.ref == 'refs/heads/main'",
+        "needs.hetzner-release-records-plan.outputs.has_changes != 'false'",
+    ):
+        if required not in apply_if:
+            found.append(f"{RR_APPLY}: the condition lacks {required}")
+
+    # Concurrency: one apply at a time, never cancelled part-way.
+    if "      group: pulumi-hetzner-release-records-deploy\n" not in apply:
+        found.append(f"{RR_APPLY}: its own concurrency group is missing")
+    if "      cancel-in-progress: false\n" not in apply:
+        found.append(f"{RR_APPLY}: the apply must never cancel in progress")
+
+    # Guards: the gate first, the delete guard immediately before `Apply`, the
+    # read-back straight after it, and none of them skippable.
+    names = [n for n, _ in step_blocks(apply)]
+    expected = [
+        GATE_NAME,
+        "Verify the deploy secrets are present",
+        SALT_STEP,
+        RR_CONFIG_STEP,
+        "Preview the plan",
+        RR_DELETE_GUARD_APPLY,
+        "Apply",
+        RR_READBACK_STEP,
+    ]
+    if any(n not in names for n in expected):
+        found.append(f"{RR_APPLY}: a guard step is missing: {[n for n in expected if n not in names]}")
+    else:
+        positions = [names.index(n) for n in expected]
+        if names[0] != GATE_NAME:
+            found.append(f"{RR_APPLY}: the environment gate must be the first step")
+        if positions != sorted(positions) or positions[5] + 1 != positions[6]:
+            found.append(f"{RR_APPLY}: guard steps are out of order or something sits before Apply")
+        if positions[6] + 1 != positions[7]:
+            found.append(f"{RR_APPLY}: the read-back must follow Apply directly")
+        guard = step(apply, RR_DELETE_GUARD_APPLY)
+        if re.search(r"^        if:", guard, re.M) or "continue-on-error" in guard:
+            found.append(f"{RR_APPLY}: the delete guard must not be skippable")
+        body = run_script(guard)
+        for command in (
+            "assert-no-hetzner-deletes.py --self-test",
+            "assert-no-hetzner-deletes.py --verify-coverage ..",
+            "assert-no-hetzner-deletes.py preview.json",
+        ):
+            if command not in body:
+                found.append(f"{RR_APPLY}: the delete guard does not run {command}")
+        if "pulumi up --stack production --yes" not in step(apply, "Apply"):
+            found.append(f"{RR_APPLY}: Apply is not `pulumi up --stack production --yes`")
+        readback = step(apply, RR_READBACK_STEP)
+        if re.search(r"^        if:", readback, re.M) or "continue-on-error" in readback:
+            found.append(f"{RR_APPLY}: the read-back must not be skippable")
+        for flag in ("--refresh", "--expect-no-changes"):
+            if flag not in readback:
+                found.append(f"{RR_APPLY}: the read-back does not pass {flag}")
+    plan_names = [n for n, _ in step_blocks(plan)]
+    plan_order = [
+        RR_OPEN_STEP,
+        RR_CONFIG_STEP,
+        "Preview the plan",
+        RR_DELETE_GUARD_PLAN,
+        "Decide whether the plan changes anything",
+        "Write the plan to the job summary",
+    ]
+    if any(n not in plan_names for n in plan_order):
+        found.append(f"{RR_PLAN}: a step is missing: {[n for n in plan_order if n not in plan_names]}")
+    else:
+        positions = [plan_names.index(n) for n in plan_order]
+        if positions != sorted(positions):
+            found.append(f"{RR_PLAN}: the delete guard must run before the verdict and summary")
+        if re.search(r"^        if:", step(plan, RR_DELETE_GUARD_PLAN), re.M):
+            found.append(f"{RR_PLAN}: the delete guard must not be skippable")
+        # `stack init` only for a stack the state does not hold: after a listing that
+        # shows none and an export that fails, never otherwise.
+        opening = run_script(step(plan, RR_OPEN_STEP))
+        if "pulumi stack init production --secrets-provider passphrase" not in opening:
+            found.append(f"{RR_PLAN}: the open step never runs stack init")
+        if opening.count("pulumi stack init") != 1:
+            found.append(f"{RR_PLAN}: stack init must appear once, in the open step")
+        if (
+            "stacks=$(pulumi stack ls --json)" not in opening
+            or "if pulumi stack export --stack production > /dev/null 2>&1; then" not in opening
+        ):
+            found.append(f"{RR_PLAN}: stack init is not guarded by a stack listing and an export")
+        if "set -euo pipefail" not in opening:
+            found.append(f"{RR_PLAN}: the open step does not fail closed")
+        if SALT_FROM_STATE not in opening or "::add-mask::" not in opening:
+            found.append(f"{RR_PLAN}: the open step does not read and mask the salt of an existing stack")
+    if "stack init" in apply:
+        found.append(f"{RR_APPLY}: the apply must never run stack init")
+
+    # The configuration: every key the program reads, set from standard input.
+    for name, block in ((RR_PLAN, plan), (RR_APPLY, apply)):
+        body = run_script(step(block, RR_CONFIG_STEP)) if RR_CONFIG_STEP in [n for n, _ in step_blocks(block)] else ""
+        if not body:
+            found.append(f"{name}: the step {RR_CONFIG_STEP!r} is missing")
+            continue
+        if "set -euo pipefail" not in body:
+            found.append(f"{name}: the configuration step does not fail closed")
+        for variable, key in RR_CONFIG_KEYS:
+            expected_line = f"printf '%s' \"${variable}\" | pulumi config set --stack production {key}"
+            if expected_line not in body:
+                found.append(f"{name}: {key.split()[-1]} is not set from {variable} on standard input")
+        for line in body.splitlines():
+            if "pulumi config set" in line and "printf '%s'" not in line:
+                found.append(f"{name}: a configuration value is not read from standard input: {line.strip()}")
+
+    # Credential scope: both jobs read this stack's secrets and nothing outside the
+    # allowed set; no other job reads them; no job reads the salt from a secret.
+    for name, block in ((RR_PLAN, plan), (RR_APPLY, apply)):
+        read = set(re.findall(r"secrets\.([A-Z0-9_]+)", block))
+        for secret in sorted(set(RR_SECRETS) - read):
+            found.append(f"{name}: does not read {secret}")
+        for secret in sorted(read - RR_ALLOWED_SECRETS):
+            found.append(f"{name}: reads {secret}, outside the release-records credential scope")
+        if "PULUMI_SALT" in block:
+            found.append(f"{name}: references a salt secret; the salt is read from the state")
+    apply_names = [n for n, _ in step_blocks(apply)]
+    if SALT_STEP in apply_names:
+        body = run_script(step(apply, SALT_STEP))
+        if SALT_FROM_STATE not in body:
+            found.append(f"{RR_APPLY}: the salt step does not read the state ({SALT_FROM_STATE})")
+        if ">> Pulumi.production.yaml" not in body:
+            found.append(f"{RR_APPLY}: the salt step does not write the salt into Pulumi.production.yaml")
+        if "::add-mask::" not in body:
+            found.append(f"{RR_APPLY}: the salt step does not mask the salt")
+    for job in all_jobs(text):
+        if job in (RR_PLAN, RR_APPLY):
+            continue
+        for secret in RR_SECRETS:
+            if secret in job_block(text, job):
+                found.append(f"{job}: names the release-records secret {secret}")
+
+    # The gate itself, against the release-records allowance.
+    found += apply_gate_violations(text, RR_APPLY)
+    return found
+
+
+class ReleaseRecordsStructureTests(unittest.TestCase):
+    def setUp(self):
+        self.text = workflow_text()
+
+    def test_the_release_records_pair_is_clean_on_the_real_workflow(self):
+        self.assertEqual(release_records_violations(self.text), [])
+
+    def test_the_release_records_apply_is_the_literal_production(self):
+        self.assertEqual(environment_of(job_block(self.text, RR_APPLY)), "production")
+
+    def test_the_release_records_plan_publishes_has_changes_and_no_route(self):
+        plan = job_block(self.text, RR_PLAN)
+        self.assertIn("      has_changes: ${{ steps.noop.outputs.has_changes }}\n", plan)
+        self.assertNotIn("apply_environment", plan)
+
+    def test_the_release_records_gate_is_the_tenants_gate_word_for_word(self):
+        self.assertEqual(
+            run_script(step(job_block(self.text, RR_APPLY), GATE_NAME)),
+            run_script(step(job_block(self.text, TENANTS_APPLY), GATE_NAME)),
+        )
+
+    def test_the_release_records_jobs_run_in_the_stack_directory_and_install_from_the_package_root(self):
+        plan, apply = job_block(self.text, RR_PLAN), job_block(self.text, RR_APPLY)
+        for block in (plan, apply):
+            self.assertIn("      run:\n        working-directory: hetzner/release-records\n", block)
+            install = step(block, "Install dependencies")
+            self.assertIn("working-directory: hetzner\n", install)
+            self.assertIn("pnpm install --frozen-lockfile", install)
+        self.assertIn(
+            "working-directory: hetzner/release-records\n",
+            step(plan, "Decide whether the plan changes anything"),
+        )
+
+    def test_the_stack_pins_its_own_state_backend_and_main(self):
+        yaml = (ROOT / "hetzner/release-records/Pulumi.yaml").read_text(encoding="utf-8")
+        self.assertRegex(yaml, r"(?m)^main: \.\./releaseRecords\.ts$")
+        self.assertIn("name: branchleft-hetzner-release-records", yaml)
+        self.assertRegex(yaml, r"(?m)^backend:\n  url: ")
+
+    def test_the_configuration_keys_are_the_ones_the_program_reads(self):
+        program = (ROOT / "hetzner/releaseRecords.ts").read_text(encoding="utf-8")
+        read = set(re.findall(r"config\.(?:require|requireSecret)\('(\w+)'\)", program))
+        set_by_ci = {key.split(":")[-1] for _, key in RR_CONFIG_KEYS}
+        self.assertEqual(read, set_by_ci)
+
+    def test_the_delete_guard_protects_the_bucket_and_its_versioning(self):
+        guard = (ROOT / "scripts/assert-no-hetzner-deletes.py").read_text(encoding="utf-8")
+        for token in ("aws:s3/bucket:Bucket", "aws:s3/bucketVersioning:BucketVersioning"):
+            self.assertIn(f'"{token}",', guard)
+
+
+class ReleaseRecordsFilterTests(unittest.TestCase):
+    """A wrong path filter skips a plan with no red anywhere, so the release-records
+    filter is pinned against the program's real import graph."""
+
+    @staticmethod
+    def missing(text: str) -> list[str]:
+        patterns = filter_patterns(text, "hetzner_release_records")
+        main = re.search(
+            r"^main:\s*(\S+)", (ROOT / "hetzner/release-records/Pulumi.yaml").read_text(), re.M
+        )
+        entry = str((ROOT / "hetzner/release-records" / main.group(1)).resolve().relative_to(ROOT))
+        graph = import_graph([entry])
+        files = sorted(graph)
+        files += [
+            "hetzner/release-records/Pulumi.yaml",
+            "hetzner/package.json",
+            "hetzner/pnpm-lock.yaml",
+            "hetzner/.nvmrc",
+            "hetzner/tsconfig.json",
+            "scripts/assert-no-hetzner-deletes.py",
+            ".github/workflows/ci.yml",
+        ]
+        return [rel for rel in files if not filter_matches(patterns, rel)]
+
+    def setUp(self):
+        self.text = workflow_text()
+
+    def test_the_changes_job_publishes_the_release_records_output(self):
+        self.assertIn(
+            "      hetzner_release_records: ${{ steps.filter.outputs.hetzner_release_records }}\n",
+            job_block(self.text, "changes"),
+        )
+
+    def test_the_filter_covers_the_release_records_import_graph(self):
+        self.assertEqual(self.missing(self.text), [])
+
+    def test_every_listed_path_exists(self):
+        for pattern in filter_patterns(self.text, "hetzner_release_records"):
+            with self.subTest(pattern=pattern):
+                target = pattern[:-3] if pattern.endswith("/**") else pattern
+                self.assertTrue((ROOT / target).exists(), f"{pattern} names nothing")
+
+    def test_a_runbook_edit_plans_nothing(self):
+        patterns = filter_patterns(self.text, "hetzner_release_records")
+        self.assertFalse(filter_matches(patterns, "hetzner/RUNBOOK-release-records-bucket.md"))
+
+    def test_the_other_stacks_filters_do_not_fire_on_a_release_records_only_change(self):
+        for stack in ("mail", "hetzner_network", "hetzner_estate", "hetzner_dns", "hetzner_tenants"):
+            patterns = filter_patterns(self.text, stack)
+            for rel in ("hetzner/releaseRecords.ts", "hetzner/releaseRecordsBucket.ts"):
+                with self.subTest(stack=stack, file=rel):
+                    self.assertFalse(filter_matches(patterns, rel))
+
+    def test_the_other_stacks_alone_do_not_fire_the_release_records_filter(self):
+        patterns = filter_patterns(self.text, "hetzner_release_records")
+        for rel in ("hetzner/tenants.ts", "hetzner/network.ts", "hetzner/estate.ts", "mail/server.ts"):
+            with self.subTest(file=rel):
+                self.assertFalse(filter_matches(patterns, rel))
+
+
+class ReleaseRecordsSabotageTests(unittest.TestCase):
+    """THE SABOTAGE TEST for the release-records gate. Each case breaks one control
+    that keeps a bucket apply behind the owner's approval, or keeps a bucket's
+    credentials out of reach, on the real ci.yml text in memory, and must be flagged
+    (red); the unmutated text must be clean (green)."""
+
+    def setUp(self):
+        self.text = workflow_text()
+
+    @staticmethod
+    def problems(text: str) -> list[str]:
+        found = release_records_violations(text)
+        found += ReleaseRecordsFilterTests.missing(text)
+        found += environment_isolation_violations(text)
+        found += plan_environment_violations(text)
+        return found
+
+    mutate = staticmethod(TenantsSabotageTests.mutate)
+
+    def mutations(self) -> dict[str, str]:
+        text = self.text
+        apply = job_block(text, RR_APPLY)
+        plan = job_block(text, RR_PLAN)
+        guard = step(apply, RR_DELETE_GUARD_APPLY)
+        readback = step(apply, RR_READBACK_STEP)
+        start = text.index("            hetzner_release_records:\n")
+        filter_less = (
+            text[:start]
+            + text[start:].replace("              - 'hetzner/mediaBucketResources.ts'\n", "", 1)
+        )
+        return {
+            "(1) the apply is routed to the free environment": self.mutate(
+                text, RR_APPLY, "    environment: production\n", f"    environment: {routed(RR_PLAN)}\n"
+            ),
+            "(2) the apply names no environment": self.mutate(
+                text, RR_APPLY, "    environment: production\n", ""
+            ),
+            "(3) the apply is moved into the mail environment": self.mutate(
+                text, RR_APPLY, "    environment: production\n", "    environment: production-mail\n"
+            ),
+            "(4) the gate is swapped for one that reads another environment": self.mutate(
+                text, RR_APPLY, 'environments/production"', 'environments/production-dns"'
+            ),
+            "(5) the gate loses its reviewer-rule lookup": self.mutate(
+                text, RR_APPLY, 'select(.type == "required_reviewers")', 'select(.type == "wait_timer")'
+            ),
+            "(6) the delete guard is skippable": self.mutate(
+                text,
+                RR_APPLY,
+                f"      - name: {RR_DELETE_GUARD_APPLY}\n",
+                f"      - name: {RR_DELETE_GUARD_APPLY}\n        if: always()\n",
+            ),
+            "(7) the delete guard no longer checks the plan": self.mutate(
+                text,
+                RR_APPLY,
+                "if ! python3 ../../scripts/assert-no-hetzner-deletes.py preview.json; then",
+                "if ! true; then",
+            ),
+            "(8) the delete guard is removed from the apply": self.mutate(text, RR_APPLY, guard, ""),
+            "(9) the read-back is removed": self.mutate(text, RR_APPLY, readback, ""),
+            "(10) the read-back no longer refreshes from Hetzner": self.mutate(
+                text, RR_APPLY, "--refresh --expect-no-changes", "--expect-no-changes"
+            ),
+            "(11) the read-back may fail without failing the job": self.mutate(
+                text,
+                RR_APPLY,
+                f"      - name: {RR_READBACK_STEP}\n",
+                f"      - name: {RR_READBACK_STEP}\n        continue-on-error: true\n",
+            ),
+            "(12) the apply no longer waits for its plan alone": self.mutate(
+                text, RR_APPLY, "    needs: [hetzner-release-records-plan]\n", "    needs: []\n"
+            ),
+            "(13) the plan stops waiting for the tenants apply": self.mutate(
+                text, RR_PLAN, "        hetzner-tenants-apply,\n", ""
+            ),
+            "(14) the plan may start on a branch": self.mutate(
+                text,
+                RR_PLAN,
+                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
+                "github.event_name == 'push' &&\n",
+            ),
+            "(15) the apply may start on a branch": self.mutate(
+                text,
+                RR_APPLY,
+                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
+                "github.event_name == 'push' &&\n",
+            ),
+            "(16) the apply can be cancelled part-way": self.mutate(
+                text, RR_APPLY, "      cancel-in-progress: false\n", "      cancel-in-progress: true\n"
+            ),
+            "(17) the apply shares the tenants concurrency group": self.mutate(
+                text,
+                RR_APPLY,
+                "      group: pulumi-hetzner-release-records-deploy\n",
+                "      group: pulumi-hetzner-tenants-deploy\n",
+            ),
+            "(18) the plan reads the tenants passphrase": self.mutate(
+                text,
+                RR_PLAN,
+                "secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS",
+                "secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS",
+            ),
+            "(19) the tenants plan reads a release-records secret": self.mutate(
+                text,
+                TENANTS_PLAN,
+                "      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}\n",
+                "      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}\n"
+                "      WRITER: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}\n",
+            ),
+            "(20) the apply is run behind a spend-gate route": self.mutate(
+                text,
+                RR_APPLY,
+                "    environment: production\n",
+                "    environment: production\n    # routed by spend-gate\n",
+            ),
+            "(21) the filter stops listing the provider file": filter_less,
+            "(22) the plan reads the salt from a repository secret": self.mutate(
+                text,
+                RR_PLAN,
+                "      AWS_REGION: hel1\n",
+                "      AWS_REGION: hel1\n      SALT: ${{ secrets.PULUMI_SALT_HETZNER_RELEASE_RECORDS }}\n",
+            ),
+            "(23) the apply no longer restores the salt": self.mutate(
+                text, RR_APPLY, step(apply, SALT_STEP), ""
+            ),
+            "(24) the apply restores the salt from nowhere": self.mutate(
+                text, RR_APPLY, SALT_FROM_STATE, "printf ''"
+            ),
+            "(25) the apply may run stack init": self.mutate(
+                text,
+                RR_APPLY,
+                f"      - name: {RR_CONFIG_STEP}\n",
+                f"      - name: {RR_CONFIG_STEP}\n        # pulumi stack init production\n",
+            ),
+            "(26) the plan runs stack init without looking": self.mutate(
+                text, RR_PLAN, "stacks=$(pulumi stack ls --json)", "stacks='[]'"
+            ),
+            "(27) the plan runs stack init without an export check": self.mutate(
+                text, RR_PLAN, "pulumi stack export --stack production > /dev/null 2>&1", "false"
+            ),
+            "(28) the plan's open step does not fail closed": self.mutate(
+                text, RR_PLAN, "          set -euo pipefail\n          stacks=", "          stacks="
+            ),
+            "(29) the writer key goes in on the command line": self.mutate(
+                text,
+                RR_APPLY,
+                "printf '%s' \"$RELEASE_RECORDS_WRITER_KEY\" | pulumi config set --stack production releaseRecords:writerKey",
+                "pulumi config set --stack production releaseRecords:writerKey \"$RELEASE_RECORDS_WRITER_KEY\"",
+            ),
+            "(30) the reader key is never set": self.mutate(
+                text,
+                RR_PLAN,
+                "          printf '%s' \"$RELEASE_RECORDS_READER_KEY\" | pulumi config set --stack production releaseRecords:readerKey\n",
+                "",
+            ),
+            "(31) the plan names a Hetzner Cloud token": self.mutate(
+                text,
+                RR_PLAN,
+                "      AWS_REGION: hel1\n",
+                "      AWS_REGION: hel1\n      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}\n",
+            ),
+            "(32) the plan names no environment": self.mutate(
+                text, RR_PLAN, "    environment: release-records-plan\n", ""
+            ),
+            "(33) the plan is moved into the apply's environment": self.mutate(
+                text, RR_PLAN, "    environment: release-records-plan\n", "    environment: production\n"
+            ),
+        }
+
+    def test_the_real_workflow_is_clean_and_every_sabotage_is_flagged(self):
+        # GREEN: the real workflow is clean.
+        self.assertEqual(self.problems(self.text), [])
+        # RED: every mutation is flagged.
+        for name, mutated in self.mutations().items():
+            with self.subTest(mutation=name):
+                self.assertNotEqual(mutated, self.text, "the mutation changed nothing")
+                self.assertTrue(self.problems(mutated), f"not flagged: {name}")
 
 
 if __name__ == "__main__":

@@ -100,8 +100,9 @@ class TriggerTests(unittest.TestCase):
 
 
 class InspectTests(unittest.TestCase):
-    def test_it_has_no_environment(self) -> None:
-        self.assertNotIn("environment", job_named("inspect"))
+    def test_it_is_in_the_tenants_plan_environment(self) -> None:
+        # Main only, no reviewer; holds the state bucket's key this job reads.
+        self.assertEqual(job_named("inspect")["environment"], "tenants-plan")
 
     def test_it_reads_the_state_bucket_and_nothing_that_changes_anything(self) -> None:
         text = yaml.safe_dump(job_named("inspect"))

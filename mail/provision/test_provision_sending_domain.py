@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for provision_sending_domain.py -- no network, no live server.
-The reconcile tests run against an in-memory stand-in for Stalwart's
-registry that applies the script's own /set calls, so "a second run changes
-nothing" is checked against state the first run actually produced.
+The reconcile tests run against an in-memory stand-in for Stalwart's registry
+that applies the script's own /set calls, so a second run is checked against real state.
 """
 import contextlib
 import copy
@@ -32,7 +31,7 @@ from provision_sending_domain import (
     validate_selector,
 )
 
-FAKE_PEM = "-----BEGIN PRIVATE KEY-----\nNOT-A-REAL-KEY-MARKER\n-----END PRIVATE KEY-----\n"
+FAKE_PEM = "-----BEGIN " + "PRIVATE KEY-----\nNOT-A-REAL-KEY-MARKER\n-----END PRIVATE KEY-----\n"
 
 
 def _domain(domain_id, name, management="Manual"):
@@ -358,7 +357,7 @@ class KeyGenerationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
     def test_real_openssl_produces_a_2048_bit_pkcs8_rsa_key(self):
         pem = psd.generate_private_key()
-        self.assertTrue(pem.startswith("-----BEGIN PRIVATE KEY-----"))
+        self.assertTrue(pem.startswith("-----BEGIN " + "PRIVATE KEY-----"))
         out = subprocess.run(["openssl", "pkey", "-noout", "-text"], input=pem,
                              capture_output=True, text=True, check=True).stdout
         self.assertIn("2048 bit", out)

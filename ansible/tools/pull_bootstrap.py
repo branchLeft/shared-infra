@@ -37,7 +37,7 @@ def load_fixed(path: Path) -> dict[str, object]:
     """Return the fixed values of the record, read from their one home.
 
     Raises:
-        BootstrapError: The file cannot be read or is not a JSON object.
+        BootstrapError: if the file cannot be read or is not a JSON object.
     """
     try:
         loaded: object = json.loads(path.read_text(encoding="utf-8"))
@@ -54,7 +54,7 @@ def fixed_text(fixed: Mapping[str, object], key: str) -> str:
     """Return one fixed value that must be a string.
 
     Raises:
-        BootstrapError: The value is absent or not a string.
+        BootstrapError: if the value is absent or not a string.
     """
     value = fixed.get(key)
     if not isinstance(value, str):
@@ -67,7 +67,7 @@ def fixed_strings(fixed: Mapping[str, object], key: str) -> dict[str, str]:
     """Return one fixed value that must be an object whose values are strings.
 
     Raises:
-        BootstrapError: The value is absent, or not an object of strings.
+        BootstrapError: if the value is absent or not an object of strings.
     """
     value = fixed.get(key)
     if not isinstance(value, dict) or not all(
@@ -82,7 +82,7 @@ def fixed_names(fixed: Mapping[str, object], key: str) -> frozenset[str]:
     """Return one fixed value that must be a list of strings.
 
     Raises:
-        BootstrapError: The value is absent, or not a list of strings.
+        BootstrapError: if the value is absent or not a list of strings.
     """
     value = fixed.get(key)
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
@@ -147,7 +147,7 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     """Run git in the repository and return the finished process.
 
     Raises:
-        BootstrapError: The command fails and ``check`` is set.
+        BootstrapError: if the command fails and ``check`` is set.
     """
     completed = subprocess.run(  # noqa: S603 - argv is built here from constants and checked values
         ["git", "-C", str(repo), *args],  # noqa: S607 - git is looked up on the PATH by design
@@ -166,7 +166,7 @@ def parse_yaml(text: str, what: str) -> object:
     """Parse YAML text, with a named error for malformed input.
 
     Raises:
-        BootstrapError: The text is not valid YAML.
+        BootstrapError: if the text is not valid YAML.
     """
     try:
         return YAML(typ="safe").load(text)
@@ -179,7 +179,7 @@ def mapping(value: object, what: str) -> dict[str, object]:
     """Return a YAML value as a mapping with string keys.
 
     Raises:
-        BootstrapError: The value is not a mapping with string keys.
+        BootstrapError: if the value is not a mapping with string keys.
     """
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
         message = f"{what} is not a mapping"
@@ -191,7 +191,7 @@ def sequence(value: object, what: str) -> list[object]:
     """Return a YAML value as a list.
 
     Raises:
-        BootstrapError: The value is not a list.
+        BootstrapError: if the value is not a list.
     """
     if not isinstance(value, list):
         message = f"{what} is not a list"
@@ -202,9 +202,8 @@ def sequence(value: object, what: str) -> list[object]:
 def merge_variables(*sources: tuple[str, dict[str, object]]) -> dict[str, object]:
     """Merge variable files that must not overlap.
 
-    Ansible would let one outrank another, which is a precedence rule a reader has to
-    know. The files of this role set different names, so a name set twice is refused
-    rather than resolved.
+    Ansible would let one outrank another; this role's files set different names, so a repeat is
+    refused, not resolved. Raises BootstrapError if a name is set in two files.
 
     Raises:
         BootstrapError: A name is set in two files.
@@ -225,7 +224,7 @@ def config_task(tasks: object) -> dict[str, object]:
     """Return the role's task that writes the configuration.
 
     Raises:
-        BootstrapError: There is not exactly one such task.
+        BootstrapError: unless there is exactly one such task.
     """
     found = [
         task
@@ -244,7 +243,7 @@ def render_config(
     """Return the text of the pull program's configuration file.
 
     Raises:
-        BootstrapError: An input is malformed, a name is unresolved or a rule below fails.
+        BootstrapError: if an input is malformed, a name is unresolved, or a rule below fails.
     """
     task = config_task(parse_yaml(tasks_text, TASKS_PATH))
     copy = mapping(task.get("ansible.builtin.copy"), "the configuration task's copy")
@@ -276,8 +275,9 @@ def render_config(
 def source_of(expression: object, variables: Mapping[str, object]) -> dict[str, str]:
     """Return what the role merges into the configuration to name the host's source.
 
-    Only the role's own expression is read, and it is worked out here, not skipped: a host named
-    in the bundle list gets a ``source`` key, and ``check_config`` refuses that for this tool.
+    Only the role's own expression is read: a host in the bundle list gets a ``source`` key, which
+    ``check_config`` refuses. Raises BootstrapError if the expression is not the role's, or the
+    bundle list is not a list of names.
 
     Raises:
         BootstrapError: The expression is not the role's, or the bundle list is not a list of names.
@@ -295,10 +295,9 @@ def source_of(expression: object, variables: Mapping[str, object]) -> dict[str, 
 def fill(key: str, value: object, variables: Mapping[str, object]) -> object:
     """Return a variable's value with the plain ``{{ name }}`` references inside it filled.
 
-    A shared include derives the host's playbook from ``enrolled_host``, and lists it by naming
-    that variable, so a value can name another that names a third. Anything else that Ansible
-    would template (a filter, a statement, a comment, a name no file sets) is refused, not
-    passed on as text.
+    Follows references up to FILL_DEPTH, since a value may name a variable that names another; other
+    templates are refused, not passed on. Raises BootstrapError if a reference names no variable
+    or a template remains.
 
     Raises:
         BootstrapError: A reference names no variable, or a template remains after filling.
@@ -327,7 +326,7 @@ def named(key: str, name: str, variables: Mapping[str, object]) -> str:
     """Return the text of the variable a reference names.
 
     Raises:
-        BootstrapError: No variable file sets the name, or its value is not text.
+        BootstrapError: if no variable file sets the name, or its value is not text.
     """
     if name not in variables:
         message = f"the configuration key {key} names {name}, which no variable file sets"
@@ -343,7 +342,7 @@ def resolve(key: str, expression: object, variables: Mapping[str, object]) -> ob
     """Return the value one configuration key takes.
 
     Raises:
-        BootstrapError: The expression is not a plain variable, optionally as an integer.
+        BootstrapError: if the expression is not a plain variable, optionally as an integer.
     """
     matched = VALUE_EXPRESSION.fullmatch(expression) if isinstance(expression, str) else None
     if matched is None:
@@ -370,7 +369,8 @@ def check_config(config: Mapping[str, object]) -> None:
     """Refuse a configuration that a new host must not be given.
 
     Raises:
-        BootstrapError: A key is missing, the signer list is empty or the playbook is not edge1's.
+        BootstrapError: if a key is missing, the signer list is empty, or the playbook is not
+        edge1's.
     """
     missing = sorted(REQUIRED_CONFIG_KEYS - set(config))
     if missing:
@@ -399,9 +399,8 @@ def check_config(config: Mapping[str, object]) -> None:
 def check_playbook(playbook_text: str) -> None:
     """Refuse an edge1 playbook that does not load the variable files this tool reads.
 
-    The playbook must name each file by exactly the entry it uses today, not by any path that
-    ends the same way, so the files it loads are the ones the record's configuration came from.
-    The same play must set ``enrolled_host`` to the host's name, the value this tool fills in.
+    Each file must be named by exactly its current entry, and one play must set ``enrolled_host`` to
+    the host's name. Raises BootstrapError if no play does.
 
     Raises:
         BootstrapError: The playbook has no play that loads them as that host.
@@ -426,8 +425,8 @@ def read_inputs(repo: Path) -> dict[str, str]:
     """Return the text of the configuration inputs, refusing any that is not committed as it is.
 
     Raises:
-        BootstrapError: An input differs from HEAD, so the record would describe bytes
-            that no commit holds.
+        BootstrapError: if an input differs from HEAD, so the record would describe bytes no commit
+        holds.
     """
     changed = git(repo, "status", "--porcelain", "--", *INPUTS, *FETCHED.values()).stdout
     if changed.strip():
@@ -444,8 +443,8 @@ def head(repo: Path) -> str:
 def main_tip(repo: Path) -> str:
     """Fetch ``main`` from ``origin`` afresh and return the commit it points at.
 
-    A stale local copy of ``main`` must not stand in for the real one, so this asks the remote
-    each time and never reads a remote-tracking branch that an earlier fetch left behind.
+    A stale remote-tracking branch must not stand in for the real one, so the remote is asked each
+    time. Raises BootstrapError if the fetch fails.
 
     Raises:
         BootstrapError: The fetch fails, so there is no main to bind a pin to.
@@ -461,10 +460,9 @@ def main_tip(repo: Path) -> str:
 def refuse_shallow(repo: Path) -> None:
     """Refuse a repository that does not hold the whole history.
 
-    In a shallow clone ``git log -1 HEAD -- <path>`` answers HEAD for every file, because the
-    commit that really last changed it is not there. Every pin would then be the tip and the
-    stale-pin check would pass without checking anything. Anything but a plain ``false`` from
-    git is a refusal.
+    In a shallow clone every file's last commit reads as HEAD, so every pin would be the tip and the
+    stale-pin check would pass vacuously. Raises BootstrapError unless git plainly answers
+    ``false``.
 
     Raises:
         BootstrapError: The repository is shallow, or git does not say that it is not.
@@ -481,10 +479,8 @@ def refuse_shallow(repo: Path) -> None:
 def checked_out_tip(repo: Path, rule: str) -> str:
     """Return the freshly fetched tip of ``main``, which the repository must have checked out.
 
-    The history a pin is read from and the files a configuration is rendered from are HEAD's,
-    so they are main's only when HEAD is main's tip. A checkout that is behind main would
-    otherwise call a pin current that main has since superseded, and a configuration current
-    that main has since changed. The history must also be whole: see ``refuse_shallow``.
+    Pins and rendered files come from HEAD, so they are main's only when HEAD is main's tip. Raises
+    BootstrapError if the repository is shallow, the fetch fails, or HEAD is not that tip.
 
     Raises:
         BootstrapError: The repository is shallow, the fetch fails, or HEAD is not that tip.
@@ -502,7 +498,7 @@ def last_commit(repo: Path, path: str) -> str:
     """Return the last commit at HEAD that changed the file.
 
     Raises:
-        BootstrapError: No commit changed it.
+        BootstrapError: if no commit changed it.
     """
     commit = git(repo, "log", "-1", "--format=%H", "HEAD", "--", path).stdout.decode().strip()
     if COMMIT.fullmatch(commit) is None:
@@ -525,7 +521,7 @@ def repository_config(repo: Path) -> str:
     """Return the configuration text the repository's files at HEAD give.
 
     Raises:
-        BootstrapError: An input is not committed, malformed or not what the tool allows.
+        BootstrapError: if an input is not committed, malformed or not what the tool allows.
     """
     inputs = read_inputs(repo)
     check_playbook(inputs[PLAYBOOK_PATH])
@@ -542,8 +538,8 @@ def build_record(repo: Path) -> dict[str, object]:
     """Return the record for the repository, which must be at the tip of ``main``.
 
     Raises:
-        BootstrapError: HEAD is not the tip of a freshly fetched ``main``, or an input is
-            not committed, malformed or not what the tool allows.
+        BootstrapError: if HEAD is not that tip, or an input is uncommitted, malformed or not
+        allowed.
     """
     checked_out_tip(repo, "a record is built from main, never from a branch")
     config = repository_config(repo)

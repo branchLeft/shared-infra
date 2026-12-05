@@ -7,13 +7,10 @@ import {
   HOST_IPS,
   SUBNET_CIDR,
   TENANTS_HOST_IPS,
+  TENANTS_RESERVED_HOST_IPS,
 } from './addressPlan';
 
-/**
- * The tenants project reuses the estate's address range (the owner, 2 Nov 2026,
- * ruling 5a), so a register that every private address passes through is the
- * only thing that stops two hosts in two projects claiming one address.
- */
+/** See addressRegister.test.comments.md, block 1. */
 
 const subnetPrefix = SUBNET_CIDR.replace(/\.0\/24$/, '.');
 
@@ -28,24 +25,32 @@ describe('the address register', () => {
       ...Object.values(HOST_IPS),
       ...Object.values(APP_HOST_IPS),
       ...Object.values(TENANTS_HOST_IPS),
+      ...Object.values(TENANTS_RESERVED_HOST_IPS),
     ].sort();
     expect(ips).toEqual(expected);
     expect(ADDRESS_REGISTER.filter((entry) => entry.project === 'tenants')).toEqual([
       { project: 'tenants', name: 'dbT1', ip: TENANTS_HOST_IPS.dbT1 },
       { project: 'tenants', name: 'appT1', ip: TENANTS_HOST_IPS.appT1 },
       { project: 'tenants', name: 'edgeT', ip: TENANTS_HOST_IPS.edgeT },
+      { project: 'tenants', name: 'micros1', ip: TENANTS_RESERVED_HOST_IPS.micros1 },
     ]);
   });
 
   it('places every tenants host inside the subnet', () => {
-    for (const ip of Object.values(TENANTS_HOST_IPS)) {
+    for (const ip of [
+      ...Object.values(TENANTS_HOST_IPS),
+      ...Object.values(TENANTS_RESERVED_HOST_IPS),
+    ]) {
       expect(ip.startsWith(subnetPrefix)).toBe(true);
     }
   });
 
   it('keeps db-t1, app-t1 and edge-t off every org address', () => {
     const org = new Set<string>([...Object.values(HOST_IPS), ...Object.values(APP_HOST_IPS)]);
-    for (const ip of Object.values(TENANTS_HOST_IPS)) {
+    for (const ip of [
+      ...Object.values(TENANTS_HOST_IPS),
+      ...Object.values(TENANTS_RESERVED_HOST_IPS),
+    ]) {
       expect(org.has(ip)).toBe(false);
     }
   });

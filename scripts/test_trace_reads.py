@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Pin tests for scripts/trace_reads.py: it must fail on a read outside the map, and only then.
 
-Each case runs the tracer as a subprocess in a throwaway "repository" directory,
-because an audit hook cannot be removed from a running interpreter. The fixture
-scripts live outside that directory so that running them is not itself a read.
-The control case (a clean fixture exits 0) sits beside every red one.
+See test_trace_reads.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -63,8 +60,7 @@ class TraceTests(unittest.TestCase):
             import os
             open("mail/a.txt").read()
             os.listdir("mail")
-            open({str(self.outside)!r}).read()
-            """,
+            open({str(self.outside)!r}).read()\n            """,
         )
         result = self.trace(script)
         self.assertEqual(0, result.returncode, result.stderr)
@@ -100,8 +96,7 @@ class TraceTests(unittest.TestCase):
             try:
                 subprocess.run(["git", "ls-files"], capture_output=True)
             except OSError:
-                pass
-            """,
+                pass\n            """,
         )
         result = self.trace(script)
         self.assertNotEqual(0, result.returncode)
@@ -115,8 +110,7 @@ class TraceTests(unittest.TestCase):
             try:
                 subprocess.run(["git", "--version"], capture_output=True)
             except OSError:
-                pass
-            """,
+                pass\n            """,
         )
         self.assertEqual(0, self.trace(script).returncode)
 

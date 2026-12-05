@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Unit tests for `stack/render_alertmanager_config.py`'s pure `render()`
-function. Imported by path rather than installed, matching how the other
-provisioning scripts in this repo are tested (e.g.
-`mail/provision/test_render_shim_env.py`).
-"""
+"""Unit tests for stack/render_alertmanager_config.py's pure render() function.
+
+Imported by path, as the other provisioning script tests are."""
 
 from __future__ import annotations
 
@@ -99,13 +97,7 @@ class RenderTests(unittest.TestCase):
 
 
 class NtfyCredentialTests(unittest.TestCase):
-    """The pager is optional: a missing or malformed credential disables it
-    with a warning and never stops the rest of monitoring.
-
-    Stopping the whole stack for a pager problem would take email alerting
-    down with it, so each problem is reported by variable name and the pager's
-    own config is locked instead.
-    """
+    """The pager is optional: a bad credential disables it with a warning, never the rest of monitoring."""
 
     def test_substitutes_all_four_ntfy_credentials(self) -> None:
         rendered = render(TEMPLATE, FULL_ENV)
@@ -167,9 +159,7 @@ class NtfyCredentialTests(unittest.TestCase):
 class Mx1TokenTests(unittest.TestCase):
     """The mail host's publish-only grant is optional and independent of the pager.
 
-    The real ntfy template is rendered, so a change to the grant's lines in it
-    is what these tests see.
-    """
+    The real ntfy template is rendered, so changes to its grant lines are seen."""
 
     TOKEN = "tk_" + "m" * 29
 
@@ -413,11 +403,7 @@ class OutputPermissionsTests(unittest.TestCase):
 class PrometheusPasswordTests(unittest.TestCase):
     """The mx1 scrape credential, written beside the config that names it.
 
-    `basic_auth.password_file` rather than an inline password because
-    `stack/prometheus/prometheus.yml` is committed to a public repository, and
-    a file rather than an environment variable because Prometheus, unlike
-    Caddy, has no way to read one from inside its config.
-    """
+    A file, not an inline password, since prometheus.yml is committed publicly."""
 
     def _write(self, directory: pathlib.Path, env: dict[str, str]) -> pathlib.Path:
         (directory / "prometheus").mkdir(exist_ok=True)
@@ -659,9 +645,7 @@ PROMETHEUS_CONFIG_PATH = MODULE_PATH.parent / "prometheus" / "prometheus.yml"
 class DemoTlsProbeTests(unittest.TestCase):
     """The demo wildcard probe is rendered on the host from the monitoring env.
 
-    The base never reaches a committed file: an unset or empty base writes an
-    empty scrape file, and a set one fills the template's token.
-    """
+    An unset or empty base writes an empty scrape file; the base never reaches a committed file."""
 
     def setUp(self) -> None:
         self.template = DEMO_TEMPLATE_PATH.read_text()
@@ -834,9 +818,7 @@ def _classifier_off(template: str) -> bool:
 class OwnedEdgeBanRouteTests(unittest.TestCase):
     """Who is told about a CrowdSec ban, walked over the real rendered tree.
 
-    Owner ruling 26 Nov: a ban never pages a phone. EdgeBanIssued is a warning, and its
-    page-register entry is dormant, so no owned-ban route is rendered.
-    """
+    A ban never pages a phone: EdgeBanIssued is a warning, so no owned-ban route is rendered."""
 
     @classmethod
     def setUpClass(cls) -> None:

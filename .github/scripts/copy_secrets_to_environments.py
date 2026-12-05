@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
-# --- Per-repository data: the only part that differs between the repositories ---------------
+# --- Per-repository data: the only part that differs from the ghost-platform copy -----------
 
 EXPECTED_REPOSITORY = "branchLeft/shared-infra"
 TOKEN_NAME = "COPY_SECRETS_TOKEN"
@@ -36,46 +36,26 @@ def _same(name: str, *environments: str) -> Placement:
     return Placement(name, name, environments)
 
 
-_S3_ENVIRONMENTS = (
-    "network-plan",
-    "estate-plan",
-    "tenants-plan",
-    "dns-plan",
-    "production-dns",
-    "production",
-    "production-free",
-)
-_NETWORK = ("network-plan", "production", "production-free")
-_ESTATE = ("estate-plan", "production", "production-free")
-_TENANTS = ("tenants-plan", "production")
-# The ansible set is named by the reusable workflows' input names in its environments, and
-# the apply job reads all but the two check keys.
-_ANSIBLE = ("ansible-plan", "ansible-hosts")
-_ANSIBLE_PLAN_ONLY = ("ansible-plan",)
+# The names are those the reusable workflows of branchLeft/github-workflows (v1.4.0) read as
+# their `ssh_*` secrets, which the callers now leave to the environments: six repository secrets
+# are renamed, four keep their names. The apply job reads all but the two check keys.
+_PLAN_AND_APPLY = ("ansible-plan", "ansible-hosts")
+_PLAN_ONLY = ("ansible-plan",)
 
 PLACEMENTS: tuple[Placement, ...] = (
-    _same("HCLOUD_TOKEN_ESTATE", "network-plan", "estate-plan", "production", "production-free"),
-    _same("HCLOUD_TOKEN_TENANTS", *_TENANTS),
-    _same("HETZNER_S3_ACCESS_KEY_ID", *_S3_ENVIRONMENTS),
-    _same("HETZNER_S3_SECRET_ACCESS_KEY", *_S3_ENVIRONMENTS),
-    _same("PULUMI_PASSPHRASE_HETZNER_NETWORK", *_NETWORK),
-    _same("PULUMI_SALT_HETZNER_NETWORK", *_NETWORK),
-    _same("PULUMI_PASSPHRASE_HETZNER_ESTATE", *_ESTATE),
-    _same("PULUMI_SALT_HETZNER_ESTATE", *_ESTATE),
-    _same("PULUMI_PASSPHRASE_HETZNER_TENANTS", *_TENANTS),
-    Placement("ANSIBLE_HOSTS", "SSH_HOSTS", _ANSIBLE),
-    Placement("ANSIBLE_KNOWN_HOSTS", "SSH_KNOWN_HOSTS", _ANSIBLE),
-    Placement("ANSIBLE_PUSH_HOSTS", "SSH_PUSH_HOSTS", _ANSIBLE),
-    _same("SSH_JUMP_HOST", *_ANSIBLE),
-    _same("SSH_JUMP_KEY", *_ANSIBLE),
-    _same("SSH_JUMP2_HOST", *_ANSIBLE),
-    _same("SSH_JUMP2_KEY", *_ANSIBLE),
-    Placement("ANSIBLE_JUMP2_HOSTS", "SSH_JUMP2_HOSTS", _ANSIBLE),
-    Placement("ANSIBLE_CHECK_KEY", "SSH_CHECK_KEY", _ANSIBLE_PLAN_ONLY),
-    Placement("ANSIBLE_HOST_CHECK_KEYS", "SSH_HOST_CHECK_KEYS", _ANSIBLE_PLAN_ONLY),
+    Placement("ANSIBLE_HOSTS", "SSH_HOSTS", _PLAN_AND_APPLY),
+    Placement("ANSIBLE_KNOWN_HOSTS", "SSH_KNOWN_HOSTS", _PLAN_AND_APPLY),
+    Placement("ANSIBLE_PUSH_HOSTS", "SSH_PUSH_HOSTS", _PLAN_AND_APPLY),
+    _same("SSH_JUMP_HOST", *_PLAN_AND_APPLY),
+    _same("SSH_JUMP_KEY", *_PLAN_AND_APPLY),
+    _same("SSH_JUMP2_HOST", *_PLAN_AND_APPLY),
+    _same("SSH_JUMP2_KEY", *_PLAN_AND_APPLY),
+    Placement("ANSIBLE_JUMP2_HOSTS", "SSH_JUMP2_HOSTS", _PLAN_AND_APPLY),
+    Placement("ANSIBLE_CHECK_KEY", "SSH_CHECK_KEY", _PLAN_ONLY),
+    Placement("ANSIBLE_HOST_CHECK_KEYS", "SSH_HOST_CHECK_KEYS", _PLAN_ONLY),
 )
 
-# --- Everything below is identical in both repositories -------------------------------------
+# --- Everything below follows the ghost-platform copy of this script, bar the empty check -----
 
 API_BASE = "https://api.github.com"
 API_VERSION = "2022-11-28"
@@ -222,7 +202,27 @@ def targets_in(placements: Sequence[Placement], environment: str) -> list[Placem
     return [p for p in placements if environment in p.environments]
 
 
+def empty_sources(placements: Sequence[Placement], values: Mapping[str, str]) -> list[str]:
+    """The names of the mapped source secrets that are empty in this run, each once, sorted."""
+    return sorted({p.source for p in placements if not values.get(p.source)})
+
+
 # --- Reading and creating environments -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Protection:
+    """What an environment's protection rules hold, as the PUT that must re-send them needs it.
+
+    `readable` is False when a rule is present that this script cannot read back into a PUT
+    (a reviewer without a type or id): it is then never rewritten.
+    """
+
+    reviewers: tuple[tuple[str, int], ...] = ()
+    wait_timer: int = 0
+    prevent_self_review: bool | None = None
+    can_admins_bypass: bool | None = None
+    readable: bool = True
 
 
 @dataclass(frozen=True)
@@ -231,10 +231,49 @@ class EnvironmentState:
     main_only: bool = False
     reason: str = ""
     rules: tuple[str, ...] = ()
+    # True when the environment has no deployment branch policy at all (any branch may deploy).
+    unrestricted: bool = False
+    protection: Protection = Protection()
 
 
 def _env_path(repository: str, environment: str) -> str:
     return f"/repos/{repository}/environments/{urllib.parse.quote(environment, safe='')}"
+
+
+def read_protection(body: Mapping[str, object]) -> Protection:
+    """The reviewers, wait timer and flags of an environment's GET answer."""
+    reviewers: list[tuple[str, int]] = []
+    wait_timer = 0
+    prevent_self_review: bool | None = None
+    readable = True
+    for rule in as_objects(body.get("protection_rules")):
+        kind = rule.get("type")
+        if kind == "wait_timer":
+            value = rule.get("wait_timer")
+            if isinstance(value, int) and not isinstance(value, bool):
+                wait_timer = value
+        elif kind == "required_reviewers":
+            flag = rule.get("prevent_self_review")
+            if isinstance(flag, bool):
+                prevent_self_review = flag
+            listed = as_objects(rule.get("reviewers"))
+            for entry in listed:
+                who = as_object(entry.get("reviewer"))
+                ident, owner_type = who.get("id"), entry.get("type")
+                if isinstance(ident, int) and not isinstance(ident, bool) and isinstance(owner_type, str):
+                    reviewers.append((owner_type, ident))
+                else:
+                    readable = False
+            if not listed:
+                readable = False
+    bypass = body.get("can_admins_bypass")
+    return Protection(
+        tuple(sorted(reviewers)),
+        wait_timer,
+        prevent_self_review,
+        bypass if isinstance(bypass, bool) else None,
+        readable,
+    )
 
 
 def inspect_environment(api: Api, repository: str, environment: str) -> EnvironmentState:
@@ -247,19 +286,27 @@ def inspect_environment(api: Api, repository: str, environment: str) -> Environm
         raise ApiError(f"GET {path}: status {reply.status}")
     body = as_object(reply.data)
     rules = tuple(sorted(str(rule.get("type", "?")) for rule in as_objects(body.get("protection_rules"))))
-    policy = as_object(body.get("deployment_branch_policy"))
+    protection = read_protection(body)
+    raw_policy = body.get("deployment_branch_policy")
+    if raw_policy is None:
+        return EnvironmentState(
+            True, False, "no deployment branch policy", rules, unrestricted=True, protection=protection
+        )
+    policy = as_object(raw_policy)
     if not policy.get("custom_branch_policies"):
-        return EnvironmentState(True, False, "no custom deployment branch policy", rules)
+        return EnvironmentState(True, False, "no custom deployment branch policy", rules, False, protection)
     listing = api.request("GET", f"{path}/deployment-branch-policies?per_page={PAGE_SIZE}")
     if listing.status != 200 or not isinstance(listing.data, dict):
         raise ApiError(f"GET {path}/deployment-branch-policies: status {listing.status}")
     policies = as_objects(as_object(listing.data).get("branch_policies"))
     if not policies:
-        return EnvironmentState(True, False, "custom policy with no branch listed", rules)
+        return EnvironmentState(True, False, "custom policy with no branch listed", rules, False, protection)
     for entry in policies:
         if entry.get("name") != BRANCH or entry.get("type", "branch") != "branch":
-            return EnvironmentState(True, False, "branch policy allows more than main", rules)
-    return EnvironmentState(True, True, "", rules)
+            return EnvironmentState(
+                True, False, "branch policy allows more than main", rules, False, protection
+            )
+    return EnvironmentState(True, True, "", rules, False, protection)
 
 
 def create_environment(api: Api, repository: str, environment: str) -> None:
@@ -279,6 +326,46 @@ def create_environment(api: Api, repository: str, environment: str) -> None:
         raise ApiError(f"POST {path}/deployment-branch-policies: status {policy.status}")
 
 
+def restrict_environment(api: Api, repository: str, environment: str, before: Protection) -> str:
+    """Tighten an environment with no branch policy to custom policies allowing `main` alone.
+
+    A PUT replaces the environment's protection rules, so the reviewers and wait timer read
+    beforehand are sent again unchanged. The environment is read back afterwards. Returns an
+    empty string on success, else why it is not as intended; never a secret value.
+    """
+    path = _env_path(repository, environment)
+    body: dict[str, object] = {
+        "wait_timer": before.wait_timer,
+        "reviewers": [{"type": kind, "id": ident} for kind, ident in before.reviewers],
+        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+    }
+    if before.prevent_self_review is not None:
+        body["prevent_self_review"] = before.prevent_self_review
+    if before.can_admins_bypass is not None:
+        body["can_admins_bypass"] = before.can_admins_bypass
+    made = api.request("PUT", path, body)
+    if made.status not in (200, 201):
+        raise ApiError(f"PUT {path}: status {made.status}")
+    after = inspect_environment(api, repository, environment)
+    if after.reason == "custom policy with no branch listed":
+        added = api.request("POST", f"{path}/deployment-branch-policies", {"name": BRANCH, "type": "branch"})
+        if added.status not in (200, 201):
+            raise ApiError(f"POST {path}/deployment-branch-policies: status {added.status}")
+        after = inspect_environment(api, repository, environment)
+    lost = [item for item in before.reviewers if item not in after.protection.reviewers]
+    if lost or after.protection.wait_timer != before.wait_timer:
+        return (
+            f"restricted, but protection was lost: {len(lost)} of {len(before.reviewers)} "
+            f"reviewers missing, wait timer {before.wait_timer} before and "
+            f"{after.protection.wait_timer} after; set them again by hand"
+        )
+    if before.prevent_self_review is not None and after.protection.prevent_self_review != before.prevent_self_review:
+        return "restricted, but prevent self review was changed; set it again by hand"
+    if not after.main_only:
+        return f"restricted, but not main only ({after.reason})"
+    return ""
+
+
 # --- The copy --------------------------------------------------------------------------------
 
 
@@ -291,10 +378,17 @@ def run_copy(
     reporter: Reporter,
     seal: Callable[[str, str], str] = seal_secret,
 ) -> int:
-    """Create what is missing and write each mapped secret; return the exit code."""
+    """Create what is missing, restrict what has no branch policy, write each secret; return the exit code."""
     problems = 0
     mode = "DRY RUN (nothing is written)" if dry_run else "LIVE"
     reporter.line(f"{mode}: {repository}")
+    # Before any environment is read, created or restricted, so a run that cannot copy every
+    # secret copies none and changes nothing. An empty secret is unset in this repository, or
+    # was not passed to the run; either way its environment copy would be empty.
+    empty = empty_sources(placements, values)
+    if empty:
+        reporter.line(f"REFUSED: source secret empty in this run: {', '.join(empty)}; nothing written")
+        return 1
     for environment in environments_of(placements):
         wanted = targets_in(placements, environment)
         state = inspect_environment(api, repository, environment)
@@ -309,6 +403,29 @@ def run_copy(
                     problems += 1
                     continue
                 reporter.line(f"environment {environment}: created, main only")
+        elif state.unrestricted and not state.protection.readable:
+            reporter.line(
+                f"environment {environment}: REFUSED (no deployment branch policy, and its "
+                "protection rules cannot be read back to keep them); left unchanged, no secret written"
+            )
+            problems += 1
+            continue
+        elif state.unrestricted:
+            held = ", ".join(state.rules) or "none"
+            if dry_run:
+                reporter.line(
+                    f"environment {environment}: no deployment branch policy; "
+                    f"would restrict {environment} to main (protection rules kept: {held})"
+                )
+            else:
+                failure = restrict_environment(api, repository, environment, state.protection)
+                if failure:
+                    reporter.line(f"environment {environment}: REFUSED ({failure}); no secret written")
+                    problems += 1
+                    continue
+                reporter.line(
+                    f"environment {environment}: restricted to main (protection rules kept: {held})"
+                )
         elif not state.main_only:
             reporter.line(
                 f"environment {environment}: REFUSED ({state.reason}); left unchanged, "
@@ -340,18 +457,14 @@ def run_copy(
                 if placement.target == placement.source
                 else f"{placement.target} (from {placement.source})"
             )
-            value = values.get(placement.source, "")
-            if not value:
-                reporter.line(f"  SKIPPED {label}: empty in this run")
-                problems += 1
-            elif dry_run:
+            if dry_run:
                 reporter.line(f"  would set {label}")
             else:
                 path = f"{_env_path(repository, environment)}/secrets/{placement.target}"
                 put = api.request(
                     "PUT",
                     path,
-                    {"encrypted_value": seal(public_key, value), "key_id": key_id},
+                    {"encrypted_value": seal(public_key, values[placement.source]), "key_id": key_id},
                 )
                 if put.status not in (201, 204):
                     raise ApiError(f"PUT {path}: status {put.status}")

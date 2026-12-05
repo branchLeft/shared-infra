@@ -1,10 +1,6 @@
 """Tests for the builder and verifier of a CI account's two forced-command key lines.
 
-The verifier is the guard: it must refuse each deviation from the two lines the builder makes,
-including a key that is the stop-gap shared key of another host. The corpus of deviations is run
-against a stand-in that accepts everything to show each case would go red without the guard.
-Also here: the exact invocations the runbook prints, a leak test that plants a private key block
-and an address, and the constants held to the ci_login and pull_trigger roles they are copied from.
+See test_ci_key_line.comments.md, block 1.
 """
 
 from __future__ import annotations

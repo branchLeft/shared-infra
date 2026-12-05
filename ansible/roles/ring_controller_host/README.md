@@ -57,10 +57,11 @@ values and neither is a secret, so neither needs a `host_inputs` entry. Both def
 value is valid: the role then does what it can without it. The owner's values live in
 `ansible/owner_vars/ops1.yml`, a file only the owner merges.
 
-| Variable                             | Default | Meaning                                                                       |
-| ------------------------------------ | ------- | ----------------------------------------------------------------------------- |
-| `ring_controller_host_bundle_sha256` | empty   | The SHA-256 of the bundle, 64 lowercase hex digits. Empty keeps the timer off |
-| `ring_controller_host_bundle_url`    | empty   | The https URL the bundle is fetched from, with no credential in it            |
+| Variable                               | Default                               | Meaning                                                                                           |
+| -------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `ring_controller_host_bundle_sha256`   | empty                                 | The SHA-256 of the bundle, 64 lowercase hex digits. Empty keeps the timer off                     |
+| `ring_controller_host_bundle_url`      | empty                                 | The https URL the bundle is fetched from, with no credential in it                                |
+| `ring_controller_host_ledger_endpoint` | `https://nbg1.your-objectstorage.com` | The https origin of the Object Storage the promotion ledger is published to. Empty publishes none |
 
 Each is checked by its own task before anything changes, and a refusal names the input and never
 its value. A set digest needs the bundle URL: a bundle with nowhere to fetch it from cannot be run, so the
@@ -216,9 +217,9 @@ controller reads from the disk, or part of a message. The task that calls the mo
 tasks and fail on any of them. The text of a refusal is read out by an `assert` after the hidden
 task, so a stop shows its code and path although the task is hidden.
 
-The environment file holds three names, an exact list: the key's name under the
-credentials directory, the path of the public file and the state directory. It holds no key and no
-token, and the unit file does not name a model key or an agent program. The list of names the
+The environment file holds an exact list of names: the key's name under the
+credentials directory, the path of the public file, the state directory, the hold sink's four and the
+ledger's two. It holds no key and no token, and the unit file does not name a model key or an agent program. The list of names the
 controller refuses to run with lives with the controller, which refuses at its own start; the role
 does not restate it, so there is one home for it.
 
@@ -327,6 +328,36 @@ host that verifies a signed record. The role does not place it anywhere else.
 ANS-2 and ANS-9 (a typed module, no shell), ANS-7 (defaults mirror the spec), ANS-10 (check mode),
 ANS-11 (idempotence), ANS-12 (no role imports another), ANS-14 (this README), ANS-15 (a container
 test), ANS-16 (`no_log` and `diff: false` where a key passes) and ANS-17 (the gated pull).
+
+## The ledger's host side
+
+The controller publishes the signed promotion ledger to Object Storage (`services/ring-controller`, the
+ledger sink). Two names in the environment file carry it: `RING_CONTROLLER_LEDGER_S3_ENDPOINT`, from the
+endpoint input (`ring_controller_host_ledger_endpoint`, default `https://nbg1.your-objectstorage.com`), and
+`RING_CONTROLLER_LEDGER_WRITER_KEY_FILE`, a path only (`/etc/branchleft/ring-controller/ledger-writer/ledger-writer.key`).
+The bucket, its folder and its region are the controller's own constants, so this role names none of them.
+
+The writer key is a `host_inputs` secret, `ring_controller_host_ledger_writer_key`: one hidden line, the access
+key id, one space, then the secret key. The owner types it once, with `seed_host_inputs.py --set` on ops1
+(`ansible/tools/README.md`). The role then makes the directory `/etc/branchleft/ring-controller/ledger-writer`
+(owned by `ring-controller`, mode `0700`) and writes the two-line file in it, owned by `ring-controller`, mode
+`0400`, in one copy task that hides its content and its diff (ANS-16). It checks the file's owner, group and mode
+after it. The role does not read the file back and never prints or digests the key.
+
+Why the file has a directory of its own: the copy module makes a new file at the umask mode (`0644`) and sets
+`0400` and the owner afterwards. In the world-readable config directory (`0755`) another account could read the
+key in between. The directory is made first, closed to every account but the controller's (and root), so no
+other account can reach the file at any moment, whatever mode it has while it is made.
+
+Unset (the owner has not typed it), the role writes no file and runs no check on one, and removes the file if an
+earlier run wrote one (the directory stays, empty). The controller then refuses its tick by name and publishes
+nothing, so ops1's run goes on. The controller's timer is also held off until a bundle digest is set. A malformed
+value, or a file that is not the account's at mode `0400`, stops the ops1 run before the controller changes
+anything; the message names the input or the file, never the value.
+
+In check mode the copy makes nothing, so on the first plan after the owner sets the key the file is not there to
+check. The file is therefore checked in check mode only when it exists and the copy would change nothing about it,
+so a plan never fails for a file the apply is about to make or put right. In an apply the check always runs.
 
 ## The hold sink's host side
 

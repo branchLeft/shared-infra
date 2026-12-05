@@ -1,8 +1,6 @@
 """Tests for the check of the Ansible delivery caller and of its environment.
 
-The caller tests start from the committed workflow and weaken one line at a time, so a
-check that has gone blind to a weakening fails here and not in a review. The environment
-tests use answers shaped like the live GitHub responses for the existing environments.
+Weakens the committed caller one line at a time; environment answers are live-shaped.
 """
 
 from __future__ import annotations
@@ -26,7 +24,7 @@ GOOD_TAG = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.ym
 
 
 def mutable(value: object) -> dict[str, object]:
-    """Return ``value`` itself, not a copy, when it is a mapping.
+    """Return ``value`` itself, not a copy, when it is a mapping; raises TypeError otherwise.
 
     Raises:
         TypeError: ``value`` is not a mapping.
@@ -37,7 +35,7 @@ def mutable(value: object) -> dict[str, object]:
 
 
 def committed() -> dict[str, object]:
-    """Return a fresh copy of the caller as committed.
+    """Return a fresh copy of the caller as committed; raises OSError if it is not readable YAML.
 
     Raises:
         OSError: the caller cannot be read as YAML.
@@ -221,18 +219,18 @@ class CallerTests(unittest.TestCase):
                 job_of(document)["uses"] = workflow + ref
 
             self.assert_names(self.weakened(set_uses), "exact tag")
-        for ref in ("@v1.3.0", "@v1.3.1", "@v2.3.4"):
+        for ref in ("@v1.4.0", "@v1.4.1", "@v2.3.4"):
 
             def set_good(document: dict[str, object], ref: str = ref) -> None:
                 job_of(document)["uses"] = workflow + ref
 
             self.assertEqual([], self.weakened(set_good))
 
-    def test_a_pin_below_the_prepare_release_is_named(self) -> None:
-        # The call passes prepare-command and has no job before the call, and a release that does
-        # not declare the input fails it, or leaves the plan behind the shards.
+    def test_a_pin_below_the_plan_environment_release_is_named(self) -> None:
+        # The call passes plan-environment, prepare-command and has no job before the call, and a
+        # release that does not declare the inputs fails it, or leaves the plan behind the shards.
         workflow = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml"
-        for ref in ("@v1.2.7", "@v1.0.23", "@v1.0.22", "@v1.0.0", "@v0.9.99"):
+        for ref in ("@v1.3.4", "@v1.3.3", "@v1.2.7", "@v1.0.23", "@v1.0.22", "@v1.0.0", "@v0.9.99"):
 
             def set_old(document: dict[str, object], ref: str = ref) -> None:
                 job_of(document)["uses"] = workflow + ref
@@ -271,8 +269,77 @@ class CallerTests(unittest.TestCase):
 
             self.assert_names(self.weakened(set_key), "secrets.ssh_apply_key must be")
 
+    def test_the_plan_environment_is_the_main_only_environment_with_no_reviewer(self) -> None:
+        # Never the apply's environment (its approval would hold the plan, with the plan's secrets
+        # behind it), never a Pulumi one, and never an expression or a missing input (the call
+        # fails on GitHub, as the input is required).
+        values = (
+            "ansible-hosts",
+            "Ansible-Hosts",
+            "production",
+            "production-free",
+            "",
+            None,
+            "Ansible-Plan",
+        )
+        for value in values:
+
+            def set_value(document: dict[str, object], value: object = value) -> None:
+                section(job_of(document), "with")[check_delivery.PLAN_ENVIRONMENT_INPUT] = value
+
+            self.assert_names(
+                self.weakened(set_value), "with.plan-environment must be ansible-plan"
+            )
+
+        def drop_input(document: dict[str, object]) -> None:
+            del section(job_of(document), "with")[check_delivery.PLAN_ENVIRONMENT_INPUT]
+
+        self.assert_names(self.weakened(drop_input), "with.plan-environment must be ansible-plan")
+
+    def test_a_plan_environment_equal_to_the_apply_environment_is_named_by_name(self) -> None:
+        # Both inputs the same environment, whatever its name: the finding that says why.
+        def same(document: dict[str, object]) -> None:
+            inputs = section(job_of(document), "with")
+            inputs["environment"] = check_delivery.PLAN_ENVIRONMENT
+            inputs[check_delivery.PLAN_ENVIRONMENT_INPUT] = check_delivery.PLAN_ENVIRONMENT
+
+        self.assert_names(self.weakened(same), "is the environment of the apply")
+
+    def test_every_declared_secret_is_passed_by_its_own_name(self) -> None:
+        # GitHub reads a job's environment secret in a reusable workflow only for a name the
+        # caller passes: a name left out is empty in the plan job whatever ansible-plan holds (the
+        # first plan after the copy found no host). Fed from another name, the value would come
+        # from a repository secret, which a job on any branch can read.
+        names = (
+            "ssh_hosts",
+            "ssh_known_hosts",
+            "ssh_check_key",
+            "ssh_host_check_keys",
+            "ssh_push_hosts",
+            "ssh_jump_host",
+            "ssh_jump_key",
+            "ssh_jump2_host",
+            "ssh_jump2_key",
+            "ssh_jump2_hosts",
+            "ssh_apply_key",
+            "ssh_host_apply_keys",
+        )
+        self.assertEqual(set(names), set(check_delivery.SECRETS))
+        self.assertEqual([], self.weakened(lambda document: None))
+        for name in names:
+
+            def drop_secret(document: dict[str, object], name: str = name) -> None:
+                del section(job_of(document), "secrets")[name]
+
+            def feed_from_another_name(document: dict[str, object], name: str = name) -> None:
+                section(job_of(document), "secrets")[name] = "${{ secrets.ANSIBLE_HOSTS }}"
+
+            for change in (drop_secret, feed_from_another_name):
+                with self.subTest(name=name, change=change.__name__):
+                    self.assert_names(self.weakened(change), f"secrets.{name} must be")
+
     def test_a_caller_without_a_host_key_map_is_named(self) -> None:
-        for name in ("ssh_host_check_keys", "ssh_host_apply_keys"):
+        for name in ("ssh_host_apply_keys",):
 
             def drop_secret(document: dict[str, object], name: str = name) -> None:
                 del section(job_of(document), "secrets")[name]
@@ -288,7 +355,7 @@ class CallerTests(unittest.TestCase):
             "${{ secrets.SSH_APPLY_KEY }}",
             "${{ secrets.ANSIBLE_CHECK_KEY }}",
         )
-        for name in ("ssh_host_check_keys", "ssh_host_apply_keys"):
+        for name in ("ssh_host_apply_keys",):
             for value in wrong:
 
                 def set_secret(
@@ -298,70 +365,11 @@ class CallerTests(unittest.TestCase):
 
                 self.assert_names(self.weakened(set_secret), f"secrets.{name} must be")
 
-    def test_a_caller_without_a_jump_secret_is_named(self) -> None:
-        for name in ("ssh_jump_host", "ssh_jump_key"):
-
-            def drop_secret(document: dict[str, object], name: str = name) -> None:
-                del section(job_of(document), "secrets")[name]
-
-            self.assert_names(self.weakened(drop_secret), f"secrets.{name} must be")
-
-    def test_a_wrong_jump_secret_expression_is_named(self) -> None:
-        # The jump key must never be the check key or the apply key, and a literal is no secret.
-        wrong = (
-            "",
-            "literal-value",
-            "${{ secrets.ANSIBLE_CHECK_KEY }}",
-            "${{ secrets.SSH_APPLY_KEY }}",
-            "${{ secrets.ANSIBLE_HOSTS }}",
-        )
-        for name in ("ssh_jump_host", "ssh_jump_key"):
-            for value in wrong:
-
-                def set_secret(
-                    document: dict[str, object], name: str = name, value: str = value
-                ) -> None:
-                    section(job_of(document), "secrets")[name] = value
-
-                self.assert_names(self.weakened(set_secret), f"secrets.{name} must be")
-
-    def test_a_caller_without_a_second_jump_secret_is_named(self) -> None:
-        for name in ("ssh_jump2_host", "ssh_jump2_key", "ssh_jump2_hosts"):
-
-            def drop_secret(document: dict[str, object], name: str = name) -> None:
-                del section(job_of(document), "secrets")[name]
-
-            self.assert_names(self.weakened(drop_secret), f"secrets.{name} must be")
-
-    def test_a_wrong_second_jump_secret_expression_is_named(self) -> None:
-        # The second hop's key is its own: never the first hop's, the check key or the apply key.
-        wrong = (
-            "",
-            "literal-value",
-            "${{ secrets.SSH_JUMP_KEY }}",
-            "${{ secrets.ANSIBLE_CHECK_KEY }}",
-            "${{ secrets.SSH_APPLY_KEY }}",
-            "${{ secrets.ANSIBLE_HOSTS }}",
-        )
-        for name in ("ssh_jump2_host", "ssh_jump2_key", "ssh_jump2_hosts"):
-            for value in wrong:
-
-                def set_secret(
-                    document: dict[str, object], name: str = name, value: str = value
-                ) -> None:
-                    section(job_of(document), "secrets")[name] = value
-
-                self.assert_names(self.weakened(set_secret), f"secrets.{name} must be")
-
-    def test_the_push_list_secret_and_playbook_are_fixed(self) -> None:
+    def test_the_push_playbook_is_fixed(self) -> None:
         # The control: each line is weakened from the committed caller, which is green. The push
-        # list must be the ANSIBLE_PUSH_HOSTS secret, the playbook the one constant, and the
-        # pin a release that declares them (a call that passes a key the workflow does not
-        # declare fails on GitHub).
+        # list is the SSH_PUSH_HOSTS secret of ansible-plan, passed by name like the rest; the
+        # playbook is the one constant, and the pin a release that declares it.
         self.assertEqual([], self.weakened(lambda document: None))
-
-        def drop_secret(document: dict[str, object]) -> None:
-            del section(job_of(document), "secrets")["ssh_push_hosts"]
 
         def drop_playbook(document: dict[str, object]) -> None:
             del section(job_of(document), "with")[check_delivery.PUSH_PLAYBOOK_INPUT]
@@ -370,25 +378,11 @@ class CallerTests(unittest.TestCase):
             job_of(document)["uses"] = GOOD_TAG.replace("@v1.0.11", "@v1.0.18")
 
         for change, mechanism in (
-            (drop_secret, "secrets.ssh_push_hosts must be"),
             (drop_playbook, "with.push-playbook must be"),
             (pin_without_push_keys, "the first release that declares"),
         ):
             with self.subTest(change=change.__name__):
                 self.assert_names(self.weakened(change), mechanism)
-        for value in (
-            "",
-            "literal-value",
-            "${{ secrets.ANSIBLE_HOSTS }}",
-            "${{ secrets.ANSIBLE_CHECK_KEY }}",
-            "${{ secrets.SSH_APPLY_KEY }}",
-        ):
-            with self.subTest(secret=value):
-
-                def set_secret(document: dict[str, object], value: str = value) -> None:
-                    section(job_of(document), "secrets")["ssh_push_hosts"] = value
-
-                self.assert_names(self.weakened(set_secret), "secrets.ssh_push_hosts must be")
         for path in ("ansible/playbooks/edge1.yml", "../ansible/playbooks/demo1.yml", "", None):
             with self.subTest(playbook=path):
 
@@ -407,10 +401,11 @@ class CallerTests(unittest.TestCase):
             section(job_of(document), "secrets")["extra"] = "${{ secrets.OTHER }}"
 
         def swap_secret(document: dict[str, object]) -> None:
-            section(job_of(document), "secrets")["ssh_hosts"] = "${{ secrets.ANSIBLE_CHECK_KEY }}"
+            wrong = "${{ secrets.ANSIBLE_CHECK_KEY }}"
+            section(job_of(document), "secrets")["ssh_apply_key"] = wrong
 
         self.assert_names(self.weakened(add_secret), "secrets passes extra")
-        self.assert_names(self.weakened(swap_secret), "secrets.ssh_hosts must be")
+        self.assert_names(self.weakened(swap_secret), "secrets.ssh_apply_key must be")
 
     def test_an_environment_that_releases_a_pulumi_apply_is_named(self) -> None:
         for environment in sorted(self.others):
@@ -731,8 +726,7 @@ def environment(
 ) -> dict[str, object]:
     """Return an environment answer set up as the owner step says.
 
-    Prevent self-review is ticked, as the gated apply requires, and administrators may bypass
-    the rules.
+    Prevent self-review is ticked, as the gated apply requires; administrators may bypass rules.
     """
     rules: list[dict[str, object]] = [
         {

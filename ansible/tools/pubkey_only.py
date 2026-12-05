@@ -1,8 +1,7 @@
 """Check that a file holds exactly one SSH public key and nothing else.
 
-It prints a verdict and the key's fingerprint, never any text of the file, so a private key
-handed to it by mistake is not echoed. Standard library only; the other key tool imports it.
-What it refuses and why is in ansible/tools/README.md."""
+See pubkey_only.comments.md, block 1.
+"""
 
 from __future__ import annotations
 

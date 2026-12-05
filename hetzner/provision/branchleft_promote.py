@@ -229,8 +229,7 @@ def judge(
 ) -> Judgement:
     """Decide what to do with a verified ledger. No effects, no clock, no files.
 
-    `wrapper` supplies the image grammar and the register of attested images, so
-    neither is restated here. See branchleft_promote.md, "What is refused".
+    `wrapper` supplies the image grammar and attested-image register; see branchleft_promote.md, "What is refused".
     """
     if now >= ledger.expires:
         return Judgement(ledger_refusal="the ledger has expired")
@@ -368,8 +367,7 @@ def save_state(state_dir: str, state: State) -> None:
 def load_wrapper(path: str, *, trusted_uid: int = 0) -> ModuleType:
     """Read the wrapper's register and grammar from the installed wrapper itself.
 
-    Executed from source rather than imported, so nothing writes bytecode into
-    the wrapper's directory.
+    Executed from source, not imported, so no bytecode lands in the wrapper's directory.
     """
     require_trusted(path, uid=trusted_uid)
     with open(path, encoding="utf-8") as handle:

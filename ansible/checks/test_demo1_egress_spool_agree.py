@@ -1,12 +1,6 @@
 """The demo1_egress_spool role and the rest of demo1's roles agree, and each path has one owner.
 
-The role is the only owner of the egress program, its unit, the mail spool's Compose file, its
-image pin file and the drain token path. The slot networks it lets the spool join are the slot
-table of demo1_build, written separately. The playbook that applies the role does not apply
-egress_nat to the demo host, whose containers must not reach the network, nor host_baseline,
-which is the host's own step. It applies broker_deploy first, because demo1_build reads what that
-role leaves behind. The cross-role
-references are not allowed (ANS-12), so each copy stays and this test keeps them in step.
+See test_demo1_egress_spool_agree.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -62,20 +56,18 @@ class SpoolAgreeError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
+    """Stop the check with a message. See test_demo1_egress_spool_agree.comments.md, block 2.
 
     Raises:
-        SpoolAgreeError: always, carrying the message.
-    """
+        SpoolAgreeError: always, carrying the message."""
     raise SpoolAgreeError(message)
 
 
 def yaml_of(path: Path) -> object:
-    """Return the parsed YAML of a file.
+    """Return the parsed YAML of a file. See test_demo1_egress_spool_agree.comments.md, block 3.
 
     Raises:
-        SpoolAgreeError: when the file cannot be read as YAML.
-    """
+        SpoolAgreeError: when the file cannot be read as YAML."""
     document, problem = load_yaml(path)
     if problem is not None:
         raise SpoolAgreeError(problem)
@@ -83,11 +75,10 @@ def yaml_of(path: Path) -> object:
 
 
 def mapping_of(value: object) -> dict[str, object]:
-    """Return a YAML mapping.
+    """Return a YAML mapping. See test_demo1_egress_spool_agree.comments.md, block 4.
 
     Raises:
-        SpoolAgreeError: when the value is not a mapping.
-    """
+        SpoolAgreeError: when the value is not a mapping."""
     if not isinstance(value, dict):
         refuse("expected a YAML mapping")
     return cast("dict[str, object]", value)
@@ -101,8 +92,7 @@ def is_vendored(path: Path, role: Path) -> bool:
 def host_text(role: Path) -> str:
     """Return the text of every file of a role that runs on a host, in a fixed order.
 
-    The role's vendored copies of ghost-platform's files are left out: they are upstream's
-    text, held to their pins, and not the role's own statement of what it owns.
+    See test_demo1_egress_spool_agree.comments.md, block 5.
     """
     parts: list[str] = []
     for name in HOST_DIRS:
@@ -118,6 +108,8 @@ def host_text(role: Path) -> str:
 
 def slot_names(build_defaults: dict[str, object]) -> list[str]:
     """Return the slot names demo1_build defaults to.
+
+    See test_demo1_egress_spool_agree.comments.md, block 6.
 
     Raises:
         SpoolAgreeError: when the default is not a list of bare digit strings.
@@ -135,6 +127,8 @@ def slot_names(build_defaults: dict[str, object]) -> list[str]:
 def playbook_roles(root: Path = ROOT) -> list[str]:
     """Return the names of the roles demo1's playbook applies, in order.
 
+    See test_demo1_egress_spool_agree.comments.md, block 7.
+
     Raises:
         SpoolAgreeError: when the playbook is not one play with a role list.
     """
@@ -150,6 +144,8 @@ def playbook_roles(root: Path = ROOT) -> list[str]:
 
 def facts(root: Path = ROOT) -> dict[str, object]:
     """Read every fact the roles and the playbook state about the spool and the egress policy.
+
+    See test_demo1_egress_spool_agree.comments.md, block 8.
 
     Raises:
         SpoolAgreeError: when a file the check reads is not in the expected shape.
@@ -225,9 +221,7 @@ def disagreements(f: dict[str, object]) -> list[str]:
 def image_route_problems(readme: str) -> list[str]:
     """Return one line for each way the role README fails to state how the spool's image arrives.
 
-    The host never pulls, so the README is the one place the route is written. It must not say
-    the route is undecided, and it must name the primitive that loads the image and the tool that
-    gates it, or the route is a sentence nobody can act on.
+    See test_demo1_egress_spool_agree.comments.md, block 9.
     """
     found: list[str] = []
     if UNDECIDED.search(readme):

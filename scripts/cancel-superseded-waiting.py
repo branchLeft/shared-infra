@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Decide whether an older waiting run of ci.yml is superseded by this push.
 
-Run by the cancel step of each plan job, after Checkout, with the run's jobs
-listing on stdin. Prints `cancel: <reason>` or `keep: <reason>`; exits 1 on an
-unreadable listing. The rules are in decide().
+Reads the run's jobs listing on stdin; prints `cancel: <reason>` or `keep: <reason>`.
 """
 
 import argparse
@@ -20,6 +18,7 @@ STACK_OF_APPLY = (
     ("Apply (hetzner estate,", "hetzner_estate"),
     ("Apply (hetzner dns,", "hetzner_dns"),
     ("Apply (hetzner tenants,", "hetzner_tenants"),
+    ("Apply (hetzner release-records,", "hetzner_release_records"),
 )
 
 
@@ -33,10 +32,7 @@ def stack_of(job_name):
 def decide(jobs, planned):
     """Return (verdict, reason) for one older run's jobs.
 
-    `planned` maps a stack to True when this push planned it (the changes
-    job's path filter). Keeps a run with no apply, a job in progress, an
-    incomplete apply on an unplanned stack, or no waiting apply; cancels
-    otherwise. A completed apply, whatever its conclusion, never keeps a run.
+    Keeps the run unless one apply is waiting on a stack this push planned.
     """
     applies = [j for j in jobs if j.get("name", "").startswith(APPLY_PREFIX)]
     if not applies:
@@ -71,6 +67,7 @@ def main(argv=None):
     parser.add_argument("--estate", required=True, choices=("true", "false"))
     parser.add_argument("--dns", required=True, choices=("true", "false"))
     parser.add_argument("--tenants", required=True, choices=("true", "false"))
+    parser.add_argument("--release-records", required=True, choices=("true", "false"))
     args = parser.parse_args(argv)
     try:
         jobs = json.load(sys.stdin)["jobs"]
@@ -84,6 +81,7 @@ def main(argv=None):
         "hetzner_estate": args.estate == "true",
         "hetzner_dns": args.dns == "true",
         "hetzner_tenants": args.tenants == "true",
+        "hetzner_release_records": args.release_records == "true",
     }
     verdict, reason = decide(jobs, planned)
     print("%s: %s" % (verdict, reason))

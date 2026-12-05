@@ -1,25 +1,6 @@
 """demo1's roles reach neither GitHub nor its container registry, and hold their vendored files.
 
-demo1's egress allowlist holds the package mirrors, and one more host: nodejs.org, for the
-broker's Node runtime, pinned by its sha256. Its files arrive in the signed commit
-the host checks out, so a role that applies to it must fetch nothing from
-raw.githubusercontent.com or ghcr.io, and must not pull an image. Three properties, each read
-from the tree:
-
-* no task, handler, default, variable, argument spec or template of a role the demo1 playbook
-  applies names either host, or uses a module or command that fetches (get_url, a uri to an
-  address that is not the host's own, git, a Docker image or login module, docker pull,
-  compose pull, docker login), except the one download below;
-* every file under files/ghost-platform of demo1_build and demo1_egress_spool is listed in the
-  role's pins, every pin has its file, and each file has its pinned sha256;
-* each of the two roles checks its vendored files right after its inputs, before any other step.
-
-The one download is broker_deploy's Node runtime (see download_problems). Any other get_url is
-still a finding.
-
-Not covered, and named: the vendored files themselves are not scanned (they are upstream's text,
-held to their pins, and the host runs them), nothing here compares them with
-branchLeft/ghost-platform, and the host's own firewall is not read. The README of each role says so.
+See test_demo1_no_github_fetch.comments.md, block 1.
 """
 
 from __future__ import annotations
@@ -104,11 +85,10 @@ class DemoFetchError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
+    """Stop the check with a message. See test_demo1_no_github_fetch.comments.md, block 2.
 
     Raises:
-        DemoFetchError: always, carrying the message.
-    """
+        DemoFetchError: always, carrying the message."""
     raise DemoFetchError(message)
 
 
@@ -198,11 +178,7 @@ def mappings_in(node: object) -> Iterator[dict[str, object]]:
 def download_problems(root: Path, arguments: dict[str, object]) -> list[str]:
     """Return one line for each way the broker's Node download is not the one permitted.
 
-    The download is permitted only when its arguments are the url, dest, checksum, owner, group
-    and mode and no others, its url is the exact shape under the role's base url, its checksum
-    is the role's table of pins, the role's default base url is exactly ALLOWED_DOWNLOAD_BASE,
-    every pin in the table is a sha256, and no file of the role other than its defaults sets
-    the base url. An empty list means permitted.
+    See test_demo1_no_github_fetch.comments.md, block 3.
     """
     found = [
         f"the download has an argument that is not allowed: {name}"
@@ -247,8 +223,7 @@ def base_url_setters(root: Path) -> list[str]:
 def permitted_download_lines(root: Path, path: Path) -> set[int]:
     """Return the line of the one download a file may make, empty when none is permitted.
 
-    Only broker_deploy's tasks/main.yml is looked at, and only when it holds exactly one
-    get_url (of any collection) and that one is permitted by download_problems.
+    See test_demo1_no_github_fetch.comments.md, block 4.
     """
     if path.relative_to(root) != DOWNLOAD_TASKS:
         return set()
@@ -295,6 +270,8 @@ def role_findings(root: Path, role: str) -> list[str]:
 def playbook_roles(root: Path) -> list[str]:
     """Return the names of the roles the demo1 playbook applies.
 
+    See test_demo1_no_github_fetch.comments.md, block 5.
+
     Raises:
         DemoFetchError: when the playbook is not one play with a role list.
     """
@@ -322,6 +299,8 @@ def fetch_findings(root: Path) -> list[str]:
 
 def pinned_files(root: Path, role: str) -> dict[str, str]:
     """Return the path and sha256 of each file the role pins.
+
+    See test_demo1_no_github_fetch.comments.md, block 6.
 
     Raises:
         DemoFetchError: when the role's defaults do not hold a list of path and sha256 pairs.
@@ -364,6 +343,8 @@ def vendored_findings(root: Path, role: str) -> list[str]:
 
 def include_order(root: Path, role: str) -> list[str]:
     """Return the tasks files a role's main.yml includes, in order.
+
+    See test_demo1_no_github_fetch.comments.md, block 7.
 
     Raises:
         DemoFetchError: when main.yml is not a list of tasks.
@@ -414,6 +395,8 @@ def replacing(old: str, new: str) -> Callable[[str], str]:
 
 def get_url_findings_after(relative: str, edit: Callable[[str], str]) -> list[str]:
     """Edit one file of a copy of broker_deploy and return the get_url findings that result.
+
+    See test_demo1_no_github_fetch.comments.md, block 8.
 
     Raises:
         DemoFetchError: when the edit changes nothing, so the case would prove nothing.

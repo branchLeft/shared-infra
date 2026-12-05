@@ -1,0 +1,21 @@
+---
+- name: Reload systemd manager
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# Only when the role means the gateway to run. A restart of a unit whose conditions are unmet
+# starts nothing, and a unit the role holds stopped is never restarted by a changed file.
+# Skipped in check mode with a stated reason (ANS-10): check mode writes no unit file, so the
+# unit may not be installed yet and the module would fail on it. A real run never skips it.
+- name: Restart the storage gateway
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_unit }}'
+    state: restarted
+  when: storage_gateway_run | bool and not ansible_check_mode
+
+# Skipped in check mode for the same reason: the timer's unit file may not exist yet.
+- name: Restart the storage gateway probe timer
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_probe_timer }}'
+    state: restarted
+  when: storage_gateway_account_present | bool and not ansible_check_mode

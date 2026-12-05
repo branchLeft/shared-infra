@@ -1,0 +1,15 @@
+---
+# The one home of the collector's program, service and timer is branchLeft/ghost-platform
+# (portal/host). This role carries a copy of each under files/ghost-platform, at the same
+# paths, taken from the commit below; the host takes them from the signed commit it checks
+# out and fetches nothing. Each is held to its sha256 (vars/main.yml) on the machine that runs
+# the role before the role writes anything. Bump the commit, the three files and the three
+# checksums in one change (README, "Vendored files"). ansible/checks/check_vendored_ghost_platform.py
+# fetches this commit and fails when a vendored file differs from it by a byte.
+health_collector_host_source_sha: 3c48e4ee6b16aa54d6dce393b43b5c978ac594db
+
+# The estate's tenant hosts and their private addresses, one {name, address} entry for each host
+# that runs tenants (a fact about hosts, never about a tenant). Empty means inert: the timer is
+# held disabled and stopped and no environment file is written. The owner sets it in
+# ansible/owner_vars/ops1.yml; the role's checks of its shape are in tasks/main.yml.
+health_collector_host_hosts: []

@@ -1,0 +1,38 @@
+---
+# What onboarding leaves for one tenant, apart from its marker: the uid claim, the secrets file,
+# the image pin, the deploy slot and the stack directory with its compose file. The inputs are
+# stage.name and stage.uid. The files hold placeholders.
+- name: Make the tenant's uid claim, secrets file, image pin and deploy slot
+  ansible.builtin.copy:
+    content: '{{ item.content }}'
+    dest: '{{ item.dest }}'
+    owner: root
+    group: root
+    mode: '0600'
+  loop:
+    - dest: '/etc/branchleft/tenant-uids/{{ stage.name }}'
+      content: "slug={{ stage.name }}\nuid={{ stage.uid }}\n"
+    - dest: '/etc/branchleft/{{ stage.name }}.env'
+      content: "EXAMPLE_NAME=PLACEHOLDER_VALUE\n"
+    - dest: '/etc/branchleft/{{ stage.name }}.image.env'
+      content: "IMAGE=example.invalid/image\n"
+    - dest: '/etc/branchleft/deploy-slots/{{ stage.name }}.pub'
+      content: "PLACEHOLDER_SLOT\n"
+  loop_control:
+    label: '{{ item.dest }}'
+
+- name: Make the tenant's stack directory
+  ansible.builtin.file:
+    path: '/opt/branchleft/{{ stage.name }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Make the tenant's compose file
+  ansible.builtin.copy:
+    content: "{}\n"
+    dest: '/opt/branchleft/{{ stage.name }}/compose.yml'
+    owner: root
+    group: root
+    mode: '0644'

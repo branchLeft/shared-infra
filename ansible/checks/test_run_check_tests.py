@@ -1,8 +1,6 @@
 """The two parts of the checks' unit tests together run every test module, once, and CI runs both.
 
-Splitting the step "Test the checks" across two legs must not drop a check: a module left out of
-both parts, run in both, or a leg that never runs its part would each pass in silence. Each
-test's name states the rule it holds; the reasons are in run_check_tests.md.
+See test_run_check_tests.comments.md, block 1.
 """
 
 from __future__ import annotations

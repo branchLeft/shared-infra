@@ -1,0 +1,39 @@
+---
+# Constants, not inputs: role variables outrank every value a caller passes, so the paths, the
+# modes and the pins cannot be moved by an inventory value.
+health_collector_host_program_dest: /usr/local/sbin/branchleft-health-collect
+health_collector_host_unit_dir: /etc/systemd/system
+health_collector_host_service_unit: branchleft-health-collect.service
+health_collector_host_timer_unit: branchleft-health-collect.timer
+# The parent the role asserts and never makes: host_inputs makes it, first in the play.
+health_collector_host_config_parent: /etc/branchleft
+# The file the service reads (its EnvironmentFile) and the one variable the program takes from it.
+health_collector_host_env_dest: /etc/branchleft/health-collect.env
+health_collector_host_env_var: HEALTH_HOSTS
+# What a host's name and address may be: the program's own HOST pattern for the name, and a
+# private (RFC 1918) dotted IPv4 address with no leading zero for the address. The program accepts
+# every private address Python knows; the role takes the three ranges the estate uses. Anchored
+# with \Z, since $ also matches before a trailing newline.
+health_collector_host_name_pattern: '^[a-z][a-z0-9-]{0,61}[a-z0-9]\Z'
+health_collector_host_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+health_collector_host_address_pattern: "^(10(\\.{{ health_collector_host_octet }}){3}\
+  |172\\.(1[6-9]|2[0-9]|3[01])(\\.{{ health_collector_host_octet }}){2}\
+  |192\\.168(\\.{{ health_collector_host_octet }}){2})\\Z"
+# The one line of the file: `<name>=<address>` pairs, space separated, in the order given.
+health_collector_host_env_pairs: >-
+  {% for entry in health_collector_host_hosts %}{{ entry.name }}={{ entry.address }}{{ '' if loop.last else ' ' }}{% endfor %}
+health_collector_host_env_line: '{{ health_collector_host_env_var }}="{{ health_collector_host_env_pairs }}"'
+
+# Where the role's copies of the pinned files are, on the machine that runs the role, and each
+# file's path from the ghost-platform root with its sha256 (the bytes at the commit in defaults).
+health_collector_host_vendored_root: '{{ role_path }}/files/ghost-platform'
+health_collector_host_program_src: portal/host/branchleft-health-collect.py
+health_collector_host_service_src: portal/host/branchleft-health-collect.service
+health_collector_host_timer_src: portal/host/branchleft-health-collect.timer
+health_collector_host_files:
+  - path: portal/host/branchleft-health-collect.py
+    sha256: 9289201e95ba7dfc9b8ea6ffeaa59615d96721f5cd528ac9b647fa3501bbeba3
+  - path: portal/host/branchleft-health-collect.service
+    sha256: 8f190bdfb3255db8592185297dbde445dcbdd078a134823ae41e185b30a0675e
+  - path: portal/host/branchleft-health-collect.timer
+    sha256: 828901c365ec43c4e4a51a5c5c54edf0dc20a217107cf85de82ca48bb6d21fe8

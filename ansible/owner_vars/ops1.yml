@@ -41,8 +41,8 @@ pull_trigger_steps:
   - id: provision
     tag: control_plane_db_provision
     word: PROVISION-OPS1
-control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:973e748b0c27a73b0dae68a2639645f4d5c346505fc1c17c4f8bb981c2a9f11b'
-control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:973e748b0c27a73b0dae68a2639645f4d5c346505fc1c17c4f8bb981c2a9f11b'
+control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:258eea0c9dab3f76edb8352ea3a69279b8826b3e0776f14d9e4f62ab9533ad4c'
+control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:258eea0c9dab3f76edb8352ea3a69279b8826b3e0776f14d9e4f62ab9533ad4c'
 #
 # The provisioning API's switch (ws#4526). true runs the API on the pinned image above (PROVISIONING_SCALE=1);
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
@@ -83,3 +83,14 @@ provisioning_controller_host_edge1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AA
 provisioning_controller_host_edget_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIgjReiZTc5t23ewIP5/bRtv8RzE8tI+V4VbNA2v2Ro5'
 provisioning_controller_host_app_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ'
 provisioning_controller_host_db_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtnwEJSQAQinpY+CCwotXhrPZJwbuSdn5KPbgqjd6AI'
+#
+# The health collector's host list (the health_collector_host role): the estate's tenant hosts and
+# each one's private address, which the collector asks for each tenant's health. It is a fact about
+# hosts, never about a tenant: a tenant the portal places on a listed host needs no change here.
+# Today the one tenant app host is app-t1, at the address hetzner-host/addressPlan.ts holds
+# (TENANTS_HOST_IPS.appT1; a test holds the two equal). Setting a host here is what writes the
+# collector's environment file and starts its timer; an empty list holds the timer off. A new tenant
+# app host is one more entry.
+health_collector_host_hosts:
+  - name: app-t1
+    address: '10.20.1.201'

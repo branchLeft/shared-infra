@@ -309,8 +309,10 @@ services:
   # The provisioning API (services/provisioning-controller in ghost-platform), the contract the
   # portal's Ask and the console's Approve call. It publishes nothing: the portal and the
   # console reach it as http://provisioning:8095 on this project's own network, and the edge
-  # routes nothing to it. It holds no database login and no secret in its environment: its
-  # inputs are three read-only directories of files the apply makes or delivers, and its state is one
+  # routes nothing to it. It holds the owner login by file, never in its environment: the
+  # documents gate reads the portal database through the existing console-database-url secret
+  # (the owner role's login, as the console has it). Its other inputs are three read-only
+  # directories of files the apply makes or delivers, and its state is one
   # host directory it alone writes. Its scale is 0 until the control_plane role writes
   # PROVISIONING_SCALE=1 into .env, so a host that has not enabled it runs the stack as before
   # and an image that does not carry the service is never asked to start it.
@@ -330,12 +332,19 @@ services:
       PROVISIONING_TENANT_KEY_FILE: /run/provisioning/tenant/key
       PROVISIONING_DEMOS_FILE: /run/provisioning/demos/demos.json
       PROVISIONING_STATE_DIR: /var/lib/provisioning
+      # The documents gate (ghost-platform portal/apps, src/provisioning/documentsGate.ts, built to
+      # dist/provisioning) and the connection file it reads for the owner login. The file is the
+      # console's own secret, mounted below; its value is never in this environment or in a log.
+      PROVISIONING_DOCUMENTS_GATE_MODULE: /app/portal/apps/dist/provisioning/documentsGate.js
+      PROVISIONING_DATABASE_URL_FILE: /run/secrets/console-database-url
       NODE_OPTIONS: --max-old-space-size=96
     volumes:
       - /etc/branchleft/control-plane/provisioning/tenant:/run/provisioning/tenant:ro
       - /etc/branchleft/control-plane/provisioning/owner:/run/provisioning/owner:ro
       - /etc/branchleft/control-plane/provisioning/demos:/run/provisioning/demos:ro
       - /var/lib/branchleft/control-plane/provisioning:/var/lib/provisioning
+    secrets:
+      - console-database-url
     healthcheck:
       test:
         [

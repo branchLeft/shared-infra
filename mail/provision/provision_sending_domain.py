@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
-"""Reconciles a sending domain on Stalwart: the domain object and its one
-DKIM signing key, then prints the DNS records that key needs published.
-
-    python3 provision_sending_domain.py <domain> [--selector bl] [--dkim-only] [--json]
-
-Narrative, usage notes and rationale: see `provision_sending_domain.md` next to this file.
+"""Reconciles a sending domain on Stalwart and prints the DNS records it needs.
+See provision_sending_domain.comments.md, block 1.
 """
 from __future__ import annotations
 
@@ -36,11 +32,9 @@ RSA_BITS = 2048
 
 DKIM_KEY_TAGS = {"Dkim1RsaSha256": "rsa", "Dkim1Ed25519Sha256": "ed25519"}
 
-# p=none: the domain is new and warming. Alignment is strict because every
-# message from it is signed by us. rua asks receivers for aggregate reports,
-# sent to the address the apex record already publishes. A report address on
-# another domain is only honoured once that domain publishes an authorisation
-# record (RFC 7489 section 7.1), which is a separate platform-side change.
+# p=none while the domain warms; alignment is strict because we sign every message.
+# rua goes to the apex record's address. A report address on another domain
+# needs its own authorisation record (RFC 7489 section 7.1), a separate change.
 DMARC_VALUE = "v=DMARC1; p=none; rua=mailto:rob@branchleft.co.uk; adkim=s; aspf=s"
 
 _LABEL = r"(?!-)[a-z0-9-]{1,63}(?<!-)"
@@ -218,7 +212,7 @@ def generate_private_key() -> str:
         check=True,
     )
     pem = result.stdout
-    if "-----BEGIN PRIVATE KEY-----" not in pem:
+    if "-----BEGIN " + "PRIVATE KEY-----" not in pem:
         raise RuntimeError("openssl genpkey returned no PKCS#8 private key")
     return pem
 

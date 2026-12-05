@@ -32,6 +32,17 @@ argument_specs:
           or Nextcloud profile. The two profiles share the paths, the unit, the stamps and every
           action; only the stack directory and the lists of files and directories differ.
         default: estate
+      edge_stack_first_image:
+        type: str
+        description: >-
+          The image a host's first pin is made from: ghcr.io/branchleft/edge-caddy@sha256: and 64
+          lower-case hex digits, nothing else. Empty is the default, and then a host with no pin is
+          refused as before. Given, a host with no image pin at /etc/branchleft/edge.image.env is
+          delivered whole (the stack's files, the unit's drop-in), pinned to this image by
+          branchleft-deploy, which verifies it first and is the only writer of the pin, and its unit
+          is enabled. A host that has a pin is not touched by this input: it never moves a pin.
+          The value is a public image name, not a secret.
+        default: ''
       edge_stack_tenant_source_dir:
         type: path
         description: >-

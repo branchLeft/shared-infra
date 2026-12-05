@@ -88,11 +88,9 @@ def walk_dicts(node: object) -> Iterator[JsonObject]:
 
 
 def without_secrets_providers(doc: JsonObject) -> JsonObject:
-    """A shallow copy of the export, `deployment.secrets_providers` left out.
+    """A shallow copy of the export with `deployment.secrets_providers` left out.
 
-    That block carries the salt, which is not an encrypted value, and it is
-    the one thing the rewrite changes, so both the scan and the equality check
-    leave it out.
+    That block carries the salt, the one thing the rewrite changes, so both checks omit it.
     """
     deployment = doc.get("deployment")
     if not isinstance(deployment, dict):
@@ -101,10 +99,7 @@ def without_secrets_providers(doc: JsonObject) -> JsonObject:
 
 
 def deployment_of(doc: JsonObject) -> JsonObject:
-    """The export's `deployment` object.
-
-    Raises:
-        RefusalError: when the document has none.
+    """The export's `deployment` object; raises RefusalError when there is none.
     """
     deployment = doc.get("deployment")
     if not isinstance(deployment, dict):
@@ -137,10 +132,7 @@ class Inspection:
 
 
 def inspect_export(doc: JsonObject) -> Inspection:
-    """Read a `pulumi stack export` document into counts.
-
-    Raises:
-        RefusalError: when the document is not shaped like one.
+    """Read a `pulumi stack export` document into counts, or raise RefusalError.
     """
     deployment = deployment_of(doc)
     providers = deployment.get("secrets_providers")
@@ -171,8 +163,7 @@ def inspect_export(doc: JsonObject) -> Inspection:
 def gate_problems(found: Inspection, *, dropping: bool = False) -> list[str]:
     """Why this state may not be re-keyed. Empty when it may.
 
-    With `dropping`, `found` is the inspection of the document after the reproducible
-    ciphertexts were removed, so what is left is what no allowlist entry covers.
+    With `dropping`, `found` is the inspection after reproducible ciphertexts were removed.
     """
     problems: list[str] = []
     if found.provider_type != "passphrase":
@@ -324,16 +315,8 @@ def reproducible_entry(found: Ciphertext) -> Reproducible | None:
     return None
 
 
-# The Terraform bridge keeps a record next to a resource's outputs under this key (the
-# pulumi-terraform-bridge `reservedkeys.RawStateDelta`): how to turn the Pulumi property map
-# back into the provider's raw state. It is derived from the other outputs, never holds a
-# value the provider does not also hold in them, and the bridge itself says what to do when
-# it is wrong: "try removing the key and run Pulumi again". Without it the bridge decodes
-# the state the way it did before the key existed. Some of its entries come out wrapped as
-# secrets (null-valued properties, a datacenter name, an IP network), which this route cannot
-# carry past a lost passphrase. A ciphertext anywhere under the key drops the whole key from
-# that resource's `outputs`: a delta with one entry missing would read as "no change needed"
-# for that property, which is not the same record.
+# The Terraform bridge's raw-state record, kept under this key next to a resource's outputs.
+# See tenants_state_rewrap.comments.md, block 1.
 RAW_STATE_DELTA_KEY = "__pulumi_raw_state_delta"
 RAW_STATE_DELTA_WHY = (
     "the Terraform bridge's raw-state record, rebuilt from the outputs; the whole key goes"
@@ -341,10 +324,9 @@ RAW_STATE_DELTA_WHY = (
 
 
 def drop_target(found: Ciphertext) -> tuple[PathKey, ...] | None:
-    """The key to remove from the document so that `found` is gone, or None when none may be.
+    """The key to remove so that `found` is gone, or None when none may be.
 
-    An allowlisted value goes by its own key. A value anywhere below a resource's
-    `outputs.__pulumi_raw_state_delta` takes that whole key with it, whatever the resource type.
+    A value below a resource's `outputs.__pulumi_raw_state_delta` takes that whole key.
     """
     if reproducible_entry(found) is not None:
         return found.location
@@ -375,10 +357,7 @@ class DropPlan:
 
 
 def removed_paths(old: object, new: object) -> list[tuple[PathKey, ...]]:
-    """The keys `old` has and `new` lacks.
-
-    Raises:
-        RefusalError: when `new` differs from `old` in any other way.
+    """The keys `old` has and `new` lacks; raises RefusalError on any other difference.
     """
     removed: list[tuple[PathKey, ...]] = []
     pending: list[tuple[tuple[PathKey, ...], object, object]] = [((), old, new)]
@@ -402,10 +381,8 @@ def removed_paths(old: object, new: object) -> list[tuple[PathKey, ...]]:
 def require_only_dropped(old: JsonObject, new: JsonObject, dropped: Sequence[Ciphertext]) -> None:
     """Prove `new` is `old` with exactly the `dropped` keys removed, and nothing else.
 
-    `deployment.secrets_providers` is left out of both sides, as everywhere.
-
     Raises:
-        RefusalError: when anything else differs, or a dropped key is still there.
+        RefusalError: when anything else differs or a dropped key is still there.
     """
     gone = removed_paths(without_secrets_providers(old), without_secrets_providers(new))
     targets = [drop_target(c) for c in dropped]
@@ -417,12 +394,9 @@ def require_only_dropped(old: JsonObject, new: JsonObject, dropped: Sequence[Cip
 
 
 def plan_drop(doc: JsonObject, *, enabled: bool) -> DropPlan:
-    """Take out the encrypted values the allowlist covers, when `enabled`; name what is left.
+    """Take out the allowlisted encrypted values when `enabled`, and name what is left.
 
-    The input document is not changed.
-
-    Raises:
-        RefusalError: when the drop did more or less than the allowlist says.
+    The input document is not changed; raises RefusalError on a drop the allowlist does not state.
     """
     found = find_ciphertexts(doc)
     if not enabled:
@@ -463,10 +437,7 @@ def canonical(doc: object) -> str:
 
 
 def validate_provider_block(block: object) -> JsonObject:
-    """The block, once it is a passphrase provider carrying a salt.
-
-    Raises:
-        RefusalError: when it is not.
+    """The block, once it is a passphrase provider carrying a salt; raises RefusalError otherwise.
     """
     if not isinstance(block, dict) or block.get("type") != "passphrase":
         raise RefusalError("the new secrets provider block is not a passphrase provider")
@@ -478,10 +449,7 @@ def validate_provider_block(block: object) -> JsonObject:
 
 
 def require_only_provider_changed(old: JsonObject, new: JsonObject) -> None:
-    """Prove the rewrite changed `deployment.secrets_providers` and nothing else.
-
-    Raises:
-        RefusalError: when anything else differs, or the block did not change.
+    """Prove the rewrite changed only `deployment.secrets_providers`; raises RefusalError otherwise.
     """
     if canonical(without_secrets_providers(old)) != canonical(without_secrets_providers(new)):
         raise RefusalError("the rewrite changed more than `deployment.secrets_providers`")
@@ -557,16 +525,7 @@ def plan_problems(
 ) -> tuple[dict[str, int], list[str]]:
     """`(count per op, problems)` for a `pulumi preview --json` or refresh-preview document.
 
-    Only `same` steps are allowed, plus the `read` of a StackReference (the
-    program always reads its estate reference). Any other step is named by its
-    operation and resource type, never by id.
-
-    With `old_urns` (the URNs of the checkpoint before the rewrite) the plan may also
-    hold a `create` or an `import` of a URN absent from that checkpoint: that is the
-    program declaring a resource the state never held, which a rewrite cannot cause.
-    A step of any kind but `same` for a URN the checkpoint holds is a problem, and so is
-    an old resource the plan does not list as `same`. A plan lists sames only when it is
-    made with `--show-sames`; without it only the root stack shows.
+    See tenants_state_rewrap.comments.md, block 2.
     """
     try:
         doc = json.loads(text)
@@ -617,9 +576,7 @@ def plan_problems(
 def refresh_problems(text: str) -> tuple[dict[str, int], list[str]]:
     """`(change summary, problems)` for a refresh preview's `--json` document.
 
-    Every step of a refresh preview carries the op `refresh`, so the steps say
-    nothing about drift; the change summary does, and so does a step whose
-    detailed diff is not empty.
+    Every step is `refresh`, so drift shows in the change summary and in step diffs.
     """
     try:
         doc = json.loads(text)
@@ -745,10 +702,7 @@ class AwsCliStore:
         self.env["AWS_EC2_METADATA_DISABLED"] = "true"
 
     def run(self, args: Sequence[str], stdin: bytes | None = None) -> bytes:
-        """Run one aws CLI call and return its stdout.
-
-        Raises:
-            ToolError: when it exits non-zero; only the class of the failure is said.
+        """Run one aws CLI call and return its stdout, saying only the failure class.
         """
         command = [
             self.aws,
@@ -824,9 +778,7 @@ class Completed:
 class Pulumi:
     """The `pulumi` binary, run in the project directory.
 
-    stdout goes to a file the caller names, or nowhere. stderr is classified
-    and dropped: with a correct passphrase, Pulumi's own errors can quote the
-    decrypted value they could not parse.
+    stderr is classified and dropped: Pulumi's own errors can quote a decrypted value.
     """
 
     def __init__(self, *, binary: str, project_dir: pathlib.Path, env: Mapping[str, str]) -> None:
@@ -853,10 +805,7 @@ class Pulumi:
             return self.run(args, handle)
 
     def require(self, *args: str, stdout_to: pathlib.Path | None = None) -> None:
-        """Run one command and insist it succeeds.
-
-        Raises:
-            ToolError: when it exits non-zero; only the class of the failure is said.
+        """Run one command and insist it succeeds, saying only the failure class.
         """
         done = self.call(*args, stdout_to=stdout_to)
         if done.returncode != 0:
@@ -912,9 +861,6 @@ def resolve_backend(
     project_dir: pathlib.Path, env: Mapping[str, str], scratch: pathlib.Path
 ) -> Backend:
     """The backend this run operates on, and the store that reaches its objects.
-
-    Raises:
-        ToolError: when the backend is not one this tool is willing to operate on.
     """
     override = env.get("PULUMI_BACKEND_URL", "")
     if override:
@@ -946,9 +892,6 @@ def resolve_backend(
 
 def assert_backend(pulumi: Pulumi, backend: Backend, scratch: pathlib.Path) -> None:
     """Prove, from Pulumi, that it resolved the backend this run means to change.
-
-    Raises:
-        ToolError: when it resolved another one.
     """
     out = scratch / "whoami.txt"
     pulumi.require("whoami", "--verbose", stdout_to=out)
@@ -992,11 +935,7 @@ class Context:
 
 
 def export_document(ctx: Context, name: str) -> JsonObject:
-    """The stack's export with every secret left encrypted: no passphrase is needed or used.
-
-    Raises:
-        ToolError: when the export fails or is not JSON.
-        RefusalError: when it is JSON but not an object.
+    """The stack's export with every secret left encrypted; no passphrase is used.
     """
     target = ctx.scratch / name
     ctx.pulumi.require("stack", "export", "--stack", ctx.stack, stdout_to=target)
@@ -1012,11 +951,7 @@ def export_document(ctx: Context, name: str) -> JsonObject:
 def report_gate(ctx: Context, doc: JsonObject) -> tuple[DropPlan, list[str]]:
     """Describe the export, list its encrypted values, and apply the gate.
 
-    With `ctx.drop_reproducible` the gate reads the document after the allowlisted
-    ciphertexts are taken out.
-
-    Raises:
-        RefusalError: when the export is not shaped like a checkpoint, or the drop is unsound.
+    With `ctx.drop_reproducible` the gate reads the document after allowlisted ciphertexts go.
     """
     describe(inspect_export(doc), ctx.report)
     before = find_ciphertexts(doc)
@@ -1068,10 +1003,6 @@ def put_back(store: Store, state_key: str, aside: bytes) -> bool:
 
 def require_clean_start(ctx: Context) -> None:
     """Refuse a start that would not re-key under a salt of this run's own making.
-
-    Raises:
-        ToolError: when no new passphrase is set.
-        RefusalError: when the stack config already carries a salt.
     """
     env = ctx.pulumi.env
     if not env.get("PULUMI_CONFIG_PASSPHRASE", "").strip() and not env.get(
@@ -1098,9 +1029,6 @@ def plan_step(
     check: Callable[[str], tuple[dict[str, int], list[str]]],
 ) -> None:
     """Run a plan-shaped command and insist `check` finds no change in its output.
-
-    Raises:
-        ToolError: when the command fails or `check` names a problem.
     """
     out = ctx.scratch / out_name
     done = ctx.pulumi.call(*args, stdout_to=out)
@@ -1115,14 +1043,9 @@ def plan_step(
 
 
 def verify_after_import(ctx: Context, old_urns: frozenset[str]) -> None:
-    """Nothing is applied: a plan that changes no old resource, then a refresh preview with no drift.
+    """Nothing is applied: a plan that changes no old resource, then a refresh with no drift.
 
-    The plan is made with `--show-sames`, so it lists every resource, and without
-    `--expect-no-changes`, which exits 7 for any step but `same` and so would refuse a
-    create or import the program declares by itself. `plan_problems` judges the steps.
-
-    Raises:
-        ToolError: when either shows a change, or the delete guard refuses the plan.
+    The plan omits `--expect-no-changes`, which would refuse a program's own create or import.
     """
     plan_step(
         ctx,
@@ -1153,9 +1076,6 @@ def verify_after_import(ctx: Context, old_urns: frozenset[str]) -> None:
 
 def copy_aside(ctx: Context) -> tuple[bytes, str]:
     """Copy the state object aside and read the copy back; `(its bytes, the aside key)`.
-
-    Raises:
-        ToolError: when the copy does not read back identical, or the state moved meanwhile.
     """
     original = ctx.store.read(ctx.state_key)
     aside_key = aside_key_for(ctx)
@@ -1170,11 +1090,7 @@ def copy_aside(ctx: Context) -> tuple[bytes, str]:
 def mutate_and_verify(ctx: Context, plan: DropPlan, exported: JsonObject) -> None:
     """The steps after the point of no return. Any exception here means: put the copy back.
 
-    `plan.doc` is `exported` with the dropped keys removed (all of `exported` when none).
-
-    Raises:
-        RefusalError: when the fresh stack is not empty or the rewrite changes more than the
-            provider block and the dropped keys.
+    Refuses when the fresh stack is not empty or the rewrite changes more than the expected keys.
     """
     ctx.pulumi.require("stack", "rm", ctx.stack, "--force", "--yes", "--preserve-config")
     ctx.pulumi.require("stack", "init", ctx.stack, "--secrets-provider", "passphrase")

@@ -259,7 +259,9 @@ file reaches the release.
 - It does not read the DNS token. The token is the owner's, placed once as a root-only
   file in `/etc/branchleft/secrets/`; the role only looks at the file's type, owner,
   mode and size, never opens it, takes no checksum of it and never copies it, and
-  gives Caddy the path. Caddy reads the file when it runs.
+  gives Caddy the path. Caddy reads the file when it runs. The one thing it does to the
+  file is its owner and mode: it leaves it `root:65532`, mode `0640` (below), and never
+  creates it.
 - It does not make the owner's edge input for a slot, and does not decide what it
   holds. The renderer reads the file, the role checks its shape and stages the
   output, and no task of the role prints the output (ANS-16).
@@ -355,7 +357,17 @@ DEMO_SIDECAR_IMAGE=branchleft/drain-sidecar@sha256:<64 lower-case hex digits>
 
 The owner places the DNS token once, as `root:root` mode `0600`, in a root-only
 `/etc/branchleft/secrets/` (the role neither creates nor checks the directory: a
-token the owner has not placed reads as missing). The role looks at it with `stat`
+token the owner has not placed reads as missing). The role then leaves the file
+`root:65532`, mode `0640` (`demo1_build_dns_token_gid` and `demo1_build_dns_token_mode`,
+constants in `vars/main.yml`): the demo edge image (`ghcr.io/branchleft/demo-edge`)
+runs Caddy as uid and gid 65532, not as root, and reads the token through its group.
+Root and that one group can read it, no one else, and the group has no name on the host.
+This is `ansible.builtin.file` on owner and mode alone: it opens no content, creates
+nothing, and runs only for a file already placed, after every refusal below, so a file
+that is refused is never touched. A plan shows it as a change to a file that is still
+`root:root`; the second run finds none. It must be applied before an image that
+runs as 65532 is carried to the host: until then that image cannot read the token.
+Apart from that change the role looks at the file with `stat`
 and nothing else: `get_checksum`, `get_mime` and `get_attributes` are off because
 each opens the file, and `follow` is off so a link is seen as a link. Nothing in the
 candidate, the plan or the log holds the token's value, only its path, and only
@@ -383,8 +395,8 @@ the image on the classic image store lands here or in the skip above, never in a
 
 A token file that is there and is not right is refused, each in its own check, and
 the message names the path and never a value: it is a link, it is not a regular file,
-it is not `root:root`, it has a group or other bit or an execute bit (it must be
-`0600` or narrower), or it is empty. A renderer that refuses the base or an input is
+it is not owned by root with group `root` or `65532`, its mode is not one of `0000`,
+`0200`, `0400`, `0600` or `0640`, or it is empty. A renderer that refuses the base or an input is
 reported as "The pinned site renderer refused the wildcard base or the edge input of
 the occupied slot(s) <numbers>", with its own message withheld because it can echo a
 hostname.
@@ -547,7 +559,7 @@ it. The image is not run by the role beyond `caddy adapt`, which fails on such a
 
 ### The pin
 
-`demo1_build_source_sha` is `226df8c1485cd934926cdd27fe2687ccc80c13ab`: the commit every
+`demo1_build_source_sha` is `3c48e4ee6b16aa54d6dce393b43b5c978ac594db`: the commit every
 copy under `files/ghost-platform` is of, and the name of the release directory. Every commit named here is at or after
 `0a23634b652a37260d77e656ded3c37ff24d62ec`, the ghost-platform commit that moved the
 drain flags out of the slot directory to
@@ -982,7 +994,8 @@ prepared grant back in every outcome. Each expects the refusal named in its case
   withheld and whose hostname, a canary, must not reach the log;
 - the DNS token file, with the valid one prepare placed put back after every case
   (`refused_token.yml`): `refused_token_link`, `refused_token_directory`,
-  `refused_token_not_root`, `refused_token_mode_0644` and `refused_token_empty`, each
+  `refused_token_not_root`, `refused_token_other_group` (group `daemon`),
+  `refused_token_mode_0644` and `refused_token_empty`, each
   expecting the role's own message, which names the path and no value, and each
   asserting that no `Caddyfile` was left. A link is refused for being a link; take
   that check away and the next one still refuses it, but with another message, so the
@@ -1112,7 +1125,8 @@ assertion fires in its place or a later one is the only one left:
 | The NOT rendered notice made silent                                                                       | default, `converge`                     | "The site candidates are not the five slots with no edge input, a slot with no input was not named as NOT rendered"           |
 | The token link check removed (`_dns_file.yml`)                                                            | refusals, `converge`                    | "is a link.", for `refused_token_link`; the next check then refuses it with another message                                   |
 | The token regular-file check removed                                                                      | refusals, `converge`                    | "is not a regular file.", for `refused_token_directory`; the mode check then refuses it instead                               |
-| The token owner check removed                                                                             | refusals, `converge`                    | "is not root:root.", for `refused_token_not_root`                                                                             |
+| The token owner check removed                                                                             | refusals, `converge`                    | "is not owned by root with group root or 65532.", for `refused_token_not_root` and `refused_token_other_group`                |
+| The token file converge given mode 0600 (`demo1_build_dns_token_mode`), or no group, or another group     | default, `verify`                       | "The DNS token file is not a non-empty regular file of uid 0, gid 65532 and mode 0640."                                       |
 | The token mode check removed                                                                              | refusals, `converge`                    | "is mode 0644.", for `refused_token_mode_0644`                                                                                |
 | The token empty check removed                                                                             | refusals, `converge`                    | "is empty.", for `refused_token_empty`                                                                                        |
 | The judge made to accept every config (`files/judge_caddy_config.py`, `judge` returns `None`)             | refusals, `converge`; `tests/unit`      | "The role accepted a candidate it must refuse.", for every `refused_*` case of the candidate; the unit test names each bypass |
@@ -1385,7 +1399,8 @@ comment is the source of truth.
 ### molecule/refusals/refused_token.yml
 
 - `converge_case.plant` is one of: `link` (a link to a root file of mode 0600),
-  `directory`, `owner` (a file owned by `converge_case.owner`, mode 0600), `mode` (a
+  `directory`, `owner` (a file owned by `converge_case.owner` and group
+  `converge_case.group`, root by default, mode `converge_case.mode`, 0600 by default), `mode` (a
   root file of `converge_case.mode`), or `empty` (an empty root file of mode 0600).
 - `converge_case.expect` is the text the refusal must name. The play also asserts the
   token path is in the message, so no other check may be the one that fires.

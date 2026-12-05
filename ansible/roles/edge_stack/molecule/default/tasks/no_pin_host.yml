@@ -1,0 +1,30 @@
+---
+# Puts the host in the state a fresh edge host is in when its first delivery arrives: the secrets
+# file is there (the owner places it), and there is no pin, no stack directory, no stamp, no
+# drop-in, no running service and the unit is not enabled. The stand-in deploy program is the
+# one prepare.yml installed.
+- name: Return to the converged host
+  ansible.builtin.include_tasks: reset.yml
+
+- name: Stop and disable the unit
+  ansible.builtin.systemd_service:
+    name: branchleft-compose@edge.service
+    enabled: false
+    state: stopped
+
+- name: Remove the pin, the stack directory, the stamps, the drop-in and the running services
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop:
+    - /etc/branchleft/edge.image.env
+    - /opt/branchleft/edge
+    - /var/lib/branchleft/edge.caddy.applied
+    - /var/lib/branchleft/edge.compose.applied
+    - /var/lib/branchleft/edge.crowdsec.applied
+    - /etc/systemd/system/branchleft-compose@edge.service.d
+    - /run/standin.running
+
+- name: Make systemd forget the drop-in
+  ansible.builtin.systemd_service:
+    daemon_reload: true

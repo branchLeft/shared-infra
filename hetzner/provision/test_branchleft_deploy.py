@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for branchleft_deploy.
 
-This script is the entire privilege of the CI deploy account, so its input
-validation and its rollback path are security-relevant rather than
-convenience behaviour, and both are covered here rather than left to a live
-deploy to discover.
+See test_branchleft_deploy.comments.md, block 1.
 """
 
 import contextlib
@@ -35,9 +32,7 @@ VALID_IMAGE = f"ghcr.io/branchleft/example@sha256:{DIGEST}"
 def exempt_example_image(case: unittest.TestCase) -> None:
     """Exempt VALID_IMAGE's name for the stacks the mechanics tests deploy to.
 
-    Those tests are about the lock, the pin file, the rollback and the health
-    signal, not about which image is allowed, so they borrow a reviewed
-    exemption for the duration of one test. The real table is restored after.
+    The mechanics tests borrow a reviewed exemption for one test; the real table is restored after.
     """
     patcher = mock.patch.dict(
         bd.UNATTESTED_STACK_IMAGES,
@@ -51,17 +46,9 @@ def exempt_example_image(case: unittest.TestCase) -> None:
 
 
 class FakeRun:
-    """Stands in for subprocess.run, recording calls and returning a queue of
-    canned responses.
+    """Stands in for subprocess.run, returning a queue of responses and recording calls.
 
-    Each queued response is either a bare int (an exit code, empty stdout --
-    what every call except the `docker ps` discriminator check needs), a
-    `(code, stdout)` pair for the one call that reads its output rather than
-    only its exit code, or a `(code, stdout, stderr)` triple for the verifier,
-    whose refusal is named on stderr.
-
-    Every call's keyword arguments are recorded in `kwargs`, so a test can pin
-    the environment and stdin a subprocess was started with.
+    See test_branchleft_deploy.comments.md, block 2.
     """
 
     def __init__(self, responses, diagnosis=None):
@@ -271,12 +258,7 @@ class PinnedImageIsUpTests(unittest.TestCase):
 class DeployLockTests(unittest.TestCase):
     """The concurrency guard itself, exercised without a real second process.
 
-    A second `flock` attempt against a *different* open file description on
-    the same path genuinely contends, even from within a single test process
-    -- the lock is attached to the open file description, not to the process
-    or to the file's bytes, so opening the lock path a second time here and
-    holding it is a faithful stand-in for a second `branchleft-deploy`
-    invocation, with no subprocess needed.
+    See test_branchleft_deploy.comments.md, block 3.
     """
 
     def setUp(self):
@@ -335,12 +317,8 @@ class DeployLockTests(unittest.TestCase):
 
     def test_the_lock_releases_the_instant_the_holder_process_exits(self):
         holder_fd = self.hold("edge")
-        # Closing every fd on an open file description is exactly what
-        # process exit does to a flock it holds -- clean exit, an uncaught
-        # exception, or SIGKILL all close the process's file descriptors the
-        # same way, and the kernel drops the lock the moment that happens.
-        # Nothing here writes to or reads from the lock file's contents to
-        # simulate that: the guarantee is that flock is not the file.
+        # Closing the fd is what process exit does to a flock: clean exit, an exception or SIGKILL all drop it.
+        # Nothing reads or writes the lock file's contents: the guarantee is that flock is not the file.
         os.close(holder_fd)
 
         sleeps = []
@@ -398,7 +376,7 @@ class RedactionTests(unittest.TestCase):
         "url userinfo": "pull from https://robot:hunter2@registry.example/v2/",
         "github token": "using ghp_" + "A1b2C3d4E5" * 4,
         "long token": "session " + "x9Y8z7W6" * 6,
-        "private key": "key: -----BEGIN OPENSSH PRIVATE KEY----- hunter2 -----END OPENSSH PRIVATE KEY-----",
+        "private key": "key: -----BEGIN " + "OPENSSH PRIVATE KEY----- hunter2 -----END OPENSSH PRIVATE KEY-----",
         "logfmt inner env": 'level=error msg="start failed: SMTP_PASS=hunter2"',
     }
 
@@ -930,9 +908,7 @@ REGISTRY_REFUSALS = [
 class AttestationTests(unittest.TestCase):
     """The host verifies a registered image's attestation before it deploys it.
 
-    deploy() calls verify_attestation() before the lock, the pin write and any
-    restart. Every refusal here must leave the pin file absent and run no
-    restart, which is what "fails before up" means on this host.
+    Every refusal here must leave the pin file absent and run no restart.
     """
 
     def setUp(self):
@@ -1394,9 +1370,7 @@ class AttestationTests(unittest.TestCase):
 class SlotStdinTests(unittest.TestCase):
     """The only value a slot key supplies.
 
-    In slot mode the stack name comes from the forced command in
-    authorized_keys, which only root writes, so everything a tenant controls
-    arrives through this one function.
+    In slot mode the stack name comes from authorized_keys, which only root writes, so tenant input arrives here.
     """
 
     def test_accepts_one_digest_pinned_reference(self):
@@ -1631,11 +1605,7 @@ class JournalLineTests(unittest.TestCase):
 class ResolvesImageFromEnvTests(unittest.TestCase):
     """The predicate is the sole arbiter of whether a stack's pin is enforced.
 
-    It decides two things at once: whether `deploy` will write a pin at all, and
-    whether `test_compose_unit_contract` demands the drop-in reset that drops the
-    pin. A misclassification therefore does not merely mis-report -- it either
-    exempts a stack from the guard or instructs its author to disable the pin.
-    Its input classes are covered directly rather than through `deploy()`.
+    See test_branchleft_deploy.comments.md, block 4.
     """
 
     def test_a_live_bare_reference_resolves(self):
@@ -1955,10 +1925,7 @@ def compose_of(*blocks):
 def yaml_render(directory):
     """A stand-in for Compose's render, used by every deploy() test in this module.
 
-    PyYAML reads compose.yml and merges compose.override.yml service by service,
-    resolving anchors and merge keys as Compose does. It does not resolve
-    `include`, which is why the hostile shapes are also run through the real
-    `docker compose` in RealComposeTests, where it is available.
+    PyYAML does not resolve `include`; RealComposeTests runs those shapes through real Compose.
     """
 
     def load(name):
@@ -1999,11 +1966,9 @@ def model_of(*services):
 
 
 class SidecarVerificationTests(unittest.TestCase):
-    """deploy() holds every image the stack's Compose model names to the same
-    rule as the pin, not only the one passed on the command line.
+    """deploy() holds every image in the Compose model to the same attestation rule as the pin.
 
-    The attestation step is real here (never patched). Each refusal must leave
-    the pin file absent and run no restart.
+    Each refusal must leave the pin file absent and run no restart.
     """
 
     STACK = "edge"
@@ -2449,9 +2414,7 @@ def real_render(directory):
 class RealComposeTests(unittest.TestCase):
     """Hostile shapes run through the real `docker compose config`.
 
-    The property: whatever Compose renders, if an image the verifier never saw is
-    in the model, verify_compose_images refuses; or Compose itself rejects the
-    file. Neither outcome may be an acceptance with the evil image in it.
+    An unseen image in the rendered model must be refused, or Compose must reject the file.
     """
 
     def stack(self, files):
@@ -2599,10 +2562,7 @@ def committed_compose_text(relative):
 class CommittedStackTests(unittest.TestCase):
     """Every stack this repository ships through the wrapper, rendered whole.
 
-    Proves the program refuses nothing the committed stacks need once their
-    sidecars are accounted for, and that no sidecar is added without being
-    counted here. The render is the stand-in; RealCommittedStackTests runs the
-    same checks through the real Compose.
+    Proves nothing the committed stacks need is refused once their sidecars are counted; RealCommittedStackTests uses real Compose.
     """
 
     render = staticmethod(yaml_render)

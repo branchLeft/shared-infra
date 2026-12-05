@@ -12,7 +12,7 @@
   vars:
     verify_slots: ['0', '1', '2', '3', '4', '5', '6']
     verify_colours: [a, b]
-    verify_release: /opt/branchleft/demo-host/releases/226df8c1485cd934926cdd27fe2687ccc80c13ab
+    verify_release: /opt/branchleft/demo-host/releases/3c48e4ee6b16aa54d6dce393b43b5c978ac594db
     verify_wrapper: /usr/local/sbin/branchleft-slot
     verify_sidecar: /usr/local/lib/branchleft/demo_sidecar.py
     verify_router: /usr/local/lib/branchleft/health_router.py
@@ -445,6 +445,30 @@
     # The production candidate: one Caddyfile, the pinned renderer's output for the two
     # occupied slots, staged beside the edge fragment. The stat reads no checksum, and the
     # content is read with no_log (ANS-16). Every expected value is written out here.
+    # The DNS token: prepare placed it root:root 0600, as the owner does, and the converge made it
+    # root:65532 mode 0640, the owner and mode the demo edge image (Caddy as uid and gid 65532) needs
+    # to read it. Every expected value is written out here; the stat opens no content. The idempotence
+    # step has already shown a second run changes nothing.
+    - name: Case dns_token_group_readable_by_the_edge_image, look at the DNS token file, without reading it
+      ansible.builtin.stat:
+        path: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: demo1_build_verify_token_stat
+
+    - name: Case dns_token_group_readable_by_the_edge_image, assert it is root:65532 mode 0640 and not empty
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_token_stat.stat.isreg
+          - demo1_build_verify_token_stat.stat.uid == 0
+          - demo1_build_verify_token_stat.stat.gid == 65532
+          - demo1_build_verify_token_stat.stat.mode == '0640'
+          - demo1_build_verify_token_stat.stat.size > 0
+        quiet: true
+        fail_msg: The DNS token file is not a non-empty regular file of uid 0, gid 65532 and mode 0640.
+
     - name: Case candidate_staged_root_0600_when_token_present, list the staged candidates
       ansible.builtin.find:
         paths: '{{ verify_candidate_dir }}'

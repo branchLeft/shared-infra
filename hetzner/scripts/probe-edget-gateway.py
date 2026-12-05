@@ -32,8 +32,7 @@ EDGE1_PRIVATE = "10.20.1.10"
 class HostProfile:
     """What one gateway host must look like before the probe builds anything on it.
 
-    The uplink is not a field: no register names it, so it is read from the host's single
-    default route and printed in the header.
+    The uplink is not a field: it is read from the host's single default route.
     """
 
     hostname: str
@@ -388,8 +387,7 @@ def delta(before: int | None, after: int | None) -> int | None:
 def settle(ctx: Context) -> Counters:
     """Wait until the rule counters stop moving: our own last flow may still be closing.
 
-    A gateway that never goes quiet is in use by another source, and a control
-    that compares counters across a probe cannot be read then.
+    A gateway that never goes quiet is in use by another source; counters cannot be compared then.
     """
     last = read_counters(ctx)
     for _ in range(SETTLE_TRIES):

@@ -1,0 +1,105 @@
+---
+# The first delivery to a host that has no image pin (README, "The first delivery"). It replaces
+# the owner's three hand steps on a fresh host: copy the stack (RUNBOOK-edge step 4), pin and start
+# it with the deploy program (step 6) and enable the unit (step 5). The role still never writes the
+# pin: the deploy program is its only writer, and it checks the image as it does for the pipeline's
+# own calls (an attested image by its attestation; edge-caddy by the program's reviewed
+# unattested-image list, README "The first delivery"). Everything the unit needs is on the host
+# before the program restarts the unit, because the program refuses a host with no Compose file and the unit's
+# containers bind-mount the Caddyfile and CrowdSec's files.
+#
+# Nothing acts on a host with no pin: the unit has nothing to start, so no other writer holds the
+# deploy lock and the files below are placed without it. Once it has run, the normal path of the
+# role follows in the same run: each class has the repository's files and no stamp, so it is
+# adopted (README, "Adoption"), not restarted a second time.
+
+- name: Create the project directory and the directories of the stack
+  ansible.builtin.file:
+    path: "{{ edge_stack_project_dir ~ ('/' ~ item if item else '') }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: "{{ [''] + edge_stack_dirs }}"
+  when: not ansible_check_mode
+
+- name: Place the Caddyfile and the Compose file from the repository
+  ansible.builtin.copy:
+    src: '{{ edge_stack_source_dir }}/{{ item }}'
+    dest: '{{ edge_stack_project_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - '{{ edge_stack_caddy_file }}'
+    - '{{ edge_stack_compose_file }}'
+  when: not ansible_check_mode
+
+# The same list and the same loop _deliver.yml uses, so the plan-diff scan reads it the same way.
+- name: Place CrowdSec's files from the repository
+  ansible.builtin.copy:
+    src: '{{ edge_stack_source_dir }}/{{ item }}'
+    dest: '{{ edge_stack_project_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop: '{{ edge_stack_deliver }}'
+  when: not ansible_check_mode
+
+- name: Make the directory of the unit's drop-in
+  ansible.builtin.file:
+    path: '{{ edge_stack_dropin_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: not ansible_check_mode
+
+- name: Place the drop-in of the edge unit
+  ansible.builtin.copy:
+    src: edge.override.conf
+    dest: '{{ edge_stack_dropin_dir }}/override.conf'
+    owner: root
+    group: root
+    mode: '0644'
+  when: not ansible_check_mode
+
+- name: Make systemd read the drop-in before the unit is started
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: not ansible_check_mode
+
+# The deploy program checks each image the stack runs (an attested image by its attestation; edge-caddy
+# by its reviewed unattested-image list), writes the pin and restarts the unit, which waits for the
+# health checks. If the start fails and there
+# was no earlier pin it removes the pin it wrote, so the next run is a first delivery again. An
+# argv list, not a shell: the reference is one argument. The role runs as root under the pull, so
+# no sudo is involved.
+- name: Pin the image and start the stack with the deploy program
+  ansible.builtin.command:
+    argv:
+      - '{{ edge_stack_deploy_program }}'
+      - '{{ edge_stack_deploy_stack }}'
+      - '{{ edge_stack_first_image }}'
+  changed_when: true
+  when: not ansible_check_mode
+
+# Enabling starts nothing; the program has started the unit. This is the owner's RUNBOOK-edge
+# step 5, so the stack comes back after a reboot and the Compose class is no longer gated.
+- name: Enable the edge unit for boot
+  ansible.builtin.systemd_service:
+    name: '{{ edge_stack_unit }}'
+    enabled: true
+  when: not ansible_check_mode
+
+# In check mode nothing above runs, and a skipped command reports no change, so a plan would show
+# nothing for a first delivery. This task runs /bin/true, which changes nothing, and reports
+# changed, so the plan the owner approves names the delivery (ANS-10). The rest of the role is not
+# planned: it needs the pin, which the delivery makes.
+- name: Report in check mode that the stack would be placed, the image pinned by the deploy program and the unit enabled
+  ansible.builtin.command:
+    argv:
+      - /bin/true
+  changed_when: true
+  check_mode: false
+  when: ansible_check_mode

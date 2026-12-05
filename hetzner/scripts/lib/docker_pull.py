@@ -1,9 +1,7 @@
 """Registry pulls for the proofs: one retry, then a loud failure.
 
-A shared runner can time out on a registry pull, so a pull is tried three times,
-five seconds apart, and then the proof stops. No try is skipped. The proofs import
-this module; none of them copies the retry.
-"""
+Three tries five seconds apart, then the proof stops; none is skipped.
+The proofs import this module; none copies the retry."""
 
 from __future__ import annotations
 
