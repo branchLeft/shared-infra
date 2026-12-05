@@ -800,7 +800,7 @@ class FillTests(unittest.TestCase):
         rig = Rig(self)
         rig.seed_ops1(skip=[CA_KEY])
         pem_file = rig.base / "ca.pem"
-        pem_file.write_text(PEM + "-----BEGIN PRIVATE KEY-----\nSENTKEY\n", encoding="utf-8")
+        pem_file.write_text(PEM + "-----BEGIN " + "PRIVATE KEY-----\nSENTKEY\n", encoding="utf-8")
         pem_file.chmod(0o600)
         rig.path_answers = [str(pem_file)]
         self.assertEqual(1, rig.run("--host", "ops1"))
@@ -816,7 +816,7 @@ class FillTests(unittest.TestCase):
     def test_a_live_ca_that_is_not_a_certificate_is_not_used(self) -> None:
         rig = Rig(self)
         rig.seed_ops1()
-        rig.put("db1-ca.pem", "-----BEGIN PRIVATE KEY-----\nSENTKEY\n")
+        rig.put("db1-ca.pem", "-----BEGIN " + "PRIVATE KEY-----\nSENTKEY\n")
         self.assertEqual(1, rig.run("--host", "ops1"))
         self.assertIn(CA_KEY, rig.stdout)
         self.assertNotIn("SENTKEY", rig.everything)
@@ -1595,7 +1595,7 @@ class SlotTests(unittest.TestCase):
         )
 
     def test_a_pasted_private_key_is_refused_and_pending_input_is_flushed(self) -> None:
-        rig = Rig(self, answers=["-----BEGIN OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXk", ""])
+        rig = Rig(self, answers=["-----BEGIN " + "OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXk", ""])
         rig.seed_app1()
         self.assertEqual(1, rig.run("--host", "app1"))
         self.assertFalse(rig.dest.exists())
@@ -1627,7 +1627,7 @@ class SlotTests(unittest.TestCase):
         )
 
     def test_a_pasted_private_key_at_the_tenants_prompt_is_refused_and_flushed(self) -> None:
-        rig = Rig(self, answers=["-----BEGIN OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXk", ""])
+        rig = Rig(self, answers=["-----BEGIN " + "OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXk", ""])
         rig.put(tool.DEST_NAME, json.dumps(ops1_document()))
         self.assertEqual(1, rig.run("--host", "ops1", "--set", TENANTS_KEY))
         self.assertGreaterEqual(rig.flushes, 1)
@@ -1937,7 +1937,7 @@ class TypedValueCheckTests(unittest.TestCase):
         ("another key type", "ssh-rsa " + VALID_KEY.split(" ", 1)[1]),
         ("two keys on one line", VALID_KEY + " " + VALID_KEY),
         ("a body of the wrong shape", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 10),
-        ("a private key", "-----BEGIN OPENSSH PRIVATE KEY----- " + VALID_KEY),
+        ("a private key", "-----BEGIN " + "OPENSSH PRIVATE KEY----- " + VALID_KEY),
         ("nothing", ""),
     )
     BAD_ADDRESSES = ("256.1.1.1", "203.0.113", "203.0.113.8/24", "", "not-an-address")

@@ -29,7 +29,7 @@ CI_LOGIN_VARS = ROOT / "ansible" / "roles" / "ci_login" / "vars" / "main.yml"
 
 PRIVATE_SENTINEL = "SENTINELPRIVATEKEYBODYDONOTPRINT"
 PRIVATE_BLOCK = (
-    "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    "-----BEGIN " + "OPENSSH PRIVATE KEY-----\n"
     f"b3BlbnNzaC1rZXktdjEAAAAA{PRIVATE_SENTINEL}\n"
     "-----END OPENSSH PRIVATE KEY-----\n"
 )

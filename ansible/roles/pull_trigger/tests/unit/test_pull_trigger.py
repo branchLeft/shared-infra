@@ -662,7 +662,7 @@ class ConfigTests(unittest.TestCase):
                 "signers": [
                     {
                         "format": "ssh",
-                        "key": "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n"
+                        "key": "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nAAAA\n"
                         "-----END OPENSSH PRIVATE KEY-----\n",
                     }
                 ]

