@@ -5,6 +5,12 @@
 # our own, and checks each by digest on arrival. It holds no registry credential and no Docker Hub
 # account for them. There is no exemption: route is push and check is digest for every entry.
 images:
+  # Not a registry image: the host's own label for our demo edge image, which the owner loads on
+  # demo1 by hand. Any name that is not fully qualified under ghcr.io/branchleft/ is listed here.
+  - image: demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d
+    hosts: [demo1]
+    route: push
+    check: digest
   - image: docker.io/binwiederhier/ntfy:v2.28.0@sha256:6ef4b819f722fccdc036af611c4774cfdc2de821ab74fdd48bbf4c9d6f8973da
     hosts: [edge1]
     route: push
@@ -77,12 +83,47 @@ images:
     hosts: [app1, ops1]
     route: push
     check: digest
-# Every place a host makes a pull itself. Each ends when the image is delivered by push and the
-# site is changed to refuse a missing image, not to fetch it. The list only falls.
+# Every place a host makes a pull itself, by any mechanism: docker pull, image pull and compose pull;
+# docker run, create and compose up, run and create, which fetch a missing image; --pull or
+# pull_policy always or missing; and the docker_compose_v2, docker_container, docker_image and
+# related modules. Each ends when the image is delivered by push and the site is changed to refuse a
+# missing image, not to fetch it. The count of entries is held by PULL_SITE_CEILING and only falls.
 pull_sites:
-  - path: hetzner/provision/branchleft-compose@.service
-    ends_when: the unit starts every stack from the pushed image with pull_policy never, so a missing image fails the start and is never fetched
-  - path: ansible/roles/breakglass_mint_host/tasks/main.yml
-    ends_when: the node image arrives by push and the role refuses a host that lacks it, in place of the pull
+  - path: ansible/patterns/compose_stack/tasks/main.yml
+    ends_when: the image arrives by push and the module says pull never, so a missing image fails the task and is never fetched
   - path: ansible/roles/breakglass_grant_host/tasks/main.yml
     ends_when: the node image arrives by push and the role refuses a host that lacks it, in place of the pull
+  - path: ansible/roles/breakglass_mint_host/tasks/main.yml
+    ends_when: the node image arrives by push and the role refuses a host that lacks it, in place of the pull
+  - path: ansible/roles/control_plane_db/library/control_plane_db_admin_run.py
+    ends_when: the module requires the caller's run to carry --pull never and refuses one that does not
+  - path: ansible/roles/control_plane_db/tasks/_identity.yml
+    ends_when: the image arrives by push and the run carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/control_plane_db/tasks/_image.yml
+    ends_when: the image arrives by push and the role refuses a host that lacks it, in place of the pull; the check run carries --pull never
+  - path: ansible/roles/control_plane_db/tasks/_migrate.yml
+    ends_when: the image arrives by push and the run carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/control_plane_db/tasks/_principals.yml
+    ends_when: the image arrives by push and the run carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/control_plane_db/tasks/_provision.yml
+    ends_when: the image arrives by push and the run carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/demo1_build/files/ghost-platform/demo-host/provision/render_colour_units.py
+    ends_when: the unit this writes starts the stack with --pull never, and demo1 reaches no registry
+  - path: ansible/roles/edge_stack/library/edge_stack_apply.py
+    ends_when: the image arrives by push and the Caddyfile check carries --pull never, so a missing image refuses the candidate and is never fetched
+  - path: ansible/roles/mail_collector/files/mail-collector.service
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: ansible/roles/mx1_stack/tasks/_classes.yml
+    ends_when: the image arrives by push and the module says pull never, so a missing image fails the task and is never fetched
+  - path: ansible/roles/safety_service/files/content-safety.service
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: ansible/roles/status_page/tasks/main.yml
+    ends_when: the image arrives by push and the module says pull never, so a missing image fails the task and is never fetched
+  - path: ansible/roles/storage_gateway/files/storage-gateway.service
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: hetzner/monitoring/systemd/monitoring.override.conf
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: hetzner/nextcloud1/systemd/nextcloud1.override.conf
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
+  - path: hetzner/provision/branchleft-compose@.service
+    ends_when: the unit drops the pull step and starts every stack from the pushed image with --pull never, so a missing image fails the start
