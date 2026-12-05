@@ -671,6 +671,7 @@ class ProvisioningApiTests(unittest.TestCase):
             self.fail("compose.yml is not a mapping")
         self.compose_text = (STACK / "compose.yml").read_text(encoding="utf-8")
         self.services = compose["services"]
+        self.compose_secrets = compose["secrets"]
 
     def _mounts(self, service: str) -> dict[str, str]:
         """The service's read-only and writable bind mounts, container path to host path."""
@@ -864,6 +865,43 @@ class ProvisioningApiTests(unittest.TestCase):
             if "=" in line
         }
         self.assertEqual(enabled, provisioning)
+
+    def test_the_documents_gate_is_the_built_module_and_reads_the_documents_reader_login_by_file(
+        self,
+    ) -> None:
+        # The promotion's documents gate. The module is the portal image's build of
+        # src/provisioning/documentsGate.ts. The connection file is the documents reader's own
+        # secret, the one control_plane_db's provision step writes: a login in the read-only
+        # portal_documents_reader role, never the owner login the console holds.
+        provisioning = self.services["provisioning"]
+        environment = provisioning["environment"]
+        self.assertEqual(
+            environment["PROVISIONING_DOCUMENTS_GATE_MODULE"],
+            "/app/portal/apps/dist/provisioning/documentsGate.js",
+        )
+        self.assertEqual(
+            environment["PROVISIONING_DATABASE_URL_FILE"],
+            "/run/secrets/documents-reader-database-url",
+        )
+        self.assertEqual(provisioning["secrets"], ["documents-reader-database-url"])
+        self.assertNotIn("console-database-url", provisioning["secrets"])
+        self.assertNotEqual(
+            environment["PROVISIONING_DATABASE_URL_FILE"],
+            self.services["console"]["environment"]["CONSOLE_DATABASE_URL_FILE"],
+        )
+        self.assertEqual(
+            self.compose_secrets["documents-reader-database-url"]["file"],
+            "/etc/branchleft/control-plane/documents-reader-database-url",
+        )
+        db_vars = (ROLE.parent / "control_plane_db" / "vars" / "main.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("documents-reader-database-url", db_vars)
+        self.assertIn("control_plane_db_documents_reader_login", db_vars)
+        # The value is never in the environment: only a path to the file that holds it.
+        for key, value in environment.items():
+            if "DATABASE" in key:
+                self.assertTrue(str(value).startswith("/"), key)
 
     def test_the_urls_the_enabled_file_sets_are_the_service_on_the_stacks_own_network(self) -> None:
         enabled = str(_vars()["control_plane_project_env_enabled"])
