@@ -1,0 +1,16 @@
+---
+# The host list is set, as the owner's file sets it, so the role writes the environment file and
+# starts the timer. Two hosts, so the line's separator is read as well as one pair.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role with the host list set
+      ansible.builtin.include_role:
+        name: branchleft.health_collector_host
+      vars:
+        health_collector_host_hosts:
+          - name: app-t1
+            address: 10.20.1.201
+          - name: app-t2
+            address: 192.168.0.9

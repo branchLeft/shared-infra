@@ -175,6 +175,9 @@ is not loaded there.
   (text), `mail_collector_hosts` (a list), `mail_collector_smtp_port` and `mail_collector_shim_port`
   (whole numbers) and `mail_collector_smtp_secure` (a bool). What a value may look like is the
   role's rule alone. The sending credential is never a key here: it is the file the owner places.
+  The `health_collector_host` role adds one, `health_collector_host_hosts` (a list), allowed on ops1 only
+  and optional, since an empty list is the role's inert default. Each entry is a host's name and private address
+  (the estate's tenant hosts, never a tenant); what they may look like is the role's rule alone.
   The `host_tls_identity` role adds one, `host_tls_identity_peer_cert`, text, allowed on the hosts that
   apply the role (`HOST_TLS_HOSTS`: demo1 and edge1) and required there; it is empty until the owner has read the peer's
   public certificate off its host. The role holds every shape rule for it (one certificate, self-signed, the use,

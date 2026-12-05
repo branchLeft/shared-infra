@@ -121,9 +121,16 @@ MAIL_COLLECTOR_KEYS = (
     | MAIL_COLLECTOR_PORT_KEYS
     | frozenset((MAIL_COLLECTOR_HOSTS_KEY, MAIL_COLLECTOR_SECURE_KEY))
 )
+# The health_collector_host role's one input: the estate's tenant hosts and their private
+# addresses, a list. It is optional, since an empty list is the role's inert default. The role holds
+# what a name and an address may be (its argument_specs and vars), so only that it is a list is read
+# here, as for MAIL_COLLECTOR_HOSTS_KEY.
+HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
-    "ops1": frozenset((CONTROL_PLANE_IMAGE_KEY, CONTROL_PLANE_PROVISIONING_KEY))
+    "ops1": frozenset(
+        (CONTROL_PLANE_IMAGE_KEY, CONTROL_PLANE_PROVISIONING_KEY, HEALTH_COLLECTOR_HOSTS_KEY)
+    )
     | MAIL_COLLECTOR_KEYS,
     **{
         host: SPOOL_JUMP_VARS
@@ -164,7 +171,8 @@ _BASE_OWNER_KEYS = {
     | STEP_LOGIN_VARS
     | RING_CONTROLLER_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
-    | MAIL_COLLECTOR_KEYS,
+    | MAIL_COLLECTOR_KEYS
+    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY,)),
 }
 OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())
@@ -1058,6 +1066,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     if HOST_TLS_KEY in doc and not isinstance(doc[HOST_TLS_KEY], str):
         problems.append(f"{HOST_TLS_KEY} must be text")
     problems.extend(_mail_collector_problems(doc))
+    if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
+        problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
     problems.extend(_step_login_problems(doc))
     problems.extend(_jump_key_problems(doc))
     problems.extend(_spool_key_problems(doc))

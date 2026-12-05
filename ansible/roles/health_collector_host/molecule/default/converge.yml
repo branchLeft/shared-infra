@@ -1,5 +1,5 @@
 ---
-# The role has no input: the collector's host list is not written, so the timer is held off.
+# The host list is not set, so the collector's environment file is not written and the timer is held off.
 - name: Converge
   hosts: all
   gather_facts: false
