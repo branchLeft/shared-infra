@@ -1,0 +1,43 @@
+---
+# micros1: the private storage gateway host, under the gated pull. Its logical name and its
+# server's name are both micros1 (HOST_NAME allows [a-z][a-z0-9]*). Ten roles, in the order of
+# checks/host_roles/micros1.yml: the Ansible toolchain the host runs this playbook with, the
+# trigger that runs it, the host baseline (Docker and the registry key the image is pulled with),
+# the read-only look, the NAT switch left unset (this host is no gateway; its way out is edge-t's
+# NAT), ci_login, the deploy verifier and the deploy tooling (class internal: no policy program),
+# node_exporter, which binds the private address and makes the textfile directory the gateway's
+# probe writes to, and storage_gateway last, which asserts both. The host has no host_inputs: the
+# gateway's inputs are fixed paths the owner places files at, and the role reads none of them.
+#
+# The host's trigger runs this file on a signed checkout with the inventory `localhost,`,
+# which loads no group variables, so every value the roles read comes from vars_files: the
+# shared includes and micros1's own trust file. There is no owner_vars file for this host.
+- name: Bring micros1 under the pull
+  hosts: all
+  gather_facts: false
+  vars:
+    enrolled_host: micros1
+    deploy_tooling_host_class: internal
+  vars_files:
+    - '{{ playbook_dir }}/includes/pull_trigger_common.yml'
+    - '{{ playbook_dir }}/../trust/micros1.yml'
+  pre_tasks:
+    - name: Refuse a run that is not micros1's
+      ansible.builtin.include_tasks: includes/refuse_other_hosts.yml
+    - name: Refuse an empty signer list
+      ansible.builtin.include_tasks: includes/require_signers.yml
+  # The roles live in ansible/roles/ (ANS-13), one level above this directory. A
+  # path works from any directory, which the host trigger and the lint do not share.
+  roles:
+    - role: ../roles/ansible_runtime # noqa: role-name[path]
+      vars:
+        ansible_runtime_requirements_src: '{{ playbook_dir }}/../requirements.txt'
+    - role: ../roles/pull_trigger # noqa: role-name[path]
+    - role: ../roles/host_baseline # noqa: role-name[path]
+    - role: ../roles/host_look # noqa: role-name[path]
+    - role: ../roles/egress_nat # noqa: role-name[path]
+    - role: ../roles/ci_login # noqa: role-name[path]
+    - role: ../roles/deploy_verifier # noqa: role-name[path]
+    - role: ../roles/deploy_tooling # noqa: role-name[path]
+    - role: ../roles/node_exporter # noqa: role-name[path]
+    - role: ../roles/storage_gateway # noqa: role-name[path]
