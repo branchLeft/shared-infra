@@ -26,12 +26,12 @@ export const BASE_CONFIG: Record<string, string> = {
   'branchleft-hetzner-tenants:dbt1ServerType': 'cx23',
   'branchleft-hetzner-tenants:appt1ServerType': 'cx23',
   'branchleft-hetzner-tenants:edgetServerType': 'cx23',
-  'branchleft-hetzner-tenants:gwt1ServerType': 'cx23',
+  'branchleft-hetzner-tenants:micros1ServerType': 'cx23',
   'branchleft-hetzner-tenants:ownerSshKeyNames': '["rob@branchleft.co.uk"]',
   'branchleft-hetzner-tenants:dbt1DeployPublicKey': DEPLOY_KEY,
   'branchleft-hetzner-tenants:appt1DeployPublicKey': DEPLOY_KEY,
   'branchleft-hetzner-tenants:edgetDeployPublicKey': DEPLOY_KEY,
-  'branchleft-hetzner-tenants:gwt1DeployPublicKey': DEPLOY_KEY,
+  'branchleft-hetzner-tenants:micros1DeployPublicKey': DEPLOY_KEY,
 };
 
 export interface TenantsMockOptions {

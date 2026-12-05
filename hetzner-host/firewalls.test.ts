@@ -205,8 +205,8 @@ describe('privateOnlyViolations', () => {
   });
 
   it('is red for a primary IP declared for the host', () => {
-    expect(privateOnlyViolations(INTERNAL_RULES, OFF, ['gw-t1-ipv4'])).toEqual([
-      'a primary IP is declared for the host: gw-t1-ipv4',
+    expect(privateOnlyViolations(INTERNAL_RULES, OFF, ['micros1-ipv4'])).toEqual([
+      'a primary IP is declared for the host: micros1-ipv4',
     ]);
   });
 });

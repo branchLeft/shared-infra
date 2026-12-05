@@ -35,6 +35,13 @@ PROTECTED_TYPES = {
     # deliberately NOT protected: removing a record must stay an ordinary
     # apply, the same reasoning as the egress route below.
     "hcloud:index/zone:Zone",
+    # The release-records bucket. Deleting or replacing
+    # it drops every signed release record the ring controller reads, and a
+    # versioning resource that is destroyed suspends versioning, so an overwritten
+    # record would no longer keep its history. `forceDestroy` is false, which
+    # protects a bucket that holds objects but not an empty one.
+    "aws:s3/bucket:Bucket",
+    "aws:s3/bucketVersioning:BucketVersioning",
 }
 
 # Constructors --verify-coverage expects in each program directory, keyed by
@@ -45,7 +52,15 @@ COVERAGE_BY_DIR = {
     "mail": {"hcloud.Server", "hcloud.Firewall"},
     # hetzner/network.ts (network and subnet), estate.ts (edge1 via Host) and
     # dns.ts (zones); each project's `main` points at the file one level up.
-    "hetzner": {"hcloud.Network", "hcloud.NetworkSubnet", "Host", "hcloud.Zone"},
+    # releaseRecordsBucketResources.ts (the release-records bucket and its versioning).
+    "hetzner": {
+        "hcloud.Network",
+        "hcloud.NetworkSubnet",
+        "Host",
+        "hcloud.Zone",
+        "aws.s3.Bucket",
+        "aws.s3.BucketVersioning",
+    },
 }
 
 # A step op containing either word destroys, or schedules the destruction of,
@@ -160,6 +175,12 @@ _ESTATE_STACK = "urn:pulumi:production::branchleft-hetzner-estate::"
 _URN_EDGE1 = (
     f"{_ESTATE_STACK}branchleft:hetznerHost:Host$hcloud:index/server:Server::edge1-server"
 )
+_RR_STACK = "urn:pulumi:production::branchleft-hetzner-release-records::"
+_URN_RR_BUCKET = f"{_RR_STACK}aws:s3/bucket:Bucket::branchleft-release-records"
+_URN_RR_VERSIONING = (
+    f"{_RR_STACK}aws:s3/bucketVersioning:BucketVersioning::branchleft-release-records-versioning"
+)
+_URN_RR_POLICY = f"{_RR_STACK}aws:s3/bucketPolicy:BucketPolicy::branchleft-release-records-policy"
 _DNS_STACK = "urn:pulumi:production::branchleft-hetzner-dns::"
 _URN_ZONE = f"{_DNS_STACK}hcloud:index/zone:Zone::branchleft-co-uk"
 _URN_RRSET = f"{_DNS_STACK}hcloud:index/zoneRrset:ZoneRrset::branchleft-co-uk-www-a"
@@ -204,6 +225,8 @@ _HETZNER_SOURCE = (
     "export const subnet = new hcloud.NetworkSubnet('platform-eu-central', {});\n"
     "export const edge1 = new Host({ name: 'edge1' });\n"
     "export const zone = new hcloud.Zone('branchleft-co-uk', {});\n"
+    "export const bucket = new aws.s3.Bucket('branchleft-release-records', {});\n"
+    "export const versioning = new aws.s3.BucketVersioning('branchleft-release-records-versioning', {});\n"
 )
 
 
@@ -223,6 +246,18 @@ def _coverage_self_test() -> int:
         ("hetzner", "hetzner, everything declared", _HETZNER_SOURCE, 0),
         ("mail", "mail, server refactored away but still mentioned", refactored, 1),
         ("hetzner", "hetzner, Host no longer constructed", _HETZNER_SOURCE.replace("new Host(", "new Ghost(", 1), 1),
+        (
+            "hetzner",
+            "hetzner, release-records bucket no longer constructed",
+            _HETZNER_SOURCE.replace("new aws.s3.Bucket(", "new somethingElse(", 1),
+            1,
+        ),
+        (
+            "hetzner",
+            "hetzner, release-records versioning no longer constructed",
+            _HETZNER_SOURCE.replace("new aws.s3.BucketVersioning(", "new somethingElse(", 1),
+            1,
+        ),
         (
             "hetzner",
             "hetzner, Zone no longer constructed",
@@ -308,6 +343,26 @@ def self_test() -> int:
         (
             "a record delete is deliberately an ordinary apply",
             _plan(("delete", _URN_RRSET), ("update", _URN_RRSET)),
+            [],
+        ),
+        (
+            "outright delete of the release-records bucket",
+            _plan(("delete", _URN_RR_BUCKET)),
+            [("branchleft-release-records", "delete")],
+        ),
+        (
+            "replacement of the release-records bucket",
+            _plan(("replace", _URN_RR_BUCKET)),
+            [("branchleft-release-records", "replace")],
+        ),
+        (
+            "destroying the bucket's versioning would suspend it",
+            _plan(("delete", _URN_RR_VERSIONING)),
+            [("branchleft-release-records-versioning", "delete")],
+        ),
+        (
+            "a policy update is an ordinary apply, read by the owner in the plan",
+            _plan(("update", _URN_RR_POLICY), ("create", _URN_RR_BUCKET)),
             [],
         ),
         ("empty plan", _plan(), []),

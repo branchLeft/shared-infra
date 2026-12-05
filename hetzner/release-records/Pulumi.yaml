@@ -11,4 +11,4 @@ main: ../releaseRecords.ts
 # bucket's (nbg1).
 backend:
   url: 's3://branchleft-pulumi-state?endpoint=hel1.your-objectstorage.com&s3ForcePathStyle=true&region=hel1'
-description: 'The release-records bucket: one signed release record per accepted release, written by the release workflow and read by the ring controller (branchLeft/workspace#4493). Object Storage in nbg1, created over the Hetzner S3 interface with the bucket-admin key. Holds no hosts and no key: the three access keys are made in the owner Console session and reach this stack only as config.'
+description: 'The release-records bucket: one signed release record per accepted release, written by the release workflow and read by the ring controller. Object Storage in nbg1, created over the Hetzner S3 interface with the bucket-admin key. Holds no hosts and no key: the three access keys are made in the owner Console session and reach this stack only as config.'

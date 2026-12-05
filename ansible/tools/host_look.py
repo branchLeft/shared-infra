@@ -21,6 +21,7 @@ error text. See `ansible/tools/README.md`, "What it prints".
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -58,7 +59,7 @@ OUTPUT_LIMIT: Final = 65536
 FILE_LIMIT: Final = 8 * 1024 * 1024
 
 CHECK_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
-UNIT_NAME: Final = re.compile(r"[a-z][a-z0-9_.-]{0,62}\.(service|timer|path|socket)\Z")
+UNIT_NAME: Final = re.compile(r"[a-z][a-z0-9_.@-]{0,62}\.(service|timer|path|socket)\Z")
 IDENT_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
 CONTAINER_NAME: Final = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z")
 # A named volume's name and a volume's destination in its container, as the inspect format prints.
@@ -91,6 +92,90 @@ BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
 IDENTS: Final[tuple[str, ...]] = ("branchleft-tenant-entry", "branchleft-tenant-db-entry")
 
+# demo1's seven slots (0 to 6) each own two named Docker volumes: the Ghost data volume
+# `ghost-demo-<uid>-data` (the slot's uid is 30001 plus its number) and the content volume
+# `ghost-slot-<n>-content`. These fixed names are the only volume names the look prints, and only as
+# present or absent: a volume of any other name is counted and never named. The volume list is the
+# one `docker volume` command, in the one exact shape below.
+DEMO_SLOT_NUMBERS: Final[tuple[str, ...]] = tuple(str(number) for number in range(7))
+DEMO_UID_BASE: Final = 30001
+VOLUME_ROOT_DIR: Final = "/var/lib/docker/volumes"
+SLOT_VOLUME_NAMES: Final[Mapping[str, str]] = {
+    **{
+        f"slot_{number}_data": f"ghost-demo-{DEMO_UID_BASE + int(number)}-data"
+        for number in DEMO_SLOT_NUMBERS
+    },
+    **{f"slot_{number}_content": f"ghost-slot-{number}-content" for number in DEMO_SLOT_NUMBERS},
+}
+# The data of each such volume, whose entries are counted by kind (never named, never opened).
+SLOT_VOLUME_DIRECTORIES: Final[tuple[str, ...]] = tuple(
+    f"{VOLUME_ROOT_DIR}/{name}/_data" for name in SLOT_VOLUME_NAMES.values()
+)
+
+# The files that pin the image a demo service runs, one `KEY=name@sha256:digest` line each. Only the
+# digest is read out of the line; the name is the host's own label for the image and is never kept.
+CONTROL_PLANE_PIN_PATH: Final = "/etc/branchleft/control-plane.image.env"
+PIN_FILES: Final[Mapping[str, tuple[str, str]]] = {
+    "/etc/branchleft/mail-spool.image.env": ("mail_spool", "IMAGE"),
+    "/etc/branchleft/demo-sidecar.image.env": ("sidecar", "DEMO_SIDECAR_IMAGE"),
+    # ops1: the pin the deploy wrapper wrote for the portal stack from the owner's pin
+    # (`control_plane_app_image`): the one image the portal, console and provisioning API run.
+    CONTROL_PLANE_PIN_PATH: ("control_plane", "IMAGE"),
+}
+# The portal stack's standing containers, by service, as Compose names them (the project name, the
+# service and the replica number). Only these names are ever looked up; a running container of any
+# other name is counted and never named. The migration is a one-off run with no standing container,
+# so it has none here. The portal, the console and the provisioning API run the pinned image;
+# zitadel's own image is pinned in the stack's compose file, not in the owner's inputs.
+PORTAL_STACK_CONTAINERS: Final[Mapping[str, str]] = {
+    "portal": "control-plane-portal-1",
+    "console": "control-plane-console-1",
+    "provisioning": "control-plane-provisioning-1",
+    "zitadel": "control-plane-zitadel-1",
+}
+PORTAL_STACK_PINNED: Final[tuple[str, ...]] = ("portal", "console", "provisioning")
+# The only docker client configuration looked at, by `lstat` alone: whether it exists and how many
+# bytes it is. It holds registry credentials when a login was made, so it is never opened. root runs
+# every docker command.
+REGISTRY_CONFIG_PATHS: Final[tuple[str, ...]] = ("/root/.docker/config.json",)
+PIN_FILE_LIMIT: Final = 4096
+
+# demo1's pinned programs sit in the release directory the `current` link points at. Only this one
+# exact directory is listed, never `current` itself, its siblings or the release directories.
+DEMO_RELEASE_DIRECTORY: Final = "/opt/branchleft/demo-host/current/demo-host/provision"
+
+# demo1's fixed slots: each slot's two colour units (templated) and its health router (templated).
+# The health port of a slot and the upstream value its router is asked with are the demo host's
+# fixed formulas (`health_router.py`: `slot_app_port`, `HEALTH_PORT_BASE`), written out here and
+# pinned by a test. Only a loopback GET of the router is made; nothing is started or changed.
+SLOT_NAMES: Final[tuple[str, ...]] = tuple(str(number) for number in range(7))
+COLOURS: Final[tuple[str, ...]] = ("a", "b")
+SLOT_COLOUR_UNITS: Final[tuple[str, ...]] = tuple(
+    f"branchleft-compose@demo-{slot}-{colour}.service" for slot in SLOT_NAMES for colour in COLOURS
+)
+SLOT_ROUTER_UNITS: Final[tuple[str, ...]] = tuple(
+    f"branchleft-health-router@{slot}.service" for slot in SLOT_NAMES
+)
+SLOT_UNITS: Final[tuple[str, ...]] = (*SLOT_COLOUR_UNITS, *SLOT_ROUTER_UNITS)
+ALL_UNITS: Final[tuple[str, ...]] = (*UNITS, *SLOT_UNITS)
+EDGE_ADDR: Final = "127.0.0.1"
+SLOT_APP_PORT_BASE: Final = 9300
+SLOT_HEALTH_PORT_BASE: Final = 10100
+COLOUR_HEADER: Final = "X-Colour-Upstream"
+HEALTH_URI: Final = "/healthz"
+PROBE_SECONDS: Final = 2
+
+
+def slot_app_port(slot: str, colour: str) -> int:
+    """The colour's app port: two per slot, the `b` colour the odd one (the demo host's formula)."""
+    return SLOT_APP_PORT_BASE + int(slot) * 2 + (1 if colour == "b" else 0)
+
+
+def slot_health_port(slot: str) -> int:
+    """The slot's one health port (the demo host's formula)."""
+    return SLOT_HEALTH_PORT_BASE + int(slot)
+
+
 # Delivered files whose digest may be read: programs, unit files and compose files, never anything
 # that holds a secret (a digest of a short secret can be guessed).
 # Each path has the field name its digest is printed under (`sha256_<name>`). An agent compares a
@@ -120,8 +205,75 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/usr/local/sbin/branchleft-slot": "demo_slot_wrapper",
     "/opt/branchleft/demo-host/current/demo-host/provision/demo_go_live.py": "demo_go_live",
     "/opt/branchleft/demo-host/current/demo-host/provision/render_demo_site.py": "demo_render_site",
+    # demo1: the pinned files the signed push carries. Each is a byte copy of a file whose sha256
+    # the role holds as a pin (`demo1_build_release_files`, `demo1_egress_spool_files`), so the
+    # digest read here is compared with that pin. The release files are read through the
+    # `current` link of the release directory.
+    "/usr/local/lib/branchleft/demo_sidecar.py": "demo_sidecar",
+    "/usr/local/lib/branchleft/health_router.py": "demo_health_router",
+    "/usr/local/sbin/branchleft-demo-egress": "demo_egress_script",
+    "/etc/systemd/system/branchleft-demo-egress.service": "unit_file_demo_egress",
+    "/opt/branchleft/mail-spool/compose.yml": "mail_spool_compose",
+    f"{DEMO_RELEASE_DIRECTORY}/demo_uid_claims.py": "demo_release_uid_claims",
+    f"{DEMO_RELEASE_DIRECTORY}/health_router.py": "demo_release_health_router",
+    f"{DEMO_RELEASE_DIRECTORY}/render_colour_units.py": "demo_release_render_colour_units",
+    f"{DEMO_RELEASE_DIRECTORY}/render_demo_edge.py": "demo_release_render_demo_edge",
+    f"{DEMO_RELEASE_DIRECTORY}/render_router_unit.py": "demo_release_render_router_unit",
+    f"{DEMO_RELEASE_DIRECTORY}/render_slot_sudoers.py": "demo_release_render_slot_sudoers",
+    f"{DEMO_RELEASE_DIRECTORY}/branchleft_slot.py": "demo_release_slot_wrapper",
+    f"{DEMO_RELEASE_DIRECTORY}/demo_sidecar.py": "demo_release_sidecar",
+    # demo1: the slot sudoers grant (`render_slot_sudoers.py`) and the health router's template unit
+    # (`render_router_unit.py`): both are rendered files a delivery puts in place.
+    "/etc/sudoers.d/branchleft-slot": "sudoers_branchleft_slot",
+    "/etc/systemd/system/branchleft-health-router@.service": "unit_file_health_router",
 }
 DIGEST_PATHS: Final[tuple[str, ...]] = tuple(DIGEST_FIELDS)
+# The export code the export_bundler role ships to app1 and demo1: the bundler's package.json, its
+# COMMIT, its compiled files under dist/ and the export entry program (demo1 only, where the
+# controller key is seeded; absent elsewhere). Printed by the files-sha256 check under
+# `sha256_<name>`. A test holds this table equal to the role's own list less `EXPORT_NOT_DIGESTED`
+# (test_host_look.py). Each path is held to `assert_digest_path` like every other digest path.
+EXPORT_DIGEST_FIELDS: Final[Mapping[str, str]] = {
+    "/root/export-bundler/package.json": "export_bundler_package_json",
+    "/root/export-bundler/COMMIT": "export_bundler_commit",
+    "/usr/local/sbin/branchleft-export-entry": "export_entry_program",
+    "/root/export-bundler/dist/ageEncryption.js": "export_bundler_age_encryption",
+    "/root/export-bundler/dist/archive.js": "export_bundler_archive",
+    "/root/export-bundler/dist/auditLog.js": "export_bundler_audit_log",
+    "/root/export-bundler/dist/bundleReader.js": "export_bundler_bundle_reader",
+    "/root/export-bundler/dist/cleanup.js": "export_bundler_cleanup",
+    "/root/export-bundler/dist/cli.js": "export_bundler_cli",
+    "/root/export-bundler/dist/colourIsolation.js": "export_bundler_colour_isolation",
+    "/root/export-bundler/dist/containerRunner.js": "export_bundler_container_runner",
+    "/root/export-bundler/dist/drainFlag.js": "export_bundler_drain_flag",
+    "/root/export-bundler/dist/drainFlagStore.js": "export_bundler_drain_flag_store",
+    "/root/export-bundler/dist/drainGate.js": "export_bundler_drain_gate",
+    "/root/export-bundler/dist/entryNames.js": "export_bundler_entry_names",
+    "/root/export-bundler/dist/envFile.js": "export_bundler_env_file",
+    "/root/export-bundler/dist/exportRunner.js": "export_bundler_export_runner",
+    "/root/export-bundler/dist/extensions.js": "export_bundler_extensions",
+    "/root/export-bundler/dist/ghostExportClient.js": "export_bundler_ghost_export_client",
+    "/root/export-bundler/dist/ghostProbe.js": "export_bundler_ghost_probe",
+    "/root/export-bundler/dist/manifest.js": "export_bundler_manifest",
+    "/root/export-bundler/dist/mediaManifest.js": "export_bundler_media_manifest",
+    "/root/export-bundler/dist/mediaSource.js": "export_bundler_media_source",
+    "/root/export-bundler/dist/mediaTree.js": "export_bundler_media_tree",
+    "/root/export-bundler/dist/promotionImport.js": "export_bundler_promotion_import",
+    "/root/export-bundler/dist/promotionRewrite.js": "export_bundler_promotion_rewrite",
+    "/root/export-bundler/dist/scratchDatabase.js": "export_bundler_scratch_database",
+    "/root/export-bundler/dist/supportAccountProbe.js": "export_bundler_support_account_probe",
+    "/root/export-bundler/dist/supportGrant.js": "export_bundler_support_grant",
+    "/root/export-bundler/dist/tenantConfig.js": "export_bundler_tenant_config",
+}
+EXPORT_DIGEST_PATHS: Final[tuple[str, ...]] = tuple(EXPORT_DIGEST_FIELDS)
+# The one file the role ships that is not digested: its name trips `SECRET_FILE_NAME` (`token`), and
+# the guard is neither widened nor exempted for it. The bundler's COMMIT and the other compiled
+# files still show which release runs. A test holds this file out of the table and the guard
+# refusing it.
+EXPORT_NOT_DIGESTED: Final[frozenset[str]] = frozenset(
+    {"/root/export-bundler/dist/operatorToken.js"}
+)
+_ALL_DIGEST_FIELDS: Final[Mapping[str, str]] = {**DIGEST_FIELDS, **EXPORT_DIGEST_FIELDS}
 # Named JSON documents this program may read, for their mode, owner and a few fixed facts. The
 # demo register lists each demo's tenant id, so only a SHA-256 of that id is ever printed; the
 # pending-request store is counted by state. Neither is printed raw.
@@ -134,13 +286,19 @@ DOCUMENT_PATHS: Final[tuple[str, ...]] = (DEMO_REGISTER_PATH, PENDING_STORE_PATH
 DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
     {
         # The demo host's release directory, by its `current` link: one exact directory.
-        "/opt/branchleft/demo-host/current/demo-host/provision",
+        DEMO_RELEASE_DIRECTORY,
         "/usr/local/sbin",
         "/etc/pull-trigger",
         "/etc/sudoers.d",
         "/etc/systemd/system",
         "/opt/branchleft/db/provision",
         "/opt/branchleft/website",
+        "/opt/branchleft/mail-spool",
+        "/usr/local/lib/branchleft",
+        # The export_bundler role's two fixed directories (`EXPORT_DIGEST_FIELDS`). Not a tree: the
+        # state directory next to them, and any other path under /root, stay refused.
+        "/root/export-bundler",
+        "/root/export-bundler/dist",
     }
 )
 SECRET_FILE_NAME: Final = re.compile(
@@ -205,6 +363,10 @@ INSPECT_FORMAT: Final = (
     '{{range .Mounts}}{{if eq .Type "volume"}} volume={{.Name}} dest={{.Destination}}{{end}}{{end}}'
 )
 INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
+# The one text a fixed-name inspect asks for: the reference the container was started from, of which
+# only the `sha256:` digest after the `@` is ever kept (never the name before it).
+CONFIG_IMAGE_FORMAT: Final = "{{.Config.Image}}"
+CONFIG_IMAGE_FORMATS: Final[frozenset[str]] = frozenset({CONFIG_IMAGE_FORMAT})
 PS_FORMAT: Final = "{{.Names}}\t{{.Image}}\t{{.Status}}"
 IMAGE_FORMAT: Final = "{{.Repository}}:{{.Tag}}\t{{.Digest}}\t{{.ID}}"
 # The one label an image inspect may read: the commit an image was built from. The text is a name of
@@ -274,12 +436,61 @@ class Document:
     path: str
 
 
-Step = Run | EachContainer | Tail | Digest | Names | EachImage | Fact | Document
+@dataclass(frozen=True)
+class NamedContainers:
+    """`docker inspect --format F NAME` for each running container of `PORTAL_STACK_CONTAINERS`."""
+
+    format: str
+
+
+@dataclass(frozen=True)
+class Pin:
+    """The digest an image pin file names: one `sha256:` digest, or a word; never the image name."""
+
+    path: str
+
+
+@dataclass(frozen=True)
+class RegistryConfig:
+    """Whether a docker client configuration exists and its size, by `lstat`; it is never opened."""
+
+    path: str
+
+
+@dataclass(frozen=True)
+class Answer:
+    """One loopback GET of a demo slot's health router, for one colour: the status word only."""
+
+    slot: str
+    colour: str
+
+
+@dataclass(frozen=True)
+class MediaTrees:
+    """The file counts of the media directories of each content volume: counts, never a name."""
+
+
+Step = (
+    Run
+    | EachContainer
+    | NamedContainers
+    | Tail
+    | Digest
+    | Names
+    | EachImage
+    | Fact
+    | Document
+    | Pin
+    | RegistryConfig
+    | Answer
+    | MediaTrees
+)
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
 DOCKER: Final = "/usr/bin/docker"
 JOURNALCTL: Final = "/usr/bin/journalctl"
 SS: Final = "/usr/bin/ss"
+VOLUME_LS_ARGV: Final[tuple[str, ...]] = (DOCKER, "volume", "ls", "--format", "{{.Name}}")
 
 
 SHOW_PROPERTY_FLAG: Final = (
@@ -320,6 +531,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Tail("/var/log/pull-trigger/pull-trigger.log"),
         *(Digest(path) for path in DIGEST_PATHS),
         Fact("demo-edge"),
+        MediaTrees(),
     ),
     # `systemctl is-active` of every named unit, the failed units, and the timers.
     "units": (
@@ -328,15 +540,34 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Run((SYSTEMCTL, "list-timers", "--all", "--no-legend", "--no-pager")),
     ),
     # `systemctl show` of the named properties of every named unit (the journal checks count lines).
-    "unit-status": (*(Run(_show(unit)) for unit in UNITS), Run(_show_sandbox(BROKER_UNIT))),
+    # The slot units and the health routers, then one loopback answer of each colour's router.
+    "unit-status": (
+        *(Run(_show(unit)) for unit in UNITS),
+        Run(_show_sandbox(BROKER_UNIT)),
+        *(Run(_show(unit)) for unit in SLOT_UNITS),
+        *(Answer(slot, colour) for slot in SLOT_NAMES for colour in COLOURS),
+    ),
     # The containers, and the Docker server's version.
     "containers": (Run((DOCKER, "ps", "--format", PS_FORMAT)), Run(DOCKER_VERSION_ARGV)),
-    # Image, image id, state and health of each running container.
-    "container-health": (EachContainer(INSPECT_FORMAT),),
-    # Digest and id of each image, and the revision label each carries.
-    "image-digests": (Run(IMAGE_LS_ARGV), EachImage(IMAGE_REVISION_FORMAT)),
+    # Image, image id, state and health of each running container; then the named volumes of the
+    # demo slots (listed, and their entries counted by kind), the portal stack's containers and the
+    # pin they were started from.
+    "container-health": (
+        EachContainer(INSPECT_FORMAT),
+        Run(VOLUME_LS_ARGV),
+        NamedContainers(CONFIG_IMAGE_FORMAT),
+        Pin(CONTROL_PLANE_PIN_PATH),
+        *(Names(directory) for directory in SLOT_VOLUME_DIRECTORIES),
+    ),
+    # The images, the digest each demo image pin names, and the registry credentials docker holds.
+    "image-digests": (
+        Run(IMAGE_LS_ARGV),
+        EachImage(IMAGE_REVISION_FORMAT),
+        *(Pin(path) for path in PIN_FILES),
+        *(RegistryConfig(path) for path in REGISTRY_CONFIG_PATHS),
+    ),
     "files-sha256": (
-        *(Digest(path) for path in DIGEST_PATHS),
+        *(Digest(path) for path in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)),
         *(Document(path) for path in DOCUMENT_PATHS),
     ),
     "etc-branchleft": (*(Names(directory) for directory in LIST_DIRECTORIES), Fact("owners")),
@@ -414,11 +645,11 @@ def assert_read_only(step: Step) -> None:
         if step.path not in TAIL_PATHS:
             raise NotReadOnly("tail-path-not-allowed")
     elif isinstance(step, Digest):
-        if step.path not in DIGEST_PATHS:
+        if step.path not in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS):
             raise NotReadOnly("digest-path-not-allowed")
         assert_digest_path(step.path)
     elif isinstance(step, Names):
-        if step.directory not in LIST_DIRECTORIES:
+        if step.directory not in LIST_DIRECTORIES and step.directory not in SLOT_VOLUME_DIRECTORIES:
             raise NotReadOnly("directory-not-allowed")
     elif isinstance(step, Document):
         if step.path not in DOCUMENT_PATHS:
@@ -434,6 +665,20 @@ def assert_read_only(step: Step) -> None:
             raise NotReadOnly("fact-not-on-the-list")
         for path in FACT_FILES[step.name]:
             assert_fact_path(path)
+    elif isinstance(step, NamedContainers):
+        if step.format not in CONFIG_IMAGE_FORMATS:
+            raise NotReadOnly("inspect-format-not-allowed")
+    elif isinstance(step, Pin):
+        if step.path not in PIN_FILES:
+            raise NotReadOnly("pin-path-not-allowed")
+    elif isinstance(step, RegistryConfig):
+        if step.path not in REGISTRY_CONFIG_PATHS:
+            raise NotReadOnly("registry-config-path-not-allowed")
+    elif isinstance(step, Answer):
+        if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
+            raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
+    elif isinstance(step, MediaTrees):
+        return
     else:
         _assert_command(step.argv)
 
@@ -441,6 +686,10 @@ def assert_read_only(step: Step) -> None:
 def _assert_command(argv: Sequence[str]) -> None:
     if not argv or not argv[0].startswith("/"):
         raise NotReadOnly("a-command-starts-with-an-absolute-path")
+    if tuple(argv) == VOLUME_LS_ARGV:
+        # The one `docker volume` command: a listing of names, in exactly this shape. Every other
+        # use of the word `volume` is still refused below.
+        return
     for word in argv[1:]:
         if not _word_ok(word):
             raise NotReadOnly("word-not-allowed")
@@ -464,7 +713,7 @@ def _assert_systemctl(args: Sequence[str]) -> None:
     for word in args[1:]:
         if word not in _SYSTEMCTL_FLAGS and not UNIT_NAME.fullmatch(word):
             raise NotReadOnly("systemctl-argument-not-allowed")
-        if UNIT_NAME.fullmatch(word) and word not in UNITS:
+        if UNIT_NAME.fullmatch(word) and word not in ALL_UNITS:
             raise NotReadOnly("unit-not-on-the-list")
 
 
@@ -612,6 +861,21 @@ RUN_STATUS: Final = ("complete", "stopped")
 # results a request line ends in. A line of any other verb or result is not counted.
 ENTRY_VERBS: Final = ("status", "claim", "secrets", "stack", "enable", "key", "owner", "restack")
 ENTRY_RESULTS: Final = ("done", "failed", "refused")
+# The words an entry point line ends in after `reason=` (a refusal) or `step=` (a failed step): the
+# literals of `refuse(...)` and `fail(...)` in the app host's entry program, which a test holds to
+# that file. Any other word is `other`; the line's text is never printed.
+ENTRY_REASON_WORDS: Final = (
+    "bind-address", "claim-mismatch", "claim-missing", "claims", "claims-unreadable",
+    "compose-not-accepted", "container-not-running", "enable", "enable-first", "field-colour",
+    "field-environment", "field-length", "field-mail", "field-size", "field-template",
+    "field-values", "judge-missing", "judge-refused", "judge-unsafe", "judge-yaml-missing",
+    "marker", "no-free-port", "no-free-uid", "not-claimed-here", "owner", "path-outside-slot",
+    "payload-keys", "payload-not-json", "payload-not-object", "payload-too-large",
+    "pin-not-accepted", "program-missing", "register-unsafe", "request-shape", "restart",
+    "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
+    "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout", "unknown-verb",
+    "volumes", "write",
+)  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The plan steps of the provisioning controller (`STEP_IDS` and `DEPARTURE_STEP_IDS` in its
 # `plan.ts`): the only step names a look prints. A run's stopped step is a key of the form
@@ -643,6 +907,23 @@ STEP_FAILURE_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("ssh_transport", re.compile(r"^SshTransport(Refused)?Error:")),
 )
 DIR_STATE: Final = ("present", "absent", "unreadable")
+# A loopback answer of a slot's router: the status code it gave, or one word for why there was none.
+ANSWER_WORDS: Final = ("200", "503", "404", "other-status", "refused", "timeout", "error")
+# The source of each accepted ssh login, by kind of address (a count per kind; never an address).
+SOURCE_CLASSES: Final = ("private", "loopback", "public", "link_local", "other")
+# The owner verb's result lines of the app host's entry point, and the word that says why: the
+# refusal words of its owner step (`step_owner`), `owner` for its one failure step, else other.
+OWNER_RESULTS: Final = ("done", "failed", "refused", "none")
+OWNER_REASONS: Final = (
+    "field-colour", "field-length", "container-not-running", "owner", "none", "other"
+)  # fmt: skip
+# The content volumes of the demo host's slot (`ghost-<slug>-content`, a Docker local volume), and
+# the directories of its data that the export carries: each counted as files, a `size` directory
+# directly under `images` (the resized variants) left out. A walk stops at the entry limit.
+DOCKER_VOLUME_ROOT: Final = Path("/var/lib/docker/volumes")
+CONTENT_VOLUME: Final = re.compile(r"ghost-[a-z0-9-]{1,63}-content\Z")
+MEDIA_DIRECTORIES: Final[tuple[str, ...]] = ("images", "media", "files")
+TREE_ENTRY_LIMIT: Final = 200000
 OTHER: Final = "other"
 # What a named read says of a file: it was read, or one word for why it was not.
 READ_STATUS: Final = ("ok", "absent", "unreadable", "not-regular", "too-large")
@@ -695,6 +976,8 @@ def _journal_schema(prefix: str, *, ssh: bool = False) -> dict[str, re.Pattern[s
     if ssh:
         keys[f"{prefix}_accepted"] = _INT
         keys[f"{prefix}_failed"] = _INT
+        for kind in SOURCE_CLASSES:
+            keys[f"{prefix}_accepted_from_{kind}"] = _INT
     return keys
 
 
@@ -710,6 +993,7 @@ def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
 
 
 _DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in DIGEST_FIELDS.values()}
+_EXPORT_DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in EXPORT_DIGEST_FIELDS.values()}
 _OWNER_PREFIXES: Final = ("counter_volume", "counter_file", "run_branchleft_dir")
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},
@@ -744,6 +1028,22 @@ _DEMO_EDGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "demo_edge_federation_matchers_complete": _INT,
     "demo_edge_federation_refusals": _INT,
     "demo_edge_federation_other_lines": _INT,
+}
+_MEDIA_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "demo_content_exit": _INT,
+    "demo_content_volumes": _INT,
+    "demo_content_media_files": _INT,
+    "demo_content_media_capped": _BOOL,
+}
+# Each slot's colour units and its router: load, active and sub state; a colour's health answer.
+_SLOT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    **{f"slot_#_colour_{colour}_load": _enum(*UNIT_LOAD, "unknown") for colour in COLOURS},
+    **{f"slot_#_colour_{colour}_active": _enum(*UNIT_ACTIVE, "unknown") for colour in COLOURS},
+    **{f"slot_#_colour_{colour}_sub": _enum(*UNIT_SUB, OTHER) for colour in COLOURS},
+    **{f"slot_#_colour_{colour}_health": _enum(*ANSWER_WORDS) for colour in COLOURS},
+    "slot_#_router_load": _enum(*UNIT_LOAD, "unknown"),
+    "slot_#_router_active": _enum(*UNIT_ACTIVE, "unknown"),
+    "slot_#_router_sub": _enum(*UNIT_SUB, OTHER),
 }
 _SANDBOX_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "broker_sandbox_exit": _INT,
@@ -787,6 +1087,43 @@ _DOCUMENT_SCHEMA: Final = {
     **{f"pending_requests_{state}": _INT for state in PROMOTION_STATES},
     "pending_requests_other": _INT,
 }
+# The portal stack's fixed containers: running or not, the digest each runs, and for the three that
+# run the owner's pin whether it is that digest. A digest, or `none` when the reference has none.
+_STACK_DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}|none")
+_PORTAL_STACK_SCHEMA: Final = {
+    "portal_stack_other_containers": _INT,
+    "portal_stack_pin": re.compile(
+        r"sha256:[0-9a-f]{64}|absent|unreadable|not-regular|too-large|malformed"
+    ),
+    **{f"portal_stack_{service}_running": _BOOL for service in PORTAL_STACK_CONTAINERS},
+    **{f"portal_stack_{service}_digest": _STACK_DIGEST for service in PORTAL_STACK_CONTAINERS},
+    **{f"portal_stack_{service}_matches_pin": _BOOL for service in PORTAL_STACK_PINNED},
+}
+SLOT_VOLUME_KINDS: Final = ("data", "content")
+_SLOT_VOLUME_SCHEMA: Final = {
+    "volumes_exit": _INT,
+    "volumes_listed": _INT,
+    "volumes_other": _INT,
+    **{f"slot_#_{kind}_present": _BOOL for kind in SLOT_VOLUME_KINDS},
+    **{f"slot_#_{kind}_state": _enum(*DIR_STATE) for kind in SLOT_VOLUME_KINDS},
+    **{
+        f"slot_#_{kind}_{part}": _INT
+        for kind in SLOT_VOLUME_KINDS
+        for part in ("files", "dirs", "links")
+    },
+}
+# What a pin file says: the digest it names, or one word for why it names none.
+_PIN_DIGEST: Final = re.compile(
+    r"sha256:[0-9a-f]{64}|absent|unreadable|not-regular|too-large|malformed"
+)
+_IMAGE_PIN_SCHEMA: Final = {
+    **{f"image_pin_{name}_digest": _PIN_DIGEST for name, _ in PIN_FILES.values()},
+    **{f"image_pin_{name}_loaded": _BOOL for name, _ in PIN_FILES.values()},
+}
+_REGISTRY_SCHEMA: Final = {
+    "registry_config_status": _enum("present", "absent", "unreadable", "not-regular"),
+    "registry_config_bytes": _INT,
+}
 _CONTROLLER_STEP_SLUGS: Final = tuple(_slug(step) for step in CONTROLLER_STEPS)
 _CONTROLLER_FAILURE_WORDS: Final = (*(word for word, _ in STEP_FAILURE_WORDS), OTHER)
 _CONTROLLER_ERRORS: Final[Mapping[str, str]] = {
@@ -813,6 +1150,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         },
         _DIGEST_SCHEMA,
         _DEMO_EDGE_SCHEMA,
+        _MEDIA_SCHEMA,
     ),
     "units": _schema(
         {key: _enum(*UNIT_ACTIVE, "unknown") for key in _unit_keys("active")},
@@ -833,6 +1171,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         {key: _TS for key in _unit_keys("since")},
         {key: _INT for key in _unit_keys("exit")},
         _SANDBOX_SCHEMA,
+        _SLOT_SCHEMA,
     ),
     "containers": _schema(
         {
@@ -860,7 +1199,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "container_#_volumes": _INT,
             "container_#_volume_#_name": re.compile(VOLUME_NAME),
             "container_#_volume_#_dest": re.compile(VOLUME_DEST),
-        }
+        },
+        _SLOT_VOLUME_SCHEMA,
+        _PORTAL_STACK_SCHEMA,
     ),
     "image-digests": _schema(
         {
@@ -871,9 +1212,11 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "image_#_id": _SHA256,
             "image_#_revision": _REVISION,
             "images_revision_exit": _INT,
-        }
+        },
+        _IMAGE_PIN_SCHEMA,
+        _REGISTRY_SCHEMA,
     ),
-    "files-sha256": _schema(_DIGEST_SCHEMA, _DOCUMENT_SCHEMA),
+    "files-sha256": _schema(_DIGEST_SCHEMA, _EXPORT_DIGEST_SCHEMA, _DOCUMENT_SCHEMA),
     "etc-branchleft": _schema(
         _dir_schema("etc_branchleft"),
         _dir_schema("secrets_dir"),
@@ -925,6 +1268,12 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
                 for verb in ENTRY_VERBS
                 for result in ENTRY_RESULTS
             },
+            # The owner verb's result lines, one per line by position (the last 20), dated, each
+            # with the fixed word that says why it failed or was refused (`none` when it was done).
+            "entry_owner_lines": _INT,
+            "entry_owner_#_at": _TS,
+            "entry_owner_#_result": _enum(*ENTRY_RESULTS),
+            "entry_owner_#_reason": _enum(*ENTRY_REASON_WORDS, "none", OTHER),
             "db_entry_created": _INT,
             "db_entry_created_undelivered": _INT,
             "db_entry_refused": _INT,
@@ -932,6 +1281,10 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "relay_approvals_added": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
+            # The owner verb's first and last result on the app host, and the word for why.
+            "entry_owner_first_result": _enum(*OWNER_RESULTS),
+            "entry_owner_last_result": _enum(*OWNER_RESULTS),
+            "entry_owner_last_reason": _enum(*OWNER_REASONS),
         },
         _TENANT_IDS_SCHEMA,
     ),
@@ -1070,6 +1423,39 @@ def _owner_line(path: str) -> str:
     return f"present {kind} {info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}"
 
 
+def _count_media(data: Path) -> tuple[int, bool]:
+    """The regular files under the media directories of one content volume's data, and whether the
+    count stopped at `TREE_ENTRY_LIMIT`. Links are not followed or counted; `size` directly under
+    `images` (resized variants) is left out. Only names are listed; no file is opened."""
+    total = 0
+    for media in MEDIA_DIRECTORIES:
+        top = data / media
+        # A media directory that is itself a link is not followed: it may point outside the volume.
+        try:
+            if not stat.S_ISDIR(top.lstat().st_mode):
+                continue
+        except OSError:
+            continue
+        stack = [top]
+        while stack:
+            directory = stack.pop()
+            try:
+                entries = list(os.scandir(directory))
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if not (directory == top and media == "images" and entry.name == "size"):
+                        stack.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    total += 1
+                    if total >= TREE_ENTRY_LIMIT:
+                        return total, True
+    return total, False
+
+
 class Files:
     """The file-reading step kinds, on the real filesystem. A test supplies another."""
 
@@ -1138,6 +1524,43 @@ class Files:
             out.append(f"{kind} {info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}")
         return Raw(0, tuple(out))
 
+    def answer(self, slot: str, colour: str) -> Raw:
+        """One loopback GET of the slot's router, asking for the colour's upstream, as the edge
+        does. One word: the status code, or why there was none. Nothing is sent but the GET."""
+        upstream = f"{EDGE_ADDR}:{slot_app_port(slot, colour)}"
+        connection = http.client.HTTPConnection(
+            EDGE_ADDR, slot_health_port(slot), timeout=PROBE_SECONDS
+        )
+        try:
+            connection.request("GET", HEALTH_URI, headers={COLOUR_HEADER: upstream})
+            status = connection.getresponse().status
+        except ConnectionRefusedError:
+            return Raw(0, ("refused",))
+        except TimeoutError:
+            return Raw(0, ("timeout",))
+        except (OSError, http.client.HTTPException):
+            return Raw(0, ("error",))
+        finally:
+            connection.close()
+        word = str(status) if str(status) in ANSWER_WORDS else "other-status"
+        return Raw(0, (word,))
+
+    def media_trees(self) -> Raw:
+        """One line per content volume: its media files and whether the count stopped at the limit.
+        A volume's name is read to match it and never printed. Counts only, nothing is opened."""
+        try:
+            names = [entry.name for entry in os.scandir(DOCKER_VOLUME_ROOT)]
+        except FileNotFoundError:
+            return Raw(0)
+        except OSError:
+            return Raw(2)
+        lines = []
+        for name in sorted(names):
+            if CONTENT_VOLUME.fullmatch(name):
+                total, capped = _count_media(DOCKER_VOLUME_ROOT / name / "_data")
+                lines.append(f"{total} {int(capped)}")
+        return Raw(0, tuple(lines))
+
     def document(self, path: str) -> Raw:
         """The mode and owner of one allowed document, then its text. Codes: 1 absent, 2 unreadable,
         3 not a regular file (a link counts as one), 4 too large. The text is never printed."""
@@ -1157,6 +1580,64 @@ class Files:
         except OSError:
             return Raw(2)
         return Raw(0, (f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}", text))
+
+    def pin(self, path: str) -> Raw:
+        """The digest one allowed pin file names, as the only line. Codes: 1 absent, 2 unreadable,
+        3 not a regular file, 4 too large. The image name in the line is never kept."""
+        return _pin_digest(path)
+
+    def registry_config(self, path: str) -> Raw:
+        """The size of one allowed docker client configuration; it is not opened (see `pin`)."""
+        return _registry_file(path)
+
+
+def _read_small(path: str, limit: int) -> Raw | str:
+    """The text of one regular file no larger than `limit`, or the Raw that says why not (code 1
+    absent, 2 unreadable, 3 not a regular file, 4 too large). A link counts as not regular."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return Raw(1)
+    except OSError:
+        return Raw(2)
+    if not stat.S_ISREG(info.st_mode):
+        return Raw(3)
+    if info.st_size > limit:
+        return Raw(4)
+    try:
+        return Path(path).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return Raw(2)
+
+
+def _pin_digest(path: str) -> Raw:
+    """The one digest a pin file names, or `malformed`. The rest of the line is dropped here."""
+    _, key = PIN_FILES[path]
+    text = _read_small(path, PIN_FILE_LIMIT)
+    if isinstance(text, Raw):
+        return text
+    lines = [line for line in text.splitlines() if line.strip()]
+    match = (
+        re.fullmatch(rf"{key}=[a-z0-9][a-z0-9._/:-]*@(sha256:[0-9a-f]{{64}})", lines[0])
+        if len(lines) == 1
+        else None
+    )
+    return Raw(0, (match[1] if match else "malformed",))
+
+
+def _registry_file(path: str) -> Raw:
+    """Whether one allowed docker client configuration exists and its size in bytes, by `lstat`. The
+    file holds registry credentials once a login was made, so it is never opened. Codes: 1 absent,
+    2 unreadable, 3 not a regular file (a link counts as one)."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return Raw(1)
+    except OSError:
+        return Raw(2)
+    if not stat.S_ISREG(info.st_mode):
+        return Raw(3)
+    return Raw(0, (str(info.st_size),))
 
 
 def _each_container(fmt: str, runner: Runner) -> Raw:
@@ -1195,6 +1676,24 @@ def _each_image(fmt: str, runner: Runner) -> Raw:
     return Raw(0, tuple(out))
 
 
+def _named_containers(fmt: str, runner: Runner) -> Raw:
+    """One line per service of `PORTAL_STACK_CONTAINERS`: `SERVICE absent` when its container is not
+    running, else `SERVICE` and the inspect text. The running containers of any other name are only
+    counted (in `skipped`); none is inspected, and none is named."""
+    code, listing = runner((DOCKER, "ps", "--format", "{{.Names}}"), STEP_SECONDS)
+    if code != 0:
+        return Raw(code)
+    running = {line.strip() for line in listing.splitlines() if line.strip()}
+    out: list[str] = []
+    for service, name in PORTAL_STACK_CONTAINERS.items():
+        if name not in running:
+            out.append(f"{service} absent")
+            continue
+        _, text = runner((DOCKER, "inspect", "--format", fmt, name), STEP_SECONDS)
+        out.append(f"{service} {text.strip()}")
+    return Raw(0, tuple(out), len(running - set(PORTAL_STACK_CONTAINERS.values())))
+
+
 def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     """Run one step that has passed `assert_read_only`, and return what it read."""
     assert_read_only(step)
@@ -1203,6 +1702,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return Raw(code, tuple(text.splitlines()))
     if isinstance(step, EachContainer):
         return _each_container(step.format, runner)
+    if isinstance(step, NamedContainers):
+        return _named_containers(step.format, runner)
     if isinstance(step, EachImage):
         return _each_image(step.format, runner)
     if isinstance(step, Fact):
@@ -1213,6 +1714,14 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.digest(step.path)
     if isinstance(step, Document):
         return files.document(step.path)
+    if isinstance(step, Pin):
+        return files.pin(step.path)
+    if isinstance(step, RegistryConfig):
+        return files.registry_config(step.path)
+    if isinstance(step, Answer):
+        return files.answer(step.slot, step.colour)
+    if isinstance(step, MediaTrees):
+        return files.media_trees()
     return files.names(step.directory)
 
 
@@ -1227,6 +1736,11 @@ _ERROR_CLASS: Final = re.compile(r"(?i)\b(error|fatal|panic|exception|failed|fai
 _TIMEOUT_CLASS: Final = re.compile(r"(?i)time[ds]?[ -]?out")
 _DENIED_CLASS: Final = re.compile(r"(?i)\b(denied|refused|unauthori[sz]ed|forbidden)\b")
 _SSH_ACCEPTED: Final = re.compile(r"\bAccepted \w+ for\b")
+# The source address of an accepted login: its kind is counted, the address is never printed.
+_SSH_SOURCE: Final = re.compile(r"\bAccepted \w+ for \S+ from (\S+) port\b")
+_OWNER_LINE: Final = re.compile(
+    r"\bverb=owner slug=\S+ result=(done|failed|refused)(?: (?:reason|step)=(\S+))?"
+)
 _SSH_FAILED: Final = re.compile(
     r"\b(Failed \w+ for|Invalid user|authentication failure|maximum authentication attempts)"
 )
@@ -1290,6 +1804,11 @@ def _journal(out: Out, prefix: str, raw: Raw, *, ssh: bool = False) -> None:
     if ssh:
         out.put(f"{prefix}_accepted", sum(1 for _, text in entries if _SSH_ACCEPTED.search(text)))
         out.put(f"{prefix}_failed", sum(1 for _, text in entries if _SSH_FAILED.search(text)))
+        sources = [
+            _address_kind(match[1]) for _, text in entries if (match := _SSH_SOURCE.search(text))
+        ]
+        for kind in SOURCE_CLASSES:
+            out.put(f"{prefix}_accepted_from_{kind}", sources.count(kind.replace("_", "-")))
 
 
 def _digest_value(raw: Raw) -> str:
@@ -1299,7 +1818,7 @@ def _digest_value(raw: Raw) -> str:
 
 def _put_digests(out: Out, results: Sequence[Raw], paths: Sequence[str]) -> None:
     for path, raw in zip(paths, results, strict=True):
-        out.put(f"sha256_{DIGEST_FIELDS[path]}", _digest_value(raw))
+        out.put(f"sha256_{_ALL_DIGEST_FIELDS[path]}", _digest_value(raw))
 
 
 def _commit(raw: Raw) -> str:
@@ -1318,7 +1837,7 @@ def _dash(value: str) -> str:
 def fmt_delivery(out: Out, results: Sequence[Raw]) -> None:
     """The floor, the last runs as named fields, the delivered files' digests, the demo edge."""
     floor, log, *rest = results
-    *digests, edge = rest
+    *digests, edge, trees = rest
     out.put("last_applied_commit", _commit(floor))
     runs = [dict(_LOG_FIELD.findall(line)) for line in log.lines if line.strip()]
     out.put("runs_logged", len(runs))
@@ -1343,6 +1862,19 @@ def fmt_delivery(out: Out, results: Sequence[Raw]) -> None:
             out.put(f"run_{index}_{name}", value)
     _put_digests(out, digests, DIGEST_PATHS)
     _demo_edge(out, edge)
+    _media_trees(out, trees)
+
+
+def _media_trees(out: Out, raw: Raw) -> None:
+    """The content volumes on the host and the media files they hold, counted; a count that hit
+    the limit says so. On the demo host the content volumes are the demo slots'."""
+    _exit(out, "demo_content_exit", raw)
+    if raw.code != 0:
+        return
+    counts = [line.split() for line in raw.lines]
+    out.put("demo_content_volumes", len(counts))
+    out.put("demo_content_media_files", sum(int(total) for total, _ in counts))
+    out.put("demo_content_media_capped", any(capped == "1" for _, capped in counts))
 
 
 def fmt_units(out: Out, results: Sequence[Raw]) -> None:
@@ -1369,8 +1901,12 @@ def _properties(raw: Raw) -> dict[str, str]:
 
 def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
     """Load, active and sub state, enablement, result, restarts and start time of each unit."""
-    *unit_results, sandbox = results
+    unit_results = results[: len(UNITS)]
+    sandbox = results[len(UNITS)]
+    slot_end = len(UNITS) + 1 + len(SLOT_UNITS)
     _sandbox(out, sandbox)
+    _slot_units(out, results[len(UNITS) + 1 : slot_end])
+    _slot_answers(out, results[slot_end:])
     for unit, raw in zip(UNITS, unit_results, strict=True):
         slug = _slug(unit)
         _exit(out, f"unit_{slug}_exit", raw)
@@ -1386,6 +1922,25 @@ def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"unit_{slug}_result", _pick(result, UNIT_RESULT, OTHER))
         out.put(f"unit_{slug}_restarts", restarts if restarts.isdigit() else "none")
         out.put(f"unit_{slug}_since", _stamp(stamp[1], stamp[2]) if stamp else "none")
+
+
+def _slot_units(out: Out, results: Sequence[Raw]) -> None:
+    """Load, active and sub state of each slot's colour unit and of each slot's health router."""
+    names = [f"slot_{slot}_colour_{colour}" for slot in SLOT_NAMES for colour in COLOURS]
+    names += [f"slot_{slot}_router" for slot in SLOT_NAMES]
+    for prefix, raw in zip(names, results, strict=True):
+        props = _properties(raw)
+        out.put(f"{prefix}_load", _pick(props.get("LoadState", ""), UNIT_LOAD, "unknown"))
+        out.put(f"{prefix}_active", _pick(props.get("ActiveState", ""), UNIT_ACTIVE, "unknown"))
+        out.put(f"{prefix}_sub", _pick(props.get("SubState", ""), UNIT_SUB, OTHER))
+
+
+def _slot_answers(out: Out, results: Sequence[Raw]) -> None:
+    """Each colour's health answer of each slot's router, as a status word."""
+    keys = [(slot, colour) for slot in SLOT_NAMES for colour in COLOURS]
+    for (slot, colour), raw in zip(keys, results, strict=True):
+        word = raw.lines[0] if raw.lines else "error"
+        out.put(f"slot_{slot}_colour_{colour}_health", _pick(word, ANSWER_WORDS, "error"))
 
 
 def fmt_containers(out: Out, results: Sequence[Raw]) -> None:
@@ -1404,10 +1959,54 @@ def fmt_containers(out: Out, results: Sequence[Raw]) -> None:
     )
 
 
+def _slot_volumes(out: Out, listing: Raw, directories: Sequence[Raw]) -> None:
+    """Which of the demo slots' fixed volume names exist, how many others there are (counted, never
+    named), and the entries of each such volume's data by kind. A name is never printed."""
+    _exit(out, "volumes_exit", listing)
+    if listing.code == 0:
+        listed = {line.strip() for line in listing.lines if line.strip()}
+        out.put("volumes_listed", len(listed))
+        out.put("volumes_other", len(listed - set(SLOT_VOLUME_NAMES.values())))
+        for key, name in SLOT_VOLUME_NAMES.items():
+            out.put(f"{key}_present", name in listed)
+    for key, raw in zip(SLOT_VOLUME_NAMES, directories, strict=True):
+        out.put(f"{key}_state", {0: "present", 1: "absent"}.get(raw.code, "unreadable"))
+        if raw.code == 0:
+            rows = [line.split()[0] for line in raw.lines if line.split()]
+            for kind, part in (("file", "files"), ("dir", "dirs"), ("link", "links")):
+                out.put(f"{key}_{part}", rows.count(kind))
+
+
+_STACK_REFERENCE: Final = re.compile(r"[a-z0-9][^\s@]*@(sha256:[0-9a-f]{64})\Z")
+
+
+def _portal_stack(out: Out, named: Raw, pin: Raw) -> None:
+    """The portal stack's fixed containers: whether each runs, the digest it was started from and,
+    for the three on the owner's pin, whether that is the pin. Never a name or the reference."""
+    if named.code != 0:
+        return
+    pinned = pin.lines[0] if pin.code == 0 and pin.lines else _PIN_WORDS.get(pin.code, "unreadable")
+    out.put("portal_stack_pin", pinned)
+    out.put("portal_stack_other_containers", named.skipped)
+    for service, line in zip(PORTAL_STACK_CONTAINERS, named.lines, strict=True):
+        text = line.removeprefix(f"{service} ")
+        found = _STACK_REFERENCE.fullmatch(text)
+        digest = found[1] if found else "none"
+        out.put(f"portal_stack_{service}_running", text != "absent")
+        out.put(f"portal_stack_{service}_digest", digest)
+        if service in PORTAL_STACK_PINNED:
+            out.put(
+                f"portal_stack_{service}_matches_pin",
+                digest != "none" and digest == pinned,
+            )
+
+
 def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     """Per container, by position: image id, state, health, restart count, start time, and its
-    named volumes (name and destination in the container)."""
-    (inspected,) = results
+    named volumes (name and destination in the container); then the demo slots' volumes."""
+    inspected, volume_list, named, pin, *directories = results
+    _slot_volumes(out, volume_list, directories)
+    _portal_stack(out, named, pin)
     _exit(out, "containers_exit", inspected)
     if inspected.code != 0:
         return
@@ -1435,14 +2034,45 @@ def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     out.put("containers_unhealthy", unhealthy)
 
 
+_PIN_WORDS: Final = {1: "absent", 2: "unreadable", 3: "not-regular", 4: "too-large"}
+
+
+def _image_pins(out: Out, pins: Sequence[Raw], rows: Sequence[Sequence[str]] | None) -> None:
+    """The digest each demo image pin names, and whether an image on the host has that digest as its
+    digest or its id (`loaded`, only when the listing was read). The image name is never printed."""
+    known = {word for row in rows or () for word in row[1:3]}
+    for (name, _), raw in zip(PIN_FILES.values(), pins, strict=True):
+        digest = (
+            raw.lines[0] if raw.code == 0 and raw.lines else _PIN_WORDS.get(raw.code, "unreadable")
+        )
+        out.put(f"image_pin_{name}_digest", digest)
+        if rows is not None:
+            out.put(f"image_pin_{name}_loaded", digest in known and digest.startswith("sha256:"))
+
+
+def _registry(out: Out, raw: Raw) -> None:
+    """Whether root's docker client configuration exists and its size. It is never opened."""
+    if raw.code != 0 or not raw.lines:
+        out.put("registry_config_status", _PIN_WORDS.get(raw.code, "unreadable"))
+        return
+    out.put("registry_config_status", "present")
+    out.put("registry_config_bytes", raw.lines[0])
+
+
 def fmt_image_digests(out: Out, results: Sequence[Raw]) -> None:
-    """Per image, by position: its digest, id and revision label. Never a repository or tag."""
-    listing, revisions = results
+    """Per image, by position: its digest, id and revision label. Never a repository or tag. Then
+    each demo image pin's digest and whether that image is on the host, and the size of root's
+    docker client configuration."""
+    listing, revisions, *rest = results
+    pins, registry = rest[: len(PIN_FILES)], rest[len(PIN_FILES) :]
     _exit(out, "images_exit", listing)
     _exit(out, "images_revision_exit", revisions)
+    rows = [line.split("\t") for line in listing.lines if line.strip()]
+    _image_pins(out, pins, rows if listing.code == 0 else None)
+    for raw in registry:
+        _registry(out, raw)
     if listing.code != 0:
         return
-    rows = [line.split("\t") for line in listing.lines if line.strip()]
     out.put("images_listed", len(rows))
     out.put("images_omitted", max(0, len(rows) - MAX_ITEMS))
     for index, row in enumerate(rows[:MAX_ITEMS], start=1):
@@ -1493,9 +2123,11 @@ def _pending_store(out: Out, raw: Raw) -> None:
 
 
 def fmt_files_sha256(out: Out, results: Sequence[Raw]) -> None:
-    """The digest of each delivered file, under a fixed field name; then the two documents."""
-    digests, (demo, pending) = results[: len(DIGEST_PATHS)], results[len(DIGEST_PATHS) :]
-    _put_digests(out, digests, DIGEST_PATHS)
+    """The digest of each delivered file and each export-bundler file, under a fixed field name;
+    then the two documents."""
+    digest_paths = (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)
+    digests, (demo, pending) = results[: len(digest_paths)], results[len(digest_paths) :]
+    _put_digests(out, digests, digest_paths)
     _demo_register(out, demo)
     _pending_store(out, pending)
 
@@ -1652,6 +2284,46 @@ def _entry_results(out: Out, raw: Raw) -> None:
             counts[(match[1], match[2])] += 1
     for (verb, result), count in counts.items():
         out.put(f"entry_verb_{verb}_{result}", count)
+    _owner_order(out, raw)
+
+
+def _owner_order(out: Out, raw: Raw) -> None:
+    """The owner verb's first and last result in the journal's order, and the word for the last
+    one's reason (a refusal's reason or a failure's step). Never a slug."""
+    owner = [m for _, text in _journal_entries(raw) if (m := _OWNER_LINE.search(text))]
+    if not owner:
+        out.put("entry_owner_first_result", "none")
+        out.put("entry_owner_last_result", "none")
+        out.put("entry_owner_last_reason", "none")
+        return
+    out.put("entry_owner_first_result", owner[0][1])
+    out.put("entry_owner_last_result", owner[-1][1])
+    reason = owner[-1][2] or "none"
+    out.put("entry_owner_last_reason", _pick(reason, OWNER_REASONS, OTHER))
+
+
+_OWNER_DATED_LINE: Final = re.compile(
+    r"\bverb=owner slug=\S+ result=("
+    + "|".join(ENTRY_RESULTS)
+    + r")(?: (?:reason|step)=(\S+))?\s*\Z"
+)
+
+
+def _owner_lines(out: Out, raw: Raw) -> None:
+    """The owner verb's results in the order logged, each with its UTC time and a fixed word for why
+    it failed or was refused. Never a slug, a tenant name or any text of the line."""
+    lines = [
+        (moment, match)
+        for moment, text in _journal_entries(raw)
+        if (match := _OWNER_DATED_LINE.search(text))
+    ]
+    out.put("entry_owner_lines", len(lines))
+    for index, (moment, match) in enumerate(lines[-MAX_RUNS:], start=1):
+        result, word = match[1], match[2]
+        out.put(f"entry_owner_{index}_at", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        out.put(f"entry_owner_{index}_result", result)
+        reason = "none" if word is None else _pick(word, ENTRY_REASON_WORDS, OTHER)
+        out.put(f"entry_owner_{index}_reason", reason)
 
 
 def _db_entry_results(out: Out, raw: Raw) -> None:
@@ -1679,6 +2351,7 @@ def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     _controller(out, unit)
     _relay_results(out, relay)
     _entry_results(out, entry)
+    _owner_lines(out, entry)
     _db_entry_results(out, db_entry)
     _journal(out, "journal_controller", unit)
     _journal(out, "journal_relay", relay)

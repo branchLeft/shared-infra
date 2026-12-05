@@ -360,7 +360,9 @@ N` or `-t IDENT -n N` bounded to 500 lines, `ss -ltn`), a per-container `docker 
 fixed format that reads image id, state, health, restarts and start time and never the environment,
 a name or an image name, the last lines of two pull-trigger files, the SHA-256 of named delivered
 files, and the kinds, modes and owners of the entries of `/etc/branchleft` and two of its
-subdirectories (never a name, a file's content, or `break-glass`). No shell is used. Before any check runs, every step of it is held to the read-only
+subdirectories (never a name, a file's content, or `break-glass`). Two more read one named file each: an
+image pin file, for the one digest in its line, and root's docker client configuration, for its size
+alone (it is never opened). No shell is used. Before any check runs, every step of it is held to the read-only
 rules; a step that could write, or names a unit, file or format outside the lists, stops the check
 and nothing runs.
 
@@ -423,10 +425,69 @@ Which check shows which field, with no new check name (the workflow's menu is un
 | `etc-branchleft`           | `run_branchleft_*`: the slot wrapper's lock directory as a listing, with `run_branchleft_files_not_private` (lock files that are not root-owned and closed to group and others). `counter_volume_*`, `counter_file_*` and `run_branchleft_dir_*`: kind, mode, owner uid and group gid of the website's counter volume directory and its counter file (app1) and of the lock directory, by `lstat`; the file is never opened. |
 | `listeners`                | `default_route_v4_*` and `default_route_v6_count`: how many default routes the kernel holds and the kind of each IPv4 gateway (`onlink`, `private`, `public`, `loopback`, `link-local`, `other`) and its metric; `resolver_nameservers_*`: the resolver file's nameservers counted by kind of address. No address is printed.                                                                                                |
 
+Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
+`demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
+and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,
+links never followed, a walk stopped at 200000 entries says so). On demo1 those volumes are the demo
+slots'; on other hosts the count is of their tenants' media, as a number. `files-sha256` and
+`delivery` add `sha256_sudoers_branchleft_slot` and `sha256_unit_file_health_router`. `unit-status`
+prints, for each slot of the demo host, the load, active and sub state of its two colour units and
+its health router, and `slot_N_colour_X_health`: one loopback GET of the router with the colour's
+upstream header, answered `200`, `503`, `404`, `other-status`, `refused`, `timeout` or `error`. The
+GET is the only traffic; nothing is started, changed or sent a body. `journal-ssh` and
+`controller-pass` add `journal_ssh_accepted_from_<kind>` (`private`, `loopback`, `public`,
+`link_local`, `other`): accepted logins counted by the kind of their source address, never an
+address. `controller-pass` adds `entry_owner_first_result`, `entry_owner_last_result` (`done`,
+`failed`, `refused`, `none`) and `entry_owner_last_reason` (a closed word, else `other`) of the owner
+verb in the app host's journal.
+
 Not shown by any field, by design: a tenant's active theme (it is a row in the tenant's database, which
 no read-only look opens), the report of the demo host's secret-holder scan (the scan runs inside a
 gated apply and keeps no report file; the look cannot rerun it, because it reads file content for
-secrets), and a growing or killed process's behaviour.
+secrets), the permit list of an entry host's key on the edge (the edge is not a look host), the demo
+gate and the edge's unit (neither has a unit name in the delivered code yet), the export directory of
+a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or killed process's behaviour.
+
+**Third batch, the same rules (no new check name, so the workflow's menus are unchanged).**
+
+- `container-health` prints `volumes_listed` and `volumes_other` (volumes of any other name are
+  counted and never named), and for each of the demo host's seven slots `slot_N_data_present` and
+  `slot_N_content_present` (booleans for the fixed names `ghost-demo-<30001+N>-data` and
+  `ghost-slot-<N>-content`), and `slot_N_<data|content>_state`, `_files`, `_dirs` and `_links`: the
+  entries of that volume's data by kind. Never a name or a content. A slot reset is seen as the
+  counts before and after it. The one `docker volume` command is the listing of names (`VOLUME_LS_ARGV`),
+  allowed by exact match; every other use of the word stays refused.
+- `container-health` also prints, for ops1's portal stack, `portal_stack_<service>_running` and
+  `portal_stack_<service>_digest` for the four fixed containers `control-plane-<service>-1` (`portal`,
+  `console`, `provisioning`, `zitadel`; `NamedContainers`, one `docker inspect` of the reference each was
+  started from, of which only the `sha256:` digest is kept, the name never), and for the first three
+  `portal_stack_<service>_matches_pin`: true when that digest is the pin the deploy wrapper recorded
+  from the owner's `control_plane_app_image` (`portal_stack_pin`, read from the pin file like the
+  demo image pins). `portal_stack_other_containers` counts every other running container and names
+  none; none is inspected. zitadel's own pin is in the stack's compose file, not the owner's inputs,
+  so it prints a digest and no match. The migration is a one-off run with no standing container.
+- `image-digests` prints `image_pin_mail_spool_digest` and `image_pin_sidecar_digest`: the one digest
+  each pin file names (`/etc/branchleft/mail-spool.image.env`, `/etc/branchleft/demo-sidecar.image.env`),
+  never the image name, and `image_pin_<name>_loaded`, true when an image on the host has that digest as
+  its digest or its id (a containerd image store lists an image by its manifest digest as its id).
+  Compare the digest with the pin in the role's defaults. It also prints `registry_config_status`
+  (`present`, `absent`, `unreadable`, `not-regular`) and, when present, `registry_config_bytes` for
+  root's docker client configuration, by `lstat` alone: the file holds registry credentials once a
+  login was made, so it is never opened and no credential, registry or entry count is read. A host
+  that never logged in to a registry reads `absent`; a file that is there is for the owner to look at.
+- `delivery` and `files-sha256` add digests of the files the signed push puts on demo1, each a byte
+  copy of a file whose sha256 the roles pin (`demo1_build_release_files` and
+  `demo1_egress_spool_files`): `sha256_demo_sidecar`, `sha256_demo_health_router`,
+  `sha256_demo_egress_script`, `sha256_unit_file_demo_egress`, `sha256_mail_spool_compose` and
+  `sha256_demo_release_<name>` (read through the `current` link of the release directory, the one
+  exact directory added to `DIGEST_DIRECTORIES`). A digest equal to the pin says the file arrived
+  from the signed commit.
+- `controller-pass` adds `entry_owner_lines` and, for the last 20 owner-verb result lines of the app
+  host's entry point, in the order logged, `entry_owner_N_at` (UTC), `entry_owner_N_result` (`done`,
+  `failed`, `refused`) and `entry_owner_N_reason`: the closed word after `reason=` or `step=`
+  (`program-missing`, `owner`, `container-not-running`, ...), `none` for a done line, `other` for
+  any word outside `ENTRY_REASON_WORDS`, which a test holds equal to the entry program's own words.
+  Never a slug or a line's text.
 
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
 look account can run nothing else as root, and the program accepts one check name and nothing else
