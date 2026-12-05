@@ -232,10 +232,8 @@
   when: storage_gateway_account_present
   notify: Restart the storage gateway
 
-# The container's environment names the master secret and the upstream key by file, and the
-# scan of a plan's diff reads each of those names as a credential assignment. The names are the
-# gateway's own and cannot be reworded, so this file's diff is hidden (ANS-16). The file holds
-# paths and public values and no secret.
+# The container's environment names the master secret and the upstream key by file. Those are
+# paths, not values: the file holds paths and public values and no secret, so its diff is shown.
 - name: Write the container's environment file of paths and public values
   ansible.builtin.template:
     src: gateway.env.j2
@@ -243,7 +241,6 @@
     owner: root
     group: root
     mode: '0644'
-  diff: false
   when: storage_gateway_account_present
   notify: Restart the storage gateway
 

@@ -3,7 +3,7 @@
 # It installs the pull and the seeding tool of the host's inputs, and nothing else: the Ansible
 # toolchain and the trigger, the two roles the CI route needs to reach the host, and one file. The
 # first apply of every other role of playbooks/micros1.yml then goes through the gated ansible-hosts
-# approval, not through this run. micros1 has no host_inputs of its own; the seeding tool is copied
+# approval, not through this run. micros1 has no inputs loader of its own; the seeding tool is copied
 # because checks/check_enrolment.py (R12) pins the one task of a bootstrap play, and it pins the roles
 # too, so a service role added here is refused. It is never pulled:
 # the trigger it installs is limited to playbooks/micros1.yml (R3).
