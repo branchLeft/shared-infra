@@ -62,13 +62,23 @@ PYTHON_PATHS = "harness checks"
 # request gate runs (ansible.yml), so a delivery and the gate run one sequence.
 ROLE_TEST_COMMAND = "harness/run_harness.py"
 PERMISSIONS = {"contents": "read", "actions": "read"}
-# The only secrets the call passes, each named by its expression: the apply key and the per-host
-# apply keys, which are secrets of ansible-hosts, read only by the job in that environment after the
-# approval. Every other secret of the run (the host list, the known hosts, the check keys, the push
-# list, the jump pair and the second hop's three) is a secret of ansible-plan, and of ansible-hosts
-# for the apply job's eight, named by the reusable workflow's input and not passed here: a secret
-# passed from the call would come from a repository secret, which a job on any branch can read.
+# The secrets the call passes, each named by the expression of the same-named secret of this
+# repository. GitHub reads a job's environment secret in a reusable workflow only for a name the
+# caller passes, and then the environment's value replaces the passed one, so each name is passed
+# and its value comes from an environment: the plan's ten from ansible-plan, the apply's eight from
+# ansible-hosts beside the apply key and the per-host apply keys. A name left out of the call
+# resolves empty in the job whatever the environment holds. See check_delivery.comments.md, block 5.
 SECRETS = {
+    "ssh_hosts": "${{ secrets.SSH_HOSTS }}",
+    "ssh_known_hosts": "${{ secrets.SSH_KNOWN_HOSTS }}",
+    "ssh_check_key": "${{ secrets.SSH_CHECK_KEY }}",
+    "ssh_host_check_keys": "${{ secrets.SSH_HOST_CHECK_KEYS }}",
+    "ssh_push_hosts": "${{ secrets.SSH_PUSH_HOSTS }}",
+    "ssh_jump_host": "${{ secrets.SSH_JUMP_HOST }}",
+    "ssh_jump_key": "${{ secrets.SSH_JUMP_KEY }}",
+    "ssh_jump2_host": "${{ secrets.SSH_JUMP2_HOST }}",
+    "ssh_jump2_key": "${{ secrets.SSH_JUMP2_KEY }}",
+    "ssh_jump2_hosts": "${{ secrets.SSH_JUMP2_HOSTS }}",
     "ssh_apply_key": "${{ secrets.SSH_APPLY_KEY }}",
     "ssh_host_apply_keys": "${{ secrets.SSH_HOST_APPLY_KEYS }}",
 }
@@ -252,25 +262,23 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
 
 
 def secret_findings(secrets: object) -> list[str]:
-    """Check the call names its two secrets, the apply keys, and no other.
+    """Check the call passes each of its named secrets, by the expression of that name, and no more.
 
     See check_delivery.comments.md, block 5.
     """
     if secrets == "inherit":
         return [
-            "secrets: inherit passes every secret of the repository to the call: name the two "
-            "apply-key secrets"
+            "secrets: inherit passes every secret of the repository to the call: name the "
+            f"{len(SECRETS)} secrets the workflow declares"
         ]
     given = as_mapping(secrets)
     if given is None:
-        return [f"secrets must be a mapping of the two named secrets, got {secrets!r}"]
-    findings = []
-    for key in sorted(given):
-        if key not in SECRETS:
-            findings.append(
-                f"secrets passes {key}, which is not one of the two named secrets: it is a secret "
-                f"of the {PLAN_ENVIRONMENT} environment, which the plan job reads itself"
-            )
+        return [f"secrets must be a mapping of the {len(SECRETS)} named secrets, got {secrets!r}"]
+    findings = [
+        f"secrets passes {key}, which the reusable workflow does not declare: the call would fail"
+        for key in sorted(given)
+        if key not in SECRETS
+    ]
     findings.extend(
         f"secrets.{key} must be {expected}, got {given.get(key)!r}"
         for key, expected in SECRETS.items()

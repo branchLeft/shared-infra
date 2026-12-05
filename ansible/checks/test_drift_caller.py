@@ -22,9 +22,11 @@ HOST_LABEL = "ansible-estate"
 TRIGGERS = frozenset({"schedule", "workflow_dispatch"})
 PERMISSIONS = {"actions": "read", "contents": "read", "issues": "write"}
 # The ten secrets the check reads. They are secrets of the ansible-plan environment, which the
-# reusable workflow's drift job runs in; the caller passes none of them, so none can come from a
-# repository secret, which a job on any branch can read.
-MOVED_SECRETS = (
+# reusable workflow's drift job runs in. GitHub reads an environment secret for a name the caller
+# passes (an unpassed name resolves empty in the job), so the caller passes each as the same-named
+# repository secret and the environment's value replaces it. No name is fed from a differently
+# named repository secret, which a job on any branch can read.
+PLAN_SECRETS = (
     "ssh_hosts",
     "ssh_known_hosts",
     "ssh_check_key",
@@ -43,7 +45,7 @@ REUSABLE = re.compile(
     re.ASCII,
 )
 TOP_KEYS = frozenset({"name", "on", "permissions", "jobs"})
-JOB_KEYS = frozenset({"uses", "with"})
+JOB_KEYS = frozenset({"uses", "with", "secrets"})
 FLOOR = max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE)
 
 
@@ -86,11 +88,6 @@ def caller_findings(workflow: object) -> list[str]:
             if key == "environment"
             else ""
         )
-        + (
-            f" (the call passes no secret: they are secrets of the {PLAN_ENVIRONMENT} environment)"
-            if key == "secrets"
-            else ""
-        )
         for key in sorted(job)
         if key not in JOB_KEYS
     ]
@@ -114,6 +111,12 @@ def caller_findings(workflow: object) -> list[str]:
         findings.append(
             f"with must be exactly environment: {PLAN_ENVIRONMENT}, host-label: {HOST_LABEL} and "
             f"push-playbook: {PUSH_PLAYBOOK}, got {job.get('with')!r}"
+        )
+    expected_secrets = {name: "${{ secrets." + name.upper() + " }}" for name in PLAN_SECRETS}
+    if job.get("secrets") != expected_secrets:
+        findings.append(
+            f"secrets must pass each of the ten {PLAN_ENVIRONMENT} secrets by the expression of "
+            f"its own name (an unpassed name is empty in the job), got {job.get('secrets')!r}"
         )
     return findings
 
@@ -186,27 +189,41 @@ class DriftCallerTests(unittest.TestCase):
         findings = self.weakened(drop_environment)
         self.assertTrue(any("with must be exactly" in f for f in findings), findings)
 
-    def test_no_secret_is_passed_and_none_is_inherited(self) -> None:
-        # A secret passed from the call comes from a repository secret, which a job on any branch
-        # can read: the ten live in the environment, whose policy is main only.
+    def test_every_secret_is_passed_by_its_own_name_and_none_is_inherited(self) -> None:
+        # Left out, a name is empty in the drift job whatever the environment holds (the plan job
+        # of the delivery found no host this way). Fed from another name, it is a repository
+        # secret, which a job on any branch can read.
+        self.assertEqual(10, len(PLAN_SECRETS))
+
         def inherit(doc: dict[str, object]) -> None:
             self.job(doc)["secrets"] = "inherit"
 
-        def pass_apply_key(doc: dict[str, object]) -> None:
-            self.job(doc)["secrets"] = {"ssh_apply_key": "${{ secrets.SSH_APPLY_KEY }}"}
+        def drop_all(doc: dict[str, object]) -> None:
+            del self.job(doc)["secrets"]
 
-        changes = [inherit, pass_apply_key]
-        for name in MOVED_SECRETS:
+        def extra(doc: dict[str, object]) -> None:
+            cast("dict[str, object]", self.job(doc)["secrets"])["ssh_apply_key"] = (
+                "${{ secrets.SSH_APPLY_KEY }}"
+            )
 
-            def pass_secret(doc: dict[str, object], name: str = name) -> None:
-                self.job(doc)["secrets"] = {name: "${{ secrets." + name.upper() + " }}"}
+        changes = [inherit, drop_all, extra]
+        for name in PLAN_SECRETS:
 
-            pass_secret.__name__ = f"pass_{name}"
-            changes.append(pass_secret)
+            def drop_secret(doc: dict[str, object], name: str = name) -> None:
+                del cast("dict[str, object]", self.job(doc)["secrets"])[name]
+
+            def other_name(doc: dict[str, object], name: str = name) -> None:
+                cast("dict[str, object]", self.job(doc)["secrets"])[name] = "${{ secrets.OTHER }}"
+
+            drop_secret.__name__ = f"drop_{name}"
+            other_name.__name__ = f"feed_{name}_from_another_name"
+            changes += [drop_secret, other_name]
         for change in changes:
             with self.subTest(change=change.__name__):
                 findings = self.weakened(change)
-                self.assertTrue(any("job drift-check has secrets" in f for f in findings), findings)
+                self.assertTrue(
+                    any("secrets must pass each of the ten" in f for f in findings), findings
+                )
 
     def test_reference_is_an_exact_tag_not_a_sha_branch_or_major(self) -> None:
         base = "branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@"
