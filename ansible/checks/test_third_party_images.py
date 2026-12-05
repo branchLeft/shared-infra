@@ -45,7 +45,7 @@ ROUTE = "push"
 ARRIVAL_CHECK = "digest"
 
 # The count of host-side pull sites only falls. Lower it in the change that removes a site.
-PULL_SITE_CEILING = 19
+PULL_SITE_CEILING = 23
 
 PRUNED = frozenset(
     {
@@ -64,7 +64,7 @@ PRUNED = frozenset(
     }
 )
 SKIPPED_SUFFIXES = (".md", ".lock", ".png", ".sig")
-PULL_SUFFIXES = (".yml", ".yaml", ".j2", ".service", ".conf", ".timer", ".sh", ".py")
+PULL_SUFFIXES = (".yml", ".yaml", ".j2", ".service", ".conf", ".timer", ".sh", ".py", ".js")
 
 REFERENCE = re.compile(
     r"(?<![A-Za-z0-9._/:@$-])"
@@ -76,8 +76,73 @@ _TOOL = (
     r"(?<![\w-])\S*docker\S*(?:\s+\}\})?"
     r"(?:\s+(?:--(?:config|host|context|log-level)|-[HcDl])(?:=\S+|\s+\S+)|\s+--?[\w-]+(?:=\S+)?)*\s+"
 )
-PULL_VERB = re.compile(_TOOL + r"(?:(?:image|compose)\s+)?pull\b")
-IMPLICIT_VERB = re.compile(_TOOL + r"(?:container\s+)?(?:compose\s+)?(?:run|create|up)\b")
+# Compose's global options sit between `compose` and its verb: `-f`, `-p`, `--project-directory`.
+_COMPOSE_OPTIONS = (
+    r"(?:\s+(?:--?(?:f|p|file|project-directory|project-name|env-file|profile)(?:=\S+|\s+\S+)"
+    r"|--?[\w-]+(?:=\S+)?))*"
+)
+_COMPOSE = r"compose" + _COMPOSE_OPTIONS + r"\s+"
+_COMPOSE_BIN = r"(?<![\w-])\S*docker-compose\S*" + _COMPOSE_OPTIONS + r"\s+"
+PULL_VERB = re.compile(
+    r"(?:" + _TOOL + r"(?:image\s+|" + _COMPOSE + r")?|" + _COMPOSE_BIN + r")pull\b"
+)
+IMPLICIT_VERB = re.compile(
+    r"(?:" + _TOOL + r"(?:container\s+)?(?:" + _COMPOSE + r")?|" + _COMPOSE_BIN + r")"
+    r"(?:run|create|up)\b"
+)
+# A run or create takes its options before the image; these take a value as the next word.
+VALUE_FLAGS = frozenset(
+    {
+        "--pull",
+        "-e",
+        "--env",
+        "-v",
+        "--volume",
+        "-p",
+        "--publish",
+        "-w",
+        "--workdir",
+        "-u",
+        "--user",
+        "--name",
+        "--network",
+        "--net",
+        "-l",
+        "--label",
+        "--env-file",
+        "--entrypoint",
+        "--mount",
+        "--restart",
+        "-m",
+        "--memory",
+        "--cpus",
+        "--log-driver",
+        "--log-opt",
+        "--add-host",
+        "--cap-add",
+        "--cap-drop",
+        "--security-opt",
+        "--pids-limit",
+        "--tmpfs",
+        "--ulimit",
+        "-h",
+        "--hostname",
+        "--dns",
+        "--platform",
+        "-f",
+        "--file",
+        "--project-directory",
+        "--project-name",
+        "--profile",
+        "--stop-timeout",
+        "--shm-size",
+    }
+)
+# A vendored JavaScript argv array: `['run', ...]`, `['image', 'pull', ...]`, `['compose', ...]`.
+JS_ARGV = re.compile(r"\[\s*['\"](?:run|create|pull|image|container|compose)['\"]")
+JS_COMMENT = re.compile(r"^\s*(?://|/?\*)")
+IMAGE_WORD = re.compile(r"^[a-z0-9][a-z0-9._/:@-]*$")
+TRAILING_COMMENT = re.compile(r"\s+#.*$")
 PULL_FLAG = re.compile(r"--pull[ =]+(?:always|missing)\b|pull_policy:\s*(?:always|missing)\b")
 PULL_NEVER = re.compile(r"--pull[ =]+never\b")
 PULL_MODULES = (
@@ -104,8 +169,9 @@ PY_ARGV = re.compile(
 UNIT_LINE = re.compile(r"Exec\w+=\S*docker")
 LIST_ITEM = re.compile(r"^(\s*)-\s+(?![A-Za-z0-9_.]+:\s)(?!name:)(.+?)\s*$")
 TAG_ONLY = re.compile(
-    r"(?:^|[\s-])(?:image|[a-z0-9_]+_image|[A-Z0-9_]*IMAGE)\s*[:=]\s*['\"]?"
-    r"([a-z0-9][a-z0-9._/-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?)['\"]?\s*$"
+    r"(?:^|[\s=-])(?:image|[a-z0-9_]+_image|[A-Z0-9_]*IMAGE)\s*[:=]\s*['\"]?"
+    r"([a-z0-9][a-z0-9._-]*(?::[0-9]+)?(?:/[a-z0-9._-]+)*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?)"
+    r"['\"]?\s*$"
 )
 TAG_SUFFIXES = (".yml", ".yaml", ".j2", ".service", ".conf", ".env")
 PLAYBOOK_ROLE = re.compile(r"role:\s*\.\./roles/([A-Za-z0-9_]+)")
@@ -135,7 +201,10 @@ def _lines(root: Path, relative: Path) -> list[str]:
         text = (root / relative).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return []
-    return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    if relative.suffix == ".js":
+        lines = [line for line in lines if not JS_COMMENT.match(line)]
+    return [TRAILING_COMMENT.sub("", line) for line in lines]
 
 
 def is_third_party(reference: str) -> bool:
@@ -218,22 +287,54 @@ def _module_pulls(lines: list[str]) -> int:
     return count
 
 
-def pull_count(lines: list[str], python: bool = False) -> int:
+def pull_count(lines: list[str], python: bool = False, javascript: bool = False) -> int:
     """How many commands or module calls in the lines make a host pull an image.
 
     In Python only an argv list (`[docker, "run"]`) or unit text (`ExecStart=docker ...`) is a
     command; a docstring, a comment or a message that says "docker run" is not.
     """
-    count = _module_pulls(lines)
+    count = 0 if javascript else _module_pulls(lines)
     for statement in _statements(lines):
         if python and not (PY_ARGV.search(statement) or UNIT_LINE.search(statement)):
             continue
+        if javascript:
+            argv = JS_ARGV.search(statement)
+            if not argv:
+                continue
+            statement = "docker " + statement[argv.start() + 1 :]
         text = re.sub(r"[\[\],'\"]", " ", statement)
         if PULL_VERB.search(text) or PULL_FLAG.search(text):
             count += 1
-        elif IMPLICIT_VERB.search(text) and not PULL_NEVER.search(text):
+            continue
+        implicit = IMPLICIT_VERB.search(text)
+        if implicit and not _never_before_image(implicit, text):
             count += 1
     return count
+
+
+def _never_before_image(verb: re.Match[str], text: str) -> bool:
+    """True when the command says `--pull never` among its options, before the image.
+
+    A run or create ends its options at the first word that is not a flag or a flag's value, which
+    is the image; `--pull never` after the image is an argument to the container, not to docker.
+    """
+    rest = text[verb.end() :]
+    if verb.group(0).split()[-1] == "up":
+        return bool(PULL_NEVER.search(rest))
+    kept: list[str] = []
+    words = rest.split()
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word.startswith("-"):
+            kept.append(word)
+            if word in VALUE_FLAGS and index < len(words):
+                kept.append(words[index])
+                index += 1
+        elif IMAGE_WORD.match(word):
+            break
+    return bool(PULL_NEVER.search(" ".join(kept)))
 
 
 def found_pull_sites(root: Path) -> dict[str, int]:
@@ -242,7 +343,11 @@ def found_pull_sites(root: Path) -> dict[str, int]:
     for relative in _scanned_files(root):
         if not relative.name.endswith(PULL_SUFFIXES) or not _on_host(relative.parts):
             continue
-        count = pull_count(_lines(root, relative), relative.suffix == ".py")
+        count = pull_count(
+            _lines(root, relative),
+            python=relative.suffix == ".py",
+            javascript=relative.suffix == ".js",
+        )
         if count:
             found[relative.as_posix()] = count
     return found
@@ -844,6 +949,107 @@ class PullSites(unittest.TestCase):
                 f"the ceiling is {PULL_SITE_CEILING}"
             ],
         )
+
+
+class ScanForms(unittest.TestCase):
+    """Each form the scan must see, one at a time: a sabotage of its rule turns its row red."""
+
+    PULL_FORMS = (
+        (
+            "files/argv.js",
+            "export function args(image) {\n  return [\n    'run',\n    image,\n  ];\n}\n",
+        ),
+        ("files/argv.js", "const a = ['pull', image];\n"),
+        ("files/argv.js", "const a = ['image', 'pull', image];\n"),
+        ("files/argv.js", "const a = ['create', '--name', n, image];\n"),
+        ("files/argv.js", "const a = ['compose', '-f', file, 'up', '-d'];\n"),
+        ("files/argv.js", "const a = ['compose', '--project-directory', dir, 'pull'];\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker compose -f x up -d\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker compose --project-directory x pull\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker compose -p n up -d\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker-compose -f x up -d\n"),
+        (
+            "files/unit.service",
+            "ExecStart=/usr/bin/docker compose -f /x/c.yml --project-name p up -d\n",
+        ),
+        ("files/unit.service", "ExecStart=/usr/bin/docker run --rm x --pull never\n"),
+        ("tasks/main.yml", "argv: [docker, run, --rm, x, --pull, never]\n"),
+    )
+
+    NOT_PULL_FORMS = (
+        ("files/argv.js", "// ['run', '--rm', image]\n"),
+        ("files/argv.js", "const a = ['run', '--pull', 'never', '--rm', image];\n"),
+        ("files/argv.js", "const a = ['compose', '-f', file, 'run', '--pull', 'never', 's'];\n"),
+        ("files/argv.js", "const a = ['compose', '-f', file, 'up', '-d', '--pull', 'never'];\n"),
+        ("files/argv.js", "const a = ['compose', '-f', file, 'config'];\n"),
+        ("files/argv.js", "const label = 'run the image';\n"),
+        (
+            "tasks/main.yml",
+            "ansible.builtin.command: docker compose -f x up -d --pull never\n",
+        ),
+        (
+            "tasks/main.yml",
+            "ansible.builtin.command: docker compose --project-directory x config\n",
+        ),
+        ("tasks/main.yml", "ansible.builtin.command: docker-compose -f x config\n"),
+        (
+            "files/unit.service",
+            "ExecStart=/usr/bin/docker run --name x --pull never --rm x\n",
+        ),
+        ("tasks/main.yml", "argv: [docker, run, --pull, never, x, --rm]\n"),
+    )
+
+    TAG_FORMS = (
+        ("tasks/main.yml", "image: redis:7 # pinned by tag\n", "redis:7"),
+        ("files/unit.service", "Environment=X_IMAGE=redis:7\n", "redis:7"),
+        (
+            "tasks/main.yml",
+            "image: registry.local:5000/app:1.2\n",
+            "registry.local:5000/app:1.2",
+        ),
+        ("tasks/main.yml", "image: nginx\n", "nginx"),
+    )
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def _write(self, relative: str, text: str) -> None:
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_each_form_that_pulls_is_one_pull_site(self) -> None:
+        for name, text in self.PULL_FORMS:
+            with self.subTest(text=text):
+                shutil.rmtree(self.root / "ansible", ignore_errors=True)
+                self._write(f"ansible/roles/stack/{name}", text)
+                self.assertEqual(found_pull_sites(self.root), {f"ansible/roles/stack/{name}": 1})
+
+    def test_each_form_that_says_never_is_not_a_pull_site(self) -> None:
+        for name, text in self.NOT_PULL_FORMS:
+            with self.subTest(text=text):
+                shutil.rmtree(self.root / "ansible", ignore_errors=True)
+                self._write(f"ansible/roles/stack/{name}", text)
+                self.assertEqual(found_pull_sites(self.root), {})
+
+    def test_each_tag_only_form_is_named(self) -> None:
+        for name, text, image in self.TAG_FORMS:
+            with self.subTest(text=text):
+                shutil.rmtree(self.root / "ansible", ignore_errors=True)
+                self._write(f"ansible/roles/stack/{name}", text)
+                self.assertIn(image, found_tag_only(self.root))
+
+    def test_a_digest_on_a_registry_with_a_port_is_an_image(self) -> None:
+        image = f"registry.local:5000/app@sha256:{DIGEST}"
+        self._write("ansible/roles/stack/tasks/main.yml", f"image: {image}  # pinned\n")
+        self.assertIn(image, found_images(self.root))
+        self.assertNotIn(image, found_tag_only(self.root))
+
+    def test_a_digest_with_a_trailing_comment_is_pinned(self) -> None:
+        self._write("ansible/roles/stack/tasks/main.yml", f"image: {POSTGRES}  # pinned\n")
+        self.assertEqual(found_tag_only(self.root), {})
 
 
 if __name__ == "__main__":

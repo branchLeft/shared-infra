@@ -111,6 +111,14 @@ pull_sites:
     ends_when: the unit this writes starts the stack with --pull never, and demo1 reaches no registry
   - path: ansible/roles/edge_stack/library/edge_stack_apply.py
     ends_when: the image arrives by push and the Caddyfile check carries --pull never, so a missing image refuses the candidate and is never fetched
+  - path: ansible/roles/export_bundler/files/ghost-platform/services/export-bundler/dist/containerRunner.js
+    ends_when: the image arrives by push and the argv carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/export_bundler/files/ghost-platform/services/export-bundler/dist/mediaSource.js
+    ends_when: the image arrives by push and the argv carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/export_bundler/files/ghost-platform/services/export-bundler/dist/scratchDatabase.js
+    ends_when: the image arrives by push and the argv carries --pull never, so a missing image fails the run and is never fetched
+  - path: ansible/roles/export_bundler/files/ghost-platform/services/export-bundler/dist/supportAccountProbe.js
+    ends_when: the image arrives by push and the argv carries --pull never, so a missing image fails the run and is never fetched
   - path: ansible/roles/mail_collector/files/mail-collector.service
     ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
   - path: ansible/roles/mx1_stack/tasks/_classes.yml
