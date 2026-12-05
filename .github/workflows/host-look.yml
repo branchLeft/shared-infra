@@ -53,6 +53,7 @@ on:
           - journal-ring
           - journal-ssh
           - listeners
+          - ssh-effective
           - unit-status
           - units
 

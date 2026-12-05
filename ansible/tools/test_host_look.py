@@ -73,14 +73,16 @@ class TableTests(unittest.TestCase):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
-    def test_only_four_programs_are_ever_started(self) -> None:
+    def test_only_five_programs_are_ever_started(self) -> None:
         programs = {
             step.argv[0]
             for steps in look.CHECKS.values()
             for step in steps
             if isinstance(step, look.Run)
         }
-        self.assertEqual(programs, {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS})
+        self.assertEqual(
+            programs, {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS, look.SSHD}
+        )
 
     def test_a_journal_read_is_bounded_and_not_a_follow(self) -> None:
         for steps in look.CHECKS.values():
@@ -517,6 +519,19 @@ SS_OUT = (
 )
 
 
+KEX_KNOWN = (
+    "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,"
+    "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256"
+)
+# `sshd -T` as it prints: every resolved keyword, with the planted values in the free positions.
+SSHD_T_OUT = (
+    f"port 22\nlistenaddress {IP}:22\nlistenaddress [{IP6}]:22\nhostkey {SECRET_PATH}\n"
+    f"allowusers {LOGIN}\nbanner {BLOB}\nkexalgorithms {KEX_KNOWN},{TENANT}-sha256\n"
+    f"macs hmac-sha2-256\nauthorizedkeysfile {SECRET_PATH}\n"
+)
+SSHD_V_OUT = f"OpenSSH_10.0p1 Debian-7, OpenSSL 3.5.1 1 Jul 2025 {TENANT} {IP}\n"
+
+
 def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
     """Answers each command in its real shape, with the planted values in every free position."""
     program, rest = argv[0], tuple(argv[1:])
@@ -546,6 +561,8 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, f"{IMAGE}\t{IMAGE_DIGEST}\t{IMAGE_ID}\n<none>:<none>\t<none>\t{IMAGE_ID}\n"
     if program == look.SS:
         return 0, SS_OUT
+    if program == look.SSHD:
+        return 0, SSHD_T_OUT if rest == ("-T",) else SSHD_V_OUT
     ident = rest[1]
     if rest[0] == "-t":
         by_ident = {
@@ -1324,6 +1341,128 @@ class WorkflowTests(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit(self) -> None:
         for uses in re.findall(r"uses:\s*(\S+)", self.text):
             self.assertRegex(uses, r"@[0-9a-f]{40}\Z")
+
+
+class SshEffectiveTests(unittest.TestCase):
+    """The ssh-effective check prints the version and the exchange names of the closed list, and
+    nothing else `sshd -T` says."""
+
+    def runner(self, effective: str, version: str = SSHD_V_OUT, code: int = 0) -> look.Runner:
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertIn(tuple(argv), look.SSHD_ARGVS)
+            return (code, effective) if tuple(argv) == look.SSHD_EFFECTIVE_ARGV else (0, version)
+
+        return run
+
+    def fields(self, runner: look.Runner) -> dict[str, str]:
+        return dict(allowed_lines("ssh-effective", look.run_check("ssh-effective", runner)))
+
+    def test_the_two_commands_are_the_one_exact_argument_lists(self) -> None:
+        self.assertEqual(
+            look.CHECKS["ssh-effective"],
+            (look.Run((look.SSHD, "-T")), look.Run((look.SSHD, "-V"))),
+        )
+        look.validate_table()
+
+    def test_it_prints_the_version_and_the_exchange_and_nothing_else(self) -> None:
+        got = self.fields(self.runner(SSHD_T_OUT))
+        self.assertEqual(
+            got,
+            {
+                "openssh_major": "10",
+                "openssh_minor": "0",
+                "kexalgorithms_lines": "1",
+                "kexalgorithms": f"{KEX_KNOWN},other",
+                "kex_count": "7",
+                "kex_other": "1",
+                "kex_post_quantum_first": "true",
+                "kex_curve25519_offered": "true",
+            },
+        )
+        text = look.run_check("ssh-effective", self.runner(SSHD_T_OUT))
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+        for word in ("hostkey", "listenaddress", "allowusers", "banner", "macs"):
+            self.assertNotIn(word, text)
+
+    def test_a_classical_first_list_says_so_and_a_list_without_curve25519_says_so(self) -> None:
+        got = self.fields(self.runner("kexalgorithms curve25519-sha256,ecdh-sha2-nistp256\n"))
+        self.assertEqual(got["kex_post_quantum_first"], "false")
+        self.assertEqual(got["kex_curve25519_offered"], "true")
+        got = self.fields(self.runner("kexalgorithms mlkem768x25519-sha256\n"))
+        self.assertEqual(got["kex_post_quantum_first"], "true")
+        self.assertEqual(got["kex_curve25519_offered"], "false")
+
+    def test_no_line_or_two_lines_of_the_keyword_print_a_count_and_no_exchange(self) -> None:
+        for text, lines in (("port 22\n", "0"), ("kexalgorithms a\nkexalgorithms b\n", "2")):
+            got = self.fields(self.runner(text))
+            self.assertEqual(got["kexalgorithms_lines"], lines)
+            self.assertNotIn("kexalgorithms", got)
+
+    def test_a_failed_daemon_prints_its_exit_code_and_no_exchange(self) -> None:
+        got = self.fields(self.runner(f"kexalgorithms {KEX_KNOWN}\n", code=255))
+        self.assertEqual(got["sshd_effective_exit"], "255")
+        self.assertNotIn("kexalgorithms", got)
+        self.assertEqual(got["openssh_major"], "10")
+
+    def test_only_t_and_v_are_read_only_and_each_alone(self) -> None:
+        for argv in (
+            (look.SSHD, "-T", "-f", "/etc/ssh/sshd_config"),
+            (look.SSHD, "-T", "-C", f"user={LOGIN}"),
+            (look.SSHD, "-T", "-V"),
+            (look.SSHD, "-t"),
+            (look.SSHD, "-G"),
+            (look.SSHD,),
+            ("sshd", "-T"),
+        ):
+            with self.subTest(argv=argv), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Run(argv))
+        for argv in look.SSHD_ARGVS:
+            look.assert_read_only(look.Run(argv))
+
+    def test_red_then_green_a_wider_guard_lets_a_path_through_the_real_one_refuses(self) -> None:
+        wide = (look.SSHD, "-T", "-C", f"user={LOGIN}")
+        # Red: with the guard widened the sabotaged step is accepted.
+        with mock.patch.object(look, "SSHD_ARGVS", look.SSHD_ARGVS | {wide}):
+            look.assert_read_only(look.Run(wide))
+        # Green: the real guard refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(wide))
+
+    def test_red_then_green_a_formatter_that_prints_the_raw_line_is_stopped_by_the_schema(
+        self,
+    ) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for line in results[0].lines:
+                out.put("kexalgorithms", line)
+                out.put("kexalgorithms", line.partition(" ")[2])
+                out.put("kex_count", line)
+
+        with mock.patch.dict(look.FORMATTERS, {"ssh-effective": leaky}):
+            text = look.run_check("ssh-effective", self.runner(SSHD_T_OUT))
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+        self.assertIn("fields_rejected", text)
+
+    def test_red_then_green_an_unknown_name_has_two_guards_the_list_and_the_schema(self) -> None:
+        # Red: the formatter's list widened to the planted name hands the name to the schema, which
+        # refuses the whole field (the second guard) and counts it.
+        with mock.patch.object(look, "KEX_NAMES", (*look.KEX_NAMES, f"{TENANT}-sha256")):
+            red = look.run_check("ssh-effective", self.runner(SSHD_T_OUT))
+        self.assertNotIn(TENANT, red)
+        self.assertNotIn("kexalgorithms:", red)
+        self.assertIn("fields_rejected: 1", red)
+        # Green: with the real list the name is `other` and the field is printed.
+        green = look.run_check("ssh-effective", self.runner(SSHD_T_OUT))
+        self.assertNotIn(TENANT, green)
+        self.assertIn(",other\n", green)
+
+    def test_the_known_names_include_everything_the_role_pins(self) -> None:
+        pinned = yaml.safe_load(
+            (ROOT / "ansible/roles/host_baseline/vars/main.yml").read_text()
+        )["host_baseline_kex_algorithms"]
+        self.assertEqual(set(pinned) - set(look.KEX_NAMES), set())
+        self.assertEqual(pinned[: len(look.KEX_HYBRIDS)], list(look.KEX_HYBRIDS))
 
 
 class ExportDigestTests(unittest.TestCase):
