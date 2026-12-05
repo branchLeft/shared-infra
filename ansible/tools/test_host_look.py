@@ -3193,6 +3193,52 @@ class JournalSshKeysTests(unittest.TestCase):
         self.assertEqual(got["journal_ssh_keys_exit"], "1")
         self.assertEqual(_ssh_key_rows(text), {})
 
+    FORGED = (
+        # The words are inside another message: a refused login that names a user `Accepted ...`.
+        f"Invalid user Accepted publickey for tenant-entry from {EDGET_ADDRESS} port 1 ssh2: "
+        f"ED25519 {CONTROLLER_FP}",
+        # A user name that carries a whole sshd prefix and an accepted line.
+        f"Invalid user x sshd[2]: Accepted publickey for tenant-entry from {EDGET_ADDRESS} "
+        f"port 1 ssh2: ED25519 {CONTROLLER_FP}",
+        f"Failed password for invalid user Accepted x for a from {EDGET_ADDRESS} port 1 ssh2",
+    )
+
+    def test_red_then_green_an_accepted_line_inside_another_message_is_not_a_login(self) -> None:
+        text = _ssh_keys(*self.FORGED)
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_accepted"], "0")
+        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "0")
+        self.assertEqual(got["journal_ssh_keys_groups"], "0")
+        self.assertEqual(_ssh_key_rows(text), {})
+        self.assertNotIn(EDGET_ADDRESS, text)
+        # The real line, with the same fields, still counts: the anchor refuses only the forgery.
+        real = _ssh_keys(_accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP))
+        self.assertEqual(_ssh_key_rows(real)["1"]["source"], "edget")
+
+    def test_the_same_forgery_is_not_counted_by_the_journal_ssh_check_either(self) -> None:
+        text = _journal_text("sshd", self.FORGED)
+        got = dict(
+            allowed_lines(
+                "journal-ssh", look.run_check("journal-ssh", lambda argv, timeout: (0, text))
+            )
+        )
+        self.assertEqual(got["journal_ssh_accepted"], "0")
+        for kind in look.SOURCE_CLASSES:
+            self.assertEqual(got[f"journal_ssh_accepted_from_{kind}"], "0", kind)
+
+    def test_an_ipv4_mapped_address_is_matched_as_the_ipv4_address(self) -> None:
+        text = _ssh_keys(
+            _accepted("tenant-entry", f"::ffff:{EDGET_ADDRESS}", CONTROLLER_FP),
+            _accepted("tenant-entry", "::ffff:8.8.8.8", CONTROLLER_FP),
+            _accepted("tenant-entry", "::ffff:10.20.1.99", CONTROLLER_FP),
+        )
+        self.assertEqual(
+            [row["source"] for row in _ssh_key_rows(text).values()],
+            ["edget", "public", "private"],
+        )
+        for plant in (EDGET_ADDRESS, "ffff", "8.8.8"):
+            self.assertNotIn(plant, text)
+
     def test_the_tables_are_held_equal_to_the_repository(self) -> None:
         doc = yaml.safe_load(EDGET_VARS.read_text())
         by_label = {

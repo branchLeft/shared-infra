@@ -1858,14 +1858,18 @@ _JOURNAL_LINE: Final = re.compile(
 _ERROR_CLASS: Final = re.compile(r"(?i)\b(error|fatal|panic|exception|failed|failure)\b")
 _TIMEOUT_CLASS: Final = re.compile(r"(?i)time[ds]?[ -]?out")
 _DENIED_CLASS: Final = re.compile(r"(?i)\b(denied|refused|unauthori[sz]ed|forbidden)\b")
-_SSH_ACCEPTED: Final = re.compile(r"\bAccepted \w+ for\b")
+# A login is the whole message of a journal entry: host, the program's name with its pid, a colon,
+# then `Accepted`. The words anywhere else in a message (a refused user named `Accepted`, a user
+# name that holds a prefix) are not a login. `_JOURNAL_LINE` has already taken the time off.
+_SSH_MESSAGE: Final = r"^\S+ [\w.@-]+(?:\[\d+\])?: Accepted "
+_SSH_ACCEPTED: Final = re.compile(_SSH_MESSAGE + r"\w+ for\b")
 # The source address of an accepted login: its kind is counted, the address is never printed.
-_SSH_SOURCE: Final = re.compile(r"\bAccepted \w+ for \S+ from (\S+) port\b")
+_SSH_SOURCE: Final = re.compile(_SSH_MESSAGE + r"\w+ for \S+ from (\S+) port\b")
 # An accepted login as sshd logs it at the default level: the method, the account, the source and,
 # for a key, the type and the fingerprint (a certificate's own fingerprint comes first). The
 # fingerprint must be exactly 43 characters and end the word, so a longer string is no fingerprint.
 _SSH_KEY_LOGIN: Final = re.compile(
-    r"\bAccepted \w+ for (\S+) from (\S+) port \d{1,5} ssh2"
+    _SSH_MESSAGE + r"\w+ for (\S+) from (\S+) port \d{1,5} ssh2"
     r"(?:: \S+ (SHA256:[A-Za-z0-9+/]{43})(?=\s|\Z))?"
 )
 _OWNER_LINE: Final = re.compile(
@@ -2350,6 +2354,21 @@ def _journal_formatter(prefix: str, *, ssh: bool = False) -> Formatter:
     return fmt
 
 
+def _key_source(text: str) -> str:
+    """The label of a login's source: `edget` for the one listed address, else its kind.
+
+    An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is read as the IPv4 address it carries, so the
+    listed address matches however sshd spells it. Nothing that is not an address is a label.
+    """
+    try:
+        address = ipaddress.ip_address(text.partition("%")[0])
+    except ValueError:
+        return OTHER
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return KEY_SOURCES.get(str(address)) or _address_kind(str(address))
+
+
 def fmt_journal_ssh_keys(out: Out, results: Sequence[Raw]) -> None:
     """The accepted logins of the ssh unit, one row per distinct key, source and account.
 
@@ -2372,7 +2391,7 @@ def fmt_journal_ssh_keys(out: Out, results: Sequence[Raw]) -> None:
         row = (
             fingerprint,
             KEY_LABELS.get(fingerprint, OTHER),
-            KEY_SOURCES.get(source) or _address_kind(source),
+            _key_source(source),
             user if user in KEY_ACCOUNTS else OTHER,
         )
         rows[row] = rows.get(row, 0) + 1

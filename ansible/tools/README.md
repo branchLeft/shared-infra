@@ -454,7 +454,8 @@ account when it is in the closed list `KEY_ACCOUNTS`, else `other`) and `count`.
 `journal_ssh_keys_groups` is how many there were. `journal_ssh_keys_accepted`,
 `_accepted_with_key` and `_accepted_without_key` count the accepted logins (a password login has
 no key and no row), and the entry counts and first and last times are those of every journal check.
-No address, no port and no account name outside the list is printed; a test holds each table equal
+A line counts only when `Accepted` starts sshd's message (a refused user named `Accepted` does not
+make a login), and an IPv4-mapped IPv6 source is read as its IPv4 address. No address, no port and no account name outside the list is printed; a test holds each table equal
 to the repository's own copy (the second hop's owner variables and the roles' account names). The
 jump account's name is held out of this public repository, so a login as it prints `other`.
 Only a host this look can reach shows its own sshd: app-t1 and db-t1 show the controller's key
