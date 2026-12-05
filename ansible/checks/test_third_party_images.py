@@ -11,19 +11,16 @@ This test makes the decision a control in three parts.
 3. Every place a host pulls an image itself is listed under `pull_sites` with what ends it. A new
    one is red, and the list may not grow past `PULL_SITE_CEILING`, so the count only falls.
 
-A reference is third-party unless it is fully qualified under ghcr.io/branchleft/. A bare name, a
-Docker Hub name and a host-local label are all third-party, so none passes by having no registry. A
-third-party image named by tag alone, in an image position, is red: it has no digest to check on
-arrival. The scan skips tests, fixtures, Molecule, docs, workflows, `scripts/` proofs and `mail/`,
-which is the owner's and is not touched here.
+A reference is third-party unless it is fully qualified under ghcr.io/branchleft/, so a bare name,
+a Docker Hub name and a host-local label are all third-party. A third-party image named by tag
+alone, in an image position, is red: it has no digest to check on arrival. The scan skips tests,
+fixtures, Molecule, docs, workflows, `scripts/` proofs and `mail/`, which is the owner's.
 
-A host pulls by every one of these, and each counts as a pull site unless it says it never pulls:
-`docker pull`, `docker image pull`, `docker compose pull`, `docker run` and `docker create` (which
-pull a missing image), `docker compose up`, `run` and `create` (the same, by the file's pull
-policy), `--pull always` or `missing`, `pull_policy: always` or `missing`, and the Ansible modules
-`docker_compose_v2`, `docker_compose`, `docker_container`, `docker_image` (unless `source` is
-build, load or local), `docker_image_pull`, `docker_compose_v2_pull`, `docker_swarm_service` and
-`docker_stack`. `--pull never` on the command, or `pull: never` on the module, is not a pull.
+A host pulls by `docker pull`, `image pull` and `compose pull`; by `docker run`, `create` and
+`compose up`, `run` and `create`, which fetch a missing image; by `--pull` or `pull_policy` set to
+always or missing; and by the `PULL_MODULES` Ansible modules. Each counts as a pull site unless it
+says it never pulls: `--pull never` on the command, `pull: never` on the module, or a `docker_image`
+`source` of build, load or local.
 """
 
 from __future__ import annotations
