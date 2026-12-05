@@ -2,7 +2,8 @@
 """One demo slot's health router, run by the static `branchleft-health-router@<slot>` unit.
 
 Answers the edge's colour-named check on the slot's one loopback health port
-from that colour's drain sidecar, over a unix socket. See health_router.md.
+from that colour's drain sidecar, over a unix socket, and relays that colour's
+`/metrics` through the same path. See health_router.md.
 """
 
 from __future__ import annotations
@@ -29,6 +30,9 @@ APP_PORT_BASE = 9300
 HEALTH_PORT_BASE = 10100
 COLOUR_HEADER = "X-Colour-Upstream"
 HEALTH_URI = "/healthz"
+# The one other path the router serves: the named colour's own sidecar `/metrics`,
+# relayed whole. It is the only way a host's version reading leaves its colour.
+METRICS_URI = "/metrics"
 
 ROUTER_USER = "demo-router"
 ROUTER_UID = 30008
@@ -38,8 +42,15 @@ SOCKET_DIR_MODE = 0o700
 
 # The whole exchange with a sidecar (connect, send, read), not each receive.
 BACKEND_TIMEOUT_SECONDS = 1.5
+# A `/metrics` answer waits on the sidecar's own probe of Ghost (2 s by default).
+METRICS_TIMEOUT_SECONDS = 3.5
 CLIENT_TIMEOUT_SECONDS = 3.0
 MAX_BACKEND_RESPONSE_BYTES = 8192
+# A sidecar's `/metrics` is a dozen short lines. The body limit is the collector's
+# own (`MAX_SCRAPE_CHARS`): a longer answer is refused, never cut.
+MAX_METRICS_HEAD_BYTES = 4096
+MAX_METRICS_BODY_BYTES = 16 * 1024
+METRICS_CONTENT_TYPE = "text/plain; version=0.0.4"
 # Concurrent client connections. One slot's edge check is a handful per
 # second, so this is generous; it bounds threads, not throughput.
 MAX_CONNECTIONS = 32
@@ -156,11 +167,11 @@ def verify_socket(root: str, slot: str, colour: str, owner_uid: int) -> str:
         return socket_path(root, slot, colour)
 
 
-def sidecar_status(path: str, timeout: float = BACKEND_TIMEOUT_SECONDS) -> int:
-    """The HTTP status the sidecar answered on `path`. Any failure to ask or
-    to understand the answer is an exception, never a status. `timeout` bounds
-    the whole exchange: a peer that drips a byte at a time cannot extend it."""
-    request = f"GET {HEALTH_URI} HTTP/1.0\r\nHost: sidecar\r\nConnection: close\r\n\r\n".encode()
+def _ask_sidecar(path: str, uri: str, timeout: float, limit: int) -> bytes:
+    """What the sidecar sent for `GET uri`, read until the connection closes or
+    `limit` bytes. `timeout` bounds the whole exchange: a peer that drips a byte
+    at a time cannot extend it."""
+    request = f"GET {uri} HTTP/1.0\r\nHost: sidecar\r\nConnection: close\r\n\r\n".encode()
     deadline = time.monotonic() + timeout
 
     def remaining() -> float:
@@ -175,27 +186,73 @@ def sidecar_status(path: str, timeout: float = BACKEND_TIMEOUT_SECONDS) -> int:
         conn.settimeout(remaining())
         conn.sendall(request)
         received = b""
-        while len(received) < MAX_BACKEND_RESPONSE_BYTES and b"\r\n" not in received:
+        while len(received) < limit:
             conn.settimeout(remaining())
             chunk = conn.recv(1024)
             if not chunk:
                 break
             received += chunk
+            if uri == HEALTH_URI and b"\r\n" in received:
+                break
+    return received
+
+
+def _status_of(received: bytes) -> int:
     match = STATUS_LINE.match(received)
     if match is None:
         raise OSError("sidecar answered something that is not an HTTP status line")
     return int(match.group(1))
 
 
+def sidecar_status(path: str, timeout: float = BACKEND_TIMEOUT_SECONDS) -> int:
+    """The HTTP status the sidecar answered on `path`. Any failure to ask or
+    to understand the answer is an exception, never a status."""
+    return _status_of(_ask_sidecar(path, HEALTH_URI, timeout, MAX_BACKEND_RESPONSE_BYTES))
+
+
+def sidecar_metrics(path: str, timeout: float = METRICS_TIMEOUT_SECONDS) -> tuple[int, bytes]:
+    """The status and the whole body the sidecar answered on `GET /metrics`.
+    Anything that is not one complete, undecorated answer is an exception: a
+    transfer encoding the router does not decode, a length that disagrees with
+    the body, an answer past the limits, or a body that is not UTF-8 text."""
+    received = _ask_sidecar(path, METRICS_URI, timeout, MAX_METRICS_HEAD_BYTES + MAX_METRICS_BODY_BYTES + 1)
+    status = _status_of(received)
+    head, separator, body = received.partition(b"\r\n\r\n")
+    if not separator or len(head) > MAX_METRICS_HEAD_BYTES:
+        raise OSError("sidecar answer has no complete head within the limit")
+    if len(body) > MAX_METRICS_BODY_BYTES:
+        raise OSError("sidecar answer is longer than the limit")
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        field = name.strip().lower()
+        if field == b"transfer-encoding" or field == b"content-encoding":
+            raise OSError("sidecar answer is encoded")
+        if field == b"content-length" and value.strip() != str(len(body)).encode():
+            raise OSError("sidecar answer is not the length it says")
+    try:
+        body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise OSError("sidecar answer is not UTF-8 text") from None
+    return status, body
+
+
+def named_colour(slot: str, upstream_values: Sequence[str]) -> tuple[str | None, str]:
+    """The one colour of this slot the header names, or None and why not."""
+    if len(upstream_values) != 1:
+        return None, "no single colour named"
+    colour = colour_by_upstream(slot).get(upstream_values[0].strip())
+    if colour is None:
+        return None, "not a colour of this slot"
+    return colour, ""
+
+
 def decide(root: str, slot: str, owner_uid: int, upstream_values: Sequence[str]) -> tuple[int, str]:
     """The router's whole decision for one check: (status, reason). 200 only
     when exactly one header names a colour of this slot and that colour's
     sidecar, reached over its own verified socket, answered 200."""
-    if len(upstream_values) != 1:
-        return 503, "no single colour named"
-    colour = colour_by_upstream(slot).get(upstream_values[0].strip())
+    colour, why = named_colour(slot, upstream_values)
     if colour is None:
-        return 503, "not a colour of this slot"
+        return 503, why
     try:
         with pinned_socket(root, slot, colour, owner_uid) as path:
             status = sidecar_status(path)
@@ -206,24 +263,52 @@ def decide(root: str, slot: str, owner_uid: int, upstream_values: Sequence[str])
     return 200, f"colour {colour} healthy"
 
 
+def relay_metrics(
+    root: str, slot: str, owner_uid: int, upstream_values: Sequence[str]
+) -> tuple[int, str, bytes]:
+    """The router's whole decision for one `/metrics` request: (status, reason,
+    body). The body is the named colour's own sidecar text, only with a 200 that
+    came over that colour's verified socket; every other outcome is a 503 with
+    no body, for the same reasons `decide` gives."""
+    colour, why = named_colour(slot, upstream_values)
+    if colour is None:
+        return 503, why, b""
+    try:
+        with pinned_socket(root, slot, colour, owner_uid) as path:
+            status, body = sidecar_metrics(path)
+    except (SocketRefused, OSError) as exc:
+        return 503, f"colour {colour} unreachable: {exc}", b""
+    if status != 200:
+        return 503, f"colour {colour} sidecar answered {status}", b""
+    return 200, f"colour {colour} metrics", body
+
+
 def make_handler(root: str, slot: str, owner_uid: int) -> type[http.server.BaseHTTPRequestHandler]:
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
         timeout = CLIENT_TIMEOUT_SECONDS
 
         def do_GET(self) -> None:  # noqa: N802 - http.server's naming
-            if self.path != HEALTH_URI:
-                self._reply(404, "not found")
+            if self.path not in (HEALTH_URI, METRICS_URI):
+                self._reply(404, b"not found")
                 return
-            status, reason = decide(root, slot, owner_uid, self.headers.get_all(COLOUR_HEADER) or [])
+            upstream = self.headers.get_all(COLOUR_HEADER) or []
+            if self.path == METRICS_URI:
+                status, reason, body = relay_metrics(root, slot, owner_uid, upstream)
+                if status != 200:
+                    sys.stderr.write(f"health_router slot {slot}: metrics 503 {reason}\n")
+                    self._reply(status, b"unhealthy")
+                else:
+                    self._reply(status, body, METRICS_CONTENT_TYPE)
+                return
+            status, reason = decide(root, slot, owner_uid, upstream)
             if status != 200:
                 sys.stderr.write(f"health_router slot {slot}: 503 {reason}\n")
-            self._reply(status, "ok" if status == 200 else "unhealthy")
+            self._reply(status, b"ok" if status == 200 else b"unhealthy")
 
-        def _reply(self, status: int, body: str) -> None:
-            data = body.encode()
+        def _reply(self, status: int, data: bytes, content_type: str = "text/plain") -> None:
             self.send_response(status)
-            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

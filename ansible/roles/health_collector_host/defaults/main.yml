@@ -6,7 +6,7 @@
 # the role before the role writes anything. Bump the commit, the three files and the three
 # checksums in one change (README, "Vendored files"). ansible/checks/check_vendored_ghost_platform.py
 # fetches this commit and fails when a vendored file differs from it by a byte.
-health_collector_host_source_sha: 95b8c8255275622a6ff3de6fe5d06e298c2c4312
+health_collector_host_source_sha: 3c48e4ee6b16aa54d6dce393b43b5c978ac594db
 
 # The estate's tenant hosts and their private addresses, one {name, address} entry for each host
 # that runs tenants (a fact about hosts, never about a tenant). Empty means inert: the timer is
