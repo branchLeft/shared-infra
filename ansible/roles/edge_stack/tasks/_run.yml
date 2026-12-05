@@ -1,14 +1,28 @@
 ---
 # One run of the role, in the README's "Order". main.yml includes it once, with the profile's
 # stack directory and lists as task vars when the profile is the tenant's.
+#
+# A host with no pin, given the image its first pin is made from, is a first delivery
+# (README, "The first delivery"): the stack is placed and pinned by the deploy program, then the
+# normal path below runs on the host it made. In check mode the pin is not made, so the rest of the
+# role cannot be planned and the plan reports the delivery alone.
+- name: Say whether this run is the host's first delivery
+  ansible.builtin.include_tasks: _first_look.yml
+
 - name: Check the pin, the secrets file and the Caddyfile on the host before anything is written
   ansible.builtin.include_tasks: _assert.yml
 
 - name: Classify every file of the stack and refuse one that is in no class
   ansible.builtin.include_tasks: _classify.yml
 
+- name: Deliver the stack and pin the image on a host that has no pin
+  ansible.builtin.include_tasks: _first.yml
+  when: edge_stack_first_due | bool
+
 - name: Work out what is due
   ansible.builtin.include_tasks: _decide.yml
+  when: not (edge_stack_first_due | bool and ansible_check_mode)
 
 - name: Validate, deliver, apply and record
   ansible.builtin.include_tasks: _deliver.yml
+  when: not (edge_stack_first_due | bool and ansible_check_mode)

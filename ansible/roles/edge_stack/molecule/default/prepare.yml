@@ -42,6 +42,16 @@
       ansible.builtin.systemd_service:
         daemon_reload: true
 
+    # The deploy program the role's first delivery runs. It is the only writer of the pin, as on a
+    # host, and refuses a host that has no Compose file.
+    - name: Install a stand-in for the deploy program
+      ansible.builtin.copy:
+        src: standin-deploy
+        dest: /usr/local/sbin/branchleft-deploy
+        owner: root
+        group: root
+        mode: '0755'
+
     - name: Install a stand-in for docker
       ansible.builtin.copy:
         src: standin-docker

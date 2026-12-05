@@ -19,7 +19,8 @@
     #
     #   default    the converged host, one change at a time, the stamps and the plan; the
     #              only scenario that plans, applies twice and checks the configured host
-    #   adoption   a host with no stamp, a run that dies, and the read-back
+    #   adoption   a host with no stamp, a run that dies, the read-back, and the first delivery to a host
+    #              with no pin
     #   refusals   a candidate, a file, a pin or a secrets file the role refuses, the lock
     #   services   the unit, CrowdSec, the containers, the drop-in and the validated file
     edge_stack_verify_part: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}"
@@ -42,6 +43,10 @@
       p12: adoption
       p20c: adoption
       p24: adoption
+      p31: adoption
+      p32: adoption
+      p33: adoption
+      p34: adoption
       p13: refusals
       p14: refusals
       p15: refusals
@@ -65,6 +70,7 @@
     # Read directly from the repository, not through the role's link, as the stack is.
     edge_stack_verify_dropin_source: '{{ playbook_dir }}/../../../../../hetzner/monitoring/systemd/edge.override.conf'
     edge_stack_verify_pin_good: IMAGE=ghcr.io/branchleft/edge-caddy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    edge_stack_verify_first_image: ghcr.io/branchleft/edge-caddy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     edge_stack_verify_hex64: '^[0-9a-f]{64}$'
   tasks:
     - name: Check that every case has a scenario that runs it
@@ -1772,6 +1778,196 @@
               - edge_stack_verify_runs.p24.after.stamps == edge_stack_verify_base.stamps
             quiet: true
             fail_msg: The first delivery to a host with nothing was wrong. The calls were {{ edge_stack_verify_runs.p24.kinds }}.
+
+    # ----- p31 to p34: the first delivery to a host that has no pin -----
+    # A host with no pin, given the image its first pin is made from, is delivered whole, pinned by
+    # the deploy program (the only writer of the pin) and enabled, and the rest of the role then
+    # adopts what the delivery placed instead of restarting it a second time.
+    - name: Case p31, the first delivery pins by the deploy program and the next run changes nothing
+      tags: [p31]
+      when: edge_stack_verify_homes.p31 == edge_stack_verify_part
+      block:
+        - name: Make the host a fresh one
+          ansible.builtin.include_tasks: tasks/no_pin_host.yml
+
+        - name: Apply the role with the image the first pin is made from
+          ansible.builtin.include_tasks: tasks/run_role.yml
+          vars:
+            edge_stack_verify_run_name: p31a
+            edge_stack_verify_run_first_image: '{{ edge_stack_verify_first_image }}'
+
+        - name: Apply it again
+          ansible.builtin.include_tasks: tasks/run_role.yml
+          vars:
+            edge_stack_verify_run_name: p31b
+            edge_stack_verify_run_first_image: '{{ edge_stack_verify_first_image }}'
+
+        - name: Read the pin
+          ansible.builtin.slurp:
+            src: /etc/branchleft/edge.image.env
+          register: edge_stack_verify_p31_pin
+
+        - name: Look at the pin and the drop-in
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop:
+            - /etc/branchleft/edge.image.env
+            - /etc/systemd/system/branchleft-compose@edge.service.d/override.conf
+          register: edge_stack_verify_p31_stats
+
+        - name: Assert the deploy program ran once, after every file was placed, and it alone wrote the pin
+          ansible.builtin.assert:
+            that:
+              - not edge_stack_verify_runs.p31a.failed
+              - edge_stack_verify_runs.p31a.kinds == ['deploy', 'unit-start']
+              - edge_stack_verify_runs.p31a.new[0] is search('^DEPLOY edge ' ~ edge_stack_verify_first_image ~ ' ')
+              - edge_stack_verify_runs.p31a.new[0] is search('caddyfile=' ~ edge_stack_verify_real_sha.caddy[:12] ~ ' ')
+              - edge_stack_verify_runs.p31a.new[0] is search('compose=' ~ edge_stack_verify_real_sha.compose[:12] ~ ' ')
+              - edge_stack_verify_runs.p31a.new[0] is search('dropin=yes$')
+              - (edge_stack_verify_p31_pin.content | b64decode) == 'IMAGE=' ~ edge_stack_verify_first_image ~ '\n'
+              - edge_stack_verify_p31_stats.results[0].stat.mode == '0600'
+              - edge_stack_verify_p31_stats.results[1].stat.exists
+            quiet: true
+            fail_msg: >-
+              The first delivery was wrong. It failed: {{ edge_stack_verify_runs.p31a.failed }}
+              ({{ edge_stack_verify_runs.p31a.msg }}). The calls were {{ edge_stack_verify_runs.p31a.kinds }}:
+              {{ edge_stack_verify_runs.p31a.new }}.
+
+        - name: Assert the stack is the repository's, the unit is enabled and every class was adopted, not restarted
+          ansible.builtin.assert:
+            that:
+              - edge_stack_verify_runs.p31a.after.caddy_sha == edge_stack_verify_real_sha.caddy
+              - edge_stack_verify_runs.p31a.after.compose_sha == edge_stack_verify_real_sha.compose
+              - edge_stack_verify_runs.p31a.after.config_sha == edge_stack_verify_real_sha.config
+              - edge_stack_verify_runs.p31a.after.unit_enabled in ['enabled', 'enabled-runtime']
+              - edge_stack_verify_runs.p31a.after.stamps == edge_stack_verify_base.stamps
+              - not edge_stack_verify_runs.p31a.after.candidate_exists
+              - not edge_stack_verify_runs.p31b.failed
+              - edge_stack_verify_runs.p31b.new == []
+              - edge_stack_verify_runs.p31b.after.stamps == edge_stack_verify_base.stamps
+            quiet: true
+            fail_msg: >-
+              After the first delivery the files, the unit or the stamps were wrong, or the second run did something.
+              The second run called {{ edge_stack_verify_runs.p31b.new }}; the stamps are {{ edge_stack_verify_runs.p31a.after.stamps }}.
+
+    - name: Case p32, a plan of a first delivery changes nothing on the host
+      tags: [p32]
+      when: edge_stack_verify_homes.p32 == edge_stack_verify_part
+      block:
+        - name: Make the host a fresh one
+          ansible.builtin.include_tasks: tasks/no_pin_host.yml
+
+        - name: Run the role in check mode with the first image
+          ansible.builtin.include_tasks: tasks/run_role.yml
+          vars:
+            edge_stack_verify_run_name: p32
+            edge_stack_verify_run_check: true
+            edge_stack_verify_run_first_image: '{{ edge_stack_verify_first_image }}'
+
+        - name: Look for what a delivery would have made
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop:
+            - /etc/branchleft/edge.image.env
+            - /opt/branchleft/edge
+            - /etc/systemd/system/branchleft-compose@edge.service.d
+          register: edge_stack_verify_p32_stats
+
+        - name: Assert the plan made no call, no pin, no directory and no enable
+          ansible.builtin.assert:
+            that:
+              - not edge_stack_verify_runs.p32.failed
+              - edge_stack_verify_runs.p32.new == []
+              - not edge_stack_verify_p32_stats.results[0].stat.exists
+              - not edge_stack_verify_p32_stats.results[1].stat.exists
+              - not edge_stack_verify_p32_stats.results[2].stat.exists
+              - edge_stack_verify_runs.p32.after.unit_enabled != 'enabled'
+              - edge_stack_verify_runs.p32.after.stamps.caddy == 'none'
+            quiet: true
+            fail_msg: >-
+              The plan of a first delivery failed ({{ edge_stack_verify_runs.p32.msg }}) or changed the host. It called
+              {{ edge_stack_verify_runs.p32.new }}.
+
+    - name: Case p33, a host with no pin is refused unless it is given the edge image by digest
+      tags: [p33]
+      when: edge_stack_verify_homes.p33 == edge_stack_verify_part
+      block:
+        - name: Make the host a fresh one
+          ansible.builtin.include_tasks: tasks/no_pin_host.yml
+
+        - name: Apply the role with no first image
+          ansible.builtin.include_tasks: tasks/run_role.yml
+          vars:
+            edge_stack_verify_run_name: p33a
+
+        - name: Apply the role with a tag
+          ansible.builtin.include_tasks: tasks/run_role.yml
+          vars:
+            edge_stack_verify_run_name: p33b
+            edge_stack_verify_run_first_image: ghcr.io/branchleft/edge-caddy:latest
+
+        - name: Apply the role with a digest of another image
+          ansible.builtin.include_tasks: tasks/run_role.yml
+          vars:
+            edge_stack_verify_run_name: p33c
+            edge_stack_verify_run_first_image: ghcr.io/branchleft/ghost-tenant@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+        - name: Look for a pin or a stack directory
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop:
+            - /etc/branchleft/edge.image.env
+            - /opt/branchleft/edge
+          register: edge_stack_verify_p33_stats
+
+        - name: Assert each was refused before anything was placed
+          ansible.builtin.assert:
+            that:
+              - edge_stack_verify_runs.p33a.failed
+              - edge_stack_verify_runs.p33a.msg is search('must be exactly one line')
+              - edge_stack_verify_runs.p33b.failed
+              - edge_stack_verify_runs.p33b.msg is search('edge_stack_first_image')
+              - edge_stack_verify_runs.p33c.failed
+              - edge_stack_verify_runs.p33c.msg is search('edge_stack_first_image')
+              - edge_stack_verify_runs.p33c.new == []
+              - not edge_stack_verify_p33_stats.results[0].stat.exists
+              - not edge_stack_verify_p33_stats.results[1].stat.exists
+            quiet: true
+            fail_msg: >-
+              A host with no pin and no valid first image was not refused cleanly: {{ edge_stack_verify_runs.p33a.msg }} /
+              {{ edge_stack_verify_runs.p33b.msg }} / {{ edge_stack_verify_runs.p33c.msg }}.
+
+    - name: Case p34, a host that has a pin is never given another by the first image
+      tags: [p34]
+      when: edge_stack_verify_homes.p34 == edge_stack_verify_part
+      block:
+        - name: Return to the converged host
+          ansible.builtin.include_tasks: tasks/reset.yml
+
+        - name: Apply the role with a first image that is not the pin
+          ansible.builtin.include_tasks: tasks/run_role.yml
+          vars:
+            edge_stack_verify_run_name: p34
+            edge_stack_verify_run_first_image: '{{ edge_stack_verify_first_image }}'
+
+        - name: Read the pin
+          ansible.builtin.slurp:
+            src: /etc/branchleft/edge.image.env
+          register: edge_stack_verify_p34_pin
+
+        - name: Assert the pin is the one the host had and no program ran
+          ansible.builtin.assert:
+            that:
+              - not edge_stack_verify_runs.p34.failed
+              - edge_stack_verify_runs.p34.new == []
+              - (edge_stack_verify_p34_pin.content | b64decode) == edge_stack_verify_pin_good ~ '\n'
+            quiet: true
+            fail_msg: >-
+              The first image moved or replaced a pin that was there, or the role called a program for it:
+              {{ edge_stack_verify_runs.p34.new }}.
 
     # ----- p26: the apply acts only on the pin the validation used -----
     # A deploy that moves the pin to another valid digest after the validation read it
