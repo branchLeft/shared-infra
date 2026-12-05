@@ -77,9 +77,10 @@ EDGE_STACK_FIRST_IMAGE_HOSTS = frozenset(("edget",))
 # The owner's switch for edge-t's edge stack: a bool the role reads. Required on edget, where the
 # file ships it false; edge1 has no such key and its role applies as before (role default true).
 EDGE_STACK_SWITCH_KEY = "edge_stack_enabled"
-# The mailbox for the ACME_EMAIL the role generates into edge-t's secrets file (roles/edge_stack, "Generated
-# secrets file"). Required on edget, where the file ships it empty until the owner writes it; text only,
-# and the role refuses an empty or malformed value before it writes anything. edge1 has no such key.
+# The mailbox for the ACME_EMAIL the role generates into edge-t's secrets file (roles/edge_stack,
+# "Generated secrets file"). Required on edget, where the file ships it empty until the owner writes
+# it; text only, and the role refuses an empty or malformed value before it writes anything. edge1
+# has no such key.
 EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
@@ -172,7 +173,9 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
 )
 _BASE_OWNER_KEYS = {
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS,
-    "edget": frozenset((EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY, EDGE_STACK_ACME_EMAIL_KEY)),
+    "edget": frozenset(
+        (EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY, EDGE_STACK_ACME_EMAIL_KEY)
+    ),
     "ops1": frozenset(
         (
             "pull_trigger_steps",
