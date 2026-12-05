@@ -1255,7 +1255,12 @@ class StackTests(EntryTestCase):
             ("field-mail", {"mail": 1}),
             ("field-environment", {"environment": {}}),
             ("field-environment", {"environment": []}),
-            ("field-environment", {"environment": dict.fromkeys(contract_names()[:65], "v")}),
+            (
+                "field-environment",
+                {"environment": dict.fromkeys(
+                    [*contract_names()[: entry.MAX_ENVIRONMENT], "NODE_OPTIONS"], "v"
+                )},
+            ),
             ("field-environment", {"environment": {"user: 0": "v"}}),
             ("field-environment", {"environment": {"a b": "v"}}),
             ("field-environment", {"environment": {"a-b": "v"}}),
@@ -1976,8 +1981,10 @@ class PlatformContractTests(EntryTestCase):
         self.assertEqual(contract_names(), sorted(set(contract_names())))
 
     def test_every_name_the_platform_produces_is_accepted_and_written(self) -> None:
+        # A maximal request: every name the platform produces at once, which the cap must admit.
         names = contract_names()
-        values = {name: "v" for name in names[: entry.MAX_ENVIRONMENT]}
+        self.assertEqual(len(names), entry.MAX_ENVIRONMENT)
+        values = {name: "v" for name in names}
         self.assertEqual(
             self.host.stack(**stack_parameters(environment=values))[0], entry.EXIT_DONE
         )

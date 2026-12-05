@@ -77,7 +77,8 @@ tenant compose with more than one `ghost-*` service. The caller chooses three:
 - `size`: `small`, `standard` or `large`, which the host maps to its own cpu, process and file caps
   (`SIZES`, the same numbers as the platform's renderer states).
 - `mail`: true or false, whether the Ghost joins the spool's network for this uid.
-- `environment`: 1 to 64 names and values. A name is one the platform's renderer produces (the
+- `environment`: 1 to 137 names and values (`MAX_ENVIRONMENT`, the size of `ENVIRONMENT_NAMES`).
+  A name is one the platform's renderer produces (the
   set `ENVIRONMENT_NAMES` in the program) and no other; any other name is `field-environment`. A value is a number, a boolean, text of printable ASCII with no `$` (so no compose
   reference), or `{"secret": "GHOST_NAME"}`, which the host writes as a reference to that key of
   the tenant's secrets file.

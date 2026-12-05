@@ -64,7 +64,6 @@ STACK_KEYS: Final = frozenset({"size", "mail", "environment"})
 # comes only from branchleft-deploy (which verifies the attestation), and the host writes the stack.
 PIN_KEYS: Final = frozenset({"image_env_text", "image_env", "image", "pin"})
 COMPOSE_KEYS: Final = frozenset({"compose_text", "compose"})
-MAX_ENVIRONMENT: Final = 64
 ENV_KEY_PATTERN: Final = re.compile(r"\A[A-Za-z][A-Za-z0-9_]{0,99}\Z")
 # The environment names the platform's renderer produces (render-core's contract file, vendored
 # as tests/unit/contract/tenant-entry.json and held equal to this set by a test). A `stack` request
@@ -210,6 +209,9 @@ ENVIRONMENT_NAMES: Final = frozenset(
         "url",
     }
 )
+# The most names one request may carry: every name the set holds, so a maximal render is
+# never refused for its size. The allow-list above bounds the names; this is its count.
+MAX_ENVIRONMENT: Final = len(ENVIRONMENT_NAMES)
 # Printable ASCII but for `$`, which compose would read as a reference.
 ENV_LITERAL_PATTERN: Final = re.compile(r"\A[ -#%-~]{0,500}\Z")
 SECRET_NAME_PATTERN: Final = re.compile(r"\AGHOST_[A-Z0-9_]{1,56}\Z")
