@@ -92,6 +92,58 @@ BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
 IDENTS: Final[tuple[str, ...]] = ("branchleft-tenant-entry", "branchleft-tenant-db-entry")
 
+# demo1's seven slots (0 to 6) each own two named Docker volumes: the Ghost data volume
+# `ghost-demo-<uid>-data` (the slot's uid is 30001 plus its number) and the content volume
+# `ghost-slot-<n>-content`. These fixed names are the only volume names the look prints, and only as
+# present or absent: a volume of any other name is counted and never named. The volume list is the
+# one `docker volume` command, in the one exact shape below.
+DEMO_SLOT_NUMBERS: Final[tuple[str, ...]] = tuple(str(number) for number in range(7))
+DEMO_UID_BASE: Final = 30001
+VOLUME_ROOT_DIR: Final = "/var/lib/docker/volumes"
+SLOT_VOLUME_NAMES: Final[Mapping[str, str]] = {
+    **{
+        f"slot_{number}_data": f"ghost-demo-{DEMO_UID_BASE + int(number)}-data"
+        for number in DEMO_SLOT_NUMBERS
+    },
+    **{f"slot_{number}_content": f"ghost-slot-{number}-content" for number in DEMO_SLOT_NUMBERS},
+}
+# The data of each such volume, whose entries are counted by kind (never named, never opened).
+SLOT_VOLUME_DIRECTORIES: Final[tuple[str, ...]] = tuple(
+    f"{VOLUME_ROOT_DIR}/{name}/_data" for name in SLOT_VOLUME_NAMES.values()
+)
+
+# The files that pin the image a demo service runs, one `KEY=name@sha256:digest` line each. Only the
+# digest is read out of the line; the name is the host's own label for the image and is never kept.
+CONTROL_PLANE_PIN_PATH: Final = "/etc/branchleft/control-plane.image.env"
+PIN_FILES: Final[Mapping[str, tuple[str, str]]] = {
+    "/etc/branchleft/mail-spool.image.env": ("mail_spool", "IMAGE"),
+    "/etc/branchleft/demo-sidecar.image.env": ("sidecar", "DEMO_SIDECAR_IMAGE"),
+    # ops1: the pin the deploy wrapper wrote for the portal stack from the owner's pin
+    # (`control_plane_app_image`): the one image the portal, console and provisioning API run.
+    CONTROL_PLANE_PIN_PATH: ("control_plane", "IMAGE"),
+}
+# The portal stack's standing containers, by service, as Compose names them (the project name, the
+# service and the replica number). Only these names are ever looked up; a running container of any
+# other name is counted and never named. The migration is a one-off run with no standing container,
+# so it has none here. The portal, the console and the provisioning API run the pinned image;
+# zitadel's own image is pinned in the stack's compose file, not in the owner's inputs.
+PORTAL_STACK_CONTAINERS: Final[Mapping[str, str]] = {
+    "portal": "control-plane-portal-1",
+    "console": "control-plane-console-1",
+    "provisioning": "control-plane-provisioning-1",
+    "zitadel": "control-plane-zitadel-1",
+}
+PORTAL_STACK_PINNED: Final[tuple[str, ...]] = ("portal", "console", "provisioning")
+# The only docker client configuration looked at, by `lstat` alone: whether it exists and how many
+# bytes it is. It holds registry credentials when a login was made, so it is never opened. root runs
+# every docker command.
+REGISTRY_CONFIG_PATHS: Final[tuple[str, ...]] = ("/root/.docker/config.json",)
+PIN_FILE_LIMIT: Final = 4096
+
+# demo1's pinned programs sit in the release directory the `current` link points at. Only this one
+# exact directory is listed, never `current` itself, its siblings or the release directories.
+DEMO_RELEASE_DIRECTORY: Final = "/opt/branchleft/demo-host/current/demo-host/provision"
+
 # demo1's fixed slots: each slot's two colour units (templated) and its health router (templated).
 # The health port of a slot and the upstream value its router is asked with are the demo host's
 # fixed formulas (`health_router.py`: `slot_app_port`, `HEALTH_PORT_BASE`), written out here and
@@ -153,6 +205,23 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/usr/local/sbin/branchleft-slot": "demo_slot_wrapper",
     "/opt/branchleft/demo-host/current/demo-host/provision/demo_go_live.py": "demo_go_live",
     "/opt/branchleft/demo-host/current/demo-host/provision/render_demo_site.py": "demo_render_site",
+    # demo1: the pinned files the signed push carries. Each is a byte copy of a file whose sha256
+    # the role holds as a pin (`demo1_build_release_files`, `demo1_egress_spool_files`), so the
+    # digest read here is compared with that pin. The release files are read through the
+    # `current` link of the release directory.
+    "/usr/local/lib/branchleft/demo_sidecar.py": "demo_sidecar",
+    "/usr/local/lib/branchleft/health_router.py": "demo_health_router",
+    "/usr/local/sbin/branchleft-demo-egress": "demo_egress_script",
+    "/etc/systemd/system/branchleft-demo-egress.service": "unit_file_demo_egress",
+    "/opt/branchleft/mail-spool/compose.yml": "mail_spool_compose",
+    f"{DEMO_RELEASE_DIRECTORY}/demo_uid_claims.py": "demo_release_uid_claims",
+    f"{DEMO_RELEASE_DIRECTORY}/health_router.py": "demo_release_health_router",
+    f"{DEMO_RELEASE_DIRECTORY}/render_colour_units.py": "demo_release_render_colour_units",
+    f"{DEMO_RELEASE_DIRECTORY}/render_demo_edge.py": "demo_release_render_demo_edge",
+    f"{DEMO_RELEASE_DIRECTORY}/render_router_unit.py": "demo_release_render_router_unit",
+    f"{DEMO_RELEASE_DIRECTORY}/render_slot_sudoers.py": "demo_release_render_slot_sudoers",
+    f"{DEMO_RELEASE_DIRECTORY}/branchleft_slot.py": "demo_release_slot_wrapper",
+    f"{DEMO_RELEASE_DIRECTORY}/demo_sidecar.py": "demo_release_sidecar",
     # demo1: the slot sudoers grant (`render_slot_sudoers.py`) and the health router's template unit
     # (`render_router_unit.py`): both are rendered files a delivery puts in place.
     "/etc/sudoers.d/branchleft-slot": "sudoers_branchleft_slot",
@@ -217,13 +286,15 @@ DOCUMENT_PATHS: Final[tuple[str, ...]] = (DEMO_REGISTER_PATH, PENDING_STORE_PATH
 DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
     {
         # The demo host's release directory, by its `current` link: one exact directory.
-        "/opt/branchleft/demo-host/current/demo-host/provision",
+        DEMO_RELEASE_DIRECTORY,
         "/usr/local/sbin",
         "/etc/pull-trigger",
         "/etc/sudoers.d",
         "/etc/systemd/system",
         "/opt/branchleft/db/provision",
         "/opt/branchleft/website",
+        "/opt/branchleft/mail-spool",
+        "/usr/local/lib/branchleft",
         # The export_bundler role's two fixed directories (`EXPORT_DIGEST_FIELDS`). Not a tree: the
         # state directory next to them, and any other path under /root, stay refused.
         "/root/export-bundler",
@@ -292,6 +363,10 @@ INSPECT_FORMAT: Final = (
     '{{range .Mounts}}{{if eq .Type "volume"}} volume={{.Name}} dest={{.Destination}}{{end}}{{end}}'
 )
 INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
+# The one text a fixed-name inspect asks for: the reference the container was started from, of which
+# only the `sha256:` digest after the `@` is ever kept (never the name before it).
+CONFIG_IMAGE_FORMAT: Final = "{{.Config.Image}}"
+CONFIG_IMAGE_FORMATS: Final[frozenset[str]] = frozenset({CONFIG_IMAGE_FORMAT})
 PS_FORMAT: Final = "{{.Names}}\t{{.Image}}\t{{.Status}}"
 IMAGE_FORMAT: Final = "{{.Repository}}:{{.Tag}}\t{{.Digest}}\t{{.ID}}"
 # The one label an image inspect may read: the commit an image was built from. The text is a name of
@@ -362,6 +437,27 @@ class Document:
 
 
 @dataclass(frozen=True)
+class NamedContainers:
+    """`docker inspect --format F NAME` for each running container of `PORTAL_STACK_CONTAINERS`."""
+
+    format: str
+
+
+@dataclass(frozen=True)
+class Pin:
+    """The digest an image pin file names: one `sha256:` digest, or a word; never the image name."""
+
+    path: str
+
+
+@dataclass(frozen=True)
+class RegistryConfig:
+    """Whether a docker client configuration exists and its size, by `lstat`; it is never opened."""
+
+    path: str
+
+
+@dataclass(frozen=True)
 class Answer:
     """One loopback GET of a demo slot's health router, for one colour: the status word only."""
 
@@ -375,13 +471,26 @@ class MediaTrees:
 
 
 Step = (
-    Run | EachContainer | Tail | Digest | Names | EachImage | Fact | Document | Answer | MediaTrees
+    Run
+    | EachContainer
+    | NamedContainers
+    | Tail
+    | Digest
+    | Names
+    | EachImage
+    | Fact
+    | Document
+    | Pin
+    | RegistryConfig
+    | Answer
+    | MediaTrees
 )
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
 DOCKER: Final = "/usr/bin/docker"
 JOURNALCTL: Final = "/usr/bin/journalctl"
 SS: Final = "/usr/bin/ss"
+VOLUME_LS_ARGV: Final[tuple[str, ...]] = (DOCKER, "volume", "ls", "--format", "{{.Name}}")
 
 
 SHOW_PROPERTY_FLAG: Final = (
@@ -440,10 +549,23 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     ),
     # The containers, and the Docker server's version.
     "containers": (Run((DOCKER, "ps", "--format", PS_FORMAT)), Run(DOCKER_VERSION_ARGV)),
-    # Image, image id, state and health of each running container.
-    "container-health": (EachContainer(INSPECT_FORMAT),),
-    # Digest and id of each image, and the revision label each carries.
-    "image-digests": (Run(IMAGE_LS_ARGV), EachImage(IMAGE_REVISION_FORMAT)),
+    # Image, image id, state and health of each running container; then the named volumes of the
+    # demo slots (listed, and their entries counted by kind), the portal stack's containers and the
+    # pin they were started from.
+    "container-health": (
+        EachContainer(INSPECT_FORMAT),
+        Run(VOLUME_LS_ARGV),
+        NamedContainers(CONFIG_IMAGE_FORMAT),
+        Pin(CONTROL_PLANE_PIN_PATH),
+        *(Names(directory) for directory in SLOT_VOLUME_DIRECTORIES),
+    ),
+    # The images, the digest each demo image pin names, and the registry credentials docker holds.
+    "image-digests": (
+        Run(IMAGE_LS_ARGV),
+        EachImage(IMAGE_REVISION_FORMAT),
+        *(Pin(path) for path in PIN_FILES),
+        *(RegistryConfig(path) for path in REGISTRY_CONFIG_PATHS),
+    ),
     "files-sha256": (
         *(Digest(path) for path in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)),
         *(Document(path) for path in DOCUMENT_PATHS),
@@ -527,7 +649,7 @@ def assert_read_only(step: Step) -> None:
             raise NotReadOnly("digest-path-not-allowed")
         assert_digest_path(step.path)
     elif isinstance(step, Names):
-        if step.directory not in LIST_DIRECTORIES:
+        if step.directory not in LIST_DIRECTORIES and step.directory not in SLOT_VOLUME_DIRECTORIES:
             raise NotReadOnly("directory-not-allowed")
     elif isinstance(step, Document):
         if step.path not in DOCUMENT_PATHS:
@@ -543,6 +665,15 @@ def assert_read_only(step: Step) -> None:
             raise NotReadOnly("fact-not-on-the-list")
         for path in FACT_FILES[step.name]:
             assert_fact_path(path)
+    elif isinstance(step, NamedContainers):
+        if step.format not in CONFIG_IMAGE_FORMATS:
+            raise NotReadOnly("inspect-format-not-allowed")
+    elif isinstance(step, Pin):
+        if step.path not in PIN_FILES:
+            raise NotReadOnly("pin-path-not-allowed")
+    elif isinstance(step, RegistryConfig):
+        if step.path not in REGISTRY_CONFIG_PATHS:
+            raise NotReadOnly("registry-config-path-not-allowed")
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
@@ -555,6 +686,10 @@ def assert_read_only(step: Step) -> None:
 def _assert_command(argv: Sequence[str]) -> None:
     if not argv or not argv[0].startswith("/"):
         raise NotReadOnly("a-command-starts-with-an-absolute-path")
+    if tuple(argv) == VOLUME_LS_ARGV:
+        # The one `docker volume` command: a listing of names, in exactly this shape. Every other
+        # use of the word `volume` is still refused below.
+        return
     for word in argv[1:]:
         if not _word_ok(word):
             raise NotReadOnly("word-not-allowed")
@@ -726,6 +861,21 @@ RUN_STATUS: Final = ("complete", "stopped")
 # results a request line ends in. A line of any other verb or result is not counted.
 ENTRY_VERBS: Final = ("status", "claim", "secrets", "stack", "enable", "key", "owner", "restack")
 ENTRY_RESULTS: Final = ("done", "failed", "refused")
+# The words an entry point line ends in after `reason=` (a refusal) or `step=` (a failed step): the
+# literals of `refuse(...)` and `fail(...)` in the app host's entry program, which a test holds to
+# that file. Any other word is `other`; the line's text is never printed.
+ENTRY_REASON_WORDS: Final = (
+    "bind-address", "claim-mismatch", "claim-missing", "claims", "claims-unreadable",
+    "compose-not-accepted", "container-not-running", "enable", "enable-first", "field-colour",
+    "field-environment", "field-length", "field-mail", "field-size", "field-template",
+    "field-values", "judge-missing", "judge-refused", "judge-unsafe", "judge-yaml-missing",
+    "marker", "no-free-port", "no-free-uid", "not-claimed-here", "owner", "path-outside-slot",
+    "payload-keys", "payload-not-json", "payload-not-object", "payload-too-large",
+    "pin-not-accepted", "program-missing", "register-unsafe", "request-shape", "restart",
+    "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
+    "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout", "unknown-verb",
+    "volumes", "write",
+)  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The plan steps of the provisioning controller (`STEP_IDS` and `DEPARTURE_STEP_IDS` in its
 # `plan.ts`): the only step names a look prints. A run's stopped step is a key of the form
@@ -937,6 +1087,43 @@ _DOCUMENT_SCHEMA: Final = {
     **{f"pending_requests_{state}": _INT for state in PROMOTION_STATES},
     "pending_requests_other": _INT,
 }
+# The portal stack's fixed containers: running or not, the digest each runs, and for the three that
+# run the owner's pin whether it is that digest. A digest, or `none` when the reference has none.
+_STACK_DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}|none")
+_PORTAL_STACK_SCHEMA: Final = {
+    "portal_stack_other_containers": _INT,
+    "portal_stack_pin": re.compile(
+        r"sha256:[0-9a-f]{64}|absent|unreadable|not-regular|too-large|malformed"
+    ),
+    **{f"portal_stack_{service}_running": _BOOL for service in PORTAL_STACK_CONTAINERS},
+    **{f"portal_stack_{service}_digest": _STACK_DIGEST for service in PORTAL_STACK_CONTAINERS},
+    **{f"portal_stack_{service}_matches_pin": _BOOL for service in PORTAL_STACK_PINNED},
+}
+SLOT_VOLUME_KINDS: Final = ("data", "content")
+_SLOT_VOLUME_SCHEMA: Final = {
+    "volumes_exit": _INT,
+    "volumes_listed": _INT,
+    "volumes_other": _INT,
+    **{f"slot_#_{kind}_present": _BOOL for kind in SLOT_VOLUME_KINDS},
+    **{f"slot_#_{kind}_state": _enum(*DIR_STATE) for kind in SLOT_VOLUME_KINDS},
+    **{
+        f"slot_#_{kind}_{part}": _INT
+        for kind in SLOT_VOLUME_KINDS
+        for part in ("files", "dirs", "links")
+    },
+}
+# What a pin file says: the digest it names, or one word for why it names none.
+_PIN_DIGEST: Final = re.compile(
+    r"sha256:[0-9a-f]{64}|absent|unreadable|not-regular|too-large|malformed"
+)
+_IMAGE_PIN_SCHEMA: Final = {
+    **{f"image_pin_{name}_digest": _PIN_DIGEST for name, _ in PIN_FILES.values()},
+    **{f"image_pin_{name}_loaded": _BOOL for name, _ in PIN_FILES.values()},
+}
+_REGISTRY_SCHEMA: Final = {
+    "registry_config_status": _enum("present", "absent", "unreadable", "not-regular"),
+    "registry_config_bytes": _INT,
+}
 _CONTROLLER_STEP_SLUGS: Final = tuple(_slug(step) for step in CONTROLLER_STEPS)
 _CONTROLLER_FAILURE_WORDS: Final = (*(word for word, _ in STEP_FAILURE_WORDS), OTHER)
 _CONTROLLER_ERRORS: Final[Mapping[str, str]] = {
@@ -1012,7 +1199,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "container_#_volumes": _INT,
             "container_#_volume_#_name": re.compile(VOLUME_NAME),
             "container_#_volume_#_dest": re.compile(VOLUME_DEST),
-        }
+        },
+        _SLOT_VOLUME_SCHEMA,
+        _PORTAL_STACK_SCHEMA,
     ),
     "image-digests": _schema(
         {
@@ -1023,7 +1212,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "image_#_id": _SHA256,
             "image_#_revision": _REVISION,
             "images_revision_exit": _INT,
-        }
+        },
+        _IMAGE_PIN_SCHEMA,
+        _REGISTRY_SCHEMA,
     ),
     "files-sha256": _schema(_DIGEST_SCHEMA, _EXPORT_DIGEST_SCHEMA, _DOCUMENT_SCHEMA),
     "etc-branchleft": _schema(
@@ -1077,6 +1268,12 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
                 for verb in ENTRY_VERBS
                 for result in ENTRY_RESULTS
             },
+            # The owner verb's result lines, one per line by position (the last 20), dated, each
+            # with the fixed word that says why it failed or was refused (`none` when it was done).
+            "entry_owner_lines": _INT,
+            "entry_owner_#_at": _TS,
+            "entry_owner_#_result": _enum(*ENTRY_RESULTS),
+            "entry_owner_#_reason": _enum(*ENTRY_REASON_WORDS, "none", OTHER),
             "db_entry_created": _INT,
             "db_entry_created_undelivered": _INT,
             "db_entry_refused": _INT,
@@ -1384,6 +1581,64 @@ class Files:
             return Raw(2)
         return Raw(0, (f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}", text))
 
+    def pin(self, path: str) -> Raw:
+        """The digest one allowed pin file names, as the only line. Codes: 1 absent, 2 unreadable,
+        3 not a regular file, 4 too large. The image name in the line is never kept."""
+        return _pin_digest(path)
+
+    def registry_config(self, path: str) -> Raw:
+        """The size of one allowed docker client configuration; it is not opened (see `pin`)."""
+        return _registry_file(path)
+
+
+def _read_small(path: str, limit: int) -> Raw | str:
+    """The text of one regular file no larger than `limit`, or the Raw that says why not (code 1
+    absent, 2 unreadable, 3 not a regular file, 4 too large). A link counts as not regular."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return Raw(1)
+    except OSError:
+        return Raw(2)
+    if not stat.S_ISREG(info.st_mode):
+        return Raw(3)
+    if info.st_size > limit:
+        return Raw(4)
+    try:
+        return Path(path).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return Raw(2)
+
+
+def _pin_digest(path: str) -> Raw:
+    """The one digest a pin file names, or `malformed`. The rest of the line is dropped here."""
+    _, key = PIN_FILES[path]
+    text = _read_small(path, PIN_FILE_LIMIT)
+    if isinstance(text, Raw):
+        return text
+    lines = [line for line in text.splitlines() if line.strip()]
+    match = (
+        re.fullmatch(rf"{key}=[a-z0-9][a-z0-9._/:-]*@(sha256:[0-9a-f]{{64}})", lines[0])
+        if len(lines) == 1
+        else None
+    )
+    return Raw(0, (match[1] if match else "malformed",))
+
+
+def _registry_file(path: str) -> Raw:
+    """Whether one allowed docker client configuration exists and its size in bytes, by `lstat`. The
+    file holds registry credentials once a login was made, so it is never opened. Codes: 1 absent,
+    2 unreadable, 3 not a regular file (a link counts as one)."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return Raw(1)
+    except OSError:
+        return Raw(2)
+    if not stat.S_ISREG(info.st_mode):
+        return Raw(3)
+    return Raw(0, (str(info.st_size),))
+
 
 def _each_container(fmt: str, runner: Runner) -> Raw:
     code, listing = runner((DOCKER, "ps", "--format", "{{.Names}}"), STEP_SECONDS)
@@ -1421,6 +1676,24 @@ def _each_image(fmt: str, runner: Runner) -> Raw:
     return Raw(0, tuple(out))
 
 
+def _named_containers(fmt: str, runner: Runner) -> Raw:
+    """One line per service of `PORTAL_STACK_CONTAINERS`: `SERVICE absent` when its container is not
+    running, else `SERVICE` and the inspect text. The running containers of any other name are only
+    counted (in `skipped`); none is inspected, and none is named."""
+    code, listing = runner((DOCKER, "ps", "--format", "{{.Names}}"), STEP_SECONDS)
+    if code != 0:
+        return Raw(code)
+    running = {line.strip() for line in listing.splitlines() if line.strip()}
+    out: list[str] = []
+    for service, name in PORTAL_STACK_CONTAINERS.items():
+        if name not in running:
+            out.append(f"{service} absent")
+            continue
+        _, text = runner((DOCKER, "inspect", "--format", fmt, name), STEP_SECONDS)
+        out.append(f"{service} {text.strip()}")
+    return Raw(0, tuple(out), len(running - set(PORTAL_STACK_CONTAINERS.values())))
+
+
 def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     """Run one step that has passed `assert_read_only`, and return what it read."""
     assert_read_only(step)
@@ -1429,6 +1702,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return Raw(code, tuple(text.splitlines()))
     if isinstance(step, EachContainer):
         return _each_container(step.format, runner)
+    if isinstance(step, NamedContainers):
+        return _named_containers(step.format, runner)
     if isinstance(step, EachImage):
         return _each_image(step.format, runner)
     if isinstance(step, Fact):
@@ -1439,6 +1714,10 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.digest(step.path)
     if isinstance(step, Document):
         return files.document(step.path)
+    if isinstance(step, Pin):
+        return files.pin(step.path)
+    if isinstance(step, RegistryConfig):
+        return files.registry_config(step.path)
     if isinstance(step, Answer):
         return files.answer(step.slot, step.colour)
     if isinstance(step, MediaTrees):
@@ -1680,10 +1959,54 @@ def fmt_containers(out: Out, results: Sequence[Raw]) -> None:
     )
 
 
+def _slot_volumes(out: Out, listing: Raw, directories: Sequence[Raw]) -> None:
+    """Which of the demo slots' fixed volume names exist, how many others there are (counted, never
+    named), and the entries of each such volume's data by kind. A name is never printed."""
+    _exit(out, "volumes_exit", listing)
+    if listing.code == 0:
+        listed = {line.strip() for line in listing.lines if line.strip()}
+        out.put("volumes_listed", len(listed))
+        out.put("volumes_other", len(listed - set(SLOT_VOLUME_NAMES.values())))
+        for key, name in SLOT_VOLUME_NAMES.items():
+            out.put(f"{key}_present", name in listed)
+    for key, raw in zip(SLOT_VOLUME_NAMES, directories, strict=True):
+        out.put(f"{key}_state", {0: "present", 1: "absent"}.get(raw.code, "unreadable"))
+        if raw.code == 0:
+            rows = [line.split()[0] for line in raw.lines if line.split()]
+            for kind, part in (("file", "files"), ("dir", "dirs"), ("link", "links")):
+                out.put(f"{key}_{part}", rows.count(kind))
+
+
+_STACK_REFERENCE: Final = re.compile(r"[a-z0-9][^\s@]*@(sha256:[0-9a-f]{64})\Z")
+
+
+def _portal_stack(out: Out, named: Raw, pin: Raw) -> None:
+    """The portal stack's fixed containers: whether each runs, the digest it was started from and,
+    for the three on the owner's pin, whether that is the pin. Never a name or the reference."""
+    if named.code != 0:
+        return
+    pinned = pin.lines[0] if pin.code == 0 and pin.lines else _PIN_WORDS.get(pin.code, "unreadable")
+    out.put("portal_stack_pin", pinned)
+    out.put("portal_stack_other_containers", named.skipped)
+    for service, line in zip(PORTAL_STACK_CONTAINERS, named.lines, strict=True):
+        text = line.removeprefix(f"{service} ")
+        found = _STACK_REFERENCE.fullmatch(text)
+        digest = found[1] if found else "none"
+        out.put(f"portal_stack_{service}_running", text != "absent")
+        out.put(f"portal_stack_{service}_digest", digest)
+        if service in PORTAL_STACK_PINNED:
+            out.put(
+                f"portal_stack_{service}_matches_pin",
+                digest != "none" and digest == pinned,
+            )
+
+
 def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     """Per container, by position: image id, state, health, restart count, start time, and its
-    named volumes (name and destination in the container)."""
-    (inspected,) = results
+    named volumes (name and destination in the container); then the demo slots' volumes."""
+    inspected, volume_list, named, pin, *directories = results
+    _slot_volumes(out, volume_list, directories)
+    _portal_stack(out, named, pin)
     _exit(out, "containers_exit", inspected)
     if inspected.code != 0:
         return
@@ -1711,14 +2034,45 @@ def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     out.put("containers_unhealthy", unhealthy)
 
 
+_PIN_WORDS: Final = {1: "absent", 2: "unreadable", 3: "not-regular", 4: "too-large"}
+
+
+def _image_pins(out: Out, pins: Sequence[Raw], rows: Sequence[Sequence[str]] | None) -> None:
+    """The digest each demo image pin names, and whether an image on the host has that digest as its
+    digest or its id (`loaded`, only when the listing was read). The image name is never printed."""
+    known = {word for row in rows or () for word in row[1:3]}
+    for (name, _), raw in zip(PIN_FILES.values(), pins, strict=True):
+        digest = (
+            raw.lines[0] if raw.code == 0 and raw.lines else _PIN_WORDS.get(raw.code, "unreadable")
+        )
+        out.put(f"image_pin_{name}_digest", digest)
+        if rows is not None:
+            out.put(f"image_pin_{name}_loaded", digest in known and digest.startswith("sha256:"))
+
+
+def _registry(out: Out, raw: Raw) -> None:
+    """Whether root's docker client configuration exists and its size. It is never opened."""
+    if raw.code != 0 or not raw.lines:
+        out.put("registry_config_status", _PIN_WORDS.get(raw.code, "unreadable"))
+        return
+    out.put("registry_config_status", "present")
+    out.put("registry_config_bytes", raw.lines[0])
+
+
 def fmt_image_digests(out: Out, results: Sequence[Raw]) -> None:
-    """Per image, by position: its digest, id and revision label. Never a repository or tag."""
-    listing, revisions = results
+    """Per image, by position: its digest, id and revision label. Never a repository or tag. Then
+    each demo image pin's digest and whether that image is on the host, and the size of root's
+    docker client configuration."""
+    listing, revisions, *rest = results
+    pins, registry = rest[: len(PIN_FILES)], rest[len(PIN_FILES) :]
     _exit(out, "images_exit", listing)
     _exit(out, "images_revision_exit", revisions)
+    rows = [line.split("\t") for line in listing.lines if line.strip()]
+    _image_pins(out, pins, rows if listing.code == 0 else None)
+    for raw in registry:
+        _registry(out, raw)
     if listing.code != 0:
         return
-    rows = [line.split("\t") for line in listing.lines if line.strip()]
     out.put("images_listed", len(rows))
     out.put("images_omitted", max(0, len(rows) - MAX_ITEMS))
     for index, row in enumerate(rows[:MAX_ITEMS], start=1):
@@ -1948,6 +2302,30 @@ def _owner_order(out: Out, raw: Raw) -> None:
     out.put("entry_owner_last_reason", _pick(reason, OWNER_REASONS, OTHER))
 
 
+_OWNER_DATED_LINE: Final = re.compile(
+    r"\bverb=owner slug=\S+ result=("
+    + "|".join(ENTRY_RESULTS)
+    + r")(?: (?:reason|step)=(\S+))?\s*\Z"
+)
+
+
+def _owner_lines(out: Out, raw: Raw) -> None:
+    """The owner verb's results in the order logged, each with its UTC time and a fixed word for why
+    it failed or was refused. Never a slug, a tenant name or any text of the line."""
+    lines = [
+        (moment, match)
+        for moment, text in _journal_entries(raw)
+        if (match := _OWNER_DATED_LINE.search(text))
+    ]
+    out.put("entry_owner_lines", len(lines))
+    for index, (moment, match) in enumerate(lines[-MAX_RUNS:], start=1):
+        result, word = match[1], match[2]
+        out.put(f"entry_owner_{index}_at", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        out.put(f"entry_owner_{index}_result", result)
+        reason = "none" if word is None else _pick(word, ENTRY_REASON_WORDS, OTHER)
+        out.put(f"entry_owner_{index}_reason", reason)
+
+
 def _db_entry_results(out: Out, raw: Raw) -> None:
     """Count the database host entry point's outcomes: never a database name or a reason."""
     words = [m[1] for _, text in _journal_entries(raw) if (m := _DB_ENTRY_RESULT.search(text))]
@@ -1973,6 +2351,7 @@ def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     _controller(out, unit)
     _relay_results(out, relay)
     _entry_results(out, entry)
+    _owner_lines(out, entry)
     _db_entry_results(out, db_entry)
     _journal(out, "journal_controller", unit)
     _journal(out, "journal_relay", relay)

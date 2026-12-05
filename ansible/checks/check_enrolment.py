@@ -67,6 +67,13 @@ SPOOL_JUMP_VARS = frozenset(
     )
 )
 SPOOL_JUMP_HOSTS = frozenset(("edget",))
+# The image the edge_stack role makes a host's first pin from. It is optional: without it a host
+# with no pin is refused as before, and a host that has a pin is never touched by it. It is public
+# text; the role holds the shape (vars/main.yml, edge_stack_first_image_pattern: the edge image by
+# digest and no other), so only the type is read here, as for APPS_IMAGE_KEY. edget only: edge1 had
+# its pin made by hand, and the role's input is the owner's per host.
+EDGE_STACK_FIRST_IMAGE_KEY = "edge_stack_first_image"
+EDGE_STACK_FIRST_IMAGE_HOSTS = frozenset(("edget",))
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
 CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
@@ -118,7 +125,15 @@ MAIL_COLLECTOR_KEYS = (
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset((CONTROL_PLANE_IMAGE_KEY, CONTROL_PLANE_PROVISIONING_KEY))
     | MAIL_COLLECTOR_KEYS,
-    **{host: SPOOL_JUMP_VARS for host in SPOOL_JUMP_HOSTS},
+    **{
+        host: SPOOL_JUMP_VARS
+        | (
+            frozenset((EDGE_STACK_FIRST_IMAGE_KEY,))
+            if host in EDGE_STACK_FIRST_IMAGE_HOSTS
+            else frozenset()
+        )
+        for host in SPOOL_JUMP_HOSTS
+    },
 }
 # The eight inputs of the provisioning_controller_host role. Each is public text that is empty
 # until the owner sets it; the role holds the shapes (its vars/main.yml patterns), so only the type
@@ -137,6 +152,7 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
 )
 _BASE_OWNER_KEYS = {
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS,
+    "edget": frozenset((EDGE_STACK_FIRST_IMAGE_KEY,)),
     "ops1": frozenset(
         (
             "pull_trigger_steps",
@@ -1021,6 +1037,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{APPS_IMAGE_KEY} must be text")
     if CONTROL_PLANE_IMAGE_KEY in doc and not isinstance(doc[CONTROL_PLANE_IMAGE_KEY], str):
         problems.append(f"{CONTROL_PLANE_IMAGE_KEY} must be text")
+    if EDGE_STACK_FIRST_IMAGE_KEY in doc and not isinstance(doc[EDGE_STACK_FIRST_IMAGE_KEY], str):
+        problems.append(f"{EDGE_STACK_FIRST_IMAGE_KEY} must be text")
     # A bool is an int in Python, but the role reads this one as a switch: only true or false.
     if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
         doc[CONTROL_PLANE_PROVISIONING_KEY], bool
