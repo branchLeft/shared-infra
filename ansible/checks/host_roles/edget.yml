@@ -5,9 +5,9 @@
 # second hop of the pipeline's route (ws#2899); ci_login follows with the edge-t server.
 # deploy_verifier and deploy_tooling (class internal) install the deploy wrapper and the compose
 # unit the edge stack uses, and edge_stack (profile tenant) delivers hetzner/edge-t/stack, so the
-# stack follows both. edge_stack applies only when the owner's edge_stack_enabled is true; it ships
-# false, and the role's tasks are then skipped. tenant_scrape_tunnel is edge-t's half of the restricted tunnel that edge1's
-# Prometheus scrapes the tenant node exporters through.
+# stack follows both. edge_stack applies only when the owner's edge_stack_enabled is true; it
+# ships false, and the role's tasks are then skipped. tenant_scrape_tunnel is edge-t's half of the
+# restricted tunnel that edge1's Prometheus scrapes the tenant node exporters through.
 - host_inputs
 - host_baseline
 - host_look

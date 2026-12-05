@@ -540,8 +540,8 @@ class HostRoleLists(unittest.TestCase):
     # either cannot hold the stack back. The edge stack is listed here whether or not the owner has
     # switched it on: edget applies it when switched on (edge_stack_enabled in owner_vars/edget.yml,
     # false until the owner turns it on, test_edget_edge_stack_switch.py), and while it is off the
-    # role's tasks are skipped. Red when the stack is dropped from the playbook or moves ahead of the
-    # tooling, green with the roles named in this order.
+    # role's tasks are skipped. Red when the stack is dropped from the playbook or moves ahead of
+    # the tooling, green with the roles named in this order.
     def test_edget_applies_the_edge_stack_after_the_deploy_tooling(self) -> None:
         text = (ROOT / "ansible" / "playbooks" / "edget.yml").read_text(encoding="utf-8")
         names = [Path(entry["role"]).name for entry in yaml.safe_load(text)[0]["roles"]]

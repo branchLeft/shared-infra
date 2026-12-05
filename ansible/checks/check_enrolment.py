@@ -1065,7 +1065,6 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     # A bool is an int in Python, but the role reads this one as a switch: only true or false.
     if EDGE_STACK_SWITCH_KEY in doc and not isinstance(doc[EDGE_STACK_SWITCH_KEY], bool):
         problems.append(f"{EDGE_STACK_SWITCH_KEY} must be a bool")
-    # A bool is an int in Python, but the role reads this one as a switch: only true or false.
     if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
         doc[CONTROL_PLANE_PROVISIONING_KEY], bool
     ):
