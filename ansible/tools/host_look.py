@@ -1017,6 +1017,8 @@ KEY_ACCOUNTS: Final[tuple[str, ...]] = (
     "root",
 )
 _FINGERPRINT: Final = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
+READABLE_UNREADABLE: Final = "unreadable"
+_READABLE: Final = re.compile(rf"\d{{1,9}}|{READABLE_UNREADABLE}")
 # The three paths the demo edge refuses for every slot, as the site renderer writes them.
 FEDERATION_PATHS: Final = (
     "/.ghost/activitypub*",
@@ -1373,6 +1375,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "controller_runs_stopped": _INT,
             "controller_errors": _INT,
             "controller_errors_other": _INT,
+            # The controller's count of the approvals its database role can read, from the line it
+            # prints on each pass: a number, or the fixed word when it could not be read.
+            "readable_approvals": _READABLE,
             **{f"controller_errors_{name}": _INT for name in _CONTROLLER_ERRORS.values()},
             "controller_run_#_status": _enum(*RUN_STATUS),
             "controller_run_#_ran": _INT,
@@ -2487,8 +2492,25 @@ def _step_failures(out: Out, records: Sequence[dict[str, object]]) -> None:
         out.put(f"controller_step_failed_why_{word}", words.count(word))
 
 
+def _readable_approvals(out: Out, records: Sequence[dict[str, object]]) -> None:
+    """The latest `readable_approvals` the controller printed: a non-negative number or the word
+    `unreadable`. Any other value (text, a boolean, a negative or fractional number, an object) is
+    never passed on: the field is refused, which the output counts, and nothing of it is printed."""
+    seen = [record["readable_approvals"] for record in records if "readable_approvals" in record]
+    if not seen:
+        return
+    value = seen[-1]
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        out.put("readable_approvals", value)
+    elif value == READABLE_UNREADABLE and isinstance(value, str):
+        out.put("readable_approvals", value)
+    else:
+        out.put("readable_approvals", "refused")
+
+
 def _controller(out: Out, raw: Raw) -> None:
     records = _controller_records(raw)
+    _readable_approvals(out, records)
     runs = [record for record in records if record.get("status") in RUN_STATUS]
     errors = [record for record in records if "error" in record and "status" not in record]
     out.put("controller_runs", len(runs))
