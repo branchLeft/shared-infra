@@ -184,9 +184,8 @@ describe('app-t1 behind its switch', () => {
 });
 
 describe('micros1 behind its switch', () => {
-  // Red when `micros1Enabled` defaults to true, or the stack file switches it on: a server
-  // and a volume, which cost money, would be planned by every preview and created by the
-  // next apply, before the owner has chosen to.
+  // Red when `micros1Enabled` defaults to true: a server, which costs money, would be planned
+  // by every preview of a stack that never chose it. The stack file is what chooses it, below.
   it('declares no micros1 server, firewall, address or volume while micros1Enabled is absent', () => {
     expect(named(TYPES.server, 'micros1')).toBeUndefined();
     expect(named(TYPES.firewall, 'micros1')).toBeUndefined();
@@ -196,9 +195,18 @@ describe('micros1 behind its switch', () => {
     expect(ofType(created, TYPES.server).map((server) => server.inputs.name)).toEqual(['edge-t']);
   });
 
-  it('is not switched on by the stack file: no active micros1 key is set to true', () => {
+  it('is switched on by the stack file: one CX23, adopted, with the owner-made deploy key, no volume', () => {
     const stackFile = readFileSync(join(__dirname, 'tenants', 'Pulumi.production.yaml'), 'utf8');
     const active = stackFile.split('\n').filter((line) => !line.trimStart().startsWith('#'));
-    expect(active.filter((line) => /micros1Enabled:\s*"?true/.test(line))).toEqual([]);
+    const prefix = 'branchleft-hetzner-tenants:micros1';
+    expect(
+      active.filter((line) => line.trim().startsWith(prefix)).map((line) => line.trim())
+    ).toEqual([
+      `${prefix}Enabled: "true"`,
+      `${prefix}ServerType: cx23`,
+      `${prefix}DeployPublicKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH7IX72Vyi5EDBf+OY02sKn6KR4JrEMZOFwb9H2YMIAP deploy@micros1`,
+      `${prefix}Adopt:`,
+    ]);
+    expect(active.filter((line) => /volume/i.test(line))).toEqual([]);
   });
 });
