@@ -98,6 +98,50 @@ def stack_parameters(**changes: object) -> dict[str, object]:
     return parameters
 
 
+CONTRACT_PATH = Path(__file__).parent / "contract" / "tenant-entry.json"
+
+
+def contract() -> dict[str, object]:
+    """The platform renderer's contract file, vendored byte for byte beside these tests.
+
+    Raises:
+        TypeError: when the file is not the shape the contract states.
+    """
+    loaded: object = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise TypeError(CONTRACT_PATH)
+    return {str(key): value for key, value in loaded.items()}
+
+
+def contract_caps() -> dict[str, dict[str, object]]:
+    """The platform's three size tiers, each a mapping of its four caps.
+
+    Raises:
+        TypeError: when the file is not the shape the contract states.
+    """
+    caps = contract()["resourceCaps"]
+    if not isinstance(caps, dict):
+        raise TypeError(caps)
+    tiers: dict[str, dict[str, object]] = {}
+    for tier, values in caps.items():
+        if not isinstance(values, dict):
+            raise TypeError(values)
+        tiers[str(tier)] = {str(key): value for key, value in values.items()}
+    return tiers
+
+
+def contract_names() -> list[str]:
+    """The environment names the platform's renderer produces, sorted as the file holds them.
+
+    Raises:
+        TypeError: when the file is not the shape the contract states.
+    """
+    names = contract()["environmentNames"]
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise TypeError(names)
+    return [str(name) for name in names]
+
+
 def make_key(number: int) -> str:
     """A well-formed ed25519 public key, `number` apart from the others."""
     blob = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes([number]) * 32
@@ -1143,13 +1187,13 @@ class StackTests(EntryTestCase):
     def test_hostile_values_that_pass_the_schema_cannot_change_the_stacks_shape(self) -> None:
         # Guard: build_stack encodes every value; it adds no key from a parameter.
         hostile = {
-            "mount": "/:/host:rw",
-            "root": "0:0",
-            "quote": 'a", "user": "0:0", "volumes": ["/:/host',
-            "braces": "}}, 'privileged': true, {",
-            "yaml": "x\\n  privileged: true",
-            "colon": "key: value # comment",
-            "image": "ghcr.io/example/evil@sha256:" + "c" * 64,
+            "storage__files__bucket": "/:/host:rw",
+            "storage__images__bucket": "0:0",
+            "storage__media__bucket": 'a", "user": "0:0", "volumes": ["/:/host',
+            "mail__from": "}}, 'privileged': true, {",
+            "mail__options__host": "x\\n  privileged: true",
+            "portal__url": "key: value # comment",
+            "sodoSearch__url": "ghcr.io/example/evil@sha256:" + "c" * 64,
         }
         code, _out, err = self.host.stack(**stack_parameters(environment=hostile))
         self.assertEqual(code, entry.EXIT_DONE, err)
@@ -1211,32 +1255,32 @@ class StackTests(EntryTestCase):
             ("field-mail", {"mail": 1}),
             ("field-environment", {"environment": {}}),
             ("field-environment", {"environment": []}),
-            ("field-environment", {"environment": {f"k{n}": "v" for n in range(65)}}),
+            ("field-environment", {"environment": dict.fromkeys(contract_names()[:65], "v")}),
             ("field-environment", {"environment": {"user: 0": "v"}}),
             ("field-environment", {"environment": {"a b": "v"}}),
             ("field-environment", {"environment": {"a-b": "v"}}),
             ("field-environment", {"environment": {"1a": "v"}}),
             ("field-environment", {"environment": {"": "v"}}),
             ("field-environment", {"environment": {"a\nvolumes": "v"}}),
-            ("field-environment", {"environment": {"k": "${IMAGE}"}}),
-            ("field-environment", {"environment": {"k": "$$"}}),
-            ("field-environment", {"environment": {"k": "a\nb"}}),
-            ("field-environment", {"environment": {"k": "a\x00b"}}),
-            ("field-environment", {"environment": {"k": "é"}}),
-            ("field-environment", {"environment": {"k": "x" * 501}}),
-            ("field-environment", {"environment": {"k": None}}),
-            ("field-environment", {"environment": {"k": 1.5}}),
-            ("field-environment", {"environment": {"k": -1}}),
-            ("field-environment", {"environment": {"k": 2**40}}),
-            ("field-environment", {"environment": {"k": ["a"]}}),
-            ("field-environment", {"environment": {"k": {"volumes": ["/:/host"]}}}),
-            ("field-environment", {"environment": {"k": {}}}),
-            ("field-environment", {"environment": {"k": {**secret, "extra": 1}}}),
-            ("field-environment", {"environment": {"k": {"secret": "ghost_db"}}}),
-            ("field-environment", {"environment": {"k": {"secret": "OTHER_KEY"}}}),
-            ("field-environment", {"environment": {"k": {"secret": "GHOST_" + "A" * 57}}}),
-            ("field-environment", {"environment": {"k": {"secret": 1}}}),
-            ("field-environment", {"environment": {"k": {"secret": "GHOST_X:-/etc/shadow"}}}),
+            ("field-environment", {"environment": {"url": "${IMAGE}"}}),
+            ("field-environment", {"environment": {"url": "$$"}}),
+            ("field-environment", {"environment": {"url": "a\nb"}}),
+            ("field-environment", {"environment": {"url": "a\x00b"}}),
+            ("field-environment", {"environment": {"url": "é"}}),
+            ("field-environment", {"environment": {"url": "x" * 501}}),
+            ("field-environment", {"environment": {"url": None}}),
+            ("field-environment", {"environment": {"url": 1.5}}),
+            ("field-environment", {"environment": {"url": -1}}),
+            ("field-environment", {"environment": {"url": 2**40}}),
+            ("field-environment", {"environment": {"url": ["a"]}}),
+            ("field-environment", {"environment": {"url": {"volumes": ["/:/host"]}}}),
+            ("field-environment", {"environment": {"url": {}}}),
+            ("field-environment", {"environment": {"url": {**secret, "extra": 1}}}),
+            ("field-environment", {"environment": {"url": {"secret": "ghost_db"}}}),
+            ("field-environment", {"environment": {"url": {"secret": "OTHER_KEY"}}}),
+            ("field-environment", {"environment": {"url": {"secret": "GHOST_" + "A" * 57}}}),
+            ("field-environment", {"environment": {"url": {"secret": 1}}}),
+            ("field-environment", {"environment": {"url": {"secret": "GHOST_X:-/etc/shadow"}}}),
         ]
         for reason, change in cases:
             with self.subTest(reason=reason, change=str(change)[:60]):
@@ -1298,7 +1342,7 @@ class StackTests(EntryTestCase):
         # secrets file lacks, and a uid another slug already holds, are both the judge's.
         broken = {
             "a secret nobody supplies": (
-                {"environment": {"x": {"secret": "GHOST_NOT_IN_THE_SECRETS_FILE"}}},
+                {"environment": {"url": {"secret": "GHOST_NOT_IN_THE_SECRETS_FILE"}}},
                 "secrets file has no key GHOST_NOT_IN_THE_SECRETS_FILE",
             ),
         }
@@ -1672,7 +1716,7 @@ class RestackTests(EntryTestCase):
         # judge's refusal for this environment; the old file must survive it byte for byte.
         before = self.compose.read_bytes()
         code, out, err = self.restack(
-            environment={"x": {"secret": "GHOST_NOT_IN_THE_SECRETS_FILE"}}
+            environment={"url": {"secret": "GHOST_NOT_IN_THE_SECRETS_FILE"}}
         )
         self.assertEqual((code, out), (entry.EXIT_REFUSED, ""))
         self.assertTrue(err.startswith("refused: judge-refused\n"), err)
@@ -1904,6 +1948,87 @@ class RealRunnerTests(unittest.TestCase):
         with self.assertRaises(entry.FailedError) as caught:
             entry.run_command(["/nonexistent/example"], None)
         self.assertEqual(caught.exception.step, "program-missing")
+
+
+class PlatformContractTests(EntryTestCase):
+    """`stack` builds from what the platform's renderer produces, and cannot drift from it.
+
+    The role may not import render-core (ANS-12), so its contract file is vendored beside these
+    tests, byte for byte, and the program's own copies are held equal to it here. A change to
+    either side that the other lacks fails these tests.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("secrets")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def document(self) -> object:
+        loaded: object = json.loads(self.compose.read_text())
+        return loaded
+
+    def assert_nothing_written(self) -> None:
+        self.assertFalse((self.host.opt / SLUG).exists())
+
+    def test_the_names_a_stack_accepts_are_the_names_the_platform_produces(self) -> None:
+        # Guard: ENVIRONMENT_NAMES, in both directions: a name added or dropped on one side fails.
+        self.assertEqual(sorted(entry.ENVIRONMENT_NAMES), contract_names())
+        self.assertEqual(contract_names(), sorted(set(contract_names())))
+
+    def test_every_name_the_platform_produces_is_accepted_and_written(self) -> None:
+        names = contract_names()
+        values = {name: "v" for name in names[: entry.MAX_ENVIRONMENT]}
+        self.assertEqual(
+            self.host.stack(**stack_parameters(environment=values))[0], entry.EXIT_DONE
+        )
+        written = jmap(self.document(), "services", "ghost-a", "environment")
+        self.assertEqual(sorted(written), sorted(values))
+
+    def test_a_name_the_platform_never_produces_is_refused_and_nothing_is_written(self) -> None:
+        # Guard: the membership check. Each name is well formed, so only the set refuses it.
+        for name in ("NODE_OPTIONS", "LD_PRELOAD", "url2", "Url", "database__connection__host2"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(entry.ENV_KEY_PATTERN.match(name))
+                self.assertNotIn(name, contract_names())
+                environment = {"url": "https://blog.example.invalid", name: "v"}
+                self.assert_refused(
+                    self.host.stack(**stack_parameters(environment=environment)),
+                    "field-environment",
+                )
+                self.assert_nothing_written()
+
+    def test_a_refused_name_is_never_repeated_in_the_refusal(self) -> None:
+        code, out, err = self.host.stack(**stack_parameters(environment={"NODE_OPTIONS": "v"}))
+        self.assertEqual((code, out, err), (entry.EXIT_REFUSED, "", "refused: field-environment\n"))
+
+    def test_the_size_caps_are_the_caps_the_platform_states(self) -> None:
+        # Guard: SIZES, in both directions: the same tiers, and in each the same four numbers.
+        caps = contract_caps()
+        self.assertEqual(sorted(entry.SIZES), sorted(caps))
+        for tier, mine in entry.SIZES.items():
+            with self.subTest(tier=tier):
+                theirs = caps[tier]
+                self.assertEqual(
+                    {
+                        "cpus": mine.cpus,
+                        "cpuShares": mine.cpu_shares,
+                        "pidsLimit": mine.pids_limit,
+                        "nofile": mine.nofile,
+                    },
+                    theirs,
+                )
+
+    def test_the_stack_written_for_a_size_carries_that_sizes_platform_caps(self) -> None:
+        caps = contract_caps()
+        self.assertEqual(self.host.stack(**stack_parameters(size="large"))[0], entry.EXIT_DONE)
+        service = jmap(self.document(), "services", "ghost-a")
+        theirs = caps["large"]
+        self.assertEqual(service["cpus"], theirs["cpus"])
+        self.assertEqual(service["cpu_shares"], theirs["cpuShares"])
+        self.assertEqual(service["pids_limit"], theirs["pidsLimit"])
+        self.assertEqual(
+            service["ulimits"], {"nofile": {"soft": theirs["nofile"], "hard": theirs["nofile"]}}
+        )
 
 
 class RoleContractTests(unittest.TestCase):
