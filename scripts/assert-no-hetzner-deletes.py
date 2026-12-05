@@ -35,11 +35,7 @@ PROTECTED_TYPES = {
     # deliberately NOT protected: removing a record must stay an ordinary
     # apply, the same reasoning as the egress route below.
     "hcloud:index/zone:Zone",
-    # The release-records bucket. Deleting or replacing
-    # it drops every signed release record the ring controller reads, and a
-    # versioning resource that is destroyed suspends versioning, so an overwritten
-    # record would no longer keep its history. `forceDestroy` is false, which
-    # protects a bucket that holds objects but not an empty one.
+    # See assert-no-hetzner-deletes.comments.md, block 2.
     "aws:s3/bucket:Bucket",
     "aws:s3/bucketVersioning:BucketVersioning",
 }

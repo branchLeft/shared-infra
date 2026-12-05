@@ -645,12 +645,7 @@ PRIVATE_KEY_MARK: Final = "PRIVATE KEY"
 
 
 def parse_slot_line(line: str) -> dict[str, str | bool] | None:
-    """A stack, an ed25519 public key (type, then base64), an optional comment, then the literal
-    word adopt if already run.
-
-    The comment is dropped; a comment that is exactly ``adopt`` is read as the flag. This refuses a
-    line that cannot be one at the prompt.
-    """
+    """See seed_host_inputs.comments.md, block 1."""
     words = line.split()
     if len(words) < 3 or words[1] != SLOT_KEY_TYPE or not SLOT_KEY_BLOB.fullmatch(words[2]):
         return None

@@ -29,11 +29,7 @@ const ESTATE_STACK = path.join(__dirname, '..', 'edge', 'stack');
 /** The files of the tenant stack that a person writes, so nothing renders them. */
 const HAND_WRITTEN = ['compose.yml', 'crowdsec/config.yaml.local'];
 
-/**
- * Every name the estate's registry serves or redirects. The tenant edge must never carry
- * one: its own names are data the repository does not hold. A tenant's name under
- * `sites.publicpress.co.uk` is not on this list, and is not meant to be.
- */
+/** See render.test.comments.md, block 1. */
 const ESTATE_HOSTNAMES: readonly string[] = [
   ...sites.flatMap((site) => site.hostnames),
   ...hostRedirects.flatMap((redirect) => [redirect.from, redirect.to]),

@@ -2,11 +2,7 @@ import { Host } from '@branchleft/hetzner-host';
 import * as pulumi from '@pulumi/pulumi';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-/**
- * `@branchleft/hetzner-host` is a `link:` dependency with its own copy of
- * `@pulumi/pulumi`, so this test is the one place that checks `Output` interop
- * across the two copies. The reasoning is in hetznerHost.test.md beside it.
- */
+/** See hetznerHost.test.comments.md, block 1. */
 
 type Created = { type: string; name: string };
 

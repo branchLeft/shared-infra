@@ -118,3 +118,14 @@ ansible/checks/delivery_select.md.
     Raises:
         SelectionError: the list is empty or malformed.
 ```
+
+## Block 11 (above `kept: list[str] = []`)
+
+```text
+Return the lines of a YAML settings file that are not blank and not full-line comments.
+
+None when the text cannot be shown to hold only plain settings: a block scalar, a line with
+an odd number of quote marks or a backslash in a double-quoted string, and a plain scalar's
+continuation after a blank or comment line may carry a ``#`` line or a blank line as content,
+so the comparison is refused.
+```

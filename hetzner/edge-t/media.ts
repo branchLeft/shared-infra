@@ -116,12 +116,7 @@ export function assertShards(shards: readonly MediaShard[]): void {
 const tab = (lines: readonly string[], depth = 1): string[] =>
   lines.map((line) => `${'\t'.repeat(depth)}${line}`);
 
-/**
- * The snippet every media address imports. Nothing here names an address or a folder:
- * the address comes from a site block the host holds, and the folders from the register's
- * map. A folder the map does not hold, a query string, a method other than GET and HEAD,
- * a dot segment and an active content type are each refused before the cache is asked.
- */
+/** See media.comments.md, block 1. */
 export function renderMediaSnippet(shards: readonly MediaShard[], posture: EdgePosture): string[] {
   assertShards(shards);
   const known =
@@ -216,13 +211,7 @@ function shardResponses(): string[] {
   ];
 }
 
-/**
- * The internal listeners. The cache's: every request to the cache passes it, so its
- * counter is the cache's request count. The shards': one block per shard, and a
- * catch-all that refuses a host no shard owns (without it Caddy answers an unmatched
- * host with an empty 200 the cache would keep). Each shard block is the only thing that
- * talks to its bucket, so its request counter is that bucket's upstream request rate.
- */
+/** See media.comments.md, block 2. */
 export function renderMediaInternalBlocks(shards: readonly MediaShard[]): Block[] {
   assertShards(shards);
   const blocks: Block[] = [

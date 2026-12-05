@@ -2,24 +2,12 @@ import * as pulumi from '@pulumi/pulumi';
 
 import fixed from './pullBootstrapFixed.json';
 
-/**
- * The first-boot user-data every platform host is created with. It runs once, so it only
- * makes the host reachable (`root` owner key, `deploy` CI key); `provision/` is re-runnable.
- * `PRIVATE_ONLY_BOOTCMD` is the one exception: its commands re-run on every boot.
- * The reasoning behind each block: hetzner-host/README.md, "Notes kept from the source".
- */
+/** See cloudInit.comments.md, block 1. */
 export interface CloudInitArgs {
   /** Becomes both the system hostname and the name used in
    * `/etc/branchleft/` paths, so it must match the Hetzner server name. */
   hostname: pulumi.Input<string>;
-  /** OpenSSH public key of the CI deploy keypair for this host. Public half
-   * only — the private half exists solely as a GitHub Actions secret and
-   * must never reach this repository. A distinct keypair per host keeps a
-   * compromised runner secret scoped to one machine.
-   *
-   * Required unless `enrolment` is set, and refused when it is: an enrolled
-   * host is deployed by the pull, so it has no `deploy` account (see
-   * `Enrolment`). */
+  /** See cloudInit.comments.md, block 2. */
   deployPublicKey?: pulumi.Input<string>;
   /**
    * Whether this host has no public interface. A plain boolean: the networking shape is
@@ -43,16 +31,7 @@ export interface PullBootstrapFile {
   sha256: string;
 }
 
-/**
- * The record `ansible/tools/pull_bootstrap.py` builds from `main` at publish
- * time. The package does not carry a copy of it: the stack passes the record
- * it was given with the package, and `assertPullBootstrap` refuses anything
- * that is not exactly the shape the tool writes. It cannot tell whether a pin
- * is a commit of `main`: only the tool can, because `generate` refuses unless
- * HEAD is the tip of a freshly fetched `main` and `verify` refuses a pin that
- * is not an ancestor of it. A record that did not come from the tool, or that
- * `verify` has not accepted, is not known to name reviewed code.
- */
+/** See cloudInit.comments.md, block 3. */
 export interface PullBootstrap {
   schema: 1;
   /** The pull program (`pull_trigger.py`). */
@@ -65,15 +44,7 @@ export interface PullBootstrap {
   config: string;
 }
 
-/**
- * What it takes to bring a new edge host under the pull at first boot.
- *
- * The host's root account gets two `authorized_keys` lines, each restricted to
- * one command of the pull program: one applies, one checks. Their private
- * halves are the owner's to generate and hold; only the public halves are
- * stack config. The lines do nothing until the pull program exists, because a
- * `command=` that names a missing path fails closed.
- */
+/** See cloudInit.comments.md, block 4. */
 export interface Enrolment {
   /** OpenSSH public key allowed to run `pull-trigger --mode apply`. */
   applyPublicKey: string;
@@ -83,36 +54,17 @@ export interface Enrolment {
   bootstrap: PullBootstrap;
 }
 
-/**
- * Options on the host-level deploy key: `restrict`, the whole-set deny, with nothing added
- * back. No forced command here, by design: this key reaches every stack on the host, and
- * per-stack keys (with a `command=`) are added after first boot by provision_deploy_slot.py.
- */
+/** See cloudInit.comments.md, block 5. */
 const AUTHORIZED_KEY_OPTIONS = 'restrict';
 
-/**
- * `deploy` gets no shell and no `docker` group (root-equivalent). Its one privileged action
- * is a root-owned wrapper named with **no wildcard**, since sudoers wildcards match spaces.
- * Argument validation is the wrapper's job.
- */
+/** See cloudInit.comments.md, block 6. */
 const DEPLOY_SUDOERS = 'deploy ALL=(root) NOPASSWD: /usr/local/sbin/branchleft-deploy';
 
-/**
- * OpenSSH public key, one line: type, base64 blob, optional comment. The type list is closed
- * rather than `[a-z0-9-]+` because the value is substituted into a `#cloud-config` document,
- * so the real check is whether it can end its line. Anchored with `^`/`$` without `m` (the
- * `\A`/`\z` equivalents): in JavaScript `$` matches only at the very end of the input, unlike
- * Python and Perl, whose `$` also accepts a newline just before the end. `[^\n\r]*` cannot
- * consume a newline, so a value ending in `\n` fails the match.
- */
+/** See cloudInit.comments.md, block 7. */
 const OPENSSH_PUBLIC_KEY =
   /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^\n\r]*)?$/;
 
-/**
- * Rejects anything that is not a single-line OpenSSH public key. A newline would append
- * arbitrary cloud-config to user-data, which is never re-applied, so this fails closed.
- * Throwing here fails the preview, before anything is created.
- */
+/** See cloudInit.comments.md, block 8. */
 export function assertDeployPublicKey(key: string): string {
   if (!OPENSSH_PUBLIC_KEY.test(key)) {
     throw new Error(
@@ -138,11 +90,7 @@ bootcmd:
   - [ sh, -c, "mkdir -p /etc/resolvconf/resolv.conf.d && { echo 'nameserver 185.12.64.1'; echo 'nameserver 185.12.64.2'; } > /etc/resolvconf/resolv.conf.d/head && resolvconf -u || true" ]
 `;
 
-// The pieces below are shared by the deploy-key document and the enrolment
-// document, so that neither can drift from the other. They are the text the
-// deploy-key document has always had, and `cloudInit.test.ts` holds that
-// document byte for byte against what `origin/main` rendered before this
-// change.
+// See cloudInit.comments.md, block 9.
 
 /**
  * The default entry comes first in `users`, always. Both documents carry it,
@@ -179,11 +127,7 @@ const HARDENING_ENTRY = `  # Duplicated by provision/00-harden-ssh.sh on purpose
 
 const BASE_PACKAGES = ['ca-certificates', 'curl', 'gnupg'] as const;
 
-/**
- * Packages an enrolled host needs before the pull runs. `ansible/tools/test_pull_bootstrap.py`
- * holds this list equal to the two roles' lists. The engine is never here: the pinned,
- * hash-checked program installs it.
- */
+/** See cloudInit.comments.md, block 10. */
 export const ENROLMENT_PACKAGES = [
   'git',
   'gpg',
@@ -289,15 +233,7 @@ function packetByte(bytes: Buffer, at: number): number {
   return byte;
 }
 
-/**
- * The type of every packet in a block's data, read by walking each packet's own
- * header and length to the next, so that the whole of the data is accounted for
- * and a packet is never skipped over.
- *
- * Partial and indeterminate lengths belong to streamed data and not to a key, so
- * both are refused: with either, where the next packet starts could not be known
- * without trusting the data.
- */
+/** See cloudInit.comments.md, block 11. */
 function pgpPacketTags(bytes: Buffer): number[] {
   const tags: number[] = [];
   let at = 0;
@@ -347,11 +283,7 @@ function pgpPacketTags(bytes: Buffer): number[] {
   return tags;
 }
 
-/**
- * Refuses anything but an armoured OpenPGP **public** key block. The block lands in user-data,
- * so an allowlist of packets is checked: a secret key (tag 5 or 7) anywhere fails.
- * The walker is the only check; a maintained OpenPGP library is not a dependency.
- */
+/** See cloudInit.comments.md, block 12. */
 export function assertPgpPublicKeyBlock(block: string): string {
   const lines = block.endsWith('\n') ? block.slice(0, -1).split('\n') : block.split('\n');
   if (lines[0] !== PGP_BEGIN || lines[lines.length - 1] !== PGP_END) {
@@ -448,13 +380,7 @@ function assertConfig(config: unknown): string {
   return config;
 }
 
-/**
- * Refuses a bootstrap record that is not exactly what `pull_bootstrap.py` writes.
- *
- * Each file's address must name the pin recorded beside it and the file's own
- * path, so a record cannot fetch a different commit's file than the one whose
- * hash it holds.
- */
+/** See cloudInit.comments.md, block 13. */
 export function assertPullBootstrap(value: unknown): PullBootstrap {
   if (!isRecord(value)) {
     throw new Error('The bootstrap record must be an object.');
@@ -528,11 +454,7 @@ function authorizedLine(key: string, mode: 'apply' | 'check', layout: EnrolmentL
   return `restrict,command="${layout.wrapperPath} --mode ${mode}" ${key}`;
 }
 
-/**
- * The shell script that brings a host under the pull, and the last `runcmd` entry.
- * Each file is checked against its SHA-256 first; the pull program is placed last, so
- * until then the command-restricted keys run nothing. No step installs an unlocked engine.
- */
+/** See cloudInit.comments.md, block 14. */
 export function renderEnrolmentScript(
   bootstrap: PullBootstrap,
   layout: EnrolmentLayout = PRODUCTION_LAYOUT
@@ -652,13 +574,7 @@ export function renderCloudInit(args: CloudInitArgs): pulumi.Output<string> {
       'deployPublicKey is required unless the host has an enrolment: without either it has no automated way in.'
     );
   }
-  // Checked twice, and the eager half is the one that behaves well. In
-  // practice this value is a plain string from stack config, and validating it
-  // here throws from the constructor — the program stops with the message
-  // above and nothing is created. Inside an `apply` the same throw surfaces
-  // during resource serialization instead, which Pulumi reports as an
-  // unhandled rejection attached to a different property's name. The apply is
-  // kept for the case where a caller genuinely passes an `Output`.
+  // See cloudInit.comments.md, block 15.
   if (typeof args.deployPublicKey === 'string') {
     assertDeployPublicKey(args.deployPublicKey);
   }

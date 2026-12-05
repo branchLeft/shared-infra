@@ -573,12 +573,7 @@ export interface SweepResult {
   failed: string[];
 }
 
-/**
- * Remove the containers a dead run left behind. A run killed by SIGKILL never removes a
- * container it created and did not start, so the leftover is found by its prefix and
- * by its pid: a container whose pid is still alive belongs to another run and is left
- * alone. Never throws; what it could not remove is returned, not hidden.
- */
+/** See dockerHarness.comments.md, block 1. */
 export async function sweepStaleContainers(
   ctx: DockerContext = {},
   deadlineMs = CONTAINER_LIMITS.removeMs

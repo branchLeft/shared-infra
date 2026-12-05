@@ -3,12 +3,7 @@ import { blackboxTargets } from '../monitoring/render';
 import { STATUS_TEST_COMPONENT, type StatusComponent } from '../monitoring/statusIncidents';
 import { type Postmortem, renderAnnouncements } from './postmortems';
 
-/**
- * Renders the Gatus config of the status page on ops1 from the hostname
- * registry in `sites.ts` and the probe-to-incident rule in
- * `../monitoring/statusIncidents.ts`. Pure string building, kept in step with
- * the committed output by `render.test.ts`. See render.md for the rest.
- */
+/** See render.comments.md, block 1. */
 
 const GENERATED_BANNER = [
   '# Generated from sites.ts and hetzner/status/render.ts.',
@@ -25,12 +20,7 @@ export const TEST_TARGET_SERVICE = 'status-test-target';
 export const PROBE_INTERVAL = '60s';
 export const PROBE_TIMEOUT = '10s';
 
-/**
- * A probe that cannot connect (DNS failure, refused connection, timeout) has the
- * status 0 in Gatus, which `[STATUS] < 300` alone would read as a pass. So the
- * connection is a condition of its own: for HTTP, `[CONNECTED]` is true only
- * when a status code above 0 came back.
- */
+/** See render.comments.md, block 2. */
 export const CONNECTED_CONDITION = '[CONNECTED] == true';
 
 /** The blackbox `http_2xx` module's status rule: any final status below 300. */

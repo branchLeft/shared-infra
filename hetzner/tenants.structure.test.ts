@@ -5,14 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { EXPECTED_HOST_COUNT, type ReasonCode, scanTenantsSource } from './tenants.structure.scan';
 
-/**
- * The gate covers the resources the program declares. A provider resource
- * added outside the Host, and not wired to the verified value, would register
- * under a wrong-project token. This test reads the source and fails on any
- * provider resource declared directly, so the gap is a red test, not a review
- * finding. The three declared directly (network, subnet, route) are gated in
- * their own inputs.
- */
+/** See tenants.structure.test.comments.md, block 1. */
 
 const source = readFileSync(join(__dirname, 'tenants.ts'), 'utf8');
 

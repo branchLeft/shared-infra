@@ -27,12 +27,7 @@ const DETECT_ONLY: EdgePosture = {
 
 const registryEntry = sites.find((entry) => entry.name === 'sweego-webhook');
 
-/**
- * The registry entry with the two values the owner has not named filled in by
- * a stand-in. The stand-in upstream is `ops1`, not the real `edge1`, because
- * the renderer refuses `edge1` on every port but the pager's; that refusal is
- * asserted below rather than worked around.
- */
+/** See webhookRoute.test.comments.md, block 1. */
 const named = (overrides: Partial<EdgeSite> = {}): EdgeSite => ({
   ...(registryEntry as EdgeSite),
   hostnames: ['hooks.invalid'],

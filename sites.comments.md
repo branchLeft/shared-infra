@@ -118,3 +118,23 @@ text is in hetzner/edge/sharedTenantFiles.ts. It is not a wildcard: a
 tenant's own hostname does not inherit these files, and each tenant that
 needs one is its own deliberate entry.
 ```
+
+## Block 11 (above `requestBodyMaxSize: '1MiB',`)
+
+```text
+Not derived from a tenant stack -- this site has none. An SSR marketing
+site whose only request bodies are contact-form posts; 1MiB is orders of
+magnitude above anything legitimate and replaces no ceiling at all,
+which is what this site had. Raise it deliberately if a real upload
+surface is ever added here.
+```
+
+## Block 12 (above `cloudRunService: 'ghost-tenant-blog',`)
+
+```text
+Vestigial: the GCP edge this named a Cloud Run service for is gone —
+edge.ts was deleted once the GCP estate it described was destroyed —
+and nothing reads `cloudRunService` any more. Left in place rather
+than stripped as a side effect of that deletion; pruning it is its
+own pass.
+```

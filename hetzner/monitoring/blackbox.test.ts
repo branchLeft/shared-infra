@@ -2,14 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-/**
- * `blackbox.yml` is hand-written, so nothing here compares it to a renderer.
- * These assert what the mail modules must *do*, because every other gate is
- * blind to it: `blackbox_exporter --config.check` validates syntax only,
- * promtool feeds synthetic `probe_success` values, and the render tests
- * assert a module's name rather than its behaviour. Loosening the banner
- * regex to `.*` passed all of them.
- */
+/** See blackbox.test.comments.md, block 1. */
 const CONFIG = readFileSync(join(__dirname, 'stack', 'blackbox', 'blackbox.yml'), 'utf8');
 
 /** The module's own block, so an assertion cannot pass on a sibling's line. */
@@ -29,14 +22,7 @@ function expectPatterns(block: string): string[] {
 }
 
 describe('the mail probe modules', () => {
-  /**
-   * The outage this job exists to catch presented as a completed TCP
-   * handshake followed by EOF with no banner -- a bare connect check reports
-   * success in that state. The greeting pattern is the whole difference, so
-   * it is asserted by behaviour rather than by string equality: a pattern
-   * changed to something permissive fails here even though the module name,
-   * the YAML syntax and every rendered file stay identical.
-   */
+  /** See blackbox.test.comments.md, block 2. */
   it('rejects the incident signature: a connection that yields no banner', () => {
     const greeting = new RegExp(expectPatterns(smtpBanner)[0]);
     expect(greeting.test('')).toBe(false);
@@ -58,11 +44,7 @@ describe('the mail probe modules', () => {
     expect(greeting.test('221 Bye')).toBe(false);
   });
 
-  /**
-   * Closing while the server's reply is still inbound makes the kernel answer
-   * it with an RST. Twice a minute on two mail ports, that is a steady stream
-   * of abnormally terminated sessions -- the shape a scan heuristic keys on.
-   */
+  /** See blackbox.test.comments.md, block 3. */
   it('reads the goodbye reply so the session closes without a reset', () => {
     const patterns = expectPatterns(smtpBanner);
     // Double quotes matter: YAML keeps a backslash literal inside single
@@ -74,11 +56,7 @@ describe('the mail probe modules', () => {
     expect(new RegExp(patterns[patterns.length - 1]).test('221 Bye')).toBe(true);
   });
 
-  /**
-   * The prober defaults to ip6. mx1 publishes an AAAA record the monitoring
-   * network cannot route to, so omitting this makes every probe fail on dial
-   * and the alert page permanently -- green in CI, broken in production.
-   */
+  /** See blackbox.test.comments.md, block 4. */
   it.each([
     ['smtp_banner', smtpBanner],
     ['tls_connect', tlsConnect],

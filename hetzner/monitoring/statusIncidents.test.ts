@@ -69,11 +69,7 @@ describe('the TEST component', () => {
   });
 });
 
-/**
- * Stands in for the probe runner: one result every INTERVAL seconds from T0.
- * Ticks in [failFrom, failUntil) fail; with no failure window the target is healthy.
- * No network is touched; the TEST component's URL is only named, never requested.
- */
+/** See statusIncidents.test.comments.md, block 1. */
 function driveTestComponent(ticks: number, failFrom?: number, failUntil?: number): ProbeResult[] {
   return Array.from({ length: ticks }, (_, i) => ({
     at: T0 + i * INTERVAL,

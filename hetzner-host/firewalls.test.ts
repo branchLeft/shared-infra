@@ -10,12 +10,7 @@ import {
   sshRestrictedRules,
 } from './firewalls';
 
-/**
- * The control: SSH to a host that serves the web is accepted from one address
- * only. `sshFromOneAddressViolations` is the checking function, and the
- * "teeth" cases feed it a widened rule set and require a violation, so the red
- * is visible in CI without anyone editing the mechanism by hand.
- */
+/** See firewalls.test.comments.md, block 1. */
 
 const EDGE1_PUBLIC = '203.0.113.10';
 
@@ -148,12 +143,7 @@ describe('sshFromOneAddressViolations (teeth)', () => {
   });
 });
 
-/**
- * The control for a host that must publish nothing: no public interface, no primary IP of
- * its own, and inbound SSH and ICMP only. `privateOnlyViolations` is the checking
- * function; each "teeth" case widens one input and requires a named violation, and each
- * is followed by the restored input passing, so red then green is in CI.
- */
+/** See firewalls.test.comments.md, block 2. */
 describe('privateOnlyViolations', () => {
   const OFF = [{ ipv4Enabled: false, ipv6Enabled: false }];
 

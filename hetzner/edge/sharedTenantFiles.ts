@@ -1,13 +1,4 @@
-/**
- * Fixed text files the edge answers on the shared tenant domain, keyed by the
- * `name` of their `StaticSite` in `sites.ts`. Why these files, and what each is
- * read by: `sites.md` section "Shared tenant domain files".
- *
- * Every wording below is an ALL_CAPS placeholder until the owner supplies the prose.
- * The contact is not prose: it is the abuse role mailbox the mail setup provisions,
- * defined here as a plain constant because this file is its only user, so it has one
- * home. `sharedTenantFiles.test.ts` pins its value and its domain.
- */
+/** See sharedTenantFiles.comments.md, block 1. */
 
 export interface StaticTextFile {
   /** Literal request path, starting with `/`. */

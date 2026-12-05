@@ -2,11 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { type Created, installTenantsMocks, ofType, settle, TYPES } from './tenants.fixtures';
 
-/**
- * The tenants program with `micros1Enabled` on: micros1, the storage gateway's host, as a
- * private-only server on the tenants network, with no volume. A separate file from
- * `tenants.test.ts` because the program reads its config once, at import.
- */
+/** See tenants.micros1.test.comments.md, block 1. */
 
 let created: Created[] = [];
 let plan: typeof import('@branchleft/hetzner-host');

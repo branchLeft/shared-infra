@@ -92,12 +92,7 @@ function policyDocument(statements: readonly PolicyStatement[]): string {
 const endpointFor = (region: string): string =>
   `https://s3.${region.toLowerCase()}.io.cloud.ovh.net`;
 
-/**
- * Runs both guards, then registers users, S3 credentials, user policies and
- * buckets from the stack config. Nothing is registered until every guard has
- * passed, and every resource carries the allowed project id explicitly so none
- * of them falls back to the environment variable.
- */
+/** See stack.comments.md, block 1. */
 export function buildStack(
   rawSettings: Settings,
   env: Readonly<Record<string, string | undefined>>
