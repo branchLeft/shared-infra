@@ -32,6 +32,13 @@ argument_specs:
           or Nextcloud profile. The two profiles share the paths, the unit, the stamps and every
           action; only the stack directory and the lists of files and directories differ.
         default: estate
+      edge_stack_enabled:
+        type: bool
+        description: >-
+          The owner's switch for the whole role. true (the default) applies it as before. false
+          skips every task of the role on this host, so nothing about the stack is planned, read or
+          changed. edge-t's owner_vars file holds it false until the owner turns it on.
+        default: true
       edge_stack_first_image:
         type: str
         description: >-
