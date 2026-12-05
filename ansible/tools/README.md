@@ -489,6 +489,20 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   any word outside `ENTRY_REASON_WORDS`, which a test holds equal to the entry program's own words.
   Never a slug or a line's text.
 
+**Fourth batch: the health collector's journal (a new check name and two listed units).**
+
+- `journal-health` (ops1) is the `journalctl -u branchleft-health-collect.service -n 200` read, like
+  the other journal checks, and prints the usual `journal_health_*` counts and first and last entry
+  times. From the collector's own `health: run done: recorded=N unknown=N left_out=N failed=N` lines
+  (one per run, once a minute when its timer runs) it also prints `journal_health_runs`,
+  `journal_health_last_run` (UTC) and the four counts of the last run as
+  `journal_health_last_recorded`, `_unknown`, `_left_out` and `_failed`; and
+  `journal_health_tenants_recorded`, the count of the per-tenant `recorded` lines. No tenant slug,
+  address, version or reading is read out. A run line must be exactly the collector's, so a line that
+  carries anything more is not a run. `branchleft-health-collect.service` and `.timer` join `UNITS`, so
+  `units` and `unit-status` show whether the timer is active and the service's last result. The
+  collector reports what it wrote; this look does not read the database.
+
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
 look account can run nothing else as root, and the program accepts one check name and nothing else
 (`parse_request`). The workflow's menus are a convenience in front of that, not the control.

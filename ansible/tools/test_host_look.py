@@ -2733,5 +2733,103 @@ class BatchTwoTests(unittest.TestCase):
         self.assertEqual(_fields("delivery")["demo_content_media_files"], "10")
 
 
+COLLECTOR_UNIT = "branchleft-health-collect.service"
+COLLECTOR_MESSAGES = (
+    f"health: {TENANT}: recorded healthy",
+    f"health: acme-{LOGIN}: left out: unknown-tenant",
+    "health: run done: recorded=3 unknown=1 left_out=0 failed=0",
+    f"health: {LOGIN}-site: recorded unknown",
+    "health: run done: recorded=4 unknown=0 left_out=2 failed=1",
+)
+
+
+def _collector_runner(messages: Sequence[str]) -> look.Runner:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        return 0, _journal_text("branchleft-health-collect", messages)
+
+    return runner
+
+
+class JournalHealthTests(unittest.TestCase):
+    """journal-health: the collector's own journal, by the allowed `journalctl -u UNIT -n N`."""
+
+    def test_the_check_is_one_bounded_journal_read_of_the_collectors_unit(self) -> None:
+        self.assertEqual(look.CHECKS["journal-health"], (look._journal_unit(COLLECTOR_UNIT, 200),))
+        argv = look.CHECKS["journal-health"][0].argv  # type: ignore[union-attr]
+        self.assertEqual(argv[0], look.JOURNALCTL)
+        self.assertEqual(argv[1:4], ("-u", COLLECTOR_UNIT, "-n"))
+        self.assertLessEqual(int(argv[4]), look.JOURNAL_MAX_LINES)
+        look.validate_table()
+
+    def test_the_unit_and_its_timer_are_on_the_list_of_units_a_look_may_name(self) -> None:
+        self.assertIn(COLLECTOR_UNIT, look.UNITS)
+        self.assertIn("branchleft-health-collect.timer", look.UNITS)
+        got = _fields("unit-status")
+        self.assertIn("unit_branchleft_health_collect_timer_active", got)
+        self.assertIn("unit_branchleft_health_collect_service_load", got)
+
+    def test_without_the_unit_on_the_list_the_journal_read_is_refused(self) -> None:
+        shorter = tuple(unit for unit in look.UNITS if unit != COLLECTOR_UNIT)
+        with (
+            mock.patch.object(look, "UNITS", shorter),
+            self.assertRaises(look.NotReadOnly),
+        ):
+            look.assert_read_only(look._journal_unit(COLLECTOR_UNIT, 200))
+        look.assert_read_only(look._journal_unit(COLLECTOR_UNIT, 200))
+
+    def test_the_last_run_gives_its_time_and_four_counts(self) -> None:
+        got = _fields("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
+        self.assertEqual(got["journal_health_runs"], "2")
+        self.assertEqual(got["journal_health_last_run"], "2026-12-02T10:04:00Z")
+        self.assertEqual(got["journal_health_last_recorded"], "4")
+        self.assertEqual(got["journal_health_last_unknown"], "0")
+        self.assertEqual(got["journal_health_last_left_out"], "2")
+        self.assertEqual(got["journal_health_last_failed"], "1")
+        self.assertEqual(got["journal_health_entries"], "5")
+
+    def test_a_tenant_line_is_counted_and_its_name_never_printed(self) -> None:
+        text = _look("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
+        got = dict(allowed_lines("journal-health", text))
+        self.assertEqual(got["journal_health_tenants_recorded"], "2")
+        for plant in (TENANT, LOGIN, "acme", "unknown-tenant", "healthy"):
+            self.assertNotIn(plant, text)
+
+    def test_no_run_line_is_zero_runs_and_no_last_run_field(self) -> None:
+        got = _fields("journal-health", runner=_collector_runner(("started", "stopped")))
+        self.assertEqual(got["journal_health_runs"], "0")
+        self.assertNotIn("journal_health_last_run", got)
+
+    def test_a_run_line_that_is_not_exactly_the_collectors_is_not_a_run(self) -> None:
+        odd = (
+            f"health: run done: recorded={TENANT} unknown=0 left_out=0 failed=0",
+            "health: run done: recorded=1 unknown=0 left_out=0 failed=0 extra",
+            f"health: run done: recorded=1 unknown=0 left_out=0 failed=0 {SECRET_PATH}",
+            "run done: recorded=999999999 unknown=0 left_out=0 failed=0",
+        )
+        got = _fields("journal-health", runner=_collector_runner(odd))
+        self.assertEqual(got["journal_health_runs"], "0")
+
+    def test_a_journal_that_fails_is_an_exit_code_and_no_run_field(self) -> None:
+        got = _fields(
+            "journal-health", runner=lambda argv, timeout: (1, f"No journal for {TENANT} {IP}\n")
+        )
+        self.assertEqual(got["journal_health_exit"], "1")
+        self.assertEqual(got["journal_health_runs"], "0")
+        self.assertNotIn("journal_health_last_run", got)
+
+    def test_a_formatter_that_prints_a_line_is_stopped_by_the_schema(self) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for line in results[0].lines:
+                out.put("journal_health_last_recorded", line)
+                out.put("journal_health_last_run", line)
+                out.put("journal_health_line", line)
+
+        with mock.patch.dict(look.FORMATTERS, {"journal-health": leaky}):
+            text = _look("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
+        for plant in (TENANT, LOGIN, "recorded healthy"):
+            self.assertNotIn(plant, text)
+        self.assertIn("fields_rejected", text)
+
+
 if __name__ == "__main__":
     unittest.main()

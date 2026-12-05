@@ -50,6 +50,7 @@ on:
           - image-digests
           - journal-broker
           - journal-docker
+          - journal-health
           - journal-ring
           - journal-ssh
           - listeners

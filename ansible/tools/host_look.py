@@ -75,6 +75,10 @@ UNITS: Final[tuple[str, ...]] = (
     "node-exporter.service",
     "ring-controller.service",
     "ring-controller.timer",
+    # ops1: the portal's health collector, which a timer runs once a minute and which writes
+    # one journal line per tenant and one per run.
+    "branchleft-health-collect.service",
+    "branchleft-health-collect.timer",
     "provisioning-controller.service",
     "provisioning-controller.timer",
     "provisioning-controller.path",
@@ -577,6 +581,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "journal-docker": (_journal_unit("docker.service", 200),),
     "journal-ssh": (_journal_unit("ssh.service", 200),),
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
+    "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
     # The provisioning controller's first pass, as each host shows it: on ops1 the controller's own
     # unit and its relay; on app-t1 and db-t1 the two entry points' lines and sshd's. Bounded; a
@@ -981,6 +986,17 @@ def _journal_schema(prefix: str, *, ssh: bool = False) -> dict[str, re.Pattern[s
     return keys
 
 
+_HEALTH_RUN_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "journal_health_runs": _INT,
+    "journal_health_last_run": _TS,
+    "journal_health_last_recorded": _INT,
+    "journal_health_last_unknown": _INT,
+    "journal_health_last_left_out": _INT,
+    "journal_health_last_failed": _INT,
+    "journal_health_tenants_recorded": _INT,
+}
+
+
 def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
     return {
         f"{prefix}_state": _enum(*DIR_STATE),
@@ -1237,6 +1253,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "journal-docker": _schema(_journal_schema("journal_docker")),
     "journal-ssh": _schema(_journal_schema("journal_ssh", ssh=True)),
     "journal-broker": _schema(_journal_schema("journal_broker")),
+    "journal-health": _schema(_journal_schema("journal_health"), _HEALTH_RUN_SCHEMA),
     "journal-ring": _schema(_journal_schema("journal_ring")),
     "controller-pass": _schema(
         _journal_schema("journal_controller"),
@@ -2190,6 +2207,36 @@ def _journal_formatter(prefix: str, *, ssh: bool = False) -> Formatter:
     return fmt
 
 
+_HEALTH_RUN: Final = re.compile(
+    r"health: run done: recorded=(\d{1,6}) unknown=(\d{1,6}) left_out=(\d{1,6}) "
+    r"failed=(\d{1,6})\Z"
+)
+_HEALTH_TENANT: Final = re.compile(r"health: [a-z0-9][a-z0-9-]{0,62}: recorded \w+\Z")
+
+
+def fmt_journal_health(out: Out, results: Sequence[Raw]) -> None:
+    """The collector's journal as the usual counts, and from its own `run done` lines: how many
+    runs, the last run's time and its four counts. The lines that name a tenant are only counted;
+    no slug, address or version is read out."""
+    raw = results[0]
+    _journal(out, "journal_health", raw)
+    entries = _journal_entries(raw)
+    runs = [(moment, match) for moment, text in entries if (match := _HEALTH_RUN.search(text))]
+    out.put("journal_health_runs", len(runs))
+    out.put(
+        "journal_health_tenants_recorded",
+        sum(1 for _, text in entries if _HEALTH_TENANT.search(text)),
+    )
+    if not runs:
+        return
+    moment, match = runs[-1]
+    out.put("journal_health_last_run", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    for name, value in zip(
+        ("recorded", "unknown", "left_out", "failed"), match.groups(), strict=True
+    ):
+        out.put(f"journal_health_last_{name}", value)
+
+
 def _controller_records(raw: Raw) -> list[dict[str, object]]:
     records: list[dict[str, object]] = []
     for _, text in _journal_entries(raw):
@@ -2592,6 +2639,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-docker": _journal_formatter("journal_docker"),
     "journal-ssh": _journal_formatter("journal_ssh", ssh=True),
     "journal-broker": _journal_formatter("journal_broker"),
+    "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
     "controller-pass": fmt_controller_pass,
 }
