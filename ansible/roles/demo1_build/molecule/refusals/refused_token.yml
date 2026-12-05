@@ -1,6 +1,7 @@
 ---
 # One case of the DNS token file check, imported by converge.yml. The role refuses a
-# token file that is a link, a directory, not root's, open to group or others, or empty,
+# token file that is a link, a directory, not root's, in a group other than root or 65532, open to
+# others or with an execute bit, or empty,
 # and names the path, never a value. The play runs the site step alone, with the
 # wildcard base set, against the file the case plants at the token path.
 #
@@ -78,7 +79,7 @@
             content: "{{ '' if converge_case.plant == 'empty' else converge_token_value }}"
             dest: '{{ converge_token }}'
             owner: '{{ converge_case.owner | default("root") }}'
-            group: root
+            group: '{{ converge_case.group | default("root") }}'
             mode: '{{ converge_case.mode | default("0600") }}'
           changed_when: false
           no_log: true
