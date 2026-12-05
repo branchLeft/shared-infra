@@ -116,13 +116,15 @@ class EgressNatSingleGateway(unittest.TestCase):
         self,
     ) -> None:
         # The switch and the journal retention are the gateway's; the tooling class is internal
-        # (only edge1 names gateway) and the edge stack's profile is the tenant's.
+        # (only edge1 names gateway) and the edge stack's profile is the tenant's. The generated
+        # secrets file opt-in (edge_stack_generate_env) is edge-t's alone: edge1 leaves it unset.
         self.assertEqual(
             HOST_PLAY_VARS["edget"],
             {
                 SWITCH: True,
                 CLASS_KEY: "internal",
                 "edge_stack_profile": "tenant",
+                "edge_stack_generate_env": True,
                 "host_baseline_journal_retention_days": 30,
             },
         )
