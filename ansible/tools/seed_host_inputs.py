@@ -264,8 +264,8 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "broker_deploy_owner_due_diligence_email": (Source(TYPED, ""),),
     # ops1's public key for demo1's export route: one ssh-ed25519 line, typed once with --set.
     "export_bundler_controller_key": (Source(KEYLINE, ""),),
-    # The ledger writer key: one hidden line, the access key id and the secret key separated by a space,
-    # typed once with --set from the Proton Pass entry (the role writes it as the two-line file).
+    # The ledger writer key: one hidden line, the access key id and the secret key split by a space.
+    # Typed once with --set; the role writes it as the two-line file.
     "ring_controller_host_ledger_writer_key": (Source(TYPED, ""),),
 }
 

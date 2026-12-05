@@ -224,7 +224,7 @@ class TableTests(unittest.TestCase):
             self.assertEqual(len(keys), len(set(keys)), host)
 
     def test_the_ledger_writer_key_is_typed_once_with_set_and_never_filled(self) -> None:
-        """The control: a key the fill asks for, or a source that is not one hidden line, goes red here."""
+        """The control: a key the fill asks for, or a non-hidden source, goes red."""
         key = "ring_controller_host_ledger_writer_key"
         self.assertIn(key, tool.HOSTS["ops1"])
         self.assertIn(key, tool.SET_ONLY)
