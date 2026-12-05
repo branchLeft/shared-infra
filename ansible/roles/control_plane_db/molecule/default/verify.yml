@@ -1976,8 +1976,10 @@
         verify_admin_file: /etc/branchleft/control-plane/provision/admin-url
         verify_provisioner_credential: /etc/branchleft/control-plane/provisioner-database-url
         verify_prospect_credential: /etc/branchleft/control-plane/prospect-database-url
+        verify_reader_credential: /etc/branchleft/control-plane/documents-reader-database-url
         verify_provisioner_staged: /etc/branchleft/control-plane/provision/provisioner-new-password
         verify_prospect_staged: /etc/branchleft/control-plane/provision/prospect-new-password
+        verify_reader_staged: /etc/branchleft/control-plane/provision/documents-reader-new-password
         verify_texts: "{{ control_plane_db_verify_calls | map(attribute='argv') | map('join', ' ') | list }}"
         verify_add_text: "{{ verify_texts | select('search', '--add-principals') | first }}"
         verify_migrate_text: "{{ verify_texts | select('search', '--migrate-only') | first }}"
@@ -2027,10 +2029,10 @@
             quiet: true
             fail_msg: The delivery did not add the principals once before the migration, or the administrator's URL was in a file or an argument.
 
-        - name: Assert the principals run was given the migrator's staged copy and the two new logins' staged passwords, each at the image user's mode
+        - name: Assert the principals run was given the migrator's staged copy and the three new logins' staged passwords, each at the image user's mode
           ansible.builtin.assert:
             that:
-              - verify_adds[0].mounts | length == 3
+              - verify_adds[0].mounts | length == 4
               - verify_adds[0].mounts['/etc/branchleft/control-plane/provision/migrator-url'].mode == '0640'
               - verify_adds[0].mounts['/etc/branchleft/control-plane/provision/migrator-url'].gid == 1000
               - verify_adds[0].mounts[verify_provisioner_staged].mode == '0640'
@@ -2038,12 +2040,15 @@
               - verify_adds[0].mounts[verify_provisioner_staged].uid == 0
               - verify_adds[0].mounts[verify_prospect_staged].mode == '0640'
               - verify_adds[0].mounts[verify_prospect_staged].gid == 1000
+              - verify_adds[0].mounts[verify_reader_staged].mode == '0640'
+              - verify_adds[0].mounts[verify_reader_staged].gid == 1000
               - "'PORTAL_PROVISIONER_PASSWORD_FILE=/provision/provisioner-new-password' in verify_adds[0].argv"
               - "'PORTAL_PROSPECT_PASSWORD_FILE=/provision/prospect-new-password' in verify_adds[0].argv"
+              - "'PORTAL_DOCUMENTS_READER_PASSWORD_FILE=/provision/documents-reader-new-password' in verify_adds[0].argv"
               - "'PORTAL_TENANT_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
               - "'PORTAL_OWNER_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
               - "'PORTAL_MIGRATOR_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
-              - control_plane_db_verify_pg.given == ['portal_prospect_login', 'portal_provisioner_login']
+              - control_plane_db_verify_pg.given == ['portal_documents_reader_login', 'portal_prospect_login', 'portal_provisioner_login']
             quiet: true
             fail_msg: The principals run was given a file it should not be, was not given a new login's password, or a staged file was at the wrong mode.
 
@@ -2053,8 +2058,10 @@
           loop:
             - '{{ verify_provisioner_credential }}'
             - '{{ verify_prospect_credential }}'
+            - '{{ verify_reader_credential }}'
             - '{{ verify_provisioner_staged }}'
             - '{{ verify_prospect_staged }}'
+            - '{{ verify_reader_staged }}'
           register: control_plane_db_verify_new_login_stats
 
         - name: Read the credentials kept for the new logins
@@ -2063,10 +2070,11 @@
           loop:
             - '{{ verify_provisioner_credential }}'
             - '{{ verify_prospect_credential }}'
+            - '{{ verify_reader_credential }}'
           register: control_plane_db_verify_new_login_reads
           no_log: true
 
-        - name: Assert each new login's credential is root-only and the staged passwords are gone
+        - name: Assert two credentials are root-only, the documents reader's is the image user's to read, and the staged passwords are gone
           ansible.builtin.assert:
             that:
               - control_plane_db_verify_new_login_stats.results[0].stat.exists
@@ -2075,31 +2083,41 @@
               - control_plane_db_verify_new_login_stats.results[1].stat.exists
               - control_plane_db_verify_new_login_stats.results[1].stat.mode == '0600'
               - control_plane_db_verify_new_login_stats.results[1].stat.pw_name == 'root'
-              - not control_plane_db_verify_new_login_stats.results[2].stat.exists
+              - control_plane_db_verify_new_login_stats.results[2].stat.exists
+              - control_plane_db_verify_new_login_stats.results[2].stat.mode == '0640'
+              - control_plane_db_verify_new_login_stats.results[2].stat.pw_name == 'root'
+              - control_plane_db_verify_new_login_stats.results[2].stat.gid == 1000
               - not control_plane_db_verify_new_login_stats.results[3].stat.exists
+              - not control_plane_db_verify_new_login_stats.results[4].stat.exists
+              - not control_plane_db_verify_new_login_stats.results[5].stat.exists
             quiet: true
-            fail_msg: A new login's credential is missing or not root-only, or a staged password was left on the disk.
+            fail_msg: A new login's credential is missing or at the wrong owner, group or mode, or a staged password was left on the disk.
 
         - name: Work out the credentials the program's given passwords make
           ansible.builtin.set_fact:
             control_plane_db_verify_credential_matches:
               - '{{ (control_plane_db_verify_new_login_reads.results[0].content | b64decode | trim) == verify_provisioner_url }}'
               - '{{ (control_plane_db_verify_new_login_reads.results[1].content | b64decode | trim) == verify_prospect_url }}'
+              - '{{ (control_plane_db_verify_new_login_reads.results[2].content | b64decode | trim) == verify_reader_url }}'
             control_plane_db_verify_given_lengths:
               - '{{ control_plane_db_verify_pg.given_passwords.portal_provisioner_login | length }}'
               - '{{ control_plane_db_verify_pg.given_passwords.portal_prospect_login | length }}'
+              - '{{ control_plane_db_verify_pg.given_passwords.portal_documents_reader_login | length }}'
           vars:
             verify_given: '{{ control_plane_db_verify_pg.given_passwords }}'
             verify_provisioner_url: 'postgres://portal_provisioner_login:{{ verify_given.portal_provisioner_login }}@db:5432/portal'
             verify_prospect_url: 'postgres://portal_prospect_login:{{ verify_given.portal_prospect_login }}@db:5432/portal'
+            verify_reader_url: 'postgres://portal_documents_reader_login:{{ verify_given.portal_documents_reader_login }}@db:5432/portal'
           no_log: true
 
         - name: Assert each credential holds the password the program was given, and the passwords are long and differ
           ansible.builtin.assert:
             that:
-              - control_plane_db_verify_credential_matches == [true, true]
+              - control_plane_db_verify_credential_matches == [true, true, true]
               - control_plane_db_verify_given_lengths | map('int') | min >= 24
               - control_plane_db_verify_pg.given_passwords.portal_provisioner_login != control_plane_db_verify_pg.given_passwords.portal_prospect_login
+              - control_plane_db_verify_pg.given_passwords.portal_documents_reader_login != control_plane_db_verify_pg.given_passwords.portal_prospect_login
+              - control_plane_db_verify_pg.given_passwords.portal_documents_reader_login != control_plane_db_verify_pg.given_passwords.portal_provisioner_login
             quiet: true
             fail_msg: >-
               A new login's credential does not hold the password the program was given
@@ -2149,6 +2167,7 @@
           loop:
             - '{{ verify_provisioner_credential }}'
             - '{{ verify_prospect_credential }}'
+            - '{{ verify_reader_credential }}'
           register: control_plane_db_verify_new_login_again
           no_log: true
 
@@ -2164,6 +2183,7 @@
               - "'_PASSWORD_FILE' not in (verify_adds[1].argv | join(' '))"
               - control_plane_db_verify_new_login_again.results[0].content == control_plane_db_verify_new_login_reads.results[0].content
               - control_plane_db_verify_new_login_again.results[1].content == control_plane_db_verify_new_login_reads.results[1].content
+              - control_plane_db_verify_new_login_again.results[2].content == control_plane_db_verify_new_login_reads.results[2].content
             quiet: true
             fail_msg: A database that lacked nothing was not left as it was, a login that existed was given a password, or its credential was made again.
           no_log: true

@@ -434,7 +434,7 @@ class DatabaseRulesTests(unittest.TestCase):
         self.assertIn("control_plane_db_hba_running.rc == 0", text)
         self.assertIn("REFUSED:", text)
 
-    def test_each_of_the_four_logins_is_looked_for_in_the_delivered_file(self) -> None:
+    def test_each_of_the_five_logins_is_looked_for_in_the_delivered_file(self) -> None:
         checks = [
             t for t in _tasks(ROLE / "tasks" / "_hba.yml") if "accepting rule" in str(t["name"])
         ]
@@ -447,6 +447,7 @@ class DatabaseRulesTests(unittest.TestCase):
                 "{{ control_plane_db_owner_login }}",
                 "{{ control_plane_db_provisioner_login }}",
                 "{{ control_plane_db_migrator_login }}",
+                "{{ control_plane_db_documents_reader_login }}",
             ],
         )
         constants = _vars()
@@ -1232,10 +1233,22 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual(task["loop"], "{{ control_plane_db_new_logins }}")
         self.assertEqual(task["no_log"], True)
         self.assertEqual(task["failed_when"], False)
-        # The credential is root-only, and the staged password is the image user's to read.
+        # The credential is root-only unless the login's entry names a group and mode, and the
+        # staged password is the image user's to read.
         self.assertEqual(
-            (module["owner"], module["group"], module["mode"]), ("root", "root", "0600")
+            (module["owner"], module["group"], module["mode"]),
+            (
+                "root",
+                '{{ item.credential_group | default("root") }}',
+                '{{ item.credential_mode | default("0600") }}',
+            ),
         )
+        logins = cast(list[dict[str, str]], _vars()["control_plane_db_new_logins"])
+        for entry in logins:
+            if "documents_reader" in entry["login"]:
+                continue
+            self.assertNotIn("credential_group", entry, entry["login"])
+            self.assertNotIn("credential_mode", entry, entry["login"])
         self.assertEqual(module["staged_mode"], "{{ control_plane_db_input_mode }}")
         self.assertEqual(module["staged_group"], "{{ control_plane_db_input_gid }}")
 
@@ -1248,6 +1261,26 @@ class PrincipalsTests(unittest.TestCase):
             self.assertNotIn(f"staged_name: {owner_placed}", variables)
         self.assertIn("staged_name: provisioner-new-password", variables)
         self.assertIn("staged_name: prospect-new-password", variables)
+        self.assertIn("staged_name: documents-reader-new-password", variables)
+
+    def test_the_documents_reader_credential_is_the_one_login_the_image_user_can_read_by_file(
+        self,
+    ) -> None:
+        logins = cast(list[dict[str, str]], _vars()["control_plane_db_new_logins"])
+        reader = [e for e in logins if "documents_reader" in e["login"]]
+        self.assertEqual(len(reader), 1)
+        entry = reader[0]
+        self.assertEqual(entry["login"], "{{ control_plane_db_documents_reader_login }}")
+        self.assertEqual(
+            entry["credential"], "{{ control_plane_db_config_dir }}/documents-reader-database-url"
+        )
+        self.assertEqual(entry["env"], "PORTAL_DOCUMENTS_READER_PASSWORD_FILE")
+        # The image user reads it through a compose secret, as it reads the console's file.
+        self.assertEqual(entry["credential_group"], "{{ control_plane_db_input_gid }}")
+        self.assertEqual(entry["credential_mode"], "{{ control_plane_db_input_mode }}")
+        self.assertEqual(
+            _vars()["control_plane_db_documents_reader_login"], "portal_documents_reader_login"
+        )
 
     def test_the_staged_passwords_are_taken_off_the_disk_on_every_way_out(self) -> None:
         deliver = _text("_deliver.yml")
