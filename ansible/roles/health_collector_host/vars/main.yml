@@ -16,8 +16,8 @@ health_collector_host_service_src: portal/host/branchleft-health-collect.service
 health_collector_host_timer_src: portal/host/branchleft-health-collect.timer
 health_collector_host_files:
   - path: portal/host/branchleft-health-collect.py
-    sha256: d6276214bdf621bec067de09749cb92ef07119b54cf82aee69ea590f18766bb4
+    sha256: c340b121d566360afb205d452f957503586840242ed7b6ef0ddb0f45600d624d
   - path: portal/host/branchleft-health-collect.service
-    sha256: 985c0c3385979e39fce2fafddf5e9967557affc1fbb0b371d1e8cfff0c2f49a9
+    sha256: 09f4ce690a806b4d8b0aeb80ca3008d811308b941b6d5b18c8bace43131b6e1d
   - path: portal/host/branchleft-health-collect.timer
     sha256: 828901c365ec43c4e4a51a5c5c54edf0dc20a217107cf85de82ca48bb6d21fe8

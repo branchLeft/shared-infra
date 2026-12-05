@@ -4,11 +4,10 @@
 # control plane role delivers; this role starts nothing of it. The program holds no credential:
 # it fetches each tenant's sidecar text and pipes it to the console container.
 #
-# The timer is held disabled and stopped. The service takes its tenants from an environment file,
-# and which tenants to read is the platform's own record to say (the portal database's tenant
-# placement, or the provisioning controller's register), never an input of this role: a tenant
-# list the owner kept by hand would be a per-tenant step. That discovery is not built, so the role
-# writes no environment file and starts nothing. Which host may apply the role is the owner's list
+# The timer is held disabled and stopped. The program reads its tenants from the portal's own
+# placement record, never from an input of this role: a tenant list the owner kept by hand would be a
+# per-tenant step. It needs one per-host fact, HEALTH_HOSTS in the environment file, which this role
+# does not write yet, so the service cannot start and the role starts nothing. Which host may apply the role is the owner's list
 # (checks/host_roles/ops1.yml); an in-role host test would be no control, because under the pull
 # inventory_hostname is localhost.
 
@@ -96,12 +95,12 @@
 - name: Load the units before the timer is handled
   ansible.builtin.meta: flush_handlers
 
-- name: Say that the collector is NOT running until tenant discovery exists
+- name: Say that the collector is NOT running until its host list is written
   ansible.builtin.debug:
     msg: >-
       Health collector NOT running: the program and the units are installed, no environment file
-      is written and the timer is held disabled and stopped, because the collector's tenant
-      discovery from the platform's own record is not built. This is a stated skip, not a pass.
+      (HEALTH_HOSTS) is written and the timer is held disabled and stopped. This is a stated skip,
+      not a pass.
 
 - name: Look at the installed timer
   ansible.builtin.stat:

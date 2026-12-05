@@ -60,7 +60,7 @@ class WiringTests(unittest.TestCase):
     def test_the_service_runs_the_installed_program(self) -> None:
         dest = cast("str", load(VARS)["health_collector_host_program_dest"])
         self.assertIn(
-            f"ExecStart={dest} $HEALTH_TENANTS", unit_lines("branchleft-health-collect.service")
+            f"ExecStart={dest}", unit_lines("branchleft-health-collect.service")
         )
 
     def test_the_two_units_are_the_vendored_files_the_role_holds(self) -> None:

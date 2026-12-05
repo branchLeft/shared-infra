@@ -1,5 +1,5 @@
 ---
-# The role has no input: the collector's tenant discovery is not built, so the timer is held off.
+# The role has no input: the collector's host list is not written, so the timer is held off.
 - name: Converge
   hosts: all
   gather_facts: false

@@ -5,11 +5,13 @@ timer. Once running, the program reads each tenant's drain-sidecar health text o
 subnet and hands it to the portal's collector inside the console container, which records each
 tenant's health and version.
 
-**The timer is held disabled and stopped, because tenant discovery is not built.** The program takes
-its tenants as arguments, and which tenants to read is the platform's own record to say, never an
-input of this role: a tenant list kept by hand would be a per-tenant step, and onboarding is
-no-touch. So the role installs the program and both units, writes no environment file, and holds
-the timer off. Turning the collector on is the change that gives it discovery (see "Named limits").
+**The timer is held disabled and stopped, because the role does not yet write the host list.** The
+program takes no argument: it reads the tenants from the portal's own placement record on every run,
+so no tenant is ever an input here, and onboarding stays no-touch. It needs one per-host fact, the
+estate's tenant hosts and their private addresses (`HEALTH_HOSTS` in
+`/etc/branchleft/health-collect.env`). The role writes no environment file, so the service cannot
+start, and it holds the timer off. Turning the collector on is the change that writes that host list
+(see "Named limits").
 
 This README is written for a maintainer who is new to the repository. It follows the order the
 standard sets for a role README (ANS-14).
@@ -33,7 +35,7 @@ The role:
    systemd.
 4. Says in the run that the collector is not running, and holds the timer disabled and stopped.
 
-It does not write `/etc/branchleft/health-collect.env`, take a tenant list, build the program, make
+It does not write `/etc/branchleft/health-collect.env` or `HEALTH_HOSTS`, take a tenant list, build the program, make
 the portal's half (the control plane role delivers the console image that holds it), or make a
 sidecar reachable from ops1.
 
@@ -82,17 +84,15 @@ it; both are in the same change. A gated apply installs the units and leaves the
 
 - A path in a unit file moves with `vars/main.yml` and the test that holds them equal.
 - Never edit a file under `files/ghost-platform` by hand: the check against ghost-platform fails.
-- Do not add a tenant input, or an environment file the owner fills, to turn the collector on:
-  discovery from the platform's own record is the way (below).
+- Do not add a tenant input, or an environment file the owner fills, to turn the collector on: the
+  tenants come from the portal's placement record, and `HEALTH_HOSTS` is a per-host fact (below).
 
 ## Named limits
 
-- The collector cannot run until tenant discovery exists. The portal database's tenant placement
-  (host and slot, per ghost-platform's tenant settings change) is the platform's record, but the
-  program has no way to read it: the database publishes no port and the program holds no
-  credential, so a read needs a read-only login or the console container, and the program's
-  tenant arguments need each sidecar's private address. That is the discovery change; this role
-  then flips the timer on.
+- The collector does not run yet. It reads the tenants from the portal's placement record inside
+  the console container, but it needs `HEALTH_HOSTS`, the estate's tenant hosts and their private
+  addresses, a fact about hosts and never about a tenant. This role does not write it yet; the change
+  that writes it from the estate's host record also turns the timer on.
 - A demo slot's sidecar is on a unix socket in a directory only that slot's health router can
   enter, so its tenant cannot be read until a private address for it exists. That is separate
   host work.

@@ -96,7 +96,7 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # reads the worker's
 # variables, so it follows), then the node exporter, mail_collector_inputs (it only reads),
 # mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host,
-# provisioning_controller_host, health_collector_host (inert until tenant discovery exists), then
+# provisioning_controller_host, health_collector_host (inert until its host list is written), then
 # broker_tunnel_client last of all (inert until the owner seeds it), and demo1's broker_deploy
 # (first: demo1_build reads what it leaves behind), two build roles and
 # spool_path_account. ops1 and db1 also apply

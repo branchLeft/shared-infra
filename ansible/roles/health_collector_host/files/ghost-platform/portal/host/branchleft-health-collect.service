@@ -10,11 +10,12 @@ Wants=docker.service
 
 [Service]
 Type=oneshot
-# The tenants and their sidecar addresses, space separated, are the one value in
-# the host file; systemd splits them into one argument each.
+# The estate's tenant hosts and their private addresses are the host file's one
+# line: a fact about hosts, never about a tenant. The tenants are read from the
+# portal's own placement record on every run.
 EnvironmentFile=/etc/branchleft/health-collect.env
-ExecStart=/usr/local/sbin/branchleft-health-collect $HEALTH_TENANTS
+ExecStart=/usr/local/sbin/branchleft-health-collect
 NoNewPrivileges=yes
 PrivateTmp=yes
-# One run reads each colour in turn, each bounded at 5 seconds to fetch and 60 to write.
+# One run asks each colour in turn, each bounded at 5 seconds, and writes in 60.
 TimeoutStartSec=5min
