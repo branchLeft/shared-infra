@@ -2,9 +2,10 @@
 # The first delivery to a host that has no image pin (README, "The first delivery"). It replaces
 # the owner's three hand steps on a fresh host: copy the stack (RUNBOOK-edge step 4), pin and start
 # it with the deploy program (step 6) and enable the unit (step 5). The role still never writes the
-# pin: the deploy program is its only writer, and it verifies the image's attestation first, as it
-# does for the pipeline's own calls. Everything the unit needs is on the host before the program
-# restarts the unit, because the program refuses a host with no Compose file and the unit's
+# pin: the deploy program is its only writer, and it checks the image as it does for the pipeline's
+# own calls (an attested image by its attestation; edge-caddy by the program's reviewed
+# unattested-image list, README "The first delivery"). Everything the unit needs is on the host
+# before the program restarts the unit, because the program refuses a host with no Compose file and the unit's
 # containers bind-mount the Caddyfile and CrowdSec's files.
 #
 # Nothing acts on a host with no pin: the unit has nothing to start, so no other writer holds the
@@ -68,8 +69,9 @@
     daemon_reload: true
   when: not ansible_check_mode
 
-# The deploy program verifies the image's attestation and every other image the stack runs, writes
-# the pin and restarts the unit, which waits for the health checks. If the start fails and there
+# The deploy program checks each image the stack runs (an attested image by its attestation; edge-caddy
+# by its reviewed unattested-image list), writes the pin and restarts the unit, which waits for the
+# health checks. If the start fails and there
 # was no earlier pin it removes the pin it wrote, so the next run is a first delivery again. An
 # argv list, not a shell: the reference is one argument. The role runs as root under the pull, so
 # no sudo is involved.

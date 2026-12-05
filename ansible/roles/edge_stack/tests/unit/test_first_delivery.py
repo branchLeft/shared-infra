@@ -136,6 +136,7 @@ class FirstImageTests(unittest.TestCase):
             f"ghcr.io/branchleft/edge-caddy@sha256:{'A' * 64}",
             f"IMAGE={EDGE_IMAGE}",
             f"{EDGE_IMAGE}\nIMAGE=x",
+            f"{EDGE_IMAGE}\n",
             f" {EDGE_IMAGE}",
         ):
             with self.subTest(refused=refused):

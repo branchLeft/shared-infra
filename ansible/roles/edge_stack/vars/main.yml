@@ -23,7 +23,7 @@ edge_stack_enabled_states:
 # it. One pattern for both readers (the role's `match` and the module's `re`), so it is
 # written in the subset they share, and the module re-checks the file with it inside
 # the lock.
-edge_stack_image_pin_pattern: '^IMAGE=[a-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
+edge_stack_image_pin_pattern: '^IMAGE=[a-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}\Z'
 
 # The first delivery (README, "The first delivery"). The deploy program is the only writer of the
 # pin: the role runs it, never writes the file. Only the edge image can be a first pin, so a caller
@@ -31,7 +31,7 @@ edge_stack_image_pin_pattern: '^IMAGE=[a-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{
 # on every host that role serves; this is a use of it, not a copy (a role loads no role).
 edge_stack_deploy_program: /usr/local/sbin/branchleft-deploy
 edge_stack_deploy_stack: edge
-edge_stack_first_image_pattern: '^ghcr\.io/branchleft/edge-caddy@sha256:[0-9a-f]{64}$'
+edge_stack_first_image_pattern: '^ghcr\.io/branchleft/edge-caddy@sha256:[0-9a-f]{64}\Z'
 
 # One stamp per class of file. Each holds a sha256 and a newline, or `pending`
 # while an action is under way, root only (README, "Restart shape"). The restart_stamp module reads, decides on, adopts and
