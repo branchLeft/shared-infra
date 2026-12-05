@@ -24,7 +24,7 @@ What the role does, in the order of `tasks/main.yml`:
    the wrapper path is an absolute path with no dot segment, doubled slash or
    trailing slash, and the sidecar digest is a bare lower-case sha256 digest.
    **Holds each vendored program to its pin** (`_vendored.yml`), right after,
-   and before anything is read from the host or written to it: each of the ten
+   and before anything is read from the host or written to it: each of the twelve
    programs under `files/ghost-platform` is hashed on the machine that runs the
    role and must be a plain file with its pinned sha256, or the run stops and
    names the file.
@@ -69,7 +69,7 @@ What the role does, in the order of `tasks/main.yml`:
    The `ansible-ci` account's CI key row (`/home/ansible-ci/.ssh/authorized_keys`, enrol
    runbook Part 3) is listed. A host the list covers is
    accepted and says how many files it found. A plan runs the step too.
-3. **Stages the programs** (`_release.yml`): the ten programs, each copied with
+3. **Stages the programs** (`_release.yml`): the twelve programs, each copied with
    `copy` from the role's own `files/ghost-platform` (which step 1 has held to the
    pins), into `/opt/branchleft/demo-host/releases/<commit>/demo-host/provision/`
    (root, `0755` directories, `0644` files). `current` links to the release. The
@@ -559,7 +559,7 @@ it. The image is not run by the role beyond `caddy adapt`, which fails on such a
 
 ### The pin
 
-`demo1_build_source_sha` is `3c48e4ee6b16aa54d6dce393b43b5c978ac594db`: the commit every
+`demo1_build_source_sha` is `735fdb240a8c9de3cf1150234e8bf9b8306e57ce`: the commit every
 copy under `files/ghost-platform` is of, and the name of the release directory. Every commit named here is at or after
 `0a23634b652a37260d77e656ded3c37ff24d62ec`, the ghost-platform commit that moved the
 drain flags out of the slot directory to
@@ -575,7 +575,7 @@ and the Molecule scenarios run the role itself.
 
 ### Vendored files
 
-The ten programs are carried in `files/ghost-platform/demo-host/provision/`, at
+The twelve programs are carried in `files/ghost-platform/demo-host/provision/`, at
 the paths they have in ghost-platform. They arrive on the demo host in the signed
 commit it checks out, so the host needs no route to GitHub, and its egress
 allowlist holds the package mirrors only. To bump them, in one change:
@@ -612,7 +612,7 @@ upstream's text, and root runs them.
 ## What it changes on a host
 
 - `/opt/branchleft`, `/opt/branchleft/demo-host`, `releases/`, the release directory
-  and its two subdirectories: `root:root` `0755`. The ten programs in
+  and its two subdirectories: `root:root` `0755`. The twelve programs in
   `.../demo-host/provision/`: `root:root` `0644`. The link `current` to the release.
 - `/opt/branchleft/demo-<n>` for each slot: `root:broker` `0770`, nothing else changed
   (`_slot_dirs.yml`). The parent `/opt/branchleft` stays `root:root` `0755`.

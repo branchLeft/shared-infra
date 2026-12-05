@@ -116,6 +116,23 @@ _SIDECAR_PIN_LINE = re.compile(
     rf"{SIDECAR_IMAGE_VARIABLE}={re.escape(SIDECAR_IMAGE_NAME)}@(sha256:[0-9a-f]{{64}})"
 )
 
+# The demo gate's name, and the host file that pins its digest, on the
+# sidecar's pattern exactly: the gate's unit reads
+# `DEMO_GATE_IMAGE=<name>@sha256:<digest>` from that file and runs the gate
+# with `--pull never`, so `load` tags a loaded image under the gate's name
+# when, and only when, its id is the digest that root-owned file pins. The
+# name is the broker's `GATE_IMAGE_REF` without the registry host, the bare
+# form `GATE_IMAGE_HOST_NAME` prints. Duplicated like every literal here
+# (`GateImagePinDriftGuardTests` pins the name and variable to
+# `controlPlaneGatePush.ts`, and all three to `demo_gate.py`). Reasons:
+# branchleft_slot.md#a-loaded-image-is-tagged-by-the-reference-the-host-pins.
+GATE_IMAGE_NAME = "branchleft/demo-gate"
+GATE_IMAGE_ENV_PATH = "/etc/branchleft/demo-gate.image.env"
+GATE_IMAGE_VARIABLE = "DEMO_GATE_IMAGE"
+_GATE_PIN_LINE = re.compile(
+    rf"{GATE_IMAGE_VARIABLE}={re.escape(GATE_IMAGE_NAME)}@(sha256:[0-9a-f]{{64}})"
+)
+
 # The mail spool's image (`ghcr.io/branchleft/mailgun-shim`), the name the
 # signed spool push pins it under (`SPOOL_IMAGE_REF` in
 # `services/broker/src/controlPlaneSpoolImagePush.ts`, which a test reads to
@@ -740,9 +757,9 @@ def _read_root_owned_text(path: str, limit: int) -> str | None:
     Opened `O_NOFOLLOW | O_NONBLOCK`, `fstat`ed on the open descriptor, and only
     a regular file owned by `SIDECAR_IMAGE_ENV_OWNER_UID` (root) and writable by
     neither group nor others is believed. At most `limit` bytes are read; a
-    longer file, a file that is not UTF-8, or any error answers None. The two
-    callers, the sidecar's pin file and the spool's Compose file, are both
-    written by the host's own root-run roles, never by the broker.
+    longer file, a file that is not UTF-8, or any error answers None. The
+    callers, the sidecar's and the gate's pin files and the spool's Compose
+    file, are all written by the host's own root-run roles, never by the broker.
     """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -786,6 +803,22 @@ def _pinned_sidecar_id(path: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _pinned_gate_id(path: str) -> str | None:
+    """The digest the host pins for the demo gate, or None.
+
+    The sidecar's rules exactly (`_pinned_sidecar_id`), for `path` (always
+    `GATE_IMAGE_ENV_PATH`): a root-owned regular file, writable by neither
+    group nor others, whose one line is exactly
+    `DEMO_GATE_IMAGE=GATE_IMAGE_NAME@sha256:<64 lowercase hex>`. Anything
+    else answers None, and the image is not named after the gate.
+    """
+    text = _read_root_owned_text(path, _SIDECAR_IMAGE_ENV_READ_BYTES)
+    if text is None:
+        return None
+    match = _GATE_PIN_LINE.fullmatch(text.removesuffix("\n"))
+    return match.group(1) if match else None
+
+
 @dataclass(frozen=True)
 class PinnedSpoolImage:
     """The one image the spool's Compose file names: `reference` as written
@@ -817,10 +850,13 @@ def _pinned_spool_image(path: str) -> PinnedSpoolImage | None:
 
 def _name_for_loaded_image(image_id: str) -> str:
     """The name a loaded image is given: the sidecar's when its id is the
-    digest the host pins for the sidecar, the spool's when its id is the digest
-    the host's spool Compose file pins, the slot image's otherwise."""
+    digest the host pins for the sidecar, the gate's when its id is the digest
+    the host pins for the gate, the spool's when its id is the digest the
+    host's spool Compose file pins, the slot image's otherwise."""
     if _pinned_sidecar_id(SIDECAR_IMAGE_ENV_PATH) == image_id:
         return SIDECAR_IMAGE_NAME
+    if _pinned_gate_id(GATE_IMAGE_ENV_PATH) == image_id:
+        return GATE_IMAGE_NAME
     spool = _pinned_spool_image(SPOOL_COMPOSE_PATH)
     if spool is not None and spool.digest == image_id:
         return SPOOL_IMAGE_NAME
@@ -829,7 +865,9 @@ def _name_for_loaded_image(image_id: str) -> str:
 
 def _tag_loaded_image(image_id: str) -> str:
     """Gives the image `image_id` the name `_name_for_loaded_image` chooses
-    (`SIDECAR_IMAGE_NAME` for the pinned sidecar, `SLOT_IMAGE_NAME` otherwise),
+    (`SIDECAR_IMAGE_NAME` for the pinned sidecar, `GATE_IMAGE_NAME` for the
+    pinned gate, `SPOOL_IMAGE_NAME` for the pinned spool, `SLOT_IMAGE_NAME`
+    otherwise),
     as a tag of its own digest, so `<name>@<image_id>` resolves, and returns
     that tag. Only an image whose own id, as the engine reports it now, IS
     `image_id` is tagged. A tag per digest, never a shared one, so a later

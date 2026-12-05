@@ -12,7 +12,7 @@
   vars:
     verify_slots: ['0', '1', '2', '3', '4', '5', '6']
     verify_colours: [a, b]
-    verify_release: /opt/branchleft/demo-host/releases/3c48e4ee6b16aa54d6dce393b43b5c978ac594db
+    verify_release: /opt/branchleft/demo-host/releases/735fdb240a8c9de3cf1150234e8bf9b8306e57ce
     verify_wrapper: /usr/local/sbin/branchleft-slot
     verify_sidecar: /usr/local/lib/branchleft/demo_sidecar.py
     verify_router: /usr/local/lib/branchleft/health_router.py
@@ -48,7 +48,7 @@
       loop_control:
         label: '{{ item.item.path }}'
 
-    - name: Assert the release holds exactly the ten pinned programs and no bytecode
+    - name: Assert the release holds exactly the twelve pinned programs and no bytecode
       ansible.builtin.find:
         paths: /opt/branchleft/demo-host
         recurse: true
@@ -61,7 +61,7 @@
           - demo1_build_verify_release_tree.files | length == 10
           - demo1_build_verify_release_tree.files | map(attribute='path') | select('search', '__pycache__|[.]pyc') | list | length == 0
         quiet: true
-        fail_msg: The release holds a file that is not one of the ten pinned programs, or Python wrote bytecode into it.
+        fail_msg: The release holds a file that is not one of the twelve pinned programs, or Python wrote bytecode into it.
 
     - name: Look at the directories of the release and the link
       ansible.builtin.stat:
