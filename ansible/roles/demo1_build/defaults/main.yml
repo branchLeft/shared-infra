@@ -7,7 +7,7 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: 3c48e4ee6b16aa54d6dce393b43b5c978ac594db
+demo1_build_source_sha: 735fdb240a8c9de3cf1150234e8bf9b8306e57ce
 
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
@@ -16,7 +16,7 @@ demo1_build_source_sha: 3c48e4ee6b16aa54d6dce393b43b5c978ac594db
 # here: the role declares what they create with modules instead (README).
 demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
-    sha256: 199c63308601df3a57a0ff8eec723cc2408428ce6272d7878c9a33990f3a18a9
+    sha256: 075f7bd177cc2a5ad22a320eb8d6dc96bf1ed881b8d6c8d622e772b12e2a4f91
   - path: demo-host/provision/demo_go_live.py
     sha256: ef033f14770bb76c3de3759729bf7bd54e97e2b5db930b96a5f237e95c90ffcb
   - path: demo-host/provision/demo_sidecar.py
@@ -25,6 +25,8 @@ demo1_build_release_files:
     sha256: 2d2536eb516ed5fab1e743cd1fa974ac6339c9334b529db7d94c47cc19152230
   - path: demo-host/provision/health_router.py
     sha256: df46bb6765c0bb49f3c00969a8c518099cf646fe7cf5c5d1ee0194b562f08305
+  - path: demo-host/provision/recycle_residue.py
+    sha256: 13f7776b571cdfdae128b7882538dfd2881c05a9e971cfba0b3ed769d51aae05
   - path: demo-host/provision/render_colour_units.py
     sha256: 64e33649290e3501f291e31921c7ff94e4b4de511b06bea7bf9b7c11335d2a81
   - path: demo-host/provision/render_demo_edge.py
@@ -35,6 +37,8 @@ demo1_build_release_files:
     sha256: 3a0f71cc61e45e416f983ef86c02f1b419565a6c34511d1a60f35092454dab3a
   - path: demo-host/provision/render_slot_sudoers.py
     sha256: 80bd64fccb1f56260a7dc1824e783548a80a14a691942060cfff1aba9a058319
+  - path: demo-host/provision/scan_edge_access_log.py
+    sha256: dcaa613a682783d0620d0d3945f67864c5f2dfa46833e5bdc4b7d4f6f43234f4
 
 # The demo slots, as the broker_deploy role names them. When the host's
 # variables set broker_deploy_slot_names, this follows it, so the slot table has
