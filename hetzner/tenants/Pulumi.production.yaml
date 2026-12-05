@@ -61,8 +61,11 @@ config:
     serverId: 174988938
     stage: converge
   # micros1, the private host for the storage gateway and our later internal services, is
-  # declared in the program behind `micros1Enabled`, which is absent and so off: no key below
-  # is set, and a merge of this file creates no server. Switching it on sets, in this block:
-  # `micros1Enabled: "true"`, `micros1ServerType: cx23` and `micros1DeployPublicKey` (the public
-  # half of the key made for it). One CX23 and no volume (decision-1781-c, option a): the
-  # gateway's spool is on its local disk, and its concurrent-upload limit is sized for that disk.
+  # declared in the program behind `micros1Enabled`, and is switched on here: the first apply
+  # after this merges creates it (the owner's apply, and the first spend). One CX23, private
+  # only, no volume (decision-1781-c, option a): the gateway's spool is on its local disk, and
+  # its concurrent-upload limit is sized for that disk. `micros1DeployPublicKey` is the public
+  # half of the key the owner made for it; only the public half is committed.
+  branchleft-hetzner-tenants:micros1Enabled: "true"
+  branchleft-hetzner-tenants:micros1ServerType: cx23
+  branchleft-hetzner-tenants:micros1DeployPublicKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH7IX72Vyi5EDBf+OY02sKn6KR4JrEMZOFwb9H2YMIAP deploy@micros1
