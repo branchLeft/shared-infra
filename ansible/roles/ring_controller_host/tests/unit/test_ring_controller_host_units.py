@@ -46,6 +46,8 @@ ENV_ALLOW_LIST = [
     "RING_CONTROLLER_HOLD_APP_ID",
     "RING_CONTROLLER_HOLD_APP_INSTALLATION_ID",
     "RING_CONTROLLER_HOLD_APP_KEY_FILE",
+    "RING_CONTROLLER_LEDGER_S3_ENDPOINT",
+    "RING_CONTROLLER_LEDGER_WRITER_KEY_FILE",
 ]
 # The one input the role used to take that nothing read. The old name is refused, never ignored.
 RETIRED_INPUT = "ring_controller_host_ledger_url"
@@ -745,7 +747,31 @@ class InterfaceTests(unittest.TestCase):
             ):
                 self.assertIsNone(pattern.match(bad), bad)
 
-    def test_the_role_takes_exactly_two_inputs_and_none_of_them_is_a_push_input(self) -> None:
+    def test_a_ledger_endpoint_is_an_https_origin_and_nothing_more(self) -> None:
+        pattern = self.pattern("ring_controller_host_ledger_endpoint_pattern")
+        for good in (
+            "https://nbg1.your-objectstorage.com",
+            "https://example.test:8443",
+            "https://a.example.test",
+        ):
+            self.assertTrue(pattern.match(good), good)
+        for bad in (
+            "http://example.test",
+            "https://example.test/",
+            "https://example.test/bucket",
+            "https://user:pw@example.test",
+            "https://user@example.test",
+            "https://example.test?a=b",
+            "https://example.test#f",
+            "https://example.test x",
+            "https://example.test\n",
+            "https://$example.test",
+            "file:///tmp/x",
+            "",
+        ):
+            self.assertIsNone(pattern.match(bad), bad)
+
+    def test_the_role_takes_exactly_three_inputs_and_none_of_them_is_a_push_input(self) -> None:
         spec = cast(
             "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
             load(ROLE / "meta" / "argument_specs.yml"),
@@ -755,6 +781,7 @@ class InterfaceTests(unittest.TestCase):
             [
                 "ring_controller_host_bundle_sha256",
                 "ring_controller_host_bundle_url",
+                "ring_controller_host_ledger_endpoint",
             ],
         )
 

@@ -90,6 +90,11 @@ RING_CONTROLLER_TEXT_KEYS = frozenset(
         "ring_controller_host_bundle_url",
     )
 )
+# The ring controller's ledger endpoint: the https address of the Object Storage the promotion
+# ledger is published to. Public text, empty until the owner sets it, and optional, since an
+# empty endpoint is the role's inert default (no publishing). The role holds the shape (its
+# vars/main.yml pattern), so only the type is read here.
+RING_CONTROLLER_OPTIONAL_TEXT_KEYS = frozenset(("ring_controller_host_ledger_endpoint",))
 # The two inputs of the ci_step_login role, which only ops1 applies: the step key's public half
 # and the source addresses it may connect from. The role holds the shapes (key type and length,
 # an address or a /24 to /32 range), so only the types are read here.
@@ -131,6 +136,7 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (CONTROL_PLANE_IMAGE_KEY, CONTROL_PLANE_PROVISIONING_KEY, HEALTH_COLLECTOR_HOSTS_KEY)
     )
+    | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | MAIL_COLLECTOR_KEYS,
     **{
         host: SPOOL_JUMP_VARS
@@ -170,6 +176,7 @@ _BASE_OWNER_KEYS = {
     )
     | STEP_LOGIN_VARS
     | RING_CONTROLLER_TEXT_KEYS
+    | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
     | MAIL_COLLECTOR_KEYS
     | frozenset((HEALTH_COLLECTOR_HOSTS_KEY,)),
@@ -1054,7 +1061,11 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{CONTROL_PLANE_PROVISIONING_KEY} must be a bool")
     problems.extend(
         f"{key} must be text"
-        for key in sorted(RING_CONTROLLER_TEXT_KEYS | PROVISIONING_CONTROLLER_TEXT_KEYS)
+        for key in sorted(
+            RING_CONTROLLER_TEXT_KEYS
+            | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
+            | PROVISIONING_CONTROLLER_TEXT_KEYS
+        )
         if key in doc and not isinstance(doc[key], str)
     )
     # A bool is an int in Python, so it is refused by name: true would read as port 1.

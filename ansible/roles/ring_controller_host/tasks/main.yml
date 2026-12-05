@@ -52,6 +52,15 @@
     quiet: true
     fail_msg: ring_controller_host_hold_app_id and ring_controller_host_hold_installation_id must be empty or digits.
 
+# The ledger endpoint is an https origin or empty. A refusal names the input, never a value.
+- name: Refuse a ledger endpoint that is set and is not an https origin
+  ansible.builtin.assert:
+    that:
+      - ring_controller_host_ledger_endpoint is string
+      - ring_controller_host_ledger_endpoint | length == 0 or ring_controller_host_ledger_endpoint is match(ring_controller_host_ledger_endpoint_pattern)
+    quiet: true
+    fail_msg: ring_controller_host_ledger_endpoint must be empty or an https origin (a host and an optional port) with no path, user name, query or fragment.
+
 # A digest names a bundle to run, and a bundle with nowhere to fetch it from cannot be run. The
 # missing input is named.
 - name: Refuse a bundle digest with no bundle URL

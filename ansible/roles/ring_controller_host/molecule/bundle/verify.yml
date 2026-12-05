@@ -65,11 +65,11 @@
         src: '{{ scenario_env_file }}'
       register: ring_controller_host_v_reads
 
-    - name: Require the file to hold its seven names and no ledger name
+    - name: Require the file to hold its nine names and no retired ledger name
       ansible.builtin.assert:
         that:
           - "'RING_CONTROLLER_LEDGER_URL' not in (ring_controller_host_v_reads.content | b64decode)"
-          - "(ring_controller_host_v_reads.content | b64decode).splitlines() | select('match', '^RING_CONTROLLER_[A-Z_]+=') | list | length == 7"
+          - "(ring_controller_host_v_reads.content | b64decode).splitlines() | select('match', '^RING_CONTROLLER_[A-Z_]+=') | list | length == 9"
         quiet: true
 
     # --- With a digest the timer is on. Without one it is held off again, and a digest again

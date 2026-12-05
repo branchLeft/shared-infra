@@ -57,10 +57,11 @@ values and neither is a secret, so neither needs a `host_inputs` entry. Both def
 value is valid: the role then does what it can without it. The owner's values live in
 `ansible/owner_vars/ops1.yml`, a file only the owner merges.
 
-| Variable                             | Default | Meaning                                                                       |
-| ------------------------------------ | ------- | ----------------------------------------------------------------------------- |
-| `ring_controller_host_bundle_sha256` | empty   | The SHA-256 of the bundle, 64 lowercase hex digits. Empty keeps the timer off |
-| `ring_controller_host_bundle_url`    | empty   | The https URL the bundle is fetched from, with no credential in it            |
+| Variable                               | Default | Meaning                                                                                           |
+| -------------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `ring_controller_host_bundle_sha256`   | empty   | The SHA-256 of the bundle, 64 lowercase hex digits. Empty keeps the timer off                     |
+| `ring_controller_host_bundle_url`      | empty   | The https URL the bundle is fetched from, with no credential in it                                |
+| `ring_controller_host_ledger_endpoint` | empty   | The https origin of the Object Storage the promotion ledger is published to. Empty publishes none |
 
 Each is checked by its own task before anything changes, and a refusal names the input and never
 its value. A set digest needs the bundle URL: a bundle with nowhere to fetch it from cannot be run, so the
@@ -216,9 +217,9 @@ controller reads from the disk, or part of a message. The task that calls the mo
 tasks and fail on any of them. The text of a refusal is read out by an `assert` after the hidden
 task, so a stop shows its code and path although the task is hidden.
 
-The environment file holds three names, an exact list: the key's name under the
-credentials directory, the path of the public file and the state directory. It holds no key and no
-token, and the unit file does not name a model key or an agent program. The list of names the
+The environment file holds an exact list of names: the key's name under the
+credentials directory, the path of the public file, the state directory, the hold sink's four and the
+ledger's two. It holds no key and no token, and the unit file does not name a model key or an agent program. The list of names the
 controller refuses to run with lives with the controller, which refuses at its own start; the role
 does not restate it, so there is one home for it.
 
@@ -327,6 +328,20 @@ host that verifies a signed record. The role does not place it anywhere else.
 ANS-2 and ANS-9 (a typed module, no shell), ANS-7 (defaults mirror the spec), ANS-10 (check mode),
 ANS-11 (idempotence), ANS-12 (no role imports another), ANS-14 (this README), ANS-15 (a container
 test), ANS-16 (`no_log` and `diff: false` where a key passes) and ANS-17 (the gated pull).
+
+## The ledger's host side
+
+The controller publishes the signed promotion ledger to Object Storage (`services/ring-controller`, the
+ledger sink). Two names in the environment file carry it: `RING_CONTROLLER_LEDGER_S3_ENDPOINT`, the one
+input (`ring_controller_host_ledger_endpoint`), and `RING_CONTROLLER_LEDGER_WRITER_KEY_FILE`, a path only
+(`/etc/branchleft/ring-controller/ledger-writer.key`). The bucket, its folder and its region are the
+controller's own constants, so this role names none of them. With the endpoint empty the controller
+publishes nothing, whatever is at the path. The role never creates, reads or copies the writer key. The
+owner places it, a file of two lines (the access key id, then the secret key), owned by `ring-controller`
+and mode 0400, and sets the endpoint in `ansible/owner_vars/ops1.yml` after it is there. The key can put
+under the ledger folder of its bucket and do nothing else: it cannot read, list, delete or reconfigure.
+With the endpoint set and the file missing, loose, empty or malformed, the controller's tick refuses
+and runs nothing, naming the file's refusal and never its content.
 
 ## The hold sink's host side
 
