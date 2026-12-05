@@ -1255,6 +1255,53 @@ class ClientTests(unittest.TestCase):
         self.assertIn("ProxyJump=jump_hop", argv)
         self.assertNotIn("ProxyJump=jump_hop,jump_hop2", argv)
 
+    def test_edge1_is_the_first_hop_so_it_connects_with_no_jump(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edge1",
+            "TARGETS": json.dumps({"edge1": "ansible-look@203.0.113.1"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-look@203.0.113.1\nansible-look@203.0.113.2\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertNotIn("-F", argv)
+        self.assertFalse(any(word.startswith("ProxyJump=") for word in argv))
+        self.assertEqual(argv[-2], "ansible-look@203.0.113.1")
+
+    def test_edget_takes_edge1_as_its_only_jump(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-look@203.0.113.2\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop", argv)
+        self.assertNotIn("ProxyJump=jump_hop,jump_hop2", argv)
+        self.assertEqual(argv[-2], "ansible-look@203.0.113.2")
+
+    def test_an_ordinary_host_keeps_the_full_chain_unchanged(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "app1",
+            "TARGETS": json.dumps({"app1": "ansible-look@198.51.100.8"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-look@198.51.100.8\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop,jump_hop2", argv)
+        self.assertEqual(argv[-2], "ansible-look@198.51.100.8")
+
     def test_the_key_files_are_private_and_gone_after(self) -> None:
         seen: list[Path] = []
 

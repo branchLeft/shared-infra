@@ -77,7 +77,12 @@ def build_ssh(
         "-o", "ServerAliveInterval=30", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
     ]  # fmt: skip
     masks = [target, target.partition("@")[2]]
+    address = target.partition("@")[2]
     jump, jump_key = env.get("JUMP_HOST", ""), env.get("JUMP_KEY", "")
+    # The chain is cut at the target: a hop that is the target is not reached through a jump.
+    # edge1 is the first hop, so it connects with no jump at all.
+    if jump and jump.partition("@")[2] == address:
+        jump = ""
     if jump:
         if not TARGET.fullmatch(jump) or not jump_key:
             raise Refused("the-jump-host-or-its-key-is-not-usable")
@@ -93,7 +98,8 @@ def build_ssh(
             for line in env.get("JUMP2_HOSTS", "").splitlines()
             if line.strip()
         }
-        if jump2 and target.partition("@")[2] in second:
+        # edget is the second hop: its chain is edge1 alone, so it is not reached through itself.
+        if jump2 and address in second and jump2.partition("@")[2] != address:
             if not TARGET.fullmatch(jump2) or not jump2_key:
                 raise Refused("the-second-hop-or-its-key-is-not-usable")
             jump2_file = directory / "jump2_id"
