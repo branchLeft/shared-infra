@@ -5,7 +5,7 @@
 # role must stop with (absent for a control that must be accepted); commands, argv lists that make
 # the bad state; files, to put in place after the commands (path, content, mode); restore, argv
 # lists that put the host back; changes, true for the one accepted case that may change a path;
-# the two inputs (digest, url), each empty unless the case sets it; retired_ledger, the text to
+# the three inputs (digest, url, endpoint), each empty unless the case sets it; retired_ledger, the text to
 # give the retired ledger URL input, which the role must refuse even when it is empty; forbidden, texts the message must not hold; absent, paths that must not
 # exist afterwards; modes, paths and the mode each must still have.
 #
@@ -111,6 +111,21 @@
         digest: '{{ scenario_digest }}'
         url: https://u:p@bundle.example.test/ring-controller.tar.gz
         expect: ring_controller_host_bundle_url must be empty or an https URL with no user name, password, query or fragment.
+        forbidden:
+          - u:p@
+      - name: a ledger endpoint with plain http
+        endpoint: http://ledger.example.test
+        expect: ring_controller_host_ledger_endpoint must be empty or an https origin (a host and an optional port) with no path, user name, query or fragment.
+        forbidden:
+          - ledger.example.test
+      - name: a ledger endpoint that carries a path
+        endpoint: https://ledger.example.test/bucket
+        expect: ring_controller_host_ledger_endpoint must be empty or an https origin (a host and an optional port) with no path, user name, query or fragment.
+        forbidden:
+          - ledger.example.test
+      - name: a ledger endpoint that carries a credential
+        endpoint: https://u:p@ledger.example.test
+        expect: ring_controller_host_ledger_endpoint must be empty or an https origin (a host and an optional port) with no path, user name, query or fragment.
         forbidden:
           - u:p@
       - name: the retired ledger URL input, with a value

@@ -165,7 +165,9 @@ is not loaded there.
   The `ring_controller_host` role adds two more, both text and both allowed on ops1 only:
   `ring_controller_host_bundle_sha256` and `ring_controller_host_bundle_url`. Each may be the
   empty string, which is how the role starts inert; what a value may look like is the role's
-  rule alone. The role's old `ring_controller_host_ledger_url` is no longer allowed: an owner
+  rule alone. A third, `ring_controller_host_ledger_endpoint`, is text, allowed on ops1 only and
+  optional (`RING_CONTROLLER_OPTIONAL_TEXT_KEYS`): absent or empty, the controller publishes no
+  ledger. The role's old `ring_controller_host_ledger_url` is no longer allowed: an owner
   file that still sets it is refused here, and the role refuses the name too. The push remote and the
   known-hosts line it used to take are no longer allowed, so an owner file that still sets one is
   refused here (Ansible's own spec check does not read an owner file's values).

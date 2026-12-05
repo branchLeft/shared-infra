@@ -27,6 +27,7 @@ from check_enrolment import (
     OWNER_VARS_KEYS,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
+    RING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     RING_CONTROLLER_TEXT_KEYS,
     ROOT,
     SEED_TOOL_DEST,
@@ -1779,6 +1780,7 @@ class Sabotage(unittest.TestCase):
                         HEALTH_COLLECTOR_HOSTS_KEY,
                     )
                 )
+                | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
                 | MAIL_COLLECTOR_KEYS,
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
             },
@@ -1895,6 +1897,38 @@ class Sabotage(unittest.TestCase):
                     f"ring_controller_host_bundle_url: ''\n{key}: true\n",
                 )
                 self._assert_one("R10 owner_vars/ops1.yml: must hold exactly")
+
+    # The ring controller's ledger endpoint is ops1's optional owner value: absent is the
+    # role's inert default (no ledger is published), and it is text and ops1's alone.
+    def test_r10_ops1_ring_controller_ledger_endpoint_is_optional_text(self) -> None:
+        key = "ring_controller_host_ledger_endpoint"
+        self.assertEqual(check(self.root), [])
+        self.assertIn(key, OWNER_VARS_KEYS["ops1"])
+        self.assertIn(key, OPTIONAL_OWNER_KEYS["ops1"])
+        for value in ("''", "'https://nbg1.your-objectstorage.com'"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    f"ring_controller_host_bundle_url: ''\n{key}: {value}\n",
+                )
+                self.assertEqual(check(self.root), [])
+        for value in ("7", "true", "[a]"):
+            with self.subTest(wrong=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    f"ring_controller_host_bundle_url: ''\n{key}: {value}\n",
+                )
+                self._assert_one(f"R10 owner_vars/ops1.yml: {key} must be text")
+
+    def test_r10_the_ring_controller_ledger_endpoint_is_ops1s_alone(self) -> None:
+        key = "ring_controller_host_ledger_endpoint"
+        for host in ("edge1", "edget", "demo1"):
+            with self.subTest(host=host):
+                self.assertNotIn(key, OWNER_VARS_KEYS[host])
 
     # The mail collector role's eight inputs are ops1's owner values: the owner sets the
     # image, the sending host, the demo domain and the drained hosts there. Each is optional, as

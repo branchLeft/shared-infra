@@ -6,3 +6,7 @@
 # meta/argument_specs.yml and in the patterns of vars/main.yml.
 ring_controller_host_bundle_sha256: ''
 ring_controller_host_bundle_url: ''
+# The Object Storage address the promotion ledger is published to, an https origin with no path, or
+# empty. Empty means the controller publishes no ledger. It is public data, set by the owner with the
+# writer key's placement (README, "The ledger's host side").
+ring_controller_host_ledger_endpoint: ''
