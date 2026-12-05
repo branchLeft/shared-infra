@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 from typing import cast
 
-import yaml  # type: ignore[import-untyped]
+import yaml
 
 # One parsed YAML mapping. Values stay object until a test narrows them with cast at the point
 # it reads them, so no Any is written anywhere.

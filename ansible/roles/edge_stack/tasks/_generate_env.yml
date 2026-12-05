@@ -24,7 +24,7 @@
   ansible.builtin.assert:
     that:
       - edge_stack_acme_email is string
-      - edge_stack_acme_email is match('^[^@\s]+@[^@\s]+\.[^@\s]+$')
+      - edge_stack_acme_email is match('^[^@\s]+@[^@\s]+\.[^@\s]+\Z')
     quiet: true
     fail_msg: >-
       edge_stack_acme_email in owner_vars/edget.yml must be the owner's mailbox before
