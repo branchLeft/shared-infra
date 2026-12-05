@@ -480,6 +480,23 @@ class TaskTests(unittest.TestCase):
         )
         self.assertNotIn("endpoint | default('')", case)
 
+    def test_the_default_scenario_leaves_the_key_set_for_the_configured_check(self) -> None:
+        """The configured check plans the role on the instance verify leaves behind.
+
+        verify unsets the key last, which removes the file, so the last apply verify makes must put
+        the key back: otherwise the configured check finds the file missing and reports a change.
+        The control: the verify as shipped ends with an apply that unsets the key.
+        """
+        plays = cast("list[dict[str, object]]", load(ROLE / "molecule" / "default" / "verify.yml"))
+        tasks_ = [
+            cast("dict[str, object]", task)
+            for play in plays
+            for task in cast("list[object]", play.get("tasks", []))
+        ]
+        applies = [t for t in tasks_ if any(str(k).endswith("include_role") for k in t)]
+        self.assertTrue(applies)
+        self.assertNotIn("vars", applies[-1], applies[-1].get("name"))
+
     def test_the_refusals_scenario_spells_out_the_roles_endpoint_default(self) -> None:
         """The scenario's copy of the default must equal the role's, so a change of one fails."""
         scenario = cast(

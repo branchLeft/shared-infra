@@ -514,3 +514,9 @@
           - ring_controller_host_v_ledger_unset.results[0].stat.isdir
           - not ring_controller_host_v_ledger_unset.results[1].stat.exists
         quiet: true
+
+    # The instance is left as its inputs ask, with the key set again: the plan on the configured
+    # instance (check-configured) runs after this play, and a missing key file is a change to it.
+    - name: Apply the role again with the ledger writer key set, as the scenario's inputs ask
+      ansible.builtin.include_role:
+        name: branchleft.ring_controller_host
