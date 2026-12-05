@@ -1454,6 +1454,35 @@ class JourneyUserTests(unittest.TestCase):
         self.assertIn("if control_plane_db_identity_journey_user", text)
         self.assertNotIn("journey_dir ~ ':", text)
 
+    def test_a_second_run_mounts_the_installed_file_read_only_and_points_at_it(self) -> None:
+        # The work directory is fresh on every run, so once the file is installed the
+        # reconciler must see it again. It is mounted read-only from the root-only path.
+        text = _text("_identity.yml")
+        self.assertIn(
+            "'-v', control_plane_db_journey_password_file ~ ':/journey/' "
+            "~ control_plane_db_journey_password_name ~ ':ro'",
+            text,
+        )
+        self.assertIn(
+            "'ZITADEL_JOURNEY_PASSWORD_FILE=/journey/' ~ control_plane_db_journey_password_name",
+            text,
+        )
+        self.assertIn("control_plane_db_journey_installed_stat.stat.exists", text)
+
+    def test_the_installed_file_is_looked_for_before_the_run_and_only_read_by_stat(self) -> None:
+        names = _names(ROLE / "tasks" / "_identity.yml")
+        look = next(
+            t
+            for t in _tasks(ROLE / "tasks" / "_identity.yml")
+            if cast(Task, t.get("ansible.builtin.stat") or {}).get("path")
+            == "{{ control_plane_db_journey_password_file }}"
+        )
+        self.assertEqual(look["register"], "control_plane_db_journey_installed_stat")
+        self.assertIs(cast(Task, look["ansible.builtin.stat"])["get_checksum"], False)
+        self.assertLess(
+            names.index(str(look["name"])), names.index("Run the identity reconciler")
+        )
+
     def test_the_password_file_is_installed_root_only_from_the_work_directory_after_the_run(
         self,
     ) -> None:

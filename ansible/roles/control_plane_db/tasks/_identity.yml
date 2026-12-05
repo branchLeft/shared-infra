@@ -98,6 +98,16 @@
             group: '{{ control_plane_db_image_user.split(":")[1] }}'
             mode: '0600'
 
+        # The work directory is fresh on every run, so an installed file is mounted from its
+        # root-only path. The reconciler only inspects it (lstat), never reads it, so mode 0400
+        # is enough for uid 1000.
+        - name: Look for the installed journey password file
+          ansible.builtin.stat:
+            path: '{{ control_plane_db_journey_password_file }}'
+            get_checksum: false
+          register: control_plane_db_journey_installed_stat
+          when: control_plane_db_identity_journey_user is not none
+
         - name: Run the identity reconciler
           ansible.builtin.command:
             argv: >-
@@ -110,8 +120,11 @@
                     '-v', control_plane_db_work_dir ~ ':/work',
                     '-e', 'ZITADEL_URL=http://' ~ control_plane_db_identity_hostnames.identity ~ ':' ~ control_plane_db_identity_port,
                     '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat']
-                 + (['-e', 'ZITADEL_JOURNEY_PASSWORD_FILE=/work/' ~ control_plane_db_journey_password_name]
-                    if control_plane_db_identity_journey_user is not none else [])
+                 + (['-v', control_plane_db_journey_password_file ~ ':/journey/' ~ control_plane_db_journey_password_name ~ ':ro',
+                     '-e', 'ZITADEL_JOURNEY_PASSWORD_FILE=/journey/' ~ control_plane_db_journey_password_name]
+                    if control_plane_db_identity_journey_user is not none and control_plane_db_journey_installed_stat.stat.exists
+                    else (['-e', 'ZITADEL_JOURNEY_PASSWORD_FILE=/work/' ~ control_plane_db_journey_password_name]
+                          if control_plane_db_identity_journey_user is not none else []))
                  + [control_plane_db_apps_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
           register: control_plane_db_run
           environment:
