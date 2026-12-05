@@ -711,7 +711,8 @@ class InterfaceTests(unittest.TestCase):
             load(ROLE / "meta" / "argument_specs.yml"),
         )["argument_specs"]["main"]["options"]
         defaults = role_defaults()
-        # The writer key is a host_inputs secret: declared with no default, which its own test holds.
+        # The writer key is a host_inputs secret: declared with no default, which its
+        # own test holds.
         spec = {name: option for name, option in spec.items() if name != WRITER_KEY}
         self.assertEqual(sorted(spec), sorted(defaults))
         for name, option in spec.items():
@@ -779,12 +780,9 @@ class InterfaceTests(unittest.TestCase):
     def test_the_writer_key_is_an_optional_secret_with_no_default(self) -> None:
         """The control: a default, a required flag or a missing no_log on the key goes red here."""
         option = cast(
-            "dict[str, dict[str, object]]",
-            cast(
-                "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
-                load(ROLE / "meta" / "argument_specs.yml"),
-            )["argument_specs"]["main"]["options"],
-        )[WRITER_KEY]
+            "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
+            load(ROLE / "meta" / "argument_specs.yml"),
+        )["argument_specs"]["main"]["options"][WRITER_KEY]
         self.assertEqual(option["type"], "str")
         self.assertIs(option["no_log"], True)
         self.assertNotIn("default", option)
