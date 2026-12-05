@@ -237,6 +237,7 @@
     broker_tunnel_client_demo1_address: "{{ host_inputs_doc['broker_tunnel_client_demo1_address'] | default(omit) }}"
     broker_tunnel_client_demo1_host_key: "{{ host_inputs_doc['broker_tunnel_client_demo1_host_key'] | default(omit) }}"
     control_plane_portal_support_smtp_password: "{{ host_inputs_doc['control_plane_portal_support_smtp_password'] | default(omit) }}"
+    health_collector_host_tenants: "{{ host_inputs_doc['health_collector_host_tenants'] | default(omit) }}"
     provisioning_controller_host_edge1_jump_user: "{{ host_inputs_doc['provisioning_controller_host_edge1_jump_user'] | default(omit) }}"
     provisioning_controller_host_edget_jump_user: "{{ host_inputs_doc['provisioning_controller_host_edget_jump_user'] | default(omit) }}"
     provisioning_controller_host_demo_tenant_owner_email: "{{ host_inputs_doc['provisioning_controller_host_demo_tenant_owner_email'] | default(omit) }}"

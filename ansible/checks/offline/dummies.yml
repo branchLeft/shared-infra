@@ -44,6 +44,11 @@ overrides:
   broker_tunnel_client_host_key_in:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  # The health collector's tenants as the role holds them after reading its host_inputs key. A
+  # throwaway slug on a private address; the template writes it to one line.
+  health_collector_host_tenants_in:
+    type: str
+    value: offline-dummy=http://10.0.0.9:9110/metrics
   demo1_build_tunnel_ops1_key:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10 offline-render-dummy

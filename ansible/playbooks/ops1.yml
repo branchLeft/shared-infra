@@ -78,6 +78,11 @@
 # run, after the descriptor and never before. It holds nothing until the owner lists a host and an alias
 # block, and a path's unit starts only once the owner has placed that path's key.
 #
+# The health collector's host role follows the provisioning controller's: it installs the collector's
+# program, service and timer and holds the timer off until the owner sets the tenant list (a host
+# input), so its failure holds nothing else back. It needs nothing from the control plane while it
+# runs; the timer's run is what reads the console container.
+#
 # The broker tunnel's client is last: it holds ops1's one ssh -L forward to the demo broker on
 # demo1, takes its two inputs from the loader as optional keys, and stays inactive until both are
 # seeded and the owner has placed its private key, so its failure holds nothing else back.
@@ -129,4 +134,5 @@
     - role: ../roles/node_runtime # noqa: role-name[path]
     - role: ../roles/ring_controller_host # noqa: role-name[path]
     - role: ../roles/provisioning_controller_host # noqa: role-name[path]
+    - role: ../roles/health_collector_host # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]

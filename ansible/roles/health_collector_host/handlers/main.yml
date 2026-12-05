@@ -1,0 +1,15 @@
+---
+- name: Reload systemd manager
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# A changed timer takes effect on a restart. Skipped in check mode with a stated reason (ANS-10):
+# check mode writes no unit, so there is nothing new for systemd to read. Not run when the
+# timer is held off, because the converge task below already stops it.
+- name: Restart the health collector timer
+  ansible.builtin.systemd_service:
+    name: '{{ health_collector_host_timer_unit }}'
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - health_collector_host_configured

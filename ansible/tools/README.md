@@ -122,6 +122,12 @@ The broker tunnel's two ops1 inputs (`broker_tunnel_client_demo1_address`,
 `broker_tunnel_client_demo1_host_key`) are optional and set-only: the fill never asks for them,
 and the owner adds each once with `--host ops1 --set KEY` when the tunnel is turned on.
 
+The health collector's tenant list on ops1 (`health_collector_host_tenants`: space-separated
+`<slug>=http://<private address>:<port>/metrics`, a second address after a comma for the other colour)
+is optional and set-only in the same way: the fill never asks for it, and the owner types it once, at a
+hidden prompt, with `--host ops1 --set health_collector_host_tenants`. The role that takes it holds the
+collector's timer off until it is set.
+
 The provisioning controller's two jump account names on ops1
 (`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) and
 the address of the demo tenant's Ghost owner (`provisioning_controller_host_demo_tenant_owner_email`)

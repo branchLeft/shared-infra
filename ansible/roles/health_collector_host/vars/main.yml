@@ -1,0 +1,36 @@
+---
+# Constants, not inputs: role variables outrank every value a caller passes, so the paths, the
+# modes and the pins cannot be moved by an inventory value.
+health_collector_host_program_dest: /usr/local/sbin/branchleft-health-collect
+health_collector_host_unit_dir: /etc/systemd/system
+health_collector_host_service_unit: branchleft-health-collect.service
+health_collector_host_timer_unit: branchleft-health-collect.timer
+# The one line the service reads, HEALTH_TENANTS=<tenants>. The owner's tenants and their
+# sidecar addresses are private, so the file is root's and closed (0600).
+health_collector_host_env_file: /etc/branchleft/health-collect.env
+health_collector_host_env_mode: '0600'
+# The parent the role asserts and never makes: host_inputs makes it, first in the play.
+health_collector_host_config_parent: /etc/branchleft
+
+# Where the role's copies of the pinned files are, on the machine that runs the role, and each
+# file's path from the ghost-platform root with its sha256 (the bytes at the commit in defaults).
+health_collector_host_vendored_root: '{{ role_path }}/files/ghost-platform'
+health_collector_host_program_src: portal/host/branchleft-health-collect.py
+health_collector_host_service_src: portal/host/branchleft-health-collect.service
+health_collector_host_timer_src: portal/host/branchleft-health-collect.timer
+health_collector_host_files:
+  - path: portal/host/branchleft-health-collect.py
+    sha256: d6276214bdf621bec067de09749cb92ef07119b54cf82aee69ea590f18766bb4
+  - path: portal/host/branchleft-health-collect.service
+    sha256: 985c0c3385979e39fce2fafddf5e9967557affc1fbb0b371d1e8cfff0c2f49a9
+  - path: portal/host/branchleft-health-collect.timer
+    sha256: 828901c365ec43c4e4a51a5c5c54edf0dc20a217107cf85de82ca48bb6d21fe8
+
+# The shape of the tenants input, matched with \Z so a trailing line break does not pass: one or
+# more words separated by single spaces, each <slug>=<address>[,<address>] with every address
+# http://<IPv4>:<port>/metrics, as the program's own argument. The program holds the strict
+# rules (a private address, a port, one or two colours); this shape only keeps a quote, a dollar
+# sign, a hash, a backslash or a line break out of the environment file.
+health_collector_host_address_pattern: 'http://[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}/metrics'
+health_collector_host_word_pattern: '[a-z][a-z0-9-]{1,24}[a-z0-9]={{ health_collector_host_address_pattern }}(,{{ health_collector_host_address_pattern }})?'
+health_collector_host_tenants_pattern: '^{{ health_collector_host_word_pattern }}( {{ health_collector_host_word_pattern }})*\Z'

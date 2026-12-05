@@ -1,0 +1,40 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the files the role made, and the one it must not have
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ scenario_program }}'
+        - '{{ scenario_service }}'
+        - '{{ scenario_timer }}'
+        - '{{ scenario_env_file }}'
+      register: health_collector_host_v_stats
+
+    - name: Require the program and both units to be installed and the environment file to be gone
+      ansible.builtin.assert:
+        that:
+          - health_collector_host_v_stats.results[0].stat.exists
+          - health_collector_host_v_stats.results[0].stat.mode == '0700'
+          - health_collector_host_v_stats.results[1].stat.exists
+          - health_collector_host_v_stats.results[2].stat.exists
+          - not health_collector_host_v_stats.results[3].stat.exists
+        quiet: true
+
+    - name: Look at the timer's state
+      ansible.builtin.systemd_service:
+        name: branchleft-health-collect.timer
+      register: health_collector_host_v_timer
+
+    - name: Require the timer to be disabled and not running
+      ansible.builtin.assert:
+        that:
+          - health_collector_host_v_timer.status.UnitFileState != 'enabled'
+          - health_collector_host_v_timer.status.ActiveState != 'active'
+        quiet: true

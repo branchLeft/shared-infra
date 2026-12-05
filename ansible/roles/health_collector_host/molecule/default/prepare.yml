@@ -1,0 +1,15 @@
+---
+# Test scaffolding, not role tasks. host_inputs makes /etc/branchleft first on ops1; this stands in
+# for it. A stand-in for the console container is not made: the timer fires the service after a
+# minute and the service fails there, which is not read.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make /etc/branchleft as host_inputs does
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'

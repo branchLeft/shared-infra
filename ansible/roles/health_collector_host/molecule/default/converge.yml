@@ -1,0 +1,13 @@
+---
+# A seeded ops1: the tenants input set to made-up slugs on private addresses.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    # Molecule links the role under its namespace and name, the namespace from galaxy_info in
+    # meta/main.yml.
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.health_collector_host
+      vars:
+        health_collector_host_tenants: '{{ scenario_tenants }}'

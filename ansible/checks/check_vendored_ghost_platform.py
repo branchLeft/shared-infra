@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 ROLES_DIR = Path("ansible/roles")
 VENDORED = Path("files/ghost-platform")
 # The roles that carry upstream files. The pin of each is `<role>_source_sha` in its defaults.
-ROLES = ("demo1_build", "demo1_egress_spool")
+ROLES = ("demo1_build", "demo1_egress_spool", "health_collector_host")
 UPSTREAM_URL = "https://github.com/branchLeft/ghost-platform.git"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 GIT_TIMEOUT_SECONDS = 120

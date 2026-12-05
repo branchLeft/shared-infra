@@ -1,0 +1,20 @@
+[project]
+name = "health-collector-host-role"
+version = "0.0.0"
+# The oldest interpreter any machine that runs these tests provides: the repository's floor.
+requires-python = ">=3.12"
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+disallow_any_explicit = true
+
+# ANS-2: Ansible's own imports are untyped, so the override names the ruamel.yaml
+# module and nothing else. A blanket ignore_missing_imports is not the override.
+[[tool.mypy.overrides]]
+module = ["ruamel.*"]
+ignore_missing_imports = true
+
+[tool.ruff]
+# The repository's ruff policy (ansible/pyproject.toml).
+extend = "../../pyproject.toml"

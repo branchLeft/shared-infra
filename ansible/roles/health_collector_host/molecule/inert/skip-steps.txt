@@ -1,0 +1,10 @@
+# The steps this scenario's shard leaves out, one per line; a line that starts with # is
+# a comment. The harness reads it (ansible/README.md, "Sharing steps between scenarios").
+#
+# The default scenario runs the plan and the check steps over the delivered host. Here the role
+# is applied with the tenants unset, to show the units are installed, the environment file is
+# taken away and the timer is held off, so the steps that run a check would prove nothing and are
+# not repeated. The idempotence step still runs.
+check-fresh
+check-configured
+molecule-check

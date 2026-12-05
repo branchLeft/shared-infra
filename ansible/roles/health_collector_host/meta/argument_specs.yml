@@ -1,0 +1,26 @@
+---
+argument_specs:
+  main:
+    short_description: Install the portal's health collector on ops1, held off until the host's tenant list is set
+    description:
+      - >-
+        Installs the collector's program (root, 0700), its service and its timer from the role's own
+        copies of branchLeft/ghost-platform's portal/host files, each held to a pinned sha256 before
+        anything is written. Fetches nothing.
+      - With the tenant list set, writes it as the one HEALTH_TENANTS line the service reads (root, 0600) and enables and starts the timer.
+      - With it unset, removes that file and holds the timer disabled and stopped, and says so in the run.
+    author: branchLeft
+    options:
+      health_collector_host_source_sha:
+        type: str
+        description: >-
+          The ghost-platform commit the role's copies were taken from. Provenance only: nothing
+          fetches it at run time. ansible/checks/check_vendored_ghost_platform.py reads it.
+        default: ce9862649b00346824c4fcb8f6b86995446901d8
+      health_collector_host_tenants:
+        type: str
+        no_log: true
+        description: >-
+          The tenants the collector reads, space separated, each <slug>=http://<private address>:<port>/metrics
+          (a second address after a comma for the other colour). Private input, from host_inputs, with no default and
+          not required: unset leaves the timer off.
