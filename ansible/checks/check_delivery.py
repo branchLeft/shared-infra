@@ -30,6 +30,15 @@ MIN_RELEASE = (1, 0, 23)
 # The first release that declares the prepare-command input and starts the plan beside the lint and
 # the shards. The delivery call is held to it; the drift caller is not.
 PREPARE_RELEASE = (1, 3, 0)
+# The first release whose plan job runs in the plan-environment input and whose drift check runs in
+# the environment input (and declares no secret required). The delivery call is held to it, and the
+# drift caller's test imports it. A call that passes an input the called workflow does not declare
+# fails on GitHub, and a call that omits a required one does too.
+PLAN_ENVIRONMENT_RELEASE = (1, 4, 0)
+# The plan job's environment: its own, main-only, no reviewer. It holds the plan's secrets, and the
+# drift check runs in it too, so one set of check keys serves both. Never the environment of the
+# apply, whose approval would then hold the plan. The drift caller's test imports it.
+PLAN_ENVIRONMENT = "ansible-plan"
 # The playbook the receiver of a pushed host runs, a path from the repository root. One value for
 # every pushed host (the workflow takes one path), held here once: both callers pass it and the
 # drift caller's test imports it.
@@ -53,30 +62,15 @@ PYTHON_PATHS = "harness checks"
 # request gate runs (ansible.yml), so a delivery and the gate run one sequence.
 ROLE_TEST_COMMAND = "harness/run_harness.py"
 PERMISSIONS = {"contents": "read", "actions": "read"}
-# The only secrets the call passes, each named by its expression. The apply key is an
-# environment secret: the call names it too, and only the job in the environment reads it.
+# The only secrets the call passes, each named by its expression: the apply key and the per-host
+# apply keys, which are secrets of ansible-hosts, read only by the job in that environment after the
+# approval. Every other secret of the run (the host list, the known hosts, the check keys, the push
+# list, the jump pair and the second hop's three) is a secret of ansible-plan, and of ansible-hosts
+# for the apply job's eight, named by the reusable workflow's input and not passed here: a secret
+# passed from the call would come from a repository secret, which a job on any branch can read.
 SECRETS = {
-    "ssh_hosts": "${{ secrets.ANSIBLE_HOSTS }}",
-    "ssh_known_hosts": "${{ secrets.ANSIBLE_KNOWN_HOSTS }}",
-    "ssh_check_key": "${{ secrets.ANSIBLE_CHECK_KEY }}",
     "ssh_apply_key": "${{ secrets.SSH_APPLY_KEY }}",
-    # The per-host key maps, optional in the reusable workflow: an unset secret is empty, and a
-    # host with no entry keeps the shared key. The check map is a repository secret, as the
-    # drift caller passes it too. The apply map is an environment secret of ansible-hosts,
-    # named here as the apply key is; held there, it is read only after the approval.
-    "ssh_host_check_keys": "${{ secrets.ANSIBLE_HOST_CHECK_KEYS }}",
     "ssh_host_apply_keys": "${{ secrets.SSH_HOST_APPLY_KEYS }}",
-    # The hosts reached by a push, one user@host per line, a subset of ssh_hosts. An unset
-    # repository secret is empty, and empty means every host is pulled.
-    "ssh_push_hosts": "${{ secrets.ANSIBLE_PUSH_HOSTS }}",
-    # Both or neither: an unset repository secret is empty, and empty means no jump.
-    "ssh_jump_host": "${{ secrets.SSH_JUMP_HOST }}",
-    "ssh_jump_key": "${{ secrets.SSH_JUMP_KEY }}",
-    # The second hop (edge-t, behind edge1), all three or none: an unset secret is empty, and
-    # empty means no second hop. The list is the subset of ssh_hosts reached through both hops.
-    "ssh_jump2_host": "${{ secrets.SSH_JUMP2_HOST }}",
-    "ssh_jump2_key": "${{ secrets.SSH_JUMP2_KEY }}",
-    "ssh_jump2_hosts": "${{ secrets.ANSIBLE_JUMP2_HOSTS }}",
 }
 APPLY_KEY = "ssh_apply_key"
 # The environment must hold the per-host apply map too. The reusable workflow treats it as
@@ -88,6 +82,7 @@ ENVIRONMENT_SECRETS = (APPLY_KEY, HOST_APPLY_KEYS)
 
 WORKFLOW_KEYS = frozenset({"name", "on", "permissions", "jobs"})
 JOB_KEYS = frozenset({"uses", "with", "secrets"})
+PLAN_ENVIRONMENT_INPUT = "plan-environment"
 SKIP_INPUT = "skip-rerun-after-merge-group"
 PREPARE_INPUT = "prepare-command"
 CHECK_NAME_INPUT = "merge-group-check-name"
@@ -102,6 +97,7 @@ TRUE_ONLY_INPUTS = (SKIP_FAILED_INPUT, CONTINUE_INPUT)
 INPUT_KEYS = frozenset(
     {
         "environment",
+        PLAN_ENVIRONMENT_INPUT,
         "role-directories",
         "python-paths",
         "role-test-command",
@@ -193,6 +189,19 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
             f"with.environment {environment} is also an environment of another workflow here, "
             "so one approval could release both an Ansible apply and a Pulumi apply"
         )
+    plan_environment = given.get(PLAN_ENVIRONMENT_INPUT)
+    if plan_environment != PLAN_ENVIRONMENT:
+        findings.append(
+            f"with.{PLAN_ENVIRONMENT_INPUT} must be {PLAN_ENVIRONMENT}, the main-only "
+            f"environment with no reviewer that holds the plan's secrets, got {plan_environment!r}"
+        )
+    if isinstance(plan_environment, str) and isinstance(environment, str):
+        if plan_environment.casefold() == environment.casefold():
+            findings.append(
+                f"with.{PLAN_ENVIRONMENT_INPUT} {plan_environment} is the environment of the "
+                "apply, so its approval would hold the plan and the plan's secrets would sit "
+                "behind it"
+            )
     directories = given.get("role-directories")
     if not isinstance(directories, str) or directories.split() != ROLE_DIRECTORIES:
         findings.append(
@@ -243,22 +252,25 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
 
 
 def secret_findings(secrets: object) -> list[str]:
-    """Check the call names its twelve secrets one by one.
+    """Check the call names its two secrets, the apply keys, and no other.
 
     See check_delivery.comments.md, block 5.
     """
     if secrets == "inherit":
         return [
-            "secrets: inherit passes every secret of the repository to the call: name the twelve "
-            "secrets"
+            "secrets: inherit passes every secret of the repository to the call: name the two "
+            "apply-key secrets"
         ]
     given = as_mapping(secrets)
     if given is None:
-        return [f"secrets must be a mapping of the twelve named secrets, got {secrets!r}"]
+        return [f"secrets must be a mapping of the two named secrets, got {secrets!r}"]
     findings = []
     for key in sorted(given):
         if key not in SECRETS:
-            findings.append(f"secrets passes {key}, which is not one of the twelve named secrets")
+            findings.append(
+                f"secrets passes {key}, which is not one of the two named secrets: it is a secret "
+                f"of the {PLAN_ENVIRONMENT} environment, which the plan job reads itself"
+            )
     findings.extend(
         f"secrets.{key} must be {expected}, got {given.get(key)!r}"
         for key, expected in SECRETS.items()
@@ -286,12 +298,16 @@ def job_findings(jobs: object, other_environments: frozenset[str]) -> list[str]:
             f"job {JOB} must call ansible-gated-apply.yml of branchLeft/github-workflows at an "
             f"exact tag vMAJOR.MINOR.PATCH (CI-5), got {uses!r}"
         )
-    elif tuple(int(part) for part in pinned.groups()) < max(MIN_RELEASE, PREPARE_RELEASE):
-        floor = ".".join(str(part) for part in max(MIN_RELEASE, PREPARE_RELEASE))
+    elif tuple(int(part) for part in pinned.groups()) < max(
+        MIN_RELEASE, PREPARE_RELEASE, PLAN_ENVIRONMENT_RELEASE
+    ):
+        floor = ".".join(
+            str(part) for part in max(MIN_RELEASE, PREPARE_RELEASE, PLAN_ENVIRONMENT_RELEASE)
+        )
         findings.append(
             f"job {JOB} calls {uses!r}, older than v{floor}, the first release that declares the "
-            f"{PREPARE_INPUT} input and starts the plan beside the shards: a call that passes a "
-            "secret or an input the workflow does not declare fails"
+            f"{PLAN_ENVIRONMENT_INPUT} input and runs the plan in it: a call that passes an input "
+            "the workflow does not declare, or omits one it requires, fails"
         )
     findings.extend(input_findings(job.get("with"), other_environments))
     findings.extend(secret_findings(job.get("secrets")))

@@ -1,0 +1,180 @@
+---
+# The tenant port's input rule. Included by tasks/main.yml before the unit and the environment
+# files, so that the rule is loaded in the same run that renders the configuration which binds the
+# private address, and before the gateway can start.
+#
+# Installs the rule program and its boot unit, loads the rule, and reads the rule back from the
+# kernel. The program builds the rule; this role never writes a firewall rule itself. Nothing here
+# reads from the network.
+#
+# The unit is reloaded, never restarted, when something changed: the gateway's unit requires it,
+# and a restart of a required unit restarts the unit that requires it.
+
+- name: Look for a running systemd before the input rule is loaded
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_systemd_running_path }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_rule_systemd_running
+
+# Mode 0755 and root ownership are load-bearing: systemd runs this file as root at every boot,
+# so a group- or world-writable copy is a root shell for whoever can write it. The program is on
+# disk before the unit that names it.
+- name: Install the tenant port rule program
+  ansible.builtin.copy:
+    src: '{{ storage_gateway_rule_program_src }}'
+    dest: '{{ storage_gateway_rule_program_dest }}'
+    owner: root
+    group: root
+    mode: '0755'
+  register: storage_gateway_rule_program
+
+- name: Install the tenant port rule unit
+  ansible.builtin.template:
+    src: branchleft-sgw-listener-rule.service.j2
+    dest: '{{ storage_gateway_rule_unit_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: storage_gateway_rule_unit_file
+
+# Only when a unit file changed (ANS-11), and not in check mode, which wrote none.
+- name: Make systemd read the rule unit
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - storage_gateway_rule_systemd_running.stat.isdir | default(false)
+    - not ansible_check_mode
+    - storage_gateway_rule_unit_file.changed
+
+- name: Enable the tenant port rule unit for boot
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_rule_unit_name }}'
+    enabled: true
+  when:
+    - storage_gateway_rule_systemd_running.stat.isdir | default(false)
+    - not ansible_check_mode
+
+# ----- What a plan can say -----
+
+# The program is not on disk in a plan on a fresh host, so the question below is asked only
+# when it is.
+- name: Look at the installed rule program
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_rule_program_dest }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_rule_program_now
+
+# Reads the kernel and changes nothing, so it runs in check mode as in an apply (the program's
+# own --check, a stated reason, ANS-10). Exit 0 is as wanted, the differs status is a change the
+# apply would make and its output is the diff, anything else is a refusal that fails the plan.
+- name: Ask the rule program whether the loaded rule is the wanted one
+  ansible.builtin.command:
+    argv:
+      - '{{ storage_gateway_rule_program_dest }}'
+      - --allow-source
+      - '{{ storage_gateway_client_address }}'
+      - --self-address
+      - '{{ storage_gateway_private_address }}'
+      - --port
+      - '{{ storage_gateway_port }}'
+      - --check
+  register: storage_gateway_rule_probe
+  changed_when: storage_gateway_rule_probe.rc == storage_gateway_rule_probe_differs_status
+  failed_when: storage_gateway_rule_probe.rc not in [0, storage_gateway_rule_probe_differs_status]
+  check_mode: false
+  when: storage_gateway_rule_program_now.stat.exists
+
+# A plan writes none of the files, so the program and the unit would be new, and the rule would be
+# loaded. Nothing is run: `true` only reports the change.
+- name: Report in check mode that the tenant port rule would be installed or reloaded
+  ansible.builtin.command:
+    argv:
+      - 'true'
+  changed_when: true
+  check_mode: false
+  when:
+    - ansible_check_mode
+    - >-
+      storage_gateway_rule_program.changed or storage_gateway_rule_unit_file.changed
+      or not storage_gateway_rule_program_now.stat.exists
+
+- name: Show the difference between the loaded rule and the wanted one
+  ansible.builtin.debug:
+    msg: '{{ storage_gateway_rule_probe.stdout_lines }}'
+  when:
+    - storage_gateway_rule_probe.rc is defined
+    - storage_gateway_rule_probe.rc == storage_gateway_rule_probe_differs_status
+
+# ----- Load it -----
+
+# reloaded starts a unit that is not active and reloads one that is, so one task covers a new
+# unit and a changed one. Never `restarted`: see the head of this file.
+- name: Load the tenant port rule when the files or the loaded rule changed
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_rule_unit_name }}'
+    state: reloaded
+  when:
+    - storage_gateway_rule_systemd_running.stat.isdir | default(false)
+    - not ansible_check_mode
+    - >-
+      storage_gateway_rule_program.changed or storage_gateway_rule_unit_file.changed
+      or (storage_gateway_rule_probe.rc | default(0)) == storage_gateway_rule_probe_differs_status
+
+# A unit that failed on an earlier run is not active and nothing above touched it; starting it
+# runs the program. On an active unit it does nothing.
+- name: Start the tenant port rule unit if it is not active
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_rule_unit_name }}'
+    state: started
+  when:
+    - storage_gateway_rule_systemd_running.stat.isdir | default(false)
+    - not ansible_check_mode
+
+# ----- Read it back -----
+
+# The kernel is asked again, by the same program, after the load: exit 0 or the run stops.
+- name: Read the loaded rule back from the kernel
+  ansible.builtin.command:
+    argv:
+      - '{{ storage_gateway_rule_program_dest }}'
+      - --allow-source
+      - '{{ storage_gateway_client_address }}'
+      - --self-address
+      - '{{ storage_gateway_private_address }}'
+      - --port
+      - '{{ storage_gateway_port }}'
+      - --check
+  register: storage_gateway_rule_readback
+  changed_when: false
+  failed_when: false
+  when:
+    - storage_gateway_rule_systemd_running.stat.isdir | default(false)
+    - not ansible_check_mode
+
+- name: Ask systemd for the rule unit
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_rule_unit_name }}'
+  register: storage_gateway_rule_unit_state
+  when:
+    - storage_gateway_rule_systemd_running.stat.isdir | default(false)
+    - not ansible_check_mode
+
+- name: Refuse a tenant port rule that is not loaded, not active or not enabled
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_rule_readback.rc == 0
+      - storage_gateway_rule_unit_state.status.ActiveState == 'active'
+      - storage_gateway_rule_unit_state.status.UnitFileState == 'enabled'
+    quiet: true
+    fail_msg: >-
+      The tenant port rule is not in place. The loaded rule differs from the wanted one
+      ({{ storage_gateway_rule_readback.stdout_lines | default([]) }}), or the unit
+      {{ storage_gateway_rule_unit_name }} is not active and enabled. Without it the tenant port is
+      open to every host on the private network.
+  when:
+    - storage_gateway_rule_systemd_running.stat.isdir | default(false)
+    - not ansible_check_mode

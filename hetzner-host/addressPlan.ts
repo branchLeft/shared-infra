@@ -47,6 +47,18 @@ export const TENANTS_HOST_IPS = {
   edgeT: '10.20.1.210',
 } as const;
 
+/**
+ * Tenants-project addresses held for a host that is declared but switched off. They are
+ * in the address register, so no other host can be given one, and they are not in
+ * `TENANTS_HOST_IPS`, which is the list of hosts that exist: the scrape tunnel, the jump
+ * lock and the monitoring checks read that list, and a host that does not exist yet must
+ * not be a scrape target or an SSH destination. The switching-on change moves the entry
+ * across, with the scrape and the jump entries it then needs.
+ */
+export const TENANTS_RESERVED_HOST_IPS = {
+  gwT1: '10.20.1.202',
+} as const;
+
 export type AddressProject = 'org' | 'tenants';
 
 export interface RegisteredAddress {
@@ -70,6 +82,7 @@ export const ADDRESS_REGISTER: readonly RegisteredAddress[] = [
   ...registered('org', HOST_IPS),
   ...registered('org', APP_HOST_IPS),
   ...registered('tenants', TENANTS_HOST_IPS),
+  ...registered('tenants', TENANTS_RESERVED_HOST_IPS),
 ];
 
 /** The addresses held by more than one entry of a register, each with its holders. */

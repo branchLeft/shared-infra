@@ -27,15 +27,16 @@ reads only while the skip is on). It also allows the one call and no job before 
 before the call is a wait for a runner.
 
 `check_delivery.py` also fixes the push route of both callers. The push list is the
-`ANSIBLE_PUSH_HOSTS` repository secret, passed as `ssh_push_hosts` (the owner creates it; an unset
-secret is empty, and empty means every host is pulled). The `push-playbook` input is the one path
+`SSH_PUSH_HOSTS` secret of the `ansible-plan` environment (the owner creates it; the call passes
+none: the reusable workflow reads it as `ssh_push_hosts`; an unset secret is empty, and empty means
+every host is pulled). The `push-playbook` input is the one path
 `PUSH_PLAYBOOK`, defined once in `check_delivery.py` and imported by `test_drift_caller.py`. The
 release floor `MIN_RELEASE` is `v1.0.23`, the first release of `branchLeft/github-workflows` that
 declares the per-host key maps (`ssh_host_check_keys` and, for the delivery, `ssh_host_apply_keys`)
 as well as the push list: a call that passes a key the called workflow does not declare fails on
-GitHub. The delivery names `ssh_host_check_keys` (the repository secret `ANSIBLE_HOST_CHECK_KEYS`,
-passed by the drift caller too) and `ssh_host_apply_keys` (the `SSH_HOST_APPLY_KEYS` secret of the
-`ansible-hosts` environment). Both are optional in the workflow: an unset secret is empty, and a
+GitHub. The delivery reads `ssh_host_check_keys` (the `SSH_HOST_CHECK_KEYS` secret of the `ansible-plan`
+environment, which the drift check runs in too, so the call passes none) and names
+`ssh_host_apply_keys` (the `SSH_HOST_APPLY_KEYS` secret of the `ansible-hosts` environment). Both are optional in the workflow: an unset secret is empty, and a
 host with no entry keeps the shared key. The `environment` command reports `ssh_host_apply_keys`
 missing from the environment's secrets, because a repository secret of that name would be readable
 by every workflow on main without the approval. A

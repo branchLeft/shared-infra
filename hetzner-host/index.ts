@@ -14,9 +14,11 @@ export {
   EDGE_RULES,
   edgeRulesSshFrom,
   INTERNAL_RULES,
+  privateOnlyViolations,
   sshFromOneAddressViolations,
   sshRestrictedRules,
 } from './firewalls';
+export type { PublicNets } from './firewalls';
 
 export {
   assertDeployPublicKey,
@@ -36,6 +38,7 @@ export {
   NETWORK_CIDR,
   SUBNET_CIDR,
   TENANTS_HOST_IPS,
+  TENANTS_RESERVED_HOST_IPS,
 } from './addressPlan';
 export type {
   AddressProject,

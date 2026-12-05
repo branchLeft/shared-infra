@@ -211,7 +211,7 @@ in [`vars/main.yml`](vars/main.yml), where an inventory value cannot change them
 - The account's `authorized_keys`, exactly one line:
 
 ```text
-restrict,from="ADDRESSES",command="sudo /usr/local/sbin/branchleft-tenant-entry --from-ssh" KEY
+restrict,from="ADDRESSES",command="/usr/bin/sudo /usr/local/sbin/branchleft-tenant-entry --from-ssh" KEY
 ```
 
 A request on a running host changes more, through the programs it calls: volumes, the uid claim, the
