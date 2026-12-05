@@ -45,6 +45,7 @@ on:
           - containers
           - controller-pass
           - delivery
+          - edge-gate
           - etc-branchleft
           - files-sha256
           - image-digests
@@ -53,6 +54,9 @@ on:
           - journal-ring
           - journal-ssh
           - listeners
+          - portal-db
+          - secret-holders
+          - tenant-theme
           - unit-status
           - units
 

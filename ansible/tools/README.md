@@ -354,7 +354,8 @@ world-readable because this repository is public, so it holds fixed fields and n
 each may print. It is the
 program on the host and the list the workflow's two menus must equal (a test holds them equal).
 
-**What a step is.** One of seven typed kinds (the last two are described under "Named reads"): a command as an argument list (`systemctl is-active` and
+**What a step is.** One of the typed kinds below (some are described under "Named reads" and in the
+fourth batch): a command as an argument list (`systemctl is-active` and
 `show` of named properties of named units, `docker ps` and `docker image ls`, `journalctl -u UNIT -n
 N` or `-t IDENT -n N` bounded to 500 lines, `ss -ltn`), a per-container `docker inspect` with one
 fixed format that reads image id, state, health, restarts and start time and never the environment,
@@ -488,6 +489,41 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   (`program-missing`, `owner`, `container-not-running`, ...), `none` for a done line, `other` for
   any word outside `ENTRY_REASON_WORDS`, which a test holds equal to the entry program's own words.
   Never a slug or a line's text.
+
+**Fourth batch: four new checks (new names, so the workflow's check menu grows by four).**
+
+- `portal-db` (ops1) prints, for each of four portal tables (`tenant_register`, `health_reading`,
+  `demo_state_event`, `hostname_register`), `portal_db_<table>_rows` and `portal_db_<table>_newest`
+  (a UTC time, or `none` for an empty table). One `Query` step: the PostgreSQL client inside
+  `control-plane-db-1` runs a fixed `select count(*), max(<dating column>)` of each table, opened with
+  `default_transaction_read_only=on` and a statement timeout. The credential is the container's own
+  `POSTGRES_PASSWORD`, read inside the container by the script; it is never on this host, never in an
+  argument and never printed. No row, column value or id leaves the database.
+- `tenant-theme` (dbt1) prints `tenant_theme_rows`, `tenant_theme_<N>_active` (by position, never by
+  tenant) and `tenant_theme_count_<word>`. The word is the name of a Ghost bundled theme
+  (`BUNDLED_THEMES`), `other` for any other name (an uploaded theme's name can name its tenant, so it is
+  never printed) or `none` for a null value. One `Query` step: the MySQL client inside `dbt1-mysql-1`
+  (session opened `READ ONLY`, credential from the container's own `MYSQL_ROOT_PASSWORD`) selects the
+  `active_theme` row of the `settings` table of each non-system schema that has one. The text is
+  fixed; no database name is printed.
+- `secret-holders` (demo1) prints `holders_found`, `holders_listed`, `holders_unlisted`,
+  `holders_unreadable_dirs`, `holders_capped`, `holders_rows`, `holders_rows_present`, `holder_<N>_files`
+  (the files row N of the holder list matched, in the order of `demo1_build_secret_holders`) and
+  `holders_verdict` (`accepted`, `refused`, `incomplete`). One `HolderScan` step: a walk of the role's
+  scan roots that judges each file by its base name and its place only (the role's name rule and
+  holder directories, its pruned paths and installed-code roots; a test holds every one equal to the
+  role's variables). It never opens a file and keeps no path, so it cannot say what a file holds: the
+  role's own scan also reads content, in a plan and an apply. `refused` is any found file no row
+  names; `incomplete` is a walk that stopped at its entry limit or time with nothing unlisted yet.
+- `edge-gate` (demo1) prints `edge_gate_candidate_status`, `edge_gate_slots`, `edge_gate_answers`,
+  `edge_gate_open` (answers of 200), `edge_gate_all_unauthorised` and `edge_gate_slot_<S>_path_<N>`:
+  the status word of one GET of path N (`GATE_PATHS`) at slot S. One `EdgeGate` step: the slots and
+  their hostnames are read from the staged site file the `delivery` check already reads, and each
+  GET goes to `127.0.0.1:443` with the hostname only as the TLS name and the `Host` header, with no
+  cookie, so the address is pinned and nothing is resolved. Only a GET is sent (the members-upload path
+  is asked with a GET, which the edge must leave alone for a visitor; the refusal of its POST is not
+  looked at). A hostname is never printed. The certificate is not checked: the connection is to this
+  host's own loopback address and only the status code is read.
 
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
 look account can run nothing else as root, and the program accepts one check name and nothing else

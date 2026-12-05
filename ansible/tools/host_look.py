@@ -26,9 +26,12 @@ import ipaddress
 import json
 import os
 import re
+import socket
+import ssl
 import stat
 import subprocess  # noqa: S404 (the one place a command is started, argument list only)
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -380,6 +383,179 @@ FORMATS: Final[frozenset[str]] = frozenset(
 )
 
 
+# --- the database queries ----------------------------------------------------------------------
+#
+# A query is run by the database's own client inside the database's own container, as
+# `docker exec NAME sh -c SCRIPT look SQL`. The script is fixed text that takes the database's
+# credential from the container's own environment (it is never on this host, never in an argument
+# and never printed) and opens the session read-only; the SQL is a fixed text passed as the one
+# positional argument. Both are held to the rules below before anything runs, and the rows that
+# come back are read by a formatter that prints only counts, words and UTC times.
+PORTAL_DB_CONTAINER: Final = "control-plane-db-1"
+TENANT_DB_CONTAINER: Final = "dbt1-mysql-1"
+QUERY_CONTAINERS: Final[frozenset[str]] = frozenset({PORTAL_DB_CONTAINER, TENANT_DB_CONTAINER})
+# The portal tables a look counts, each with the column that dates its newest row. Never a row.
+PORTAL_TABLES: Final[Mapping[str, str]] = {
+    "tenant_register": "created_at",
+    "health_reading": "observed_at",
+    "demo_state_event": "recorded_at",
+    "hostname_register": "allocated_at",
+}
+POSTGRES_SCRIPT: Final = (
+    'PGPASSWORD="$POSTGRES_PASSWORD" '
+    'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000" '
+    "exec psql --username=postgres --dbname=portal --no-password --no-psqlrc "
+    "--tuples-only --no-align --field-separator=' ' --command=\"$1\""
+)
+MYSQL_SCRIPT: Final = (
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --protocol=socket '
+    "--socket=/var/run/mysqld/mysqld.sock --user=root --batch --skip-column-names "
+    '--init-command="SET SESSION TRANSACTION READ ONLY" --execute="$1"'
+)
+# What makes each script read-only, which the guard requires to be in the script it is given.
+SCRIPT_READ_ONLY_MARK: Final[Mapping[str, str]] = {
+    POSTGRES_SCRIPT: "default_transaction_read_only=on",
+    MYSQL_SCRIPT: "SET SESSION TRANSACTION READ ONLY",
+}
+THEME_SETTING_KEY: Final = "active_theme"
+# A tenant database is any schema other than the server's own that has a `settings` table with a
+# `key` column; its theme is the `value` of the row whose key is `active_theme`.
+MYSQL_SYSTEM_SCHEMAS: Final = "'mysql', 'sys', 'information_schema', 'performance_schema'"
+# A word that could write, change or lock anything. None may appear in a query's text.
+SQL_WRITE_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "insert", "update", "delete", "drop", "create", "alter", "grant", "revoke", "truncate",
+        "replace", "rename", "call", "load", "into", "outfile", "dumpfile", "deallocate", "lock",
+        "unlock", "flush", "kill", "shutdown", "copy", "do", "handler", "use", "vacuum", "analyze",
+        "reindex", "cluster", "refresh", "listen", "notify", "import", "export", "install",
+        "uninstall", "begin", "commit", "rollback", "savepoint", "start", "reset", "purge",
+        "optimize", "repair", "checksum", "binlog", "change", "master", "slave", "replica",
+    }
+)  # fmt: skip
+SQL_STATEMENT_STARTS: Final[tuple[str, ...]] = (
+    "select ",
+    "set session group_concat_max_len = ",
+    "set @q = (select ",
+    "prepare ",
+    "execute ",
+)
+
+
+def _portal_sql() -> str:
+    # The table and column names are the fixed constants of `PORTAL_TABLES`, never an input.
+    parts = [
+        f"select {number} as n, count(*) as total, coalesce(to_char(max({column}) "  # noqa: S608
+        "at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), 'none') as newest "
+        f"from portal.{table}"
+        for number, (table, column) in enumerate(PORTAL_TABLES.items(), start=1)
+    ]
+    return " union all ".join(parts) + " order by n"
+
+
+def _theme_sql() -> str:
+    return (
+        "SET SESSION group_concat_max_len = 1048576; "  # noqa: S608
+        "SET @q = (SELECT COALESCE(GROUP_CONCAT(CONCAT('SELECT value FROM `', table_schema, "
+        f"'`.settings WHERE `key` = ''{THEME_SETTING_KEY}''') SEPARATOR ' UNION ALL '), "
+        "'SELECT NULL WHERE 1 = 0') FROM information_schema.columns WHERE table_name = 'settings' "
+        f"AND column_name = 'key' AND table_schema NOT IN ({MYSQL_SYSTEM_SCHEMAS})); "
+        "PREPARE theme FROM @q; EXECUTE theme"
+    )
+
+
+@dataclass(frozen=True)
+class QuerySpec:
+    """The container a query runs in, the client script it runs through, and its SQL text."""
+
+    container: str
+    script: str
+    sql: str
+
+
+QUERIES: Final[Mapping[str, QuerySpec]] = {
+    "portal-counts": QuerySpec(PORTAL_DB_CONTAINER, POSTGRES_SCRIPT, _portal_sql()),
+    "tenant-theme": QuerySpec(TENANT_DB_CONTAINER, MYSQL_SCRIPT, _theme_sql()),
+}
+# A theme word a look may print: Ghost's bundled themes. Any other theme name (one a tenant
+# uploaded can name the tenant) is the word `other`, and a missing value is `none`.
+BUNDLED_THEMES: Final[tuple[str, ...]] = (
+    "source", "casper", "edition", "headline", "journal", "dawn", "digest", "bulletin", "edge",
+    "episode", "london", "ruby", "taste", "solo", "alto", "dope", "wave",
+)  # fmt: skip
+
+# --- the holder scan ---------------------------------------------------------------------------
+#
+# What the demo host's holder list names, held equal to the list in the role that makes the host
+# refuse an unlisted secret (a test reads that role's variables and compares). The look matches by
+# file name and place only; it never opens a file, so it cannot say what a file holds. The role's
+# own scan also reads content, in a plan and an apply; this look shows what the names and places
+# alone find, and what the list accepts.
+HOLDER_PATH_REGEXES: Final[tuple[str, ...]] = (
+    r"/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard",
+    r"/etc/branchleft/mail-spool\.env",
+    r"/etc/branchleft/demo-[0-9]+-[ab]\.env",
+    r"/var/lib/branchleft/broker-slots/admin-keys/.+",
+    r"/etc/ssh/branchleft-spool-path/authorized_keys",
+    r"/etc/ssh/ssh_host_[a-z0-9]+_key",
+    r"/etc/ssh/branchleft-broker-tunnel/authorized_keys",
+    r"/etc/branchleft/broker-verify-key\.bin",
+    r"/etc/branchleft/node-exporter-tls/server\.key",
+    r"/opt/branchleft/(?:mail-spool)/compose\.yml",
+    r"/home/ansible-ci/\.ssh/authorized_keys",
+    r"/root/\.ssh/authorized_keys",
+    r"/home/ansible-look/\.ssh/authorized_keys",
+    r"/etc/ssh/branchleft-export-entry/authorized_keys",
+)
+HOLDER_DIRECTORIES: Final[tuple[str, ...]] = (
+    "/etc/branchleft/secrets",
+    "/var/lib/branchleft/broker-slots/admin-keys",
+)
+HOLDER_NAME_CORE: Final[tuple[str, ...]] = (
+    r"authorized_keys2?",
+    r"id_[A-Za-z0-9_-]*[A-Za-z0-9]",
+    r".*\.(key|p12|pfx|jks)",
+    r".*[-_.]key\.bin",
+    r"\.netrc",
+)
+HOLDER_SCAN_ROOTS: Final[tuple[str, ...]] = (
+    "/etc", "/root", "/home", "/opt", "/srv", "/var/backups", "/var/lib",
+)  # fmt: skip
+HOLDER_PRUNED: Final[frozenset[str]] = frozenset(
+    {"/var/lib/docker", "/var/lib/containerd", "/root/.ansible/tmp"}
+)
+HOLDER_INSTALLED_ROOTS: Final[tuple[str, ...]] = (
+    "/opt/ansible-runtime",
+    "/var/lib/pull-trigger",
+    "/opt/branchleft/broker/node",
+)
+HOLDER_ENTRY_LIMIT: Final = 400000
+HOLDER_SECONDS: Final = 40
+HOLDER_VERDICTS: Final = ("accepted", "refused", "incomplete")
+
+# --- the edge gate -----------------------------------------------------------------------------
+#
+# The demo edge answers every path of a slot's hostname with the gate's answer until the visitor
+# holds the gate's cookie. This asks each of these paths, with a GET and no cookie, of each slot
+# the staged site file names, over this host's own loopback address (the connection is pinned
+# there, the hostname is only the name asked for). Only the status word of each answer is read.
+DEMO_CANDIDATE_PATH: Final = "/var/lib/branchleft/demo-candidates/Caddyfile"
+GATE_ADDR: Final = "127.0.0.1"
+GATE_PORT: Final = 443
+GATE_PATHS: Final[tuple[str, ...]] = (
+    "/",
+    "/ghost/",
+    "/ghost/api/admin/site/",
+    "/ghost/api/admin/members/upload/",
+)
+GATE_WORDS: Final = (
+    "200", "301", "302", "401", "403", "404", "405", "502", "503",
+    "other-status", "refused", "timeout", "tls-error", "error",
+)  # fmt: skip
+GATE_SECONDS: Final = 40
+_GATE_SLOT_HOST: Final = re.compile(r"^[ \t]*@slot(\d)[ \t]+host[ \t]+(\S+)[ \t]*$", re.MULTILINE)
+_GATE_HOSTNAME: Final = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,5}[a-z]{2,24}\Z")
+
+
 @dataclass(frozen=True)
 class Run:
     """One command, an argument list. The first word is an absolute path."""
@@ -470,6 +646,26 @@ class MediaTrees:
     """The file counts of the media directories of each content volume: counts, never a name."""
 
 
+@dataclass(frozen=True)
+class Query:
+    """One named read-only database query of `QUERIES`, run by the database client inside the
+    database's own container. Its text is fixed there; what it returns is read, never printed."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class HolderScan:
+    """A walk of the scanned roots by file name and place only: which secret-named files the demo
+    host holds, matched against the holder list. No file is opened; no path is printed."""
+
+
+@dataclass(frozen=True)
+class EdgeGate:
+    """A GET of each path of `GATE_PATHS` at each demo slot's hostname, sent to this host's own
+    loopback address, with no cookie. The status word of each answer only."""
+
+
 Step = (
     Run
     | EachContainer
@@ -484,6 +680,9 @@ Step = (
     | RegistryConfig
     | Answer
     | MediaTrees
+    | Query
+    | HolderScan
+    | EdgeGate
 )
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
@@ -589,6 +788,14 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         _journal_unit("ssh.service", 100),
         Fact("tenant-ids"),
     ),
+    # ops1: the count and the newest row's time of each named portal table. Never a row.
+    "portal-db": (Query("portal-counts"),),
+    # dbt1: the active theme of each tenant database, as a bundled theme's name or `other`.
+    "tenant-theme": (Query("tenant-theme"),),
+    # demo1: the secret-named files by name and place, and the verdict of the holder list on them.
+    "secret-holders": (HolderScan(),),
+    # demo1: the status each path of each slot gets from the edge with no gate cookie.
+    "edge-gate": (EdgeGate(),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -677,10 +884,52 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
-    elif isinstance(step, MediaTrees):
+    elif isinstance(step, MediaTrees | HolderScan | EdgeGate):
         return
+    elif isinstance(step, Query):
+        assert_query(step.name)
     else:
         _assert_command(step.argv)
+
+
+def assert_query_sql(sql: str) -> None:
+    """Refuse a query text that could write: any statement outside the four fixed starts, or any
+    word of `SQL_WRITE_WORDS` anywhere in it.
+
+    Raises:
+        NotReadOnly: for an empty text, a statement that starts otherwise, or a write word.
+    """
+    statements = [part.strip().lower() for part in sql.split(";") if part.strip()]
+    if not statements:
+        raise NotReadOnly("query-is-empty")
+    if any(not part.startswith(SQL_STATEMENT_STARTS) for part in statements):
+        raise NotReadOnly("query-statement-not-allowed")
+    if SQL_WRITE_WORDS & set(re.findall(r"[a-z_]+", sql.lower())):
+        raise NotReadOnly("query-word-not-allowed")
+
+
+def assert_query(name: str) -> None:
+    """Hold one named query to the rules: a listed container, one of the two client scripts with
+    its read-only setting in it, and a text that could not write.
+
+    Raises:
+        NotReadOnly: for a name not in `QUERIES` or any part of it outside those rules.
+    """
+    spec = QUERIES.get(name)
+    if spec is None:
+        raise NotReadOnly("query-not-on-the-list")
+    if spec.container not in QUERY_CONTAINERS or not CONTAINER_NAME.fullmatch(spec.container):
+        raise NotReadOnly("query-container-not-allowed")
+    mark = SCRIPT_READ_ONLY_MARK.get(spec.script)
+    if mark is None or mark not in spec.script:
+        raise NotReadOnly("query-script-not-allowed")
+    assert_query_sql(spec.sql)
+
+
+def query_argv(name: str) -> tuple[str, ...]:
+    """The one argument list of a named query: the client script, then the SQL as `$1`."""
+    spec = QUERIES[name]
+    return (DOCKER, "exec", spec.container, "sh", "-c", spec.script, "look", spec.sql)
 
 
 def _assert_command(argv: Sequence[str]) -> None:
@@ -1134,6 +1383,40 @@ _CONTROLLER_ERRORS: Final[Mapping[str, str]] = {
     "SshEntryStartupError": "ssh_entry_startup",
 }
 
+_PORTAL_ROW: Final = re.compile(r"([1-9]) (\d{1,9}) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)")
+_THEME_LINE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}|NULL")
+_THEME_WORDS: Final = (*BUNDLED_THEMES, OTHER, "none")
+_PORTAL_DB_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_db_exit": _INT,
+    **{f"portal_db_{table}_rows": _INT for table in PORTAL_TABLES},
+    **{f"portal_db_{table}_newest": _TS for table in PORTAL_TABLES},
+}
+_TENANT_THEME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "tenant_theme_exit": _INT,
+    "tenant_theme_rows": _INT,
+    "tenant_theme_omitted": _INT,
+    "tenant_theme_#_active": _enum(*_THEME_WORDS),
+    **{f"tenant_theme_count_{word}": _INT for word in _THEME_WORDS},
+}
+_HOLDER_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "holders_found": _INT,
+    "holders_listed": _INT,
+    "holders_unlisted": _INT,
+    "holders_unreadable_dirs": _INT,
+    "holders_capped": _BOOL,
+    "holders_rows": _INT,
+    "holders_rows_present": _INT,
+    "holder_#_files": _INT,
+    "holders_verdict": _enum(*HOLDER_VERDICTS),
+}
+_EDGE_GATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "edge_gate_candidate_status": _enum(*READ_STATUS),
+    "edge_gate_slots": _INT,
+    "edge_gate_answers": _INT,
+    "edge_gate_open": _INT,
+    "edge_gate_all_unauthorised": _BOOL,
+    "edge_gate_slot_#_path_#": _enum(*GATE_WORDS),
+}
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
         {
@@ -1288,6 +1571,10 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         },
         _TENANT_IDS_SCHEMA,
     ),
+    "portal-db": _schema(_PORTAL_DB_SCHEMA),
+    "tenant-theme": _schema(_TENANT_THEME_SCHEMA),
+    "secret-holders": _schema(_HOLDER_SCHEMA),
+    "edge-gate": _schema(_EDGE_GATE_SCHEMA),
 }
 
 HEADER: Final = re.compile(r"host-look check=[a-z][a-z0-9-]{0,31}\Z")
@@ -1456,6 +1743,124 @@ def _count_media(data: Path) -> tuple[int, bool]:
     return total, False
 
 
+@dataclass(frozen=True)
+class HolderWalk:
+    """What a walk of the scanned roots found, as counts. No path is kept."""
+
+    found: int
+    listed: int
+    unlisted: int
+    unreadable: int
+    capped: bool
+    rows: tuple[int, ...]
+
+
+def _walk_holders(
+    roots: Sequence[str],
+    *,
+    rows: Sequence[str] = HOLDER_PATH_REGEXES,
+    directories: Sequence[str] = HOLDER_DIRECTORIES,
+    pruned: frozenset[str] = HOLDER_PRUNED,
+    installed_roots: Sequence[str] = HOLDER_INSTALLED_ROOTS,
+    limit: int = HOLDER_ENTRY_LIMIT,
+    seconds: float = HOLDER_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> HolderWalk:
+    """Walk the roots by `scandir`, without following a link and without opening a file.
+
+    A file or link is *found* when its base name is a secret's usual name or it sits in a holder
+    directory, unless it is installed code (a path under `HOLDER_INSTALLED_ROOTS`). It is *listed*
+    when its whole path matches a row of the holder list, else *unlisted*. A directory of
+    `HOLDER_PRUNED` is not entered, by its full path. `rows` counts the files each row matches,
+    found or not. The walk stops at the entry limit or the time and says so.
+    """
+    names = re.compile("|".join(f"(?:{core})" for core in HOLDER_NAME_CORE))
+    row_patterns = [re.compile(row) for row in rows]
+    any_row = re.compile("|".join(f"(?:{row})" for row in rows))
+    place = tuple(f"{directory}/" for directory in directories)
+    installed = tuple(f"{root}/" for root in installed_roots)
+    counts = [0] * len(row_patterns)
+    found = listed = unreadable = visited = 0
+    capped = False
+    deadline = clock() + seconds
+    pending = [root for root in roots if not Path(root).is_symlink()]
+    while pending and not capped:
+        directory = pending.pop()
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            unreadable += 1
+            continue
+        for entry in entries:
+            visited += 1
+            if visited > limit or clock() > deadline:
+                capped = True
+                break
+            path = entry.path
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if path not in pruned:
+                        pending.append(path)
+                    continue
+                if not (entry.is_file(follow_symlinks=False) or entry.is_symlink()):
+                    continue
+            except OSError:
+                continue
+            row = None
+            if any_row.fullmatch(path):
+                row = next(i for i, pattern in enumerate(row_patterns) if pattern.fullmatch(path))
+                counts[row] += 1
+            if (names.fullmatch(entry.name) or path.startswith(place)) and not path.startswith(
+                installed
+            ):
+                found += 1
+                listed += row is not None
+    return HolderWalk(found, listed, found - listed, unreadable, capped, tuple(counts))
+
+
+def _gate_targets(text: str) -> list[tuple[str, str]]:
+    """The slot number and hostname of each `@slotN host NAME` line of the staged site file: the
+    first line of each slot, a slot of the table, a name of a plain hostname shape."""
+    seen: dict[str, str] = {}
+    for slot, host in _GATE_SLOT_HOST.findall(text):
+        if slot in SLOT_NAMES and slot not in seen and _GATE_HOSTNAME.fullmatch(host):
+            seen[slot] = host
+    return sorted(seen.items())
+
+
+def _gate_status(hostname: str, path: str, address: str = GATE_ADDR, port: int = GATE_PORT) -> str:
+    """One GET of `path` for `hostname`, sent to `address` (the name is only the name asked for,
+    never resolved), with no cookie and no credential. The status word, or one word for why none.
+
+    The certificate is not checked: the connection is to this host's own loopback address, nothing
+    is sent but the GET, and the answer's body and headers are never read.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE  # noqa: S502 (loopback; only the status code is read)
+    connection = http.client.HTTPSConnection(hostname, port, timeout=PROBE_SECONDS, context=context)
+    try:
+        raw = socket.create_connection((address, port), timeout=PROBE_SECONDS)
+        try:
+            connection.sock = context.wrap_socket(raw, server_hostname=hostname)
+        except BaseException:
+            raw.close()
+            raise
+        connection.request("GET", path)
+        status = connection.getresponse().status
+    except ConnectionRefusedError:
+        return "refused"
+    except TimeoutError:
+        return "timeout"
+    except ssl.SSLError:
+        return "tls-error"
+    except (OSError, http.client.HTTPException):
+        return "error"
+    finally:
+        connection.close()
+    return str(status) if str(status) in GATE_WORDS else "other-status"
+
+
 class Files:
     """The file-reading step kinds, on the real filesystem. A test supplies another."""
 
@@ -1544,6 +1949,28 @@ class Files:
             connection.close()
         word = str(status) if str(status) in ANSWER_WORDS else "other-status"
         return Raw(0, (word,))
+
+    def holder_scan(self) -> Raw:
+        """One line of counts (found, listed, unlisted, unreadable directories, capped) and one of
+        the files each holder row matched. No name or path is kept, and no file is opened."""
+        walk = _walk_holders(HOLDER_SCAN_ROOTS)
+        counts = f"{walk.found} {walk.listed} {walk.unlisted} {walk.unreadable} {int(walk.capped)}"
+        return Raw(0, (counts, " ".join(str(count) for count in walk.rows)))
+
+    def edge_gate(self) -> Raw:
+        """The staged site file's state word, then one line `SLOT PATH-NUMBER WORD` for each path of
+        each slot it names. The hostnames are read to be asked for and are never kept."""
+        text = _read_small(DEMO_CANDIDATE_PATH, FILE_LIMIT)
+        if isinstance(text, Raw):
+            return Raw(0, (_PIN_WORDS.get(text.code, "unreadable"),))
+        deadline = time.monotonic() + GATE_SECONDS
+        lines = ["ok"]
+        for slot, hostname in _gate_targets(text):
+            for number, path in enumerate(GATE_PATHS, start=1):
+                late = time.monotonic() > deadline
+                word = "timeout" if late else _gate_status(hostname, path)
+                lines.append(f"{slot} {number} {word}")
+        return Raw(0, tuple(lines))
 
     def media_trees(self) -> Raw:
         """One line per content volume: its media files and whether the count stopped at the limit.
@@ -1722,6 +2149,13 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.answer(step.slot, step.colour)
     if isinstance(step, MediaTrees):
         return files.media_trees()
+    if isinstance(step, Query):
+        code, text = runner(query_argv(step.name), STEP_SECONDS)
+        return Raw(code, tuple(text.splitlines()))
+    if isinstance(step, HolderScan):
+        return files.holder_scan()
+    if isinstance(step, EdgeGate):
+        return files.edge_gate()
     return files.names(step.directory)
 
 
@@ -2579,6 +3013,79 @@ def _tenant_ids(out: Out, raw: Raw) -> None:
         out.put("essentials_pending_other_tenant", len(pending) - for_demo)
 
 
+def fmt_portal_db(out: Out, results: Sequence[Raw]) -> None:
+    """The row count and the newest row's UTC time of each named portal table, by position. Never a
+    row, a column or a name from the database."""
+    (raw,) = results
+    _exit(out, "portal_db_exit", raw)
+    if raw.code != 0:
+        return
+    found = {int(m[1]): (m[2], m[3]) for m in map(_PORTAL_ROW.fullmatch, raw.lines) if m}
+    for number, table in enumerate(PORTAL_TABLES, start=1):
+        if number in found:
+            out.put(f"portal_db_{table}_rows", found[number][0])
+            out.put(f"portal_db_{table}_newest", found[number][1])
+
+
+def fmt_tenant_theme(out: Out, results: Sequence[Raw]) -> None:
+    """The active theme of each tenant database as a bundled theme's name, `other` or `none`, and
+    the count of each. A theme name that is not a bundled one is never printed."""
+    (raw,) = results
+    _exit(out, "tenant_theme_exit", raw)
+    if raw.code != 0:
+        return
+    values = [line.strip() for line in raw.lines if _THEME_LINE.fullmatch(line.strip())]
+    words = ["none" if value == "NULL" else _pick(value, BUNDLED_THEMES, OTHER) for value in values]
+    out.put("tenant_theme_rows", len(words))
+    out.put("tenant_theme_omitted", max(0, len(words) - MAX_ITEMS))
+    for word in _THEME_WORDS:
+        if word in words:
+            out.put(f"tenant_theme_count_{word}", words.count(word))
+    for index, word in enumerate(words[:MAX_ITEMS], start=1):
+        out.put(f"tenant_theme_{index}_active", word)
+
+
+def fmt_secret_holders(out: Out, results: Sequence[Raw]) -> None:
+    """How many secret-named files the walk found, how many of those the holder list names, how
+    many it does not, and the verdict; and how many files each row of the list matched."""
+    counts, rows = results[0].lines
+    found, listed, unlisted, unreadable, capped = (int(word) for word in counts.split())
+    out.put("holders_found", found)
+    out.put("holders_listed", listed)
+    out.put("holders_unlisted", unlisted)
+    out.put("holders_unreadable_dirs", unreadable)
+    out.put("holders_capped", bool(capped))
+    matched = [int(word) for word in rows.split()]
+    out.put("holders_rows", len(matched))
+    out.put("holders_rows_present", sum(1 for count in matched if count))
+    for index, count in enumerate(matched[:MAX_ITEMS], start=1):
+        out.put(f"holder_{index}_files", count)
+    if unlisted:
+        out.put("holders_verdict", "refused")
+    else:
+        out.put("holders_verdict", "incomplete" if capped else "accepted")
+
+
+_GATE_ANSWER: Final = re.compile(r"(\d) ([1-9]\d?) (\S+)")
+
+
+def fmt_edge_gate(out: Out, results: Sequence[Raw]) -> None:
+    """The status word each path of each slot gave with no cookie: how many slots and answers, how
+    many answered 200 (a path open to a stranger), whether every one was 401, and each word."""
+    state, *answers = results[0].lines
+    out.put("edge_gate_candidate_status", _pick(state, READ_STATUS, "unreadable"))
+    if state != "ok":
+        return
+    parsed = [m for m in map(_GATE_ANSWER.fullmatch, answers) if m]
+    words = [_pick(m[3], GATE_WORDS, "error") for m in parsed]
+    out.put("edge_gate_slots", len({m[1] for m in parsed}))
+    out.put("edge_gate_answers", len(words))
+    out.put("edge_gate_open", words.count("200"))
+    out.put("edge_gate_all_unauthorised", bool(words) and all(word == "401" for word in words))
+    for match, word in zip(parsed, words, strict=True):
+        out.put(f"edge_gate_slot_{match[1]}_path_{match[2]}", word)
+
+
 FORMATTERS: Final[Mapping[str, Formatter]] = {
     "delivery": fmt_delivery,
     "units": fmt_units,
@@ -2594,6 +3101,10 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-broker": _journal_formatter("journal_broker"),
     "journal-ring": _journal_formatter("journal_ring"),
     "controller-pass": fmt_controller_pass,
+    "portal-db": fmt_portal_db,
+    "tenant-theme": fmt_tenant_theme,
+    "secret-holders": fmt_secret_holders,
+    "edge-gate": fmt_edge_gate,
 }
 
 

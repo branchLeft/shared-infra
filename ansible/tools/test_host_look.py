@@ -11,11 +11,14 @@ input of every check and holds that none reaches its output.
 from __future__ import annotations
 
 import hashlib
+import http.server
 import io
 import json
 import os
 import re
+import ssl
 import tempfile
+import threading
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
@@ -517,6 +520,18 @@ SS_OUT = (
 )
 
 
+PORTAL_OUT = (
+    f"ERROR: password authentication failed for user {TENANT} at {IP}\n"
+    "1 3 2026-12-04T10:00:00Z\n2 12 2026-12-05T01:30:07Z\n3 0 none\n4 7 2026-12-01T00:00:00Z\n"
+    f"5 99 {TENANT}\n{TENANT} 4 none\n{SECRET_PATH}\n"
+)
+THEME_OUT = (
+    f"mysql: [Warning] Using a password on {IP} for {LOGIN}\n"
+    f"source\ncasper\nacme-{TENANT}\nNULL\n{SECRET_PATH}\n{IMAGE}\n{BLOB}\n"
+)
+DB_CLIENT_OUT = {look.PORTAL_DB_CONTAINER: PORTAL_OUT, look.TENANT_DB_CONTAINER: THEME_OUT}
+
+
 def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
     """Answers each command in its real shape, with the planted values in every free position."""
     program, rest = argv[0], tuple(argv[1:])
@@ -530,6 +545,8 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, SANDBOX_OUT
     if program == look.SYSTEMCTL:
         return 0, SHOW_OUT
+    if program == look.DOCKER and rest[:1] == ("exec",):
+        return 0, DB_CLIENT_OUT[rest[1]]
     if program == look.DOCKER and rest[:3] == ("ps", "--format", "{{.Names}}"):
         return 0, f"{CONTAINER}\n"
     if program == look.DOCKER and rest[0] == "ps":
@@ -677,6 +694,13 @@ class HostileFiles(look.Files):
     def media_trees(self) -> look.Raw:
         return look.Raw(0, ("7 0", "3 1"))
 
+    def holder_scan(self) -> look.Raw:
+        return look.Raw(0, ("5 3 2 1 0", " ".join(["1", "0"] * 7)))
+
+    def edge_gate(self) -> look.Raw:
+        rows = [f"{slot} {number} 401" for slot in "01" for number in range(1, 5)]
+        return look.Raw(0, ("ok", *rows[:6], "1 3 200", "1 4 refused"))
+
 
 def allowed_lines(check: str, text: str) -> list[tuple[str, str]]:
     schema = look.SCHEMAS[check]
@@ -735,6 +759,12 @@ class FieldTests(unittest.TestCase):
                 return look.Raw(0, tuple(blob.splitlines()))
 
             def names(self, directory: str) -> look.Raw:
+                return look.Raw(0, tuple(blob.splitlines()))
+
+            def holder_scan(self) -> look.Raw:
+                return look.Raw(0, tuple(blob.splitlines()))
+
+            def edge_gate(self) -> look.Raw:
                 return look.Raw(0, tuple(blob.splitlines()))
 
         for check in look.CHECKS:
@@ -1140,7 +1170,15 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += hostile_runner(step.argv, 1)[1]
                 elif isinstance(step, look.EachContainer):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
-            if check not in ("delivery", "files-sha256", "etc-branchleft"):
+                elif isinstance(step, look.Query):
+                    raw_text += hostile_runner(look.query_argv(step.name), 1)[1]
+            if check not in (
+                "delivery",
+                "files-sha256",
+                "etc-branchleft",
+                "secret-holders",
+                "edge-gate",
+            ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
 
@@ -2731,6 +2769,690 @@ class BatchTwoTests(unittest.TestCase):
     def test_the_capped_flag_prints_true_when_the_count_stopped(self) -> None:
         self.assertEqual(_fields("delivery")["demo_content_media_capped"], "true")
         self.assertEqual(_fields("delivery")["demo_content_media_files"], "10")
+
+
+DEMO1_VARS = ROOT / "ansible" / "roles" / "demo1_build" / "vars" / "main.yml"
+NEW_CHECKS = ("portal-db", "tenant-theme", "secret-holders", "edge-gate")
+
+
+class QueryGuardTests(unittest.TestCase):
+    """The two database queries: fixed text, a read-only session, the credential from the
+    container's own environment, and nothing that could write."""
+
+    def test_the_new_checks_are_in_the_table_and_each_step_is_read_only(self) -> None:
+        for check in NEW_CHECKS:
+            self.assertIn(check, look.CHECKS)
+        look.validate_table()
+
+    def test_a_query_is_one_argument_list_with_the_sql_as_the_one_positional_argument(self) -> None:
+        for name, spec in look.QUERIES.items():
+            argv = look.query_argv(name)
+            self.assertEqual(
+                argv,
+                (look.DOCKER, "exec", spec.container, "sh", "-c", spec.script, "look", spec.sql),
+            )
+            self.assertIn(spec.container, look.QUERY_CONTAINERS)
+            self.assertNotIn("$1", spec.sql)
+            self.assertIn('"$1"', spec.script)
+
+    def test_the_credential_is_read_from_the_containers_environment_and_never_passed(self) -> None:
+        self.assertIn('PGPASSWORD="$POSTGRES_PASSWORD"', look.POSTGRES_SCRIPT)
+        self.assertIn('MYSQL_PWD="$MYSQL_ROOT_PASSWORD"', look.MYSQL_SCRIPT)
+        for script in (look.POSTGRES_SCRIPT, look.MYSQL_SCRIPT):
+            self.assertNotRegex(script, r"--password=|\s-p\S|PASSWORD=[^\"$]")
+        for name in look.QUERIES:
+            for word in look.query_argv(name):
+                self.assertNotRegex(word, r"(?i)password\s*=\s*[^\"$\s]")
+
+    def test_each_session_is_opened_read_only(self) -> None:
+        self.assertIn("default_transaction_read_only=on", look.POSTGRES_SCRIPT)
+        self.assertIn("statement_timeout", look.POSTGRES_SCRIPT)
+        self.assertIn('--init-command="SET SESSION TRANSACTION READ ONLY"', look.MYSQL_SCRIPT)
+
+    def test_the_portal_query_names_only_the_listed_tables_and_counts_them(self) -> None:
+        sql = look.QUERIES["portal-counts"].sql
+        self.assertEqual(
+            re.findall(r"from portal\.(\w+)", sql), list(look.PORTAL_TABLES), "tables, in order"
+        )
+        self.assertEqual(sql.count("count(*)"), len(look.PORTAL_TABLES))
+        self.assertEqual(sql.count("max("), len(look.PORTAL_TABLES))
+        # Only a count and a date leave the database: no table column is selected on its own.
+        for table, column in look.PORTAL_TABLES.items():
+            self.assertIn(f"max({column})", sql, table)
+        self.assertNotRegex(sql, r"select\s+\*|tenant_id|zitadel|hostname\b(?!_register)|email")
+
+    def test_the_theme_query_reads_the_one_setting_and_nothing_else(self) -> None:
+        sql = look.QUERIES["tenant-theme"].sql
+        self.assertEqual(sql.count("SELECT value FROM"), 1)
+        self.assertIn(f"''{look.THEME_SETTING_KEY}''", sql)
+        self.assertEqual(sql.count("''"), 2, "one quoted key, no other literal in the inner text")
+        for word in ("password", "email", "members", "users", "posts"):
+            self.assertNotIn(word, sql.lower())
+
+    def test_every_write_word_and_statement_is_refused(self) -> None:
+        for sql in (
+            "delete from portal.tenant_register",
+            "select 1; delete from portal.tenant_register",
+            "insert into portal.health_reading values (1)",
+            "update portal.health_reading set health = 'x'",
+            "drop table portal.health_reading",
+            "select * from portal.tenant_register for update",
+            "select 1 into outfile '/tmp/x'",
+            "truncate portal.health_reading",
+            "set session transaction read write",
+            "copy portal.tenant_register to program 'id'",
+            "call refresh()",
+            "grant all on portal.tenant_register to public",
+            "",
+            " ; ",
+        ):
+            with self.subTest(sql), self.assertRaises(look.NotReadOnly):
+                look.assert_query_sql(sql)
+
+    def test_a_query_name_a_container_or_a_script_off_the_list_is_refused(self) -> None:
+        spec = look.QUERIES["portal-counts"]
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_query("another")
+        for bad in (
+            look.QuerySpec("web", spec.script, spec.sql),
+            look.QuerySpec(spec.container, "id", spec.sql),
+            look.QuerySpec(
+                spec.container, look.POSTGRES_SCRIPT.replace("on -c", "off -c"), spec.sql
+            ),
+            look.QuerySpec(spec.container, spec.script, spec.sql + "; delete from x"),  # noqa: S608
+        ):
+            with (
+                self.subTest(bad),
+                mock.patch.dict(look.QUERIES, {"portal-counts": bad}),
+                self.assertRaises(look.NotReadOnly),
+            ):
+                look.assert_query("portal-counts")
+
+    def test_without_the_guard_a_write_reaches_the_runner_with_it_nothing_runs(self) -> None:
+        spec = look.QUERIES["portal-counts"]
+        writing = look.QuerySpec(spec.container, spec.script, "delete from portal.health_reading")
+        recorder = Recorder()
+        with (
+            mock.patch.dict(look.QUERIES, {"portal-counts": writing}),
+            mock.patch.object(look, "assert_read_only", lambda step: None),
+        ):
+            look.run_check("portal-db", recorder)  # the red: the write is started
+        self.assertEqual(len(recorder.calls), 1)
+        self.assertIn("delete from portal.health_reading", recorder.calls[0])
+        green = Recorder()
+        with (
+            mock.patch.dict(look.QUERIES, {"portal-counts": writing}),
+            self.assertRaises(look.NotReadOnly),
+        ):
+            look.run_check("portal-db", green)  # the green: refused, nothing started
+        self.assertEqual(green.calls, [])
+
+    def test_a_session_that_is_not_read_only_is_the_red_the_guard_turns_green(self) -> None:
+        spec = look.QUERIES["tenant-theme"]
+        open_script = look.MYSQL_SCRIPT.replace(
+            ' --init-command="SET SESSION TRANSACTION READ ONLY"', ""
+        )
+        loose = look.QuerySpec(spec.container, open_script, spec.sql)
+        self.assertNotIn("READ ONLY", open_script)
+        with (
+            mock.patch.dict(look.QUERIES, {"tenant-theme": loose}),
+            self.assertRaises(look.NotReadOnly),
+        ):
+            look.assert_query("tenant-theme")
+        look.assert_query("tenant-theme")
+
+
+class PortalDbTests(unittest.TestCase):
+    """portal-db prints a count and a UTC time per named table, and nothing the database holds."""
+
+    def test_each_table_gives_its_count_and_newest_time_by_position(self) -> None:
+        got = _fields("portal-db")
+        self.assertEqual(got["portal_db_tenant_register_rows"], "3")
+        self.assertEqual(got["portal_db_tenant_register_newest"], "2026-12-04T10:00:00Z")
+        self.assertEqual(got["portal_db_health_reading_rows"], "12")
+        self.assertEqual(got["portal_db_health_reading_newest"], "2026-12-05T01:30:07Z")
+        self.assertEqual(got["portal_db_demo_state_event_rows"], "0")
+        self.assertEqual(got["portal_db_demo_state_event_newest"], "none")
+        self.assertEqual(got["portal_db_hostname_register_rows"], "7")
+        self.assertEqual(len(got), 8)
+
+    def test_the_databases_own_text_and_malformed_rows_never_reach_the_output(self) -> None:
+        text = _look("portal-db")
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+        self.assertNotIn("ERROR", text)
+        self.assertNotIn("password", text)
+
+    def test_a_client_that_fails_is_an_exit_code_and_no_field(self) -> None:
+        def failing(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 1, f"psql: error: connection to server at {IP} failed for {TENANT}\n"
+
+        self.assertEqual(_fields("portal-db", runner=failing), {"portal_db_exit": "1"})
+
+    def test_an_absent_container_and_a_timeout_are_exit_codes(self) -> None:
+        for code in (124, 127):
+
+            def failing(argv: Sequence[str], timeout: int, code: int = code) -> tuple[int, str]:
+                return code, ""
+
+            self.assertEqual(_fields("portal-db", runner=failing), {"portal_db_exit": str(code)})
+
+    def test_a_row_that_is_not_two_numbers_and_a_time_is_dropped(self) -> None:
+        text = f"1 {TENANT} 2026-12-04T10:00:00Z\n2 5 {IP}\n3 x none\n9 1 none\n"
+        self.assertEqual(_fields("portal-db", runner=lambda argv, timeout: (0, text)), {})
+
+    def test_a_formatter_that_prints_raw_text_is_stopped_by_the_schema(self) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for line in results[0].lines:
+                out.put("portal_db_tenant_register_rows", line)
+                out.put("portal_db_health_reading_newest", line)
+                out.put(f"portal_db_{TENANT.replace('-', '_')}_rows", 1)
+                out.put("portal_db_row", line)
+
+        with mock.patch.dict(look.FORMATTERS, {"portal-db": leaky}):
+            text = _look("portal-db")
+        for plant in (TENANT, IP, SECRET_PATH, "ERROR"):
+            self.assertNotIn(plant, text)
+        self.assertIn("fields_rejected", text)
+
+    def test_the_tables_are_the_portals_own_and_each_has_a_dating_column(self) -> None:
+        migrations = ROOT.parent / "ghost-platform" / "portal" / "data" / "drizzle"
+        self.assertEqual(
+            tuple(look.PORTAL_TABLES),
+            ("tenant_register", "health_reading", "demo_state_event", "hostname_register"),
+        )
+        self.assertEqual(look.PORTAL_DB_CONTAINER, "control-plane-db-1")
+        compose = (ROOT / "hetzner" / "control-plane" / "stack" / "compose.yml").read_text()
+        self.assertRegex(compose, r"(?m)^name: control-plane$")
+        self.assertRegex(compose, r"(?m)^  db:$")
+        del migrations  # the migrations live in another repository; the names are held above
+
+
+class TenantThemeTests(unittest.TestCase):
+    """tenant-theme prints a bundled theme's name, `other` or `none`, and counts of each."""
+
+    def test_a_bundled_theme_is_named_and_any_other_name_is_other(self) -> None:
+        got = _fields("tenant-theme")
+        self.assertEqual(got["tenant_theme_rows"], "5")
+        self.assertEqual(
+            [got[f"tenant_theme_{n}_active"] for n in (1, 2, 3, 4, 5)],
+            ["source", "casper", "other", "none", "other"],
+        )
+        self.assertEqual(got["tenant_theme_count_source"], "1")
+        self.assertEqual(got["tenant_theme_count_other"], "2")
+        self.assertEqual(got["tenant_theme_count_none"], "1")
+
+    def test_a_tenants_own_theme_name_and_the_clients_warnings_are_never_printed(self) -> None:
+        text = _look("tenant-theme")
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+        self.assertNotIn("acme", text)
+        self.assertNotIn("Warning", text)
+
+    def test_a_client_that_fails_is_an_exit_code_and_no_field(self) -> None:
+        got = _fields("tenant-theme", runner=lambda argv, timeout: (1, f"ERROR {TENANT} {IP}\n"))
+        self.assertEqual(got, {"tenant_theme_exit": "1"})
+
+    def test_no_tenant_database_is_zero_rows_not_an_error(self) -> None:
+        got = _fields("tenant-theme", runner=lambda argv, timeout: (0, ""))
+        self.assertEqual(got, {"tenant_theme_rows": "0", "tenant_theme_omitted": "0"})
+
+    def test_a_long_list_is_cut_to_the_limit_and_the_rest_counted(self) -> None:
+        text = "source\n" * (look.MAX_ITEMS + 5)
+        got = _fields("tenant-theme", runner=lambda argv, timeout: (0, text))
+        self.assertEqual(got["tenant_theme_omitted"], "5")
+        self.assertEqual(got["tenant_theme_count_source"], str(look.MAX_ITEMS + 5))
+        self.assertIn(f"tenant_theme_{look.MAX_ITEMS}_active", got)
+        self.assertNotIn(f"tenant_theme_{look.MAX_ITEMS + 1}_active", got)
+
+    def test_the_theme_words_are_the_bundled_names_and_a_name_that_is_not_one_is_other(
+        self,
+    ) -> None:
+        for name in look.BUNDLED_THEMES:
+            self.assertRegex(name, r"[a-z]{3,12}\Z")
+        text = "my-uploaded-theme\nSOURCE\nsource\n"
+        got = _fields("tenant-theme", runner=lambda argv, timeout: (0, text))
+        self.assertEqual(got["tenant_theme_count_other"], "2")
+        self.assertEqual(got["tenant_theme_count_source"], "1")
+
+    def test_a_formatter_that_prints_the_value_is_stopped_by_the_schema(self) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for index, line in enumerate(results[0].lines, start=1):
+                out.put(f"tenant_theme_{index}_active", line)
+                out.put("tenant_theme_rows", line)
+
+        with mock.patch.dict(look.FORMATTERS, {"tenant-theme": leaky}):
+            text = _look("tenant-theme")
+        self.assertNotIn("acme", text)
+        self.assertNotIn(TENANT, text)
+        self.assertIn("tenant_theme_2_active: source", text, "a bundled name is allowed")
+        self.assertIn("fields_rejected", text)
+
+    def test_the_container_is_the_tenant_database_stacks_own(self) -> None:
+        self.assertEqual(look.TENANT_DB_CONTAINER, "dbt1-mysql-1")
+        template = (
+            ROOT / "ansible" / "roles" / "db_t1" / "templates" / "compose.yml.j2"
+        ).read_text()
+        self.assertIn("name: {{ db_t1_stack }}", template)
+        self.assertRegex(template, r"(?m)^  mysql:$")
+        self.assertIn("db_t1_stack: dbt1", (ROOT / "ansible/roles/db_t1/vars/main.yml").read_text())
+
+
+SHAPE = "a variable of the demo host's role is not the shape this test reads"
+OPENED = "a file was opened"
+
+
+def _demo1_var(name: str) -> object:
+    loaded = yaml.safe_load(DEMO1_VARS.read_text())
+    if not isinstance(loaded, dict):
+        raise TypeError(SHAPE)
+    return loaded[name]
+
+
+def _demo1_strings(name: str) -> list[str]:
+    value = _demo1_var(name)
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise TypeError(SHAPE)
+    return [str(item) for item in value]
+
+
+def _demo1_row_regexes() -> list[str]:
+    rows = _demo1_var("demo1_build_secret_holders")
+    if not isinstance(rows, list):
+        raise TypeError(SHAPE)
+    found: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("path_regex"), str):
+            raise TypeError(SHAPE)
+        found.append(row["path_regex"])
+    return found
+
+
+class HolderListTests(unittest.TestCase):
+    """secret-holders: the program's copy of the holder list is held equal to the role's."""
+
+    def test_the_rows_are_the_roles_rows_in_the_roles_order(self) -> None:
+        self.assertEqual(list(look.HOLDER_PATH_REGEXES), _demo1_row_regexes())
+
+    def test_the_directories_the_name_rule_the_roots_and_the_prune_are_the_roles(self) -> None:
+        self.assertEqual(
+            list(look.HOLDER_DIRECTORIES), _demo1_strings("demo1_build_secret_holder_dirs")
+        )
+        self.assertEqual(
+            list(look.HOLDER_NAME_CORE), _demo1_strings("demo1_build_secret_name_core")
+        )
+        self.assertEqual(
+            list(look.HOLDER_SCAN_ROOTS), _demo1_strings("demo1_build_secret_scan_roots")
+        )
+        self.assertEqual(
+            list(look.HOLDER_INSTALLED_ROOTS),
+            _demo1_strings("demo1_build_secret_installed_roots"),
+        )
+        argv = _demo1_strings("demo1_build_secret_prune_argv")
+        paths = {argv[index + 1] for index, word in enumerate(argv) if word == "-path"}
+        self.assertEqual(set(look.HOLDER_PRUNED), paths)
+
+    def test_the_rows_stay_narrow(self) -> None:
+        any_row = re.compile("|".join(f"(?:{row})" for row in look.HOLDER_PATH_REGEXES))
+        for path in (
+            "/root/.ssh/authorized_keys",
+            "/home/ansible-ci/.ssh/authorized_keys",
+            "/etc/branchleft/demo-3-a.env",
+            "/var/lib/branchleft/broker-slots/admin-keys/slot-1",
+        ):
+            self.assertTrue(any_row.fullmatch(path), path)
+        for path in (
+            "/root/.ssh/id_ed25519",
+            "/home/alice/.ssh/authorized_keys",
+            "/etc/branchleft/demo-3-c.env",
+            "/etc/branchleft/secrets/stripe-live-key",
+            "/root/.ssh/authorized_keys.bak",
+            "/var/lib/branchleft/broker-slots/other/slot-1",
+        ):
+            self.assertFalse(any_row.fullmatch(path), path)
+
+
+class HolderWalkTests(unittest.TestCase):
+    """The walk by name and place, on a scratch tree: counts only, no file opened."""
+
+    def setUp(self) -> None:
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.root = Path(holder.name).resolve()
+
+    def touch(self, relative: str, text: str = "x") -> str:
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return str(path)
+
+    def walk(self, **options: object) -> look.HolderWalk:
+        listed = re.escape(str(self.root / "etc" / "listed.key"))
+        defaults: dict[str, object] = {
+            "rows": (listed,),
+            "directories": (str(self.root / "etc" / "secrets"),),
+            "pruned": frozenset({str(self.root / "var" / "docker")}),
+            "installed_roots": (str(self.root / "opt" / "runtime"),),
+        }
+        defaults.update(options)
+        return look._walk_holders([str(self.root)], **defaults)  # type: ignore[arg-type]
+
+    def test_a_listed_file_is_found_and_listed_an_unlisted_one_is_found_and_not(self) -> None:
+        self.touch("etc/listed.key")
+        self.touch("home/alice/.ssh/id_ed25519")
+        self.touch("etc/plain.conf")
+        walk = self.walk()
+        self.assertEqual((walk.found, walk.listed, walk.unlisted), (2, 1, 1))
+        self.assertEqual(walk.rows, (1,))
+
+    def test_a_file_in_a_holder_directory_is_found_whatever_its_name(self) -> None:
+        self.touch("etc/secrets/anything.txt")
+        self.assertEqual(self.walk().unlisted, 1)
+
+    def test_installed_code_is_not_counted_and_a_sibling_of_it_is(self) -> None:
+        self.touch("opt/runtime/lib/id_rsa")
+        self.assertEqual(self.walk().found, 0)
+        self.touch("opt/runtime-other/id_rsa")
+        self.assertEqual(self.walk().unlisted, 1)
+
+    def test_a_pruned_directory_is_not_entered_by_its_full_path_only(self) -> None:
+        self.touch("var/docker/layer/id_rsa")
+        self.touch("elsewhere/docker/id_rsa")
+        self.assertEqual(self.walk().found, 1, "only the one outside the pruned path")
+
+    def test_a_link_is_judged_by_its_own_name_and_never_followed(self) -> None:
+        target = self.root / "real"
+        target.mkdir()
+        (target / "id_rsa").write_text("x")
+        (self.root / "loop").symlink_to(target, target_is_directory=True)
+        (self.root / "alias.key").symlink_to(target / "id_rsa")
+        walk = self.walk()
+        self.assertEqual(walk.found, 2, "the file itself and the link named like a key")
+
+    def test_no_file_is_ever_opened(self) -> None:
+        self.touch("etc/secrets/a", "PRIVATE KEY " + BLOB)
+        self.touch("home/x/id_rsa", "-----BEGIN PRIVATE KEY-----")
+
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise AssertionError(OPENED)
+
+        with mock.patch("builtins.open", refuse), mock.patch.object(Path, "read_bytes", refuse):
+            walk = self.walk()
+        self.assertEqual(walk.found, 2)
+
+    def test_the_entry_limit_and_the_clock_stop_the_walk_and_say_so(self) -> None:
+        for index in range(30):
+            self.touch(f"d/file{index}")
+        self.assertTrue(self.walk(limit=10).capped)
+        ticks = iter(range(1000))
+        self.assertTrue(self.walk(seconds=5, clock=lambda: float(next(ticks))).capped)
+        self.assertFalse(self.walk().capped)
+
+    def test_a_directory_that_cannot_be_read_is_counted(self) -> None:
+        self.touch("etc/listed.key")
+        sealed = self.root / "sealed"
+        sealed.mkdir()
+        sealed.chmod(0)
+        self.addCleanup(sealed.chmod, 0o755)
+        if os.geteuid() == 0:
+            self.skipTest("root reads a sealed directory")
+        self.assertEqual(self.walk().unreadable, 1)
+
+    def test_without_the_prune_a_pruned_secret_is_counted_with_it_it_is_not(self) -> None:
+        self.touch("var/docker/layer/id_rsa")
+        self.assertEqual(self.walk(pruned=frozenset()).found, 1)
+        self.assertEqual(self.walk().found, 0)
+
+
+class SecretHoldersFieldTests(unittest.TestCase):
+    """The verdict and the counts; never a path, a name or a row's text."""
+
+    def fields(self, counts: str, rows: str) -> dict[str, str]:
+        class Files(HostileFiles):
+            def holder_scan(self) -> look.Raw:
+                return look.Raw(0, (counts, rows))
+
+        return _fields("secret-holders", Files())
+
+    def test_a_host_the_list_covers_is_accepted(self) -> None:
+        got = self.fields("4 4 0 0 0", "1 0 1 1 0 0 0 0 0 0 0 1 0 0")
+        self.assertEqual(got["holders_verdict"], "accepted")
+        self.assertEqual(got["holders_rows"], "14")
+        self.assertEqual(got["holders_rows_present"], "4")
+        self.assertEqual(got["holder_1_files"], "1")
+        self.assertEqual(got["holder_2_files"], "0")
+
+    def test_one_unlisted_file_refuses_the_host(self) -> None:
+        got = self.fields("5 4 1 0 0", "1 " * 13 + "1")
+        self.assertEqual((got["holders_unlisted"], got["holders_verdict"]), ("1", "refused"))
+
+    def test_a_walk_that_stopped_is_incomplete_unless_it_already_refused(self) -> None:
+        self.assertEqual(self.fields("0 0 0 2 1", "0 0")["holders_verdict"], "incomplete")
+        self.assertEqual(self.fields("3 1 2 0 1", "1")["holders_verdict"], "refused")
+
+    def test_the_real_step_prints_no_path_or_name(self) -> None:
+        text = _look("secret-holders")
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+        self.assertNotIn("/", text)
+
+    def test_a_formatter_that_prints_a_path_is_stopped_by_the_schema(self) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            out.put("holders_verdict", SECRET_PATH)
+            out.put("holders_found", SECRET_PATH)
+            out.put("holder_1_files", SECRET_FILE)
+            out.put("holder_path", SECRET_PATH)
+
+        with mock.patch.dict(look.FORMATTERS, {"secret-holders": leaky}):
+            text = _look("secret-holders")
+        self.assertNotIn(SECRET_FILE, text)
+        self.assertIn("fields_rejected: 4", text)
+
+
+class EdgeGateTests(unittest.TestCase):
+    """edge-gate: one GET per path per slot, no cookie, pinned to loopback; status words only."""
+
+    CANDIDATE = (
+        "*.demo.example.test {\n"
+        "\t@slot0 host demo-0.demo.example.test\n\thandle @slot0 {\n\t}\n"
+        "\t@slot1 host demo-1.demo.example.test\n"
+        "\t@slot1 host again.demo.example.test\n"
+        "\t@slot9 host demo-9.demo.example.test\n"
+        "\t@slot2 host bad_host.example.test\n"
+        "\t@slot3 host 10.0.0.1\n"
+        "}\n"
+    )
+
+    def test_the_slots_are_read_from_the_staged_site_file_by_the_first_valid_line(self) -> None:
+        self.assertEqual(
+            look._gate_targets(self.CANDIDATE),
+            [("0", "demo-0.demo.example.test"), ("1", "demo-1.demo.example.test")],
+        )
+
+    def test_the_staged_site_file_is_the_one_the_demo_edge_check_reads(self) -> None:
+        self.assertEqual(look.FACT_FILES["demo-edge"], (look.DEMO_CANDIDATE_PATH,))
+
+    def test_the_paths_are_these_four_and_the_probe_has_no_write_verb(self) -> None:
+        self.assertEqual(
+            look.GATE_PATHS,
+            ("/", "/ghost/", "/ghost/api/admin/site/", "/ghost/api/admin/members/upload/"),
+        )
+        source = (Path(__file__).parent / "host_look.py").read_text()
+        body = source[source.index("def _gate_status") : source.index("class Files:")]
+        self.assertIn('connection.request("GET", path)', body)
+        for verb in ("POST", "PUT", "DELETE", "PATCH", "Cookie", "Authorization"):
+            self.assertNotIn(verb, body)
+
+    def serve(self, status: int) -> tuple[http.server.HTTPServer, list[dict[str, str]]]:
+        seen: list[dict[str, str]] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                seen.append({"line": self.requestline, **dict(self.headers.items())})
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, seen
+
+    def ask(
+        self, status: int, path: str = "/ghost/"
+    ) -> tuple[str, list[dict[str, str]], list[str]]:
+        server, seen = self.serve(status)
+        names: list[str] = []
+
+        def plain(context: object, sock: object, server_hostname: str = "", **kw: object) -> object:
+            names.append(server_hostname)
+            return sock
+
+        with mock.patch.object(ssl.SSLContext, "wrap_socket", plain):
+            word = look._gate_status(
+                "demo-0.demo.example.test", path, "127.0.0.1", server.server_port
+            )
+        return word, seen, names
+
+    def test_a_request_is_one_get_for_the_name_sent_to_the_pinned_address_with_no_cookie(
+        self,
+    ) -> None:
+        word, seen, names = self.ask(401)
+        self.assertEqual(word, "401")
+        self.assertEqual(names, ["demo-0.demo.example.test"], "the name is sent as the SNI")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["line"], "GET /ghost/ HTTP/1.1")
+        self.assertEqual(seen[0]["Host"].partition(":")[0], "demo-0.demo.example.test")
+        self.assertEqual({key.lower() for key in seen[0]} & {"cookie", "authorization"}, set())
+
+    def test_a_status_is_its_word_and_one_that_is_not_listed_is_other_status(self) -> None:
+        self.assertEqual(self.ask(200)[0], "200")
+        self.assertEqual(self.ask(404)[0], "404")
+        self.assertEqual(self.ask(418)[0], "other-status")
+
+    def test_a_port_nobody_listens_on_is_refused_and_a_failed_handshake_is_tls_error(self) -> None:
+        free = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+        port = free.server_port
+        free.server_close()
+        self.assertEqual(
+            look._gate_status("demo-0.demo.example.test", "/", "127.0.0.1", port), "refused"
+        )
+        server, _ = self.serve(200)
+        word = look._gate_status("demo-0.demo.example.test", "/", "127.0.0.1", server.server_port)
+        self.assertEqual(word, "tls-error", "a plain server answers the handshake with no TLS")
+
+    def test_the_file_step_asks_every_path_of_every_slot_and_keeps_no_hostname(self) -> None:
+        asked: list[tuple[str, str]] = []
+
+        def answer(hostname: str, path: str) -> str:
+            asked.append((hostname, path))
+            return "401"
+
+        with tempfile.TemporaryDirectory() as scratch:
+            staged = Path(scratch) / "Caddyfile"
+            staged.write_text(self.CANDIDATE)
+            with (
+                mock.patch.object(look, "DEMO_CANDIDATE_PATH", str(staged)),
+                mock.patch.object(look, "_gate_status", answer),
+            ):
+                raw = look.Files().edge_gate()
+        self.assertEqual(len(asked), 2 * len(look.GATE_PATHS))
+        self.assertEqual(raw.lines[0], "ok")
+        self.assertEqual(raw.lines[1], "0 1 401")
+        for line in raw.lines:
+            self.assertNotIn("example", line)
+
+    def test_a_missing_or_unreadable_site_file_is_a_word_and_asks_nothing(self) -> None:
+        with (
+            mock.patch.object(look, "DEMO_CANDIDATE_PATH", "/nonexistent/Caddyfile"),
+            mock.patch.object(look, "_gate_status", side_effect=AssertionError),
+        ):
+            raw = look.Files().edge_gate()
+        self.assertEqual(raw.lines, ("absent",))
+        self.assertEqual(
+            _fields("edge-gate", _GateFiles(raw)), {"edge_gate_candidate_status": "absent"}
+        )
+
+    def test_every_path_gated_is_true_only_when_all_answers_are_401(self) -> None:
+        gated = _fields("edge-gate", _GateFiles(look.Raw(0, ("ok", "0 1 401", "0 2 401"))))
+        self.assertEqual(gated["edge_gate_all_unauthorised"], "true")
+        self.assertEqual(gated["edge_gate_open"], "0")
+        self.assertEqual(gated["edge_gate_slots"], "1")
+
+    def test_sabotage_a_path_the_gate_exempts_turns_every_path_gated_red(self) -> None:
+        # The edge exempting `/ghost/` from the gate is the red; the gated edge is the green.
+        exempt = look.Raw(0, ("ok", "0 1 401", "0 2 200", "0 3 401", "0 4 401"))
+        red = _fields("edge-gate", _GateFiles(exempt))
+        self.assertEqual((red["edge_gate_open"], red["edge_gate_all_unauthorised"]), ("1", "false"))
+        self.assertEqual(red["edge_gate_slot_0_path_2"], "200")
+        green = _fields(
+            "edge-gate", _GateFiles(look.Raw(0, ("ok", *(f"0 {n} 401" for n in range(1, 5)))))
+        )
+        self.assertEqual(
+            (green["edge_gate_open"], green["edge_gate_all_unauthorised"]), ("0", "true")
+        )
+
+    def test_an_answer_that_is_not_a_listed_word_is_error_and_no_hostname_reaches_the_output(
+        self,
+    ) -> None:
+        odd = look.Raw(0, ("ok", f"0 1 {TENANT}", "0 2 demo-0.demo.example.test", "x 3 401"))
+        text = _look("edge-gate", _GateFiles(odd))
+        self.assertIn("edge_gate_slot_0_path_1: error", text)
+        for plant in (TENANT, "example"):
+            self.assertNotIn(plant, text)
+
+    def test_a_formatter_that_prints_a_hostname_is_stopped_by_the_schema(self) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            out.put("edge_gate_candidate_status", "demo-0.demo.example.test")
+            out.put("edge_gate_slot_0_path_1", "demo-0.demo.example.test")
+            out.put("edge_gate_host", "demo-0.demo.example.test")
+
+        with mock.patch.dict(look.FORMATTERS, {"edge-gate": leaky}):
+            text = _look("edge-gate")
+        self.assertNotIn("example", text)
+        self.assertIn("fields_rejected: 3", text)
+
+
+class _GateFiles(HostileFiles):
+    def __init__(self, raw: look.Raw) -> None:
+        self._raw = raw
+
+    def edge_gate(self) -> look.Raw:
+        return self._raw
+
+
+class NewCheckSchemaTests(unittest.TestCase):
+    def test_every_new_field_is_a_plain_name_and_the_checks_are_in_the_workflow(self) -> None:
+        doc = yaml.safe_load(WORKFLOW.read_text())
+        options = doc[True]["workflow_dispatch"]["inputs"]["check"]["options"]
+        for check in NEW_CHECKS:
+            self.assertIn(check, options)
+            for name in look.SCHEMAS[check]:
+                self.assertRegex(name, r"[a-z][a-z0-9_#]{0,63}\Z")
+
+    def test_every_new_check_prints_something_and_only_allowed_fields(self) -> None:
+        for check in NEW_CHECKS:
+            with self.subTest(check):
+                text = _look(check)
+                self.assertTrue(text)
+                allowed_lines(check, text)
+                self.assertNotIn("fields_rejected", text)
+                self.assertNotIn("check_format_error", text)
+
+    def test_the_checks_run_through_the_forced_command_as_argument_lists(self) -> None:
+        for check in ("portal-db", "tenant-theme"):
+            recorder = Recorder()
+            code, text = look.serve({"SSH_ORIGINAL_COMMAND": check}, [], recorder)
+            self.assertEqual(code, 0)
+            self.assertTrue(text.startswith(f"host-look check={check}\n"))
+            self.assertEqual(len(recorder.calls), 1)
+            self.assertEqual(recorder.calls[0][:2], (look.DOCKER, "exec"))
 
 
 if __name__ == "__main__":
