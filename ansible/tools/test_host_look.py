@@ -10,6 +10,7 @@ input of every check and holds that none reaches its output.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -2969,6 +2970,302 @@ class JournalHealthTests(unittest.TestCase):
         for plant in (TENANT, LOGIN, "recorded healthy"):
             self.assertNotIn(plant, text)
         self.assertIn("fields_rejected", text)
+
+
+def _key_fingerprint(line: str) -> str:
+    """The OpenSSH SHA256 fingerprint of one `ssh-ed25519 AAAA...` public key line."""
+    blob = base64.b64decode(line.split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+EDGET_VARS = ROOT / "ansible" / "owner_vars" / "edget.yml"
+CONTROLLER_FP = "SHA256:Lm48k5iloLSnPjuaSFRxmNr/fmHTi59fVmWQ1sqlVoI"
+CI_FP = "SHA256:MDIsZuEy3wpzqeeRSwksfA82kcNUyryjj0S6AjGr4gQ"
+OTHER_FP = "SHA256:" + "A" * 43
+EDGET_ADDRESS = "10.20.1.210"
+
+
+def _accepted(user: str, source: str, fingerprint: str | None, method: str = "publickey") -> str:
+    tail = f": ED25519 {fingerprint}" if fingerprint else ""
+    return f"Accepted {method} for {user} from {source} port 40022 ssh2{tail}"
+
+
+def _ssh_keys(*messages: str, code: int = 0) -> str:
+    text = _journal_text("sshd", messages)
+    return look.run_check("journal-ssh-keys", lambda argv, timeout: (code, text))
+
+
+def _ssh_key_rows(text: str) -> dict[str, dict[str, str]]:
+    """The indexed `ssh_key_N_*` fields of an output, by N."""
+    rows: dict[str, dict[str, str]] = {}
+    for name, value in allowed_lines("journal-ssh-keys", text):
+        found = re.fullmatch(r"ssh_key_(\d+)_(\w+)", name)
+        if found:
+            rows.setdefault(found[1], {})[found[2]] = value
+    return rows
+
+
+class JournalSshKeysTests(unittest.TestCase):
+    """journal-ssh-keys: which key was accepted, from what kind of source, for which account.
+
+    It is one bounded read of ssh.service's journal. It prints the key's SHA256 fingerprint (a hash
+    of a public key), a label from a closed table of fingerprints, the source as a label from a
+    closed table of addresses or else the kind of address, and the account only from a closed list.
+    Never an address, and never an account name outside the list.
+    """
+
+    def test_the_check_is_one_bounded_journal_read_of_the_ssh_unit(self) -> None:
+        self.assertEqual(look.CHECKS["journal-ssh-keys"], (look._journal_unit("ssh.service", 500),))
+        argv = look.CHECKS["journal-ssh-keys"][0].argv  # type: ignore[union-attr]
+        self.assertEqual(argv[0], look.JOURNALCTL)
+        self.assertEqual(argv[1:4], ("-u", "ssh.service", "-n"))
+        self.assertLessEqual(int(argv[4]), look.JOURNAL_MAX_LINES)
+        self.assertNotIn("-f", argv)
+        look.validate_table()
+
+    def test_each_distinct_key_source_and_account_is_one_row_with_a_count(self) -> None:
+        text = _ssh_keys(
+            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
+            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
+            _accepted("tenantdb", EDGET_ADDRESS, CONTROLLER_FP),
+            _accepted("ansible-ci", "10.0.0.5", CI_FP),
+            _accepted(LOGIN, "8.8.8.8", OTHER_FP),
+        )
+        self.assertNotIn("8.8.8.8", text)
+        self.assertEqual(
+            _ssh_key_rows(text),
+            {
+                "1": {
+                    "fingerprint": CONTROLLER_FP,
+                    "label": "controller",
+                    "source": "edget",
+                    "user": "tenant-entry",
+                    "count": "2",
+                },
+                "2": {
+                    "fingerprint": CONTROLLER_FP,
+                    "label": "controller",
+                    "source": "edget",
+                    "user": "tenantdb",
+                    "count": "1",
+                },
+                "3": {
+                    "fingerprint": CI_FP,
+                    "label": "ci",
+                    "source": "private",
+                    "user": "ansible-ci",
+                    "count": "1",
+                },
+                "4": {
+                    "fingerprint": OTHER_FP,
+                    "label": "other",
+                    "source": "public",
+                    "user": "other",
+                    "count": "1",
+                },
+            },
+        )
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_accepted"], "5")
+        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "5")
+        self.assertEqual(got["journal_ssh_keys_accepted_without_key"], "0")
+        self.assertEqual(got["journal_ssh_keys_groups"], "4")
+
+    def test_no_address_and_no_unlisted_account_is_ever_printed(self) -> None:
+        text = _ssh_keys(
+            _accepted(LOGIN, IP, CONTROLLER_FP),
+            _accepted("tenant-entry", IP6, CONTROLLER_FP),
+            _accepted("tenant-entry", "10.20.1.99", CONTROLLER_FP),
+            _accepted("tenant-entry", "8.8.8.8", CONTROLLER_FP),
+            _accepted("tenant-entry", "127.0.0.1", CONTROLLER_FP),
+            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
+        )
+        for plant in (*PLANTS, "10.20.1.99", EDGET_ADDRESS, "10.20.1", "2001", "8.8.8", "127.0"):
+            self.assertNotIn(plant, text)
+        self.assertEqual(
+            [row["source"] for row in _ssh_key_rows(text).values()],
+            ["private", "private", "public", "loopback", "edget"],
+        )
+
+    def test_red_then_green_an_unknown_account_prints_other_not_its_name(self) -> None:
+        lines = (_accepted(LOGIN, EDGET_ADDRESS, CONTROLLER_FP),)
+        # The list alone is not the only guard: widened, the schema's own enum still refuses it.
+        with mock.patch.object(look, "KEY_ACCOUNTS", (*look.KEY_ACCOUNTS, LOGIN)):
+            second = _ssh_keys(*lines)
+        self.assertNotIn(LOGIN, second)
+        self.assertIn("fields_rejected", second)
+        # Red: with the planted name on the list and in the schema it is printed.
+        widened = {**look.SCHEMAS["journal-ssh-keys"], "ssh_key_#_user": re.compile(LOGIN)}
+        with (
+            mock.patch.object(look, "KEY_ACCOUNTS", (*look.KEY_ACCOUNTS, LOGIN)),
+            mock.patch.dict(look.SCHEMAS, {"journal-ssh-keys": widened}),
+        ):
+            red = _ssh_keys(*lines)
+        self.assertIn(f"ssh_key_1_user: {LOGIN}\n", red)
+        # Green: the real list does not hold it, so the row says `other`.
+        green = _ssh_keys(*lines)
+        self.assertEqual(_ssh_key_rows(green)["1"]["user"], "other")
+        self.assertNotIn(LOGIN, green)
+
+    def test_red_then_green_a_source_label_that_is_an_address_is_stopped_by_the_schema(
+        self,
+    ) -> None:
+        lines = (_accepted("tenant-entry", IP, CONTROLLER_FP),)
+        # Red: a table that labels the planted address with itself would print it, so the formatter
+        # hands it to the schema, which refuses the field (the second guard) and counts it.
+        with mock.patch.object(look, "KEY_SOURCES", {IP: IP}):
+            red = _ssh_keys(*lines)
+        self.assertNotIn(IP, red)
+        self.assertIn("fields_rejected", red)
+        # Green: with the real table the address is only a kind, and nothing is refused.
+        green = _ssh_keys(*lines)
+        self.assertEqual(_ssh_key_rows(green)["1"]["source"], "private")
+        self.assertNotIn("fields_rejected", green)
+
+    def test_red_then_green_a_formatter_that_prints_the_raw_line_is_stopped_by_the_schema(
+        self,
+    ) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for line in results[0].lines:
+                out.put("ssh_key_1_source", line)
+                out.put("ssh_key_1_user", line.split(" for ")[-1].split()[0])
+                out.put("ssh_key_1_fingerprint", line)
+
+        text = _journal_text("sshd", (_accepted(LOGIN, IP, OTHER_FP),))
+        with mock.patch.dict(look.FORMATTERS, {"journal-ssh-keys": leaky}):
+            red = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, text))
+        for plant in (IP, LOGIN):
+            self.assertNotIn(plant, red)
+        self.assertIn("fields_rejected: 3", red)
+
+    def test_a_fingerprint_is_exactly_43_characters_after_sha256_and_ends_the_word(self) -> None:
+        long = f"SHA256:{BLOB}"
+        text = _ssh_keys(
+            _accepted("tenant-entry", EDGET_ADDRESS, long),
+            _accepted("tenant-entry", EDGET_ADDRESS, "SHA256:short"),
+            _accepted("tenant-entry", EDGET_ADDRESS, f"MD5:{'a' * 43}"),
+        )
+        self.assertNotIn(BLOB[:43], text)
+        self.assertEqual(_ssh_key_rows(text), {})
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_accepted"], "3")
+        self.assertEqual(got["journal_ssh_keys_accepted_without_key"], "3")
+
+    def test_a_login_without_a_key_is_counted_and_has_no_row(self) -> None:
+        text = _ssh_keys(
+            _accepted(LOGIN, IP, None, method="password"),
+            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
+            "Failed publickey for tenant-entry from 10.20.1.99 port 1 ssh2: ED25519 " + OTHER_FP,
+            "Connection closed by authenticating user tenant-entry 10.20.1.99 port 2",
+        )
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_accepted"], "2")
+        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "1")
+        self.assertEqual(got["journal_ssh_keys_accepted_without_key"], "1")
+        self.assertEqual(list(_ssh_key_rows(text)), ["1"])
+        self.assertNotIn(OTHER_FP, text)
+
+    def test_a_certificate_login_prints_the_certificate_fingerprint_and_not_its_name(self) -> None:
+        line = (
+            f"Accepted publickey for tenant-entry from {EDGET_ADDRESS} port 5 ssh2: ED25519-CERT "
+            f'{OTHER_FP} ID "{TENANT} {LOGIN}" (serial 9) CA ED25519 {CONTROLLER_FP}'
+        )
+        text = _ssh_keys(line)
+        self.assertEqual(_ssh_key_rows(text)["1"]["fingerprint"], OTHER_FP)
+        self.assertEqual(_ssh_key_rows(text)["1"]["label"], "other")
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+
+    def test_rows_are_capped_and_the_group_count_says_how_many_there_were(self) -> None:
+        many = "\n".join(
+            f"2026-12-02T10:00:{n % 60:02d}+0000 h sshd[1]: "
+            + _accepted("tenant-entry", EDGET_ADDRESS, "SHA256:" + f"{n:043d}")
+            for n in range(70)
+        )
+        text = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, many))
+        self.assertEqual(len(_ssh_key_rows(text)), look.MAX_ITEMS)
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_groups"], "70")
+
+    def test_a_failed_read_prints_its_exit_code_and_no_row(self) -> None:
+        text = _ssh_keys(code=1)
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_exit"], "1")
+        self.assertEqual(_ssh_key_rows(text), {})
+
+    FORGED = (
+        # The words are inside another message: a refused login that names a user `Accepted ...`.
+        f"Invalid user Accepted publickey for tenant-entry from {EDGET_ADDRESS} port 1 ssh2: "
+        f"ED25519 {CONTROLLER_FP}",
+        # A user name that carries a whole sshd prefix and an accepted line.
+        f"Invalid user x sshd[2]: Accepted publickey for tenant-entry from {EDGET_ADDRESS} "
+        f"port 1 ssh2: ED25519 {CONTROLLER_FP}",
+        f"Failed password for invalid user Accepted x for a from {EDGET_ADDRESS} port 1 ssh2",
+    )
+
+    def test_red_then_green_an_accepted_line_inside_another_message_is_not_a_login(self) -> None:
+        text = _ssh_keys(*self.FORGED)
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_accepted"], "0")
+        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "0")
+        self.assertEqual(got["journal_ssh_keys_groups"], "0")
+        self.assertEqual(_ssh_key_rows(text), {})
+        self.assertNotIn(EDGET_ADDRESS, text)
+        # The real line, with the same fields, still counts: the anchor refuses only the forgery.
+        real = _ssh_keys(_accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP))
+        self.assertEqual(_ssh_key_rows(real)["1"]["source"], "edget")
+
+    def test_the_same_forgery_is_not_counted_by_the_journal_ssh_check_either(self) -> None:
+        text = _journal_text("sshd", self.FORGED)
+        got = dict(
+            allowed_lines(
+                "journal-ssh", look.run_check("journal-ssh", lambda argv, timeout: (0, text))
+            )
+        )
+        self.assertEqual(got["journal_ssh_accepted"], "0")
+        for kind in look.SOURCE_CLASSES:
+            self.assertEqual(got[f"journal_ssh_accepted_from_{kind}"], "0", kind)
+
+    def test_an_ipv4_mapped_address_is_matched_as_the_ipv4_address(self) -> None:
+        text = _ssh_keys(
+            _accepted("tenant-entry", f"::ffff:{EDGET_ADDRESS}", CONTROLLER_FP),
+            _accepted("tenant-entry", "::ffff:8.8.8.8", CONTROLLER_FP),
+            _accepted("tenant-entry", "::ffff:10.20.1.99", CONTROLLER_FP),
+        )
+        self.assertEqual(
+            [row["source"] for row in _ssh_key_rows(text).values()],
+            ["edget", "public", "private"],
+        )
+        for plant in (EDGET_ADDRESS, "ffff", "8.8.8"):
+            self.assertNotIn(plant, text)
+
+    def test_the_tables_are_held_equal_to_the_repository(self) -> None:
+        doc = yaml.safe_load(EDGET_VARS.read_text())
+        by_label = {
+            ("controller" if "destinations" in entry else "ci"): _key_fingerprint(entry["key"])
+            for entry in doc["ci_jump_keys"]
+        }
+        self.assertEqual(dict(look.KEY_LABELS), {fp: label for label, fp in by_label.items()})
+        self.assertEqual(look.KEY_SOURCES, {doc["ci_jump_own_address"]: "edget"})
+        owners = {
+            "tenant-entry": "ansible/roles/tenant_entry/vars/main.yml",
+            "tenantdb": "ansible/roles/db_t1_tenant_entry/vars/main.yml",
+            "ansible-look": "ansible/roles/host_look/vars/main.yml",
+            "ansible-ci": "ansible/roles/ci_login/vars/main.yml",
+            "dbtunnel": "ansible/roles/tunnel_account/vars/main.yml",
+        }
+        for account, path in owners.items():
+            self.assertIn(account, (ROOT / path).read_text(), path)
+            self.assertIn(account, look.KEY_ACCOUNTS)
+        self.assertEqual(set(look.KEY_ACCOUNTS), {*owners, "root"})
+
+    def test_the_jump_account_is_not_named_in_the_source(self) -> None:
+        # The jump account's name is held out of this public repository (ci_jump vars), so the
+        # list of accounts cannot hold it; a login as it prints `other`.
+        for account in look.KEY_ACCOUNTS:
+            self.assertRegex(account, r"[a-z][a-z-]{1,31}\Z")
+        text = Path(look.__file__).read_text()
+        self.assertNotIn("branchleft-jump", text)
 
 
 if __name__ == "__main__":
