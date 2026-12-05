@@ -1,0 +1,23 @@
+---
+# Constants, not inputs: role variables outrank every value a caller passes, so the paths, the
+# modes and the pins cannot be moved by an inventory value.
+health_collector_host_program_dest: /usr/local/sbin/branchleft-health-collect
+health_collector_host_unit_dir: /etc/systemd/system
+health_collector_host_service_unit: branchleft-health-collect.service
+health_collector_host_timer_unit: branchleft-health-collect.timer
+# The parent the role asserts and never makes: host_inputs makes it, first in the play.
+health_collector_host_config_parent: /etc/branchleft
+
+# Where the role's copies of the pinned files are, on the machine that runs the role, and each
+# file's path from the ghost-platform root with its sha256 (the bytes at the commit in defaults).
+health_collector_host_vendored_root: '{{ role_path }}/files/ghost-platform'
+health_collector_host_program_src: portal/host/branchleft-health-collect.py
+health_collector_host_service_src: portal/host/branchleft-health-collect.service
+health_collector_host_timer_src: portal/host/branchleft-health-collect.timer
+health_collector_host_files:
+  - path: portal/host/branchleft-health-collect.py
+    sha256: c340b121d566360afb205d452f957503586840242ed7b6ef0ddb0f45600d624d
+  - path: portal/host/branchleft-health-collect.service
+    sha256: 09f4ce690a806b4d8b0aeb80ca3008d811308b941b6d5b18c8bace43131b6e1d
+  - path: portal/host/branchleft-health-collect.timer
+    sha256: 828901c365ec43c4e4a51a5c5c54edf0dc20a217107cf85de82ca48bb6d21fe8

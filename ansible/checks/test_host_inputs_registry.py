@@ -447,6 +447,7 @@ class Mutations(unittest.TestCase):
             "broker_tunnel_client",
             "export_bundler",
             "provisioning_controller_host",
+            "health_collector_host",
         ):
             shutil.copytree(real / "roles" / role, self.ansible / "roles" / role, ignore=leave_out)
         (self.ansible / "checks").mkdir()

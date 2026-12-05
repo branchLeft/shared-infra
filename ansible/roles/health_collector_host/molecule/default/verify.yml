@@ -1,0 +1,68 @@
+---
+# Reads the host back: the program and the two units with their owner, mode and content against the
+# pins, no environment file, and the timer installed, disabled and not running.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the files the role made
+      ansible.builtin.stat:
+        path: '{{ item.path }}'
+        follow: false
+        checksum_algorithm: sha256
+      loop:
+        - path: '{{ scenario_program }}'
+          mode: '0700'
+          sha256: c340b121d566360afb205d452f957503586840242ed7b6ef0ddb0f45600d624d
+        - path: '{{ scenario_service }}'
+          mode: '0644'
+          sha256: 09f4ce690a806b4d8b0aeb80ca3008d811308b941b6d5b18c8bace43131b6e1d
+        - path: '{{ scenario_timer }}'
+          mode: '0644'
+          sha256: 828901c365ec43c4e4a51a5c5c54edf0dc20a217107cf85de82ca48bb6d21fe8
+      loop_control:
+        label: '{{ item.path }}'
+      register: health_collector_host_stats
+
+    - name: Assert the owner, mode and pinned content of each
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'root'
+          - item.stat.mode == item.item.mode
+          - item.stat.checksum == item.item.sha256
+        quiet: true
+        fail_msg: A file of the collector has the wrong owner, mode or content.
+      loop: '{{ health_collector_host_stats.results }}'
+      loop_control:
+        label: '{{ item.item.path }}'
+
+    - name: Look for an environment file
+      ansible.builtin.stat:
+        path: '{{ scenario_env_file }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: health_collector_host_env
+
+    - name: Require no environment file, so the service has no tenants to read
+      ansible.builtin.assert:
+        that:
+          - not health_collector_host_env.stat.exists
+        quiet: true
+
+    - name: Look at the timer's state
+      ansible.builtin.systemd_service:
+        name: branchleft-health-collect.timer
+      register: health_collector_host_timer
+
+    - name: Require the timer to be loaded, disabled and not running
+      ansible.builtin.assert:
+        that:
+          - health_collector_host_timer.status.LoadState == 'loaded'
+          - health_collector_host_timer.status.UnitFileState != 'enabled'
+          - health_collector_host_timer.status.ActiveState != 'active'
+        quiet: true

@@ -1,0 +1,9 @@
+---
+# The one home of the collector's program, service and timer is branchLeft/ghost-platform
+# (portal/host). This role carries a copy of each under files/ghost-platform, at the same
+# paths, taken from the commit below; the host takes them from the signed commit it checks
+# out and fetches nothing. Each is held to its sha256 (vars/main.yml) on the machine that runs
+# the role before the role writes anything. Bump the commit, the three files and the three
+# checksums in one change (README, "Vendored files"). ansible/checks/check_vendored_ghost_platform.py
+# fetches this commit and fails when a vendored file differs from it by a byte.
+health_collector_host_source_sha: 0870e17142facb4dd4baba45787becdef4d27b02

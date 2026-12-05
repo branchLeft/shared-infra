@@ -1,0 +1,21 @@
+# Carries each tenant's drain-sidecar health into the portal: one run of
+# /usr/local/sbin/branchleft-health-collect. It runs as root on ops1, the only
+# user that may use the Docker socket, and holds no credential of its own: the
+# database URL stays inside the console container. See
+# portal/host/branchleft-health-collect.md.
+[Unit]
+Description=Carry each tenant's site health and version into the portal
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+# The estate's tenant hosts and their private addresses are the host file's one
+# line: a fact about hosts, never about a tenant. The tenants are read from the
+# portal's own placement record on every run.
+EnvironmentFile=/etc/branchleft/health-collect.env
+ExecStart=/usr/local/sbin/branchleft-health-collect
+NoNewPrivileges=yes
+PrivateTmp=yes
+# One run asks each colour in turn, each bounded at 5 seconds, and writes in 60.
+TimeoutStartSec=5min

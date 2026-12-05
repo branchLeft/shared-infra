@@ -21,4 +21,5 @@
 - node_runtime
 - ring_controller_host
 - provisioning_controller_host
+- health_collector_host
 - broker_tunnel_client

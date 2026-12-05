@@ -1,0 +1,21 @@
+---
+argument_specs:
+  main:
+    short_description: Install the portal's health collector on ops1, with its timer held off until its host list is written
+    description:
+      - >-
+        Installs the collector's program (root, 0700), its service and its timer from the role's own
+        copies of branchLeft/ghost-platform's portal/host files, each held to a pinned sha256 before
+        anything is written. Fetches nothing.
+      - >-
+        The collector reads its tenants from the platform's own record, never from an input of this
+        role. It needs HEALTH_HOSTS, which the role does not write yet. So the role holds the timer
+        disabled and stopped, writes no environment file, and says so in the run.
+    author: branchLeft
+    options:
+      health_collector_host_source_sha:
+        type: str
+        description: >-
+          The ghost-platform commit the role's copies were taken from. Provenance only: nothing
+          fetches it at run time. ansible/checks/check_vendored_ghost_platform.py reads it.
+        default: 0870e17142facb4dd4baba45787becdef4d27b02
