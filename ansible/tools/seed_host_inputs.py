@@ -123,6 +123,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
+        "ring_controller_host_ledger_writer_key",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -157,6 +158,7 @@ SET_ONLY: Final = frozenset(
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
+        "ring_controller_host_ledger_writer_key",
     }
 )
 
@@ -262,6 +264,9 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "broker_deploy_owner_due_diligence_email": (Source(TYPED, ""),),
     # ops1's public key for demo1's export route: one ssh-ed25519 line, typed once with --set.
     "export_bundler_controller_key": (Source(KEYLINE, ""),),
+    # The ledger writer key: one hidden line, the access key id and the secret key split by a space.
+    # Typed once with --set; the role writes it as the two-line file.
+    "ring_controller_host_ledger_writer_key": (Source(TYPED, ""),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.

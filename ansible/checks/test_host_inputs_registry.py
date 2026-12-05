@@ -333,6 +333,7 @@ class RealTree(unittest.TestCase):
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
+                    "ring_controller_host_ledger_writer_key",
                 ],
                 "db1": [
                     "db1_stack_exporter_password",
@@ -375,6 +376,7 @@ class RealTree(unittest.TestCase):
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
+                    "ring_controller_host_ledger_writer_key",
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],
                 "mx1": ["mx1_abuse_page_token"],
@@ -447,6 +449,7 @@ class Mutations(unittest.TestCase):
             "broker_tunnel_client",
             "export_bundler",
             "provisioning_controller_host",
+            "ring_controller_host",
             "health_collector_host",
         ):
             shutil.copytree(real / "roles" / role, self.ansible / "roles" / role, ignore=leave_out)

@@ -135,6 +135,15 @@ python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --hos
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_demo_tenant_owner_email
 ```
 
+The ledger writer key (`ring_controller_host_ledger_writer_key`) is typed the same way, once, as one hidden line:
+the Proton Pass entry's access key id, one space, then its secret key. The role writes the two-line key file
+(`/etc/branchleft/ring-controller/ledger-writer.key`, `0400`, owned by `ring-controller`) from it. Until it is
+set, the ledger is off and the ops1 run goes on.
+
+```text
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set ring_controller_host_ledger_writer_key
+```
+
 `--set tenant_compose_stacks`, on a host whose row holds the key (none does yet, so today it is
 refused as `bad-key`), is the one `--set` that asks nothing: it reads the stacks from the
 live files exactly as the fill does, and changes that key only. Every other key of the existing
