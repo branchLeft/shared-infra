@@ -21,10 +21,18 @@
 # by branchleft-deploy and this value never needs to follow it.
 # The digest was taken from GHCR version caddy-2.11.9-1, built by publish-edge-caddy.yml run 44397470949
 # at 04cc5df9 (the revision hetzner/edge/Dockerfile builds).
+# The mailbox Let's Encrypt attaches edge-t's account to and sends expiry warnings to: the ACME_EMAIL of
+# /etc/branchleft/edge.env, which the role generates on this host (roles/edge_stack, "Generated secrets
+# file"). It is the estate's ACME mailbox, not a personal address: mail/RUNBOOK-mx1-provision.md (the
+# acme@ paragraph, which names it the Hetzner edge's ACME_EMAIL) and mail/provision/
+# provision_mailboxes.comments.md (acme@ is the edge's ACME_EMAIL). The role refuses to generate the
+# file while this is empty.
+edge_stack_acme_email: 'acme@branchleft.co.uk'
 # The owner's switch for the edge stack (roles/edge_stack, "How it is delivered"). false holds the
 # role back on this host: its tasks are skipped, so nothing about the stack is planned or changed.
-# Turn it on (true) when the owner has placed /etc/branchleft/edge.env; then the role's refusal of a
-# missing secrets file applies as it does on edge1.
+# The role generates /etc/branchleft/edge.env on this host when it is absent (edge_stack_generate_env,
+# set true by edget's playbook), so no hand step places it. Leave this false until the owner turns it
+# on (true); until then the role's tasks are skipped and nothing on the host changes.
 edge_stack_enabled: false
 edge_stack_first_image: 'ghcr.io/branchleft/edge-caddy@sha256:7ccc69bf91c85e7834ccb0d0f0c28db1afc37aad28f89219f17cc814a9139884'
 #

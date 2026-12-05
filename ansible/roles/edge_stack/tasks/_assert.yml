@@ -41,6 +41,8 @@
     checksum_algorithm: sha256
   register: edge_stack_env_stat
   no_log: true
+  # A file this check mode run would generate is not there to read; the plan stops in _run.yml.
+  when: not (edge_stack_env_generate_due | default(false) | bool and ansible_check_mode)
 
 - name: Refuse a secrets file that is missing, not a plain file, not root's or not mode 0600
   ansible.builtin.assert:
@@ -53,8 +55,10 @@
       - edge_stack_env_stat.stat.mode == '0600'
     quiet: true
     fail_msg: >-
-      {{ edge_stack_env_file }} must be a regular file owned by root:root with mode 0600. The owner
-      places it (RUNBOOK-edge step 3) and nothing automated writes it.
+      {{ edge_stack_env_file }} must be a regular file owned by root:root with mode 0600. On edge1 the
+      owner places it (RUNBOOK-edge step 3); on a host that generates it (edge_stack_generate_env) the
+      role makes it when it is absent and never rewrites it.
+  when: not (edge_stack_env_generate_due | default(false) | bool and ansible_check_mode)
 
 # A Caddyfile that is there is written through in place, as root. A link or a
 # directory there would send that write somewhere else.

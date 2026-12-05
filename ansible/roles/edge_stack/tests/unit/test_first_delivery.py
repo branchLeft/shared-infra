@@ -231,7 +231,11 @@ class WhenTheFirstDeliveryAppliesTests(unittest.TestCase):
         self.assertEqual(first["when"], FIRST)
         for prefix in ("Work out what is due", "Validate, deliver, apply and record"):
             with self.subTest(task=prefix):
-                self.assertEqual(run[prefix]["when"], f"not ({FIRST} and ansible_check_mode)")
+                self.assertEqual(
+                    run[prefix]["when"],
+                    "not ((edge_stack_first_due | bool or edge_stack_env_generate_due"
+                    " | default(false) | bool) and ansible_check_mode)",
+                )
         order = list(run)
         self.assertLess(
             order.index("Classify every file of the stack and refuse one that is in no class"),

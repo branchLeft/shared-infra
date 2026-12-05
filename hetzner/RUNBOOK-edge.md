@@ -151,8 +151,14 @@ broken.
 
 ## 3. Write the stack's two secrets on the host
 
-`/etc/branchleft/edge.env` is the file `branchleft-compose@edge` loads for stack
-secrets, and nothing automated ever writes it — the deploy wrapper writes
+This step is edge1's. edge-t has no hand step here: its `/etc/branchleft/edge.env`
+is generated on the host by the `edge_stack` role when the file is absent
+(`edge_stack_generate_env`, `ansible/roles/edge_stack/README.md`, "Generated
+secrets file"), and the owner supplies only the mailbox in
+`ansible/owner_vars/edget.yml`. Do not run the commands below on edge-t.
+
+On edge1, `/etc/branchleft/edge.env` is the file `branchleft-compose@edge` loads for stack
+secrets, and nothing automated ever writes it on edge1 — the deploy wrapper writes
 `/etc/branchleft/edge.image.env` and only that. It needs two values:
 
 - `CROWDSEC_BOUNCER_KEY`, which Caddy and CrowdSec must both hold. Generated

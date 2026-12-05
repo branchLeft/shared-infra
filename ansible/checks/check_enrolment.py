@@ -77,6 +77,11 @@ EDGE_STACK_FIRST_IMAGE_HOSTS = frozenset(("edget",))
 # The owner's switch for edge-t's edge stack: a bool the role reads. Required on edget, where the
 # file ships it false; edge1 has no such key and its role applies as before (role default true).
 EDGE_STACK_SWITCH_KEY = "edge_stack_enabled"
+# The mailbox for the ACME_EMAIL the role generates into edge-t's secrets file (roles/edge_stack,
+# "Generated secrets file"). Required on edget, where the file ships it empty until the owner writes
+# it; text only, and the role refuses an empty or malformed value before it writes anything. edge1
+# has no such key.
+EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
 CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
@@ -168,7 +173,9 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
 )
 _BASE_OWNER_KEYS = {
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS,
-    "edget": frozenset((EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY)),
+    "edget": frozenset(
+        (EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY, EDGE_STACK_ACME_EMAIL_KEY)
+    ),
     "ops1": frozenset(
         (
             "pull_trigger_steps",
@@ -275,6 +282,7 @@ HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
         "egress_nat_gateway_enabled": True,
         "deploy_tooling_host_class": "internal",
         "edge_stack_profile": "tenant",
+        "edge_stack_generate_env": True,
         "host_baseline_journal_retention_days": 30,
     },
     "app1": {"deploy_tooling_host_class": "app", "deploy_tooling_policy_variant": "standard"},
@@ -1062,6 +1070,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{CONTROL_PLANE_IMAGE_KEY} must be text")
     if EDGE_STACK_FIRST_IMAGE_KEY in doc and not isinstance(doc[EDGE_STACK_FIRST_IMAGE_KEY], str):
         problems.append(f"{EDGE_STACK_FIRST_IMAGE_KEY} must be text")
+    if EDGE_STACK_ACME_EMAIL_KEY in doc and not isinstance(doc[EDGE_STACK_ACME_EMAIL_KEY], str):
+        problems.append(f"{EDGE_STACK_ACME_EMAIL_KEY} must be text")
     # A bool is an int in Python, but the role reads this one as a switch: only true or false.
     if EDGE_STACK_SWITCH_KEY in doc and not isinstance(doc[EDGE_STACK_SWITCH_KEY], bool):
         problems.append(f"{EDGE_STACK_SWITCH_KEY} must be a bool")

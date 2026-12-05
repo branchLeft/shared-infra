@@ -1,0 +1,5 @@
+---
+# The same converge as the default scenario's: the host is applied once from the repository's
+# stack, so the cases below start from a converged host. Imported, not copied.
+- name: Converge as the default scenario does
+  ansible.builtin.import_playbook: ../default/converge.yml

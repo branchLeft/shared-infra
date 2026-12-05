@@ -179,6 +179,7 @@ class ProfileSwitch(unittest.TestCase):
         self.assertEqual(
             [
                 "_first_look.yml",
+                "_generate_env.yml",
                 "_assert.yml",
                 "_classify.yml",
                 "_first.yml",

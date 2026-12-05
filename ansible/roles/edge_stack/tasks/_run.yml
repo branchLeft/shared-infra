@@ -9,6 +9,12 @@
 - name: Say whether this run is the host's first delivery
   ansible.builtin.include_tasks: _first_look.yml
 
+# Generation is the owner's opt-in (README, "Generated secrets file"): edge-t's playbook sets
+# edge_stack_generate_env, and edge1 leaves it false, so the include is skipped on edge1 entirely.
+- name: Generate the secrets file on a host that opted in, when it is absent
+  ansible.builtin.include_tasks: _generate_env.yml
+  when: edge_stack_generate_env | bool
+
 - name: Check the pin, the secrets file and the Caddyfile on the host before anything is written
   ansible.builtin.include_tasks: _assert.yml
 
@@ -19,10 +25,12 @@
   ansible.builtin.include_tasks: _first.yml
   when: edge_stack_first_due | bool
 
+# In check mode a secrets file that would be generated is not there yet, so the plan stops
+# where a first delivery's does: nothing is read from the file or planned after it.
 - name: Work out what is due
   ansible.builtin.include_tasks: _decide.yml
-  when: not (edge_stack_first_due | bool and ansible_check_mode)
+  when: not ((edge_stack_first_due | bool or edge_stack_env_generate_due | default(false) | bool) and ansible_check_mode)
 
 - name: Validate, deliver, apply and record
   ansible.builtin.include_tasks: _deliver.yml
-  when: not (edge_stack_first_due | bool and ansible_check_mode)
+  when: not ((edge_stack_first_due | bool or edge_stack_env_generate_due | default(false) | bool) and ansible_check_mode)
