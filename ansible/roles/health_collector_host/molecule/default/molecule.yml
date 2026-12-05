@@ -74,7 +74,5 @@ provisioner:
         scenario_service: /etc/systemd/system/branchleft-health-collect.service
         scenario_timer: /etc/systemd/system/branchleft-health-collect.timer
         scenario_env_file: /etc/branchleft/health-collect.env
-        # Test values, never real: made-up tenant slugs on private addresses.
-        scenario_tenants: acme-one=http://10.20.30.41:9110/metrics,http://10.20.30.42:9110/metrics acme-two=http://10.20.30.51:9110/metrics
 verifier:
   name: ansible

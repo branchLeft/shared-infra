@@ -189,10 +189,6 @@ A value
 is set exactly as the file gave it: a string stays a string, a list stays a list, and
 braces or `{%` in a string are not evaluated a second time.
 
-ops1's file may also hold the optional key `health_collector_host_tenants` (the tenants the health
-collector reads, each with the private address of its sidecar; the collector's timer stays off until it
-is set), set once with `seed_host_inputs.py --host ops1 --set health_collector_host_tenants`.
-
 ops1's file may also hold three optional keys, `provisioning_controller_host_edge1_jump_user`,
 `provisioning_controller_host_edget_jump_user` (the names of the two jump accounts the provisioning
 controller logs in as) and `provisioning_controller_host_demo_tenant_owner_email` (the address of the

@@ -1,5 +1,5 @@
 ---
-# A seeded ops1: the tenants input set to made-up slugs on private addresses.
+# The role has no input: the collector's tenant discovery is not built, so the timer is held off.
 - name: Converge
   hosts: all
   gather_facts: false
@@ -9,5 +9,3 @@
     - name: Apply the role
       ansible.builtin.include_role:
         name: branchleft.health_collector_host
-      vars:
-        health_collector_host_tenants: '{{ scenario_tenants }}'

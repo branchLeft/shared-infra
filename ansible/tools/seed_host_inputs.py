@@ -120,7 +120,6 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "broker_tunnel_client_demo1_address",
         "broker_tunnel_client_demo1_host_key",
         "control_plane_portal_support_smtp_password",
-        "health_collector_host_tenants",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
@@ -155,7 +154,6 @@ SET_ONLY: Final = frozenset(
         "broker_tunnel_client_demo1_address",
         "broker_tunnel_client_demo1_host_key",
         "export_bundler_controller_key",
-        "health_collector_host_tenants",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
@@ -261,8 +259,6 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # The broker tunnel's two inputs have no live file: the owner types each once with --set.
     "broker_tunnel_client_demo1_address": (Source(TYPED, ""),),
     "broker_tunnel_client_demo1_host_key": (Source(TYPED, ""),),
-    # The health collector's tenant list has no live file: the owner types it once with --set.
-    "health_collector_host_tenants": (Source(TYPED, ""),),
     "broker_deploy_owner_due_diligence_email": (Source(TYPED, ""),),
     # ops1's public key for demo1's export route: one ssh-ed25519 line, typed once with --set.
     "export_bundler_controller_key": (Source(KEYLINE, ""),),

@@ -2,10 +2,9 @@
 
 The tests read the real files, never a copy. They need no host and no Docker. They prove that:
 the three vendored files are exactly the bytes the role pins; the service runs the path the role
-installs the program at and reads the environment file the role writes, under the name the
-role's template gives the one line; the timer is the unit the role holds; and the tenants shape
-accepts what the program takes and refuses what could break out of the environment file. The
-Molecule scenarios prove the installed result.
+installs the program at; the role takes no tenant input and never writes the environment file, so
+no per-tenant step can enter through it; and the timer is held disabled and stopped. The Molecule
+scenario proves the installed result.
 """
 
 import hashlib
@@ -14,13 +13,13 @@ import unittest
 from pathlib import Path
 from typing import cast
 
-import jinja2
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
 VARS = ROLE / "vars" / "main.yml"
 DEFAULTS = ROLE / "defaults" / "main.yml"
-TEMPLATE = ROLE / "templates" / "health-collect.env.j2"
+SPEC = ROLE / "meta" / "argument_specs.yml"
+TASKS = ROLE / "tasks" / "main.yml"
 VENDORED = ROLE / "files" / "ghost-platform"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 
@@ -32,21 +31,6 @@ def load(path: Path) -> dict[str, object]:
 def pins() -> dict[str, str]:
     entries = cast("list[dict[str, str]]", load(VARS)["health_collector_host_files"])
     return {entry["path"]: entry["sha256"] for entry in entries}
-
-
-def tenants_pattern() -> re.Pattern[str]:
-    """The role's tenants shape as the task matches it, the pattern variables rendered."""
-    values = load(VARS)
-    # A regular expression, never HTML, so nothing is escaped.
-    environment = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701
-    rendered: dict[str, str] = {}
-    for name in (
-        "health_collector_host_address_pattern",
-        "health_collector_host_word_pattern",
-        "health_collector_host_tenants_pattern",
-    ):
-        rendered[name] = environment.from_string(cast("str", values[name])).render(rendered)
-    return re.compile(rendered["health_collector_host_tenants_pattern"])
 
 
 def unit_lines(name: str) -> list[str]:
@@ -73,22 +57,10 @@ class PinTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
-    def test_the_service_runs_the_installed_program_with_the_tenants(self) -> None:
+    def test_the_service_runs_the_installed_program(self) -> None:
         dest = cast("str", load(VARS)["health_collector_host_program_dest"])
         self.assertIn(
             f"ExecStart={dest} $HEALTH_TENANTS", unit_lines("branchleft-health-collect.service")
-        )
-
-    def test_the_service_reads_the_environment_file_the_role_writes(self) -> None:
-        env_file = cast("str", load(VARS)["health_collector_host_env_file"])
-        self.assertIn(
-            f"EnvironmentFile={env_file}", unit_lines("branchleft-health-collect.service")
-        )
-
-    def test_the_template_writes_the_one_variable_the_service_expands(self) -> None:
-        self.assertEqual(
-            TEMPLATE.read_text(encoding="utf-8"),
-            "HEALTH_TENANTS={{ health_collector_host_tenants_in }}\n",
         )
 
     def test_the_two_units_are_the_vendored_files_the_role_holds(self) -> None:
@@ -103,39 +75,33 @@ class WiringTests(unittest.TestCase):
         )
         self.assertIn("health_collector_host_program_src", values)
 
-    def test_the_environment_file_is_closed_to_everyone_but_root(self) -> None:
-        self.assertEqual(load(VARS)["health_collector_host_env_mode"], "0600")
 
+class NoTenantInputTests(unittest.TestCase):
+    """A tenant list kept by hand is a per-tenant step, so nothing of the role may take one."""
 
-class TenantsShapeTests(unittest.TestCase):
-    ONE = "acme-one=http://10.20.30.41:9110/metrics"
-    TWO_COLOURS = "acme-one=http://10.20.30.41:9110/metrics,http://10.20.30.42:9110/metrics"
+    def test_the_role_declares_no_tenant_input(self) -> None:
+        options = cast(
+            "dict[str, object]",
+            cast("dict[str, dict[str, object]]", load(SPEC)["argument_specs"])["main"]["options"],
+        )
+        self.assertEqual(sorted(options), ["health_collector_host_source_sha"])
 
-    def accepts(self, value: str) -> bool:
-        return tenants_pattern().match(value) is not None
+    def test_the_role_writes_no_environment_file_and_reads_no_tenant_variable(self) -> None:
+        text = TASKS.read_text(encoding="utf-8")
+        self.assertNotIn("health-collect.env", text)
+        self.assertNotIn("health_collector_host_tenants", text)
+        self.assertFalse((ROLE / "templates").exists())
 
-    def test_one_tenant_and_several_are_accepted(self) -> None:
-        self.assertTrue(self.accepts(self.ONE))
-        self.assertTrue(self.accepts(self.TWO_COLOURS))
-        self.assertTrue(self.accepts(f"{self.ONE} acme-two=http://10.20.30.51:9110/metrics"))
-
-    def test_what_could_break_out_of_the_environment_file_is_refused(self) -> None:
-        for bad in (
-            "",
-            "acme-one",
-            "acme-one=http://sidecar.example:9110/metrics",
-            "acme-one=https://10.20.30.41:9110/metrics",
-            "acme-one=http://10.20.30.41:9110/other",
-            f'{self.ONE}"',
-            f"{self.ONE}\nHEALTH_X=1",
-            f"{self.ONE}\n",
-            f"{self.ONE}  {self.ONE}",
-            f"{self.ONE} $HOME",
-            f"{self.ONE}#",
-            f"{self.ONE}\\",
-            "Acme=http://10.20.30.41:9110/metrics",
-        ):
-            self.assertFalse(self.accepts(bad), repr(bad))
+    def test_the_timer_is_held_disabled_and_stopped(self) -> None:
+        tasks = cast("list[dict[str, object]]", YAML(typ="safe").load(TASKS.read_text("utf-8")))
+        held = [
+            cast("dict[str, object]", task["ansible.builtin.systemd_service"])
+            for task in tasks
+            if "ansible.builtin.systemd_service" in task
+        ]
+        self.assertEqual(len(held), 1)
+        self.assertIs(held[0]["enabled"], False)
+        self.assertEqual(held[0]["state"], "stopped")
 
 
 if __name__ == "__main__":

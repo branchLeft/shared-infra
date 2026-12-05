@@ -103,22 +103,17 @@ class VendoredCheckTest(unittest.TestCase):
             check.read_pin(self.role_dir, ROLE)
 
     def test_the_command_line_exits_one_on_a_difference(self) -> None:
-        other = "demo1_egress_spool"
-        egress = self.tmp / "repo" / check.ROLES_DIR / other
-        (egress / check.VENDORED / PATH).parent.mkdir(parents=True)
-        (egress / check.VENDORED / PATH).write_bytes(CONTENT)
-        (egress / "defaults").mkdir()
-        (egress / "defaults" / "main.yml").write_text(
-            f"{other}_source_sha: {self.sha}\n", encoding="utf-8"
-        )
-        argv = [
-            "--root",
-            str(self.tmp / "repo"),
-            "--upstream",
-            f"{ROLE}={self.upstream}",
-            "--upstream",
-            f"{other}={self.upstream}",
-        ]
+        others = [role for role in check.ROLES if role != ROLE]
+        argv = ["--root", str(self.tmp / "repo"), "--upstream", f"{ROLE}={self.upstream}"]
+        for other in others:
+            other_dir = self.tmp / "repo" / check.ROLES_DIR / other
+            (other_dir / check.VENDORED / PATH).parent.mkdir(parents=True)
+            (other_dir / check.VENDORED / PATH).write_bytes(CONTENT)
+            (other_dir / "defaults").mkdir()
+            (other_dir / "defaults" / "main.yml").write_text(
+                f"{other}_source_sha: {self.sha}\n", encoding="utf-8"
+            )
+            argv += ["--upstream", f"{other}={self.upstream}"]
         self.assertEqual(check.main(argv), 0)
         self.copy.write_bytes(CONTENT + b"x")
         self.assertEqual(check.main(argv), 1)

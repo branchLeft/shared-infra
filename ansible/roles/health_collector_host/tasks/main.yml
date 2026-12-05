@@ -4,31 +4,13 @@
 # control plane role delivers; this role starts nothing of it. The program holds no credential:
 # it fetches each tenant's sidecar text and pipes it to the console container.
 #
-# The timer is held off until the owner has set the tenant list (a host_inputs key), because the
-# service refuses to start without the one line that list makes. Which host may apply the role is
-# the owner's list (checks/host_roles/ops1.yml); an in-role host test would be no control, because
-# under the pull inventory_hostname is localhost.
-
-# The tenants as the role reads them: unset (absent from the host's file) is the same as empty, and
-# both mean "not configured". The tenants are private, so each task that reads one has no_log.
-- name: Read the tenants input, unset as empty
-  ansible.builtin.set_fact:
-    health_collector_host_tenants_in: "{{ health_collector_host_tenants | default('') }}"
-  no_log: true
-
-- name: Refuse tenants that are not one or more <slug>=<address> words
-  ansible.builtin.assert:
-    that:
-      - health_collector_host_tenants_in is string
-      - health_collector_host_tenants_in | length == 0 or health_collector_host_tenants_in is match(health_collector_host_tenants_pattern)
-    quiet: true
-    fail_msg: health_collector_host_tenants must be empty or space-separated slug=http://address:port/metrics words. It is not shown here.
-  no_log: true
-
-- name: Hold whether the collector is configured
-  ansible.builtin.set_fact:
-    health_collector_host_configured: '{{ health_collector_host_tenants_in | length > 0 }}'
-  no_log: true
+# The timer is held disabled and stopped. The service takes its tenants from an environment file,
+# and which tenants to read is the platform's own record to say (the portal database's tenant
+# placement, or the provisioning controller's register), never an input of this role: a tenant
+# list the owner kept by hand would be a per-tenant step. That discovery is not built, so the role
+# writes no environment file and starts nothing. Which host may apply the role is the owner's list
+# (checks/host_roles/ops1.yml); an in-role host test would be no control, because under the pull
+# inventory_hostname is localhost.
 
 # --- The pinned files, before anything is written. Reading is not a change, so this runs in check
 # mode too. Each is hashed where the role runs: a digit flipped in a pin, or a file changed
@@ -107,42 +89,19 @@
     owner: root
     group: root
     mode: '0644'
-  notify:
-    - Reload systemd manager
-    - Restart the health collector timer
+  notify: Reload systemd manager
 
 # Without this the handler runs at the end of the play, and the timer task below would meet a
 # unit systemd has not read.
 - name: Load the units before the timer is handled
   ansible.builtin.meta: flush_handlers
 
-# --- The one line the service reads. Written only when the tenants are set, and removed when they
-# are not, so the file never outlives the input that made it. The tenants are private: no_log
-# and no diff (ANS-16).
-- name: Say that the collector is NOT configured while the tenants are unset
+- name: Say that the collector is NOT running until tenant discovery exists
   ansible.builtin.debug:
     msg: >-
-      Health collector NOT configured: health_collector_host_tenants is unset. The program and the
-      units are installed, the environment file is absent and the timer is held disabled and
-      stopped. This is a stated skip, not a pass.
-  when: not health_collector_host_configured
-
-- name: Write the environment file the service reads
-  ansible.builtin.template:
-    src: health-collect.env.j2
-    dest: '{{ health_collector_host_env_file }}'
-    owner: root
-    group: root
-    mode: '{{ health_collector_host_env_mode }}'
-  when: health_collector_host_configured
-  no_log: true
-  diff: false
-
-- name: Remove the environment file while the tenants are unset
-  ansible.builtin.file:
-    path: '{{ health_collector_host_env_file }}'
-    state: absent
-  when: not health_collector_host_configured
+      Health collector NOT running: the program and the units are installed, no environment file
+      is written and the timer is held disabled and stopped, because the collector's tenant
+      discovery from the platform's own record is not built. This is a stated skip, not a pass.
 
 - name: Look at the installed timer
   ansible.builtin.stat:
@@ -152,11 +111,11 @@
     get_attributes: false
   register: health_collector_host_timer_stat
 
-# The role owns this unit, so it converges it either way. A fresh host in check mode has no unit
-# file yet and is skipped (ANS-10, stated).
-- name: Hold the timer to the state the tenants ask for
+# The role owns this unit, so it converges it. A fresh host in check mode has no unit file yet and
+# is skipped (ANS-10, stated).
+- name: Hold the timer disabled and stopped
   ansible.builtin.systemd_service:
     name: '{{ health_collector_host_timer_unit }}'
-    enabled: '{{ health_collector_host_configured }}'
-    state: "{{ 'started' if health_collector_host_configured else 'stopped' }}"
+    enabled: false
+    state: stopped
   when: health_collector_host_timer_stat.stat.exists

@@ -1,29 +1,10 @@
 ---
-# Reads the host back: the program, the two units and the environment file with their owner and
-# mode, the program and the units byte for byte the pinned files, the timer enabled and active,
-# and the refusal cases. First of all it scans the log of every earlier Ansible run of the scenario
-# (converge, idempotence and the check runs with --diff) for the tenants (ANS-16).
+# Reads the host back: the program and the two units with their owner, mode and content against the
+# pins, no environment file, and the timer installed, disabled and not running.
 - name: Verify
   hosts: all
   gather_facts: false
   tasks:
-    - name: Read the scenario's log so far
-      ansible.builtin.set_fact:
-        health_collector_host_log: "{{ lookup('ansible.builtin.file', scenario_log_path) }}"
-      no_log: true
-
-    # The scan counts only if the log holds what it should: the task that writes the tenants, by
-    # name. A slug and an address are the private values.
-    - name: Assert the log holds the role's runs and never a tenant's slug or address
-      ansible.builtin.assert:
-        that:
-          - "'Write the environment file the service reads' in health_collector_host_log"
-          - "'acme-one' not in health_collector_host_log"
-          - "'10.20.30.41' not in health_collector_host_log"
-        quiet: true
-        fail_msg: The scenario's log does not hold the role's runs, or it holds a tenant.
-      no_log: true
-
     - name: Look at the files the role made
       ansible.builtin.stat:
         path: '{{ item.path }}'
@@ -39,10 +20,6 @@
         - path: '{{ scenario_timer }}'
           mode: '0644'
           sha256: 828901c365ec43c4e4a51a5c5c54edf0dc20a217107cf85de82ca48bb6d21fe8
-        # The environment file's content is private and is read below, never hashed here.
-        - path: '{{ scenario_env_file }}'
-          mode: '0600'
-          sha256: ''
       loop_control:
         label: '{{ item.path }}'
       register: health_collector_host_stats
@@ -55,65 +32,37 @@
           - item.stat.pw_name == 'root'
           - item.stat.gr_name == 'root'
           - item.stat.mode == item.item.mode
-          - item.item.sha256 == '' or item.stat.checksum == item.item.sha256
+          - item.stat.checksum == item.item.sha256
         quiet: true
         fail_msg: A file of the collector has the wrong owner, mode or content.
       loop: '{{ health_collector_host_stats.results }}'
       loop_control:
         label: '{{ item.item.path }}'
 
-    - name: Read the environment file
-      ansible.builtin.slurp:
-        src: '{{ scenario_env_file }}'
+    - name: Look for an environment file
+      ansible.builtin.stat:
+        path: '{{ scenario_env_file }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
       register: health_collector_host_env
-      no_log: true
 
-    - name: Assert the environment file is the one HEALTH_TENANTS line and nothing else
+    - name: Require no environment file, so the service has no tenants to read
       ansible.builtin.assert:
         that:
-          - (health_collector_host_env.content | b64decode) == 'HEALTH_TENANTS=' ~ scenario_tenants ~ '\n'
+          - not health_collector_host_env.stat.exists
         quiet: true
-        fail_msg: The environment file is not the one HEALTH_TENANTS line.
-      no_log: true
 
-    - name: Read the timer's state
-      ansible.builtin.command:
-        argv:
-          - systemctl
-          - show
-          - branchleft-health-collect.timer
-          - --property=UnitFileState
-          - --property=ActiveState
-          - --property=LoadState
-      register: health_collector_host_show
-      changed_when: false
+    - name: Look at the timer's state
+      ansible.builtin.systemd_service:
+        name: branchleft-health-collect.timer
+      register: health_collector_host_timer
 
-    - name: Assert the timer is enabled, loaded and active
+    - name: Require the timer to be loaded, disabled and not running
       ansible.builtin.assert:
         that:
-          - "'UnitFileState=enabled' in health_collector_host_show.stdout_lines"
-          - "'LoadState=loaded' in health_collector_host_show.stdout_lines"
-          - "'ActiveState=active' in health_collector_host_show.stdout_lines"
+          - health_collector_host_timer.status.LoadState == 'loaded'
+          - health_collector_host_timer.status.UnitFileState != 'enabled'
+          - health_collector_host_timer.status.ActiveState != 'active'
         quiet: true
-
-    - name: Run each refusal case
-      ansible.builtin.include_tasks: tasks/refused.yml
-      loop:
-        - name: a tenant with a name for an address
-          tenants: acme-one=http://sidecar.example:9110/metrics
-          expect: slug=http://address:port/metrics words
-        - name: a tenant with a second line
-          tenants: "acme-one=http://10.20.30.41:9110/metrics\nHEALTH_X=1"
-          expect: slug=http://address:port/metrics words
-        - name: a tenant with a quote
-          tenants: acme-one=http://10.20.30.41:9110/metrics"
-          expect: slug=http://address:port/metrics words
-        - name: a tenant with a path other than the metrics one
-          tenants: acme-one=http://10.20.30.41:9110/other
-          expect: slug=http://address:port/metrics words
-        - name: a bare slug
-          tenants: acme-one
-          expect: slug=http://address:port/metrics words
-      loop_control:
-        loop_var: case
-        label: '{{ case.name }}'
