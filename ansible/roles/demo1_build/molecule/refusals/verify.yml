@@ -119,13 +119,15 @@
         get_mime: false
       register: demo1_build_verify_token
 
-    - name: Assert the DNS token file is back, a regular file of root:root mode 0600 with something in it
+    # The cases that put the file back leave root:root 0600; a case that stages a candidate runs the
+    # role's own step first and leaves it root:65532 0640. Either is the valid file, never another owner,
+    # group or mode.
+    - name: Assert the DNS token file is back, a regular file of root, group root or 65532, mode 0600 or 0640, with something in it
       ansible.builtin.assert:
         that:
           - demo1_build_verify_token.stat.isreg
-          - demo1_build_verify_token.stat.pw_name == 'root'
-          - demo1_build_verify_token.stat.gr_name == 'root'
-          - demo1_build_verify_token.stat.mode == '0600'
+          - demo1_build_verify_token.stat.uid == 0
+          - (demo1_build_verify_token.stat.gid | string ~ ':' ~ demo1_build_verify_token.stat.mode) in ['0:0600', '65532:0640']
           - demo1_build_verify_token.stat.size > 0
         quiet: true
         fail_msg: A token case left the DNS token file removed, changed or empty.
