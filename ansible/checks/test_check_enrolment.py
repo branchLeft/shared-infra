@@ -197,6 +197,28 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_rule("R2 edget.yml")
 
+    # R2: edget delivers the tenant stack, and its deploy tooling is class internal (only edge1 is
+    # the estate's gateway). Each value is pinned exactly: dropped, or changed to the estate's.
+    def test_r2_edget_edge_stack_profile_removed(self) -> None:
+        self._edit("playbooks/edget.yml", "    edge_stack_profile: tenant\n", "")
+        self._assert_rule("R2 edget.yml")
+
+    def test_r2_edget_edge_stack_profile_set_to_the_estate(self) -> None:
+        self._edit(
+            "playbooks/edget.yml",
+            "edge_stack_profile: tenant",
+            "edge_stack_profile: estate",
+        )
+        self._assert_rule("R2 edget.yml")
+
+    def test_r2_edget_deploy_tooling_class_set_to_gateway(self) -> None:
+        self._edit(
+            "playbooks/edget.yml",
+            "deploy_tooling_host_class: internal",
+            "deploy_tooling_host_class: gateway",
+        )
+        self._assert_rule("R2 edget.yml")
+
     def test_r2_a_host_without_a_pin_cannot_carry_the_switch(self) -> None:
         self._edit(
             "playbooks/ops1.yml",
