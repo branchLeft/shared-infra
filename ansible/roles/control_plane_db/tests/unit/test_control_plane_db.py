@@ -1450,7 +1450,9 @@ class JourneyUserTests(unittest.TestCase):
         self,
     ) -> None:
         text = _text("_identity.yml")
-        self.assertIn("'ZITADEL_JOURNEY_PASSWORD_FILE=/work/' ~ control_plane_db_journey_password_name", text)
+        self.assertIn(
+            "'ZITADEL_JOURNEY_PASSWORD_FILE=/work/' ~ control_plane_db_journey_password_name", text
+        )
         self.assertIn("if control_plane_db_identity_journey_user", text)
         self.assertNotIn("journey_dir ~ ':", text)
 
@@ -1479,9 +1481,7 @@ class JourneyUserTests(unittest.TestCase):
         )
         self.assertEqual(look["register"], "control_plane_db_journey_installed_stat")
         self.assertIs(cast(Task, look["ansible.builtin.stat"])["get_checksum"], False)
-        self.assertLess(
-            names.index(str(look["name"])), names.index("Run the identity reconciler")
-        )
+        self.assertLess(names.index(str(look["name"])), names.index("Run the identity reconciler"))
 
     def test_the_password_file_is_installed_root_only_from_the_work_directory_after_the_run(
         self,
@@ -1502,7 +1502,10 @@ class JourneyUserTests(unittest.TestCase):
         self.assertIs(install.get("no_log"), True)
         run = names.index("Run the identity reconciler")
         self.assertLess(run, names.index(str(install["name"])))
-        self.assertLess(names.index(str(install["name"])), names.index("Refuse a reconciler run that failed or reported drift"))
+        self.assertLess(
+            names.index(str(install["name"])),
+            names.index("Refuse a reconciler run that failed or reported drift"),
+        )
 
     def test_the_sign_in_url_is_the_identity_hostname_pinned_to_loopback_on_the_host_network(
         self,
