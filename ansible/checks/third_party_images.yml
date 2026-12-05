@@ -1,0 +1,88 @@
+---
+# Every third-party image a host runs, and how each one reaches it. Held to the tree by
+# test_third_party_images.py: an image added anywhere a host runs it is red until it is listed.
+# Decided 4 Dec 2026: a host gets third-party images by the same control-plane push that delivers
+# our own, and checks each by digest on arrival. It holds no registry credential and no Docker Hub
+# account for them. There is no exemption: route is push and check is digest for every entry.
+images:
+  - image: docker.io/binwiederhier/ntfy:v2.28.0@sha256:6ef4b819f722fccdc036af611c4774cfdc2de821ab74fdd48bbf4c9d6f8973da
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/crowdsecurity/crowdsec:v1.8.2@sha256:65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4
+    hosts: [edge1, edget]
+    route: push
+    check: digest
+  - image: docker.io/grafana/grafana:12.4.9@sha256:615caa575e7272e2f65f423f4c6b2c901334c5ba72bbae71f4bab1b7c3211fe9
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/library/nextcloud:32-apache@sha256:5413dbd0a34e0cd2ba85d9434fb6ef7e9a918c37fd8553f0a419a66981141502
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: docker.io/library/postgres:16-alpine@sha256:3c5c8892d184f738f4fe282d14ddaa613a38f00f4189d2d94725ebe6f2909ddb
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: docker.io/library/postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: docker.io/library/redis:7-alpine@sha256:520775a41a63e77e06c73e35d2fd9cc15921a609516818796b4ecbb813078bc7
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+    hosts: [edget]
+    route: push
+    check: digest
+  - image: docker.io/prom/alertmanager:v0.34.0@sha256:268d4bf0e4bc0fe6dbdef6a59ce81a2918c88458bf8edf7dd0572ad372a093e6
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/prom/blackbox-exporter:v0.28.0@sha256:43027b43fb785b7c5adc53bd3b5dbc1a258270a2e8aff24f477b45c4e38dac68
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: docker.io/prom/prometheus:v3.14.0@sha256:e906cef998316bbe319f98711e1b4d8613ad37e14b08ff831d7036e77b7464f9
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: ghcr.io/google/cadvisor:v0.60.5@sha256:763aecf1c32c2be8a1a75f9abfc2fc461005c9dbbaa39cb356b354aac1296dbe
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: ghcr.io/prymitive/karma:v0.134@sha256:479c7bfad3c176b9c35c5a48c2ad8fa72d748f204314daff748fb51488f043da
+    hosts: [edge1]
+    route: push
+    check: digest
+  - image: ghcr.io/twin/gatus:v5.37.0@sha256:094eb186e55235db367e90e9d56140e5897b7044c41de23cde4cc18e6da1242e
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: ghcr.io/zitadel/zitadel:v4.19.4@sha256:90a3045b80a2b5b395e1e770302076906af3a5911225af7c464b4f3bd00d0a1b
+    hosts: [ops1]
+    route: push
+    check: digest
+  - image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+    hosts: [app1, demo1]
+    route: push
+    check: digest
+  - image: node:26.13.1-alpine@sha256:a90bda2938f2b57112d94ee2e3722c5346efca76e4a034042b5223197567a16c
+    hosts: [app1, ops1]
+    route: push
+    check: digest
+# Every place a host makes a pull itself. Each ends when the image is delivered by push and the
+# site is changed to refuse a missing image, not to fetch it. The list only falls.
+pull_sites:
+  - path: hetzner/provision/branchleft-compose@.service
+    ends_when: the unit starts every stack from the pushed image with pull_policy never, so a missing image fails the start and is never fetched
+  - path: ansible/roles/breakglass_mint_host/tasks/main.yml
+    ends_when: the node image arrives by push and the role refuses a host that lacks it, in place of the pull
+  - path: ansible/roles/breakglass_grant_host/tasks/main.yml
+    ends_when: the node image arrives by push and the role refuses a host that lacks it, in place of the pull
