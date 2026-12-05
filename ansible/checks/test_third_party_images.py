@@ -11,15 +11,23 @@ This test makes the decision a control in three parts.
 3. Every place a host pulls an image itself is listed under `pull_sites` with what ends it. A new
    one is red, and the list may not grow past `PULL_SITE_CEILING`, so the count only falls.
 
-A reference is third-party unless it is under ghcr.io/branchleft/ or is a bare local label with no
-tag (a name the host gave to an image of ours). The scan skips tests, fixtures, Molecule, docs,
-workflows, `scripts/` proofs and `mail/`, which is the owner's and is not touched here.
+A reference is third-party unless it is fully qualified under ghcr.io/branchleft/, so a bare name,
+a Docker Hub name and a host-local label are all third-party. A third-party image named by tag
+alone, in an image position, is red: it has no digest to check on arrival. The scan skips tests,
+fixtures, Molecule, docs, workflows, `scripts/` proofs and `mail/`, which is the owner's.
+
+A host pulls by `docker pull`, `image pull` and `compose pull`; by `docker run`, `create` and
+`compose up`, `run` and `create`, which fetch a missing image; by `--pull` or `pull_policy` set to
+always or missing; and by the `PULL_MODULES` Ansible modules. Each counts as a pull site unless it
+says it never pulls: `--pull never` on the command, `pull: never` on the module, or a `docker_image`
+`source` of build, load or local.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,11 +37,12 @@ from ruamel.yaml.error import YAMLError
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = Path("ansible/checks/third_party_images.yml")
+OWN_PREFIX = "ghcr.io/branchleft/"
 ROUTE = "push"
 ARRIVAL_CHECK = "digest"
 
 # The count of host-side pull sites only falls. Lower it in the change that removes a site.
-PULL_SITE_CEILING = 3
+PULL_SITE_CEILING = 19
 
 PRUNED = frozenset(
     {
@@ -59,12 +68,43 @@ REFERENCE = re.compile(
     r"((?:[a-z0-9][a-z0-9.-]*(?::[0-9]+)?/)?(?:[a-z0-9][a-z0-9._-]*/)*[a-z0-9][a-z0-9._-]*"
     r"(?::[A-Za-z0-9][A-Za-z0-9._-]*)?@sha256:[0-9a-f]{64})(?![0-9a-f])"
 )
-PULL = re.compile(
-    r"docker\S*\s+(?:compose\s+)?pull\b"
-    r"|docker\S*,\s*(?:compose,\s*)?pull\b"
-    r"|--pull[ =]+(?:always|missing)\b"
-    r"|pull_policy:\s*(?:always|missing)\b"
+# `docker`, or a path to it, or a variable that holds it, then any global options, then the verb.
+_TOOL = (
+    r"(?<![\w-])\S*docker\S*(?:\s+\}\})?"
+    r"(?:\s+(?:--(?:config|host|context|log-level)|-[HcDl])(?:=\S+|\s+\S+)|\s+--?[\w-]+(?:=\S+)?)*\s+"
 )
+PULL_VERB = re.compile(_TOOL + r"(?:(?:image|compose)\s+)?pull\b")
+IMPLICIT_VERB = re.compile(_TOOL + r"(?:container\s+)?(?:compose\s+)?(?:run|create|up)\b")
+PULL_FLAG = re.compile(r"--pull[ =]+(?:always|missing)\b|pull_policy:\s*(?:always|missing)\b")
+PULL_NEVER = re.compile(r"--pull[ =]+never\b")
+PULL_MODULES = (
+    "docker_compose_v2",
+    "docker_compose_v2_pull",
+    "docker_compose",
+    "docker_container",
+    "docker_image",
+    "docker_image_pull",
+    "docker_swarm_service",
+    "docker_stack",
+)
+MODULE = re.compile(
+    r"^(\s*(?:-\s+)?)(?:[A-Za-z0-9_]+\.[A-Za-z0-9_]+\.)?(" + "|".join(PULL_MODULES) + r")\s*:(.*)$"
+)
+MODULE_NEVER = re.compile(
+    r"^\s*pull:\s*['\"]?never['\"]?\s*$"
+    r"|^\s*state:\s*['\"]?absent['\"]?\s*$"
+    r"|^\s*source:\s*['\"]?(?:build|load|local)['\"]?\s*$"
+)
+PY_ARGV = re.compile(
+    r"""docker\w*['"]?\s*,\s*['"](?:pull|run|create|up|compose|image|container)['"]"""
+)
+UNIT_LINE = re.compile(r"Exec\w+=\S*docker")
+LIST_ITEM = re.compile(r"^(\s*)-\s+(?![A-Za-z0-9_.]+:\s)(?!name:)(.+?)\s*$")
+TAG_ONLY = re.compile(
+    r"(?:^|[\s-])(?:image|[a-z0-9_]+_image|[A-Z0-9_]*IMAGE)\s*[:=]\s*['\"]?"
+    r"([a-z0-9][a-z0-9._/-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?)['\"]?\s*$"
+)
+TAG_SUFFIXES = (".yml", ".yaml", ".j2", ".service", ".conf", ".env")
 PLAYBOOK_ROLE = re.compile(r"role:\s*\.\./roles/([A-Za-z0-9_]+)")
 ENTRY_KEYS = ("image", "hosts", "route", "check")
 PULL_KEYS = ("path", "ends_when")
@@ -96,15 +136,12 @@ def _lines(root: Path, relative: Path) -> list[str]:
 
 
 def is_third_party(reference: str) -> bool:
-    """True for an image that is not ours: not under ghcr.io/branchleft/, not a bare local label."""
-    name = reference.split("@", 1)[0]
-    first, _, rest = name.partition("/")
-    has_registry = bool(rest) and ("." in first or ":" in first or first == "localhost")
-    if has_registry and first == "ghcr.io" and rest.startswith("branchleft/"):
-        return False
-    if not rest and ":" not in name:
-        return False
-    return True
+    """True unless the image is fully qualified under ghcr.io/branchleft/.
+
+    Our images are always written with their registry and organisation. A bare name (`nginx`), a
+    Docker Hub name and a host-local label all name something we did not publish.
+    """
+    return not reference.split("@", 1)[0].startswith(OWN_PREFIX)
 
 
 def found_images(root: Path) -> dict[str, set[str]]:
@@ -118,23 +155,108 @@ def found_images(root: Path) -> dict[str, set[str]]:
     return found
 
 
+def _on_host(parts: tuple[str, ...]) -> bool:
+    """True for a path whose file runs on a host: units, role and pattern content, not metadata."""
+    if parts[:2] == ("hetzner", "provision") or (parts[0] == "hetzner" and "systemd" in parts):
+        return True
+    if parts[:2] in (("ansible", "roles"), ("ansible", "patterns")):
+        return len(parts) > 4 and parts[3] != "meta"
+    return False
+
+
+def _statements(lines: list[str]) -> list[str]:
+    """Each command as one string, whatever way the file spreads it over lines.
+
+    A line continued by a backslash, a list or call left open across lines, and an argv written as
+    a block list of `- docker` then `- pull` each become one statement. A task's `name:` is prose
+    and is dropped.
+    """
+    statements: list[str] = []
+    index = 0
+    while index < len(lines):
+        text = lines[index]
+        index += 1
+        while index < len(lines) and (
+            text.rstrip().endswith("\\")
+            or text.count("[") + text.count("(") > text.count("]") + text.count(")")
+        ):
+            text = text.rstrip().removesuffix("\\") + " " + lines[index]
+            index += 1
+        if not text.lstrip().startswith(("- name:", "name:")):
+            statements.append(text)
+    run: list[str] = []
+    indent: str | None = None
+    for line in [*lines, ""]:
+        item = LIST_ITEM.match(line)
+        if item and item.group(1) == indent:
+            run.append(item.group(2))
+            continue
+        if len(run) > 1:
+            statements.append(" ".join(run))
+        run, indent = ([item.group(2)], item.group(1)) if item else ([], None)
+    return statements
+
+
+def _module_pulls(lines: list[str]) -> int:
+    """How many pulling Ansible module calls the lines hold, each unless its block says never."""
+    count = 0
+    for index, line in enumerate(lines):
+        match = MODULE.match(line)
+        if not match:
+            continue
+        indent = len(match.group(1))
+        block = [match.group(3)]
+        for following in lines[index + 1 :]:
+            if following.strip() and len(following) - len(following.lstrip()) <= indent:
+                break
+            block.append(following)
+        if not any(MODULE_NEVER.match(row) for row in block):
+            count += 1
+    return count
+
+
+def pull_count(lines: list[str], python: bool = False) -> int:
+    """How many commands or module calls in the lines make a host pull an image.
+
+    In Python only an argv list (`[docker, "run"]`) or unit text (`ExecStart=docker ...`) is a
+    command; a docstring, a comment or a message that says "docker run" is not.
+    """
+    count = _module_pulls(lines)
+    for statement in _statements(lines):
+        if python and not (PY_ARGV.search(statement) or UNIT_LINE.search(statement)):
+            continue
+        text = re.sub(r"[\[\],'\"]", " ", statement)
+        if PULL_VERB.search(text) or PULL_FLAG.search(text):
+            count += 1
+        elif IMPLICIT_VERB.search(text) and not PULL_NEVER.search(text):
+            count += 1
+    return count
+
+
 def found_pull_sites(root: Path) -> dict[str, int]:
-    """Each file in scope that makes a host pull an image, with how many lines do."""
+    """Each file in scope that makes a host pull an image, with how many places in it do."""
     found: dict[str, int] = {}
     for relative in _scanned_files(root):
-        if not relative.name.endswith(PULL_SUFFIXES):
+        if not relative.name.endswith(PULL_SUFFIXES) or not _on_host(relative.parts):
             continue
-        parts = relative.parts
-        on_host = (
-            parts[:2] == ("hetzner", "provision")
-            or (parts[0] == "hetzner" and "systemd" in parts)
-            or (parts[:2] == ("ansible", "roles") and parts[3] in ("tasks", "handlers", "files"))
-        )
-        if not on_host:
-            continue
-        count = sum(1 for line in _lines(root, relative) if PULL.search(line))
+        count = pull_count(_lines(root, relative), relative.suffix == ".py")
         if count:
             found[relative.as_posix()] = count
+    return found
+
+
+def found_tag_only(root: Path) -> dict[str, set[str]]:
+    """Each third-party image named without a digest in an image position, with its files."""
+    found: dict[str, set[str]] = {}
+    for relative in _scanned_files(root):
+        if not relative.name.endswith(TAG_SUFFIXES):
+            continue
+        for line in _lines(root, relative):
+            match = TAG_ONLY.search(line)
+            if not match or match.group(1) in ("true", "false", "yes", "no", "null"):
+                continue
+            if is_third_party(match.group(1)):
+                found.setdefault(match.group(1), set()).add(relative.as_posix())
     return found
 
 
@@ -244,6 +366,12 @@ def check_images(root: Path, document: dict[object, object]) -> list[str]:
             f"{image} is a third-party image a host runs, named in {sorted(found[image])[0]}, "
             f"and is not in {REGISTER}: list it with route push and check digest"
         )
+    for image, files in sorted(found_tag_only(root).items()):
+        findings.append(
+            f"{image} is a third-party image named without a digest in {sorted(files)[0]}: "
+            "pin it by digest, so the host can check it on arrival, and list it in "
+            f"{REGISTER}"
+        )
     for image in sorted(set(listed) - set(found)):
         findings.append(f"{image} is in {REGISTER} but no file in scope names it: remove it")
     for image in sorted(set(listed) & set(found)):
@@ -307,6 +435,13 @@ class RealTree(unittest.TestCase):
         found = found_pull_sites(ROOT)
         self.assertIn("hetzner/provision/branchleft-compose@.service", found)
         self.assertGreaterEqual(len(found), 3)
+        for path in (
+            "ansible/roles/status_page/tasks/main.yml",
+            "ansible/patterns/compose_stack/tasks/main.yml",
+            "ansible/roles/edge_stack/library/edge_stack_apply.py",
+            "ansible/roles/storage_gateway/files/storage-gateway.service",
+        ):
+            self.assertIn(path, found)
 
     def test_the_hosts_are_derived_from_the_playbooks(self) -> None:
         found = found_images(ROOT)
@@ -357,16 +492,70 @@ class Tree(unittest.TestCase):
         self.assertIn(NGINX, findings[0])
         self.assertIn("is not in", findings[0])
 
-    def test_our_own_images_and_local_labels_are_not_third_party(self) -> None:
+    def test_only_a_fully_qualified_branchleft_image_is_ours(self) -> None:
         self._register(self._entry(POSTGRES))
         own = f"ghcr.io/branchleft/portal-apps@sha256:{DIGEST}"
-        self._write(
-            "ansible/roles/stack/vars/main.yml", f"a: {own}\nb: demo-edge@sha256:{DIGEST}\n"
-        )
+        self._write("ansible/roles/stack/vars/main.yml", f"a: {own}\n")
         self.assertEqual(check(self.root), [])
-        self.assertTrue(is_third_party("ghcr.io/zitadel/zitadel:v4@sha256:" + DIGEST))
-        self.assertTrue(is_third_party(f"node:26-alpine@sha256:{DIGEST}"))
-        self.assertTrue(is_third_party(f"ghcr.io/branchleftx/y@sha256:{DIGEST}"))
+        self.assertFalse(is_third_party(own))
+        self.assertFalse(is_third_party(f"ghcr.io/branchleft/priv/x:1@sha256:{DIGEST}"))
+        for reference in (
+            f"ghcr.io/zitadel/zitadel:v4@sha256:{DIGEST}",
+            f"node:26-alpine@sha256:{DIGEST}",
+            f"ghcr.io/branchleftx/y@sha256:{DIGEST}",
+            f"ghcr.io/branchleft@sha256:{DIGEST}",
+            f"nginx@sha256:{DIGEST}",
+            f"demo-edge@sha256:{DIGEST}",
+            f"localhost/x@sha256:{DIGEST}",
+        ):
+            with self.subTest(reference=reference):
+                self.assertTrue(is_third_party(reference))
+
+    def test_a_bare_name_pinned_by_digest_is_red_until_listed(self) -> None:
+        self._register(self._entry(POSTGRES))
+        for bare in (f"nginx@sha256:{DIGEST}", f"demo-edge@sha256:{DIGEST}"):
+            with self.subTest(bare=bare):
+                self._write("ansible/roles/stack/vars/main.yml", f"stack_image: {bare}\n")
+                findings = check(self.root)
+                self.assertEqual(len(findings), 1)
+                self.assertIn(bare, findings[0])
+                self.assertIn("is not in", findings[0])
+                self._register(self._entry(POSTGRES) + self._entry(bare, hosts="[edge1, ops1]"))
+                self.assertEqual(check(self.root), [])
+                self._register(self._entry(POSTGRES))
+
+    def test_a_third_party_image_named_by_tag_alone_is_red(self) -> None:
+        self._register(self._entry(POSTGRES))
+        for line in (
+            "    image: nginx:1.27\n",
+            "    image: nginx\n",
+            "    image: 'docker.io/library/nginx:1.27'\n",
+            "  stack_image: grafana/grafana:12\n",
+            "IMAGE=quay.io/org/tool:3\n",
+            "SAFETY_IMAGE=redis:7\n",
+        ):
+            with self.subTest(line=line):
+                self._write("ansible/roles/stack/templates/compose.yml.j2", line)
+                findings = check(self.root)
+                self.assertEqual(len(findings), 1)
+                self.assertIn("without a digest in ansible/roles/stack/templates/", findings[0])
+                self.assertIn("pin it by digest", findings[0])
+
+    def test_images_that_need_no_digest_are_not_tag_only(self) -> None:
+        self._register(self._entry(POSTGRES))
+        for line in (
+            "    image: ghcr.io/branchleft/x:latest\n",
+            "    image: ${IMAGE}\n",
+            "    image: '{{ stack_image }}'\n",
+            "  stack_image: ''\n",
+            "    image: true\n",
+            "  stack_image_env_path: /etc/branchleft/stack.image.env\n",
+            f"    image: {POSTGRES}\n",
+            "# image: nginx:1.27\n",
+        ):
+            with self.subTest(line=line):
+                self._write("ansible/roles/stack/templates/compose.yml.j2", line)
+                self.assertEqual(check(self.root), [])
 
     def test_an_exemption_is_red(self) -> None:
         for route in ("exempt", "pull", "none"):
@@ -480,6 +669,79 @@ class PullSites(unittest.TestCase):
             ],
         )
 
+    PULLING = (
+        ("tasks/main.yml", "ansible.builtin.shell: docker pull x\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker compose pull\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker image pull x\n"),
+        ("tasks/main.yml", "ansible.builtin.command: /usr/bin/docker --config /c pull x\n"),
+        ("tasks/main.yml", "argv: [docker, compose, pull]\n"),
+        ("tasks/main.yml", "argv: [docker, image, pull, x]\n"),
+        ("tasks/main.yml", "argv:\n  - /usr/bin/docker\n  - pull\n  - x\n"),
+        ("tasks/main.yml", "argv:\n  - '{{ stack_docker }}'\n  - image\n  - pull\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker run --rm x\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker create x\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker container run x\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker compose up -d\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker compose run app\n"),
+        ("tasks/main.yml", "argv: [docker, run, --rm, x]\n"),
+        ("tasks/main.yml", "argv: \"{{ ['docker', 'run',\n  '--rm'] }}\"\n"),
+        ("tasks/main.yml", "argv:\n  - docker\n  - run\n  - --pull\n  - always\n"),
+        ("tasks/main.yml", "argv: [docker, run, --pull, missing, x]\n"),
+        ("tasks/main.yml", "pull_policy: always\n"),
+        ("tasks/main.yml", "pull_policy: missing\n"),
+        ("files/unit.service", "ExecStart=docker run --pull always x\n"),
+        ("files/unit.service", "ExecStart=/usr/bin/docker run --rm \\\n  --name x x\n"),
+        ("files/unit.service", "ExecStart=/usr/bin/docker compose up -d --wait\n"),
+        ("templates/unit.service.j2", "ExecStartPre=-/usr/bin/docker compose pull\n"),
+        ("tasks/main.yml", "community.docker.docker_compose_v2:\n  project_src: /x\n"),
+        ("tasks/main.yml", "- community.docker.docker_compose_v2:\n    state: present\n"),
+        ("tasks/main.yml", "community.docker.docker_compose:\n  project_src: /x\n"),
+        ("tasks/main.yml", "community.docker.docker_compose_v2_pull:\n  project_src: /x\n"),
+        ("tasks/main.yml", "community.docker.docker_container:\n  image: '{{ img }}'\n"),
+        ("tasks/main.yml", "community.docker.docker_image:\n  name: x\n  source: pull\n"),
+        ("tasks/main.yml", "community.docker.docker_image:\n  name: x\n"),
+        ("tasks/main.yml", "community.docker.docker_image_pull:\n  name: x\n"),
+        ("tasks/main.yml", "community.docker.docker_swarm_service:\n  image: '{{ img }}'\n"),
+        ("tasks/main.yml", "community.docker.docker_stack:\n  name: x\n"),
+        ("tasks/main.yml", "docker_image:\n  name: x\n  source: pull\n"),
+        ("library/probe.py", 'run(["docker", "run", "--rm", image])\n'),
+        (
+            "library/probe.py",
+            'run(\n    [\n        "docker",\n        "pull",\n        image,\n    ]\n)\n',
+        ),
+        ("files/units.py", 'TEXT = "ExecStart=/usr/bin/docker compose up -d --wait"\n'),
+        ("vars/main.yml", "argv: [docker, image, pull, x]\n"),
+        ("defaults/main.yml", "argv: [docker, image, pull, x]\n"),
+    )
+
+    def test_every_way_a_role_can_pull_is_found(self) -> None:
+        for name, text in self.PULLING:
+            with self.subTest(name=name, text=text):
+                self._register(self.LISTED)
+                shutil.rmtree(self.root / "ansible/roles/stack", ignore_errors=True)
+                self._write(f"ansible/roles/stack/{name}", text)
+                self.assertEqual(
+                    check(self.root),
+                    [
+                        f"ansible/roles/stack/{name} makes a host pull an image "
+                        f"and is not in {REGISTER} pull_sites"
+                    ],
+                )
+
+    def test_a_pattern_that_pulls_is_a_pull_site(self) -> None:
+        self._register(self.LISTED)
+        self._write(
+            "ansible/patterns/stack/tasks/main.yml",
+            "- name: Up\n  community.docker.docker_compose_v2:\n    state: present\n",
+        )
+        self.assertEqual(
+            check(self.root),
+            [
+                "ansible/patterns/stack/tasks/main.yml makes a host pull an image "
+                f"and is not in {REGISTER} pull_sites"
+            ],
+        )
+
     def test_the_other_ways_to_pull_are_found(self) -> None:
         for text in (
             "ansible.builtin.shell: docker pull x\n",
@@ -492,6 +754,48 @@ class PullSites(unittest.TestCase):
                 self._register(self.LISTED)
                 self._write("hetzner/provision/other.service", text)
                 self.assertEqual(len(check(self.root)), 1)
+
+    NOT_PULLING = (
+        ("tasks/main.yml", "ansible.builtin.command: docker run --pull never x\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker run --pull=never x\n"),
+        ("tasks/main.yml", "argv: [docker, run, --pull, never, x]\n"),
+        ("tasks/main.yml", "argv: \"{{ ['docker', 'run',\n  '--pull', 'never', 'x'] }}\"\n"),
+        ("tasks/main.yml", "argv:\n  - docker\n  - run\n  - --pull\n  - never\n  - x\n"),
+        ("files/unit.service", "ExecStart=/usr/bin/docker run --rm \\\n  --pull never x\n"),
+        ("files/unit.service", "ExecStart=/usr/bin/docker compose up -d --pull never\n"),
+        (
+            "tasks/main.yml",
+            "community.docker.docker_compose_v2:\n  state: present\n  pull: never\n",
+        ),
+        (
+            "tasks/main.yml",
+            "community.docker.docker_container:\n  image: '{{ img }}'\n  pull: never\n",
+        ),
+        ("tasks/main.yml", "community.docker.docker_image:\n  name: x\n  source: local\n"),
+        ("tasks/main.yml", "community.docker.docker_image:\n  name: x\n  source: load\n"),
+        ("tasks/main.yml", "community.docker.docker_image:\n  name: x\n  state: absent\n"),
+        ("tasks/main.yml", "community.docker.docker_image_info:\n  name: x\n"),
+        ("tasks/main.yml", "community.docker.docker_image_load:\n  path: x\n"),
+        ("tasks/main.yml", "community.docker.docker_prune:\n  images: true\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker volume create x\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker network create x\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker image inspect x\n"),
+        ("tasks/main.yml", "ansible.builtin.command: docker compose config -q\n"),
+        ("tasks/main.yml", "- name: Run docker pull by hand\n  ansible.builtin.debug: {}\n"),
+        ("tasks/main.yml", "# docker pull x\n"),
+        ("library/probe.py", 'note = "the unit runs docker run"\n'),
+        ("library/probe.py", 'run([docker, "inspect", name])\n'),
+        ("library/probe.py", 'run(["docker", "run", "--pull", "never", image])\n'),
+        ("meta/argument_specs.yml", "description: docker pull x\n"),
+    )
+
+    def test_a_command_that_says_it_never_pulls_is_not_a_pull(self) -> None:
+        for name, text in self.NOT_PULLING:
+            with self.subTest(name=name, text=text):
+                self._register(self.LISTED)
+                shutil.rmtree(self.root / "ansible/roles/stack", ignore_errors=True)
+                self._write(f"ansible/roles/stack/{name}", text)
+                self.assertEqual(check(self.root), [])
 
     def test_pull_never_and_comments_are_not_pulls(self) -> None:
         self._register(self.LISTED)
