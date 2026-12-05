@@ -134,10 +134,19 @@ MAIL_COLLECTOR_KEYS = (
 # what a name and an address may be (its argument_specs and vars), so only that it is a list is read
 # here, as for MAIL_COLLECTOR_HOSTS_KEY.
 HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
+# The journey sign-in test user the identity reconciler declares: a mapping of username, givenName,
+# familyName and email, read by control_plane_db (its argument spec holds the shape). Optional, and
+# ops1's alone. The values are test values on a reserved domain, agent-written by ruling.
+JOURNEY_USER_KEY = "control_plane_db_identity_journey_user"
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
-        (CONTROL_PLANE_IMAGE_KEY, CONTROL_PLANE_PROVISIONING_KEY, HEALTH_COLLECTOR_HOSTS_KEY)
+        (
+            CONTROL_PLANE_IMAGE_KEY,
+            CONTROL_PLANE_PROVISIONING_KEY,
+            HEALTH_COLLECTOR_HOSTS_KEY,
+            JOURNEY_USER_KEY,
+        )
     )
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | MAIL_COLLECTOR_KEYS,
@@ -182,7 +191,7 @@ _BASE_OWNER_KEYS = {
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
     | MAIL_COLLECTOR_KEYS
-    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY,)),
+    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY, JOURNEY_USER_KEY)),
 }
 OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())

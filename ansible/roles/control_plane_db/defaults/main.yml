@@ -9,3 +9,6 @@ control_plane_db_identity_hostnames:
   portal: ''
   identity: ''
 control_plane_db_identity_tenants: []
+# The journey sign-in test user the identity reconciler declares (username, givenName,
+# familyName, email). Null declares none. The owner sets it; it is never committed here.
+control_plane_db_identity_journey_user: null
