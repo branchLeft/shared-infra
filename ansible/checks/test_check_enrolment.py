@@ -1872,11 +1872,15 @@ class Sabotage(unittest.TestCase):
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     def test_r10_edget_must_hold_the_acme_mailbox(self) -> None:
-        self._edit("owner_vars/edget.yml", "edge_stack_acme_email: ''\n", "")
+        self._edit("owner_vars/edget.yml", "edge_stack_acme_email: 'acme@branchleft.co.uk'\n", "")
         self._assert_one("R10 owner_vars/edget.yml: must hold exactly")
 
     def test_r10_edget_acme_mailbox_is_text(self) -> None:
-        self._edit("owner_vars/edget.yml", "edge_stack_acme_email: ''", "edge_stack_acme_email: 1")
+        self._edit(
+            "owner_vars/edget.yml",
+            "edge_stack_acme_email: 'acme@branchleft.co.uk'",
+            "edge_stack_acme_email: 1",
+        )
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_acme_email must be text")
 
     def test_r10_edge1_may_not_set_the_acme_mailbox(self) -> None:

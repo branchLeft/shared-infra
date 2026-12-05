@@ -70,7 +70,7 @@ class DefaultsAndOptIn(unittest.TestCase):
 
     def test_the_mailbox_is_read_from_the_owner_vars_of_edget_only(self) -> None:
         owner = load(ANSIBLE / "owner_vars" / "edget.yml")
-        self.assertEqual(owner["edge_stack_acme_email"], "")  # type: ignore[index]
+        self.assertEqual(owner["edge_stack_acme_email"], "acme@branchleft.co.uk")  # type: ignore[index]
         edge1_text = (ANSIBLE / "owner_vars" / "edge1.yml").read_text(encoding="utf-8")
         self.assertNotIn("edge_stack_acme_email", edge1_text)
 

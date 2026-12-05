@@ -23,9 +23,11 @@
 # at 04cc5df9 (the revision hetzner/edge/Dockerfile builds).
 # The mailbox Let's Encrypt attaches edge-t's account to and sends expiry warnings to: the ACME_EMAIL of
 # /etc/branchleft/edge.env, which the role generates on this host (roles/edge_stack, "Generated secrets
-# file"). It is the owner's value, not a secret. Empty until the owner writes a mailbox someone reads;
-# the role refuses to generate the file while it is empty, so nothing is written with a blank address.
-edge_stack_acme_email: ''
+# file"). It is the estate's ACME mailbox, not a personal address: mail/RUNBOOK-mx1-provision.md (the
+# acme@ paragraph, which names it the Hetzner edge's ACME_EMAIL) and mail/provision/
+# provision_mailboxes.comments.md (acme@ is the edge's ACME_EMAIL). The role refuses to generate the
+# file while this is empty.
+edge_stack_acme_email: 'acme@branchleft.co.uk'
 # The owner's switch for the edge stack (roles/edge_stack, "How it is delivered"). false holds the
 # role back on this host: its tasks are skipped, so nothing about the stack is planned or changed.
 # Turn it on (true) when the owner has placed /etc/branchleft/edge.env; then the role's refusal of a
