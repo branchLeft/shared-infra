@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 PROG = 'branchleft-health-collect'
 DOCKER = '/usr/bin/docker'
@@ -42,11 +43,18 @@ PORT_A_OFFSET = 0
 PORT_B_OFFSET = 1
 PORT_HEALTH_OFFSET = 2
 COLOUR_OFFSETS = (PORT_A_OFFSET, PORT_B_OFFSET)
-# The router answers `GET /healthz` only, and picks the colour from this header, whose
-# value is the colour's own upstream, `<host address>:<colour port>`. It answers 200 for
-# a colour that serves and 503 for any other state of it, drained or not ready, and says
-# no more: it carries no version.
+# The router answers `GET /healthz` and `GET /metrics`, and picks the colour from this
+# header, whose value is the colour's own upstream, `<host address>:<colour port>`.
+# `/healthz` is 200 for a colour that serves and 503 for any other state of it, drained or
+# not ready, and carries no version. `/metrics` relays that colour's own sidecar text
+# (200), which does: its drain flag, Ghost's reported version and whether it is the
+# intended one. Any other path is 404.
 HEALTH_PATH = '/healthz'
+METRICS_PATH = '/metrics'
+# The most text one colour's `/metrics` may be, in bytes: the portal's own limit on a
+# scrape (`MAX_SCRAPE_CHARS`), which a test holds this equal to.
+MAX_SCRAPE_BYTES = 16 * 1024
+READ_CHUNK_BYTES = 1024
 COLOUR_HEADER = 'X-Colour-Upstream'
 SERVING = 'serving'
 NOT_SERVING = 'not-serving'
@@ -90,6 +98,19 @@ class Tenant:
     slug: str
     # One entry per colour, colour a first; None where the program has no address to ask.
     colours: tuple[Target | None, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class TenantRead:
+    """What one run learned of one tenant: each colour's `/metrics` text (carries the
+    version) when every colour's was read, otherwise each colour's health state."""
+
+    # One state per colour, None where it could not be asked.
+    colours: tuple[str | None, ...]
+    # Each colour's `/metrics` text, only when both colours' health and text were read.
+    scrapes: tuple[str, ...] | None
+    # Whether every colour's health was asked.
+    complete: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -223,6 +244,46 @@ def fetch(cfg: Config, target: Target) -> str:
     raise NotRead(f'the health router answered {status}')
 
 
+def fetch_metrics(cfg: Config, target: Target) -> str:
+    """One colour's sidecar text through the router, or NotRead. No redirect is followed and
+    no proxy is used.
+
+    Only a 200 is an answer; the text is read to its end within MAX_SCRAPE_BYTES (a longer one
+    is refused, not cut) and the whole read, not each receive, has the timeout, so a router
+    that drips a byte at a time cannot hold the minute. It must be UTF-8. What the text means is
+    not decided here: the portal parses it and writes `unknown` for a text that is not a sidecar's."""
+    deadline = time.monotonic() + cfg.fetch_timeout_s
+    connection = http.client.HTTPConnection(target.host, target.port, timeout=cfg.fetch_timeout_s)
+    body = b''
+    try:
+        connection.request('GET', METRICS_PATH, headers={COLOUR_HEADER: target.upstream})
+        response = connection.getresponse()
+        status = response.status
+        if status == 200:
+            while len(body) <= MAX_SCRAPE_BYTES:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('the metrics were not all read in time')
+                if connection.sock is not None:
+                    connection.sock.settimeout(remaining)
+                chunk = response.read1(READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                body += chunk
+    except (OSError, http.client.HTTPException) as exc:
+        raise NotRead(f'the health router could not be asked for metrics: {type(exc).__name__}') from None
+    finally:
+        connection.close()
+    if status != 200:
+        raise NotRead(f'the health router answered {status} for metrics')
+    if len(body) > MAX_SCRAPE_BYTES:
+        raise NotRead('the metrics are too long')
+    try:
+        return body.decode('utf-8')
+    except UnicodeDecodeError:
+        raise NotRead('the metrics are not UTF-8') from None
+
+
 def find_collector_container(cfg: Config) -> str:
     """The id of the one running console container, or NotRead."""
     argv = [
@@ -262,8 +323,13 @@ def list_placed(cfg: Config, container: str) -> list[Placed]:
         raise NotRead('the placement is not UTF-8') from None
 
 
-def read_tenant(cfg: Config, tenant: Tenant) -> tuple[list[str | None], bool]:
-    """One state per colour, None where it was not asked, and whether every colour was."""
+def read_tenant(cfg: Config, tenant: Tenant) -> TenantRead:
+    """One health state per colour, None where it was not asked; and, when every colour was
+    asked, each colour's `/metrics` text if both could be read.
+
+    The text is what carries the version, so it is preferred. A router that cannot give it
+    (one not yet updated, or a sidecar that is down for it alone) leaves the health states,
+    which read as healthy with no version: that is logged, and is not a failed run."""
     states: list[str | None] = []
     complete = True
     for colour, target in zip('ab', tenant.colours):
@@ -277,7 +343,17 @@ def read_tenant(cfg: Config, tenant: Tenant) -> tuple[list[str | None], bool]:
             log(f'{tenant.slug}: colour {colour} not read: {exc}')
             states.append(None)
             complete = False
-    return states, complete
+    if not complete:
+        return TenantRead(tuple(states), None, False)
+    scrapes: list[str] = []
+    for colour, target in zip('ab', tenant.colours):
+        try:
+            assert target is not None  # every colour was asked above
+            scrapes.append(fetch_metrics(cfg, target))
+        except NotRead as exc:
+            log(f'{tenant.slug}: colour {colour} version not read: {exc}')
+            return TenantRead(tuple(states), None, True)
+    return TenantRead(tuple(states), tuple(scrapes), True)
 
 
 def hand_over(cfg: Config, container: str, report: bytes) -> bool:
@@ -325,9 +401,13 @@ def main(argv: list[str], cfg: Config | None = None) -> int:
     entries: list[dict[str, object]] = []
     for entry in placed:
         tenant = Tenant(entry.slug, tuple(colour_target(cfg, entry, offset) for offset in COLOUR_OFFSETS))
-        colours, complete = read_tenant(cfg, tenant)
-        ok = ok and complete
-        entries.append({'tenant': tenant.slug, 'colours': colours})
+        read = read_tenant(cfg, tenant)
+        ok = ok and read.complete
+        entries.append(
+            {'tenant': tenant.slug, 'scrapes': list(read.scrapes)}
+            if read.scrapes is not None
+            else {'tenant': tenant.slug, 'colours': list(read.colours)}
+        )
     report = json.dumps({'tenants': entries}).encode('utf-8')
     return 0 if hand_over(cfg, container, report) and ok else 1
 

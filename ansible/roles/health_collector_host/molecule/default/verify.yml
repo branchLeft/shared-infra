@@ -14,7 +14,7 @@
       loop:
         - path: '{{ scenario_program }}'
           mode: '0700'
-          sha256: c340b121d566360afb205d452f957503586840242ed7b6ef0ddb0f45600d624d
+          sha256: 9289201e95ba7dfc9b8ea6ffeaa59615d96721f5cd528ac9b647fa3501bbeba3
         - path: '{{ scenario_service }}'
           mode: '0644'
           sha256: 8f190bdfb3255db8592185297dbde445dcbdd078a134823ae41e185b30a0675e

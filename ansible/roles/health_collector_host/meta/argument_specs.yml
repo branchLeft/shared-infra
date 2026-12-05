@@ -42,4 +42,4 @@ argument_specs:
         description: >-
           The ghost-platform commit the role's copies were taken from. Provenance only: nothing
           fetches it at run time. ansible/checks/check_vendored_ghost_platform.py reads it.
-        default: 95b8c8255275622a6ff3de6fe5d06e298c2c4312
+        default: 3c48e4ee6b16aa54d6dce393b43b5c978ac594db
