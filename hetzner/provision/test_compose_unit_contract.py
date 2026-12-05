@@ -169,6 +169,15 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "unit, not an instance of the Compose template, and nothing here sees whether "
         "that repository declares a health signal for it."
     ),
+    "health-collect": (
+        "Not an instance of the template: branchLeft/ghost-platform commits the portal "
+        "health collector's program and its systemd service and timer under portal/host, "
+        "and no Compose file for it. This repository names it only in the "
+        "/etc/branchleft/health-collect.env path of that service, which the "
+        "ansible/roles/health_collector_host role carries as a pinned copy. It is a "
+        "systemd unit, and nothing here sees whether that repository declares a health "
+        "signal for it."
+    ),
     "demo-tenant": (
         "Not an instance of the template on this host: `demo-tenant` is the slot name of "
         "the demo tenant, rendered by branchLeft/ghost-platform's render-core, whose "

@@ -79,8 +79,8 @@
 # block, and a path's unit starts only once the owner has placed that path's key.
 #
 # The health collector's host role follows the provisioning controller's: it installs the collector's
-# program, service and timer and holds the timer off until the owner sets the tenant list (a host
-# input), so its failure holds nothing else back. It needs nothing from the control plane while it
+# program, service and timer and holds the timer off until the collector discovers its tenants from
+# the platform's own record, so its failure holds nothing else back. It needs nothing from the control plane while it
 # runs; the timer's run is what reads the console container.
 #
 # The broker tunnel's client is last: it holds ops1's one ssh -L forward to the demo broker on
