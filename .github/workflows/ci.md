@@ -123,6 +123,31 @@ guardrails above. What differs from the tenants pair, and why:
 - The keys are not made here: Hetzner has no API for projects or S3 keys, and the
   writer's and the reader's secret keys are never held by this pair.
 
+## The promotion-ledger stack
+
+`hetzner-promotion-ledger-plan` and `hetzner-promotion-ledger-apply` deliver
+`branchleft-hetzner-promotion-ledger` (`hetzner/promotion-ledger/`: one public-read,
+non-listable, versioned Object Storage bucket for the signed promotion ledger, and its
+access policy), with the guardrails above. It is the release-records pair's twin, and
+differs from it in four ways:
+
+- It waits behind the release-records apply (and so behind the tenants', the estate's
+  and the network's), for the reason the release-records pair gives: one approval
+  releases every job waiting in the `production` environment for a run.
+- Its credential scope is five repository secrets
+  (`PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER`, `PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID`,
+  `PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY` and the identifiers
+  `PROMOTION_LEDGER_ADMIN_KEY` and `PROMOTION_LEDGER_WRITER_KEY`), read from its own
+  `promotion-ledger-plan` environment (main only, no reviewer). It has two principals, the
+  writer and the operator, and no reader. Only these two jobs name the secrets, pinned by
+  `scripts/test_ci_apply_environments.py` (`promotion_ledger_violations`).
+- The delete guard's protected types already cover its bucket and versioning
+  (`aws:s3/bucket:Bucket`, `aws:s3/bucketVersioning:BucketVersioning`); its self-test names
+  the ledger bucket's URNs too.
+- The apply's read-back compares the live bucket, including the anonymous-read policy,
+  with the program. The anonymous and writer probes are kept by hand
+  (`hetzner/RUNBOOK-promotion-ledger-bucket.md`, Part 4).
+
 ## Why there is no preview job on pull requests
 
 There is deliberately no `pulumi preview` job on pull requests. It is the obvious
