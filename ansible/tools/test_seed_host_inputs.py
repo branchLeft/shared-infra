@@ -223,6 +223,13 @@ class TableTests(unittest.TestCase):
         for host, keys in tool.HOSTS.items():
             self.assertEqual(len(keys), len(set(keys)), host)
 
+    def test_the_ledger_writer_key_is_typed_once_with_set_and_never_filled(self) -> None:
+        """The control: a key the fill asks for, or a source that is not one hidden line, goes red here."""
+        key = "ring_controller_host_ledger_writer_key"
+        self.assertIn(key, tool.HOSTS["ops1"])
+        self.assertIn(key, tool.SET_ONLY)
+        self.assertEqual(tool.SOURCES[key][0].kind, tool.TYPED)
+
     def test_a_set_only_key_is_an_optional_input_of_every_row_that_holds_it(self) -> None:
         optional = mapping_of(self.loader["host_inputs_optional_by_host"])
         for host, keys in tool.HOSTS.items():

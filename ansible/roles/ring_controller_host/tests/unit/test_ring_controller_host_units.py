@@ -103,6 +103,9 @@ def role_vars() -> dict[str, object]:
     return cast("dict[str, object]", load(ROLE / "vars" / "main.yml"))
 
 
+WRITER_KEY = "ring_controller_host_ledger_writer_key"
+
+
 def role_defaults() -> dict[str, object]:
     """Return the role's defaults/main.yml."""
     return cast("dict[str, object]", load(ROLE / "defaults" / "main.yml"))
@@ -708,6 +711,8 @@ class InterfaceTests(unittest.TestCase):
             load(ROLE / "meta" / "argument_specs.yml"),
         )["argument_specs"]["main"]["options"]
         defaults = role_defaults()
+        # The writer key is a host_inputs secret: declared with no default, which its own test holds.
+        spec = {name: option for name, option in spec.items() if name != WRITER_KEY}
         self.assertEqual(sorted(spec), sorted(defaults))
         for name, option in spec.items():
             self.assertEqual(option["default"], defaults[name], name)
@@ -771,7 +776,21 @@ class InterfaceTests(unittest.TestCase):
         ):
             self.assertIsNone(pattern.match(bad), bad)
 
-    def test_the_role_takes_exactly_three_inputs_and_none_of_them_is_a_push_input(self) -> None:
+    def test_the_writer_key_is_an_optional_secret_with_no_default(self) -> None:
+        """The control: a default, a required flag or a missing no_log on the key goes red here."""
+        option = cast(
+            "dict[str, dict[str, object]]",
+            cast(
+                "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
+                load(ROLE / "meta" / "argument_specs.yml"),
+            )["argument_specs"]["main"]["options"],
+        )[WRITER_KEY]
+        self.assertEqual(option["type"], "str")
+        self.assertIs(option["no_log"], True)
+        self.assertNotIn("default", option)
+        self.assertNotIn("required", option)
+
+    def test_the_role_takes_exactly_four_inputs_and_none_of_them_is_a_push_input(self) -> None:
         spec = cast(
             "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
             load(ROLE / "meta" / "argument_specs.yml"),
@@ -782,6 +801,7 @@ class InterfaceTests(unittest.TestCase):
                 "ring_controller_host_bundle_sha256",
                 "ring_controller_host_bundle_url",
                 "ring_controller_host_ledger_endpoint",
+                "ring_controller_host_ledger_writer_key",
             ],
         )
 
