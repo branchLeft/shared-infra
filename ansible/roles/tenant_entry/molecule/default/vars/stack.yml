@@ -28,9 +28,10 @@ tenant_entry_stack_with_mount: "{{ tenant_entry_stack_parameters | combine({'vol
 tenant_entry_stack_with_user: "{{ tenant_entry_stack_parameters | combine({'user': '0:0'}) | to_json }}"
 tenant_entry_stack_with_pin: "{{ tenant_entry_stack_parameters | combine({'image_env_text': tenant_entry_stack_pin}) | to_json }}"
 tenant_entry_stack_with_compose: "{{ tenant_entry_stack_parameters | combine({'compose_text': 'name: x'}) | to_json }}"
-tenant_entry_stack_with_reference: "{{ tenant_entry_stack_parameters | combine({'environment': {'k': '${IMAGE}'}}) | to_json }}"
+tenant_entry_stack_with_reference: "{{ tenant_entry_stack_parameters | combine({'environment': {'url': '${IMAGE}'}}) | to_json }}"
 tenant_entry_stack_with_key_injection: "{{ tenant_entry_stack_parameters | combine({'environment': {'user: 0:0': 'x'}}) | to_json }}"
-tenant_entry_stack_with_unknown_secret: "{{ tenant_entry_stack_parameters | combine({'environment': {'k': {'secret': 'GHOST_NOT_IN_THE_FILE'}}}) | to_json }}"
+tenant_entry_stack_with_unknown_name: "{{ tenant_entry_stack_parameters | combine({'environment': {'NODE_OPTIONS': 'x'}}) | to_json }}"
+tenant_entry_stack_with_unknown_secret: "{{ tenant_entry_stack_parameters | combine({'environment': {'url': {'secret': 'GHOST_NOT_IN_THE_FILE'}}}) | to_json }}"
 tenant_entry_stack_larger: "{{ tenant_entry_stack_parameters | combine({'size': 'large'}) | to_json }}"
 
 # The owner verb's request: the four fields and no more. The address is not among them: the owner

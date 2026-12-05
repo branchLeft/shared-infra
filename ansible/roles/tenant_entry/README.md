@@ -74,10 +74,11 @@ welcome mail, and the unit starts every service in the file. `port_b` stays rese
 switch, which replaces the colour in the file and never adds one beside it. The judge refuses any
 tenant compose with more than one `ghost-*` service. The caller chooses three:
 
-- `size`: `small`, `standard` or `large`, which the host maps to its own cpu, process and file caps.
+- `size`: `small`, `standard` or `large`, which the host maps to its own cpu, process and file caps
+  (`SIZES`, the same numbers as the platform's renderer states).
 - `mail`: true or false, whether the Ghost joins the spool's network for this uid.
-- `environment`: 1 to 64 names and values. A name is a letter then letters, digits and
-  underscores. A value is a number, a boolean, text of printable ASCII with no `$` (so no compose
+- `environment`: 1 to 64 names and values. A name is one the platform's renderer produces (the
+  set `ENVIRONMENT_NAMES` in the program) and no other; any other name is `field-environment`. A value is a number, a boolean, text of printable ASCII with no `$` (so no compose
   reference), or `{"secret": "GHOST_NAME"}`, which the host writes as a reference to that key of
   the tenant's secrets file.
 
@@ -274,6 +275,12 @@ because they live in files a role change may not edit (`ansible/checks/`, `ansib
   key may do as root. It is the owner's to merge (`.github/CODEOWNERS`).
 - The program's paths are held equal to the roles that install the programs by
   `tests/unit/test_branchleft_tenant_entry.py`. Change a path in both places in one change.
+- The program's environment names and size caps come from the platform renderer's contract file,
+  `render-core/contract/tenant-entry.json` in `ghost-platform`, vendored byte for byte as
+  `tests/unit/contract/tenant-entry.json` (this role may not import it, ANS-12). The unit tests hold
+  `ENVIRONMENT_NAMES` and `SIZES` equal to that copy in both directions. When the platform's file
+  changes, copy the new file over the old one and bring the program to it in the same change; never
+  edit the copy in place.
 - A bump of the ghost-platform pin moves the commit and the digest together, and the volume program
   at the new commit must still be the one `tenant_onboarding` pins, because the secrets program
   imports it.

@@ -107,6 +107,13 @@
     request_stdin: '{{ tenant_entry_stack_with_key_injection }}'
     expect: field-environment
 
+- name: Refuse an environment name the platform never produces
+  ansible.builtin.include_tasks: stack_refused.yml
+  vars:
+    request: stack example-tenant
+    request_stdin: '{{ tenant_entry_stack_with_unknown_name }}'
+    expect: field-environment
+
 - name: Refuse a tenant this entry point never claimed
   ansible.builtin.include_tasks: stack_refused.yml
   vars:
