@@ -55,11 +55,14 @@ included, re-runs the lint and the shards it selected, or all of them.
 ## Block 5 (source lines 270-274)
 
 ```text
-    Check the call names its two secrets, the apply keys, and no other.
+    Check the call passes each of its named secrets, by the expression of that name, and no more.
 
-    Everything else the run reads is an environment secret of ansible-plan or ansible-hosts, which
-    the reusable workflow reads itself. A name passed here from a repository secret is a way round
-    the main-only policy of those environments.
+    GitHub reads a job's environment secret in a reusable workflow only for a name the caller
+    passes, and the environment's value then replaces the passed one. A name left out resolves empty
+    in the called job (the plan found no host while ansible-plan held SSH_HOSTS), so every name the
+    workflow declares is passed, as the same-named secret of this repository. Each expression must
+    be exactly that, so no name is fed from a differently named repository secret, a way round the
+    main-only policy of the environments.
 ```
 
 ## Block 6 (source lines 343-348)

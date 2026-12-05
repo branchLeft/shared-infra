@@ -33,11 +33,16 @@ name: Ansible delivery
 # ansible-hosts, on its /deployment-branch-policies and on its /secrets.
 #
 # The plan job runs in a second environment, ansible-plan (deployment branches: main only, no
-# reviewer: a plan runs unattended after every push), named by the plan-environment input. It
-# holds the plan's secrets, and the drift check runs in it too. The call names only the apply key
-# and the per-host apply keys, which are secrets of ansible-hosts: only the job in that
-# environment reads them, after approval. Every other secret is an environment secret named by the
-# reusable workflow's input, without regard to case, and the call passes none of them:
+# reviewer: a plan runs unattended after every push), named by the plan-environment input. It holds
+# the plan's secrets, and the drift check runs in it too. The call names every secret the reusable
+# workflow declares, each as the same-named secret of this repository, which is unset there (or a
+# leftover that the job's environment secret replaces). GitHub's rule (Reusing workflows, "Using
+# inputs and secrets") is that the caller must still pass a secret for the job's environment secret
+# to be read: a name the call does not pass resolves empty in the called job, whatever the
+# environment holds (a plan after the secrets were copied still found "The ssh_hosts secret lists
+# no host"). A name that is passed is replaced by the environment's
+# secret of the same name, without regard to case, so the value comes from the environment alone.
+# The names are:
 #   - ansible-plan: SSH_HOSTS, SSH_KNOWN_HOSTS, SSH_CHECK_KEY, SSH_HOST_CHECK_KEYS, SSH_PUSH_HOSTS,
 #     SSH_JUMP_HOST, SSH_JUMP_KEY, SSH_JUMP2_HOST, SSH_JUMP2_KEY, SSH_JUMP2_HOSTS;
 #   - ansible-hosts, beside the apply keys: the eight the apply job reads (those but SSH_CHECK_KEY
@@ -89,5 +94,15 @@ jobs:
       skip-failed-hosts: true
       continue-past-failed-apply: true
     secrets:
+      ssh_hosts: ${{ secrets.SSH_HOSTS }}
+      ssh_known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
+      ssh_check_key: ${{ secrets.SSH_CHECK_KEY }}
+      ssh_host_check_keys: ${{ secrets.SSH_HOST_CHECK_KEYS }}
+      ssh_push_hosts: ${{ secrets.SSH_PUSH_HOSTS }}
+      ssh_jump_host: ${{ secrets.SSH_JUMP_HOST }}
+      ssh_jump_key: ${{ secrets.SSH_JUMP_KEY }}
+      ssh_jump2_host: ${{ secrets.SSH_JUMP2_HOST }}
+      ssh_jump2_key: ${{ secrets.SSH_JUMP2_KEY }}
+      ssh_jump2_hosts: ${{ secrets.SSH_JUMP2_HOSTS }}
       ssh_apply_key: ${{ secrets.SSH_APPLY_KEY }}
       ssh_host_apply_keys: ${{ secrets.SSH_HOST_APPLY_KEYS }}

@@ -305,10 +305,12 @@ class CallerTests(unittest.TestCase):
 
         self.assert_names(self.weakened(same), "is the environment of the apply")
 
-    def test_the_moved_secrets_are_not_passed_from_the_call(self) -> None:
-        # Each is a secret of ansible-plan (and of ansible-hosts for the apply's eight). Passed from
-        # the call it would come from a repository secret, which a job on any branch can read.
-        moved = (
+    def test_every_declared_secret_is_passed_by_its_own_name(self) -> None:
+        # GitHub reads a job's environment secret in a reusable workflow only for a name the
+        # caller passes: a name left out is empty in the plan job whatever ansible-plan holds (the
+        # first plan after the copy found no host). Fed from another name, the value would come
+        # from a repository secret, which a job on any branch can read.
+        names = (
             "ssh_hosts",
             "ssh_known_hosts",
             "ssh_check_key",
@@ -319,15 +321,22 @@ class CallerTests(unittest.TestCase):
             "ssh_jump2_host",
             "ssh_jump2_key",
             "ssh_jump2_hosts",
+            "ssh_apply_key",
+            "ssh_host_apply_keys",
         )
-        self.assertEqual({"ssh_apply_key", "ssh_host_apply_keys"}, set(check_delivery.SECRETS))
-        for name in moved:
+        self.assertEqual(set(names), set(check_delivery.SECRETS))
+        self.assertEqual([], self.weakened(lambda document: None))
+        for name in names:
 
-            def pass_secret(document: dict[str, object], name: str = name) -> None:
-                expression = "${{ secrets." + name.upper() + " }}"
-                section(job_of(document), "secrets")[name] = expression
+            def drop_secret(document: dict[str, object], name: str = name) -> None:
+                del section(job_of(document), "secrets")[name]
 
-            self.assert_names(self.weakened(pass_secret), f"secrets passes {name}")
+            def feed_from_another_name(document: dict[str, object], name: str = name) -> None:
+                section(job_of(document), "secrets")[name] = "${{ secrets.ANSIBLE_HOSTS }}"
+
+            for change in (drop_secret, feed_from_another_name):
+                with self.subTest(name=name, change=change.__name__):
+                    self.assert_names(self.weakened(change), f"secrets.{name} must be")
 
     def test_a_caller_without_a_host_key_map_is_named(self) -> None:
         for name in ("ssh_host_apply_keys",):
@@ -358,7 +367,7 @@ class CallerTests(unittest.TestCase):
 
     def test_the_push_playbook_is_fixed(self) -> None:
         # The control: each line is weakened from the committed caller, which is green. The push
-        # list is the SSH_PUSH_HOSTS secret of ansible-plan, which the call no longer names; the
+        # list is the SSH_PUSH_HOSTS secret of ansible-plan, passed by name like the rest; the
         # playbook is the one constant, and the pin a release that declares it.
         self.assertEqual([], self.weakened(lambda document: None))
 
