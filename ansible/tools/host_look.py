@@ -32,6 +32,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 from typing import Final
 
@@ -590,6 +591,10 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # `journalctl -u UNIT -n N` of the units whose lines the Town 1 evidence is read from.
     "journal-docker": (_journal_unit("docker.service", 200),),
     "journal-ssh": (_journal_unit("ssh.service", 200),),
+    # The accepted logins of the ssh unit, by key: which key (its fingerprint and a label from a
+    # closed table), from what source (a label or a kind of address), for which account (a closed
+    # list, else `other`). No address, and no account name outside the list, is printed.
+    "journal-ssh-keys": (_journal_unit("ssh.service", 500),),
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
@@ -978,6 +983,40 @@ KEX_NAMES: Final[tuple[str, ...]] = (
 )
 _KEX_ONE: Final = "(?:" + "|".join(re.escape(name) for name in (*KEX_NAMES, OTHER)) + ")"
 _KEX_LIST: Final = re.compile(f"{_KEX_ONE}(?:,{_KEX_ONE}){{0,31}}")
+
+# What `journal-ssh-keys` may print of a login, and nothing else. A test holds each table equal to
+# the repository's own copy (the second hop's owner variables and the roles' account names), so a
+# rotated key or a moved host makes that test fail, and the look never says `other` by surprise.
+# A key is named by the SHA256 fingerprint of its public half; a fingerprint outside the table is
+# printed as it is (a hash of a public key) under the label `other`.
+KEY_LABELS: Final[Mapping[str, str]] = {
+    "SHA256:Lm48k5iloLSnPjuaSFRxmNr/fmHTi59fVmWQ1sqlVoI": "controller",
+    "SHA256:MDIsZuEy3wpzqeeRSwksfA82kcNUyryjj0S6AjGr4gQ": "ci",
+}
+KEY_LABEL_WORDS: Final[tuple[str, ...]] = ("controller", "ci", OTHER)
+# The source address the tenants hosts see for a login that came through the second hop. Any other
+# source is printed as its kind (`private`, `loopback`, `public`, `link-local`), never as an
+# address.
+KEY_SOURCES: Final[Mapping[str, str]] = {"10.20.1.210": "edget"}
+KEY_SOURCE_WORDS: Final[tuple[str, ...]] = (
+    "edget",
+    "private",
+    "loopback",
+    "public",
+    "link-local",
+    OTHER,
+)
+# The accounts a login may be printed as. The jump account is not here: its name is held out of
+# this public repository, and a login as it prints `other`.
+KEY_ACCOUNTS: Final[tuple[str, ...]] = (
+    "tenant-entry",
+    "tenantdb",
+    "ansible-look",
+    "ansible-ci",
+    "dbtunnel",
+    "root",
+)
+_FINGERPRINT: Final = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
 # The three paths the demo edge refuses for every slot, as the site renderer writes them.
 FEDERATION_PATHS: Final = (
     "/.ghost/activitypub*",
@@ -1305,6 +1344,20 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "journal-docker": _schema(_journal_schema("journal_docker")),
     "journal-ssh": _schema(_journal_schema("journal_ssh", ssh=True)),
+    "journal-ssh-keys": _schema(
+        _journal_schema("journal_ssh_keys"),
+        {
+            "journal_ssh_keys_accepted": _INT,
+            "journal_ssh_keys_accepted_with_key": _INT,
+            "journal_ssh_keys_accepted_without_key": _INT,
+            "journal_ssh_keys_groups": _INT,
+            "ssh_key_#_fingerprint": _FINGERPRINT,
+            "ssh_key_#_label": _enum(*KEY_LABEL_WORDS),
+            "ssh_key_#_source": _enum(*KEY_SOURCE_WORDS),
+            "ssh_key_#_user": _enum(*KEY_ACCOUNTS, OTHER),
+            "ssh_key_#_count": _INT,
+        },
+    ),
     "journal-broker": _schema(_journal_schema("journal_broker")),
     "journal-health": _schema(_journal_schema("journal_health"), _HEALTH_RUN_SCHEMA),
     "journal-ring": _schema(_journal_schema("journal_ring")),
@@ -1808,6 +1861,13 @@ _DENIED_CLASS: Final = re.compile(r"(?i)\b(denied|refused|unauthori[sz]ed|forbid
 _SSH_ACCEPTED: Final = re.compile(r"\bAccepted \w+ for\b")
 # The source address of an accepted login: its kind is counted, the address is never printed.
 _SSH_SOURCE: Final = re.compile(r"\bAccepted \w+ for \S+ from (\S+) port\b")
+# An accepted login as sshd logs it at the default level: the method, the account, the source and,
+# for a key, the type and the fingerprint (a certificate's own fingerprint comes first). The
+# fingerprint must be exactly 43 characters and end the word, so a longer string is no fingerprint.
+_SSH_KEY_LOGIN: Final = re.compile(
+    r"\bAccepted \w+ for (\S+) from (\S+) port \d{1,5} ssh2"
+    r"(?:: \S+ (SHA256:[A-Za-z0-9+/]{43})(?=\s|\Z))?"
+)
 _OWNER_LINE: Final = re.compile(
     r"\bverb=owner slug=\S+ result=(done|failed|refused)(?: (?:reason|step)=(\S+))?"
 )
@@ -2290,6 +2350,46 @@ def _journal_formatter(prefix: str, *, ssh: bool = False) -> Formatter:
     return fmt
 
 
+def fmt_journal_ssh_keys(out: Out, results: Sequence[Raw]) -> None:
+    """The accepted logins of the ssh unit, one row per distinct key, source and account.
+
+    A row is the key's fingerprint and its label from `KEY_LABELS` (else `other`), the source as
+    its label from `KEY_SOURCES` or else the kind of its address, the account when it is in
+    `KEY_ACCOUNTS` (else `other`), and how many logins it was. No address and no account name
+    outside the list is printed. A login without a key (a password) is counted, with no row.
+    """
+    (raw,) = results
+    _journal(out, "journal_ssh_keys", raw)
+    entries = _journal_entries(raw)
+    accepted = [match for _, text in entries if (match := _SSH_KEY_LOGIN.search(text))]
+    total = sum(1 for _, text in entries if _SSH_ACCEPTED.search(text))
+    out.put("journal_ssh_keys_accepted", total)
+    rows: dict[tuple[str, str, str, str], int] = {}
+    for match in accepted:
+        user, source, fingerprint = match[1], match[2], match[3]
+        if fingerprint is None:
+            continue
+        row = (
+            fingerprint,
+            KEY_LABELS.get(fingerprint, OTHER),
+            KEY_SOURCES.get(source) or _address_kind(source),
+            user if user in KEY_ACCOUNTS else OTHER,
+        )
+        rows[row] = rows.get(row, 0) + 1
+    with_key = sum(rows.values())
+    out.put("journal_ssh_keys_accepted_with_key", with_key)
+    out.put("journal_ssh_keys_accepted_without_key", total - with_key)
+    out.put("journal_ssh_keys_groups", len(rows))
+    for index, ((fingerprint, label, source, user), count) in enumerate(
+        islice(rows.items(), MAX_ITEMS), start=1
+    ):
+        out.put(f"ssh_key_{index}_fingerprint", fingerprint)
+        out.put(f"ssh_key_{index}_label", label)
+        out.put(f"ssh_key_{index}_source", source)
+        out.put(f"ssh_key_{index}_user", user)
+        out.put(f"ssh_key_{index}_count", count)
+
+
 _HEALTH_RUN: Final = re.compile(
     r"health: run done: recorded=(\d{1,6}) unknown=(\d{1,6}) left_out=(\d{1,6}) "
     r"failed=(\d{1,6})\Z"
@@ -2722,6 +2822,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "ssh-effective": fmt_ssh_effective,
     "journal-docker": _journal_formatter("journal_docker"),
     "journal-ssh": _journal_formatter("journal_ssh", ssh=True),
+    "journal-ssh-keys": fmt_journal_ssh_keys,
     "journal-broker": _journal_formatter("journal_broker"),
     "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
