@@ -4,11 +4,11 @@ Fails if a `pulumi preview --json` plan would destroy a Hetzner resource.
 
 It runs as a preflight inside a CI deploy job, against the same stack state
 `pulumi up` is about to act on, seconds earlier and with the same credentials.
-One script serves all six Hetzner stacks (`branchleft-mail`,
+One script serves all seven Hetzner stacks (`branchleft-mail`,
 `branchleft-hetzner-network`, `branchleft-hetzner-estate`,
-`branchleft-hetzner-dns`, `branchleft-hetzner-tenants`, `branchleft-hetzner-release-records`) because they share one
-provider and one failure mode. The release-records stack's bucket and its versioning are protected types too: it
-creates them over the S3 interface, so their types are `aws:s3/bucket:Bucket` and
+`branchleft-hetzner-dns`, `branchleft-hetzner-tenants`, `branchleft-hetzner-release-records`, `branchleft-hetzner-promotion-ledger`) because they share one
+provider and one failure mode. The release-records and promotion-ledger stacks' buckets and their versioning are protected types too: they
+create them over the S3 interface, so their types are `aws:s3/bucket:Bucket` and
 `aws:s3/bucketVersioning:BucketVersioning`. The GCP edge stack had its own equivalent guard,
 `assert-no-edge-deletes.py`, removed with that program in the GCP wind-down.
 

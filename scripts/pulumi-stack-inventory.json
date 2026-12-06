@@ -207,6 +207,18 @@
       "attestation": null
     },
     {
+      "project": "branchleft-hetzner-promotion-ledger",
+      "stack": "production",
+      "repo": "shared-infra",
+      "project_path": "hetzner/promotion-ledger/Pulumi.yaml",
+      "config_path": null,
+      "state_backend": "hetzner",
+      "expected_secrets_provider": "passphrase",
+      "terminal_state": "never-kms",
+      "note": "Born on the passphrase provider, never KMS-wrapped, same as the media and release-records stacks. Not yet initialised: the first CI plan after its secrets exist makes the stack (hetzner/RUNBOOK-promotion-ledger-bucket.md), and CI applies it from `production` (hetzner-promotion-ledger-plan and hetzner-promotion-ledger-apply), after the release-records apply, with the salt read from the stack's own state at run time. Holds no committed config: CI sets the bucket-admin key and the two access-key identifiers from repository secrets on the runner, so config_path is null.",
+      "attestation": null
+    },
+    {
       "project": "branchleft-ovh-copy2",
       "stack": "probe",
       "repo": "shared-infra",
@@ -315,6 +327,12 @@
       "kind": "pinned",
       "backend": "hetzner",
       "note": "The release-records bucket project. Pins the same backend as the other Hetzner projects: a stack that does not name its backend is operated against whichever one was last logged into."
+    },
+    {
+      "path": "hetzner/promotion-ledger/Pulumi.yaml",
+      "kind": "pinned",
+      "backend": "hetzner",
+      "note": "The promotion-ledger bucket project. Pins the same backend as the other Hetzner projects: a stack that does not name its backend is operated against whichever one was last logged into."
     }
   ],
   "external_backend_reference_sites": [

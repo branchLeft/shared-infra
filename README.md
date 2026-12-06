@@ -91,6 +91,17 @@ back from Hetzner and failing on any difference from the program. The keys thems
 are made in the Hetzner Console, which has no API for them
 (`hetzner/RUNBOOK-release-records-bucket.md`).
 
+The promotion-ledger stack (`hetzner/promotion-ledger/`, `hetzner-promotion-ledger-plan`
+and `hetzner-promotion-ledger-apply`) makes the public-read, non-listable bucket the ring
+controller publishes its signed promotion ledger to, and the app hosts fetch it from. It is
+planned after the release-records apply, which shares its `production` environment, and its
+apply always waits there for the owner. Its credential scope is five repository secrets that
+no other job reads (its own passphrase, the bucket-admin key's id and secret, and the two
+`PROJECT:ACCESS_KEY` identifiers of the writer and the operator), plus the state bucket's
+Object Storage key it shares with the estate and no Hetzner Cloud token. The writer's own
+secret key is made in the Hetzner Console and held by the controller on ops1, never by CI
+(`hetzner/RUNBOOK-promotion-ledger-bucket.md`).
+
 ```bash
 pnpm install --frozen-lockfile
 pnpm exec tsc --noEmit                        # what CI type-checks with
