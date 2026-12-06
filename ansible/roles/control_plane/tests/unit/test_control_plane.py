@@ -7,6 +7,8 @@ its first write and leaves a deployed stack's containers to the unit. These test
 tasks/main.yml and fail when that order or those gates are lost.
 """
 
+import ast
+import base64
 import importlib.util
 import re
 import sys
@@ -1025,6 +1027,275 @@ class FreshHostCheckModeTests(unittest.TestCase):
         self.assertTrue(runs(check_mode=False, exists=True), "real run")
         self.assertTrue(runs(check_mode=False, exists=False), "real run, file missing")
         self.assertFalse(runs(check_mode=False, exists=True, enabled=False), "switch off")
+
+
+FRONTDOOR_LOOK = "Look at the front door's database credential and the identity outputs file"
+FRONTDOOR_READ = "Read the identity outputs file, which names the prospect application"
+FRONTDOOR_WORK = "Work out what the front door lacks"
+FRONTDOOR_REFUSE = "Refuse to start the stack while the front door lacks an input"
+FRONTDOOR_BLOCKERS = "Work out what a plan cannot approve past"
+FRONTDOOR_PLAN_FAIL = "Fail a plan that cannot be applied, whatever else the apply would do first"
+FRONTDOOR_WARN = (
+    "Warn in a plan that the front door's credential is not yet readable to the image user"
+)
+GOOD_OUTPUTS = (
+    '{"ownerOrgId": "1", "projectId": "2", "tenantOrgIds": {}, '
+    '"clientIds": {"console": "3", "portal": "4", "prospect": "5"}, "prospectOrgId": "6"}'
+)
+NO_PROSPECT_OUTPUTS = (
+    '{"ownerOrgId": "1", "projectId": "2", "tenantOrgIds": {}, '
+    '"clientIds": {"console": "3", "portal": "4"}}'
+)
+
+
+def _frontdoor_environment() -> Environment:
+    """Return a Jinja environment with the Ansible filters and tests the front door's list uses."""
+    environment = _expression_environment()
+    environment.filters["ansible.builtin.b64decode"] = lambda value: base64.b64decode(
+        str(value)
+    ).decode("utf-8")
+    environment.tests["ansible.builtin.search"] = lambda value, pattern: bool(
+        re.search(pattern, str(value))
+    )
+    return environment
+
+
+class FrontDoorInputTests(unittest.TestCase):
+    """A stack that is deployed is not restarted onto a front door that cannot start."""
+
+    def setUp(self) -> None:
+        self.names = [name for name, _ in all_task_lines(TASKS)]
+        self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
+        self.variables = _vars()
+
+    def _missing(
+        self,
+        *,
+        credential: Mapping[str, object] | None = None,
+        outputs: Mapping[str, object] | None = None,
+        outputs_text: str = GOOD_OUTPUTS,
+    ) -> list[str]:
+        """Evaluate the role's own expression for one state of the two files."""
+        good_credential = {"exists": True, "gid": 1000, "mode": "0640"}
+        task = self.by_name[FRONTDOOR_WORK]
+        expression = str(
+            _section(task, "ansible.builtin.set_fact")["control_plane_frontdoor_missing"]
+        )
+        context = {
+            **self.variables,
+            "control_plane_frontdoor_input_stats": {
+                "results": [
+                    {"stat": credential if credential is not None else good_credential},
+                    {"stat": outputs if outputs is not None else {"exists": True}},
+                ]
+            },
+            "control_plane_frontdoor_outputs": {
+                "content": base64.b64encode(outputs_text.encode()).decode()
+            },
+        }
+        rendered = _frontdoor_environment().from_string(expression).render(**context)
+        found = ast.literal_eval(rendered.strip())
+        self.assertIsInstance(found, list)
+        return [str(item) for item in found]
+
+    def test_a_credential_and_an_outputs_file_that_are_ready_lack_nothing(self) -> None:
+        self.assertEqual(self._missing(), [])
+
+    def test_an_absent_credential_is_named(self) -> None:
+        found = self._missing(credential={"exists": False})
+        self.assertEqual(len(found), 1)
+        self.assertIn("prospect-database-url is absent", found[0])
+
+    def test_a_credential_the_image_user_cannot_read_is_named_by_group_and_mode(self) -> None:
+        for credential in (
+            {"exists": True, "gid": 0, "mode": "0600"},
+            {"exists": True, "gid": 1000, "mode": "0600"},
+            {"exists": True, "gid": 0, "mode": "0640"},
+        ):
+            with self.subTest(credential=credential):
+                found = self._missing(credential=credential)
+                self.assertEqual(len(found), 1)
+                self.assertIn("not readable to the image user", found[0])
+
+    def test_an_absent_outputs_file_is_named(self) -> None:
+        found = self._missing(outputs={"exists": False})
+        self.assertEqual(len(found), 1)
+        self.assertIn("identity-outputs.json is absent", found[0])
+
+    def test_outputs_that_name_no_prospect_application_are_named_and_never_printed(self) -> None:
+        for text in (
+            NO_PROSPECT_OUTPUTS,
+            GOOD_OUTPUTS.replace('"prospectOrgId": "6"', ""),
+            "{}",
+            "",
+        ):
+            with self.subTest(text=text):
+                found = self._missing(outputs_text=text)
+                self.assertEqual(len(found), 1)
+                self.assertIn("names no prospect application or organisation", found[0])
+                self.assertNotIn('"', found[0])
+
+    def test_an_empty_prospect_identifier_is_not_a_prospect_application(self) -> None:
+        empty_client = GOOD_OUTPUTS.replace('"prospect": "5"', '"prospect": ""')
+        empty_org = GOOD_OUTPUTS.replace('"prospectOrgId": "6"', '"prospectOrgId": ""')
+        for text in (empty_client, empty_org):
+            with self.subTest(text=text):
+                self.assertEqual(len(self._missing(outputs_text=text)), 1)
+
+    def test_both_things_missing_are_both_named(self) -> None:
+        found = self._missing(credential={"exists": False}, outputs={"exists": False})
+        self.assertEqual(len(found), 2)
+
+    def test_the_inputs_are_read_before_anything_is_written_and_after_the_stack_is_known(
+        self,
+    ) -> None:
+        order = [
+            "Work out whether the stack is deployed and which image this run uses",
+            FRONTDOOR_LOOK,
+            FRONTDOOR_READ,
+            FRONTDOOR_WORK,
+            FRONTDOOR_REFUSE,
+            FRONTDOOR_BLOCKERS,
+            FRONTDOOR_PLAN_FAIL,
+            FRONTDOOR_WARN,
+            FIRST_WRITE,
+        ]
+        positions = [self.names.index(name) for name in order]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_an_apply_refuses_on_the_whole_list_and_a_plan_fails_only_on_what_no_earlier_role_fixes(
+        self,
+    ) -> None:
+        refuse = self.by_name[FRONTDOOR_REFUSE]
+        plan_fail = self.by_name[FRONTDOOR_PLAN_FAIL]
+        warn = self.by_name[FRONTDOOR_WARN]
+        for task in (refuse, plan_fail):
+            self.assertIn(
+                "control_plane[frontdoor-inputs-missing]",
+                str(_section(task, "ansible.builtin.assert")["fail_msg"]),
+            )
+        self.assertEqual(
+            _section(refuse, "ansible.builtin.assert")["that"],
+            ["control_plane_frontdoor_missing | default([]) | length == 0"],
+        )
+        self.assertEqual(
+            _section(plan_fail, "ansible.builtin.assert")["that"],
+            ["control_plane_frontdoor_blockers | default([]) | length == 0"],
+        )
+        for task in (refuse, plan_fail, warn, self.by_name[FRONTDOOR_BLOCKERS]):
+            conditions = _conditions(task)
+            self.assertIn("control_plane_deployed | ansible.builtin.bool", conditions)
+            self.assertIn("control_plane_start_units | ansible.builtin.bool", conditions)
+        self.assertIn("not ansible_check_mode", _conditions(refuse))
+        for task in (plan_fail, warn, self.by_name[FRONTDOOR_BLOCKERS]):
+            self.assertIn("ansible_check_mode", _conditions(task))
+        self.assertNotIn("failed_when", warn)
+
+    def _blockers(self, missing: list[str]) -> list[str]:
+        """Evaluate the role's own expression for what a plan cannot approve past."""
+        task = self.by_name[FRONTDOOR_BLOCKERS]
+        expression = str(
+            _section(task, "ansible.builtin.set_fact")["control_plane_frontdoor_blockers"]
+        )
+        environment = _frontdoor_environment()
+        rendered = environment.from_string(expression).render(
+            control_plane_frontdoor_missing=missing
+        )
+        found = ast.literal_eval(rendered.strip())
+        self.assertIsInstance(found, list)
+        return [str(item) for item in found]
+
+    def test_a_plan_fails_on_an_absent_credential_and_on_outputs_without_a_prospect(self) -> None:
+        for kwargs in (
+            {"credential": {"exists": False}},
+            {"outputs": {"exists": False}},
+            {"outputs_text": NO_PROSPECT_OUTPUTS},
+        ):
+            with self.subTest(kwargs=kwargs):
+                missing = self._missing(**kwargs)
+                self.assertEqual(self._blockers(missing), missing)
+
+    def test_a_plan_only_warns_where_the_database_role_sets_group_and_mode_first(self) -> None:
+        missing = self._missing(credential={"exists": True, "gid": 0, "mode": "0600"})
+        self.assertEqual(len(missing), 1)
+        self.assertEqual(self._blockers(missing), [])
+
+    def test_a_plan_fails_on_the_blocker_when_the_unfixed_mode_is_also_present(self) -> None:
+        missing = self._missing(
+            credential={"exists": True, "gid": 0, "mode": "0600"}, outputs={"exists": False}
+        )
+        self.assertEqual(len(missing), 2)
+        self.assertEqual(len(self._blockers(missing)), 1)
+
+    def test_the_two_reads_change_nothing_and_the_file_content_is_not_logged(self) -> None:
+        look = self.by_name[FRONTDOOR_LOOK]
+        self.assertIs(_section(look, "ansible.builtin.stat")["get_checksum"], False)
+        self.assertIs(self.by_name[FRONTDOOR_READ]["no_log"], True)
+        self.assertIs(self.by_name[FRONTDOOR_WORK]["no_log"], True)
+
+    def test_the_credential_the_role_asks_for_is_the_one_the_database_role_makes(self) -> None:
+        """A role imports no role, so the copy is pinned here; group and mode once they exist."""
+        other = _load(ROLE.parent / "control_plane_db" / "vars" / "main.yml")
+        if not isinstance(other, Mapping):
+            self.fail("control_plane_db vars is not a mapping")
+        entries = [
+            entry
+            for entry in other["control_plane_db_new_logins"]
+            if str(entry["login"]).endswith("prospect_login }}")
+        ]
+        self.assertEqual(len(entries), 1)
+        path = str(entries[0]["credential"])
+        for name, value in other.items():
+            path = path.replace("{{ " + str(name) + " }}", str(value))
+        # One level of indirection is resolved above; the config directory is resolved here.
+        path = path.replace(
+            "{{ control_plane_db_config_dir }}", str(other["control_plane_db_config_dir"])
+        )
+        self.assertEqual(self.variables["control_plane_frontdoor_credential_file"], path)
+        if "control_plane_db_prospect_credential_group" in other:
+            self.assertEqual(
+                str(self.variables["control_plane_frontdoor_credential_gid"]),
+                str(other["control_plane_db_prospect_credential_group"]),
+            )
+            self.assertEqual(
+                self.variables["control_plane_frontdoor_credential_mode"],
+                other["control_plane_db_prospect_credential_mode"],
+            )
+
+    def test_the_stack_mounts_exactly_the_files_the_role_checks(self) -> None:
+        compose = _load(STACK / "compose.yml")
+        if not isinstance(compose, Mapping):
+            self.fail("compose.yml is not a mapping")
+        secrets = compose["secrets"]
+        self.assertEqual(
+            secrets["prospect-database-url"]["file"],
+            self.variables["control_plane_frontdoor_credential_file"],
+        )
+        self.assertEqual(
+            secrets["identity-outputs"]["file"],
+            self.variables["control_plane_identity_outputs_file"],
+        )
+        frontdoor = compose["services"]["frontdoor"]
+        self.assertEqual(frontdoor["secrets"], ["identity-outputs", "prospect-database-url"])
+
+    def test_the_outputs_pattern_reads_the_keys_the_front_door_reads(self) -> None:
+        """ghost-platform portal/apps src/shell/config.ts: prospectOrgId, and clientIds.prospect."""
+        pattern = str(self.variables["control_plane_frontdoor_outputs_pattern"])
+        self.assertTrue(re.search(pattern, GOOD_OUTPUTS))
+        self.assertFalse(re.search(pattern, NO_PROSPECT_OUTPUTS))
+
+    def test_the_memory_floor_is_the_stacks_limits_plus_the_owners_margin(self) -> None:
+        compose = _load(STACK / "compose.yml")
+        if not isinstance(compose, Mapping):
+            self.fail("compose.yml is not a mapping")
+        limits = [
+            int(str(service["mem_limit"]).removesuffix("m"))
+            for service in compose["services"].values()
+        ]
+        self.assertEqual(len(limits), 6)
+        self.assertEqual(
+            self.variables["control_plane_min_available_memory_fresh_mib"], sum(limits) + 1000
+        )
 
 
 if __name__ == "__main__":
