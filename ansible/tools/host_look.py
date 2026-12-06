@@ -288,6 +288,13 @@ EXPORT_NOT_DIGESTED: Final[frozenset[str]] = frozenset(
     {"/root/export-bundler/dist/operatorToken.js"}
 )
 _ALL_DIGEST_FIELDS: Final[Mapping[str, str]] = {**DIGEST_FIELDS, **EXPORT_DIGEST_FIELDS}
+# The commit the export bundler was built from, which the role writes as one line. It is read as
+# a commit id, not digested: `files-sha256` prints the id itself, and only when it is 40 lower-case
+# hex (anything else is a word). A reader compares it with a commit on ghost-platform main; the look
+# does not reach GitHub, and the id proves nothing about the bytes beside it (the digests do that).
+EXPORT_COMMIT_PATH: Final = "/root/export-bundler/COMMIT"
+EXPORT_COMMIT_FIELD: Final = "export_bundler_source_commit"
+COMMIT_FILE_LIMIT: Final = 256
 # Named JSON documents this program may read, for their mode, owner and a few fixed facts. The
 # demo register lists each demo's tenant id, so only a SHA-256 of that id is ever printed; the
 # pending-request store is counted by state. Neither is printed raw.
@@ -423,6 +430,13 @@ class Digest:
 
 
 @dataclass(frozen=True)
+class Commit:
+    """The text of one named one-line file, read only so `_commit` can check it is a commit id."""
+
+    path: str
+
+
+@dataclass(frozen=True)
 class Names:
     """The kinds, modes and owners of one named directory's entries; never a name or content."""
 
@@ -490,6 +504,7 @@ Step = (
     | NamedContainers
     | Tail
     | Digest
+    | Commit
     | Names
     | EachImage
     | Fact
@@ -589,6 +604,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     ),
     "files-sha256": (
         *(Digest(path) for path in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)),
+        Commit(EXPORT_COMMIT_PATH),
         *(Document(path) for path in DOCUMENT_PATHS),
     ),
     "etc-branchleft": (*(Names(directory) for directory in LIST_DIRECTORIES), Fact("owners")),
@@ -676,6 +692,10 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Digest):
         if step.path not in (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS):
             raise NotReadOnly("digest-path-not-allowed")
+        assert_digest_path(step.path)
+    elif isinstance(step, Commit):
+        if step.path != EXPORT_COMMIT_PATH:
+            raise NotReadOnly("commit-path-not-allowed")
         assert_digest_path(step.path)
     elif isinstance(step, Names):
         if step.directory not in LIST_DIRECTORIES and step.directory not in SLOT_VOLUME_DIRECTORIES:
@@ -1097,6 +1117,7 @@ def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
 
 _DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in DIGEST_FIELDS.values()}
 _EXPORT_DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in EXPORT_DIGEST_FIELDS.values()}
+_EXPORT_COMMIT_SCHEMA: Final = {EXPORT_COMMIT_FIELD: _COMMIT}
 _OWNER_PREFIXES: Final = ("counter_volume", "counter_file", "run_branchleft_dir")
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},
@@ -1319,7 +1340,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _IMAGE_PIN_SCHEMA,
         _REGISTRY_SCHEMA,
     ),
-    "files-sha256": _schema(_DIGEST_SCHEMA, _EXPORT_DIGEST_SCHEMA, _DOCUMENT_SCHEMA),
+    "files-sha256": _schema(
+        _DIGEST_SCHEMA, _EXPORT_DIGEST_SCHEMA, _EXPORT_COMMIT_SCHEMA, _DOCUMENT_SCHEMA
+    ),
     "etc-branchleft": _schema(
         _dir_schema("etc_branchleft"),
         _dir_schema("secrets_dir"),
@@ -1633,6 +1656,21 @@ class Files:
         except OSError:
             return Raw(0, ("unreadable",))
 
+    def commit(self, path: str) -> Raw:
+        """The text of one allowed one-line file, or code 1 when it is absent. The caller prints
+        it only if `_commit` finds it is a commit id; any other text is printed as malformed."""
+        target = Path(path)
+        try:
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                return Raw(0, ("not-regular",))
+            if not target.exists():
+                return Raw(1)
+            if target.stat().st_size > COMMIT_FILE_LIMIT:
+                return Raw(0, ("too-large",))
+            return Raw(0, tuple(target.read_bytes().decode("ascii", "replace").splitlines()))
+        except OSError:
+            return Raw(0, ("unreadable",))
+
     def names(self, directory: str) -> Raw:
         """One line per entry of one allowed directory: kind, mode, uid, gid. Never the name."""
         try:
@@ -1844,6 +1882,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.tail(step.path)
     if isinstance(step, Digest):
         return files.digest(step.path)
+    if isinstance(step, Commit):
+        return files.commit(step.path)
     if isinstance(step, Document):
         return files.document(step.path)
     if isinstance(step, Pin):
@@ -2267,10 +2307,12 @@ def _pending_store(out: Out, raw: Raw) -> None:
 
 def fmt_files_sha256(out: Out, results: Sequence[Raw]) -> None:
     """The digest of each delivered file and each export-bundler file, under a fixed field name;
-    then the two documents."""
+    the export bundler's commit id; then the two documents."""
     digest_paths = (*DIGEST_PATHS, *EXPORT_DIGEST_PATHS)
-    digests, (demo, pending) = results[: len(digest_paths)], results[len(digest_paths) :]
+    count = len(digest_paths)
+    digests, commit, (demo, pending) = results[:count], results[count], results[count + 1 :]
     _put_digests(out, digests, digest_paths)
+    out.put(EXPORT_COMMIT_FIELD, _commit(commit))
     _demo_register(out, demo)
     _pending_store(out, pending)
 
