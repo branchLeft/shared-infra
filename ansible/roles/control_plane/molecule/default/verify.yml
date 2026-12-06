@@ -1112,6 +1112,61 @@
             group: root
             mode: '0644'
 
+        # The front door cannot start without its credential and the identity outputs, and a service
+        # that cannot start fails the whole stack's start. With neither present the role refuses
+        # by name before it writes anything, so the rules on disk are still the old ones.
+        - name: Run the role with the units switched on while the front door lacks both inputs
+          block:
+            - name: Apply the role
+              ansible.builtin.include_role:
+                name: branchleft.control_plane
+              vars:
+                control_plane_start_units: true
+                control_plane_preflight_reads_host: false
+            - name: Fail if the role went on
+              ansible.builtin.fail:
+                msg: The role went on although the front door lacks its inputs.
+          rescue:
+            - name: Record the message the refused run stopped with
+              ansible.builtin.set_fact:
+                control_plane_verify_frontdoor_message: '{{ ansible_failed_result.msg | default("") }}'
+
+        - name: Read the rules on disk after the refused run
+          ansible.builtin.slurp:
+            src: '{{ verify_rules_path }}'
+          register: control_plane_verify_frontdoor_rules
+          no_log: true
+
+        - name: Assert the refusal names both inputs and wrote nothing
+          ansible.builtin.assert:
+            that:
+              - "control_plane_verify_frontdoor_message.startswith('control_plane[frontdoor-inputs-missing]: ')"
+              - "'prospect-database-url is absent' in control_plane_verify_frontdoor_message"
+              - "'identity-outputs.json is absent' in control_plane_verify_frontdoor_message"
+              - (control_plane_verify_frontdoor_rules.content | ansible.builtin.b64decode) == verify_old_rules
+            quiet: true
+            fail_msg: 'The refusal did not name the missing inputs or the run wrote: {{ control_plane_verify_frontdoor_message | truncate(200) }}'
+
+        - name: Make the front door's inputs, as the database delivery and the identity step do
+          ansible.builtin.copy:
+            content: '{{ item.content }}'
+            dest: '/etc/branchleft/control-plane/{{ item.name }}'
+            owner: root
+            group: '{{ item.group }}'
+            mode: '{{ item.mode }}'
+          loop:
+            - name: prospect-database-url
+              content: "postgres://example.invalid/portal\n"
+              group: '1000'
+              mode: '0640'
+            - name: identity-outputs.json
+              content: '{"prospectOrgId": "1", "clientIds": {"prospect": "2"}}'
+              group: root
+              mode: '0600'
+          loop_control:
+            label: '{{ item.name }}'
+          no_log: true
+
         - name: Run the role with the units switched on, where a step after the delivery fails
           block:
             - name: Apply the role
