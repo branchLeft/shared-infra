@@ -196,14 +196,18 @@ secret files and nothing else: the identity outputs file and the prospect login'
   credential file is absent or is not group 1000 mode 0640, or the identity outputs file is absent or names no
   prospect application and organisation (the owner's identity step writes them, with the front door's hostname
   among those it is configured with). The refusal names the path and what is wrong, never a value; only file
-  attributes and the shape of the outputs text are read. In a plan (check mode) the same list is a warning
-  and the plan goes on: the plan is read before the apply that delivers the first input, so refusing there
-  would hold back the apply that makes the input true. A host with no stack yet is the owner's first deploy and
+  attributes and the shape of the outputs text are read. A plan (check mode) fails on the same two
+  things the owner's steps make, an absent credential and outputs naming no prospect application, because
+  no plan can be approved past them. It only warns where the credential exists but is not yet group 1000
+  mode 0640: the database role earlier in the same apply sets that, after the plan has read it, so refusing
+  there would hold back the apply that makes it true. A host with no stack yet is the owner's first deploy and
   is asked nothing here. The path, group and mode are copies of `control_plane_db`'s (a role imports no role),
   held equal by a unit test.
-- **No health route.** The front door serves no `/healthz`, so its container probe asks for the form page
-  and accepts any answer below 500 (a signed-out request is 401 by design), without following a redirect.
-  A route that answers 200 would be a stronger probe; that is the application's to add.
+- **The health route.** Signed out, every route of the front door but `/healthz` answers 401, a redirect or
+  404, so the external probes (the status page and the Prometheus blackbox target, from `sites.ts`'s `probePath`)
+  read `/healthz`, which answers 200 to anyone. The container's own probe asks for the form page and accepts
+  any answer below 500 without following a redirect, so an image built before `/healthz` existed still starts
+  and a stack is never rolled back over a probe. The pin the apply moves to must be an image that has it.
 - **The portal and the console are untouched by it.** The service adds a container and a secret mount of its own;
   neither the portal's nor the console's configuration changes, so Compose has no reason to recreate them for it.
 

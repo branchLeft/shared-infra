@@ -461,10 +461,11 @@ class ControlPlaneStackTests(unittest.TestCase):
             services["frontdoor"]["environment"]["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url"
         )
 
-    def test_the_front_door_probe_is_not_a_route_the_application_lacks(self):
-        """The front door serves no /healthz (ghost-platform portal/apps, src/frontdoor/main.ts routes only
-        the sign-in paths to the shell), so a probe of it would fail every time and the wrapper would roll the
-        stack back. The probe asks for the form page, refuses a server error and follows no redirect."""
+    def test_the_front_door_container_probe_needs_no_route_the_pinned_image_might_lack(self):
+        """Signed out, the form page answers 401, so the container probe accepts any answer under 500 and
+        needs no route the pinned image might lack: a stack is never rolled back over a probe. The external
+        probes read /healthz (sites.ts probePath, held by the monitoring render test). The probe refuses a
+        server error and follows no redirect."""
         probe = " ".join(str(word) for word in yaml.safe_load(compose_text())["services"]["frontdoor"]["healthcheck"]["test"])
         self.assertNotIn("healthz", probe)
         self.assertIn("127.0.0.1:8304/", probe)
