@@ -359,8 +359,11 @@ check's fixed steps, then prints named fields from them. The answer is in the jo
 world-readable because this repository is public, so it holds fixed fields and nothing else (below).
 
 **One home.** `host_look.py` holds the list of hosts (`app1`, `appt1`, `db1`, `dbt1`, `demo1`,
-`ops1`; never `mx1`, and `edge1` only as the jump), the table of checks and the schema of the fields
-each may print. It is the
+`edge1`, `edget`, `ops1`; never `mx1`), the table of checks and the schema of the fields
+each may print. The jump chain is cut by host name: `edge1` connects with no jump, `edget` connects
+through `edge1` alone, and every other host through the full chain. The target's address must be the one
+its own jump secret names (`SSH_JUMP_HOST` for `edge1`, `SSH_JUMP2_HOST` for `edget`); a mismatch is
+refused, never routed through `edge1` quietly. It is the
 program on the host and the list the workflow's two menus must equal (a test holds them equal).
 
 **What a step is.** One of seven typed kinds (the last two are described under "Named reads"): a command as an argument list (`systemctl is-active` and

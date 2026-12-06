@@ -61,7 +61,7 @@ class TableTests(unittest.TestCase):
     def test_every_step_of_every_check_is_read_only(self) -> None:
         look.validate_table()
 
-    def test_mx1_edge1_and_the_second_hop_are_never_a_host(self) -> None:
+    def test_mx1_is_never_a_host(self) -> None:
         for host in look.NEVER_HOSTS:
             self.assertNotIn(host, look.HOSTS)
 
@@ -1177,8 +1177,7 @@ class ClientTests(unittest.TestCase):
     def test_an_input_outside_the_lists_is_refused_before_any_connection(self) -> None:
         for host, check in (
             ("mx1", "units"),
-            ("edge1", "units"),
-            ("edget", "units"),
+            ("unknown-host", "units"),
             ("ops1; id", "units"),
             ("ops1", "restart"),
             ("ops1", "units; id"),
@@ -1255,6 +1254,90 @@ class ClientTests(unittest.TestCase):
         self.assertIn("ProxyJump=jump_hop", argv)
         self.assertNotIn("ProxyJump=jump_hop,jump_hop2", argv)
 
+    def test_edge1_is_the_first_hop_so_it_connects_with_no_jump(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edge1",
+            "TARGETS": json.dumps({"edge1": "ansible-look@203.0.113.1"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-look@203.0.113.1\nansible-look@203.0.113.2\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertNotIn("-F", argv)
+        self.assertFalse(any(word.startswith("ProxyJump=") for word in argv))
+        self.assertEqual(argv[-2], "ansible-look@203.0.113.1")
+
+    def test_edget_takes_edge1_as_its_only_jump(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-look@203.0.113.2\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop", argv)
+        self.assertNotIn("ProxyJump=jump_hop,jump_hop2", argv)
+        self.assertEqual(argv[-2], "ansible-look@203.0.113.2")
+
+    def test_an_ordinary_host_keeps_the_full_chain_unchanged(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "app1",
+            "TARGETS": json.dumps({"app1": "ansible-look@198.51.100.8"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-look@198.51.100.8\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop,jump_hop2", argv)
+        self.assertEqual(argv[-2], "ansible-look@198.51.100.8")
+
+    def test_edge1_whose_address_is_not_its_jump_secret_is_refused_loudly(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edge1",
+            "TARGETS": json.dumps({"edge1": "ansible-look@203.0.113.9"}),
+        }
+        recorder = Recorder()
+        code, text = client.look_at(env, recorder)
+        self.assertEqual(code, 2)
+        self.assertIn("refused", text)
+        self.assertEqual(recorder.calls, [])
+
+    def test_edget_whose_address_is_not_its_second_hop_secret_is_refused_loudly(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.3",
+            "JUMP2_KEY": "K2",
+        }
+        recorder = Recorder()
+        code, text = client.look_at(env, recorder)
+        self.assertEqual(code, 2)
+        self.assertIn("refused", text)
+        self.assertEqual(recorder.calls, [])
+
+    def test_the_cut_is_by_name_not_by_address(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "app1",
+            "TARGETS": json.dumps({"app1": "ansible-look@203.0.113.1"}),
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop", argv)
+
     def test_the_key_files_are_private_and_gone_after(self) -> None:
         seen: list[Path] = []
 
@@ -1292,7 +1375,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.inputs["check"]["options"], sorted(look.CHECKS))
         self.assertEqual({i["type"] for i in self.inputs.values()}, {"choice"})
 
-    def test_mx1_and_edge1_are_named_nowhere_as_a_choice(self) -> None:
+    def test_mx1_is_named_nowhere_as_a_choice(self) -> None:
         for name in look.NEVER_HOSTS:
             self.assertNotIn(name, self.inputs["host"]["options"])
 

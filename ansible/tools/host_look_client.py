@@ -77,7 +77,21 @@ def build_ssh(
         "-o", "ServerAliveInterval=30", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
     ]  # fmt: skip
     masks = [target, target.partition("@")[2]]
+    host = env.get("HOST", "")
+    address = target.partition("@")[2]
     jump, jump_key = env.get("JUMP_HOST", ""), env.get("JUMP_KEY", "")
+    jump2, jump2_key = env.get("JUMP2_HOST", ""), env.get("JUMP2_KEY", "")
+    # The cut is by host name. The target's address must be the one its own jump secret names,
+    # or the look is refused: a mismatch is never routed through edge1 quietly.
+    if host == "edge1":
+        if not jump or jump.partition("@")[2] != address:
+            raise Refused("the-edge1-address-is-not-its-jump-secret")
+        jump = ""
+    elif host == "edget":
+        if not jump:
+            raise Refused("edget-needs-edge1-as-its-first-jump")
+        if not jump2 or jump2.partition("@")[2] != address:
+            raise Refused("the-edget-address-is-not-its-second-hop-secret")
     if jump:
         if not TARGET.fullmatch(jump) or not jump_key:
             raise Refused("the-jump-host-or-its-key-is-not-usable")
@@ -86,21 +100,22 @@ def build_ssh(
         config = _stanza("jump_hop", jump, jump_file, known_hosts)
         chain = "jump_hop"
         masks += [jump, jump.partition("@")[2]]
-        jump2, jump2_key = env.get("JUMP2_HOST", ""), env.get("JUMP2_KEY", "")
-        # The list holds user@address lines; the match is on the address alone.
-        second = {
-            line.strip().partition("@")[2]
-            for line in env.get("JUMP2_HOSTS", "").splitlines()
-            if line.strip()
-        }
-        if jump2 and target.partition("@")[2] in second:
-            if not TARGET.fullmatch(jump2) or not jump2_key:
-                raise Refused("the-second-hop-or-its-key-is-not-usable")
-            jump2_file = directory / "jump2_id"
-            jump2_file.write_text(jump2_key.strip() + "\n")
-            config += _stanza("jump_hop2", jump2, jump2_file, known_hosts)
-            chain = "jump_hop,jump_hop2"
-            masks += [jump2, jump2.partition("@")[2]]
+        # edget's chain is edge1 alone; every other name keeps the second-hop list.
+        if host != "edget":
+            # The list holds user@address lines; the match is on the address alone.
+            second = {
+                line.strip().partition("@")[2]
+                for line in env.get("JUMP2_HOSTS", "").splitlines()
+                if line.strip()
+            }
+            if jump2 and address in second:
+                if not TARGET.fullmatch(jump2) or not jump2_key:
+                    raise Refused("the-second-hop-or-its-key-is-not-usable")
+                jump2_file = directory / "jump2_id"
+                jump2_file.write_text(jump2_key.strip() + "\n")
+                config += _stanza("jump_hop2", jump2, jump2_file, known_hosts)
+                chain = "jump_hop,jump_hop2"
+                masks += [jump2, jump2.partition("@")[2]]
         (directory / "config").write_text(config)
         args += ["-F", str(directory / "config"), "-o", f"ProxyJump={chain}"]
     for name in ("id", "jump_id", "jump2_id", "config", "known_hosts"):
