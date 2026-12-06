@@ -34,7 +34,7 @@ change what a host does with its signers, and this check does not see that.
 approval of that gated apply.
 
 Limits of R2. It pins `vars` to exactly `enrolled_host: HOST` plus the entry pinned for that
-host in `HOST_PLAY_VARS` in `check_enrolment.py` (seven rows: ops1's, db1's and dbt1's are each `deploy_tooling_host_class: internal` alone; edge1's `deploy_tooling_host_class`
+host in `HOST_PLAY_VARS` in `check_enrolment.py` (nine rows, micros1 included: ops1's, db1's and dbt1's are each `deploy_tooling_host_class: internal` alone; edge1's `deploy_tooling_host_class`
 with `egress_nat_gateway_enabled: true`, the one switch that makes a host a NAT gateway, and the
 `edge_firewall` role's `edge_firewall_nat_source` (the estate subnet it masquerades) and
 `edge_firewall_enforce` (`false`, monitor mode, until the owner merges the one-line flip to

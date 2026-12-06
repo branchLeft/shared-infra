@@ -62,7 +62,7 @@ class RealBootstraps(unittest.TestCase):
         return sorted((ROOT / "ansible" / "playbooks" / "bootstrap").glob("*.yml"))
 
     def test_the_hosts_that_have_a_bootstrap(self) -> None:
-        self.assertEqual([path.stem for path in self._bootstraps()], ["appt1", "dbt1"])
+        self.assertEqual([path.stem for path in self._bootstraps()], ["appt1", "dbt1", "micros1"])
 
     def test_a_bootstrap_applies_the_two_pull_roles_and_no_service_role(self) -> None:
         for path in self._bootstraps():
@@ -182,7 +182,18 @@ class Sabotage(unittest.TestCase):
 
     # R1: an empty enrolled set fails, it does not pass over nothing.
     def test_r1_no_enrolled_playbook(self) -> None:
-        for host in ("edge1", "edget", "ops1", "app1", "db1", "dbt1", "appt1", "demo1", "mx1"):
+        for host in (
+            "edge1",
+            "edget",
+            "ops1",
+            "app1",
+            "db1",
+            "dbt1",
+            "appt1",
+            "demo1",
+            "mx1",
+            "micros1",
+        ):
             (self.ansible / "playbooks" / f"{host}.yml").unlink()
             (self.ansible / "trust" / f"{host}.yml").unlink()
         self._assert_rule("R1")

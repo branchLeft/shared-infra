@@ -305,6 +305,8 @@ HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
     # mx1's jail has no ignoreip line (the opt-out of host_baseline). The pin is here, and the
     # playbook must carry the same value (R2 holds it exactly).
     "mx1": {"host_baseline_fail2ban_ignoreip_none": True},
+    # micros1, the private storage gateway host: no policy program, not the gateway.
+    "micros1": {"deploy_tooling_host_class": "internal"},
 }
 PLAY_KEYS = frozenset(("name", "hosts", "gather_facts", "vars", "vars_files", "pre_tasks", "roles"))
 # R12: a bootstrap playbook, playbooks/bootstrap/HOST.yml, is the one entry for the owner's hand
