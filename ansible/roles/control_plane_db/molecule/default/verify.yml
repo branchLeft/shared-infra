@@ -2310,6 +2310,19 @@
             quiet: true
             fail_msg: A missing administrator password did not stop the apply before any program ran, or left a staged copy or a marker.
 
+    # The sections above leave the kept credentials as their last step made them, and a step that makes
+    # a login's credential makes it root-only. A plain apply, which is what a host gets next, brings the
+    # front door's to its group; the check run that follows must then find nothing left to change.
+    - name: Leave the instance configured with a plain apply
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}"
+          - '{{ playbook_dir }}/converge.yml'
+      delegate_to: localhost
+      changed_when: false
+
     - name: The log holds no secret
       when: verify_sections | length == 0 or 'log' in verify_sections
       block:
