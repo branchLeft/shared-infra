@@ -27,7 +27,7 @@
   register: deploy_tooling_scenario_protected_chain
   changed_when: false
 
-# The chain the program built, read directly: all three protected-port drops are
+# The chain the program built, read directly: the protected-port drops are
 # in it and no rule accepts traffic to the database's port.
 - name: Assert the protected drops are present and the database accept is not
   ansible.builtin.assert:
@@ -35,6 +35,7 @@
       - deploy_tooling_scenario_protected_chain.stdout_lines | select('search', '--ctorigdstport 8300') | list | length == 1
       - deploy_tooling_scenario_protected_chain.stdout_lines | select('search', '--ctorigdstport 8301') | list | length == 1
       - deploy_tooling_scenario_protected_chain.stdout_lines | select('search', '--ctorigdstport 8302') | list | length == 1
+      - deploy_tooling_scenario_protected_chain.stdout_lines | select('search', '--ctorigdstport 8304') | list | length == 1
       - deploy_tooling_scenario_protected_chain.stdout_lines | select('search', '--dport 3306') | list | length == 0
     fail_msg: 'The chain is not the protected one: {{ deploy_tooling_scenario_protected_chain.stdout_lines }}'
     quiet: true
