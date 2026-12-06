@@ -1,6 +1,6 @@
 # The control-plane Compose stack, deployed as `control-plane` under
 # /opt/branchleft/control-plane on `ops1`: the sign-in service (Zitadel), its
-# PostgreSQL, the tenant portal, the owner console and the provisioning API.
+# PostgreSQL, the tenant portal, the owner console, the front door and the provisioning API.
 #
 # A separate Compose project from `nextcloud1`, on purpose. Nothing here names a
 # Nextcloud service, volume or network, so deploying, restarting or removing
@@ -11,11 +11,11 @@
 # by /usr/local/sbin/branchleft-deploy and always a digest. Zitadel and
 # PostgreSQL are pinned by digest here because nothing writes those for us.
 #
-# The two applications sit behind the `apps` profile. They cannot start until
+# The three applications sit behind the `apps` profile. They cannot start until
 # the identity reconciler has produced its outputs file and the database has
 # been provisioned, both of which need Zitadel and PostgreSQL already running.
 # The runbook starts `db` and `zitadel` alone first; the env file then sets
-# COMPOSE_PROFILES=apps, so every later unit start brings up all four.
+# COMPOSE_PROFILES=apps, so every later unit start brings up every service.
 #
 # The database administrator's credential is given to the `db` service alone.
 # The sign-in service runs as its own unprivileged login and holds no
@@ -23,8 +23,8 @@
 # once from compose.init.yml, which the unit never reads.
 #
 # Published ports bind ops1's own private address (hetzner-host/addressPlan.ts's
-# HOST_IPS.ops1), never 0.0.0.0. 8301 and 8302 match sites.ts's privateUpstream
-# for the tenant portal and the owner console; the two must move together. The
+# HOST_IPS.ops1), never 0.0.0.0. 8301, 8302 and 8304 match sites.ts's privateUpstream
+# for the tenant portal, the owner console and the front door; each pair must move together. The
 # sign-in service additionally binds loopback, because the owner recovery
 # command refuses any other address. PostgreSQL publishes nothing.
 #
@@ -306,6 +306,67 @@ services:
     pids_limit: 256
     cpus: 1
 
+  # The front door (ghost-platform portal/apps, src/frontdoor/main.ts): the demo request form and the
+  # provisioning route, behind the prospect sign-in. It is the one application a stranger signs in to, so it
+  # holds the prospect login's connection file alone (a login that may INSERT a request and read back a few
+  # columns of the demo-request tables, and reach nothing else) and none of the owner's or the tenants'. The
+  # control_plane_db role's delivery makes that file and sets it readable to the image's user; this service
+  # cannot start without it, and the control_plane role refuses the apply by name when it is absent. The front
+  # door has no /healthz of its own: the probe below asks for the form page and accepts any answer that is
+  # not a server error (a signed-out request is 401 by design), and does not follow a redirect off the host.
+  # The memory limit is counted in the stack's total, which test_control_plane_stack.py holds under the
+  # host's headroom.
+  frontdoor:
+    image: ${IMAGE}
+    profiles: [apps]
+    restart: unless-stopped
+    command: ['node', 'dist/frontdoor/main.js']
+    depends_on:
+      db:
+        condition: service_healthy
+      zitadel:
+        condition: service_healthy
+    ports:
+      - '10.20.1.50:8304:8304'
+    environment:
+      PORT: '8304'
+      FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk
+      FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk
+      FRONTDOOR_OUTPUTS_FILE: /run/secrets/identity-outputs
+      FRONTDOOR_DATABASE_URL_FILE: /run/secrets/prospect-database-url
+      NODE_OPTIONS: --max-old-space-size=128
+    secrets:
+      - identity-outputs
+      - prospect-database-url
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8304/', { redirect: 'manual' }).then((r) => process.exit(r.status < 500 ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    # Raised so a host-wide out-of-memory kill takes this stack's containers
+    # before Nextcloud's, whose data is not rebuildable from configuration.
+    oom_score_adj: 500
+    mem_limit: 192m
+    cpu_shares: 128
+    # Runtime lock-down (CON-5, CON-6, CON-10): a read-only root file system with the writable
+    # paths named, every capability dropped and only the named ones given back, no gaining of
+    # privilege, and process and CPU ceilings above what the service reaches at rest and under
+    # load. ops1 is a cx23 (2 vCPU), so no `cpus` value exceeds its cores.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    pids_limit: 128
+    cpus: 1
+
   # The provisioning API (services/provisioning-controller in ghost-platform), the contract the
   # portal's Ask and the console's Approve call. It publishes nothing: the portal and the
   # console reach it as http://provisioning:8095 on this project's own network, and the edge
@@ -372,9 +433,10 @@ services:
     cpus: 1
 
 # Placed on the host by the runbook, root-owned, mode 0600 through 0640 as it
-# states; never committed. The two database URLs are for logins that are
+# states; never committed. The three database URLs are for logins that are
 # members of one portal role each, so the tenant-facing application cannot
-# assume the owner role.
+# assume the owner role. The prospect login's is made by the control_plane_db
+# role's delivery, not placed by hand.
 secrets:
   zitadel-masterkey:
     file: /etc/branchleft/control-plane/zitadel-masterkey
@@ -384,6 +446,8 @@ secrets:
     file: /etc/branchleft/control-plane/portal-database-url
   console-database-url:
     file: /etc/branchleft/control-plane/console-database-url
+  prospect-database-url:
+    file: /etc/branchleft/control-plane/prospect-database-url
 
 volumes:
   db-data:

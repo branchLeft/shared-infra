@@ -84,6 +84,18 @@ export const sites: EdgeSite[] = [
   },
 
   {
+    // The prospects' entry: the demo request form, behind the prospect sign-in. Upstream is the
+    // front door's `PORT` on ops1; see the tenant-portal entry, and the two move together.
+    name: 'front-door',
+    hostnames: ['start.publicpress.co.uk'],
+    privateUpstream: { host: 'ops1', port: 8304 },
+    backend: 'other',
+    // A posted form carries a logo as base64, so the application reads up to 2 MiB itself
+    // and answers 413 above it; the edge's ceiling is the same, so it refuses first.
+    requestBodyMaxSize: '2MiB',
+  },
+
+  {
     // Staff-only, but reachable like any other site: the sign-in gate is the
     // application's, not a network ACL. Hostname is a ruling.
     name: 'owner-console',

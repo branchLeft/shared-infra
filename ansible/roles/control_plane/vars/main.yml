@@ -81,6 +81,18 @@ control_plane_masterkey_secret: >-
 
 control_plane_project_dir: /opt/branchleft/control-plane
 
+# ----- The front door's two inputs (compose.yml's `frontdoor` service) -----
+# The prospect login's connection file is the control_plane_db role's (its vars/main.yml holds the same path,
+# group and mode, and a role imports no role: test_control_plane.py holds the copies equal). The outputs file
+# is the owner's identity step's. The pattern is what the front door reads from it (ghost-platform
+# portal/apps, src/shell/config.ts, parseOutputs): the prospect organisation and the prospect client, each a
+# non-empty string. It tests the shape of the text and never prints a value.
+control_plane_frontdoor_credential_file: /etc/branchleft/control-plane/prospect-database-url
+control_plane_frontdoor_credential_gid: 1000
+control_plane_frontdoor_credential_mode: '0640'
+control_plane_identity_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
+control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]+")(?=.*"prospect"\s*:\s*"[^"]+")'
+
 # ----- The provisioning API, off until the owner enables it -----
 # The owner credential and the estate tenant key: the role makes each one on the host when it is absent (tasks/main.yml), and
 # sets their owner, group and mode on every run. The files are
@@ -208,15 +220,15 @@ control_plane_isolation_unit: /etc/systemd/system/branchleft-docker-user-policy.
 # play variable. Changing one is a change to this file, which review reads.
 #
 # The floors are the ones the delivery runbook reads by hand, in MiB as `free -m` and `df -BM`
-# print them. Memory: the stack's five hard limits sum to 1792 MiB (the provisioning API's 128 is
+# print them. Memory: the stack's six hard limits sum to 1984 MiB (the provisioning API's 128 and the front door's 192 are
 # in it whether or not it is enabled), and the owner's margin on top of them is 1000 MiB, so a host
-# with no stack container yet needs 2792 MiB available. Once
+# with no stack container yet needs 2984 MiB available. Once
 # a stack container exists its memory is already in use, so the runbook's own floor for a running
-# stack, 1000 MiB, applies; a floor of 2792 there would refuse an ordinary re-apply on a host
+# stack, 1000 MiB, applies; a floor of 2984 there would refuse an ordinary re-apply on a host
 # that has run the stack since the owner measured it. Disk: the stack's images and volume
 # headroom come to about 3.5 GiB, under the runbook's floor of 5 GiB, which applies to the root
 # file system and to Docker's data root (they are often one).
-control_plane_min_available_memory_fresh_mib: 2792
+control_plane_min_available_memory_fresh_mib: 2984
 control_plane_min_available_memory_running_mib: 1000
 control_plane_min_free_disk_mib: 5120
 
