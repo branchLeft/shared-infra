@@ -109,7 +109,7 @@ scrape_configs:
           - https://cloud.branchleft.co.uk
           - https://book.branchleft.co.uk
           - https://portal.publicpress.co.uk
-          - https://start.publicpress.co.uk
+          - https://start.publicpress.co.uk/healthz
           - https://console.branchleft.co.uk
           - https://id.publicpress.co.uk/.well-known/openid-configuration
           - https://ntfy.branchleft.co.uk

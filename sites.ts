@@ -103,6 +103,9 @@ export const sites: EdgeSite[] = [
     // A posted form carries a logo as base64, so the application reads up to 2 MiB itself
     // and answers 413 above it; the edge's ceiling is the same, so it refuses first.
     requestBodyMaxSize: '2MiB',
+    // Signed out, every other path answers 401, a redirect or 404, so the uptime probe reads the one
+    // path the application answers 200 to anyone by design.
+    probePath: '/healthz',
   },
 
   {

@@ -1171,7 +1171,11 @@ FRONTDOOR_LOOK = "Look at the front door's database credential and the identity 
 FRONTDOOR_READ = "Read the identity outputs file, which names the prospect application"
 FRONTDOOR_WORK = "Work out what the front door lacks"
 FRONTDOOR_REFUSE = "Refuse to start the stack while the front door lacks an input"
-FRONTDOOR_WARN = "Warn in a plan that the front door lacks an input the apply would refuse on"
+FRONTDOOR_BLOCKERS = "Work out what a plan cannot approve past"
+FRONTDOOR_PLAN_FAIL = "Fail a plan that cannot be applied, whatever else the apply would do first"
+FRONTDOOR_WARN = (
+    "Warn in a plan that the front door's credential is not yet readable to the image user"
+)
 GOOD_OUTPUTS = (
     '{"ownerOrgId": "1", "projectId": "2", "tenantOrgIds": {}, '
     '"clientIds": {"console": "3", "portal": "4", "prospect": "5"}, "prospectOrgId": "6"}'
@@ -1289,30 +1293,77 @@ class FrontDoorInputTests(unittest.TestCase):
             FRONTDOOR_READ,
             FRONTDOOR_WORK,
             FRONTDOOR_REFUSE,
+            FRONTDOOR_BLOCKERS,
+            FRONTDOOR_PLAN_FAIL,
             FRONTDOOR_WARN,
             FIRST_WRITE,
         ]
         positions = [self.names.index(name) for name in order]
         self.assertEqual(positions, sorted(positions))
 
-    def test_the_refusal_stops_an_apply_and_the_same_list_is_only_a_warning_in_a_plan(self) -> None:
+    def test_an_apply_refuses_on_the_whole_list_and_a_plan_fails_only_on_what_no_earlier_role_fixes(
+        self,
+    ) -> None:
         refuse = self.by_name[FRONTDOOR_REFUSE]
+        plan_fail = self.by_name[FRONTDOOR_PLAN_FAIL]
         warn = self.by_name[FRONTDOOR_WARN]
-        self.assertIn(
-            "control_plane[frontdoor-inputs-missing]",
-            str(_section(refuse, "ansible.builtin.assert")["fail_msg"]),
-        )
+        for task in (refuse, plan_fail):
+            self.assertIn(
+                "control_plane[frontdoor-inputs-missing]",
+                str(_section(task, "ansible.builtin.assert")["fail_msg"]),
+            )
         self.assertEqual(
             _section(refuse, "ansible.builtin.assert")["that"],
             ["control_plane_frontdoor_missing | default([]) | length == 0"],
         )
-        for task in (refuse, warn):
+        self.assertEqual(
+            _section(plan_fail, "ansible.builtin.assert")["that"],
+            ["control_plane_frontdoor_blockers | default([]) | length == 0"],
+        )
+        for task in (refuse, plan_fail, warn, self.by_name[FRONTDOOR_BLOCKERS]):
             conditions = _conditions(task)
             self.assertIn("control_plane_deployed | ansible.builtin.bool", conditions)
             self.assertIn("control_plane_start_units | ansible.builtin.bool", conditions)
         self.assertIn("not ansible_check_mode", _conditions(refuse))
-        self.assertIn("ansible_check_mode", _conditions(warn))
+        for task in (plan_fail, warn, self.by_name[FRONTDOOR_BLOCKERS]):
+            self.assertIn("ansible_check_mode", _conditions(task))
         self.assertNotIn("failed_when", warn)
+
+    def _blockers(self, missing: list[str]) -> list[str]:
+        """Evaluate the role's own expression for what a plan cannot approve past."""
+        task = self.by_name[FRONTDOOR_BLOCKERS]
+        expression = str(
+            _section(task, "ansible.builtin.set_fact")["control_plane_frontdoor_blockers"]
+        )
+        environment = _frontdoor_environment()
+        rendered = environment.from_string(expression).render(
+            control_plane_frontdoor_missing=missing
+        )
+        found = ast.literal_eval(rendered.strip())
+        self.assertIsInstance(found, list)
+        return [str(item) for item in found]
+
+    def test_a_plan_fails_on_an_absent_credential_and_on_outputs_without_a_prospect(self) -> None:
+        for kwargs in (
+            {"credential": {"exists": False}},
+            {"outputs": {"exists": False}},
+            {"outputs_text": NO_PROSPECT_OUTPUTS},
+        ):
+            with self.subTest(kwargs=kwargs):
+                missing = self._missing(**kwargs)
+                self.assertEqual(self._blockers(missing), missing)
+
+    def test_a_plan_only_warns_where_the_database_role_sets_group_and_mode_first(self) -> None:
+        missing = self._missing(credential={"exists": True, "gid": 0, "mode": "0600"})
+        self.assertEqual(len(missing), 1)
+        self.assertEqual(self._blockers(missing), [])
+
+    def test_a_plan_fails_on_the_blocker_when_the_unfixed_mode_is_also_present(self) -> None:
+        missing = self._missing(
+            credential={"exists": True, "gid": 0, "mode": "0600"}, outputs={"exists": False}
+        )
+        self.assertEqual(len(missing), 2)
+        self.assertEqual(len(self._blockers(missing)), 1)
 
     def test_the_two_reads_change_nothing_and_the_file_content_is_not_logged(self) -> None:
         look = self.by_name[FRONTDOOR_LOOK]

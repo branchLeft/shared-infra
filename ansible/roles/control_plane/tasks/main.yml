@@ -302,16 +302,43 @@
     - control_plane_deployed | ansible.builtin.bool
     - not ansible_check_mode
 
-- name: Warn in a plan that the front door lacks an input the apply would refuse on
-  ansible.builtin.debug:
-    msg: >-
-      control_plane[frontdoor-inputs-missing]: the apply would refuse to start the stack, because
-      {{ control_plane_frontdoor_missing | default([]) | join('; ') }}.
+# A plan fails on what no earlier role of the same apply makes: an absent credential, or outputs that name
+# no prospect application, are the owner's steps and no plan can approve past them. The credential's group
+# and mode are set by the database role earlier in the same apply, after the plan's read of them, so that one
+# is only a warning in a plan and a refusal in an apply.
+- name: Work out what a plan cannot approve past
+  ansible.builtin.set_fact:
+    control_plane_frontdoor_blockers: >-
+      {{ control_plane_frontdoor_missing | default([]) | reject('ansible.builtin.search', 'is not readable to the image user') | list }}
   when:
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_deployed | ansible.builtin.bool
     - ansible_check_mode
-    - control_plane_frontdoor_missing | default([]) | length > 0
+
+- name: Fail a plan that cannot be applied, whatever else the apply would do first
+  ansible.builtin.assert:
+    that:
+      - control_plane_frontdoor_blockers | default([]) | length == 0
+    quiet: true
+    fail_msg: >-
+      control_plane[frontdoor-inputs-missing]: the apply would refuse to start the stack, because
+      {{ control_plane_frontdoor_blockers | default([]) | join('; ') }}. No plan can approve past this: the
+      credential is made by the owner's database step and the outputs file by the owner's identity step.
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_deployed | ansible.builtin.bool
+    - ansible_check_mode
+
+- name: Warn in a plan that the front door's credential is not yet readable to the image user
+  ansible.builtin.debug:
+    msg: >-
+      control_plane[frontdoor-inputs-missing]: the apply will set the credential's group and mode through the
+      database role first; until then {{ control_plane_frontdoor_missing | default([]) | join('; ') }}.
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_deployed | ansible.builtin.bool
+    - ansible_check_mode
+    - control_plane_frontdoor_missing | default([]) | length > control_plane_frontdoor_blockers | default([]) | length
 
 - name: Create the host configuration directories of the control plane
   ansible.builtin.file:

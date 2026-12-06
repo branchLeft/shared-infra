@@ -62,7 +62,7 @@ endpoints:
       - '[STATUS] < 300'
   - name: start.publicpress.co.uk
     group: sites
-    url: https://start.publicpress.co.uk
+    url: https://start.publicpress.co.uk/healthz
     interval: 60s
     client:
       timeout: 10s
