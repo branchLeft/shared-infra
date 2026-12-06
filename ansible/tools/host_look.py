@@ -288,10 +288,10 @@ EXPORT_NOT_DIGESTED: Final[frozenset[str]] = frozenset(
     {"/root/export-bundler/dist/operatorToken.js"}
 )
 _ALL_DIGEST_FIELDS: Final[Mapping[str, str]] = {**DIGEST_FIELDS, **EXPORT_DIGEST_FIELDS}
-# The commit the export bundler was built from, which the role writes as one line. It is read as a
-# commit id, not digested: `files-sha256` prints the id itself, and only when it is 40 lower-case hex
-# (anything else is a word). A reader compares it with a commit on ghost-platform main; the look does
-# not reach GitHub, and the id proves nothing about the bytes beside it (the digests do that).
+# The commit the export bundler was built from, which the role writes as one line. It is read as
+# a commit id, not digested: `files-sha256` prints the id itself, and only when it is 40 lower-case
+# hex (anything else is a word). A reader compares it with a commit on ghost-platform main; the look
+# does not reach GitHub, and the id proves nothing about the bytes beside it (the digests do that).
 EXPORT_COMMIT_PATH: Final = "/root/export-bundler/COMMIT"
 EXPORT_COMMIT_FIELD: Final = "export_bundler_source_commit"
 COMMIT_FILE_LIMIT: Final = 256
@@ -1657,8 +1657,8 @@ class Files:
             return Raw(0, ("unreadable",))
 
     def commit(self, path: str) -> Raw:
-        """The text of one allowed one-line file, or code 1 when it is absent. The caller prints it
-        only if `_commit` finds it is a commit id; any other text is printed as the word malformed."""
+        """The text of one allowed one-line file, or code 1 when it is absent. The caller prints
+        it only if `_commit` finds it is a commit id; any other text is printed as malformed."""
         target = Path(path)
         try:
             if target.is_symlink() or (target.exists() and not target.is_file()):

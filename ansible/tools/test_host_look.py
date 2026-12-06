@@ -1630,7 +1630,8 @@ class ExportDigestTests(unittest.TestCase):
             path.write_text(f"{self.COMMIT_ID}\n", encoding="ascii")
             raw = look.Files().commit(str(path))
             self.assertEqual(look._commit(raw), self.COMMIT_ID)
-            self.assertEqual(look._commit(look.Files().commit(str(Path(tmp) / "missing"))), "absent")
+            missing = look.Files().commit(str(Path(tmp) / "missing"))
+            self.assertEqual(look._commit(missing), "absent")
             link = Path(tmp) / "link"
             link.symlink_to(path)
             self.assertEqual(look._commit(look.Files().commit(str(link))), "malformed")
