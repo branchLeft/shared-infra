@@ -1626,7 +1626,7 @@ class ExportDigestTests(unittest.TestCase):
 
     def test_the_real_commit_reader_gives_the_id_a_plain_file_holds(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "COMMIT"
+            path = Path(tmp) / "release-id.txt"
             path.write_text(f"{self.COMMIT_ID}\n", encoding="ascii")
             raw = look.Files().commit(str(path))
             self.assertEqual(look._commit(raw), self.COMMIT_ID)
