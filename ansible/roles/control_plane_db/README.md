@@ -191,7 +191,7 @@ named limit below.
 | `control_plane_db_step`               | empty   | The step this run confirms. The gated pull sets it on the command line. Never in an inventory.                                                                                 |
 | `control_plane_db_apps_image`         | empty   | The applications image, `NAME@sha256:` and 64 hex digits. Required by every step. Set for ops1 in `owner_vars/ops1.yml`.                                                       |
 | `control_plane_app_image`             | empty   | Read, not owned: the image the `control_plane` role deploys. When it equals the migration image, a plain apply migrates it (see above). Set for ops1 in `owner_vars/ops1.yml`. |
-| `control_plane_db_identity_hostnames` | empty   | `console`, `portal` and `identity` hostnames. Required by `identity`.                                                                                                          |
+| `control_plane_db_identity_hostnames` | empty   | `console`, `portal`, `frontdoor` and `identity` hostnames. Required by `identity`.                                                                                             |
 | `control_plane_db_identity_tenants`   | `[]`    | The reconciler's tenant list. Empty. See the limits.                                                                                                                           |
 
 The fixed values (every path, the modes, the logins, the patterns an image, a password

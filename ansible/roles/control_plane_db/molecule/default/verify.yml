@@ -1458,6 +1458,7 @@
                 {
                   console: console.example.invalid,
                   portal: portal.example.invalid,
+                  frontdoor: frontdoor.example.invalid,
                   identity: '{{ item }}',
                 }
             refused_text: 'REFUSED: control_plane_db_identity_hostnames.identity must be set to a lower-case hostname'
