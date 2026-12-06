@@ -170,8 +170,9 @@ service is never asked to start it.
   A unit test holds that no application is given the other's directory.
 - **State.** The service writes `state.json` and `approvals.json` there. A `docker compose down -v`
   is never run, so a disabled or recreated service keeps them.
-- **Memory.** Its `mem_limit` of 128 MiB brings the stack's five limits to 1792 MiB, under the
-  `test_control_plane_stack.py` ceiling; the fresh-host floor is 2792 MiB to match.
+- **Memory.** Its `mem_limit` of 128 MiB took the stack's five limits to 1792 MiB; the front door's 192 MiB
+  (below) takes the six to 1984 MiB, under the `test_control_plane_stack.py` ceiling of 2009 MiB (3009 MiB
+  measured available, less the owner's 1000 MiB margin). The fresh-host floor is 2984 MiB to match.
 - **First apply recreates the portal and the console.** Their configuration gains two variables and a
   directory mount whether or not the API is enabled, so Compose recreates both once. The 10-second
   window in "How a changed pg_hba.conf reaches the running database" is not measured for this either.
@@ -188,6 +189,36 @@ it from this file into the `live-journey` run's environment on one card. A host 
 user gets no directory and no file. Nothing reads the file yet: the route that does stays absent
 (404) until a later change mounts it. The journey directory is also made by the `control_plane_db`
 role's identity step; both make it `root:root 0700`, and a test holds the two paths equal.
+
+### The front door
+
+The stack's `frontdoor` service (ghost-platform `portal/apps`, `src/frontdoor`) is the prospects' entry: the demo
+request form behind the prospect sign-in, on `start.publicpress.co.uk` through the edge (`sites.ts`, port 8304 on
+ops1's private address). It runs from the applications image (`node dist/frontdoor/main.js`), behind the `apps`
+profile with the portal and the console, with a 192 MiB limit counted in the stack's total, and holds two
+secret files and nothing else: the identity outputs file and the prospect login's connection file.
+
+- **Its login.** The prospect login (`portal_prospect_login`, member of `portal_prospect` alone: INSERT and a
+  column-limited SELECT on the demo-request tables) is made and its credential kept by the `control_plane_db`
+  delivery, which also sets the file to `root:1000 0640` so the container's user reads it through the group
+  (that role's README, "The front door's credential"). `pg_hba.conf` admits the login to the `portal` database
+  only. This role makes neither.
+- **What it refuses.** A service that cannot start fails the whole stack's start, and the deploy wrapper then
+  puts the old pin back after the portal and the console were stopped. So on a host whose stack is already
+  deployed, the apply stops before it writes anything, with `control_plane[frontdoor-inputs-missing]`, when the
+  credential file is absent or is not group 1000 mode 0640, or the identity outputs file is absent or names no
+  prospect application and organisation (the owner's identity step writes them, with the front door's hostname
+  among those it is configured with). The refusal names the path and what is wrong, never a value; only file
+  attributes and the shape of the outputs text are read. In a plan (check mode) the same list is a warning
+  and the plan goes on: the plan is read before the apply that delivers the first input, so refusing there
+  would hold back the apply that makes the input true. A host with no stack yet is the owner's first deploy and
+  is asked nothing here. The path, group and mode are copies of `control_plane_db`'s (a role imports no role),
+  held equal by a unit test.
+- **No health route.** The front door serves no `/healthz`, so its container probe asks for the form page
+  and accepts any answer below 500 (a signed-out request is 401 by design), without following a redirect.
+  A route that answers 200 would be a stronger probe; that is the application's to add.
+- **The portal and the console are untouched by it.** The service adds a container and a secret mount of its own;
+  neither the portal's nor the console's configuration changes, so Compose has no reason to recreate them for it.
 
 ### What the role does not do
 
@@ -255,8 +286,8 @@ shows a refusal:
    records are printed.
 
 The floors are constants in `vars/main.yml`, so an inventory or play variable cannot lower them:
-memory 2792 MiB available while the stack has no container (the five hard limits, 1792 MiB, plus
-a margin of 1000 MiB), 1000 MiB once it has one (its memory is then already in use, and 2792
+memory 2984 MiB available while the stack has no container (the six hard limits, 1984 MiB, plus
+a margin of 1000 MiB), 1000 MiB once it has one (its memory is then already in use, and 2984
 would refuse an ordinary re-apply on a host that has run it), and 5120 MiB free disk on each of
 the two file systems. They are the figures of the delivery runbook, in the units `free -m` and
 `df -BM` print.
