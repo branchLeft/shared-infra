@@ -446,6 +446,24 @@ hybrid is first) and `kex_curve25519_offered` (a client without a hybrid can sti
 else that `sshd -T` prints (a key path, a user, an address, a banner) is printed. The exit code of
 either command is printed only when it is not 0.
 
+**`journal-ssh-keys`** is a check of its own (it is in the workflow's menu). It is one
+`journalctl -u ssh.service -n 500` (the most a look may read), and it prints, for each distinct
+accepted key, source and account, one row `ssh_key_N_*`: `fingerprint` (the SHA256 fingerprint of
+the key's public half, 43 characters and no more; for a certificate login, the certificate's own),
+`label` (`controller` or `ci` when the fingerprint is in the closed table `KEY_LABELS`, else
+`other`), `source` (`edget` when the address is the second hop's, the one entry in `KEY_SOURCES`,
+else the kind of the address: `private`, `loopback`, `public`, `link-local`, `other`), `user` (the
+account when it is in the closed list `KEY_ACCOUNTS`, else `other`) and `count`. At most 60 rows;
+`journal_ssh_keys_groups` is how many there were. `journal_ssh_keys_accepted`,
+`_accepted_with_key` and `_accepted_without_key` count the accepted logins (a password login has
+no key and no row), and the entry counts and first and last times are those of every journal check.
+A line counts only when `Accepted` starts sshd's message (a refused user named `Accepted` does not
+make a login), and an IPv4-mapped IPv6 source is read as its IPv4 address. No address, no port and no account name outside the list is printed; a test holds each table equal
+to the repository's own copy (the second hop's owner variables and the roles' account names). The
+jump account's name is held out of this public repository, so a login as it prints `other`.
+Only a host this look can reach shows its own sshd: app-t1 and db-t1 show the controller's key
+arriving from `edget`; edge1 and edge-t are not look hosts, so their acceptance is not shown.
+
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
 and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,

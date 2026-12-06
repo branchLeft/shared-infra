@@ -54,6 +54,7 @@ on:
           - journal-health
           - journal-ring
           - journal-ssh
+          - journal-ssh-keys
           - listeners
           - ssh-effective
           - unit-status
