@@ -93,6 +93,15 @@ control_plane_db_migrator_login: portal_migrator_login
 # delivery never touches a file the owner placed for a provision. Nothing deployed connects as either login
 # yet; the credential exists so that the first thing that does need none of the owner's hands.
 control_plane_db_prospect_login: portal_prospect_login
+# The prospect login's credential is the one this role keeps that a container reads: the front door
+# (control-plane compose service `frontdoor`) mounts it as a secret and its user, the image's user, reads it
+# through the group, as it reads the console's connection file. The module makes it root:root 0600; the plain
+# apply then sets it to the owner, group and mode below, on every apply, so a credential made before the front
+# door existed is brought to the same state. The other kept credentials stay root-only and are never mounted.
+control_plane_db_prospect_credential_file: '{{ control_plane_db_config_dir }}/prospect-database-url'
+control_plane_db_prospect_credential_owner: root
+control_plane_db_prospect_credential_group: '1000'
+control_plane_db_prospect_credential_mode: '0640'
 control_plane_db_new_logins:
   - login: '{{ control_plane_db_provisioner_login }}'
     credential: '{{ control_plane_db_config_dir }}/provisioner-database-url'
@@ -100,7 +109,7 @@ control_plane_db_new_logins:
     staged: '{{ control_plane_db_input_dir }}/provisioner-new-password'
     env: PORTAL_PROVISIONER_PASSWORD_FILE
   - login: '{{ control_plane_db_prospect_login }}'
-    credential: '{{ control_plane_db_config_dir }}/prospect-database-url'
+    credential: '{{ control_plane_db_prospect_credential_file }}'
     staged_name: prospect-new-password
     staged: '{{ control_plane_db_input_dir }}/prospect-new-password'
     env: PORTAL_PROSPECT_PASSWORD_FILE
@@ -133,6 +142,7 @@ control_plane_db_hba_logins:
   - '{{ control_plane_db_owner_login }}'
   - '{{ control_plane_db_provisioner_login }}'
   - '{{ control_plane_db_migrator_login }}'
+  - '{{ control_plane_db_prospect_login }}'
 control_plane_db_hba_rule_prefix: '(?m)^host[ \t]+(?:[^ \t,#]+,)*portal(?:,[^ \t,#]+)*[ \t]+'
 control_plane_db_hba_rule_suffix: '[ \t]+\S+[ \t]+scram-sha-256[ \t]*$'
 
