@@ -152,10 +152,17 @@ def hba_rules() -> list[list[str]]:
     return rules
 
 
-# The four portal logins (ghost-platform portal/data/provision/manifest.ts) each need a rule. The provisioner
+# The five portal logins (ghost-platform portal/data/provision/manifest.ts) each need a rule. The provisioner
 # connects after provisioning commits, and the migrator is what the full provision and migrate-only runs use.
-# The migrator is not a superuser; the file admits it to the portal database alone.
-PORTAL_LOGINS = {"portal_tenant_login", "portal_owner_login", "portal_provisioner_login", "portal_migrator_login"}
+# The migrator is not a superuser; the file admits it to the portal database alone. The prospect login is the
+# front door's: INSERT and a column-limited SELECT on the demo-request tables, on the portal database alone.
+PORTAL_LOGINS = {
+    "portal_tenant_login",
+    "portal_owner_login",
+    "portal_provisioner_login",
+    "portal_migrator_login",
+    "portal_prospect_login",
+}
 
 # Every reference to the migrator's credential: the login's name and the names of the
 # password and URL the owner places for it. No compose service may carry any of them.
