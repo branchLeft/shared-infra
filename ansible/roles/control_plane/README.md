@@ -221,7 +221,8 @@ place; it does not build or pull its image.
   and started when the token file exists, and held stopped and disabled when it does not. It is a
   static file, copied byte for byte and never templated, so the flags of its `docker run` can be
   read in the file; it restates the paths and ids in `vars/main.yml`, and a unit test holds the two
-  equal. The container is started with `--pull never`.
+  equal. The container is started with `--pull never` and `--no-healthcheck` (the image's baked
+  health check probes a port this process does not serve, so it would show unhealthy).
 - **A host whose pinned image lacks the program.** The unit's `ExecCondition=` runs `test -f` on the
   program inside the pinned image (no network, no mount, no capability). The container exits 1 when
   the file is absent, and systemd treats an exit code of 1 through 254 from `ExecCondition=` as a

@@ -423,6 +423,17 @@ class PullNeverTests(unittest.TestCase):
                 self.assertTrue(any("--pull" in finding for finding in red), red)
 
 
+class HealthCheckTests(unittest.TestCase):
+    """The image's baked health check is switched off: this process does not serve its probe."""
+
+    def test_the_unit_switches_the_health_check_off_and_a_unit_without_it_is_red(self) -> None:
+        values = _resolved_vars()
+        text = _text(READER)
+        self.assertEqual(reader_findings(text, values), [])
+        red = reader_findings(_changed(text, "--no-healthcheck ", ""), values)
+        self.assertTrue(any("--no-healthcheck" in finding for finding in red), red)
+
+
 class StartConditionTests(unittest.TestCase):
     """The unit is skipped, not failed, on an image without the program, and follows the stack."""
 

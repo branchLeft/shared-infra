@@ -217,7 +217,15 @@ VALUE_OPTIONS = {
     "--userns",
 }
 ALIASES = {"-p": "--publish", "-e": "--env", "-v": "--volume", "--net": "--network", "-u": "--user"}
-FLAG_OPTIONS = {"--rm", "--read-only", "--privileged", "--init", "-P", "--publish-all"}
+FLAG_OPTIONS = {
+    "--rm",
+    "--read-only",
+    "--privileged",
+    "--init",
+    "-P",
+    "--publish-all",
+    "--no-healthcheck",
+}
 
 
 @dataclass
@@ -294,7 +302,9 @@ def _common_findings(run: DockerRun, *, name: str, user: str, pids: str, memory:
     findings: list[str] = []
     if run.unknown:
         findings.append(f"flags this check does not know: {run.unknown}")
-    for flag in ("--rm", "--read-only"):
+    # The image bakes a health check on a port this process does not serve, so Docker would mark the
+    # container unhealthy for as long as it ran.
+    for flag in ("--rm", "--read-only", "--no-healthcheck"):
         if flag not in run.flags:
             findings.append(f"{flag} is missing")
     for flag in ("--privileged", "--init"):

@@ -50,7 +50,7 @@ ExecStart=/usr/bin/docker run --rm --pull never --name branchleft-sink-reader \
     --user 10101:10100 \
     -p 10.20.1.50:8305:8305 \
     --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --pids-limit 64 --memory 96m \
+    --no-healthcheck --pids-limit 64 --memory 96m \
     --mount type=bind,source=/var/lib/branchleft/mail-sink,target=/var/lib/mail-sink \
     --mount type=bind,source=/var/lib/branchleft/control-plane/journey/mail-sink-token,target=/run/journey/mail-sink-token,readonly \
     --env SINK_LISTEN_HOST=0.0.0.0 \
