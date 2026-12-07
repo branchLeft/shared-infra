@@ -315,6 +315,11 @@ DELIVERED_FILES = {
     "/opt/branchleft/db/provision/bounded_snapshot.py": "sha256_db_bounded_snapshot",
     "/opt/branchleft/db/provision/rewrite_media_links.py": "sha256_db_rewrite_media_links",
     "/opt/branchleft/website/compose.yml": "sha256_website_compose",
+    "/opt/branchleft/monitoring/alertmanager/alertmanager.yml.tmpl": (
+        "sha256_edge1_alertmanager_template"
+    ),
+    "/opt/branchleft/monitoring/prometheus/alerts.yml": "sha256_edge1_prometheus_alerts",
+    "/opt/branchleft/monitoring/prometheus/prometheus.yml": "sha256_edge1_prometheus_config",
 }
 # Paths a digest could be guessed back from, or that no delivery put there. Each must be refused.
 SECRET_DIGEST_PATHS = (
@@ -334,6 +339,11 @@ SECRET_DIGEST_PATHS = (
     "/opt/branchleft/demo-host/current/demo-host/provision/../../../../../etc/shadow",
     "/opt/branchleft/demo-host/current/demo-host/.env",
     "/opt/branchleft/demo-host/current/broker.env",
+    "/opt/branchleft/monitoring/compose.yml",
+    "/opt/branchleft/monitoring/ntfy/server.yml.tmpl",
+    "/opt/branchleft/monitoring/grafana/provisioning/datasources/prometheus.yaml",
+    "/opt/branchleft/monitoring/alertmanager/../ntfy/server.yml.tmpl",
+    "/opt/branchleft/monitoring/prometheus/prometheus-token.yml",
 )
 
 
@@ -363,6 +373,27 @@ class DeliveredFileDigestTests(unittest.TestCase):
             self.assertEqual(got[field], "absent")
         self.assertEqual(got["sha256_pull_trigger"], "unreadable", "a path is not a digest")
         self.assertNotIn("/", "".join(got.values()))
+
+    def test_the_edge1_monitoring_files_are_the_roles_own_and_only_their_two_directories(
+        self,
+    ) -> None:
+        role = yaml.safe_load(
+            (ROOT / "ansible/roles/monitoring_stack/vars/main.yml").read_text(encoding="utf-8")
+        )
+        project = role["monitoring_stack_project_dir"]
+        delivered = {f"{project}/{name}" for name in role["monitoring_stack_files"]}
+        listed = {path for path in look.DIGEST_PATHS if path.startswith(f"{project}/")}
+        self.assertEqual(len(listed), 3)
+        self.assertLessEqual(listed, delivered, "a listed file the role does not deliver")
+        self.assertEqual(
+            {path.rpartition("/")[0] for path in listed},
+            {f"{project}/alertmanager", f"{project}/prometheus"},
+        )
+        for directory in look.DIGEST_DIRECTORIES:
+            if directory.startswith(project):
+                self.assertIn(directory, {f"{project}/alertmanager", f"{project}/prometheus"})
+        for name in ("ntfy", "grafana", "blackbox"):
+            self.assertNotIn(f"{project}/{name}", look.DIGEST_DIRECTORIES)
 
     def test_every_digest_path_is_a_delivered_program_or_config_never_a_secret(self) -> None:
         look.validate_table()

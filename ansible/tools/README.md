@@ -408,7 +408,12 @@ applied (or hand-delivered) and compare. Three are for ghost-platform and websit
 gated apply renders: `sha256_db_bounded_snapshot` and `sha256_db_rewrite_media_links` (db1,
 `/opt/branchleft/db/provision/`, the file `db/provision/` holds on `main`) and `sha256_website_compose`
 (app1, `deploy/compose.yml` of the website repository). A file that a role renders from a template (db1's
-`compose.yml`) is not listed: its digest equals no file on `main`. A listed file must sit directly in
+`compose.yml`) is not listed: its digest equals no file on `main`. edge1's monitoring stack lists
+three byte copies the `monitoring_stack` role delivers: `sha256_edge1_alertmanager_template`,
+`sha256_edge1_prometheus_alerts` and `sha256_edge1_prometheus_config` (compare with the file of the
+same name under `hetzner/monitoring/stack/`; the config is whichever of the role's two renderings it
+chose). Only the stack's `alertmanager` and `prometheus` directories are listed, never its root or
+`ntfy` and `grafana`. A listed file must sit directly in
 one of `DIGEST_DIRECTORIES` and must not be named like a secret (`SECRET_FILE_NAME`), checked by
 `assert_digest_path` on every digest step; a path outside both stops the check before any file is
 opened. Adding a file is a row in `DIGEST_FIELDS`, and a directory is a row in `DIGEST_DIRECTORIES`.
