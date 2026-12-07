@@ -1,18 +1,24 @@
-"""The host scan refuses a holder row that reaches another host, and every row says whether it does.
+"""The host scan refuses a file whose holder row reaches another host, and every row says whether it does.
 
 demo1 holds only the secrets its holder list names (vars/main.yml, demo1_build_secret_holders). Each
-row declares `reaches_other_host` as a boolean. Before the scan collects anything, the host scan
-(tasks/_holder_scan.yml) refuses the host if any row declares true, and names the rows by name only,
-never a value or a path.
+row declares `reaches_other_host` as a boolean. A row declaring true names a file this host may not
+hold: the host scan (tasks/_holder_scan.yml) refuses the host while it finds that file, and names the
+rows by name only, never a value. An absent file refuses nothing.
 
-The refusal is run for real: the role's own tasks that stand before the first scan task, with this
-interpreter's ansible-playbook, over the role's own rows and over rows with one flag turned on.
+The DNS-01 token's earlier path is such a row: the demo DNS project holds no zone, so a working token
+there can only come from the company DNS project. The token the role gives Caddy has a new path, on an
+allowed row, so the scan tells the two apart by name.
+
+The refusal is run for real: the role's own tasks from the first that names the refused rows to the
+refusal, with this interpreter's ansible-playbook, over the role's own rows and a given list of found
+paths (an extra variable, which outranks the scan's own set_fact).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,8 +31,12 @@ ROLE = Path(__file__).resolve().parent.parent.parent
 SCAN = ROLE / "tasks" / "_holder_scan.yml"
 NOT_A_MAPPING = "a role variables file is not a mapping"
 NOT_A_LIST = "not a list of mappings"
-FIRST_SCAN = "Find which scanned roots exist on this host"
+FIRST = "Name the holder rows whose file the scan found and this host may not hold"
+LAST = "Refuse a host that holds a file whose holder row reaches another host"
+EARLIER_ROW = "DNS-01 token at the earlier path, from the company DNS project"
+EARLIER_PATH = "/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard"
 DNS_ROW = "DNS-01 token for the demo wildcard"
+SPOOL_PATH = "/etc/branchleft/mail-spool.env"
 REFUSED = "demo1 holds a secret that reaches another host"
 
 
@@ -41,34 +51,58 @@ def _mappings(value: object) -> list[dict[str, object]]:
     return value
 
 
-def _rows() -> list[dict[str, object]]:
-    """The holder rows.
+def _yaml_mapping(path: Path) -> dict[str, object]:
+    """A YAML file that holds a mapping.
 
     Raises:
-        TypeError: the variables file is not a mapping.
+        TypeError: it does not.
     """
-    raw = yaml.safe_load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError(NOT_A_MAPPING)
-    return _mappings(raw["demo1_build_secret_holders"])
+    return raw
 
 
-def _tasks_before_the_scan() -> list[dict[str, object]]:
-    """The scan file's tasks that run before it first looks at the host.
+def _rows() -> list[dict[str, object]]:
+    """The holder rows."""
+    return _mappings(_yaml_mapping(ROLE / "vars" / "main.yml")["demo1_build_secret_holders"])
+
+
+def _row(name: str) -> dict[str, object]:
+    """The one row with this name.
 
     Raises:
-        AssertionError: the first scan task is missing or renamed.
+        AssertionError: there is not exactly one.
+    """
+    found = [row for row in _rows() if row.get("name") == name]
+    if len(found) != 1:
+        message = f"{len(found)} rows are named {name!r}"
+        raise AssertionError(message)
+    return found[0]
+
+
+def _matches(row: dict[str, object], path: str) -> bool:
+    """Whether a path is the row's file, anchored as the scan anchors it."""
+    return re.fullmatch(str(row["path_regex"]), path) is not None
+
+
+def _refusal_tasks() -> list[dict[str, object]]:
+    """The scan file's tasks from the first that names the refused rows to the refusal.
+
+    Raises:
+        AssertionError: either task is missing or renamed.
     """
     tasks = _mappings(yaml.safe_load(SCAN.read_text(encoding="utf-8")))
     names = [task.get("name") for task in tasks]
-    if FIRST_SCAN not in names:
-        message = f"the scan has no task named {FIRST_SCAN!r}"
-        raise AssertionError(message)
-    return tasks[: names.index(FIRST_SCAN)]
+    for name in (FIRST, LAST):
+        if name not in names:
+            message = f"the scan has no task named {name!r}"
+            raise AssertionError(message)
+    return tasks[names.index(FIRST) : names.index(LAST) + 1]
 
 
-def _run(rows: list[dict[str, object]] | None) -> tuple[bool, str]:
-    """Run the tasks before the scan, and return (the scan was reached, the output).
+def _run(found: list[str], rows: list[dict[str, object]] | None = None) -> tuple[bool, str]:
+    """Run the refusal over these found paths, and return (the run went past it, the output).
 
     Raises:
         AssertionError: this interpreter's environment has no ansible-playbook.
@@ -93,13 +127,16 @@ def _run(rows: list[dict[str, object]] | None) -> tuple[bool, str]:
                             str(ROLE / "defaults" / "main.yml"),
                             str(ROLE / "vars" / "main.yml"),
                         ],
-                        "tasks": [*_tasks_before_the_scan(), marker],
+                        "tasks": [*_refusal_tasks(), marker],
                     }
                 ]
             ),
             encoding="utf-8",
         )
-        given: dict[str, object] = {"ansible_python_interpreter": sys.executable}
+        given: dict[str, object] = {
+            "ansible_python_interpreter": sys.executable,
+            "demo1_build_secret_found": found,
+        }
         if rows is not None:
             given["demo1_build_secret_holders"] = rows
         extra = root / "extra.json"
@@ -122,47 +159,60 @@ def _run(rows: list[dict[str, object]] | None) -> tuple[bool, str]:
         return reached.exists() and done.returncode == 0, done.stdout + done.stderr
 
 
-def _flagged(*names: str) -> list[dict[str, object]]:
-    """The role's rows with the flag of the named rows turned on."""
-    return [{**row, "reaches_other_host": True} if row["name"] in names else row for row in _rows()]
-
-
 class RowDeclarationTests(unittest.TestCase):
     def test_every_holder_row_declares_a_boolean_reaches_other_host(self) -> None:
         for row in _rows():
             with self.subTest(row=row.get("name")):
                 self.assertIs(type(row.get("reaches_other_host")), bool)
 
+    def test_the_earlier_dns_path_is_not_allowed(self) -> None:
+        earlier = _row(EARLIER_ROW)
+        self.assertIs(earlier["reaches_other_host"], True)
+        self.assertTrue(_matches(earlier, EARLIER_PATH))
+
+    def test_the_token_caddy_reads_is_on_the_allowed_row_and_not_the_refused_one(self) -> None:
+        path = str(_yaml_mapping(ROLE / "defaults" / "main.yml")["demo1_build_dns_token_file"])
+        self.assertNotEqual(EARLIER_PATH, path)
+        self.assertTrue(_matches(_row(DNS_ROW), path))
+        self.assertFalse(_matches(_row(EARLIER_ROW), path))
+        self.assertIs(_row(DNS_ROW)["reaches_other_host"], False)
+
     def test_the_dns_row_states_its_condition_and_what_the_token_can_spend(self) -> None:
-        dns = [row for row in _rows() if row.get("name") == DNS_ROW]
-        self.assertEqual(1, len(dns))
-        self.assertIs(dns[0]["reaches_other_host"], False)
-        reaches = " ".join(str(dns[0]["reaches"]).split())
+        reaches = " ".join(str(_row(DNS_ROW)["reaches"]).split())
         for stated in ("demo zone only", "Condition:", "not verified", "billable resources"):
             self.assertIn(stated, reaches)
 
 
 class RefusalTests(unittest.TestCase):
-    """The role's own tasks, run: a flagged row stops the scan, the role's rows do not."""
+    """The role's own tasks, run: a found file of a refused row stops the run, nothing else does."""
 
-    def test_the_roles_own_rows_reach_the_scan(self) -> None:
-        reached, output = _run(None)
-        self.assertTrue(reached, output)
-
-    def test_one_flagged_row_is_refused_by_name_before_the_scan(self) -> None:
-        reached, output = _run(_flagged(DNS_ROW))
+    def test_the_token_at_the_earlier_path_is_refused_by_name(self) -> None:
+        reached, output = _run([EARLIER_PATH, SPOOL_PATH])
         self.assertFalse(reached, output)
         self.assertIn(REFUSED, output)
-        self.assertIn(DNS_ROW, output)
-        other = str(_rows()[-1]["name"])
-        self.assertNotIn(other, output)
+        self.assertIn(EARLIER_ROW, output)
+        self.assertIn("1 row(s)", output)
+        self.assertNotIn(DNS_ROW + ",", output)
 
-    def test_every_flagged_row_is_counted_and_named(self) -> None:
-        first, last = str(_rows()[0]["name"]), str(_rows()[-1]["name"])
-        reached, output = _run(_flagged(first, last))
+    def test_the_token_at_its_own_path_passes(self) -> None:
+        path = str(_yaml_mapping(ROLE / "defaults" / "main.yml")["demo1_build_dns_token_file"])
+        reached, output = _run([path, SPOOL_PATH])
+        self.assertTrue(reached, output)
+
+    def test_a_refused_row_whose_file_is_absent_refuses_nothing(self) -> None:
+        reached, output = _run([])
+        self.assertTrue(reached, output)
+
+    def test_every_found_refused_row_is_counted_and_named(self) -> None:
+        spool = next(row for row in _rows() if _matches(row, SPOOL_PATH))
+        rows = [
+            {**row, "reaches_other_host": True} if row["name"] == spool["name"] else row
+            for row in _rows()
+        ]
+        reached, output = _run([EARLIER_PATH, SPOOL_PATH], rows)
         self.assertFalse(reached, output)
         self.assertIn("2 row(s)", output)
-        self.assertIn(f"{first}, {last}", output)
+        self.assertIn(f"{EARLIER_ROW}, {spool['name']}", output)
 
 
 if __name__ == "__main__":

@@ -359,15 +359,29 @@ demo1_build_edge_snippet_pattern: '(?m)^\(slot[0-9]+-upstream\) \{$'
 # names where a secret is, never its value. A file the scan finds that no row names is refused.
 # The reaches column says what a holder can reach. It does not say the value is worthless off the
 # host: a token works from any host that holds it, so the control is that it is on this host only.
+# A row that declares reaches_other_host as true names a file this host may not hold: the scan refuses
+# the host while it finds that file (tasks/_holder_scan.yml).
 demo1_build_secret_holders:
-  - name: DNS-01 token for the demo wildcard
+  # Not allowed. The demo DNS project holds no zone, so a DNS-01 token that works for the wildcard can
+  # only come from the company DNS project, whose Read & Write token can rewrite every record of the
+  # company and platform zones: mail, the website and every host name. The new token has its own path
+  # (the next row), so the scan tells the two apart by name.
+  - name: DNS-01 token at the earlier path, from the company DNS project
     path_regex: '/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard'
     reaches:
+      "every record of the company DNS project's zones (the company and platform domains), and that
+      project's billable resources and the account-wide server cap"
+    owner: root
+    mode: '0640'
+    reaches_other_host: true
+  - name: DNS-01 token for the demo wildcard
+    path_regex: '/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard'
+    reaches:
       "the demo DNS project's records, demo zone only; group 65532, the demo edge image's user, reads it.
-      Condition: the token comes from a DNS project that holds the demo zone, no other zone and no host
-      (documented in hetzner/README.md, the project table; not verified). If it comes from any other project,
-      this row reaches another host. Writing the challenge record needs a Read & Write token, which can also
-      create billable resources in that project and use up the account-wide server cap"
+      Condition: the token comes from the demo DNS project, which holds the demo zone, no other zone and no
+      host (not verified by this role). If it comes from any other project, this row reaches another host.
+      Writing the challenge record needs a Read & Write token, which can also create billable resources in
+      that project and use up the account-wide server cap"
     owner: root
     mode: '0640'
     reaches_other_host: false

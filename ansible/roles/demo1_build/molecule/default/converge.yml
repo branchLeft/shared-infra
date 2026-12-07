@@ -7,7 +7,7 @@
   vars:
     converge_case:
       base: ''
-      token_file: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+      token_file: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
       expect: 'the wildcard base (demo1_build_wildcard_base) is not set'
 
 - name: Case token_missing_is_a_stated_skip, a token file that is not placed stages nothing and says why
@@ -23,7 +23,7 @@
   vars:
     converge_case:
       base: site-fixture.invalid
-      token_file: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+      token_file: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
       caddy_image: ''
       expect: 'no Caddy image (demo1_build_caddy_image) is set to judge the candidate with'
 
@@ -32,7 +32,7 @@
   vars:
     converge_case:
       base: site-fixture.invalid
-      token_file: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+      token_file: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
       caddy_image: 'demo-edge-test@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
       expect: 'is not loaded on this host'
 

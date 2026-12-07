@@ -451,7 +451,7 @@
     # step has already shown a second run changes nothing.
     - name: Case dns_token_group_readable_by_the_edge_image, look at the DNS token file, without reading it
       ansible.builtin.stat:
-        path: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+        path: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
         follow: false
         get_checksum: false
         get_mime: false
@@ -518,8 +518,8 @@
           - text | regex_findall('demo-1[.]site-fixture[.]invalid') | length == 1
           - lines | select('match', '^\s*handle @slot[0-9]+ [{]$') | map('trim') | list == ['handle @slot0 {', 'handle @slot1 {']
           - lines | select('match', '^\s*tls(\s|$)') | map('trim') | list == ['tls {']
-          - lines | select('search', 'demo-dns-caddy-demo1-wildcard') | map('trim') | list
-            == ['dns hetzner {file./etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard}']
+          - lines | select('search', 'demo-zone-caddy-demo1-wildcard') | map('trim') | list
+            == ['dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}']
           - text is not search('(?i)internal|local_certs')
         quiet: true
         fail_msg: >-

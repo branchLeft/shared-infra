@@ -38,8 +38,10 @@ What the role does, in the order of `tasks/main.yml`:
    2a. **Refuses a secret the holder list does not name** (`_holder_scan.yml`), read-only
    and before anything is staged or written. demo1 holds only the secrets listed in
    `demo1_build_secret_holders` (`vars/main.yml`). Each row also declares `reaches_other_host`;
-   a row declaring `true` refuses the host before anything is scanned, naming the rows
-   (`tests/unit/test_reaches_other_host.py`). The step finds secret-bearing files under
+   a row declaring `true` names a file this host may not hold, and the host is refused, naming
+   the rows, while the scan finds that file (`tests/unit/test_reaches_other_host.py`). The
+   DNS-01 token's earlier path, `/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard`, is
+   such a row: a working token there can only come from the company DNS project. The step finds secret-bearing files under
    `/etc`, `/root`, `/home`, `/opt`, `/srv`, `/var/backups` and `/var/lib` by name (an
    authorised-keys file, a private key's usual name, a binary `*-key.bin` file, which grep
    cannot read), by content (a PEM or PGP private key block, a bare `KEY=value` line or an
@@ -299,7 +301,8 @@ no secret: the one file that holds a secret is named by a path input and never r
   dot). Empty, the production candidate is not staged and the plan and apply say so.
 - `demo1_build_dns_token_file`: the path of the root-only file that holds the DNS-01
   token of the demo's own DNS project, by default
-  `/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard`. It must be a file directly
+  `/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard` (a new path: a file at the
+  earlier one is refused by the host scan). It must be a file directly
   in `/etc/branchleft/secrets`, named with letters, digits, dot, underscore and
   hyphen. The role passes the path to the renderer as `dns hetzner {file.<path>}`.
 - `demo1_build_caddy_image`: the Caddy image that judges the candidate, by default the

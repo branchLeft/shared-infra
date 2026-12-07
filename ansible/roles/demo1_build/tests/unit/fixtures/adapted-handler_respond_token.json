@@ -537,7 +537,7 @@
                             {
                               "handle": [
                                 {
-                                  "body": "{file./etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard}",
+                                  "body": "{file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}",
                                   "handler": "static_response"
                                 }
                               ]
@@ -600,7 +600,7 @@
                 "challenges": {
                   "dns": {
                     "provider": {
-                      "api_token": "{file./etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard}",
+                      "api_token": "{file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}",
                       "name": "hetzner"
                     }
                   }

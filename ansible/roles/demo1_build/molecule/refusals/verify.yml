@@ -113,7 +113,7 @@
     # The token cases put back the token file prepare placed, in every outcome.
     - name: Look at the DNS token file after the cases
       ansible.builtin.stat:
-        path: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+        path: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
         follow: false
         get_checksum: false
         get_mime: false
