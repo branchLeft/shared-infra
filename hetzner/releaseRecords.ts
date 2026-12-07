@@ -1,6 +1,6 @@
 import * as pulumi from '@pulumi/pulumi';
 import { mediaProvider } from './mediaBucketResources';
-import { makeReleaseRecordKeys } from './releaseRecordsBucket';
+import { RELEASE_RECORDS_PREFIX, makeReleaseRecordKeys } from './releaseRecordsBucket';
 import { createReleaseRecordsBucket } from './releaseRecordsBucketResources';
 
 /** See releaseRecords.comments.md, block 1. */
@@ -20,3 +20,4 @@ const keys = makeReleaseRecordKeys({
 const bucket = createReleaseRecordsBucket(provider, keys);
 
 export const bucketName = bucket.bucket;
+export const writerPrefix = RELEASE_RECORDS_PREFIX;
