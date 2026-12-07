@@ -13,7 +13,7 @@
                   "handler": "subroute",
                   "routes": [
                     {
-                      "group": "group18",
+                      "group": "group20",
                       "handle": [
                         {
                           "handler": "subroute",
@@ -31,19 +31,25 @@
                                     }
                                   }
                                 },
-                                { "handler": "request_body", "max_size": 10485760 },
+                                {
+                                  "handler": "request_body",
+                                  "max_size": 10485760
+                                },
                                 {
                                   "handler": "subroute",
                                   "routes": [
                                     {
-                                      "group": "group5",
+                                      "group": "group6",
                                       "handle": [
                                         {
                                           "handler": "subroute",
                                           "routes": [
                                             {
                                               "handle": [
-                                                { "handler": "static_response", "status_code": 404 }
+                                                {
+                                                  "handler": "static_response",
+                                                  "status_code": 404
+                                                }
                                               ]
                                             }
                                           ]
@@ -60,7 +66,40 @@
                                       ]
                                     },
                                     {
-                                      "group": "group5",
+                                      "group": "group6",
+                                      "handle": [
+                                        {
+                                          "handler": "subroute",
+                                          "routes": [
+                                            {
+                                              "handle": [
+                                                {
+                                                  "handler": "headers",
+                                                  "response": {
+                                                    "set": {
+                                                      "Content-Type": ["text/html; charset=utf-8"]
+                                                    }
+                                                  }
+                                                },
+                                                {
+                                                  "body": "\u003c!doctype html\u003e\u003chtml lang='en'\u003e\u003chead\u003e\u003cmeta charset='utf-8'\u003e\u003cmeta name='viewport' content='width=device-width, initial-scale=1'\u003e\u003ctitle\u003eHEADLINE_TEXT\u003c/title\u003e\u003c/head\u003e\u003cbody\u003e\u003ch1\u003eHEADLINE_TEXT\u003c/h1\u003e\u003cp\u003eBODY_TEXT\u003c/p\u003e\u003cp\u003e\u003ca href='/front-door'\u003eCTA_LABEL\u003c/a\u003e\u003c/p\u003e\u003c/body\u003e\u003c/html\u003e",
+                                                  "handler": "static_response",
+                                                  "status_code": 200
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ],
+                                      "match": [
+                                        {
+                                          "method": ["GET", "HEAD"],
+                                          "path": ["/start"]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "group": "group6",
                                       "handle": [
                                         {
                                           "handler": "subroute",
@@ -76,10 +115,14 @@
                                           ]
                                         }
                                       ],
-                                      "match": [{ "path": ["/__gate/login", "/__gate/enter"] }]
+                                      "match": [
+                                        {
+                                          "path": ["/__gate/login", "/__gate/enter"]
+                                        }
+                                      ]
                                     },
                                     {
-                                      "group": "group5",
+                                      "group": "group6",
                                       "handle": [
                                         {
                                           "handler": "subroute",
@@ -94,10 +137,16 @@
                                                         {
                                                           "handle_response": [
                                                             {
-                                                              "match": { "status_code": [2] },
+                                                              "match": {
+                                                                "status_code": [2]
+                                                              },
                                                               "routes": [
                                                                 {
-                                                                  "handle": [{ "handler": "vars" }]
+                                                                  "handle": [
+                                                                    {
+                                                                      "handler": "vars"
+                                                                    }
+                                                                  ]
                                                                 }
                                                               ]
                                                             }
@@ -120,7 +169,9 @@
                                                             "uri": "/__gate/verify"
                                                           },
                                                           "upstreams": [
-                                                            { "dial": "127.0.0.1:8080" }
+                                                            {
+                                                              "dial": "127.0.0.1:8080"
+                                                            }
                                                           ]
                                                         }
                                                       ]
@@ -247,8 +298,12 @@
                                                             }
                                                           },
                                                           "upstreams": [
-                                                            { "dial": "127.0.0.1:9300" },
-                                                            { "dial": "127.0.0.1:9301" }
+                                                            {
+                                                              "dial": "127.0.0.1:9300"
+                                                            },
+                                                            {
+                                                              "dial": "127.0.0.1:9301"
+                                                            }
                                                           ]
                                                         }
                                                       ]
@@ -271,7 +326,7 @@
                       "match": [{ "host": ["demo-0.site-fixture.invalid"] }]
                     },
                     {
-                      "group": "group18",
+                      "group": "group20",
                       "handle": [
                         {
                           "handler": "subroute",
@@ -289,19 +344,25 @@
                                     }
                                   }
                                 },
-                                { "handler": "request_body", "max_size": 10485760 },
+                                {
+                                  "handler": "request_body",
+                                  "max_size": 10485760
+                                },
                                 {
                                   "handler": "subroute",
                                   "routes": [
                                     {
-                                      "group": "group13",
+                                      "group": "group15",
                                       "handle": [
                                         {
                                           "handler": "subroute",
                                           "routes": [
                                             {
                                               "handle": [
-                                                { "handler": "static_response", "status_code": 404 }
+                                                {
+                                                  "handler": "static_response",
+                                                  "status_code": 404
+                                                }
                                               ]
                                             }
                                           ]
@@ -318,7 +379,40 @@
                                       ]
                                     },
                                     {
-                                      "group": "group13",
+                                      "group": "group15",
+                                      "handle": [
+                                        {
+                                          "handler": "subroute",
+                                          "routes": [
+                                            {
+                                              "handle": [
+                                                {
+                                                  "handler": "headers",
+                                                  "response": {
+                                                    "set": {
+                                                      "Content-Type": ["text/html; charset=utf-8"]
+                                                    }
+                                                  }
+                                                },
+                                                {
+                                                  "body": "\u003c!doctype html\u003e\u003chtml lang='en'\u003e\u003chead\u003e\u003cmeta charset='utf-8'\u003e\u003cmeta name='viewport' content='width=device-width, initial-scale=1'\u003e\u003ctitle\u003eHEADLINE_TEXT\u003c/title\u003e\u003c/head\u003e\u003cbody\u003e\u003ch1\u003eHEADLINE_TEXT\u003c/h1\u003e\u003cp\u003eBODY_TEXT\u003c/p\u003e\u003cp\u003e\u003ca href='/front-door'\u003eCTA_LABEL\u003c/a\u003e\u003c/p\u003e\u003c/body\u003e\u003c/html\u003e",
+                                                  "handler": "static_response",
+                                                  "status_code": 200
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ],
+                                      "match": [
+                                        {
+                                          "method": ["GET", "HEAD"],
+                                          "path": ["/start"]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "group": "group15",
                                       "handle": [
                                         {
                                           "handler": "subroute",
@@ -334,10 +428,14 @@
                                           ]
                                         }
                                       ],
-                                      "match": [{ "path": ["/__gate/login", "/__gate/enter"] }]
+                                      "match": [
+                                        {
+                                          "path": ["/__gate/login", "/__gate/enter"]
+                                        }
+                                      ]
                                     },
                                     {
-                                      "group": "group13",
+                                      "group": "group15",
                                       "handle": [
                                         {
                                           "handler": "subroute",
@@ -352,10 +450,16 @@
                                                         {
                                                           "handle_response": [
                                                             {
-                                                              "match": { "status_code": [2] },
+                                                              "match": {
+                                                                "status_code": [2]
+                                                              },
                                                               "routes": [
                                                                 {
-                                                                  "handle": [{ "handler": "vars" }]
+                                                                  "handle": [
+                                                                    {
+                                                                      "handler": "vars"
+                                                                    }
+                                                                  ]
                                                                 }
                                                               ]
                                                             }
@@ -378,7 +482,9 @@
                                                             "uri": "/__gate/verify"
                                                           },
                                                           "upstreams": [
-                                                            { "dial": "127.0.0.1:8080" }
+                                                            {
+                                                              "dial": "127.0.0.1:8080"
+                                                            }
                                                           ]
                                                         }
                                                       ]
@@ -505,8 +611,12 @@
                                                             }
                                                           },
                                                           "upstreams": [
-                                                            { "dial": "127.0.0.1:9302" },
-                                                            { "dial": "127.0.0.1:9303" }
+                                                            {
+                                                              "dial": "127.0.0.1:9302"
+                                                            },
+                                                            {
+                                                              "dial": "127.0.0.1:9303"
+                                                            }
                                                           ]
                                                         }
                                                       ]
@@ -529,7 +639,7 @@
                       "match": [{ "host": ["demo-1.site-fixture.invalid"] }]
                     },
                     {
-                      "group": "group18",
+                      "group": "group20",
                       "handle": [
                         {
                           "handler": "subroute",
@@ -578,7 +688,9 @@
                                     "handler": "headers",
                                     "response": {
                                       "deferred": true,
-                                      "set": { "X-Content-Type-Options": ["nosniff"] }
+                                      "set": {
+                                        "X-Content-Type-Options": ["nosniff"]
+                                      }
                                     }
                                   }
                                 ]

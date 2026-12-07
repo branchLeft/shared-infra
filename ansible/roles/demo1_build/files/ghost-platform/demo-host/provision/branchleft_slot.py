@@ -14,6 +14,7 @@ import fcntl
 import os
 import pwd
 import re
+import secrets
 import select
 import shutil
 import signal
@@ -185,11 +186,74 @@ DOCKER_VOLUME_ROOT = Path("/var/lib/docker/volumes")
 # by this module's own test asserting the two stay equal.
 UID_BASE = 30001
 
+# The slot occupant's mail identity. The host, not the broker, mints it: the
+# first `start` of a slot that has no occupancy record mints a random occupancy
+# id (the shim's lease id shape, a 26-character Crockford ULID), registers the
+# slot's mail-spool credential for that id, and records the id root-owned 0600
+# in `OCCUPANCY_DIR`, a root-only directory under the host's state root. Later
+# `start`s keep it; `reset` purges that occupancy's spool batches and
+# credential and deletes the record. The broker never names a lease to this
+# wrapper. Reasons and the order of steps: branchleft_slot.md#the-occupancy-record.
+OCCUPANCY_DIR = "/var/lib/branchleft/demo-occupancy"
+# The account that must own the record, its directory and the key file: root,
+# the account this runs as. Tests set it to their own uid.
+OCCUPANCY_OWNER_UID = 0
+OCCUPANCY_FILE_MODE = 0o600
+OCCUPANCY_DIR_MODE = 0o700
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+# What the shim accepts as a lease id (`isLeaseId` in services/mailgun-shim).
+_OCCUPANCY_ID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
+_OCCUPANCY_RECORD_READ_BYTES = 64
+# The domain every demo slot sends as, with the slot's credential domain under it:
+# `slot-<uid>.<DEMO_MAIL_DOMAIN>`, the value render-core puts in `compose.yml` as
+# `bulkEmail__mailgun__domain`. Duplicated like every literal here: it is the
+# broker's `BROKER_DEMO_MAIL_DOMAIN` (shared-infra's broker env template), and
+# `start` refuses a slot whose compose file names another one, so a drift is a
+# refusal and never a silent 401 on every send.
+DEMO_MAIL_DOMAIN = "demo.trypublicpress.co.uk"
+# The compose file's own environment file, which holds the spool's drain token,
+# so `docker compose` can read the file at all. Never the slot's key.
+SPOOL_ENV_PATH = "/etc/branchleft/mail-spool.env"
+SPOOL_SERVICE = "mail-spool"
+# The key the slot's Ghost reads, in the slot's own colour env file.
+MAIL_KEY_VARIABLE = "GHOST_BULK_EMAIL_API_KEY"
+# What `register` prints as the key: 32 random bytes, base64url without padding.
+_MAIL_KEY = re.compile(r"[A-Za-z0-9_-]{43}")
+_MAIL_ENV_READ_BYTES = 4096
+# One shim CLI call. The broker's wrapper timeout is 30 s by default, and `start`
+# also spends up to 15 s on volume creates, so a call gets 6 s: a healthy spool
+# answers in well under one.
+_SPOOL_CLI_TIMEOUT_SECONDS = 6
+_COMPOSE_MAIL_DOMAIN = re.compile(
+    r"^[ \t]+bulkEmail__mailgun__domain:[ \t]*(['\"]?)([^'\"\s]+)\1[ \t]*$", re.MULTILINE
+)
+_COMPOSE_MAIL_FROM = re.compile(
+    r"^[ \t]+mail__from:[ \t]*(['\"]?)([^'\"\s]+)\1[ \t]*$", re.MULTILINE
+)
+# The From local part the shim can bind a credential to (`LOCAL_PART_PATTERN`).
+_LOCAL_PART = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?")
+
 
 class EmailBatchCheckError(RuntimeError):
     """Raised for anything that stops the `email-batches` count from being
     trustworthy. `main` turns every one of these into a refusal -- never a
     guessed count."""
+
+
+class RefusedOccupancy(ValueError):
+    """Raised when the occupancy record, its directory or a key file is not what
+    this root process will trust (wrong owner or mode, a link, not a regular
+    file, malformed), when a compose file's mail identity is not the demo's own,
+    or when a key file the occupancy needs is missing. `main` turns it into a
+    nonzero exit; nothing is started or purged on the refused path. The message
+    never carries a key."""
+
+
+class MailSpoolFailed(RuntimeError):
+    """Raised when a shim CLI call run inside the spool container fails, times
+    out, or answers with something that is not a key. The message names the
+    command and the exit status, never what the command printed: `register`
+    prints the key."""
 
 
 def _slot_uid(slot: str) -> int:
@@ -686,6 +750,16 @@ class SlotOps(Protocol):
     def remove_file_if_present(self, path: str) -> None: ...
     def recreate_empty_dir(self, path: str) -> None: ...
     def load_image(self, path: str) -> None: ...
+    def read_occupancy(self, slot: str) -> str | None: ...
+    def write_occupancy(self, slot: str, occupancy_id: str) -> None: ...
+    def delete_occupancy(self, slot: str) -> None: ...
+    def mail_local_part(self, slot_dir: str, slot: str) -> str | None: ...
+    def register_mail_credential(
+        self, slot: str, occupancy_id: str, local_part: str | None
+    ) -> str: ...
+    def mail_env_present(self, slot: str, colour: str) -> bool: ...
+    def write_mail_env(self, slot: str, colour: str, key: str) -> None: ...
+    def purge_occupancy_mail(self, slot: str, occupancy_id: str) -> None: ...
 
 
 def _stream_checked_bytes_into_docker_load(fd: int, expected_bytes: int) -> bytes:
@@ -1043,6 +1117,151 @@ def _raise_for_docker_exit(returncode: int, elapsed_seconds: float, timeout_seco
     raise subprocess.CalledProcessError(returncode, _IMAGE_LOAD_COMMAND)
 
 
+def _mint_occupancy_id() -> str:
+    """A random occupancy id in the shim's lease id shape: 26 Crockford
+    characters, the first at most 7 so it is also a valid ULID."""
+    return secrets.choice(_CROCKFORD[:8]) + "".join(secrets.choice(_CROCKFORD) for _ in range(25))
+
+
+def _mail_credential_domain(slot: str) -> str:
+    """The slot's credential domain, `slot-<uid>.<DEMO_MAIL_DOMAIN>`: the user
+    name and Mailgun domain render-core gives the slot's Ghost, and the key of
+    the slot's one row in the spool."""
+    return f"slot-{_slot_uid(slot)}.{DEMO_MAIL_DOMAIN}"
+
+
+def _mail_local_part(compose_text: str, slot: str) -> str | None:
+    """The From local part the slot's `compose.yml` sends as, or None when it
+    names none. The text is written by the broker, so it is input to a root
+    process: the credential domain it names must be the slot's own, and the
+    From address must be a plain local part at `DEMO_MAIL_DOMAIN`, or this
+    raises `RefusedOccupancy` rather than register anything. Two different
+    values for either (the file renders both colours) are refused too."""
+    expected = _mail_credential_domain(slot)
+    domains = {match.group(2) for match in _COMPOSE_MAIL_DOMAIN.finditer(compose_text)}
+    if ("bulkEmail__mailgun__domain:" in compose_text) != bool(domains):
+        raise RefusedOccupancy("refused: the slot's compose.yml names its mail credential domain in a form this wrapper does not read")
+    if domains and domains != {expected}:
+        raise RefusedOccupancy(
+            f"refused: the slot's compose.yml names the mail credential domain "
+            f"{sorted(domains)!r}, not {expected!r}"
+        )
+    senders = {match.group(2) for match in _COMPOSE_MAIL_FROM.finditer(compose_text)}
+    if ("mail__from:" in compose_text) != bool(senders):
+        raise RefusedOccupancy("refused: the slot's compose.yml names its mail From address in a form this wrapper does not read")
+    if not senders:
+        return None
+    if len(senders) > 1:
+        raise RefusedOccupancy("refused: the slot's compose.yml names more than one mail From address")
+    local, _, domain = next(iter(senders)).partition("@")
+    if domain != DEMO_MAIL_DOMAIN or _LOCAL_PART.fullmatch(local) is None:
+        raise RefusedOccupancy(
+            f"refused: the slot's compose.yml sends mail as an address that is not a "
+            f"plain local part at {DEMO_MAIL_DOMAIN!r}"
+        )
+    return local
+
+
+def _require_private_file(info: os.stat_result, what: str) -> None:
+    """Raises `RefusedOccupancy` unless `info` (an `fstat` of the open file) is a
+    regular file with one link, owned by `OCCUPANCY_OWNER_UID`, mode exactly
+    `OCCUPANCY_FILE_MODE`. Read on the descriptor, so a swap after the open
+    changes nothing this process believes."""
+    if not stat.S_ISREG(info.st_mode):
+        raise RefusedOccupancy(f"refused: {what} is not a regular file")
+    if info.st_uid != OCCUPANCY_OWNER_UID:
+        raise RefusedOccupancy(
+            f"refused: {what} is owned by uid {info.st_uid}, not uid {OCCUPANCY_OWNER_UID}"
+        )
+    if stat.S_IMODE(info.st_mode) != OCCUPANCY_FILE_MODE:
+        raise RefusedOccupancy(
+            f"refused: {what} has mode {stat.S_IMODE(info.st_mode):04o}, not {OCCUPANCY_FILE_MODE:04o}"
+        )
+    if info.st_nlink != 1:
+        raise RefusedOccupancy(f"refused: {what} has {info.st_nlink} links")
+
+
+def _open_private_file(directory_fd: int | None, path: str, what: str) -> int | None:
+    """Opens `path` (a name under `directory_fd`, or a full path when that is
+    None) read-only, `O_NOFOLLOW | O_NONBLOCK`, and returns the descriptor
+    after `_require_private_file` accepts it. None when there is no such file.
+    A link is refused, never followed."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise RefusedOccupancy(f"refused: {what} is a link") from exc
+        raise
+    try:
+        _require_private_file(os.fstat(fd), what)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _open_occupancy_dir(create: bool) -> int | None:
+    """`OCCUPANCY_DIR` opened `O_NOFOLLOW | O_DIRECTORY`, or None when it does not
+    exist (and `create` is false). It must be owned by `OCCUPANCY_OWNER_UID` and
+    writable by neither group nor others, or `RefusedOccupancy`."""
+    if create:
+        os.makedirs(OCCUPANCY_DIR, mode=OCCUPANCY_DIR_MODE, exist_ok=True)
+    try:
+        fd = os.open(OCCUPANCY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise RefusedOccupancy(f"refused: {OCCUPANCY_DIR} is a link or not a directory") from exc
+        raise
+    info = os.fstat(fd)
+    if info.st_uid != OCCUPANCY_OWNER_UID or info.st_mode & 0o022:
+        os.close(fd)
+        raise RefusedOccupancy(
+            f"refused: {OCCUPANCY_DIR} must be owned by uid {OCCUPANCY_OWNER_UID} "
+            "and writable by no one else"
+        )
+    return fd
+
+
+def _spool_cli_argv(*args: str) -> list[str]:
+    """The argv that runs the shim's own CLI inside the running spool container:
+    every element a literal or a validated value, never a key and never a shell
+    string. The compose file is the root-owned one `SPOOL_COMPOSE_PATH` names,
+    with its own environment file so the drain token it requires resolves."""
+    return [
+        "docker", "compose", "-f", SPOOL_COMPOSE_PATH, "--env-file", SPOOL_ENV_PATH,
+        "exec", "-T", SPOOL_SERVICE, "node", "dist/cli.js", *args,
+    ]
+
+
+def _run_spool_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    """Runs one shim CLI call and returns it, output captured and never echoed.
+    A non-zero exit or a timeout raises `MailSpoolFailed` naming the shim
+    command (`args[0]`) and the status only: what it printed may be a key."""
+    command = args[0]
+    try:
+        done = subprocess.run(
+            _spool_cli_argv(*args),
+            check=False,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_SPOOL_CLI_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise MailSpoolFailed(
+            f"the spool's {command} timed out after {_SPOOL_CLI_TIMEOUT_SECONDS}s"
+        ) from None
+    except OSError as exc:
+        raise MailSpoolFailed(f"the spool's {command} could not run: {exc.strerror}") from None
+    if done.returncode != 0:
+        raise MailSpoolFailed(f"the spool's {command} exited {done.returncode}")
+    return done
+
+
 class RealSlotOps:
     """The only implementation this module ships with real effects. Every
     method is a thin, explicit-argv wrapper -- `subprocess.run` is never
@@ -1117,6 +1336,154 @@ class RealSlotOps:
         tag = _tag_loaded_image(image_id)
         if tag.startswith(f"{SPOOL_IMAGE_NAME}:"):
             _adopt_pinned_spool_image(image_id)
+
+    def read_occupancy(self, slot: str) -> str | None:
+        """The slot's occupancy id from its record, or None when there is no
+        record. The directory and the record are opened `O_NOFOLLOW`; the record
+        must be a regular file owned by `OCCUPANCY_OWNER_UID`, mode exactly
+        `OCCUPANCY_FILE_MODE`, one link, holding one well-formed id. Anything
+        else raises `RefusedOccupancy` and nothing is started or purged.
+        Reasons: branchleft_slot.md#the-occupancy-record."""
+        dir_fd = _open_occupancy_dir(create=False)
+        if dir_fd is None:
+            return None
+        try:
+            fd = _open_private_file(dir_fd, slot, f"the occupancy record of slot {slot}")
+            if fd is None:
+                return None
+            try:
+                data = os.read(fd, _OCCUPANCY_RECORD_READ_BYTES + 1)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dir_fd)
+        text = data.decode("ascii", errors="replace").removesuffix("\n")
+        if len(data) > _OCCUPANCY_RECORD_READ_BYTES or _OCCUPANCY_ID.fullmatch(text) is None:
+            raise RefusedOccupancy(f"refused: the occupancy record of slot {slot} is not an occupancy id")
+        return text
+
+    def write_occupancy(self, slot: str, occupancy_id: str) -> None:
+        """Creates the slot's record, exclusively (an existing record is never
+        replaced), root-owned `OCCUPANCY_FILE_MODE`, flushed. Creates
+        `OCCUPANCY_DIR` `OCCUPANCY_DIR_MODE` when there is none."""
+        dir_fd = _open_occupancy_dir(create=True)
+        if dir_fd is None:
+            raise RefusedOccupancy(f"refused: {OCCUPANCY_DIR} could not be created")
+        try:
+            fd = os.open(
+                slot,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                OCCUPANCY_FILE_MODE,
+                dir_fd=dir_fd,
+            )
+            try:
+                os.fchmod(fd, OCCUPANCY_FILE_MODE)
+                _write_all(fd, f"{occupancy_id}\n".encode("ascii"))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dir_fd)
+
+    def delete_occupancy(self, slot: str) -> None:
+        """Removes the slot's record; no record is not an error."""
+        dir_fd = _open_occupancy_dir(create=False)
+        if dir_fd is None:
+            return
+        try:
+            try:
+                os.unlink(slot, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+        finally:
+            os.close(dir_fd)
+
+    def mail_local_part(self, slot_dir: str, slot: str) -> str | None:
+        """The From local part the slot's `compose.yml` sends as (`_mail_local_part`),
+        None for no compose file or none named. Raises `RefusedOccupancy`."""
+        text = self._read_compose_text(slot_dir)
+        return None if text is None else _mail_local_part(text, slot)
+
+    def register_mail_credential(
+        self, slot: str, occupancy_id: str, local_part: str | None
+    ) -> str:
+        """Registers the slot's credential in the spool for `occupancy_id` and
+        returns the key the shim printed, which exists nowhere else: `register
+        --rotate` replaces any row left by an earlier occupancy, `--lease`
+        stamps every batch the credential enqueues with the id, and
+        `--sender-local-part` binds the From address when the compose file
+        names one. The shim's output is captured, parsed and dropped; the key is
+        never in argv, never printed, never in a message. Raises
+        `MailSpoolFailed`."""
+        argv = [
+            "register", _mail_credential_domain(slot),
+            "--sender-domain", DEMO_MAIL_DOMAIN,
+            "--lease", occupancy_id,
+            "--rotate",
+        ]
+        if local_part is not None:
+            argv += ["--sender-local-part", local_part]
+        printed = _run_spool_cli(*argv).stdout.split()
+        key = printed[-1] if printed else ""
+        if _MAIL_KEY.fullmatch(key) is None:
+            raise MailSpoolFailed("the spool's register did not print a key")
+        return key
+
+    def mail_env_present(self, slot: str, colour: str) -> bool:
+        """Whether the colour's env file exists. It must be a regular file owned
+        by `OCCUPANCY_OWNER_UID`, mode exactly `OCCUPANCY_FILE_MODE`, one link,
+        holding a `MAIL_KEY_VARIABLE=` line, or `RefusedOccupancy`: a file that
+        exists but is not the wrapper's own is never taken as the key."""
+        path = os.path.join(ETC_DIR, f"demo-{slot}-{colour}.env")
+        fd = _open_private_file(None, path, f"the mail key file of slot {slot} colour {colour}")
+        if fd is None:
+            return False
+        try:
+            text = os.read(fd, _MAIL_ENV_READ_BYTES).decode("utf-8", errors="replace")
+        finally:
+            os.close(fd)
+        if not any(line.startswith(f"{MAIL_KEY_VARIABLE}=") for line in text.splitlines()):
+            raise RefusedOccupancy(
+                f"refused: the mail key file of slot {slot} colour {colour} holds no {MAIL_KEY_VARIABLE}"
+            )
+        return True
+
+    def write_mail_env(self, slot: str, colour: str, key: str) -> None:
+        """Writes the colour's whole env file, `MAIL_KEY_VARIABLE=<key>`: a new
+        file made exclusively beside it at `OCCUPANCY_FILE_MODE`, flushed, then
+        renamed over it, so a reader sees the old file or the new one and a link
+        planted at the name is replaced, not followed. This is how the key
+        reaches the colour unit's `EnvironmentFile=`, and the only place it is
+        written."""
+        path = os.path.join(ETC_DIR, f"demo-{slot}-{colour}.env")
+        temporary = f"{path}.new"
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        fd = os.open(
+            temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, OCCUPANCY_FILE_MODE
+        )
+        try:
+            os.fchmod(fd, OCCUPANCY_FILE_MODE)
+            _write_all(fd, f"{MAIL_KEY_VARIABLE}={key}\n".encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, path)
+
+    def purge_occupancy_mail(self, slot: str, occupancy_id: str) -> None:
+        """Deletes the occupancy's unsent mail (`purge-lease <id>`), then the
+        slot's credential row (`remove`), both inside the spool container. The
+        purge is by the occupancy's id and the remove by the slot's own
+        credential domain, so no other slot's mail or row is named. Idempotent: a
+        row already gone is skipped (`list` is read first), so a retry after a
+        failure part-way finishes the job. Raises `MailSpoolFailed`."""
+        _run_spool_cli("purge-lease", occupancy_id)
+        domain = _mail_credential_domain(slot)
+        listed = _run_spool_cli("list").stdout.splitlines()
+        if any(line.startswith(f"{domain} (") for line in listed):
+            _run_spool_cli("remove", domain, "--confirm", domain)
 
     @staticmethod
     def _read_compose_text(slot_dir: str) -> str | None:
@@ -1338,6 +1705,40 @@ def _stop_colour_for_reset(ops: SlotOps, unit: str) -> None:
         raise
 
 
+def _provision_occupancy(ops: SlotOps, slot: str, colour: str) -> None:
+    """What a colour's `start` does about the slot's occupant, before the unit
+    starts. A slot with no record is a new occupant: mint an id, record it, register
+    the spool credential for it and write the key into both colours' env files,
+    so a later start of the other colour finds it. A slot with a record keeps its
+    id and mints nothing. The one exception is a record with no key file for
+    either colour, which only a first `start` that failed part-way leaves (no
+    unit ever started, so no Ghost holds a key): its credential is registered
+    again under the same id. A record with one colour's key file and not the
+    other's is refused, as is a bad record or key file. See
+    branchleft_slot.md#the-occupancy-record."""
+    occupancy = ops.read_occupancy(slot)
+    if occupancy is None:
+        # Read before anything is written, so a compose file that is not the
+        # demo's own leaves no record behind.
+        local_part = ops.mail_local_part(SLOT_DIR.format(slot=slot), slot)
+        occupancy = _mint_occupancy_id()
+        ops.write_occupancy(slot, occupancy)
+        fresh = True
+    else:
+        present = {each: ops.mail_env_present(slot, each) for each in COLOURS}
+        fresh = not any(present.values())
+        if not fresh and not present[colour]:
+            raise RefusedOccupancy(
+                f"refused: slot {slot} has an occupancy but no mail key file for colour {colour}; "
+                "reset the slot"
+            )
+        local_part = ops.mail_local_part(SLOT_DIR.format(slot=slot), slot) if fresh else None
+    if fresh:
+        key = ops.register_mail_credential(slot, occupancy, local_part)
+        for each in COLOURS:
+            ops.write_mail_env(slot, each, key)
+
+
 def perform(invocation: Invocation, ops: SlotOps) -> None:
     if isinstance(invocation, LoadInvocation):
         # Not slot-scoped, so it never takes `_acquire_slot_lock` -- there is
@@ -1356,6 +1757,7 @@ def perform(invocation: Invocation, ops: SlotOps) -> None:
                 # Created here, before the unit starts, and a no-op once they
                 # exist. See branchleft_slot.md#start-creates-the-slots-volumes.
                 ops.ensure_slot_volumes(SLOT_DIR.format(slot=invocation.slot), invocation.slot)
+                _provision_occupancy(ops, invocation.slot, invocation.colour)
             ops.systemctl(invocation.verb, unit)
             return
 
@@ -1374,6 +1776,14 @@ def perform(invocation: Invocation, ops: SlotOps) -> None:
         # never named. See branchleft_slot.md#content-volume-emptying.
         slot_dir = SLOT_DIR.format(slot=invocation.slot)
         content_volume = ops.read_content_volume_name(slot_dir)
+        # The occupant's mail goes before anything is wiped, and only now that
+        # both colours are stopped: a running Ghost could queue more under it.
+        # A bad record refuses here, with the slot untouched. The credential and
+        # the batches go first, the record after: a retry still finds it.
+        occupancy = ops.read_occupancy(invocation.slot)
+        if occupancy is not None:
+            ops.purge_occupancy_mail(invocation.slot, occupancy)
+            ops.delete_occupancy(invocation.slot)
         ops.remove_volume_contents(str(_data_directory(invocation.slot)))
         if content_volume is not None:
             ops.remove_volume_contents(str(_content_directory(content_volume)))
