@@ -434,6 +434,54 @@ class HealthCheckTests(unittest.TestCase):
         self.assertTrue(any("--no-healthcheck" in finding for finding in red), red)
 
 
+def handler_findings(text: str) -> list[str]:
+    """Return each handler that changes a unit and may run in check mode."""
+    found: list[str] = []
+    for task in _tasks(text):
+        module = task.get("ansible.builtin.systemd_service")
+        if isinstance(module, Mapping) and "daemon_reload" not in module:
+            if "not ansible_check_mode" not in _when(task):
+                found.append(f"{task['name']} may run in check mode")
+    return found
+
+
+def start_findings(text: str) -> list[str]:
+    """Return each task that starts the reader on every run, not on the run that enabled it."""
+    found: list[str] = []
+    for task in _tasks(text):
+        module = task.get("ansible.builtin.systemd_service")
+        if isinstance(module, Mapping) and module.get("state") == "started":
+            if "control_plane_sink_reader_enable is changed" not in _when(task):
+                found.append(f"{task['name']} starts the reader on every run")
+    return found
+
+
+class CheckModeAndRepeatTests(unittest.TestCase):
+    """A plan does not fail on a unit that is not there yet, and a second apply changes nothing."""
+
+    def test_the_restart_handler_leaves_check_mode_alone_and_red_without_the_guard(self) -> None:
+        text = _text(HANDLERS)
+        self.assertEqual(handler_findings(text), [])
+        red = handler_findings(_changed(text, "    - not ansible_check_mode\n", ""))
+        self.assertEqual(red, ["Restart the sink reader may run in check mode"])
+
+    def test_the_reader_is_started_only_on_the_run_that_enabled_it_and_red_otherwise(self) -> None:
+        text = _text(SINK_TASKS)
+        self.assertEqual(start_findings(text), [])
+        red = start_findings(
+            _changed(text, "    - control_plane_sink_reader_enable is changed\n", "")
+        )
+        self.assertEqual(
+            red, ["Start the sink reader on the run that enabled it starts the reader on every run"]
+        )
+
+    def test_the_enable_task_is_the_one_the_start_waits_on(self) -> None:
+        tasks = _named(_tasks(_text(SINK_TASKS)))
+        enable = tasks["Enable the sink reader when its token file is there"]
+        self.assertEqual(enable["register"], "control_plane_sink_reader_enable")
+        self.assertNotIn("state", _args(enable, "systemd_service"))
+
+
 class StartConditionTests(unittest.TestCase):
     """The unit is skipped, not failed, on an image without the program, and follows the stack."""
 
@@ -457,6 +505,10 @@ class StartConditionTests(unittest.TestCase):
             found.append("ExecCondition may pull an image")
         if check.values("--network") != ["none"]:
             found.append("ExecCondition has a network")
+        if "--rm" not in check.flags:
+            found.append("ExecCondition leaves its container behind (no --rm)")
+        if check.values("--cap-drop") != ["ALL"]:
+            found.append("ExecCondition keeps capabilities (no --cap-drop ALL)")
         for option in ("--mount", "--publish", "--env", "--env-file", "--volume"):
             if check.values(option):
                 found.append(f"ExecCondition is given {option}")
@@ -498,6 +550,12 @@ class StartConditionTests(unittest.TestCase):
             ("another file", "-f /app/services/broker/dist/testMailSinkMain.js", "-f /app/x.js"),
             ("a pull", "--pull never --network none", "--network none"),
             ("a network", "--network none", "--network host"),
+            ("no --rm", "--rm --pull never --network none", "--pull never --network none"),
+            (
+                "capabilities",
+                "--network none --read-only --cap-drop ALL",
+                "--network none --read-only",
+            ),
         ):
             with self.subTest(sabotage=name):
                 red = self.findings(_changed(self.text, old, new), self.values)
@@ -721,7 +779,8 @@ class OrderTests(unittest.TestCase):
             "Look at the journey mail sink token after its group is set",
             "Install the sink reader's unit, whose diff is not shown",
             "Load the unit before it is handled",
-            "Enable and start the sink reader when its token file is there",
+            "Enable the sink reader when its token file is there",
+            "Start the sink reader on the run that enabled it",
         ]
         positions = [names.index(name) for name in order]
         self.assertEqual(positions, sorted(positions))
@@ -729,15 +788,18 @@ class OrderTests(unittest.TestCase):
     def test_the_reader_runs_where_the_token_is_and_not_elsewhere(self) -> None:
         tasks = _named(_tasks(_text(SINK_TASKS)))
         environment = _environment()
-        start = tasks["Enable and start the sink reader when its token file is there"]
+        start = tasks["Enable the sink reader when its token file is there"]
+        first = tasks["Start the sink reader on the run that enabled it"]
         hold = tasks["Hold the sink reader stopped and disabled when its token file is not there"]
         for ready in (True, False):
             context: dict[str, object] = {
                 "control_plane_start_units": True,
                 "control_plane_sink_reader_unit_stat": {"stat": {"exists": True}},
                 "control_plane_sink_reader_ready": ready,
+                "control_plane_sink_reader_enable": {"changed": True},
             }
             self.assertEqual(all(_truth(environment, c, context) for c in _when(start)), ready)
+            self.assertEqual(all(_truth(environment, c, context) for c in _when(first)), ready)
             self.assertEqual(all(_truth(environment, c, context) for c in _when(hold)), not ready)
         expression = str(_written("control_plane_sink_reader_ready"))
         for wanted, token, expected in (
@@ -772,8 +834,7 @@ class OrderTests(unittest.TestCase):
     def test_enabling_the_reader_is_the_only_thing_that_links_it_to_the_stack(self) -> None:
         tasks = _named(_tasks(_text(SINK_TASKS)))
         enable = _args(
-            tasks["Enable and start the sink reader when its token file is there"],
-            "systemd_service",
+            tasks["Enable the sink reader when its token file is there"], "systemd_service"
         )
         hold = _args(
             tasks["Hold the sink reader stopped and disabled when its token file is not there"],

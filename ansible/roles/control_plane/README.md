@@ -218,7 +218,8 @@ place; it does not build or pull its image.
 - **The unit** (`branchleft-sink-reader.service`) runs the broker image's mail sink reader. It
   publishes one port on one private address, mounts the token file and the sink directory and
   nothing else, and is given no database address, no signing key and no mail login. It is enabled
-  and started when the token file exists, and held stopped and disabled when it does not. It is a
+  when the token file exists (and started on the run that enables it), and held stopped and disabled
+  when it does not. It is a
   static file, copied byte for byte and never templated, so the flags of its `docker run` can be
   read in the file; it restates the paths and ids in `vars/main.yml`, and a unit test holds the two
   equal. The container is started with `--pull never` and `--no-healthcheck` (the image's baked
@@ -229,7 +230,14 @@ place; it does not build or pull its image.
   skip, not a failure (`systemd.service(5)`), so the unit stays inactive and does not crash-loop
   into `failed`. A missing image (`--pull never`) or a Docker error also exits within that range and
   also skips, so the check is quiet by design: whether the reader runs is read from
-  `systemctl is-active`, not from a failed unit.
+  `systemctl is-active`, not from a failed unit. Because of that skip the role does not hold a
+  standing `state: started` on the unit (it would be issued, and reported as a change, on every apply
+  of a host whose pin has no program): it starts the unit once, on the run that enabled it, and a
+  second apply of the same commit changes nothing. After that the stack's unit, a changed unit file
+  (the restart handler) and `Restart=on-failure` look after it, so an apply does not restart a
+  reader someone stopped by hand. The restart handler does not run in check mode, as a unit file that
+  the copy reports as changed is not written there and the module fails on a unit systemd does not
+  know yet.
 - **How a new image pin reaches it.** The unit reads `/etc/branchleft/control-plane.image.env`
   every time it starts, as the stack's unit does. It is tied to the stack's unit three ways, all in
   the file: `After=` orders its start after the stack's, `PartOf=` makes a stop or restart of the
@@ -447,7 +455,7 @@ keeps the running image unless `control_plane_app_image` is given. On ops1 that 
 - On a host that declares a journey test user: `/var/lib/branchleft/mail-sink` (`root:mailsink`,
   `2770`), and the group and mode of the journey mail sink token, now `root:mailsink 0440`.
 - `/etc/systemd/system/branchleft-sink-reader.service` (`0644`), then a daemon reload; the reader
-  is started and enabled, or stopped and disabled, as in "The mail sink reader". A change to the
+  is enabled (and started on that run), or stopped and disabled, as in "The mail sink reader". A change to the
   unit restarts it only where it is meant to run.
 
 ### Writing a secret without an exposure window

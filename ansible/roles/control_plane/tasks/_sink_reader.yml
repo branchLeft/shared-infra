@@ -154,15 +154,30 @@
 # condition says the same. A fresh host in check mode has no unit file yet and is skipped. Enabling
 # the unit links it under the stack's unit (its [Install] section), so a start or a restart of the
 # stack starts the reader too; see the README for how a new image pin reaches it.
-- name: Enable and start the sink reader when its token file is there
+#
+# The start is not a standing `state: started`. On an image without the program the unit's own
+# condition skips it, it stays inactive, and a standing start would be issued and reported as a change
+# on every apply. It is started once, when this run is the one that enabled it; after that the stack's
+# unit, the restart handler (a changed unit file) and its own failure restart look after it.
+- name: Enable the sink reader when its token file is there
   ansible.builtin.systemd_service:
     name: '{{ control_plane_sink_reader_unit_name }}'
     enabled: true
+  register: control_plane_sink_reader_enable
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_sink_reader_unit_stat.stat.exists
+    - control_plane_sink_reader_ready | ansible.builtin.bool
+
+- name: Start the sink reader on the run that enabled it
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_sink_reader_unit_name }}'
     state: started
   when:
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_sink_reader_unit_stat.stat.exists
     - control_plane_sink_reader_ready | ansible.builtin.bool
+    - control_plane_sink_reader_enable is changed
 
 - name: Hold the sink reader stopped and disabled when its token file is not there
   ansible.builtin.systemd_service:

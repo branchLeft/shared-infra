@@ -120,6 +120,8 @@ def _environment() -> Environment:
     environment.filters["ansible.builtin.to_nice_json"] = lambda value: json.dumps(
         value, indent=4, sort_keys=True
     )
+    # Ansible's `is changed` reads the registered result's `changed` key, false when absent.
+    environment.tests["changed"] = lambda value: bool(value.get("changed", False))
     environment.tests["match"] = lambda value, pattern: bool(re.match(pattern, str(value)))
     return environment
 
