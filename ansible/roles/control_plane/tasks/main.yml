@@ -227,6 +227,43 @@
       travel together.
   when: control_plane_provisioning_enabled | ansible.builtin.bool
 
+# ----- The demo lifecycle worker's inputs, settled before anything is written -----
+# Each of the three is empty until the owner sets it. A set value is refused here, with nothing
+# written, unless it has the shape the worker's environment file and estate file can carry. The
+# argument spec coerces a wrong type and is never read against a play variable, so these refuse
+# the type as well. Each input has its own task, so a refusal names the one input at fault, and
+# no message holds a value (ANS-16).
+- name: Refuse a broker address that is set and is not a plain http or https address
+  ansible.builtin.assert:
+    that:
+      - demo_lifecycle_broker_url is string
+      - demo_lifecycle_broker_url | length == 0 or demo_lifecycle_broker_url is match(control_plane_lifecycle_broker_url_pattern)
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-broker-url]: demo_lifecycle_broker_url must be empty or an http or https
+      address of a host, an optional port and an optional path of plain characters, with no login, query,
+      fragment, space, quote, backslash, dollar sign or hash. Nothing was written.
+
+- name: Refuse an owner address that is set and is not one plain address
+  ansible.builtin.assert:
+    that:
+      - demo_lifecycle_owner_email is string
+      - demo_lifecycle_owner_email | length == 0 or demo_lifecycle_owner_email is match(control_plane_lifecycle_owner_email_pattern)
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-owner-email]: demo_lifecycle_owner_email must be empty or one plain address
+      (letters, digits and . _ + - before the at sign, a dotted host after it), with no space, quote,
+      backslash, dollar sign or hash. Nothing was written.
+
+- name: Refuse an estate that is not a mapping
+  ansible.builtin.assert:
+    that:
+      - demo_lifecycle_estate is mapping
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-estate]: demo_lifecycle_estate must be a mapping, empty when not set.
+      Nothing was written.
+
 - name: Create the host configuration directories of the control plane
   ansible.builtin.file:
     path: '{{ item.path }}'
@@ -498,7 +535,8 @@
 # beside the test user's password, root-only, and the owner copies it from there into the run's
 # environment on one card. A file that holds a value is never rewritten (a new token would turn the
 # run's copy into a refusal); an empty one is filled. Made only on a host that declares a journey test
-# user. Nothing reads the file yet: the route that does is absent (404) until a later change mounts it.
+# user. The reader of the mail sink (tasks/sink_reader_and_lifecycle_worker.yml) then gives the file to
+# its group, read only; this task makes it root's alone, and never touches the group.
 # Every task that touches the value is no_log and prints nothing.
 - name: Make the journey directory when a journey test user is declared
   ansible.builtin.file:
@@ -918,6 +956,12 @@
   when:
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_reconciler is ansible.builtin.changed or control_plane_isolation_unit_file is ansible.builtin.changed
+
+# The mail sink reader and the demo lifecycle worker, after the isolation policy above: the reader
+# publishes a port the policy refuses to every source but the edge, so it must not start before the
+# policy is in place. Nothing in the file is reached with no input given, and the units are held off.
+- name: Put the mail sink reader and the demo lifecycle worker on the host
+  ansible.builtin.import_tasks: sink_reader_and_lifecycle_worker.yml
 
 # ----- Nextcloud after the deploy -----
 # Last of all, so that everything the role did is inside the comparison. It fails the run when a

@@ -1,0 +1,52 @@
+# The reader of the live journey's test mail sink: one long-lived container of the control plane's
+# applications image. Installed by the control_plane role as a static file, never templated.
+#
+# It is not a Compose service. The image is the one the deploy wrapper last pinned for the stack
+# (the record below), so the reader and the stack run the same bytes.
+#
+# What the container is given, and nothing else:
+#  - the sink directory, read and write (it holds the mails the sink stored);
+#  - the one file that holds the read key, read only;
+#  - five plain settings.
+# It is given no database address, no signing key and no mail login, and it is on the default
+# bridge, so it cannot reach the stack's network either.
+#
+# It listens on every address inside its own container, which the image allows only when
+# SINK_WILDCARD_IN_CONTAINER=yes. What decides who can reach it is the publish below: the one
+# private address of this host and one port. The firewall policy of the deploy tooling then
+# refuses that port to every source but the edge. Neither of those two is this file's to widen.
+#
+# A host with no journey test user has no read key, the condition below fails, and nothing starts.
+[Unit]
+Description=Test mail sink reader
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/var/lib/branchleft/control-plane/journey/mail-sink-token
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/branchleft/control-plane.image.env
+Restart=on-failure
+RestartSec=10
+# A container left behind by an unclean stop would hold the name; remove it by name, ignoring a miss.
+ExecStartPre=-/usr/bin/docker rm --force branchleft-sink-reader
+ExecStart=/usr/bin/docker run --rm --name branchleft-sink-reader \
+    --user 10101:10100 \
+    -p 10.20.1.50:8305:8305 \
+    --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --pids-limit 64 --memory 96m \
+    --mount type=bind,source=/var/lib/branchleft/mail-sink,target=/var/lib/mail-sink \
+    --mount type=bind,source=/var/lib/branchleft/control-plane/journey/mail-sink-token,target=/run/journey/mail-sink-token,readonly \
+    --env SINK_LISTEN_HOST=0.0.0.0 \
+    --env SINK_PORT=8305 \
+    --env SINK_DIR=/var/lib/mail-sink \
+    --env SINK_TOKEN_FILE=/run/journey/mail-sink-token \
+    --env SINK_WILDCARD_IN_CONTAINER=yes \
+    ${IMAGE} node /app/services/broker/dist/testMailSinkMain.js
+# Systemd's stop signal reaches the container through the client, which passes signals on.
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
