@@ -1933,7 +1933,6 @@ class NextcloudRefusalTests(unittest.TestCase):
             "volume declared at top level": "services:\n  app:\n    image: ${IMAGE}\n"
             "volumes:\n  data:\n    name: nextcloud-db\n",
             "project name": "name: nextcloud1\nservices:\n  app:\n    image: ${IMAGE}\n",
-            "named only in a comment": "# nextcloud-app\nservices:\n  app:\n    image: ${IMAGE}\n",
         }
         for label, text in texts.items():
             with self.subTest(label):
@@ -1969,6 +1968,66 @@ class NextcloudRefusalTests(unittest.TestCase):
             committed = yaml.safe_load(handle)
         self.assertEqual(bd.NEXTCLOUD_PROJECTS, frozenset({committed["name"]}))
         self.assertEqual(bd.NEXTCLOUD_VOLUMES, frozenset(committed["volumes"]))
+
+    def test_a_nextcloud_name_only_in_a_comment_is_not_refused(self):
+        self.write_compose(
+            "# nextcloud-app and nextcloud1_nextcloud-db are not this stack's volumes\n"
+            "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
+            "      - app-data:/data  # nextcloud1, kept apart on purpose\n"
+            "volumes:\n  app-data:  # nextcloud-db\n"
+        )
+        bd.refuse_nextcloud_target("edge", self.compose)
+
+    def test_every_committed_non_nextcloud_stack_passes(self):
+        root = pathlib.Path(__file__).resolve().parents[2]
+        paths = sorted(
+            [
+                *root.glob("hetzner/*/stack/compose*.yml"),
+                *root.glob("ansible/roles/*/files/*compose*.yml"),
+                root / "mail/provision/docker-compose.yml",
+            ]
+        )
+        self.assertGreater(len(paths), 3)
+        for path in paths:
+            stack = path.parent.parent.name if path.parent.name == "stack" else path.parent.name
+            with self.subTest(path=str(path.relative_to(root))):
+                if stack == "nextcloud1":
+                    with self.assertRaises(bd.DeployError):
+                        bd.refuse_nextcloud_target("edge", str(path))
+                else:
+                    bd.refuse_nextcloud_target(stack, str(path))
+
+    def test_a_nextcloud_name_in_an_interpolation_default_is_refused(self):
+        forms = {
+            "project default": "name: ${PROJECT:-nextcloud1}\nservices:\n  app:\n    image: ${IMAGE}\n",
+            "volume name default": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
+            "      - data:/var/lib/data\nvolumes:\n  data:\n"
+            "    name: ${VOL:-nextcloud1_nextcloud-db}\n",
+            "dash default, quoted": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
+            "      - data:/var/lib/data\nvolumes:\n  data:\n"
+            "    name: \"${VOL-nextcloud-app}\"\n",
+            "default in an environment value": "services:\n  app:\n    image: ${IMAGE}\n"
+            "    environment:\n      SHARED: ${VOL:-nextcloud-db}\n",
+        }
+        for label, text in forms.items():
+            with self.subTest(label):
+                self.write_compose(text)
+                with self.assertRaises(bd.DeployError) as caught:
+                    bd.refuse_nextcloud_target("edge", self.compose)
+                self.assertIn("Nextcloud", str(caught.exception))
+
+    def test_a_project_or_volume_name_that_cannot_be_resolved_is_refused(self):
+        forms = {
+            "project from a bare variable": "name: $PROJECT\nservices:\n  app:\n    image: ${IMAGE}\n",
+            "project with a safe default": "name: ${PROJECT:-edge}\nservices:\n  app:\n    image: ${IMAGE}\n",
+            "volume name from a variable": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
+            "      - data:/var/lib/data\nvolumes:\n  data:\n    name: ${VOL}\n",
+        }
+        for label, text in forms.items():
+            with self.subTest(label):
+                self.write_compose(text)
+                with self.assertRaises(bd.DeployError):
+                    bd.refuse_nextcloud_target("edge", self.compose)
 
 
 # The real renderer, taken before setUpModule replaces it for the deploy() tests.
