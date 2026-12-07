@@ -1,6 +1,9 @@
 import * as aws from '@pulumi/aws';
 import {
   PROMOTION_LEDGER_BUCKET,
+  PROMOTION_LEDGER_PREFIX,
+  PROMOTION_LEDGER_READ_CHECK_BODY,
+  PROMOTION_LEDGER_READ_CHECK_NAME,
   PromotionLedgerKeys,
   promotionLedgerLifecycleRules,
   renderPromotionLedgerPolicy,
@@ -40,6 +43,19 @@ export function createPromotionLedgerBucket(
   new aws.s3.BucketPolicy(
     `${name}-policy`,
     { bucket: bucket.id, policy: JSON.stringify(renderPromotionLedgerPolicy(name, keys)) },
+    { provider, dependsOn: [versioning] }
+  );
+
+  // The anonymous probe's 200. Written by this stack's admin key, which the policy lets
+  // write; it is the only object the stack puts in the folder.
+  new aws.s3.BucketObjectv2(
+    `${name}-read-check`,
+    {
+      bucket: bucket.id,
+      key: `${PROMOTION_LEDGER_PREFIX}${PROMOTION_LEDGER_READ_CHECK_NAME}`,
+      content: PROMOTION_LEDGER_READ_CHECK_BODY,
+      contentType: 'text/plain',
+    },
     { provider, dependsOn: [versioning] }
   );
 

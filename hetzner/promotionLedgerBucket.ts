@@ -33,6 +33,15 @@ export const PROMOTION_LEDGER_PREFIX = 'promotion-ledger/v1/';
 export const PROMOTION_LEDGER_BODY_NAME = 'ledger.json';
 export const PROMOTION_LEDGER_SIGNATURE_NAME = 'ledger.json.sig';
 
+/**
+ * A small fixed object the stack puts under the folder, so the anonymous probe has a
+ * 200 to expect before the first publish. It is not a ledger: no host reads it, and the
+ * controller never writes it. Equal to `READ_CHECK` in `scripts/promotion_ledger_probe.py`.
+ */
+export const PROMOTION_LEDGER_READ_CHECK_NAME = 'read-check.txt';
+export const PROMOTION_LEDGER_READ_CHECK_BODY =
+  'branchLeft promotion ledger: public read check, not a ledger\n';
+
 /** The writer's whole right: put one object. No multipart, no ACL, no read. */
 export const WRITER_OBJECT_ACTIONS = ['s3:PutObject'] as const;
 

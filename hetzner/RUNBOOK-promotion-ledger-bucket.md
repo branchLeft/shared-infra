@@ -111,16 +111,21 @@ program through a pull request, not by hand in the Console.
 The apply reads the bucket back (its read-back step), then runs `scripts/promotion_ledger_probe.py` with no
 credential at all. Three probes, each one line in the job log:
 
-| Probe                              | Must answer                                                       |
-| ---------------------------------- | ----------------------------------------------------------------- |
-| anonymous get of the ledger object | 200 once the controller has published, 404 before that; never 403 |
-| anonymous list of the folder       | 403                                                               |
-| anonymous list of the bucket       | 403                                                               |
+| Probe                                  | Must answer |
+| -------------------------------------- | ----------- |
+| anonymous get of the read-check object | 200         |
+| anonymous list of the folder           | 403         |
+| anonymous list of the bucket           | 403         |
 
-The 404 is proof, not a gap: a bucket whose folder grants no read answers 403 for a missing object too, so a 404
-means the public read grant applies. Good looks like: the apply's job log shows three `PASS` lines. A `FAIL` means
-the public policy differs from the program. Do not re-apply over it; record it on branchLeft/workspace#4788 and
-fix the program through a pull request, as in Part 3.
+The read-check object is `promotion-ledger/v1/read-check.txt`: a small fixed text the stack itself puts under the folder
+in the same apply, so it exists before the first publish. It is not a ledger, no host reads it, and the controller never
+writes it. Why not the ledger object: before the first publish that object is missing, and Ceph answers 403 for a missing
+key when anonymous listing is denied, so a 404 or 403 would not tell a working read grant from a broken one. The read
+check's 200 proves the grant applies; a 403 there means it does not.
+
+Good looks like: the apply's job log shows three `PASS` lines. A `FAIL` means the public policy differs from the
+program. Do not re-apply over it; record it on branchLeft/workspace#4788 and fix the program through a pull request,
+as in Part 3.
 
 Writer behaviour is not probed live. The first publish by the ring controller proves that the writer can put under
 the folder, and the policy tests (`hetzner/promotionLedgerBucket.test.ts`) hold the rules the program writes: the
