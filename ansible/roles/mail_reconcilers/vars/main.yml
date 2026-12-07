@@ -111,6 +111,9 @@ mail_reconcilers_not_installed:
   # Run by the operator from their own checkout against a saved message; never placed on a host.
   operator_local:
     - check_dkim_signature_scope.py
+  # Nothing places this on a host: no task here copies it, and it is not run from the role.
+  not_placed:
+    - lane_metrics.py
   other_roles:
     - 00-harden-ssh.sh
     - 10-harden-updates-fail2ban.sh
