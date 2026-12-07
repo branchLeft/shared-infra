@@ -40,11 +40,12 @@ argument_specs:
       control_plane_db_identity_hostnames:
         type: dict
         description: >-
-          The three public hostnames the identity reconciler is configured with. Each is
+          The four public hostnames the identity reconciler is configured with. Each is
           required by the identity step and unused by the others.
         default:
           console: ''
           portal: ''
+          frontdoor: ''
           identity: ''
         options:
           console:
@@ -55,6 +56,10 @@ argument_specs:
             type: str
             default: ''
             description: Hostname of the tenant portal.
+          frontdoor:
+            type: str
+            default: ''
+            description: Hostname of the front door, the prospects' entry.
           identity:
             type: str
             default: ''

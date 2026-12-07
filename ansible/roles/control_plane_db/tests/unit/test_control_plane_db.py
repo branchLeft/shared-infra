@@ -1404,6 +1404,30 @@ class InterfaceTests(unittest.TestCase):
                 )
 
 
+class IdentityHostnameTests(unittest.TestCase):
+    """The identity step refuses every hostname the reconciler is configured with, and none else."""
+
+    def test_the_step_refuses_each_hostname_the_defaults_name(self) -> None:
+        defaults = cast(dict[str, object], _load(ROLE / "defaults" / "main.yml"))
+        named = cast(dict[str, str], defaults["control_plane_db_identity_hostnames"])
+        refusals = [
+            task
+            for task in _tasks(ROLE / "tasks" / "_identity.yml")
+            if task.get("name") == "Refuse a hostname that is empty or not a hostname"
+        ]
+        self.assertEqual(len(refusals), 1)
+        self.assertEqual(set(cast(list[str], refusals[0]["loop"])), set(named))
+
+    def test_the_four_hostnames_are_the_four_the_reconciler_requires(self) -> None:
+        defaults = cast(dict[str, object], _load(ROLE / "defaults" / "main.yml"))
+        named = cast(dict[str, str], defaults["control_plane_db_identity_hostnames"])
+        self.assertEqual(set(named), {"console", "portal", "frontdoor", "identity"})
+
+    def test_the_reconciler_is_handed_the_whole_hostnames_dictionary(self) -> None:
+        config = cast(dict[str, object], _vars()["control_plane_db_identity_config_base"])
+        self.assertEqual(config["hostnames"], "{{ control_plane_db_identity_hostnames }}")
+
+
 class JourneyUserTests(unittest.TestCase):
     """The journey test user's password file, its directory, and the reconciler's sign-in URL."""
 

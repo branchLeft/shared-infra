@@ -46,6 +46,7 @@
           loop:
             - console
             - portal
+            - frontdoor
             - identity
 
         # Root-owned and closed to everyone else: the password file is written here as root.
