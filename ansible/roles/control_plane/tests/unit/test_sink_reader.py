@@ -44,6 +44,7 @@ from sink_support import (
     _Unit,
     _when,
     _written,
+    handler_findings,
     mounts_of,
     parse_run,
 )
@@ -432,17 +433,6 @@ class HealthCheckTests(unittest.TestCase):
         self.assertEqual(reader_findings(text, values), [])
         red = reader_findings(_changed(text, "--no-healthcheck ", ""), values)
         self.assertTrue(any("--no-healthcheck" in finding for finding in red), red)
-
-
-def handler_findings(text: str) -> list[str]:
-    """Return each handler that changes a unit and may run in check mode."""
-    found: list[str] = []
-    for task in _tasks(text):
-        module = task.get("ansible.builtin.systemd_service")
-        if isinstance(module, Mapping) and "daemon_reload" not in module:
-            if "not ansible_check_mode" not in _when(task):
-                found.append(f"{task['name']} may run in check mode")
-    return found
 
 
 def start_findings(text: str) -> list[str]:

@@ -346,6 +346,17 @@ def _publish_findings(run: DockerRun, *, address: str, port: str) -> list[str]:
     return findings
 
 
+def handler_findings(text: str) -> list[str]:
+    """Return each handler that changes a unit and may run in check mode."""
+    found: list[str] = []
+    for task in _tasks(text):
+        module = task.get("ansible.builtin.systemd_service")
+        if isinstance(module, Mapping) and "daemon_reload" not in module:
+            if "not ansible_check_mode" not in _when(task):
+                found.append(f"{task['name']} may run in check mode")
+    return found
+
+
 def _changed(text: str, old: str, new: str) -> str:
     """Return the text with one change, which must have landed exactly once."""
     assert text.count(old) == 1, f"the sabotage needs one place to change: {old!r}"  # noqa: S101
