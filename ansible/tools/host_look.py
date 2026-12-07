@@ -952,6 +952,8 @@ MAX_RUNS: Final = 20
 _INT: Final = re.compile(r"\d{1,9}")
 _BOOL: Final = re.compile(r"true|false")
 _TS: Final = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none")
+# A Ghost version as the drain sidecar reports it (the collector allows the same characters).
+_VERSION_WORD: Final = r"[0-9A-Za-z.+-]{1,64}"
 _SHA256: Final = re.compile(
     r"sha256:[0-9a-f]{64}|[0-9a-f]{64}|absent|not-regular|too-large|unreadable|none"
 )
@@ -1222,6 +1224,10 @@ _HEALTH_RUN_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "journal_health_last_left_out": _INT,
     "journal_health_last_failed": _INT,
     "journal_health_tenants_recorded": _INT,
+    "journal_health_versions_tenants": _INT,
+    "journal_health_versions_match_true": _INT,
+    "journal_health_versions_match_false": _INT,
+    "journal_health_version_#": re.compile(_VERSION_WORD),
 }
 
 
@@ -2723,6 +2729,13 @@ _HEALTH_RUN: Final = re.compile(
     r"failed=(\d{1,6})\Z"
 )
 _HEALTH_TENANT: Final = re.compile(r"health: [a-z0-9][a-z0-9-]{0,62}: recorded \w+\Z")
+# The counts line of a run: its readings that carry a version, the matches and mismatches among
+# them, and the distinct versions in order (version strings only, never a tenant).
+_HEALTH_VERSIONS: Final = re.compile(
+    r"health: health_versions tenants=(\d{1,6}) version_match_true=(\d{1,6}) "
+    rf"version_match_false=(\d{{1,6}}) "
+    rf"versions=((?:{_VERSION_WORD}(?:,{_VERSION_WORD}){{0,31}})?)\Z"
+)
 
 
 def fmt_journal_health(out: Out, results: Sequence[Raw]) -> None:
@@ -2738,14 +2751,21 @@ def fmt_journal_health(out: Out, results: Sequence[Raw]) -> None:
         "journal_health_tenants_recorded",
         sum(1 for _, text in entries if _HEALTH_TENANT.search(text)),
     )
-    if not runs:
-        return
-    moment, match = runs[-1]
-    out.put("journal_health_last_run", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
-    for name, value in zip(
-        ("recorded", "unknown", "left_out", "failed"), match.groups(), strict=True
-    ):
-        out.put(f"journal_health_last_{name}", value)
+    if runs:
+        moment, match = runs[-1]
+        out.put("journal_health_last_run", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        for name, value in zip(
+            ("recorded", "unknown", "left_out", "failed"), match.groups(), strict=True
+        ):
+            out.put(f"journal_health_last_{name}", value)
+    versions = [match for _, text in entries if (match := _HEALTH_VERSIONS.search(text))]
+    if versions:
+        last = versions[-1]
+        out.put("journal_health_versions_tenants", last[1])
+        out.put("journal_health_versions_match_true", last[2])
+        out.put("journal_health_versions_match_false", last[3])
+        for index, version in enumerate((v for v in last[4].split(",") if v), start=1):
+            out.put(f"journal_health_version_{index}", version)
 
 
 def _controller_records(raw: Raw) -> list[dict[str, object]]:
