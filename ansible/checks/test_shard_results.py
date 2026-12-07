@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import email.message
 import io
+import json
+import os
 import unittest
+import urllib.error
+import urllib.request
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from unittest import mock
 
 import advisory_passes
 import daily_red_issue
@@ -264,6 +270,117 @@ class DailyIssueTest(unittest.TestCase):
 
     def test_a_result_that_is_still_running_is_not_red(self) -> None:
         self.assertFalse(ShardResult("s", True, "", "").failed)
+
+
+class Reply:
+    """A response the stubbed opener hands back: a context manager with a body."""
+
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def __enter__(self) -> Reply:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self.body
+
+
+class ScriptedOpener:
+    """Stands in for urlopen: each call pops the next scripted answer, an error or a body."""
+
+    def __init__(self, *replies: bytes | BaseException) -> None:
+        self.replies = list(replies)
+        self.urls: list[str] = []
+
+    def __call__(self, request: urllib.request.Request, timeout: float = 60) -> Reply:
+        self.urls.append(request.full_url)
+        reply = self.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return Reply(reply)
+
+
+def http_error(code: int, reason: str) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        "https://api.github.com/x", code, reason, email.message.Message(), None
+    )
+
+
+def jobs_page(count: int, start: int = 0) -> bytes:
+    """One page of the jobs listing: ``count`` green blocking shard jobs from ``start`` on."""
+    jobs = [
+        job(f"{BLOCKING_PREFIX}ansible/roles/s{i}", "success", i)
+        for i in range(start, start + count)
+    ]
+    return json.dumps({"total_count": start + count, "jobs": jobs}).encode()
+
+
+class ListingTest(unittest.TestCase):
+    ENV = {"GITHUB_REPOSITORY": "branchLeft/shared-infra", "GH_TOKEN": "test-token"}
+
+    def report(self, *replies: bytes | BaseException) -> tuple[int, str, ScriptedOpener]:
+        """Run the report command against scripted answers, with no real sleeps."""
+        opener = ScriptedOpener(*replies)
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, self.ENV, clear=True),
+            mock.patch("urllib.request.urlopen", opener),
+            mock.patch("time.sleep"),
+            contextlib.redirect_stdout(out),
+        ):
+            code = shard_results.main(["report", "--run-id", "7"])
+        return code, out.getvalue(), opener
+
+    def test_a_502_then_a_200_succeeds_and_the_report_is_printed(self) -> None:
+        code, text, opener = self.report(http_error(502, "Bad Gateway"), jobs_page(1))
+        self.assertEqual(0, code)
+        self.assertEqual(2, len(opener.urls))
+        self.assertIn("| Blocking (the required check fails with these) | 1 | 0 | 0 |", text)
+        self.assertNotIn("could not read", text)
+
+    def test_a_persistent_502_exits_zero_and_says_the_listing_could_not_be_read(self) -> None:
+        code, text, opener = self.report(*[http_error(502, "Bad Gateway")] * shard_results.ATTEMPTS)
+        self.assertEqual(0, code)
+        self.assertEqual(shard_results.ATTEMPTS, len(opener.urls))
+        self.assertIn("could not read the run's jobs: HTTP Error 502: Bad Gateway", text)
+        self.assertNotIn("Blocking", text)
+
+    def test_a_connection_error_is_retried_like_a_502(self) -> None:
+        code, text, opener = self.report(urllib.error.URLError("connection reset"), jobs_page(1))
+        self.assertEqual(0, code)
+        self.assertEqual(2, len(opener.urls))
+        self.assertIn("| Blocking (the required check fails with these) | 1 | 0 | 0 |", text)
+
+    def test_a_404_is_final_and_not_retried(self) -> None:
+        code, text, opener = self.report(http_error(404, "Not Found"))
+        self.assertEqual(0, code)
+        self.assertEqual(1, len(opener.urls))
+        self.assertIn("could not read the run's jobs: HTTP Error 404: Not Found", text)
+
+    def test_the_listing_pages_thirty_at_a_time_and_follows_to_the_second_page(self) -> None:
+        opener = ScriptedOpener(jobs_page(30), jobs_page(5, start=30))
+        source = shard_results.LiveSource(
+            "branchLeft/shared-infra", "t", opener=opener, sleep=lambda _: None
+        )
+        jobs = source.run_jobs(7)
+        self.assertEqual(35, len(jobs))
+        urls = opener.urls
+        self.assertEqual(2, len(urls))
+        self.assertIn("per_page=30", urls[0])
+        self.assertIn("page=1", urls[0])
+        self.assertIn("page=2", urls[1])
+
+    def test_missing_configuration_still_exits_one(self) -> None:
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(1, shard_results.main(["report", "--run-id", "7"]))
 
 
 if __name__ == "__main__":
