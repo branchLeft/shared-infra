@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1102,6 +1103,137 @@ class BundleTests(unittest.TestCase):
         absent = self.make_host()
         self.assert_line_matches(self.push(absent, self.commit("c1"), bundle=self.bundle("c1")))
 
+    # ------------------------------------------------- a delivery in front of the bundle
+
+    def delivering(self, host: Host) -> tuple[trigger.Receiving, Path]:
+        """Return limits whose delivery directory is the test's, and what ansible saw there.
+
+        The stand-in ansible-playbook is replaced by one that records, for each run, the mode and
+        bytes of every file in the delivery directory.
+        """
+        directory = host.root / "delivery"
+        seen = host.root / "seen.json"
+        script = host.root / "bin" / "ansible-playbook"
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, pathlib, sys\n"
+            f"directory = pathlib.Path({str(directory)!r})\n"
+            "files = sorted(directory.iterdir()) if directory.exists() else []\n"
+            "found = {p.name: [oct(p.stat().st_mode & 0o777), p.read_text()] for p in files}\n"
+            f"pathlib.Path({str(seen)!r}).write_text(json.dumps(found))\n"
+            "print('PLAY RECAP *****')\n"
+            "print('localhost : ok=3 changed=1 unreachable=0 failed=0 skipped=0')\n",
+            encoding="utf-8",
+        )
+        return trigger.Receiving(delivery_dir=directory), seen
+
+    def framed(
+        self, value: bytes, name: str = "demo1-dns-token", length: int | None = None
+    ) -> bytes:
+        """Return the bundle of c1 with a delivery in front, as the pushing workflow sends it."""
+        count = len(value) if length is None else length
+        header = f"# branchleft delivery v1 {name} {count}\n".encode()
+        return header + value + b"\n" + self.bundle("c1").read_bytes()
+
+    def assert_value_nowhere(self, host: Host, result: Run, value: str) -> None:
+        """Assert that no output, log or state file holds the value."""
+        for text in (result.summary, result.errors, result.relayed):
+            self.assertNotIn(value, text)
+        for root in (host.state, host.logs):
+            for path in root.rglob("*"):
+                if path.is_file() and not path.is_symlink():
+                    self.assertNotIn(value.encode(), path.read_bytes(), str(path))
+
+    def test_a_delivery_is_a_root_only_file_for_the_run_and_nowhere_after(self) -> None:
+        for value in ("stand-in-one", "A" * trigger.MAX_DELIVERY_BYTES):
+            with self.subTest(length=len(value)):
+                host = self.make_host()
+                host.seed(self.commit("c0"))
+                limits, seen = self.delivering(host)
+                result = self.push(
+                    host, self.commit("c1"), bundle=self.framed(value.encode()), receiving=limits
+                )
+                self.assertEqual(10, result.code, result.summary + result.errors)
+                self.assertEqual(
+                    {"demo1-dns-token": ["0o600", value]},
+                    json.loads(seen.read_text(encoding="utf-8")),
+                )
+                self.assertFalse(limits.delivery_dir.exists())
+                self.assert_value_nowhere(host, result, value)
+                self.assert_nothing_left(host)
+
+    def test_a_bundle_alone_makes_no_file_and_clears_what_a_killed_run_left(self) -> None:
+        host = self.make_host()
+        host.seed(self.commit("c0"))
+        limits, seen = self.delivering(host)
+        limits.delivery_dir.mkdir(mode=0o700)
+        (limits.delivery_dir / "demo1-dns-token").write_text("left-behind", encoding="utf-8")
+        result = self.push(host, self.commit("c1"), bundle=self.bundle("c1"), receiving=limits)
+        self.assertEqual(10, result.code, result.summary + result.errors)
+        self.assertEqual({}, json.loads(seen.read_text(encoding="utf-8")))
+        self.assertFalse(limits.delivery_dir.exists())
+
+    def test_a_check_that_carries_a_delivery_is_refused(self) -> None:
+        host = self.make_host()
+        host.seed(self.commit("c0"))
+        limits, seen = self.delivering(host)
+        sent = self.framed(b"stand-in-check")
+        result = self.push(host, self.commit("c1"), mode="check", bundle=sent, receiving=limits)
+        self.assert_refused(result, "bad-bundle")
+        self.assertFalse(seen.exists())
+        self.assert_value_nowhere(host, result, "stand-in-check")
+
+    def test_a_malformed_delivery_is_refused_before_anything_runs(self) -> None:
+        good = b"stand-in-bad"
+        cases = {
+            "a name not on the list": self.framed(good, name="authorized-keys"),
+            "a path for a name": self.framed(good, name="../x"),
+            "zero length": self.framed(b"", length=0),
+            "over the bound": self.framed(b"A" * (trigger.MAX_DELIVERY_BYTES + 1)),
+            "shorter than said": self.framed(good, length=len(good) + 1),
+            "longer than said": self.framed(good, length=len(good) - 1),
+            "a newline inside": self.framed(b"stand-in\nbad"),
+            "a space inside": self.framed(b"stand-in bad"),
+            "cut off": self.framed(good)[:40],
+            "no end of header": b"# branchleft delivery v1 " + b"a" * 500,
+        }
+        for case, sent in cases.items():
+            with self.subTest(case):
+                host = self.make_host()
+                host.seed(self.commit("c0"))
+                limits, seen = self.delivering(host)
+                with self.untouched(host):
+                    result = self.push(host, self.commit("c1"), bundle=sent, receiving=limits)
+                self.assert_refused(result, "bad-bundle")
+                self.assertFalse(seen.exists())
+                self.assertFalse(limits.delivery_dir.exists())
+                self.assert_value_nowhere(host, result, "stand-in")
+                self.assert_nothing_left(host)
+
+    def test_a_refused_commit_leaves_no_delivery_behind(self) -> None:
+        host = self.make_host()
+        host.seed(self.commit("c2"))
+        limits, seen = self.delivering(host)
+        result = self.push(
+            host, self.commit("c1"), bundle=self.framed(b"stand-in-old"), receiving=limits
+        )
+        self.assert_refused(result, "rollback")
+        self.assertFalse(seen.exists())
+        self.assertFalse(limits.delivery_dir.exists())
+
+    def test_the_delivery_is_never_in_its_text_form(self) -> None:
+        self.assertNotIn("stand-in", repr(trigger.Delivery("demo1-dns-token", b"stand-in")))
+
+    def test_with_the_mode_guard_broken_a_check_would_take_the_delivery(self) -> None:
+        """The sabotage of the check refusal: without the guard a check runs with the file."""
+        host = self.make_host()
+        host.seed(self.commit("c0"))
+        limits, seen = self.delivering(host)
+        sent = self.framed(b"stand-in-sabotage")
+        with mock.patch.object(trigger, "require_delivery_mode", lambda _delivery, _mode: None):
+            self.push(host, self.commit("c1"), mode="check", bundle=sent, receiving=limits)
+        self.assertIn("stand-in-sabotage", seen.read_text(encoding="utf-8"))
+
 
 class ConfigSourceTests(unittest.TestCase):
     """The ``source`` key, and a remote host's configuration, which it must leave as it was."""
@@ -1241,7 +1373,7 @@ class StreamTests(unittest.TestCase):
         os.write(write_end, b"abc" * 1000)
         os.close(write_end)
         self.addCleanup(os.close, read_end)
-        path = trigger.spool_stream(self.root, trigger.Receiving(read_end, 100_000, 5))
+        path, _ = trigger.spool_stream(self.root, trigger.Receiving(read_end, 100_000, 5))
         self.assertEqual(b"abc" * 1000, path.read_bytes())
         self.assertEqual(0o600, path.stat().st_mode & 0o777)
 

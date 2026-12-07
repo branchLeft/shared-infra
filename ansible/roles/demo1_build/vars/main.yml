@@ -127,11 +127,14 @@ demo1_build_candidate_unstaged_text: >-
 # The DNS token file the role leaves is root:65532, mode 0640: the demo edge image
 # (ghcr.io/branchleft/demo-edge) runs Caddy as uid and gid 65532, not as root, and reads the
 # token through its group. The gid is a constant here and not a default, so an inventory or
-# play variable cannot move it (vars/ outranks defaults/ and inventory). The owner places the
-# file root:root 0600; the role is what widens it, to this group and no one else.
+# play variable cannot move it (vars/ outranks defaults/ and inventory). A new file is
+# root:root 0600; the role is what widens it, to this group and no one else.
 demo1_build_dns_token_gid: 65532
 demo1_build_dns_token_mode: '0640'
-# What the owner may have placed, before the role converges the file: owned by root, group root
+# Where pull_trigger holds what the delivery brought, for the length of one apply. The
+# directory and the name are that program's constants; a unit test holds the two equal.
+demo1_build_dns_delivered_file: /run/pull-trigger-delivery/demo1-dns-token
+# What the file may be before the role converges it: owned by root, group root
 # or the image's group (a second run finds it already converged), and no other bit.
 demo1_build_dns_token_gids: [0, 65532]
 demo1_build_dns_token_modes: ['0000', '0200', '0400', '0600', '0640']

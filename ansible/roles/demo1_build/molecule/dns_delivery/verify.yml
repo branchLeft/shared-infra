@@ -1,0 +1,189 @@
+---
+# The cases of the step that places the DNS file. Each starts from a state it sets itself.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    demo1_build_wildcard_base: site-fixture.invalid
+    verify_dns: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
+    verify_held: /run/pull-trigger-delivery/demo1-dns-token
+  tasks:
+    - name: Case converged_after_delivery, the converge left the file for the edge image's group
+      ansible.builtin.include_tasks: tasks/expect.yml
+      vars:
+        expect_case: converged_after_delivery
+        expect_state: 0 65532 640 STAND-IN-DELIVERED-VALUE-ONE
+
+    - name: Case rotated_value_keeps_group_and_mode, hold a new value
+      ansible.builtin.include_tasks: tasks/hold.yml
+      vars:
+        held_value: STAND-IN-DELIVERED-VALUE-TWO
+
+    - name: Case rotated_value_keeps_group_and_mode, place it
+      ansible.builtin.include_role:
+        name: branchleft.demo1_build
+        tasks_from: _dns_file_delivery.yml
+
+    - name: Case rotated_value_keeps_group_and_mode, assert
+      ansible.builtin.include_tasks: tasks/expect.yml
+      vars:
+        expect_case: rotated_value_keeps_group_and_mode
+        expect_state: 0 65532 640 STAND-IN-DELIVERED-VALUE-TWO
+
+    - name: Case empty_delivery_changes_nothing, hold an empty value
+      ansible.builtin.include_tasks: tasks/hold.yml
+      vars:
+        held_value: ''
+
+    - name: Case empty_delivery_changes_nothing, run the step
+      ansible.builtin.include_role:
+        name: branchleft.demo1_build
+        tasks_from: _dns_file_delivery.yml
+
+    - name: Case empty_delivery_changes_nothing, assert
+      ansible.builtin.include_tasks: tasks/expect.yml
+      vars:
+        expect_case: empty_delivery_changes_nothing
+        expect_state: 0 65532 640 STAND-IN-DELIVERED-VALUE-TWO
+
+    # The sabotage: the same task file with the empty-value guard taken out must blank the
+    # file. Without this the case above would pass for a step that never writes at all.
+    - name: Case empty_guard_sabotaged, copy the task file out
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../../tasks/_dns_file_delivery.yml'
+        dest: /root/sabotaged_dns_file_delivery.yml
+        mode: '0600'
+
+    - name: Case empty_guard_sabotaged, take the size guard out of the copy
+      ansible.builtin.replace:
+        path: /root/sabotaged_dns_file_delivery.yml
+        regexp: '\n    - demo1_build_dns_delivered_stat\.stat\.size > 0'
+        replace: ''
+      register: demo1_build_verify_sabotage
+
+    - name: Case empty_guard_sabotaged, assert the guard was there to take out
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_sabotage is changed
+        quiet: true
+        fail_msg: The task file has no size guard in the form this case removes.
+
+    - name: Case empty_guard_sabotaged, fetch the copy for the controller to include
+      ansible.builtin.fetch:
+        src: /root/sabotaged_dns_file_delivery.yml
+        dest: '{{ lookup("env", "MOLECULE_EPHEMERAL_DIRECTORY") }}/sabotaged_dns_file_delivery.yml'
+        flat: true
+
+    - name: Case empty_guard_sabotaged, run the sabotaged copy with the role's variables
+      ansible.builtin.include_tasks: '{{ lookup("env", "MOLECULE_EPHEMERAL_DIRECTORY") }}/sabotaged_dns_file_delivery.yml'
+      vars:
+        demo1_build_dns_token_file: '{{ verify_dns }}'
+        demo1_build_dns_delivered_file: '{{ verify_held }}'
+        demo1_build_dns_token_gid: 65532
+        demo1_build_dns_token_mode: '0640'
+
+    - name: Case empty_guard_sabotaged, assert the file was blanked
+      ansible.builtin.include_tasks: tasks/expect.yml
+      vars:
+        expect_case: empty_guard_sabotaged
+        expect_state: '0 65532 640 '
+
+    - name: Case absent_delivery_changes_nothing, hold a value and place it again
+      ansible.builtin.include_tasks: tasks/hold.yml
+      vars:
+        held_value: STAND-IN-DELIVERED-VALUE-ONE
+
+    - name: Case absent_delivery_changes_nothing, place it
+      ansible.builtin.include_role:
+        name: branchleft.demo1_build
+        tasks_from: _dns_file_delivery.yml
+
+    - name: Case absent_delivery_changes_nothing, end the delivery
+      ansible.builtin.file:
+        path: /run/pull-trigger-delivery
+        state: absent
+
+    - name: Case absent_delivery_changes_nothing, run the step
+      ansible.builtin.include_role:
+        name: branchleft.demo1_build
+        tasks_from: _dns_file_delivery.yml
+
+    - name: Case absent_delivery_changes_nothing, assert
+      ansible.builtin.include_tasks: tasks/expect.yml
+      vars:
+        expect_case: absent_delivery_changes_nothing
+        expect_state: 0 65532 640 STAND-IN-DELIVERED-VALUE-ONE
+
+    - name: Case new_file_is_root_only, remove the file
+      ansible.builtin.file:
+        path: '{{ verify_dns }}'
+        state: absent
+
+    - name: Case new_file_is_root_only, run the step with no delivery
+      ansible.builtin.include_role:
+        name: branchleft.demo1_build
+        tasks_from: _dns_file_delivery.yml
+
+    - name: Case new_file_is_root_only, assert nothing was made
+      ansible.builtin.include_tasks: tasks/expect.yml
+      vars:
+        expect_case: absent_delivery_makes_no_file
+        expect_state: absent
+
+    - name: Case new_file_is_root_only, hold a value
+      ansible.builtin.include_tasks: tasks/hold.yml
+      vars:
+        held_value: STAND-IN-DELIVERED-VALUE-ONE
+
+    - name: Case new_file_is_root_only, place it
+      ansible.builtin.include_role:
+        name: branchleft.demo1_build
+        tasks_from: _dns_file_delivery.yml
+
+    - name: Case new_file_is_root_only, assert
+      ansible.builtin.include_tasks: tasks/expect.yml
+      vars:
+        expect_case: new_file_is_root_only
+        expect_state: 0 0 600 STAND-IN-DELIVERED-VALUE-ONE
+
+    - name: Case link_at_the_path_is_refused, put a link there
+      ansible.builtin.file:
+        path: '{{ verify_dns }}'
+        state: absent
+
+    - name: Case link_at_the_path_is_refused, make the link
+      ansible.builtin.file:
+        src: /etc/hostname
+        dest: '{{ verify_dns }}'
+        state: link
+
+    - name: Case link_at_the_path_is_refused, the step refuses
+      block:
+        - name: Run the step against the link
+          ansible.builtin.include_role:
+            name: branchleft.demo1_build
+            tasks_from: _dns_file_delivery.yml
+
+        - name: Fail because the step did not refuse
+          ansible.builtin.fail:
+            msg: LINK-WAS-WRITTEN
+      rescue:
+        - name: Assert the refusal was the step's own
+          ansible.builtin.assert:
+            that:
+              - "'nothing is written' in ansible_failed_result.msg"
+            quiet: true
+            fail_msg: The step did not refuse a link at the DNS path.
+
+    - name: Read the run's log, which must hold no delivered value
+      ansible.builtin.set_fact:
+        demo1_build_verify_log: "{{ lookup('ansible.builtin.file', lookup('env', 'ANSIBLE_LOG_PATH')) }}"
+      no_log: true
+
+    - name: Assert the log holds this step and none of the held values
+      ansible.builtin.assert:
+        that:
+          - "'Copy the delivered DNS file' in demo1_build_verify_log"
+          - "'STAND-IN-DELIVERED-VALUE' not in demo1_build_verify_log"
+        quiet: true
+        fail_msg: A delivered value is in the run's log, or the log holds nothing of this step.

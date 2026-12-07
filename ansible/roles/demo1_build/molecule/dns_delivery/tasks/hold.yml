@@ -1,0 +1,19 @@
+---
+# A delivery as pull_trigger holds it: a root-only file in a root-only directory under /run.
+- name: Make the delivery directory
+  ansible.builtin.file:
+    path: /run/pull-trigger-delivery
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Hold the value
+  ansible.builtin.copy:
+    content: '{{ held_value }}'
+    dest: /run/pull-trigger-delivery/demo1-dns-token
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  diff: false
