@@ -2,8 +2,8 @@
 """Read mx1's deferral, bounce and rejection counts from Prometheus on edge1.
 
 mx1 has one mail lane today, and Stalwart's counters carry no lane label, so the
-counts are for mx1 as a whole, not per lane. Per-lane series need the label
-tracked in branchLeft/workspace#4858. See branchLeft/workspace#4249.
+counts are for mx1 as a whole, not per lane. Per-lane series need a lane label
+on the Stalwart counters first.
 
 The metric names are the ones the existing Prometheus rules read in
 hetzner/monitoring/stack/prometheus/alerts.yml.
