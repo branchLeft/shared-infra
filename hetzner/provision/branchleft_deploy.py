@@ -640,6 +640,8 @@ DOCKER = "/usr/bin/docker"
 COMPOSE_RENDER_ARGV = (
     "compose", "--profile", "*", "config", "--format", "json", "--no-interpolate",
 )
+# The same, with `${...}` resolved as the unit resolves it, for refuse_nextcloud_target.
+COMPOSE_RESOLVED_ARGV = ("compose", "--profile", "*", "config", "--format", "json")
 
 # Nothing is inherited. No COMPOSE_* variable of the caller can change which file
 # is read, and Compose needs neither the daemon nor the network to render.
@@ -655,12 +657,12 @@ MODEL_REFUSED_SERVICE_KEYS = frozenset({"build", "extends", "provider", "models"
 
 
 def render_compose(
-    directory: str, *, run=subprocess.run, docker: str = DOCKER, env=None
+    directory: str, *, run=subprocess.run, docker: str = DOCKER, env=None, interpolate=False
 ) -> dict:
     """The stack's Compose model, parsed in memory. Nothing it prints is logged: it can hold inline values."""
     try:
         result = run(
-            [docker, *COMPOSE_RENDER_ARGV],
+            [docker, *(COMPOSE_RESOLVED_ARGV if interpolate else COMPOSE_RENDER_ARGV)],
             cwd=directory,
             env=COMPOSE_RENDER_ENV if env is None else env,
             stdin=subprocess.DEVNULL,
@@ -1051,117 +1053,86 @@ NEXTCLOUD_VOLUMES = frozenset({"nextcloud-app", "nextcloud-db"})
 NEXTCLOUD_NAMES = NEXTCLOUD_PROJECTS | NEXTCLOUD_VOLUMES | frozenset(
     f"{project}_{volume}" for project in NEXTCLOUD_PROJECTS for volume in NEXTCLOUD_VOLUMES
 )
-NEXTCLOUD_NAME = re.compile(
+# A whole Nextcloud name, or a `container:` reference to one of its containers, which
+# mounts its volumes (`volumes_from`) or joins its namespaces without naming them.
+NEXTCLOUD_REFERENCE = re.compile(
     r"(?<![\w.-])(?:"
     + "|".join(re.escape(name) for name in sorted(NEXTCLOUD_NAMES, key=len, reverse=True))
-    + r")(?![\w.-])"
+    + r")(?![\w.-])|\bcontainer:(?:"
+    + "|".join(re.escape(name) for name in sorted(NEXTCLOUD_PROJECTS))
+    + r")[-_]"
 )
 
-
-# A Nextcloud name anywhere inside a `${...}` interpolation, default and error text
-# included. Searched as a bare substring: the operator's hyphen (`:-`) is no word
-# boundary, and a false match here only refuses a deploy, which fails closed.
-NEXTCLOUD_IN_INTERPOLATION = re.compile(
-    "|".join(re.escape(name) for name in sorted(NEXTCLOUD_NAMES, key=len, reverse=True)),
-    re.IGNORECASE,
-)
-# A `${...}` through its closing brace, or to the end of the line if it is never closed.
-INTERPOLATION_BODY = re.compile(r"\$\{([^}\n]*)")
-
-# Keys under the top-level `volumes:` section, at Compose's two-space nesting, and the
-# `name:` a volume takes, at four.
-_VOLUME_KEY = re.compile(r"""\A {2}(?P<quote>["']?)(?P<key>[^\s"':#]+)(?P=quote)\s*:""")
-_VOLUME_NAME = re.compile(r"\A {4}name\s*:(?P<value>.*)\Z")
+# The only COMPOSE_* variable a stack's environment file may set. Others can change
+# which files, or which project, the unit's `docker compose up` acts on.
+ALLOWED_STACK_COMPOSE_VARIABLES = frozenset({"COMPOSE_PROFILES"})
 
 
-def _scalar(value: str) -> str:
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1]
-    return value
+def nextcloud_reference(node) -> str | None:
+    """The first Nextcloud name in any key or string of a rendered Compose model."""
+    if isinstance(node, str):
+        match = NEXTCLOUD_REFERENCE.search(node)
+        return match.group(0) if match else None
+    if isinstance(node, dict):
+        children = [*node.keys(), *node.values()]
+    elif isinstance(node, list):
+        children = node
+    else:
+        return None
+    for child in children:
+        found = nextcloud_reference(child)
+        if found:
+            return found
+    return None
 
 
-def compose_project_and_volume_names(code: str) -> tuple[str | None, list[str]]:
-    """The project name and every volume name a Compose file declares.
+def refuse_nextcloud_target(
+    stack: str, image: str, *, config_dir: str = CONFIG_DIR, stack_dir: str = STACK_DIR
+) -> None:
+    """Refuse a deploy that Compose resolves to Nextcloud's project or volumes.
 
-    `code` is comment-stripped. A volume is named by its key under `volumes:` and by
-    any `name:` beneath that key.
-    """
-    project = None
-    names: list[str] = []
-    section = None
-    for line in code.splitlines():
-        top = _TOP_LEVEL_KEY.match(line)
-        if top:
-            section = top.group("key")
-            if section == "name":
-                project = _scalar(line[top.end():])
-            continue
-        if section != "volumes":
-            continue
-        key = _VOLUME_KEY.match(line)
-        if key:
-            names.append(key.group("key"))
-            continue
-        named = _VOLUME_NAME.match(line)
-        if named:
-            names.append(_scalar(named.group("value")))
-    return project, names
-
-
-def refuse_nextcloud_target(stack: str, compose_file: str) -> None:
-    """Refuse a deploy whose Compose file names Nextcloud's project or volumes, before anything starts.
-
-    The file is read with its comments stripped, as the other checks read it, so a
-    comment that names Nextcloud is commentary, not configuration. Refused: the parsed
-    project and volume names that are Nextcloud's; any Nextcloud name in an
-    interpolation's default or error text; any Nextcloud name written literally
-    outside a comment (a bind path, for one); and any project or volume name Compose
-    would resolve from the environment, which cannot be checked. Fails closed on a file
-    that exists but cannot be read. An absent file is left to deploy()'s own
-    no-compose-file refusal, which starts nothing either.
+    See branchleft_deploy.md, "refuse_nextcloud_target".
     """
     if stack in NEXTCLOUD_PROJECTS:
         raise DeployError(
             f"stack {stack!r} is Nextcloud's compose project; "
             "Nextcloud is not a deploy target, refusing to deploy"
         )
+    env_path = os.path.join(config_dir, f"{stack}.env")
     try:
-        with open(compose_file, encoding="utf-8") as handle:
-            code = strip_yaml_comments(handle.read())
-    except FileNotFoundError:
-        return
+        stack_env = read_env_file(env_path)
     except (OSError, UnicodeDecodeError) as error:
         raise DeployError(
-            f"could not read {compose_file} to check that it names no Nextcloud project "
-            f"or volume ({error}); refusing to deploy"
+            f"could not read {env_path} ({type(error).__name__}), so the project the unit "
+            "would run cannot be checked against Nextcloud's; refusing to deploy"
         ) from None
-    project, volumes = compose_project_and_volume_names(code)
-    for name in ([] if project is None else [project]) + volumes:
-        if "$" in name:
-            raise DeployError(
-                f"{compose_file} names {name!r}, which Compose resolves from the environment; "
-                "its Nextcloud check cannot resolve it, refusing to deploy"
-            )
-        if name in NEXTCLOUD_NAMES:
-            raise DeployError(
-                f"{compose_file} names {name!r}, a Nextcloud project or volume; "
-                "Nextcloud is not a deploy target, refusing to deploy"
-            )
-    for body in INTERPOLATION_BODY.findall(code):
-        match = NEXTCLOUD_IN_INTERPOLATION.search(body)
-        if match:
-            raise DeployError(
-                f"{compose_file} interpolates {match.group(0)!r} into a default or "
-                "error text, a Nextcloud project or volume; Nextcloud is not a deploy "
-                "target, refusing to deploy"
-            )
-    match = NEXTCLOUD_NAME.search(code)
-    if match:
+    refused = sorted(
+        key
+        for key in stack_env
+        if key.startswith("COMPOSE_") and key not in ALLOWED_STACK_COMPOSE_VARIABLES
+    )
+    if refused:
         raise DeployError(
-            f"{compose_file} names {match.group(0)!r}, a Nextcloud project or volume; "
-            "Nextcloud is not a deploy target, refusing to deploy"
+            f"{env_path} sets {', '.join(refused)}, which can point the unit's "
+            "`docker compose up` at another project, such as Nextcloud's; refusing to deploy"
         )
+    compose_file = compose_file_path(stack, stack_dir)
+    if not os.path.exists(compose_file):
+        return  # deploy() refuses this itself, and nothing starts.
+    # The unit's environment: the pin, then the stack's own file, which wins.
+    unit_env = {**COMPOSE_RENDER_ENV, "IMAGE": image, **stack_env}
+    directory = os.path.dirname(compose_file)
+    # Both renders: only the resolved one has the names the unit will use, and only
+    # the unresolved one keeps a volume that is declared and not yet mounted.
+    for interpolate in (True, False):
+        model = render_compose(directory, env=unit_env, interpolate=interpolate)
+        found = nextcloud_reference(model)
+        if found:
+            # Only the matched name is printed: the resolved model holds secrets.
+            raise DeployError(
+                f"the Compose model of {directory} names {found!r}, a Nextcloud project "
+                "or volume; Nextcloud is not a deploy target, refusing to deploy"
+            )
 
 
 def deploy(
@@ -1178,7 +1149,7 @@ def deploy(
     validate_stack_name(stack)
     validate_image_ref(image)
     # First, before any check that reaches the network, and so before anything starts.
-    refuse_nextcloud_target(stack, compose_file_path(stack, stack_dir))
+    refuse_nextcloud_target(stack, image, config_dir=config_dir, stack_dir=stack_dir)
     # Before the lock, the compose read, the pin write and any restart: a
     # refusal here leaves the pin file and the running stack exactly as they were.
     verify_attestation(image, stack=stack, run=run)

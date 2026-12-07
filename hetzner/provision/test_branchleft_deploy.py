@@ -1887,7 +1887,7 @@ class DeployHealthSignalTests(unittest.TestCase):
 
 
 class NextcloudRefusalTests(unittest.TestCase):
-    """A deploy that names Nextcloud's project or volumes is refused before anything starts."""
+    """A deploy that Compose would resolve to Nextcloud's project or volumes is refused."""
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -1896,70 +1896,117 @@ class NextcloudRefusalTests(unittest.TestCase):
         self.stack_dir = os.path.join(self.directory.name, "opt")
         os.makedirs(self.config_dir)
         os.makedirs(os.path.join(self.stack_dir, "edge"))
-        self.compose = os.path.join(self.stack_dir, "edge", "compose.yml")
+        with open(os.path.join(self.stack_dir, "edge", "compose.yml"), "w", encoding="utf-8") as f:
+            f.write("services:\n  app:\n    image: ${IMAGE}\n")
 
-    def write_compose(self, text):
-        with open(self.compose, "w", encoding="utf-8") as handle:
+    def write_stack_env(self, text):
+        with open(os.path.join(self.config_dir, "edge.env"), "w", encoding="utf-8") as handle:
             handle.write(text)
 
-    def deploy(self, stack, run):
-        return bd.deploy(
-            stack,
-            VALID_IMAGE,
-            config_dir=self.config_dir,
-            stack_dir=self.stack_dir,
-            run=run,
+    def refuse(self, stack="edge"):
+        bd.refuse_nextcloud_target(
+            stack, EDGE_PIN, config_dir=self.config_dir, stack_dir=self.stack_dir
         )
 
-    def assert_refused_before_anything_starts(self, stack, run):
+    def refused(self, stack="edge"):
         with self.assertRaises(bd.DeployError) as caught:
-            self.deploy(stack, run)
-        self.assertIn("Nextcloud", str(caught.exception))
-        self.assertEqual(run.calls, [])
-        self.assertFalse(os.path.exists(bd.image_env_path(stack, self.config_dir)))
+            self.refuse(stack)
         return str(caught.exception)
 
-    def test_a_deploy_naming_the_nextcloud_project_is_refused_before_anything_starts(self):
-        run = FakeRun([])
-        message = self.assert_refused_before_anything_starts("nextcloud1", run)
-        self.assertIn("compose project", message)
-
-    def test_a_compose_file_naming_a_nextcloud_volume_or_project_is_refused(self):
-        texts = {
-            "bare volume": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
-            "      - nextcloud-app:/var/www/html\n",
-            "project-prefixed volume": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
-            "      - nextcloud1_nextcloud-db:/var/lib/postgresql/data\n",
-            "volume declared at top level": "services:\n  app:\n    image: ${IMAGE}\n"
-            "volumes:\n  data:\n    name: nextcloud-db\n",
-            "project name": "name: nextcloud1\nservices:\n  app:\n    image: ${IMAGE}\n",
-        }
-        for label, text in texts.items():
-            with self.subTest(label):
-                self.write_compose(text)
-                run = FakeRun([])
-                self.assert_refused_before_anything_starts("edge", run)
-
-    def test_a_compose_file_that_cannot_be_read_is_refused(self):
-        # A directory where the file should be: open() fails, so the check must refuse.
-        os.makedirs(self.compose)
+    def test_a_deploy_of_the_nextcloud_project_is_refused_before_anything_starts(self):
         run = FakeRun([])
         with self.assertRaises(bd.DeployError) as caught:
-            self.deploy("edge", run)
-        self.assertIn("could not read", str(caught.exception))
+            bd.deploy(
+                "nextcloud1",
+                VALID_IMAGE,
+                config_dir=self.config_dir,
+                stack_dir=self.stack_dir,
+                run=run,
+            )
+        self.assertIn("compose project", str(caught.exception))
         self.assertEqual(run.calls, [])
 
-    def test_names_that_only_look_like_nextcloud_are_not_refused(self):
-        self.write_compose(
-            "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
-            "      - nextcloud-appliance:/data\n      - my_nextcloud1-cache:/cache\n"
-            "      - nextcloud1-backup:/backup\n"
+    def test_a_name_anywhere_in_the_rendered_model_is_found(self):
+        models = {
+            "project": {"name": "nextcloud1"},
+            "volume name": {"volumes": {"d": {"name": "nextcloud1_nextcloud-db"}}},
+            "volume key": {"volumes": {"nextcloud-app": {}}},
+            "mount source": {"services": {"a": {"volumes": [{"source": "nextcloud-db"}]}}},
+            "bind path": {
+                "secrets": {"s": {"file": "/var/lib/docker/volumes/nextcloud1_nextcloud-db/_data"}}
+            },
+            "volumes_from": {"services": {"a": {"volumes_from": ["container:nextcloud1-db-1"]}}},
+            "network_mode": {"services": {"a": {"network_mode": "container:nextcloud1-app-1"}}},
+        }
+        for label, model in models.items():
+            with self.subTest(label):
+                self.assertIsNotNone(bd.nextcloud_reference(model))
+
+    def test_names_that_only_look_like_nextcloud_are_not_found(self):
+        model = {
+            "name": "nextcloud1-backup",
+            "volumes": {"nextcloud-appliance": {"name": "my_nextcloud1-cache"}},
+            "services": {"a": {"environment": {"N": 3, "H": "nextcloud1.internal"}}},
+        }
+        self.assertIsNone(bd.nextcloud_reference(model))
+
+    def test_a_compose_variable_in_the_stack_env_file_is_refused(self):
+        for line in (
+            "COMPOSE_PROJECT_NAME=nextcloud1",
+            "COMPOSE_PROJECT_NAME=edge",
+            "COMPOSE_FILE=compose.yml:other.yml",
+            "  COMPOSE_FILE = other.yml",
+            "COMPOSE_ENV_FILES=/tmp/x.env",
+        ):
+            with self.subTest(line):
+                self.write_stack_env(line + "\n")
+                self.assertIn("COMPOSE_", self.refused())
+
+    def test_the_profiles_variable_and_ordinary_values_are_allowed(self):
+        self.write_stack_env("COMPOSE_PROFILES=apps\n# COMPOSE_FILE=x\nTOKEN=abc\n")
+        self.refuse()
+
+    def test_a_stack_env_file_that_cannot_be_read_is_refused(self):
+        os.makedirs(os.path.join(self.config_dir, "edge.env"))
+        self.assertIn("could not read", self.refused())
+
+    def test_the_model_is_rendered_with_the_units_environment(self):
+        self.write_stack_env("A=from-stack\n")
+        seen = []
+
+        def record(directory, **kwargs):
+            seen.append((directory, kwargs))
+            return {}
+
+        with mock.patch.object(bd, "render_compose", record):
+            self.refuse()
+        expected = {**bd.COMPOSE_RENDER_ENV, "IMAGE": EDGE_PIN, "A": "from-stack"}
+        directory = os.path.join(self.stack_dir, "edge")
+        self.assertEqual(
+            seen,
+            [
+                (directory, {"env": expected, "interpolate": True}),
+                (directory, {"env": expected, "interpolate": False}),
+            ],
         )
-        bd.refuse_nextcloud_target("edge", self.compose)
+
+    def test_a_render_that_fails_refuses_the_deploy(self):
+        def broken(directory, **kwargs):
+            raise bd.DeployError("`docker compose config` failed")
+
+        with mock.patch.object(bd, "render_compose", broken):
+            self.assertIn("failed", self.refused())
+
+    def test_the_resolved_render_asks_compose_to_interpolate(self):
+        run = FakeRun([(0, "{}")])
+        REAL_RENDER("/d", run=run, interpolate=True)
+        self.assertEqual(
+            run.calls,
+            [["/usr/bin/docker", "compose", "--profile", "*", "config", "--format", "json"]],
+        )
 
     def test_an_absent_compose_file_is_left_to_the_existing_refusal(self):
-        missing = os.path.join(self.stack_dir, "missing", "compose.yml")
-        bd.refuse_nextcloud_target("missing", missing)
+        self.refuse("missing")
 
     def test_the_nextcloud_names_match_the_committed_nextcloud_compose(self):
         # hetzner/provision/ -> hetzner/nextcloud1/stack/compose.yml
@@ -1968,66 +2015,6 @@ class NextcloudRefusalTests(unittest.TestCase):
             committed = yaml.safe_load(handle)
         self.assertEqual(bd.NEXTCLOUD_PROJECTS, frozenset({committed["name"]}))
         self.assertEqual(bd.NEXTCLOUD_VOLUMES, frozenset(committed["volumes"]))
-
-    def test_a_nextcloud_name_only_in_a_comment_is_not_refused(self):
-        self.write_compose(
-            "# nextcloud-app and nextcloud1_nextcloud-db are not this stack's volumes\n"
-            "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
-            "      - app-data:/data  # nextcloud1, kept apart on purpose\n"
-            "volumes:\n  app-data:  # nextcloud-db\n"
-        )
-        bd.refuse_nextcloud_target("edge", self.compose)
-
-    def test_every_committed_non_nextcloud_stack_passes(self):
-        root = pathlib.Path(__file__).resolve().parents[2]
-        paths = sorted(
-            [
-                *root.glob("hetzner/*/stack/compose*.yml"),
-                *root.glob("ansible/roles/*/files/*compose*.yml"),
-                root / "mail/provision/docker-compose.yml",
-            ]
-        )
-        self.assertGreater(len(paths), 3)
-        for path in paths:
-            stack = path.parent.parent.name if path.parent.name == "stack" else path.parent.name
-            with self.subTest(path=str(path.relative_to(root))):
-                if stack == "nextcloud1":
-                    with self.assertRaises(bd.DeployError):
-                        bd.refuse_nextcloud_target("edge", str(path))
-                else:
-                    bd.refuse_nextcloud_target(stack, str(path))
-
-    def test_a_nextcloud_name_in_an_interpolation_default_is_refused(self):
-        forms = {
-            "project default": "name: ${PROJECT:-nextcloud1}\nservices:\n  app:\n    image: ${IMAGE}\n",
-            "volume name default": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
-            "      - data:/var/lib/data\nvolumes:\n  data:\n"
-            "    name: ${VOL:-nextcloud1_nextcloud-db}\n",
-            "dash default, quoted": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
-            "      - data:/var/lib/data\nvolumes:\n  data:\n"
-            "    name: \"${VOL-nextcloud-app}\"\n",
-            "default in an environment value": "services:\n  app:\n    image: ${IMAGE}\n"
-            "    environment:\n      SHARED: ${VOL:-nextcloud-db}\n",
-        }
-        for label, text in forms.items():
-            with self.subTest(label):
-                self.write_compose(text)
-                with self.assertRaises(bd.DeployError) as caught:
-                    bd.refuse_nextcloud_target("edge", self.compose)
-                self.assertIn("Nextcloud", str(caught.exception))
-
-    def test_a_project_or_volume_name_that_cannot_be_resolved_is_refused(self):
-        forms = {
-            "project from a bare variable": "name: $PROJECT\nservices:\n  app:\n    image: ${IMAGE}\n",
-            "project with a safe default": "name: ${PROJECT:-edge}\nservices:\n  app:\n    image: ${IMAGE}\n",
-            "volume name from a variable": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
-            "      - data:/var/lib/data\nvolumes:\n  data:\n    name: ${VOL}\n",
-        }
-        for label, text in forms.items():
-            with self.subTest(label):
-                self.write_compose(text)
-                with self.assertRaises(bd.DeployError):
-                    bd.refuse_nextcloud_target("edge", self.compose)
 
 
 # The real renderer, taken before setUpModule replaces it for the deploy() tests.
@@ -2066,7 +2053,7 @@ def compose_of(*blocks):
     return "services:\n" + service_block("app", "${IMAGE}") + "".join(blocks)
 
 
-def yaml_render(directory):
+def yaml_render(directory, **_render_options):
     """A stand-in for Compose's render, used by every deploy() test in this module.
 
     PyYAML does not resolve `include`; RealComposeTests runs those shapes through real Compose.
@@ -2780,6 +2767,20 @@ class CommittedStackTests(unittest.TestCase):
                         )
                 self.assertTrue(any(name in str(raised.exception) for name in names))
 
+    def resolved(self, directory):
+        """The model with `${...}` resolved, every variable the file names set to a dummy."""
+        return self.render(directory)
+
+    def test_no_committed_stack_the_wrapper_deploys_is_taken_for_nextcloud(self):
+        for stack, relative in COMMITTED_STACKS.items():
+            with self.subTest(stack):
+                model = self.resolved(self.stack_directory(relative))
+                self.assertIsNone(bd.nextcloud_reference(model))
+
+    def test_the_committed_nextcloud_stack_is_taken_for_nextcloud(self):
+        model = self.resolved(self.stack_directory(NOT_DEPLOYED_BY_THE_WRAPPER["nextcloud1"]))
+        self.assertIsNotNone(bd.nextcloud_reference(model))
+
     def test_the_stacks_the_wrapper_cannot_deploy_have_no_image_pin(self):
         for stack, relative in NOT_DEPLOYED_BY_THE_WRAPPER.items():
             with self.subTest(stack):
@@ -2789,6 +2790,125 @@ class CommittedStackTests(unittest.TestCase):
 @unittest.skipUnless(REAL_DOCKER, "needs `docker compose` on PATH")
 class RealCommittedStackTests(CommittedStackTests):
     render = staticmethod(real_render)
+
+    def resolved(self, directory):
+        text = pathlib.Path(directory, "compose.yml").read_text(encoding="utf-8")
+        dummies = {name: "1" for name in re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)", text)}
+        env = {**dummies, "IMAGE": EDGE_PIN, **REAL_COMPOSE_ENV}
+        return REAL_RENDER(directory, docker=REAL_DOCKER, env=env, interpolate=True)
+
+
+class RealComposeIsPresentTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("GITHUB_ACTIONS"), "only CI must have Compose")
+    def test_ci_runs_the_real_compose_tests_rather_than_skipping_them(self):
+        self.assertIsNotNone(REAL_DOCKER)
+
+
+def real_deploy_render(directory, *, env=None, **options):
+    """render_compose against the real Compose, keeping the variables the program passed."""
+    return REAL_RENDER(
+        directory, docker=REAL_DOCKER, env={**(env or {}), **REAL_COMPOSE_ENV}, **options
+    )
+
+
+@unittest.skipUnless(REAL_DOCKER, "needs `docker compose` on PATH")
+class RealComposeNextcloudTests(unittest.TestCase):
+    """Each way Compose can resolve to Nextcloud's names, through deploy() and the real Compose."""
+
+    CLEAN = compose_of()
+    PROJECT = "name: nextcloud1\n" + compose_of()
+    VOLUME = (
+        compose_of()
+        + "  user:\n    image: ${IMAGE}\n    volumes: ['data:/data']\n" + PROBE
+        + "volumes:\n  data:\n    name: nextcloud1_nextcloud-db\n    external: true\n"
+    )
+
+    def assert_refused_before_anything_starts(self, files, stack_env=None, expect="Nextcloud"):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        config_dir = os.path.join(directory.name, "etc")
+        stack_dir = os.path.join(directory.name, "opt")
+        os.makedirs(config_dir)
+        os.makedirs(os.path.join(stack_dir, "edge"))
+        for name, text in files.items():
+            with open(os.path.join(stack_dir, "edge", name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+        if stack_env is not None:
+            with open(os.path.join(config_dir, "edge.env"), "w", encoding="utf-8") as handle:
+                handle.write(stack_env)
+        run = FakeRun([0, 0, 0])
+        with mock.patch.object(bd, "render_compose", real_deploy_render):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(bd.DeployError) as caught:
+                    bd.deploy(
+                        "edge", EDGE_PIN, config_dir=config_dir, stack_dir=stack_dir, run=run
+                    )
+        self.assertIn(expect, str(caught.exception))
+        self.assertEqual(run.calls, [])
+        self.assertFalse(os.path.exists(bd.image_env_path("edge", config_dir)))
+
+    def test_compose_yaml_taking_precedence_over_compose_yml(self):
+        self.assert_refused_before_anything_starts(
+            {"compose.yml": self.CLEAN, "compose.yaml": self.PROJECT}
+        )
+
+    def test_the_override_file(self):
+        for label, override in {
+            "project": "name: nextcloud1\n",
+            "volume": "services:\n  app:\n    volumes: ['data:/data']\n"
+            "volumes:\n  data:\n    name: nextcloud1_nextcloud-db\n    external: true\n",
+        }.items():
+            with self.subTest(label):
+                self.assert_refused_before_anything_starts(
+                    {"compose.yml": self.CLEAN, OVERRIDE: override}
+                )
+
+    def test_an_included_file(self):
+        extra = self.VOLUME.replace("  app:\n", "  other:\n", 1)
+        self.assert_refused_before_anything_starts(
+            {"compose.yml": "include:\n  - extra.yml\n" + self.CLEAN.replace("app:", "web:"),
+             "extra.yml": extra}
+        )
+
+    def test_a_volume_declared_but_not_mounted(self):
+        declared = "volumes:\n  data:\n    name: nextcloud1_nextcloud-db\n    external: true\n"
+        self.assert_refused_before_anything_starts(
+            {"compose.yml": "include:\n  - extra.yml\n" + self.CLEAN, "extra.yml": declared}
+        )
+
+    def test_a_project_env_file(self):
+        self.assert_refused_before_anything_starts(
+            {"compose.yml": self.CLEAN, ".env": "COMPOSE_PROJECT_NAME=nextcloud1\n"}
+        )
+
+    def test_a_name_interpolated_from_either_env_file(self):
+        override = "name: ${P:-edge}\n"
+        with self.subTest(".env"):
+            self.assert_refused_before_anything_starts(
+                {"compose.yml": self.CLEAN, OVERRIDE: override, ".env": "P=nextcloud1\n"}
+            )
+        with self.subTest("/etc/branchleft"):
+            self.assert_refused_before_anything_starts(
+                {"compose.yml": self.CLEAN, OVERRIDE: override}, stack_env="P=nextcloud1\n"
+            )
+
+    def test_compose_variables_in_the_etc_env_file(self):
+        for variable, value in (
+            ("COMPOSE_PROJECT_NAME", "nextcloud1"),
+            ("COMPOSE_FILE", "compose.yml:other.yml"),
+        ):
+            with self.subTest(variable):
+                self.assert_refused_before_anything_starts(
+                    {"compose.yml": self.CLEAN, "other.yml": "name: nextcloud1\n"},
+                    stack_env=f"{variable}={value}\n",
+                    expect=variable,
+                )
+
+    def test_volumes_taken_from_a_nextcloud_container(self):
+        override = "services:\n  app:\n    volumes_from: ['container:nextcloud1-db-1']\n"
+        self.assert_refused_before_anything_starts(
+            {"compose.yml": self.CLEAN, OVERRIDE: override}
+        )
 
 
 if __name__ == "__main__":
