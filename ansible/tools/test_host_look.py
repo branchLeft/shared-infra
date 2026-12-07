@@ -89,7 +89,12 @@ class TableTests(unittest.TestCase):
         for steps in look.CHECKS.values():
             for step in steps:
                 if isinstance(step, look.Run) and step.argv[0] == look.JOURNALCTL:
-                    self.assertLessEqual(int(step.argv[step.argv.index("-n") + 1]), 500)
+                    # Only the ssh unit's accepted logins are read wider (JournalWindowGuardTests).
+                    wide = look.JOURNAL_ACCEPTED_GREP in step.argv
+                    bound = look.JOURNAL_WIDE_MAX_LINES if wide else 500
+                    self.assertLessEqual(int(step.argv[step.argv.index("-n") + 1]), bound)
+                    if wide:
+                        self.assertEqual(step.argv[1:3], ("-u", look.SSH_UNIT))
                     self.assertNotIn("-f", step.argv)
 
     def test_the_inspect_format_never_reads_the_environment_or_a_label(self) -> None:
@@ -701,6 +706,31 @@ OWNER_LINES = (
 )
 
 
+# The two keys of the jump hosts' owner variables (public keys), and a key file built from them:
+# the CI key's line lists a planted address, the controller's lists a real target and the planted
+# address, a comment and a trailing comment hold plants, and a quoted option holds a `permitopen`.
+CI_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOXEOya/JF6dWqkYRMusenbM7/5Qzah8JNUs/qtdCCVl"
+CONTROLLER_PUBLIC_KEY = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU"
+)
+JUMP_KEY_OPTIONS = "restrict,port-forwarding"
+JUMP_KEY_FORCED = 'command="/usr/sbin/nologin"'
+
+
+def _jump_line(key: str, *targets: str, comment: str = "") -> str:
+    permits = "".join(f',permitopen="{target}"' for target in targets)
+    return f"{JUMP_KEY_OPTIONS}{permits},{JUMP_KEY_FORCED} {key} {comment}".rstrip()
+
+
+JUMP_KEY_FILE_TEXT = (
+    f"# {TENANT} {SECRET_PATH}\n"
+    + _jump_line(CI_PUBLIC_KEY, f"{IP}:22", comment=f"{LOGIN}@{IP}")
+    + "\n"
+    + _jump_line(CONTROLLER_PUBLIC_KEY, "94.130.108.53:22", f"{IP}:22", comment=BLOB)
+    + "\n"
+)
+
+
 class HostileFiles(look.Files):
     """The three file steps, answering with fixed rows; a digest and a floor are planted too."""
 
@@ -740,6 +770,7 @@ class HostileFiles(look.Files):
             "routes": ("ok", ROUTE_V4, "ok", ROUTE_V6),
             "resolver": ("ok", RESOLV_CONF),
             "owners": OWNER_LINES,
+            "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
         }
         return look.Raw(0, texts[name])
 
@@ -2249,14 +2280,15 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
             "/run/branchleft",
         ),
+        "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
         self.assertEqual(dict(look.FACT_FILES), self.EXPECTED)
-        for paths in look.FACT_FILES.values():
+        for name, paths in look.FACT_FILES.items():
             for path in paths:
                 with self.subTest(path):
-                    look.assert_fact_path(path)
+                    look.assert_fact_path(path, name)
 
     def test_the_secret_rule_and_the_digest_directories_are_not_widened(self) -> None:
         self.assertNotIn("/var/lib/branchleft", look.DIGEST_DIRECTORIES)
@@ -2310,7 +2342,7 @@ class NamedReadGuardTests(unittest.TestCase):
         with (
             mock.patch.object(look, "FACT_FILES", poisoned),
             mock.patch.object(look, "CHECKS", {"listeners": (look.Fact("resolver"),)}),
-            mock.patch.object(look, "assert_fact_path", lambda candidate: None),
+            mock.patch.object(look, "assert_fact_path", lambda candidate, name="": None),
         ):
             look.run_check("listeners", Recorder(), red)
         self.assertEqual(red.read, [path], "red: with the guard removed the file is read")
@@ -2322,6 +2354,67 @@ class NamedReadGuardTests(unittest.TestCase):
         ):
             look.run_check("listeners", Recorder(), green)
         self.assertEqual(green.read, [], "green: the file was never read")
+
+    def test_the_jump_key_file_is_the_one_exemption_from_the_secret_rule_by_name_and_path(
+        self,
+    ) -> None:
+        path = look.JUMP_KEY_FILE
+        self.assertEqual(look.FACT_PATH_EXEMPTIONS, {"jump-keys": path})
+        self.assertTrue(look.SECRET_FILE_NAME.search(path), "the rule still matches the path")
+        look.assert_fact_path(path, "jump-keys")
+        # The same path under any other name, or none, is refused.
+        for name in ("", "resolver", "owners", "tenant-ids", "jump-key", "JUMP-KEYS"):
+            with self.subTest(name), self.assertRaises(look.NotReadOnly):
+                look.assert_fact_path(path, name)
+        # Under its own name, every other path stays refused: a neighbour, a prefix, a longer name,
+        # another key file, a walk, a double slash, a trailing slash, a link-like spelling.
+        for other in (
+            "/etc/ssh/authorized_keys.d/other",
+            "/etc/ssh/authorized_keys.d/branchleft-jump2",
+            "/etc/ssh/authorized_keys.d/branchleft-jump-spool",
+            "/etc/ssh/authorized_keys.d",
+            "/etc/ssh/authorized_keys",
+            "/root/.ssh/authorized_keys",
+            "/etc/ssh/authorized_keys.d/../ssh_host_ed25519_key",
+            "/etc/ssh/authorized_keys.d//branchleft-jump",
+            "/etc/ssh/authorized_keys.d/branchleft-jump/",
+            "/etc/ssh/./authorized_keys.d/branchleft-jump",
+            "etc/ssh/authorized_keys.d/branchleft-jump",
+        ):
+            with self.subTest(other), self.assertRaises(look.NotReadOnly):
+                look.assert_fact_path(other, "jump-keys")
+
+    def test_red_then_green_the_jump_key_exemption_does_not_let_another_path_be_read(self) -> None:
+        other = "/etc/ssh/authorized_keys.d/branchleft-jump-spool"
+        poisoned = {**look.FACT_FILES, "jump-keys": (other,)}
+
+        class Files(look.Files):
+            def __init__(self) -> None:
+                self.read: list[str] = []
+
+            def fact(self, name: str) -> look.Raw:
+                self.read += list(poisoned[name])
+                return look.Raw(0, ("ok", ""))
+
+        step = {"journal-ssh-keys": (look.Fact("jump-keys"),)}
+        red = Files()
+        # Red: an exemption that is by name alone lets the table name another path in the folder.
+        with (
+            mock.patch.object(look, "FACT_FILES", poisoned),
+            mock.patch.object(look, "CHECKS", step),
+            mock.patch.object(look, "FACT_PATH_EXEMPTIONS", {"jump-keys": other}),
+        ):
+            look.run_check("journal-ssh-keys", Recorder(), red)
+        self.assertEqual(red.read, [other], "red: the exemption was widened and the file is read")
+        # Green: with the real exemption the same table is refused and nothing is read.
+        green = Files()
+        with (
+            mock.patch.object(look, "FACT_FILES", poisoned),
+            mock.patch.object(look, "CHECKS", step),
+            self.assertRaises(look.NotReadOnly),
+        ):
+            look.run_check("journal-ssh-keys", Recorder(), green)
+        self.assertEqual(green.read, [], "green: the other path was never read")
 
     def test_a_check_that_names_a_read_outside_the_list_runs_nothing(self) -> None:
         recorder = Recorder()
@@ -3311,9 +3404,29 @@ def _accepted(user: str, source: str, fingerprint: str | None, method: str = "pu
     return f"Accepted {method} for {user} from {source} port 40022 ssh2{tail}"
 
 
+class _JumpKeyFiles(look.Files):
+    """The jump key file's state word and text; nothing else is read."""
+
+    def __init__(self, state: str = "absent", text: str = "") -> None:
+        self.reply = look.Raw(0, (state, text))
+
+    def fact(self, name: str) -> look.Raw:
+        if name != "jump-keys":
+            raise AssertionError(name)
+        return self.reply
+
+
 def _ssh_keys(*messages: str, code: int = 0) -> str:
     text = _journal_text("sshd", messages)
-    return look.run_check("journal-ssh-keys", lambda argv, timeout: (code, text))
+    return look.run_check("journal-ssh-keys", lambda argv, timeout: (code, text), _JumpKeyFiles())
+
+
+def _jump_keys(text: str, state: str = "ok") -> dict[str, str]:
+    """The fields of journal-ssh-keys for a journal with no login and this jump key file."""
+    out = look.run_check(
+        "journal-ssh-keys", lambda argv, timeout: (0, ""), _JumpKeyFiles(state, text)
+    )
+    return dict(allowed_lines("journal-ssh-keys", out))
 
 
 def _ssh_key_rows(text: str) -> dict[str, dict[str, str]]:
@@ -3335,12 +3448,19 @@ class JournalSshKeysTests(unittest.TestCase):
     Never an address, and never an account name outside the list.
     """
 
-    def test_the_check_is_one_bounded_journal_read_of_the_ssh_unit(self) -> None:
-        self.assertEqual(look.CHECKS["journal-ssh-keys"], (look._journal_unit("ssh.service", 500),))
+    def test_the_check_is_one_bounded_read_of_the_ssh_units_accepted_logins_and_one_file(
+        self,
+    ) -> None:
+        self.assertEqual(
+            look.CHECKS["journal-ssh-keys"],
+            (look._journal_accepted("ssh.service", 5000), look.Fact("jump-keys")),
+        )
         argv = look.CHECKS["journal-ssh-keys"][0].argv  # type: ignore[union-attr]
         self.assertEqual(argv[0], look.JOURNALCTL)
         self.assertEqual(argv[1:4], ("-u", "ssh.service", "-n"))
-        self.assertLessEqual(int(argv[4]), look.JOURNAL_MAX_LINES)
+        self.assertEqual(int(argv[4]), look.JOURNAL_WIDE_MAX_LINES)
+        self.assertEqual(look.JOURNAL_WIDE_MAX_LINES, 5000)
+        self.assertEqual(argv[5:], ("--no-pager", "-o", "short-iso", look.JOURNAL_ACCEPTED_GREP))
         self.assertNotIn("-f", argv)
         look.validate_table()
 
@@ -3454,7 +3574,9 @@ class JournalSshKeysTests(unittest.TestCase):
 
         text = _journal_text("sshd", (_accepted(LOGIN, IP, OTHER_FP),))
         with mock.patch.dict(look.FORMATTERS, {"journal-ssh-keys": leaky}):
-            red = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, text))
+            red = look.run_check(
+                "journal-ssh-keys", lambda argv, timeout: (0, text), _JumpKeyFiles()
+            )
         for plant in (IP, LOGIN):
             self.assertNotIn(plant, red)
         self.assertIn("fields_rejected: 3", red)
@@ -3503,7 +3625,7 @@ class JournalSshKeysTests(unittest.TestCase):
             + _accepted("tenant-entry", EDGET_ADDRESS, "SHA256:" + f"{n:043d}")
             for n in range(70)
         )
-        text = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, many))
+        text = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, many), _JumpKeyFiles())
         self.assertEqual(len(_ssh_key_rows(text)), look.MAX_ITEMS)
         got = dict(allowed_lines("journal-ssh-keys", text))
         self.assertEqual(got["journal_ssh_keys_groups"], "70")
@@ -3585,7 +3707,8 @@ class JournalSshKeysTests(unittest.TestCase):
         # list of accounts cannot hold it; a login as it prints `other`.
         for account in look.KEY_ACCOUNTS:
             self.assertRegex(account, r"[a-z][a-z-]{1,31}\Z")
-        text = Path(look.__file__).read_text()
+        # The key file's own path is the one place the word appears: it is the role's file name.
+        text = Path(look.__file__).read_text().replace(look.JUMP_KEY_FILE, "")
         self.assertNotIn("branchleft-jump", text)
 
 
@@ -3939,6 +4062,295 @@ class RunStateSabotageTests(unittest.TestCase):
         self.assertIn(TENANT, red, "red: with no schema the tenant id reaches the output")
         self.assertNotIn(TENANT, green)
         self.assertIn("fields_rejected", green)
+
+
+def _journal_step(unit: str, count: int, *extra: str, selector: str = "-u") -> look.Run:
+    return look.Run(
+        (look.JOURNALCTL, selector, unit, "-n", str(count), "--no-pager", "-o", "short-iso", *extra)
+    )
+
+
+class JournalReachTests(unittest.TestCase):
+    """The first and last entry times are the earliest and the latest, in either listing order."""
+
+    @staticmethod
+    def _lists(order: Sequence[str]) -> look.Runner:
+        answer = "\n".join(order) + "\n"
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 0, answer
+
+        return runner
+
+    def test_the_times_do_not_depend_on_the_order_journalctl_lists_the_entries(self) -> None:
+        lines = _journal_text("sshd", [_accepted("root", "10.0.0.5", CI_FP) for _ in range(3)])
+        forward = lines.splitlines()
+        for order in (forward, forward[::-1]):
+            text = look.run_check("journal-ssh-keys", self._lists(order), _JumpKeyFiles())
+            got = dict(allowed_lines("journal-ssh-keys", text))
+            self.assertLess(got["journal_ssh_keys_first_entry"], got["journal_ssh_keys_last_entry"])
+        self.assertEqual(got["journal_ssh_keys_entries"], "3")
+
+
+class JournalWindowGuardTests(unittest.TestCase):
+    """The wide read is the ssh unit's accepted logins, by one filter and one bound, alone."""
+
+    GREP = look.JOURNAL_ACCEPTED_GREP
+
+    def test_the_one_wide_read_is_allowed_and_every_other_over_500_is_refused(self) -> None:
+        look.assert_read_only(_journal_step("ssh.service", 5000, self.GREP))
+        look.assert_read_only(_journal_step("ssh.service", 1, self.GREP))
+        look.assert_read_only(_journal_step("ssh.service", 500))
+        look.assert_read_only(_journal_step("docker.service", 500))
+        for step in (
+            _journal_step("ssh.service", 501),
+            _journal_step("ssh.service", 5000),
+            _journal_step("ssh.service", 5001, self.GREP),
+            _journal_step("ssh.service", 0, self.GREP),
+            _journal_step("ssh.service", 100000, self.GREP),
+            _journal_step("docker.service", 501),
+            _journal_step("docker.service", 5000, self.GREP),
+            _journal_step("branchleft-broker.service", 600, self.GREP),
+            _journal_step("branchleft-tenant-entry", 5000, self.GREP, selector="-t"),
+            _journal_step("ssh.service", 5000, self.GREP, self.GREP),
+        ):
+            with self.subTest(step.argv), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(step)
+
+    def test_no_other_filter_and_no_other_flag_is_allowed(self) -> None:
+        for flag in (
+            "--grep=.*",
+            "--grep=Accepted",
+            "--grep=Accepted \\w+ for",
+            "--grep=Accepted \\w+ for .*",
+            "-g",
+            "--grep",
+            "--since=-7d",
+            "--case-sensitive=no",
+            "--output-fields=MESSAGE",
+            "--file=/etc/shadow",
+            "-f",
+        ):
+            with self.subTest(flag), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(_journal_step("ssh.service", 5000, flag))
+            with self.subTest(flag + " with the filter"), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(_journal_step("ssh.service", 5000, self.GREP, flag))
+
+    def test_red_then_green_the_wide_window_cannot_be_used_on_another_unit(self) -> None:
+        step = _journal_step("docker.service", 5000, self.GREP)
+        poisoned = {"journal-docker": (step,)}
+        red = Recorder()
+        # Red: with the journal guard removed the oversized read of another unit starts.
+        with (
+            mock.patch.object(look, "CHECKS", poisoned),
+            mock.patch.object(look, "_assert_journalctl", lambda args: None),
+        ):
+            look.run_check("journal-docker", red)
+        self.assertEqual(red.calls, [step.argv], "red: the read starts")
+        green = Recorder()
+        with mock.patch.object(look, "CHECKS", poisoned), self.assertRaises(look.NotReadOnly):
+            look.run_check("journal-docker", green)
+        self.assertEqual(green.calls, [], "green: nothing is started")
+
+    def test_red_then_green_the_wide_window_is_bounded(self) -> None:
+        step = _journal_step("ssh.service", 5001, self.GREP)
+        poisoned = {"journal-ssh": (step,)}
+        red = Recorder()
+        with (
+            mock.patch.object(look, "CHECKS", poisoned),
+            mock.patch.object(look, "JOURNAL_WIDE_MAX_LINES", 10**6),
+        ):
+            look.run_check("journal-ssh", red)
+        self.assertEqual(red.calls, [step.argv], "red: with the bound lifted the read starts")
+        green = Recorder()
+        with mock.patch.object(look, "CHECKS", poisoned), self.assertRaises(look.NotReadOnly):
+            look.run_check("journal-ssh", green)
+        self.assertEqual(green.calls, [], "green: nothing is started")
+
+
+class JumpKeyReadTests(unittest.TestCase):
+    """The controller's line of the jump key file: its fingerprint and the labels of its targets."""
+
+    EDGE1_LINE = _jump_line(CONTROLLER_PUBLIC_KEY, "94.130.108.53:22")
+    EDGET_LINE = _jump_line(CONTROLLER_PUBLIC_KEY, "10.20.1.201:22", "10.20.1.200:22")
+
+    def test_the_path_and_the_targets_are_held_equal_to_the_repository(self) -> None:
+        roles = yaml.safe_load((ROOT / "ansible/roles/ci_jump/vars/main.yml").read_text())
+        self.assertEqual(look.JUMP_KEY_FILE, roles["ci_jump_key_file"])
+        self.assertEqual(look.FACT_FILES["jump-keys"], (roles["ci_jump_key_file"],))
+        port = f":{roles['ci_jump_port']}"
+        names = {"10.20.1.201": "appt1", "10.20.1.200": "dbt1", "94.130.108.53": "edget"}
+        edge1 = yaml.safe_load((ROOT / "ansible/owner_vars/edge1.yml").read_text())
+        edget = yaml.safe_load((ROOT / "ansible/owner_vars/edget.yml").read_text())
+        listed = []
+        for doc in (edge1, edget):
+            (entry,) = (entry for entry in doc["ci_jump_keys"] if "destinations" in entry)
+            self.assertEqual(entry["key"], CONTROLLER_PUBLIC_KEY)
+            listed += [f"{address}{port}" for address in entry["destinations"]]
+        self.assertEqual(
+            dict(look.PERMITOPEN_TARGETS),
+            {target: names[target.removesuffix(port)] + port for target in listed},
+        )
+
+    def test_edge1s_controller_line_prints_edget_alone(self) -> None:
+        got = _jump_keys(f"{_jump_line(CI_PUBLIC_KEY, '8.8.8.8:22')}\n{self.EDGE1_LINE}\n")
+        self.assertEqual(
+            got,
+            {
+                "journal_ssh_keys_entries": "0",
+                "journal_ssh_keys_entries_error": "0",
+                "journal_ssh_keys_entries_timeout": "0",
+                "journal_ssh_keys_entries_denied": "0",
+                "journal_ssh_keys_first_entry": "none",
+                "journal_ssh_keys_last_entry": "none",
+                "journal_ssh_keys_accepted": "0",
+                "journal_ssh_keys_accepted_with_key": "0",
+                "journal_ssh_keys_accepted_without_key": "0",
+                "journal_ssh_keys_groups": "0",
+                "jump_keys_state": "ok",
+                "jump_controller_key_lines": "1",
+                "jump_controller_key_fingerprint": CONTROLLER_FP,
+                "jump_controller_key_permitopen_count": "1",
+                "jump_controller_key_permitopen_1": "edget:22",
+            },
+        )
+
+    def test_edgets_controller_line_prints_the_two_tenants_hosts(self) -> None:
+        got = _jump_keys(f"{_jump_line(CI_PUBLIC_KEY, '10.20.1.210:22')}\n{self.EDGET_LINE}\n")
+        self.assertEqual(got["jump_controller_key_permitopen_count"], "2")
+        self.assertEqual(got["jump_controller_key_permitopen_1"], "appt1:22")
+        self.assertEqual(got["jump_controller_key_permitopen_2"], "dbt1:22")
+        self.assertNotIn("jump_controller_key_permitopen_3", got)
+
+    def test_a_target_outside_the_table_prints_other_and_never_itself(self) -> None:
+        for target in (f"{IP}:22", "94.130.108.53:2222", "94.130.108.53", "[::1]:22", "edge-t:22"):
+            with self.subTest(target):
+                text = look.run_check(
+                    "journal-ssh-keys",
+                    lambda argv, timeout: (0, ""),
+                    _JumpKeyFiles("ok", _jump_line(CONTROLLER_PUBLIC_KEY, target) + "\n"),
+                )
+                self.assertNotIn(target, text)
+                self.assertIn("jump_controller_key_permitopen_1: other\n", text)
+                self.assertNotIn("fields_rejected", text)
+
+    def test_the_ci_keys_targets_and_every_other_line_are_never_printed(self) -> None:
+        files = _JumpKeyFiles("ok", JUMP_KEY_FILE_TEXT)
+        text = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, ""), files)
+        for plant in (*PLANTS, "94.130.108.53", "AAAAC3", "ssh-ed25519", "restrict", "nologin"):
+            self.assertNotIn(plant, text)
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["jump_controller_key_lines"], "1")
+        self.assertEqual(got["jump_controller_key_permitopen_count"], "2")
+        self.assertEqual(got["jump_controller_key_permitopen_1"], "edget:22")
+        self.assertEqual(got["jump_controller_key_permitopen_2"], "other")
+
+    def test_a_permitopen_inside_another_options_quotes_is_not_a_target(self) -> None:
+        line = (
+            'restrict,command="echo permitopen=\\"10.20.1.200:22\\" and, more",'
+            f'permitopen="94.130.108.53:22" {CONTROLLER_PUBLIC_KEY}'
+        )
+        got = _jump_keys(line)
+        self.assertEqual(got["jump_controller_key_permitopen_count"], "1")
+        self.assertEqual(got["jump_controller_key_permitopen_1"], "edget:22")
+
+    def test_option_names_are_case_insensitive_and_a_bare_line_has_no_target(self) -> None:
+        got = _jump_keys(f'PermitOpen="10.20.1.201:22",restrict {CONTROLLER_PUBLIC_KEY} x\n')
+        self.assertEqual(got["jump_controller_key_permitopen_1"], "appt1:22")
+        bare = _jump_keys(f"{CONTROLLER_PUBLIC_KEY} x\n")
+        self.assertEqual(bare["jump_controller_key_lines"], "1")
+        self.assertEqual(bare["jump_controller_key_permitopen_count"], "0")
+        self.assertNotIn("jump_controller_key_permitopen_1", bare)
+
+    def test_a_file_without_the_controllers_key_says_none_and_prints_no_fingerprint(self) -> None:
+        for text in ("", "\n# only a comment\n", _jump_line(CI_PUBLIC_KEY, "94.130.108.53:22")):
+            with self.subTest(text):
+                got = _jump_keys(text)
+                self.assertEqual(got["jump_keys_state"], "ok")
+                self.assertEqual(got["jump_controller_key_lines"], "0")
+                self.assertEqual(got["jump_controller_key_permitopen_count"], "0")
+                self.assertNotIn("jump_controller_key_fingerprint", got)
+
+    def test_two_controller_lines_are_counted_and_their_targets_listed_together(self) -> None:
+        got = _jump_keys(f"{self.EDGE1_LINE}\n{self.EDGE1_LINE}\n")
+        self.assertEqual(got["jump_controller_key_lines"], "2")
+        self.assertEqual(got["jump_controller_key_permitopen_count"], "2")
+
+    def test_a_state_other_than_ok_prints_the_state_alone(self) -> None:
+        for state in ("absent", "unreadable", "not-regular", "too-large"):
+            with self.subTest(state):
+                got = _jump_keys(self.EDGE1_LINE, state)
+                self.assertEqual(got["jump_keys_state"], state)
+                self.assertNotIn("jump_controller_key_lines", got)
+
+    def test_a_malformed_line_is_skipped_without_an_error(self) -> None:
+        text = "\n".join(
+            (
+                "ssh-ed25519 not*base64",
+                "ssh-ed25519",
+                'restrict,permitopen="unterminated ssh-ed25519 AAAA',
+                "\x00 \\ \" ' {{",
+                "ssh-ed25519 " + "A" * 5000,
+                self.EDGE1_LINE,
+            )
+        )
+        got = _jump_keys(text)
+        self.assertNotIn("check_format_error", got)
+        self.assertEqual(got["jump_controller_key_lines"], "1")
+
+    def test_the_fingerprint_field_accepts_the_controllers_alone_and_a_label_only_its_words(
+        self,
+    ) -> None:
+        schema = look.SCHEMAS["journal-ssh-keys"]
+        self.assertTrue(look.field_ok(schema, "jump_controller_key_fingerprint", CONTROLLER_FP))
+        self.assertFalse(look.field_ok(schema, "jump_controller_key_fingerprint", CI_FP))
+        self.assertFalse(look.field_ok(schema, "jump_controller_key_fingerprint", OTHER_FP))
+        for value in ("edget:22", "appt1:22", "dbt1:22", "other"):
+            self.assertTrue(look.field_ok(schema, "jump_controller_key_permitopen_1", value))
+        for value in ("94.130.108.53:22", "10.20.1.201:22", IP, "edget:23", "edget", ""):
+            self.assertFalse(look.field_ok(schema, "jump_controller_key_permitopen_1", value))
+
+    def test_red_then_green_a_target_label_that_is_an_address_is_stopped_by_the_schema(
+        self,
+    ) -> None:
+        line = _jump_line(CONTROLLER_PUBLIC_KEY, f"{IP}:22") + "\n"
+        files = _JumpKeyFiles("ok", line)
+
+        def run() -> str:
+            return look.run_check("journal-ssh-keys", lambda argv, timeout: (0, ""), files)
+
+        # Red: a table that labels the planted address with itself is stopped by the schema, which
+        # refuses the field and counts it.
+        with mock.patch.object(look, "PERMITOPEN_TARGETS", {f"{IP}:22": f"{IP}:22"}):
+            second = run()
+        self.assertNotIn(IP, second)
+        self.assertIn("fields_rejected", second)
+        # Red: with the schema widened too, the address is printed. That is what the schema stops.
+        widened = {
+            **look.SCHEMAS["journal-ssh-keys"],
+            "jump_controller_key_permitopen_#": re.compile(re.escape(f"{IP}:22")),
+        }
+        with (
+            mock.patch.object(look, "PERMITOPEN_TARGETS", {f"{IP}:22": f"{IP}:22"}),
+            mock.patch.dict(look.SCHEMAS, {"journal-ssh-keys": widened}),
+        ):
+            red = run()
+        self.assertIn(f"jump_controller_key_permitopen_1: {IP}:22\n", red)
+        # Green: the real table says `other`.
+        green = run()
+        self.assertIn("jump_controller_key_permitopen_1: other\n", green)
+        self.assertNotIn(IP, green)
+        self.assertNotIn("fields_rejected", green)
+
+    def test_red_then_green_only_the_controllers_line_is_read(self) -> None:
+        ci_only = _jump_line(CI_PUBLIC_KEY, "94.130.108.53:22") + "\n"
+        self.assertEqual(_jump_keys(ci_only)["jump_controller_key_permitopen_count"], "0")
+        # Red: a formatter that does not select by fingerprint reads the CI key's line too.
+        with mock.patch.object(look, "CONTROLLER_FINGERPRINT", CI_FP):
+            red = _jump_keys(ci_only)
+        self.assertEqual(red["jump_controller_key_permitopen_count"], "1")
+        # Green: the real fingerprint does not match the CI key.
+        self.assertNotIn("jump_controller_key_fingerprint", _jump_keys(ci_only))
 
 
 if __name__ == "__main__":

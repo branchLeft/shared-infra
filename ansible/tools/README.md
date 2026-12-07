@@ -452,6 +452,13 @@ or has any component named like a secret (`SECRET_FILE_NAME`). The guard is not 
 added by naming its exact path in `FACT_FILES`, and `test_host_look.py` pins the whole table. The text
 of a file read this way is parsed in memory and never printed, and a link is not read (the resolver
 file is the one exception: it is a link to the resolver's stub on most hosts, and is read only).
+The one exemption from the secret rule is the read `jump-keys`, whose one file is the jump hosts' key
+file, `/etc/ssh/authorized_keys.d/branchleft-jump` (`JUMP_KEY_FILE`, the ci_jump role's
+`ci_jump_key_file`): its directory is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The
+exemption (`FACT_PATH_EXEMPTIONS`) is by the read's name and that whole path together; the same path
+under another name, and any other path under this name, are still refused, and the path must still be
+clean. `NamedReadGuardTests` pins both, and holds a red-then-green test that a widened exemption would
+read another file in that directory.
 
 Which check shows which field, with no new check name (the workflow's menu is unchanged):
 
@@ -477,7 +484,13 @@ else that `sshd -T` prints (a key path, a user, an address, a banner) is printed
 either command is printed only when it is not 0.
 
 **`journal-ssh-keys`** is a check of its own (it is in the workflow's menu). It is one
-`journalctl -u ssh.service -n 500` (the most a look may read), and it prints, for each distinct
+`journalctl -u ssh.service -n 5000 --no-pager -o short-iso --grep='Accepted \w+ for '`: the last 5000
+accepted logins, not the last 5000 lines, so the failed attempts a public host collects do not crowd
+a key that logs in rarely out of the window (the first and last entry times say how far back it
+reaches). That is the one journal read wider than 500 lines, and it is allowed by exact match:
+`_assert_journalctl` lets `JOURNAL_ACCEPTED_GREP` (no other `--grep`, and not twice) only for `-u
+ssh.service`, only up to `JOURNAL_WIDE_MAX_LINES`; every other journal read stays at 500
+(`JournalWindowGuardTests`, with a red-then-green test for the unit and the bound). It prints, for each distinct
 accepted key, source and account, one row `ssh_key_N_*`: `fingerprint` (the SHA256 fingerprint of
 the key's public half, 43 characters and no more; for a certificate login, the certificate's own),
 `label` (`controller` or `ci` when the fingerprint is in the closed table `KEY_LABELS`, else
@@ -491,8 +504,27 @@ A line counts only when `Accepted` starts sshd's message (a refused user named `
 make a login), and an IPv4-mapped IPv6 source is read as its IPv4 address. No address, no port and no account name outside the list is printed; a test holds each table equal
 to the repository's own copy (the second hop's owner variables and the roles' account names). The
 jump account's name is held out of this public repository, so a login as it prints `other`.
-Only a host this look can reach shows its own sshd: app-t1 and db-t1 show the controller's key
-arriving from `edget`; edge1 and edge-t are not look hosts, so their acceptance is not shown.
+Each host shows its own sshd: app-t1 and db-t1 show the controller's key arriving from `edget`, and
+edge1 and edge-t show it accepted by the jump account (printed as `other`, as its name is held out).
+
+The same check reads the jump hosts' key file (the named read `jump-keys`) and prints the
+controller's line of it, and nothing else of the file: `jump_keys_state` (`ok`, `absent`,
+`unreadable`, `not-regular` or `too-large`; every host but edge1 and edge-t has no such file, so
+prints `absent`), `jump_controller_key_lines` (how many lines of the file hold the controller's
+key, found by the SHA256 fingerprint of each line's key, computed here; the other keys' lines are
+never looked at beyond that), `jump_controller_key_fingerprint` (only when a line was found, and
+only ever `CONTROLLER_FINGERPRINT`: the schema accepts no other), `jump_controller_key_permitopen_count`
+and `jump_controller_key_permitopen_N`: each `permitopen` option of those lines, as a label from the
+closed table `PERMITOPEN_TARGETS` (`edget:22`, `appt1:22`, `dbt1:22`), else `other`; an address, a
+port outside the table or a name is never printed. Options are read as sshd reads them: a
+`permitopen` inside another option's quoted value is not a target. The expectation: on edge1 the
+controller's line has one target, `edget:22`; on edge-t, two, `appt1:22` and `dbt1:22`; any `other`,
+or a count that differs, is the controller's key reaching more than the design says. A test holds the
+table, the file path and each host's expected destinations equal to the role's variables and the two
+jump hosts' owner variables. This is the file's `permitopen` set, not what sshd effectively allows
+(a `Match` block or another file could still narrow or widen it); `ssh-effective` and the role's own
+read-back cover the rest. The first and last entry times are the earliest and the latest of the
+window, whichever order `journalctl` lists them in (`JournalReachTests`).
 
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
@@ -513,7 +545,8 @@ verb in the app host's journal.
 Not shown by any field, by design: a tenant's active theme (it is a row in the tenant's database, which
 no read-only look opens), the report of the demo host's secret-holder scan (the scan runs inside a
 gated apply and keeps no report file; the look cannot rerun it, because it reads file content for
-secrets), the permit list of an entry host's key on the edge (the edge is not a look host), the demo
+secrets), the permit list of every key but the controller's on the edge (only the controller's line of
+the jump key file is read, by `journal-ssh-keys`), the demo
 gate and the edge's unit (neither has a unit name in the delivered code yet), the export directory of
 a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or killed process's behaviour.
 

@@ -20,6 +20,8 @@ error text. See `ansible/tools/README.md`, "What it prints".
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import http.client
 import ipaddress
@@ -355,6 +357,9 @@ SECRET_FILE_NAME: Final = re.compile(
     r"secret|passw|token|credential|private|\.env\Z|\.pem\Z|\.key\Z|\Aid_|authorized_keys",
     re.IGNORECASE,
 )
+# The jump hosts' key file, one exact path. Its lines are public keys, but their options are the
+# estate's forwarding rules, so it is never read whole: see `FACT_FILES["jump-keys"]`.
+JUMP_KEY_FILE: Final = "/etc/ssh/authorized_keys.d/branchleft-jump"
 # Directories whose entries may be counted (the count, kinds, modes and owners; never a name or any
 # content). Never `break-glass`, which is not here and which a listing of the top level shows only
 # as a count.
@@ -409,7 +414,16 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
         "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
         "/run/branchleft",
     ),
+    # The jump hosts' one key file (the ci_jump role's `ci_jump_key_file`): public key lines with
+    # their forwarding options. Read for the controller's line alone, by key fingerprint, and only
+    # its fingerprint and the closed labels of its `permitopen` targets are printed.
+    "jump-keys": (JUMP_KEY_FILE,),
 }
+# The one named read that may hold a path the secret rule would refuse, and that exact path. The
+# directory of the file is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The rule
+# is not widened: a read is exempt only under this name and only for this whole path, and a test
+# pins both.
+FACT_PATH_EXEMPTIONS: Final[Mapping[str, str]] = {"jump-keys": JUMP_KEY_FILE}
 FOLLOWED_FACTS: Final[frozenset[str]] = frozenset({"resolver"})
 
 # The only `docker inspect --format` texts. None reads `.Config.Env`, a label, a container name or
@@ -589,8 +603,28 @@ IMAGE_LS_ARGV: Final = (DOCKER, "image", "ls", "--digests", "--no-trunc", "--for
 DOCKER_VERSION_ARGV: Final = (DOCKER, "version", "--format", VERSION_FORMAT)
 
 
+JOURNAL_MAX_LINES: Final = 500
+# The one wider read: the ssh unit's accepted logins alone. The filter is the exact word below (no
+# other `--grep` is allowed) and the bound holds only for that unit with that filter; every other
+# journal read stays at JOURNAL_MAX_LINES.
+SSH_UNIT: Final = "ssh.service"
+JOURNAL_WIDE_MAX_LINES: Final = 5000
+JOURNAL_ACCEPTED_GREP: Final = "--grep=Accepted \\w+ for "
+
+
 def _journal_unit(unit: str, lines: int) -> Run:
     return Run((JOURNALCTL, "-u", unit, "-n", str(lines), "--no-pager", "-o", "short-iso"))
+
+
+def _journal_accepted(unit: str, lines: int) -> Run:
+    """The last `lines` accepted logins of the unit: the same read with one filter, so the window
+    holds only logins and reaches back past the failed attempts a public host collects."""
+    return Run(
+        (
+            JOURNALCTL, "-u", unit, "-n", str(lines), "--no-pager", "-o", "short-iso",
+            JOURNAL_ACCEPTED_GREP,
+        )
+    )  # fmt: skip
 
 
 def _journal_ident(ident: str, lines: int) -> Run:
@@ -657,7 +691,13 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The accepted logins of the ssh unit, by key: which key (its fingerprint and a label from a
     # closed table), from what source (a label or a kind of address), for which account (a closed
     # list, else `other`). No address, and no account name outside the list, is printed.
-    "journal-ssh-keys": (_journal_unit("ssh.service", 500),),
+    # The window is the last JOURNAL_WIDE_MAX_LINES accepted logins, not the last lines of the
+    # journal, so a key that logs in rarely, or on a host that failed attempts crowd, is still in
+    # it. The key file read is for the controller's key alone (`fmt_journal_ssh_keys`).
+    "journal-ssh-keys": (
+        _journal_accepted(SSH_UNIT, JOURNAL_WIDE_MAX_LINES),
+        Fact("jump-keys"),
+    ),
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
@@ -707,7 +747,6 @@ _SYSTEMCTL_FLAGS: Final[frozenset[str]] = frozenset(
     }
 )
 _JOURNAL_FLAGS: Final[frozenset[str]] = frozenset({"--no-pager", "-o", "short-iso"})
-JOURNAL_MAX_LINES: Final = 500
 
 
 class NotReadOnly(Exception):  # noqa: N818 (a refusal, named for what it says)
@@ -752,7 +791,7 @@ def assert_read_only(step: Step) -> None:
         if step.name not in FACT_FILES:
             raise NotReadOnly("fact-not-on-the-list")
         for path in FACT_FILES[step.name]:
-            assert_fact_path(path)
+            assert_fact_path(path, step.name)
     elif isinstance(step, NamedContainers):
         if step.format not in CONFIG_IMAGE_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -834,10 +873,15 @@ def _assert_journalctl(args: Sequence[str]) -> None:
         raise NotReadOnly("unit-not-on-the-list")
     if selector == "-t" and (not IDENT_NAME.fullmatch(name) or name not in IDENTS):
         raise NotReadOnly("identifier-not-on-the-list")
-    if not count.isdigit() or not 1 <= int(count) <= JOURNAL_MAX_LINES:
-        raise NotReadOnly("the-line-count-is-a-number-from-1-to-500")
-    for word in args[4:]:
-        if word not in _JOURNAL_FLAGS:
+    rest = args[4:]
+    wide = JOURNAL_ACCEPTED_GREP in rest
+    if wide and (rest.count(JOURNAL_ACCEPTED_GREP) != 1 or (selector, name) != ("-u", SSH_UNIT)):
+        raise NotReadOnly("the-accepted-logins-window-is-the-ssh-unit-alone")
+    limit = JOURNAL_WIDE_MAX_LINES if wide else JOURNAL_MAX_LINES
+    if not count.isdigit() or not 1 <= int(count) <= limit:
+        raise NotReadOnly("the-line-count-is-a-number-within-its-bound")
+    for word in rest:
+        if word not in _JOURNAL_FLAGS and word != JOURNAL_ACCEPTED_GREP:
             raise NotReadOnly("journalctl-flag-not-allowed")
 
 
@@ -854,16 +898,21 @@ def assert_digest_path(path: str) -> None:
         raise NotReadOnly("digest-path-named-like-a-secret")
 
 
-def assert_fact_path(path: str) -> None:
+def assert_fact_path(path: str, name: str = "") -> None:
     """Refuse a named read's path that is not a clean absolute path or is named like a secret.
+
+    The one exemption from the secret rule is the named read and the exact path of
+    `FACT_PATH_EXEMPTIONS`; the path must still be clean.
 
     Raises:
         NotReadOnly: for a relative path, an empty, `.` or `..` component, a trailing slash, or any
-            component that `SECRET_FILE_NAME` matches.
+            component that `SECRET_FILE_NAME` matches (the exempted read's own path apart).
     """
     parts = path.split("/")
     if parts[0] != "" or len(parts) < 2 or any(part in ("", ".", "..") for part in parts[1:]):
         raise NotReadOnly("fact-path-is-not-a-clean-absolute-path")
+    if FACT_PATH_EXEMPTIONS.get(name) == path:
+        return
     if any(SECRET_FILE_NAME.search(part) for part in parts[1:]):
         raise NotReadOnly("fact-path-named-like-a-secret")
 
@@ -1077,8 +1126,9 @@ _KEX_LIST: Final = re.compile(f"{_KEX_ONE}(?:,{_KEX_ONE}){{0,31}}")
 # rotated key or a moved host makes that test fail, and the look never says `other` by surprise.
 # A key is named by the SHA256 fingerprint of its public half; a fingerprint outside the table is
 # printed as it is (a hash of a public key) under the label `other`.
+CONTROLLER_FINGERPRINT: Final = "SHA256:Lm48k5iloLSnPjuaSFRxmNr/fmHTi59fVmWQ1sqlVoI"
 KEY_LABELS: Final[Mapping[str, str]] = {
-    "SHA256:Lm48k5iloLSnPjuaSFRxmNr/fmHTi59fVmWQ1sqlVoI": "controller",
+    CONTROLLER_FINGERPRINT: "controller",
     "SHA256:MDIsZuEy3wpzqeeRSwksfA82kcNUyryjj0S6AjGr4gQ": "ci",
 }
 KEY_LABEL_WORDS: Final[tuple[str, ...]] = ("controller", "ci", OTHER)
@@ -1105,6 +1155,18 @@ KEY_ACCOUNTS: Final[tuple[str, ...]] = (
     "root",
 )
 _FINGERPRINT: Final = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
+# The destinations the controller's line in the jump key file may permit, each printed as the name
+# of its host and port. A destination outside the table is printed as `other`, never as it is. A
+# test holds the table equal to the two jump hosts' owner variables.
+PERMITOPEN_TARGETS: Final[Mapping[str, str]] = {
+    "94.130.108.53:22": "edget:22",
+    "10.20.1.201:22": "appt1:22",
+    "10.20.1.200:22": "dbt1:22",
+}
+PERMITOPEN_WORDS: Final[tuple[str, ...]] = (*PERMITOPEN_TARGETS.values(), OTHER)
+JUMP_KEY_STATES: Final[tuple[str, ...]] = (
+    "ok", "absent", "unreadable", "not-regular", "too-large",
+)  # fmt: skip
 # The three paths the demo edge refuses for every slot, as the site renderer writes them.
 FEDERATION_PATHS: Final = (
     "/.ghost/activitypub*",
@@ -1478,6 +1540,11 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "ssh_key_#_source": _enum(*KEY_SOURCE_WORDS),
             "ssh_key_#_user": _enum(*KEY_ACCOUNTS, OTHER),
             "ssh_key_#_count": _INT,
+            "jump_keys_state": _enum(*JUMP_KEY_STATES),
+            "jump_controller_key_lines": _INT,
+            "jump_controller_key_fingerprint": re.compile(re.escape(CONTROLLER_FINGERPRINT)),
+            "jump_controller_key_permitopen_count": _INT,
+            "jump_controller_key_permitopen_#": _enum(*PERMITOPEN_WORDS),
         },
     ),
     "journal-broker": _schema(_journal_schema("journal_broker")),
@@ -2071,8 +2138,14 @@ def _journal(out: Out, prefix: str, raw: Raw, *, ssh: bool = False) -> None:
         ("denied", _DENIED_CLASS),
     ):
         out.put(f"{prefix}_entries_{name}", sum(1 for _, text in entries if pattern.search(text)))
-    first = entries[0][0].strftime("%Y-%m-%dT%H:%M:%SZ") if entries else "none"
-    last = entries[-1][0].strftime("%Y-%m-%dT%H:%M:%SZ") if entries else "none"
+    # The earliest and latest times, whichever order journalctl lists them in (with `--grep` and
+    # `-n` it may list the newest first).
+    first = (
+        min(moment for moment, _ in entries).strftime("%Y-%m-%dT%H:%M:%SZ") if entries else "none"
+    )
+    last = (
+        max(moment for moment, _ in entries).strftime("%Y-%m-%dT%H:%M:%SZ") if entries else "none"
+    )
     out.put(f"{prefix}_first_entry", first)
     out.put(f"{prefix}_last_entry", last)
     if ssh:
@@ -2530,6 +2603,79 @@ def _key_source(text: str) -> str:
     return KEY_SOURCES.get(str(address)) or _address_kind(str(address))
 
 
+_KEY_TYPE: Final = re.compile(r"(?:ssh-|ecdsa-sha2-|sk-)[a-z0-9@.-]{1,60}\Z")
+
+
+def _split_outside_quotes(text: str, separators: str) -> list[str]:
+    """Split on any separator character that is not inside double quotes (a backslash inside
+    quotes escapes the next character, as in sshd's key options). Empty parts are dropped."""
+    parts: list[str] = []
+    current: list[str] = []
+    quoted = escaped = False
+    for char in text:
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char in separators and not quoted:
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current))
+    return [part for part in parts if part]
+
+
+def _key_line(line: str) -> tuple[str, list[str]] | None:
+    """The fingerprint and the `permitopen` destinations of one authorized-keys line, or None.
+
+    The options come first (one word, as they hold no space outside quotes), then the key type and
+    the key. A destination is read only from an option of that name, never from inside another
+    option's quoted value. Comments and blank lines, and a line that is no key line, give None.
+    """
+    words = _split_outside_quotes(line, " \t")
+    for index in (0, 1):
+        if len(words) <= index + 1 or not _KEY_TYPE.fullmatch(words[index]):
+            continue
+        try:
+            blob = base64.b64decode(words[index + 1], validate=True)
+        except (binascii.Error, ValueError):
+            return None
+        digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+        options = _split_outside_quotes(words[0], ",") if index == 1 else []
+        targets = []
+        for option in options:
+            name, _, value = option.partition("=")
+            if name.lower() == "permitopen" and len(value) >= 2 and value[0] == value[-1] == '"':
+                targets.append(value[1:-1])
+        return f"SHA256:{digest}", targets
+    return None
+
+
+def _jump_key_rows(out: Out, raw: Raw) -> None:
+    """The controller's line in the jump key file: its fingerprint, and each `permitopen`
+    destination as a label from `PERMITOPEN_TARGETS` (else `other`). Nothing else of the file."""
+    state, text = (raw.lines + ("unreadable", ""))[:2]
+    out.put("jump_keys_state", state)
+    if state != "ok":
+        return
+    lines = 0
+    labels: list[str] = []
+    for line in text.splitlines():
+        parsed = _key_line(line)
+        if parsed is not None and parsed[0] == CONTROLLER_FINGERPRINT:
+            lines += 1
+            labels += [PERMITOPEN_TARGETS.get(target, OTHER) for target in parsed[1]]
+    out.put("jump_controller_key_lines", lines)
+    if lines:
+        out.put("jump_controller_key_fingerprint", CONTROLLER_FINGERPRINT)
+    out.put("jump_controller_key_permitopen_count", len(labels))
+    for index, label in enumerate(islice(sorted(labels), MAX_ITEMS), start=1):
+        out.put(f"jump_controller_key_permitopen_{index}", label)
+
+
 def fmt_journal_ssh_keys(out: Out, results: Sequence[Raw]) -> None:
     """The accepted logins of the ssh unit, one row per distinct key, source and account.
 
@@ -2537,8 +2683,10 @@ def fmt_journal_ssh_keys(out: Out, results: Sequence[Raw]) -> None:
     its label from `KEY_SOURCES` or else the kind of its address, the account when it is in
     `KEY_ACCOUNTS` (else `other`), and how many logins it was. No address and no account name
     outside the list is printed. A login without a key (a password) is counted, with no row.
+    Then, from the jump key file, the controller's line alone (`_jump_key_rows`).
     """
-    (raw,) = results
+    raw, keys = results
+    _jump_key_rows(out, keys)
     _journal(out, "journal_ssh_keys", raw)
     entries = _journal_entries(raw)
     accepted = [match for _, text in entries if (match := _SSH_KEY_LOGIN.search(text))]
