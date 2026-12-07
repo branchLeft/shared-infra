@@ -1886,6 +1886,91 @@ class DeployHealthSignalTests(unittest.TestCase):
         self.assertEqual(run.calls, [])
 
 
+class NextcloudRefusalTests(unittest.TestCase):
+    """A deploy that names Nextcloud's project or volumes is refused before anything starts."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.config_dir = os.path.join(self.directory.name, "etc")
+        self.stack_dir = os.path.join(self.directory.name, "opt")
+        os.makedirs(self.config_dir)
+        os.makedirs(os.path.join(self.stack_dir, "edge"))
+        self.compose = os.path.join(self.stack_dir, "edge", "compose.yml")
+
+    def write_compose(self, text):
+        with open(self.compose, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def deploy(self, stack, run):
+        return bd.deploy(
+            stack,
+            VALID_IMAGE,
+            config_dir=self.config_dir,
+            stack_dir=self.stack_dir,
+            run=run,
+        )
+
+    def assert_refused_before_anything_starts(self, stack, run):
+        with self.assertRaises(bd.DeployError) as caught:
+            self.deploy(stack, run)
+        self.assertIn("Nextcloud", str(caught.exception))
+        self.assertEqual(run.calls, [])
+        self.assertFalse(os.path.exists(bd.image_env_path(stack, self.config_dir)))
+        return str(caught.exception)
+
+    def test_a_deploy_naming_the_nextcloud_project_is_refused_before_anything_starts(self):
+        run = FakeRun([])
+        message = self.assert_refused_before_anything_starts("nextcloud1", run)
+        self.assertIn("compose project", message)
+
+    def test_a_compose_file_naming_a_nextcloud_volume_or_project_is_refused(self):
+        texts = {
+            "bare volume": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
+            "      - nextcloud-app:/var/www/html\n",
+            "project-prefixed volume": "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
+            "      - nextcloud1_nextcloud-db:/var/lib/postgresql/data\n",
+            "volume declared at top level": "services:\n  app:\n    image: ${IMAGE}\n"
+            "volumes:\n  data:\n    name: nextcloud-db\n",
+            "project name": "name: nextcloud1\nservices:\n  app:\n    image: ${IMAGE}\n",
+            "named only in a comment": "# nextcloud-app\nservices:\n  app:\n    image: ${IMAGE}\n",
+        }
+        for label, text in texts.items():
+            with self.subTest(label):
+                self.write_compose(text)
+                run = FakeRun([])
+                self.assert_refused_before_anything_starts("edge", run)
+
+    def test_a_compose_file_that_cannot_be_read_is_refused(self):
+        # A directory where the file should be: open() fails, so the check must refuse.
+        os.makedirs(self.compose)
+        run = FakeRun([])
+        with self.assertRaises(bd.DeployError) as caught:
+            self.deploy("edge", run)
+        self.assertIn("could not read", str(caught.exception))
+        self.assertEqual(run.calls, [])
+
+    def test_names_that_only_look_like_nextcloud_are_not_refused(self):
+        self.write_compose(
+            "services:\n  app:\n    image: ${IMAGE}\n    volumes:\n"
+            "      - nextcloud-appliance:/data\n      - my_nextcloud1-cache:/cache\n"
+            "      - nextcloud1-backup:/backup\n"
+        )
+        bd.refuse_nextcloud_target("edge", self.compose)
+
+    def test_an_absent_compose_file_is_left_to_the_existing_refusal(self):
+        missing = os.path.join(self.stack_dir, "missing", "compose.yml")
+        bd.refuse_nextcloud_target("missing", missing)
+
+    def test_the_nextcloud_names_match_the_committed_nextcloud_compose(self):
+        # hetzner/provision/ -> hetzner/nextcloud1/stack/compose.yml
+        path = pathlib.Path(__file__).resolve().parents[1] / "nextcloud1" / "stack" / "compose.yml"
+        with open(path, encoding="utf-8") as handle:
+            committed = yaml.safe_load(handle)
+        self.assertEqual(bd.NEXTCLOUD_PROJECTS, frozenset({committed["name"]}))
+        self.assertEqual(bd.NEXTCLOUD_VOLUMES, frozenset(committed["volumes"]))
+
+
 # The real renderer, taken before setUpModule replaces it for the deploy() tests.
 REAL_RENDER = bd.render_compose
 

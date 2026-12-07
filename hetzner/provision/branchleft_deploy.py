@@ -1042,6 +1042,52 @@ def restart_diagnosis(
     return text
 
 
+# Nextcloud shares ops1 and is not a deploy target. These are its compose project
+# and volume names as hetzner/nextcloud1/stack/compose.yml declares them, and
+# test_branchleft_deploy.py holds them to that file. Docker prefixes a named
+# volume with its project, so both forms are refused.
+NEXTCLOUD_PROJECTS = frozenset({"nextcloud1"})
+NEXTCLOUD_VOLUMES = frozenset({"nextcloud-app", "nextcloud-db"})
+NEXTCLOUD_NAMES = NEXTCLOUD_PROJECTS | NEXTCLOUD_VOLUMES | frozenset(
+    f"{project}_{volume}" for project in NEXTCLOUD_PROJECTS for volume in NEXTCLOUD_VOLUMES
+)
+NEXTCLOUD_NAME = re.compile(
+    r"(?<![\w.-])(?:"
+    + "|".join(re.escape(name) for name in sorted(NEXTCLOUD_NAMES, key=len, reverse=True))
+    + r")(?![\w.-])"
+)
+
+
+def refuse_nextcloud_target(stack: str, compose_file: str) -> None:
+    """Refuse a deploy that names Nextcloud's project or volumes, before anything starts.
+
+    Fails closed: a compose file that exists but cannot be read is refused. The raw
+    text is searched, comments included, so nothing is read past a '#'. An absent
+    file is left to deploy()'s own no-compose-file refusal, which starts nothing either.
+    """
+    if stack in NEXTCLOUD_PROJECTS:
+        raise DeployError(
+            f"stack {stack!r} is Nextcloud's compose project; "
+            "Nextcloud is not a deploy target, refusing to deploy"
+        )
+    try:
+        with open(compose_file, encoding="utf-8") as handle:
+            text = handle.read()
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeDecodeError) as error:
+        raise DeployError(
+            f"could not read {compose_file} to check that it names no Nextcloud project "
+            f"or volume ({error}); refusing to deploy"
+        ) from None
+    match = NEXTCLOUD_NAME.search(text)
+    if match:
+        raise DeployError(
+            f"{compose_file} names {match.group(0)!r}, a Nextcloud project or volume; "
+            "Nextcloud is not a deploy target, refusing to deploy"
+        )
+
+
 def deploy(
     stack: str,
     image: str,
@@ -1055,6 +1101,8 @@ def deploy(
 ) -> None:
     validate_stack_name(stack)
     validate_image_ref(image)
+    # First, before any check that reaches the network, and so before anything starts.
+    refuse_nextcloud_target(stack, compose_file_path(stack, stack_dir))
     # Before the lock, the compose read, the pin write and any restart: a
     # refusal here leaves the pin file and the running stack exactly as they were.
     verify_attestation(image, stack=stack, run=run)
