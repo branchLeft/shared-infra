@@ -135,6 +135,14 @@ python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --hos
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_demo_tenant_owner_email
 ```
 
+The demo lifecycle worker's owner address (`demo_lifecycle_owner_email`) is optional and set-only in the same
+way. It is the address demo1 holds as `broker_deploy_owner_due_diligence_email`, typed once on ops1 as well, because the
+two hosts keep their own private files. Until it is set the worker's timer stays off:
+
+```text
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set demo_lifecycle_owner_email
+```
+
 The ledger writer key (`ring_controller_host_ledger_writer_key`) is typed the same way, once, as one hidden line:
 the Proton Pass entry's access key id, one space, then its secret key. The role writes the two-line key file
 (`/etc/branchleft/ring-controller/ledger-writer/ledger-writer.key`, `0400`, owned by `ring-controller`, in a `0700` directory of its own) from it. Until it is

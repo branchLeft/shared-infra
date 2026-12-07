@@ -123,6 +123,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
+        "demo_lifecycle_owner_email",
         "ring_controller_host_ledger_writer_key",
     ),
     "app1": (
@@ -158,6 +159,7 @@ SET_ONLY: Final = frozenset(
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
+        "demo_lifecycle_owner_email",
         "ring_controller_host_ledger_writer_key",
     }
 )
@@ -258,6 +260,9 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "provisioning_controller_host_edge1_jump_user": (Source(TYPED, ""),),
     "provisioning_controller_host_edget_jump_user": (Source(TYPED, ""),),
     "provisioning_controller_host_demo_tenant_owner_email": (Source(TYPED, ""),),
+    # The owner's due-diligence address, as demo1's broker holds it, typed once on ops1 as well: the
+    # two hosts keep their own private files and never read each other's.
+    "demo_lifecycle_owner_email": (Source(TYPED, ""),),
     # The broker tunnel's two inputs have no live file: the owner types each once with --set.
     "broker_tunnel_client_demo1_address": (Source(TYPED, ""),),
     "broker_tunnel_client_demo1_host_key": (Source(TYPED, ""),),

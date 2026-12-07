@@ -333,6 +333,7 @@ class RealTree(unittest.TestCase):
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
+                    "demo_lifecycle_owner_email",
                     "ring_controller_host_ledger_writer_key",
                 ],
                 "db1": [
@@ -376,6 +377,7 @@ class RealTree(unittest.TestCase):
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
+                    "demo_lifecycle_owner_email",
                     "ring_controller_host_ledger_writer_key",
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],

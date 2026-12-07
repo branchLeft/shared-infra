@@ -18,13 +18,35 @@
     # The digest in the deploy wrapper's record in the record cases.
     verify_recorded_image: example.invalid/example-app@sha256:4444444444444444444444444444444444444444444444444444444444444444
     verify_sink_source: '{{ verify_repo }}ansible/roles/control_plane/files'
-    # The worker's three inputs as molecule.yml sets them.
+    # The worker's inputs as molecule.yml sets them, and the estate they and the repository give.
     verify_lifecycle_broker_url: http://10.20.1.50:18091
     verify_lifecycle_owner_email: owner@example.invalid
     verify_lifecycle_estate:
       zones:
-        a: b
-      uidBase: 31000
+        demoZone: demo.trypublicpress.co.uk
+        platformZone: sites.publicpress.co.uk
+        ownedDomains:
+          - demo.trypublicpress.co.uk
+          - publicpress.co.uk
+        demoMailDomain: demo.trypublicpress.co.uk
+      image: ghcr.io/branchleft/ghost-tenant@sha256:0000000000000000000000000000000000000000000000000000000000000001
+      appHostIp: 10.20.9.9
+      uidBase: 30001
+      appPortBase: 9300
+      healthPortBase: 10100
+      dataRoot: /data
+      spoolRoot: /var/spool
+      mail:
+        ceiling: 20
+        estateCeiling: 100
+      limits:
+        membersCap: 50
+        staffCap: 1
+      caps:
+        cpus: '1.0'
+        cpuShares: 512
+        pidsLimit: 256
+        nofile: 4096
     verify_stack_files:
       - compose.yml
       - compose.init.yml

@@ -288,8 +288,9 @@ its host side in place; it does not build or pull its image.
   re-owns it. The unit has a `ConditionPathExists=` on it and the timer is held until it exists. For
   the pass to read it, that work must make it owned by uid 10102 at a mode of `0400`; nothing here
   can see that.
-- **The three inputs** are in "Inputs". The role writes the environment file (public values only)
-  and `estate.json` only when all three are set.
+- **The three inputs** are in "Inputs". The role writes the environment file (no secret; it holds
+  the owner's own address, so it is `root:root 0600`) and `estate.json` only when all three are set
+  and the drain list names the demo host. The estate file is not typed: see "The demo estate".
 - **The unit** (`branchleft-demo-lifecycle.service`, one pass, started by
   `branchleft-demo-lifecycle.timer` every minute) joins the stack's network, publishes nothing, and
   mounts the database address copy, the signing key, the estate file and the mail login copy
@@ -304,6 +305,31 @@ its host side in place; it does not build or pull its image.
   templated. They restate the paths and ids in `vars/main.yml`, and a unit test holds the two equal.
   The image is the one in `/etc/branchleft/control-plane.image.env`. Neither has a line the plan's
   secret scan withholds, so both show their diff.
+
+### The demo estate
+
+The estate file is what is the same for every demo: where the demos live and the posture each is held
+to. Nothing in it is typed for this host. `control_plane_lifecycle_estate` in `vars/main.yml` builds
+it from the places the repository already holds each field, so a change there reaches the worker at
+the next apply and the two cannot disagree:
+
+| Field                                                               | Read from                                                                                                                     |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `zones` (demo zone, platform zone, owned domains, demo mail domain) | `roles/broker_deploy/templates/broker.env.j2`, the file the demo host's broker is installed from                              |
+| `uidBase`                                                           | `UID_BASE` in the demo host's slot program, `roles/demo1_build/files/ghost-platform/demo-host/provision/branchleft_slot.py`   |
+| `appPortBase`, `healthPortBase`                                     | `APP_PORT_BASE` and `HEALTH_PORT_BASE` in the same directory's `health_router.py`                                             |
+| `image`                                                             | the name is `SLOT_IMAGE_NAME` in the slot program; the digest is the input `demo_lifecycle_image_digest`                      |
+| `appHostIp`                                                         | the `app_host_ip` of the one `kind: demo` entry of `mail_collector_hosts`, the address the collector dials to drain that host |
+
+The reads are lookups of repository files, made only when the files are written; a field the file
+does not hold stops the run, never a default. No demo host named in `mail_collector_hosts` is the
+safe state: the worker is not ready and its timer stays off.
+
+Fields with no file to read are constants in `vars/main.yml`, each with where its value is written:
+the mail ceilings (20 per slot, 100 for the estate, the mail collector's own defaults for a demo), the
+data and spool roots (`/data`, `/var/spool`), the limits (members 50, staff 1) and the caps (one CPU,
+512 shares, 256 processes, 4096 open files). The last four are the posture of the demo that was
+started by hand first, in the platform repository's `slot0Descriptor.ts`.
 
 ### Blocked on
 
@@ -404,8 +430,9 @@ Nextcloud's containers hold credentials there.
 `control_plane_env_content` and `control_plane_masterkey` (secrets, `no_log: true`).
 Two switches, `control_plane_bring_up` and `control_plane_start_units`, default to
 `true`. `vars/main.yml` holds the paths of the stack. They are not inputs. The demo lifecycle worker adds
-three more, public and empty by default (`demo_lifecycle_broker_url`, `demo_lifecycle_owner_email`,
-`demo_lifecycle_estate`), which the host's variables file sets.
+three more, empty by default (`demo_lifecycle_broker_url`, `demo_lifecycle_owner_email`,
+`demo_lifecycle_image_digest`). The owner's address is a host input; the other two are the owner's
+variables for the host.
 
 ### Inputs
 
@@ -416,12 +443,15 @@ An empty string counts as not given.
   optional port and an optional path of plain characters, and no login, query or fragment. It is
   never `127.0.0.1` and never a name: the worker runs in a container, where a loopback address is the
   container itself (see "Blocked on"). `demo_lifecycle_owner_email` is one address with a plain
-  local part and a dotted host; `demo_lifecycle_estate` is a mapping, written to the estate file as
-  JSON with sorted keys. The two strings go into an environment file that Docker reads as plain
-  lines, so a value with a space, a quote, a backslash, a dollar sign or a hash is refused. A bad
-  value stops the run before anything is written, with `control_plane[demo-lifecycle-broker-url]`,
-  `control_plane[demo-lifecycle-owner-email]` or `control_plane[demo-lifecycle-estate]`, naming the
-  input and never its value. Empty is allowed: the files are not written and the timer is held off
+  local part and a dotted host; it is the owner's own address, so it is a **host input** of ops1
+  (`host_inputs`, optional, typed once with the seed tool) and never a value in this repository.
+  `demo_lifecycle_image_digest` is `sha256:` and 64 lower-case hex digits. The two strings go into an
+  environment file that Docker reads as plain lines, so a value with a space, a quote, a backslash,
+  a dollar sign or a hash is refused. A bad value stops the run before anything is written, with
+  `control_plane[demo-lifecycle-broker-url]`, `control_plane[demo-lifecycle-owner-email]` or
+  `control_plane[demo-lifecycle-image-digest]`, naming the input and never its value. The estate is
+  not an input (see "The demo estate"); a drain list that names two demo hosts is refused with
+  `control_plane[demo-lifecycle-demo-host]`. Empty is allowed: the files are not written and the timer is held off
   until all three are set. The names are the worker's own, so the lint rule that asks for this
   role's prefix is waived on each default.
 
@@ -542,7 +572,8 @@ keeps the running image unless `control_plane_app_image` is given. On ops1 that 
 - The account `demo-lifecycle` (10102), created if absent and never changed or removed.
 - `/etc/branchleft/demo-lifecycle` (`root:root 0755`) and `/var/lib/branchleft/demo-lifecycle`
   (`demo-lifecycle:mailsink`, `0755`); when the three inputs are set, `lifecycle.env` and
-  `estate.json` in the first (`root`, `0644`, public values only); and, while the originals exist and
+  `estate.json` in the first (`root`, `0644`, public values only; the environment file is `0600`); and,
+  while the originals exist and
   hold a value, `database-url` and `smtp-password` in the first (`demo-lifecycle:root`, `0400`).
 - `/etc/systemd/system/branchleft-demo-lifecycle.service` and `branchleft-demo-lifecycle.timer`
   (`0644`), then a daemon reload; the timer is started and enabled, or stopped and disabled, as in
@@ -634,7 +665,8 @@ converge is the idempotence step. `verify.yml` checks:
   byte-equal to its source;
 - the demo lifecycle worker's host side: the account at its fixed id, in the shared group, with no
   login shell; the two unit files byte-equal to their sources; the environment file and the estate
-  file holding the three inputs; and a run given a broker address with a space in it stopping with
+  file, the estate read from the repository and the drain list; and a run given a broker address with
+  a space in it stopping with
   `control_plane[demo-lifecycle-broker-url]`, naming the input and not the value, and writing
   nothing. The secret copies are not exercised there: no original exists in the container;
 - that no throwaway value, from any apply, appears in the run's log.

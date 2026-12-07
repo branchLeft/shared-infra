@@ -16,11 +16,13 @@ control_plane_provisioning_enabled: false
 # pull route passes no extra variable, so it cannot set it. The plan prints a warning when it is on.
 control_plane_allow_unhealthy_nextcloud: false
 
-# The demo lifecycle worker's three public inputs. All three are empty until the owner sets them in
-# owner_vars/ops1.yml, and the worker's timer stays off until all three are set. The role holds the
-# shapes (vars/main.yml patterns) and refuses a malformed value, naming the input and never its value.
-# The names are the worker's own, as the owner's file spells them, not this role's, so the lint rule
-# that wants the role's prefix is waived on each line.
+# The demo lifecycle worker's inputs. The broker's address and the image digest are empty until the
+# owner sets them. The owner's address has no default here, because it is a host input (the loader
+# supplies it from the host's private file, and the standard allows no default for one): unset reads
+# as empty. The worker's timer stays off until all three are set and the demo host is named. Everything
+# else the worker needs is read from where this repository already holds it (vars/main.yml, "The demo
+# estate"). The role holds the shapes (vars/main.yml patterns) and refuses a malformed value, naming
+# the input and never its value. The names are the worker's own, as the owner's file spells them, not
+# this role's, so the lint rule that wants the role's prefix is waived on each line.
 demo_lifecycle_broker_url: '' # noqa: var-naming[no-role-prefix]
-demo_lifecycle_owner_email: '' # noqa: var-naming[no-role-prefix]
-demo_lifecycle_estate: {} # noqa: var-naming[no-role-prefix]
+demo_lifecycle_image_digest: '' # noqa: var-naming[no-role-prefix]

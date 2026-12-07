@@ -94,19 +94,22 @@ argument_specs:
           optional path of plain characters, and no login, query or fragment. Never a loopback
           address and never a name: the worker runs in a container, where a loopback address is the
           container itself. The worker's timer stays off until this, demo_lifecycle_owner_email and
-          demo_lifecycle_estate are all set.
+          demo_lifecycle_image_digest are all set and mail_collector_hosts names the demo host.
       demo_lifecycle_owner_email:
+        type: str
+        no_log: true
+        description: >-
+          The address the demo lifecycle worker sends its due-diligence mail to, the same address the
+          demo host's broker holds as its owner reader. A private input from host_inputs, with no
+          default and not required: it is never in the repository, and is written to the worker's
+          environment file, which only root reads. Unset or empty, or one plain address (letters, digits and . _
+          + - before the at sign, a dotted host after it), with no space, quote, backslash, dollar
+          sign or hash.
+      demo_lifecycle_image_digest:
         type: str
         default: ''
         description: >-
-          The address the demo lifecycle worker sends its due-diligence mail to. Public text, written
-          to the worker's environment file. Empty or one plain address (letters, digits and . _ + -
-          before the at sign, a dotted host after it), with no space, quote, backslash, dollar sign or
-          hash.
-      demo_lifecycle_estate:
-        type: dict
-        default: {}
-        description: >-
-          What is the same for every demo (the demo estate the broker builds a descriptor from), as a
-          mapping. Public values. Written, sorted and as JSON, to the worker's estate file. Empty means
-          not set.
+          The digest of the Ghost image a new demo starts on, as sha256: and 64 lower-case hex digits.
+          Public text. The image's name is not an input: the role reads it from the demo host's own
+          slot program, so the reference the worker writes into a descriptor is the one the host
+          loads. The worker's estate file is written only when this is set. Empty means not set.

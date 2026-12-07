@@ -61,13 +61,15 @@ provisioner:
           givenName: Journey
           familyName: Test
           email: journey-test@example.invalid
-        # The demo lifecycle worker's three public inputs, so that its files are written. Throwaway
-        # values: a private address of the host, a reserved domain, a one-key estate.
+        # The demo lifecycle worker's inputs, so that its files are written. Throwaway values: a
+        # private address of the host, a reserved domain, a made-up image digest, and the drain
+        # list's one demo host. The rest of the estate is read from the repository.
         demo_lifecycle_broker_url: http://10.20.1.50:18091
         demo_lifecycle_owner_email: owner@example.invalid
-        demo_lifecycle_estate:
-          zones:
-            a: b
-          uidBase: 31000
+        demo_lifecycle_image_digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
+        mail_collector_hosts:
+          - slug: demo-throwaway
+            kind: demo
+            app_host_ip: 10.20.9.9
 verifier:
   name: ansible
