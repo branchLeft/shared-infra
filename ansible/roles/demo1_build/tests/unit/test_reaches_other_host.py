@@ -1,17 +1,18 @@
-"""The host scan refuses a file whose holder row reaches another host, and every row says whether it does.
+"""The host scan refuses a file whose holder row reaches another host, and every row says
+whether it does.
 
 demo1 holds only the secrets its holder list names (vars/main.yml, demo1_build_secret_holders). Each
 row declares `reaches_other_host` as a boolean. A row declaring true names a file this host may not
-hold: the host scan (tasks/_holder_scan.yml) refuses the host while it finds that file, and names the
-rows by name only, never a value. An absent file refuses nothing.
+hold: the host scan (tasks/_holder_scan.yml) refuses the host while it finds that file, and names
+the rows by name only, never a value. An absent file refuses nothing.
 
-The DNS-01 token's earlier path is such a row: the demo DNS project holds no zone, so a working token
-there can only come from the company DNS project. The token the role gives Caddy has a new path, on an
-allowed row, so the scan tells the two apart by name.
+The DNS-01 token's earlier path is such a row: the demo DNS project holds no zone, so a working
+token there can only come from the company DNS project. The token the role gives Caddy has a new
+path, on an allowed row, so the scan tells the two apart by name.
 
-The refusal is run for real: the role's own tasks from the first that names the refused rows to the
-refusal, with this interpreter's ansible-playbook, over the role's own rows and a given list of found
-paths (an extra variable, which outranks the scan's own set_fact).
+The refusal is run for real: the role's own tasks from the first that names the refused rows to
+the refusal, with this interpreter's ansible-playbook, over the role's own rows and a given list of
+found paths (an extra variable, which outranks the scan's own set_fact).
 """
 
 from __future__ import annotations
