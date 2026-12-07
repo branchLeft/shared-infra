@@ -265,22 +265,19 @@ control_plane_journey_dir: /var/lib/branchleft/control-plane/journey
 control_plane_journey_sink_token_file: '{{ control_plane_journey_dir }}/mail-sink-token'
 control_plane_journey_sink_token_wanted: '{{ (control_plane_db_identity_journey_user | default(none)) is not none }}'
 
-# ----- The mail sink reader and the demo lifecycle worker (this host's side) -----
+# ----- The mail sink reader (this host's side) -----
 # Constants, not inputs: a caller cannot move an id, a path or a port by an inventory or play variable.
-# The unit files in files/ restate each of them (a unit is a static file, never templated), and
-# tests/unit/test_sink_reader_and_worker.py holds the two equal.
+# The unit file in files/ restates each of them (a unit is a static file, never templated), and
+# tests/unit/test_sink_reader.py holds the two equal.
 #
 # The ids are fixed so that a file's owner means the same thing on the host and inside a container
-# started with --user. The group is shared by the reader and the worker: the sink directory is the
-# one thing they have in common. Both accounts are system accounts with no login shell and no home.
+# started with --user. The reader's account is a system account with no login shell and no home.
 control_plane_sink_group: mailsink
 control_plane_sink_gid: 10100
-control_plane_sink_accounts:
-  - name: sink-reader
-    uid: 10101
-  - name: demo-lifecycle
-    uid: 10102
-# What the run looks up before it creates any of them, so that a name or an id already held by
+control_plane_sink_reader_account:
+  name: sink-reader
+  uid: 10101
+# What the run looks up before it creates either of them, so that a name or an id already held by
 # something else stops the run instead of being moved: database, name and the id the name must have.
 control_plane_sink_principals:
   - database: group
@@ -289,12 +286,9 @@ control_plane_sink_principals:
   - database: passwd
     name: sink-reader
     id: 10101
-  - database: passwd
-    name: demo-lifecycle
-    id: 10102
 control_plane_sink_shell: /usr/sbin/nologin
 
-# The sink directory: written by both accounts, so setgid keeps every file in the shared group.
+# The sink directory: written by the reader, so setgid keeps every file in the shared group.
 control_plane_sink_dir: /var/lib/branchleft/mail-sink
 control_plane_sink_dir_mode: '2770'
 # The read token's file is made above (control_plane_journey_sink_token_file) as root:root 0400 in the
@@ -305,73 +299,17 @@ control_plane_sink_token_mode: '0440'
 
 control_plane_sink_reader_address: 10.20.1.50
 control_plane_sink_reader_port: 8305
+# The one path the image must carry for the reader to be able to run. The unit's start condition
+# tests for it, so a host whose pinned image lacks it skips the unit and does not crash-loop.
+control_plane_sink_reader_entrypoint: /app/services/broker/dist/testMailSinkMain.js
 
-# The worker's directories and files. The signing key and the database address are made by other
-# work and only read here; the estate file and the environment file are this role's.
-control_plane_lifecycle_config_dir: /etc/branchleft/demo-lifecycle
-control_plane_lifecycle_env_file: '{{ control_plane_lifecycle_config_dir }}/lifecycle.env'
-control_plane_lifecycle_estate_file: '{{ control_plane_lifecycle_config_dir }}/estate.json'
-control_plane_lifecycle_signing_key_file: '{{ control_plane_lifecycle_config_dir }}/broker-signing-key'
-control_plane_lifecycle_database_url_file: /etc/branchleft/control-plane/provisioner-database-url
-control_plane_lifecycle_smtp_password_file: '{{ control_plane_portal_support_password_file }}'
-control_plane_lifecycle_state_dir: /var/lib/branchleft/demo-lifecycle
-control_plane_lifecycle_state_dir_mode: '0755'
-
-# Every file or directory the worker's pass reads. The timer runs only while every one exists.
-control_plane_lifecycle_required_paths:
-  - '{{ control_plane_lifecycle_signing_key_file }}'
-  - '{{ control_plane_lifecycle_database_url_file }}'
-  - '{{ control_plane_lifecycle_smtp_password_file }}'
-  - '{{ control_plane_lifecycle_estate_file }}'
-  - '{{ control_plane_sink_dir }}'
-
-# The three inputs are set together or the worker stays off. An empty string, an empty mapping or an
-# absent variable is not set.
-control_plane_lifecycle_inputs_set: >-
-  {{ (demo_lifecycle_broker_url | default('', true) | string | length) > 0
-     and (demo_lifecycle_owner_email | default('', true) | string | length) > 0
-     and (demo_lifecycle_estate | default({}, true) | length) > 0 }}
-# The one condition the timer is held to. The stat results are those of
-# control_plane_lifecycle_required_paths, in order, taken after this role wrote what it writes.
-control_plane_lifecycle_ready: >-
-  {{ (control_plane_lifecycle_inputs_set | ansible.builtin.bool)
-     and (control_plane_lifecycle_required_stats.results | map(attribute='stat.exists') | select | list | length)
-     == (control_plane_lifecycle_required_paths | length) }}
 # The reader runs where a journey test user is declared and the token file is there.
 control_plane_sink_reader_ready: >-
   {{ (control_plane_journey_sink_token_wanted | ansible.builtin.bool)
      and (control_plane_sink_token_final.stat.exists | default(false)) }}
 
-# What may go into the environment file, which Docker reads as plain lines: no space, quote,
-# backslash, dollar sign or hash, in the whole value. The two patterns hold that and no more. A URL has
-# a scheme, a host, an optional port and an optional path of plain characters, and no login, query or
-# fragment; an address has a plain local part and a dotted host.
-control_plane_lifecycle_broker_url_pattern: '\Ahttps?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?\Z'
-control_plane_lifecycle_owner_email_pattern: '\A[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\Z'
-
-# The environment file. Public values only: the paths are where the unit mounts each file inside the
-# container, and the three values are the inputs.
-control_plane_lifecycle_env_text: |
-  # Written by the control_plane role. Public values only; nothing here is a secret.
-  LIFECYCLE_DATABASE_URL_FILE=/run/lifecycle/database-url
-  LIFECYCLE_BROKER_URL={{ demo_lifecycle_broker_url }}
-  LIFECYCLE_BROKER_KEY_FILE=/run/lifecycle/broker-signing-key
-  LIFECYCLE_ESTATE_FILE=/run/lifecycle/estate.json
-  LIFECYCLE_SINK_DIR=/var/lib/mail-sink
-  LIFECYCLE_STATE_DIR=/var/lib/demo-lifecycle
-  LIFECYCLE_SLOTS=0,1,2,3,4,5
-  OWNER_DUE_DILIGENCE_EMAIL={{ demo_lifecycle_owner_email }}
-  LIFECYCLE_SMTP_HOST=mx1.branchleft.co.uk
-  LIFECYCLE_SMTP_PORT=587
-  LIFECYCLE_SMTP_USER=sales@branchleft.co.uk
-  LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password
-  LIFECYCLE_SMTP_SENDER=sales@branchleft.co.uk
-
-# The units, delivered as static files from files/. The reader's file carries one line the plan's
-# secret scan reads as an assignment (the name of its read key's file, a name the image fixes), so
-# its diff is not shown (ANS-16); the other two have no such line. The plan-diff test fails if the
-# reader's file loses that line, or if either of the others gains one.
+# The reader's unit, delivered as a static file from files/. One line of it carries the name of its
+# read key's file in a form the plan's secret scan reads as an assignment (a name the image fixes), so
+# its diff is not shown (ANS-16). The plan-diff test fails if the file loses that line.
 control_plane_sink_unit_dir: /etc/systemd/system
 control_plane_sink_reader_unit_name: branchleft-sink-reader.service
-control_plane_lifecycle_service_name: branchleft-demo-lifecycle.service
-control_plane_lifecycle_timer_name: branchleft-demo-lifecycle.timer

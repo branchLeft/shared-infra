@@ -17,10 +17,21 @@
 # refuses that port to every source but the edge. Neither of those two is this file's to widen.
 #
 # A host with no journey test user has no read key, the condition below fails, and nothing starts.
+# A host whose pinned image does not carry the reader's program is skipped by ExecCondition: a skip
+# is not a failure (systemd.service: an exit code of 1 through 254 skips the unit), so the unit does
+# not crash-loop into "failed". A pin that carries the program is picked up at the next stack start.
+#
+# The unit follows the stack's unit. WantedBy below links it under the stack's unit when it is
+# enabled, so a start or restart of the stack starts it, and PartOf makes a stop or restart of the
+# stack stop or restart it. The deploy wrapper restarts the stack's unit when it pins a new image, and
+# the reader reads the record again when it starts, so a new pin reaches it with that restart.
+#
+# Do not start it before the firewall policy that protects its port is on the host (see the README).
 [Unit]
 Description=Test mail sink reader
-After=docker.service
+After=docker.service branchleft-compose@control-plane.service
 Requires=docker.service
+PartOf=branchleft-compose@control-plane.service
 ConditionPathExists=/var/lib/branchleft/control-plane/journey/mail-sink-token
 StartLimitIntervalSec=600
 StartLimitBurst=5
@@ -32,6 +43,9 @@ Restart=on-failure
 RestartSec=10
 # A container left behind by an unclean stop would hold the name; remove it by name, ignoring a miss.
 ExecStartPre=-/usr/bin/docker rm --force branchleft-sink-reader
+# Starts only if the pinned image carries the program. The container has no network, no mount and no
+# capability: it runs `test -f` and exits.
+ExecCondition=/usr/bin/docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 10101:10100 --entrypoint test ${IMAGE} -f /app/services/broker/dist/testMailSinkMain.js
 ExecStart=/usr/bin/docker run --rm --pull never --name branchleft-sink-reader \
     --user 10101:10100 \
     -p 10.20.1.50:8305:8305 \
@@ -49,4 +63,4 @@ ExecStart=/usr/bin/docker run --rm --pull never --name branchleft-sink-reader \
 TimeoutStopSec=30
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=branchleft-compose@control-plane.service

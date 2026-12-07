@@ -15,12 +15,3 @@ control_plane_provisioning_enabled: false
 # apply that must repair Nextcloud sets it true on the command line, for that one run only; the
 # pull route passes no extra variable, so it cannot set it. The plan prints a warning when it is on.
 control_plane_allow_unhealthy_nextcloud: false
-
-# The demo lifecycle worker's three public inputs. All three are empty until the owner sets them in
-# owner_vars/ops1.yml, and the worker's timer stays off until all three are set. The role holds the
-# shapes (vars/main.yml patterns) and refuses a malformed value, naming the input and never its value.
-# The names are the worker's own, as the owner's file spells them, not this role's, so the lint rule
-# that wants the role's prefix is waived on each line.
-demo_lifecycle_broker_url: '' # noqa: var-naming[no-role-prefix]
-demo_lifecycle_owner_email: '' # noqa: var-naming[no-role-prefix]
-demo_lifecycle_estate: {} # noqa: var-naming[no-role-prefix]

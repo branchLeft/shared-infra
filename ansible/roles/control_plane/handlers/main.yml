@@ -3,8 +3,7 @@
   ansible.builtin.systemd_service:
     daemon_reload: true
 
-# Each restart is for a unit whose file changed, and only where the unit is meant to run: a restart
-# of the worker's timer would otherwise start a worker the role is holding off.
+# For a reader whose unit file changed, and only where the reader is meant to run.
 - name: Restart the sink reader
   ansible.builtin.systemd_service:
     name: '{{ control_plane_sink_reader_unit_name }}'
@@ -12,11 +11,3 @@
   when:
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_sink_reader_ready | ansible.builtin.bool
-
-- name: Restart the demo lifecycle timer
-  ansible.builtin.systemd_service:
-    name: '{{ control_plane_lifecycle_timer_name }}'
-    state: restarted
-  when:
-    - control_plane_start_units | ansible.builtin.bool
-    - control_plane_lifecycle_ready | ansible.builtin.bool

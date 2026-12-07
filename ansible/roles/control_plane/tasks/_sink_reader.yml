@@ -1,19 +1,17 @@
 ---
-# The mail sink reader and the demo lifecycle worker, this host's side: a group and two accounts at
-# fixed ids, the sink directory, the read token's group, the worker's files and directories, three
-# static unit files, and the two things the units run only while their inputs are there.
-# Imported by tasks/main.yml after the isolation policy: the reader publishes a port that policy
-# refuses to every source but the edge, so it must not start before the policy is in place.
+# The mail sink reader, this host's side: a group and one account at fixed ids, the sink directory,
+# the read token's group, a static unit file, and the one thing the unit runs only while its input is
+# there. Imported by tasks/main.yml after the isolation policy: the reader publishes a port that
+# policy refuses to every source but the edge, so it must not start before the policy is in place.
 #
 # Nothing here runs a container, makes a secret or reads one. The read token is made earlier in
-# tasks/main.yml and only has its group set here, never its content. The worker's signing key and its
-# database address are made by other work; the pass reads them and the timer waits for them.
+# tasks/main.yml and only has its group set here, never its content.
 
-# ----- The group and the two accounts, at fixed ids -----
+# ----- The group and the account, at fixed ids -----
 # Looked up by name before anything is created. A group or account that exists at another id, in
 # another primary group or with a login shell is refused and left alone. An id that another name
 # holds, with the name absent, is refused by the group and user modules themselves (an id in use).
-- name: Look up the sink group and both accounts by name before any of them is made
+- name: Look up the sink group and the reader's account by name before either is made
   ansible.builtin.getent:
     database: '{{ item.database }}'
     key: '{{ item.name }}'
@@ -51,25 +49,21 @@
     system: true
     state: present
 
-# System accounts with no login shell and no home. Their primary group is the sink group, the one
-# thing the two share.
-- name: Create the reader's and the worker's accounts at their fixed ids
+# A system account with no login shell and no home. Its primary group is the sink group.
+- name: Create the reader's account at its fixed id
   ansible.builtin.user:
-    name: '{{ item.name }}'
-    uid: '{{ item.uid }}'
+    name: '{{ control_plane_sink_reader_account.name }}'
+    uid: '{{ control_plane_sink_reader_account.uid }}'
     group: '{{ control_plane_sink_group }}'
     system: true
     create_home: false
     home: /nonexistent
     shell: '{{ control_plane_sink_shell }}'
     state: present
-  loop: '{{ control_plane_sink_accounts }}'
-  loop_control:
-    label: '{{ item.name }}'
 
 # Read-only. A fresh host in check mode has no group or account yet, and a task that names one as an
-# owner would fail there, so those tasks run when all three exist. On an apply they always do.
-- name: Look up the sink group and both accounts again
+# owner would fail there, so those tasks run when both exist. On an apply they always do.
+- name: Look up the sink group and the reader's account again
   ansible.builtin.getent:
     database: '{{ item.database }}'
     key: '{{ item.name }}'
@@ -79,7 +73,7 @@
     label: '{{ item.name }}'
   register: control_plane_sink_made
 
-- name: Note whether the sink group and both accounts exist
+- name: Note whether the sink group and the reader's account exist
   ansible.builtin.set_fact:
     control_plane_sink_principals_present: >-
       {{ (control_plane_sink_made.results
@@ -89,9 +83,9 @@
 
 # ----- The sink directory and the read token's group -----
 # Both only on a host that declares a journey test user, the condition the token is made under. The
-# directory is root's, in the sink group, setgid so that a file either account makes keeps the group.
+# directory is root's, in the sink group, setgid so that a file the reader makes keeps the group.
 # The token's own directory is not touched here: it stays root:root 0700.
-- name: Make the sink directory, shared by the reader and the worker, when a journey test user is declared
+- name: Make the sink directory when a journey test user is declared
   ansible.builtin.file:
     path: '{{ control_plane_sink_dir }}'
     state: directory
@@ -131,58 +125,7 @@
     get_checksum: false
   register: control_plane_sink_token_final
 
-# ----- The worker's directories and files -----
-- name: Make the demo lifecycle worker's configuration directory
-  ansible.builtin.file:
-    path: '{{ control_plane_lifecycle_config_dir }}'
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
-
-- name: Make the demo lifecycle worker's state directory, owned by its account
-  ansible.builtin.file:
-    path: '{{ control_plane_lifecycle_state_dir }}'
-    state: directory
-    owner: demo-lifecycle
-    group: '{{ control_plane_sink_group }}'
-    mode: '{{ control_plane_lifecycle_state_dir_mode }}'
-  when: control_plane_sink_principals_present | ansible.builtin.bool
-
-# Written only when all three inputs are set, from them and from constants. The diff is not shown: one
-# line names the mounted mail login file in a form the plan's secret scan reads as an assignment, and
-# the name is the worker's own, which this role cannot reword (ANS-16, owner ruling: choice A). The
-# file holds public values only; the owner's values are in the change that set them.
-- name: Write the demo lifecycle worker's environment file from its three inputs
-  ansible.builtin.copy:
-    content: '{{ control_plane_lifecycle_env_text }}'
-    dest: '{{ control_plane_lifecycle_env_file }}'
-    owner: root
-    group: root
-    mode: '0644'
-  diff: false
-  when: control_plane_lifecycle_inputs_set | ansible.builtin.bool
-
-- name: Write the demo lifecycle worker's estate file from its input
-  ansible.builtin.copy:
-    content: "{{ demo_lifecycle_estate | ansible.builtin.to_nice_json }}\n"
-    dest: '{{ control_plane_lifecycle_estate_file }}'
-    owner: root
-    group: root
-    mode: '0644'
-  when: control_plane_lifecycle_inputs_set | ansible.builtin.bool
-
-# Every file and directory one pass reads, looked at after the role wrote what it writes. The timer is
-# held to this list below. In check mode a fresh host has not had its files written yet, so a plan
-# shows the timer held off where the apply would start it.
-- name: Look at each file and directory the demo lifecycle worker's pass reads
-  ansible.builtin.stat:
-    path: '{{ item }}'
-    get_checksum: false
-  loop: '{{ control_plane_lifecycle_required_paths }}'
-  register: control_plane_lifecycle_required_stats
-
-# ----- The three units, static files -----
+# ----- The unit, a static file -----
 - name: Install the sink reader's unit, whose diff is not shown
   ansible.builtin.copy:
     src: branchleft-sink-reader.service
@@ -195,29 +138,9 @@
     - Reload systemd manager
     - Restart the sink reader
 
-- name: Install the demo lifecycle worker's unit
-  ansible.builtin.copy:
-    src: branchleft-demo-lifecycle.service
-    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_lifecycle_service_name }}'
-    owner: root
-    group: root
-    mode: '0644'
-  notify: Reload systemd manager
-
-- name: Install the demo lifecycle worker's timer
-  ansible.builtin.copy:
-    src: branchleft-demo-lifecycle.timer
-    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_lifecycle_timer_name }}'
-    owner: root
-    group: root
-    mode: '0644'
-  notify:
-    - Reload systemd manager
-    - Restart the demo lifecycle timer
-
-# Without this the reload runs at the end of the play, and the tasks below would meet units systemd has
-# not read.
-- name: Load the units before they are handled
+# Without this the reload runs at the end of the play, and the tasks below would meet a unit systemd
+# has not read.
+- name: Load the unit before it is handled
   ansible.builtin.meta: flush_handlers
 
 - name: Look at the installed reader unit
@@ -226,15 +149,11 @@
     get_checksum: false
   register: control_plane_sink_reader_unit_stat
 
-- name: Look at the installed timer
-  ansible.builtin.stat:
-    path: '{{ control_plane_sink_unit_dir }}/{{ control_plane_lifecycle_timer_name }}'
-    get_checksum: false
-  register: control_plane_lifecycle_timer_stat
-
 # ----- What runs -----
 # The reader runs where a journey test user is declared and its token file is there; the unit's own
-# condition says the same. A fresh host in check mode has no unit file yet and is skipped.
+# condition says the same. A fresh host in check mode has no unit file yet and is skipped. Enabling
+# the unit links it under the stack's unit (its [Install] section), so a start or a restart of the
+# stack starts the reader too; see the README for how a new image pin reaches it.
 - name: Enable and start the sink reader when its token file is there
   ansible.builtin.systemd_service:
     name: '{{ control_plane_sink_reader_unit_name }}'
@@ -254,26 +173,3 @@
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_sink_reader_unit_stat.stat.exists
     - not (control_plane_sink_reader_ready | ansible.builtin.bool)
-
-# The worker's timer is held to one condition: the three inputs are set and every file the pass reads
-# exists. Any one missing, and the timer is stopped and disabled, so an input file that has not
-# arrived yet, or one that was taken away, leaves the worker inert rather than failing every minute.
-- name: Enable and start the demo lifecycle timer when its inputs and files are all there
-  ansible.builtin.systemd_service:
-    name: '{{ control_plane_lifecycle_timer_name }}'
-    enabled: true
-    state: started
-  when:
-    - control_plane_start_units | ansible.builtin.bool
-    - control_plane_lifecycle_timer_stat.stat.exists
-    - control_plane_lifecycle_ready | ansible.builtin.bool
-
-- name: Hold the demo lifecycle timer stopped and disabled until its inputs and files are all there
-  ansible.builtin.systemd_service:
-    name: '{{ control_plane_lifecycle_timer_name }}'
-    enabled: false
-    state: stopped
-  when:
-    - control_plane_start_units | ansible.builtin.bool
-    - control_plane_lifecycle_timer_stat.stat.exists
-    - not (control_plane_lifecycle_ready | ansible.builtin.bool)
