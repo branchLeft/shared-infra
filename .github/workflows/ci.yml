@@ -762,6 +762,7 @@ jobs:
               - 'hetzner/.nvmrc'
               - 'hetzner/tsconfig.json'
               - 'scripts/assert-no-hetzner-deletes.py'
+              - 'scripts/promotion_ledger_probe.py'
               - '.github/workflows/ci.yml'
 
   mail-plan:
