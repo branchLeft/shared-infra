@@ -352,6 +352,7 @@ SCANNED_SUFFIXES = frozenset(
         ".mode",
         ".netdev",
         ".path",
+        ".path-route",
         ".py",
         ".service",
         ".sh",
