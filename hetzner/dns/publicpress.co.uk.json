@@ -114,6 +114,14 @@
       "values": [
         "46.225.95.167"
       ]
+    },
+    {
+      "name": "start",
+      "type": "A",
+      "ttl": 3600,
+      "values": [
+        "46.225.95.167"
+      ]
     }
   ],
   "probe_names": [
@@ -247,6 +255,7 @@
     "smtp",
     "sso",
     "staging",
+    "start",
     "static",
     "status",
     "support",
