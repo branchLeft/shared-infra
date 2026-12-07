@@ -118,14 +118,10 @@ step that adds the twelfth key, as root on the host:
 `python3 -I seed_host_inputs.py --host edge1 --set ci_jump_user`. Do not run the fill step with `--replace` between a `--set` and the apply that delivers it:
 the fill reads the live files, which still hold the old value.
 
-The broker tunnel's two ops1 inputs (`broker_tunnel_client_demo1_address`,
-`broker_tunnel_client_demo1_host_key`) are optional and set-only: the fill never asks for them,
-and the owner adds each once with `--host ops1 --set KEY` when the tunnel is turned on.
-
 The provisioning controller's two jump account names on ops1
 (`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) and
 the address of the demo tenant's Ghost owner (`provisioning_controller_host_demo_tenant_owner_email`)
-are optional and set-only in the same way. The fill never asks for them; each is typed once, at a hidden
+are optional and set-only. The fill never asks for them; each is typed once, at a hidden
 prompt, with `--host ops1 --set KEY` (run as root on ops1, after the apply that delivers this tool and
 the loader row). Each name is never printed. Run them one at a time:
 

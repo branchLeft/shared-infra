@@ -94,6 +94,9 @@
         name: branchleft.demo1_build
         tasks_from: _broker_tunnel.yml
 
+    - name: Run the inputs directory and delivered key cases
+      ansible.builtin.include_tasks: tasks/inputs.yml
+
     - name: Run each refusal case
       ansible.builtin.include_tasks: tasks/case.yml
       loop:

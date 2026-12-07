@@ -244,16 +244,18 @@ LOOK_MAX_ISSUE: Final = 99_999_999
 LOOK_UNIT_STATES: Final = frozenset(
     {"active", "inactive", "failed", "activating", "deactivating", "reloading", "maintenance"}
 )
-# The public key files an ssh_public_key fact may read: exactly these two paths, no glob and no
+# The public key files an ssh_public_key fact may read: exactly these three paths, no glob and no
 # directory. One is the provisioning controller's public key, which shared-infra delivers (mode
-# 0444). The other is the host's own ed25519 host key, `.pub` only, which is how the delivery's
-# strictly checked connection brings a host's key into the plan log so it can be committed to
-# ansible/tools/look_known_hosts. Both are public by design, not secrets, and a private key's path
+# 0444). The second is the public half of ops1's broker tunnel key, which ops1 makes on the host.
+# The third is the host's own ed25519 host key, `.pub` only, which is how the delivery's strictly
+# checked connection brings a host's key into the plan log so it can be committed to
+# ansible/tools/look_known_hosts. All are public by design, not secrets, and a private key's path
 # is never on this list. Adding a path is a change to this program, reviewed by the owner. Only the
 # key type and the key of the first line are printed; the comment is dropped.
 LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
     {
         "/etc/branchleft/provisioning-controller/ssh.pub",
+        "/etc/branchleft/broker-tunnel/id_ed25519.pub",
         "/etc/ssh/ssh_host_ed25519_key.pub",
     }
 )

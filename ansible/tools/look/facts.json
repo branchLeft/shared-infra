@@ -127,6 +127,13 @@
       "path": "/etc/branchleft/provisioning-controller/ssh.pub"
     },
     {
+      "issue": 1556,
+      "name": "ops1-broker-tunnel-ssh-public",
+      "playbook": "ansible/playbooks/ops1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/branchleft/broker-tunnel/id_ed25519.pub"
+    },
+    {
       "issue": 4863,
       "name": "app1-ssh-host-key",
       "playbook": "ansible/playbooks/app1.yml",

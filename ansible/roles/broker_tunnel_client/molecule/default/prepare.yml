@@ -12,3 +12,39 @@
         owner: root
         group: root
         mode: '0755'
+
+    # The role makes the keypair with the host's own ssh-keygen, which ops1 has.
+    - name: Install ssh-keygen, as ops1 has it
+      ansible.builtin.apt:
+        name: openssh-client
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Make the drop-in directory of the unit's test stand-in
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-broker-tunnel.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The unit's own sandbox needs privileges the container lacks, and there is no demo1 to
+    # dial, so the stand-in clears it and sleeps. The role's unit file is installed unchanged.
+    - name: Give the unit a stand-in command for the container
+      ansible.builtin.copy:
+        content: |
+          [Service]
+          ExecStart=
+          ExecStart=/usr/bin/sleep infinity
+          PrivateTmp=no
+          PrivateDevices=no
+          ProtectSystem=no
+          ProtectHome=no
+          ProtectKernelTunables=no
+          ProtectKernelModules=no
+          ProtectControlGroups=no
+          RestrictNamespaces=no
+        dest: /etc/systemd/system/branchleft-broker-tunnel.service.d/test.conf
+        owner: root
+        group: root
+        mode: '0644'
