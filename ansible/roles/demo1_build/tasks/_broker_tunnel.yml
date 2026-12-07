@@ -8,6 +8,28 @@
 # The one input is ops1's public key, which the owner places. Without it nothing is
 # installed and the run says so in a visible line: a stated skip (ANS-10), so a host
 # whose key is not yet placed still delivers the rest of the role.
+#
+# The directory the key goes into is made here when it is absent, root's and 0700. An
+# existing one is left alone: the install below refuses one that is not root's own.
+- name: Look at the broker tunnel's inputs directory before it is made
+  ansible.builtin.stat:
+    path: '{{ demo1_build_tunnel_inputs_dir }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_build_tunnel_inputs_dir_before
+  check_mode: false
+
+- name: Make the broker tunnel's inputs directory when it is absent
+  ansible.builtin.file:
+    path: '{{ demo1_build_tunnel_inputs_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: not demo1_build_tunnel_inputs_dir_before.stat.exists
+
 - name: Look at the broker tunnel's key input
   ansible.builtin.stat:
     path: '{{ demo1_build_tunnel_key_input }}'

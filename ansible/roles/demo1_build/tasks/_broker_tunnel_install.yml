@@ -3,7 +3,8 @@
 # is checked as a whole before it is reloaded, and a failed check or read-back puts
 # the previous files back and fails the run. Under --check nothing changes.
 
-# The input's directory is the owner's: root-only, so nobody else can swap the key.
+# The input's directory is root-only, so nobody else can swap the key. _broker_tunnel.yml
+# makes it when absent; this task refuses one that is not root's own.
 - name: Look at the broker tunnel's inputs directory
   ansible.builtin.stat:
     path: '{{ demo1_build_tunnel_inputs_dir }}'

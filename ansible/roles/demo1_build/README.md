@@ -179,8 +179,9 @@ scenario's test key, and `tests/unit/test_broker_tunnel_templates.py` and the sc
 
 - The input is ops1's public key, one `ssh-ed25519 <base64> [comment]` line in
   `/etc/branchleft/broker-tunnel/ops1_public_key`, `root:root` `0600` or `0400`, in a
-  `root:root` `0700` directory. The owner places it. Absent, nothing is installed and the
-  run says "Broker tunnel NOT installed", a stated skip (ANS-10).
+  `root:root` `0700` directory. The role makes that directory when it is absent; an
+  existing one that is not root's own is refused. The owner places the key file. Absent,
+  nothing is installed and the run says "Broker tunnel NOT installed", a stated skip (ANS-10).
 - The account `brokertunnel`: a system account, shell `/usr/sbin/nologin`, home
   `/nonexistent`, password locked. An existing account with a login shell is refused,
   never changed.
