@@ -24,7 +24,7 @@ from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
 MAIN_TASKS = ROLE / "tasks" / "main.yml"
-SINK_TASKS = ROLE / "tasks" / "sink_reader_and_lifecycle_worker.yml"
+SINK_TASKS = ROLE / "tasks" / "_sink_reader_and_lifecycle_worker.yml"
 VARS = ROLE / "vars" / "main.yml"
 DEFAULTS = ROLE / "defaults" / "main.yml"
 HANDLERS = ROLE / "handlers" / "main.yml"
@@ -1566,14 +1566,14 @@ class OrderTests(unittest.TestCase):
         )
         task = _tasks(_text(MAIN_TASKS))[imported]
         self.assertEqual(
-            task["ansible.builtin.import_tasks"], "sink_reader_and_lifecycle_worker.yml"
+            task["ansible.builtin.import_tasks"], "_sink_reader_and_lifecycle_worker.yml"
         )
 
     def test_sabotage_the_tasks_before_the_policy_are_caught(self) -> None:
         text = _text(MAIN_TASKS)
         block = (
             "- name: Put the mail sink reader and the demo lifecycle worker on the host\n"
-            "  ansible.builtin.import_tasks: sink_reader_and_lifecycle_worker.yml\n\n"
+            "  ansible.builtin.import_tasks: _sink_reader_and_lifecycle_worker.yml\n\n"
         )
         moved = _changed(text, block, "").replace(
             "- name: Install the DOCKER-USER isolation reconciler\n",
