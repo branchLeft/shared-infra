@@ -653,7 +653,7 @@
                               ],
                               "match": [
                                 {
-                                  "expression": "ph(req, \"fi\" + \"le./etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard\" ).startsWith(\"A\")"
+                                  "expression": "ph(req, \"fi\" + \"le./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard\" ).startsWith(\"A\")"
                                 }
                               ]
                             },
@@ -725,7 +725,7 @@
                 "challenges": {
                   "dns": {
                     "provider": {
-                      "api_token": "{file./etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard}",
+                      "api_token": "{file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}",
                       "name": "hetzner"
                     }
                   }

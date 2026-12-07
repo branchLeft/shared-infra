@@ -238,6 +238,37 @@
           + (demo1_build_secret_by_name_links.stdout_lines | default([])
              | reject('regex', demo1_build_secret_installed_regex) | list)) | unique | sort }}
 
+# A row that declares reaches_other_host names a file this host may not hold: its secret's use is not
+# confined to this host. The row stays on the list so the file is named, and the host is refused while
+# the scan finds it; an absent file is not found, so it refuses nothing. The names come from the
+# role's own rows, never from the host, and the message takes the same bound as the paths of the
+# refusal below, with the full count beside it.
+- name: Name the holder rows whose file the scan found and this host may not hold
+  ansible.builtin.set_fact:
+    demo1_build_secret_reaching_other: >-
+      {%- set ns = namespace(out=[]) -%}
+      {%- for row in demo1_build_secret_holders | selectattr('reaches_other_host') -%}
+      {%- if demo1_build_secret_found | select('regex', '^(?:' ~ row.path_regex ~ ')\Z') | list | length > 0 -%}
+      {%- set ns.out = ns.out + [row.name] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.out }}
+
+- name: Write out the first of those names, bounded
+  ansible.builtin.set_fact:
+    demo1_build_secret_reaching_shown: >-
+      {{ demo1_build_secret_reaching_other[:demo1_build_secret_refusal_paths_shown] | join(', ') }}
+
+- name: Refuse a host that holds a file whose holder row reaches another host
+  ansible.builtin.fail:
+    msg: >-
+      demo1 holds a secret that reaches another host. The scan found the file of
+      {{ demo1_build_secret_reaching_other | length }} row(s) of demo1_build_secret_holders
+      (vars/main.yml) that declare reaches_other_host as true, by name (at most
+      {{ demo1_build_secret_refusal_paths_shown }}): {{ demo1_build_secret_reaching_shown }}. Remove the
+      file and revoke what it holds. Names only; no value is read or printed.
+  when: demo1_build_secret_reaching_other | length > 0
+
 - name: Collect the found paths the holder list does not name
   ansible.builtin.set_fact:
     demo1_build_secret_unlisted: '{{ demo1_build_secret_found | reject("regex", demo1_build_secret_holder_regex) | list }}'

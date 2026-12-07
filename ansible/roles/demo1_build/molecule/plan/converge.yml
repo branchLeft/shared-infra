@@ -23,7 +23,7 @@
       - /etc/branchleft/tenant-uids/demo-0
       - /etc/branchleft/tenant-uids/demo-router
       - /etc/branchleft/demo1-drain-flags-preseeded
-      - /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+      - /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
       - /opt/branchleft
       - /opt/branchleft/demo-host
       - /opt/branchleft/demo-host/current

@@ -359,37 +359,62 @@ demo1_build_edge_snippet_pattern: '(?m)^\(slot[0-9]+-upstream\) \{$'
 # names where a secret is, never its value. A file the scan finds that no row names is refused.
 # The reaches column says what a holder can reach. It does not say the value is worthless off the
 # host: a token works from any host that holds it, so the control is that it is on this host only.
+# A row that declares reaches_other_host as true names a file this host may not hold: the scan refuses
+# the host while it finds that file (tasks/_holder_scan.yml).
 demo1_build_secret_holders:
-  - name: DNS-01 token for the demo wildcard
+  # Not allowed. The demo DNS project holds no zone, so a DNS-01 token that works for the wildcard can
+  # only come from the company DNS project, whose Read & Write token can rewrite every record of the
+  # company and platform zones: mail, the website and every host name. The new token has its own path
+  # (the next row), so the scan tells the two apart by name.
+  - name: DNS-01 token at the earlier path, from the company DNS project
     path_regex: '/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard'
-    reaches: "the DNS provider's API for the demo zone only (the demo DNS project); group 65532, the demo edge image's user, reads it"
+    reaches:
+      "every record of the company DNS project's zones (the company and platform domains), and that
+      project's billable resources and the account-wide server cap"
     owner: root
     mode: '0640'
+    reaches_other_host: true
+  - name: DNS-01 token for the demo wildcard
+    path_regex: '/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard'
+    reaches:
+      "the demo DNS project's records, demo zone only; group 65532, the demo edge image's user, reads it.
+      Condition: the token comes from the demo DNS project, which holds the demo zone, no other zone and no
+      host (not verified by this role). If it comes from any other project, this row reaches another host.
+      Writing the challenge record needs a Read & Write token, which can also create billable resources in
+      that project and use up the account-wide server cap"
+    owner: root
+    mode: '0640'
+    reaches_other_host: false
   - name: Mail spool drain token
     path_regex: '/etc/branchleft/mail-spool\.env'
     reaches: "the mail spool's drain port, which listens on this host's private address only"
     owner: root
     mode: '0600'
+    reaches_other_host: false
   - name: Per-slot environment file of a colour unit
     path_regex: '/etc/branchleft/demo-[0-9]+-[ab]\.env'
     reaches: 'the EnvironmentFile of one colour unit (its own process); the contents are not read by this role, and the owner confirms them on the host'
     owner: root
     mode: "owner's input"
+    reaches_other_host: false
   - name: Per-slot Ghost staff token (broker admin keys)
     path_regex: '/var/lib/branchleft/broker-slots/admin-keys/.+'
     reaches: "that demo's Ghost Admin API as its owner's staff account; deleted at a slot reset"
     owner: broker
     mode: '0600'
+    reaches_other_host: false
   - name: Spool path account's authorised key
     path_regex: '/etc/ssh/branchleft-spool-path/authorized_keys'
     reaches: "the spool path account's login from ops1; the private half is on ops1 only"
     owner: root
     mode: '0644'
+    reaches_other_host: false
   - name: This host's sshd host key
     path_regex: '/etc/ssh/ssh_host_[a-z0-9]+_key'
     reaches: "this host's own sshd identity; clients trust it through their known_hosts, and it authenticates nothing outward"
     owner: root
     mode: '0600'
+    reaches_other_host: false
   # The broker tunnel change is on main (_broker_tunnel.yml). The row names the file the tunnel
   # installs, so the scan accepts it. A row for a file not yet present is not an error: the scan refuses
   # only a file it finds that no row names, so an absent file is simply not found (the control case
@@ -399,6 +424,7 @@ demo1_build_secret_holders:
     reaches: "the brokertunnel login from ops1, forwarding only to the broker's port here; ops1's public key, private half on ops1 only"
     owner: root
     mode: '0644'
+    reaches_other_host: false
 
   # The broker's request-signing verify key, written by broker_deploy (its README, the verify key
   # section). The file is binary, so the content scan skips it; it is found by name (the binary key
@@ -408,6 +434,7 @@ demo1_build_secret_holders:
     reaches: "the broker's check of request signatures; the public key only (it verifies and cannot sign), written from broker_deploy's carried hex"
     owner: root
     mode: '0640'
+    reaches_other_host: false
 
   # The node exporter's TLS server key, written once by host_tls_identity (its vars, the demo1 row;
   # its README, the files table). It is the exporter's own TLS identity: the handshake proves
@@ -419,6 +446,7 @@ demo1_build_secret_holders:
       root and the exporter's group, prometheus, can read it"
     owner: root
     mode: '0640'
+    reaches_other_host: false
 
   # The mail spool's Compose file, written by demo1_egress_spool from the pinned golden file. The
   # content scan finds it because its environment block names the drain secret's variable. It holds
@@ -433,6 +461,7 @@ demo1_build_secret_holders:
     reaches: 'nothing by itself: it names the variable the drain secret is read from, and the secret is in the mail spool env file above'
     owner: root
     mode: '0644'
+    reaches_other_host: false
 
   # The CI keys of demo1's ansible-ci account (enrol runbook Part 3; ansible-ci-jump-through-edge1
   # runbook step 8.8, owner ruling demo1-ci-login-r2). Each key runs one forced command only.
@@ -441,6 +470,7 @@ demo1_build_secret_holders:
     reaches: 'the forced-command pull trigger: each key runs one mode only (check or apply); the public key only, its private half in the CI secret'
     owner: ansible-ci
     mode: '0600'
+    reaches_other_host: false
   # Root's own authorised keys (an owner-approved row). The file
   # holds public keys only; the scan names it so a root login key is an owner-reviewed entry, not a
   # silent one. Its reaches column is the login it grants root.
@@ -449,6 +479,7 @@ demo1_build_secret_holders:
     reaches: "root's SSH login on this host: the public keys that may log in as root"
     owner: root
     mode: '0600'
+    reaches_other_host: false
   # The host_look role's account key (ansible/roles/host_look): the one public key of the look-only
   # account, which runs one program as root through sudo and nothing else. Public half only; written by
   # ansible.posix.authorized_key, which holds the file to exactly that one line. Tests:
@@ -460,6 +491,7 @@ demo1_build_secret_holders:
       the public key only, its private half on ops1 only'
     owner: ansible-look
     mode: '0600'
+    reaches_other_host: false
   # The export_bundler role's entry account (ansible/roles/export_bundler, _entry.yml): the restricted
   # forced-command key that lets ops1 start a promotion's export on this host, and nothing else. Public
   # half only; the account's sshd drop-in and this file are written together and removed together.
@@ -470,6 +502,7 @@ demo1_build_secret_holders:
       the export program only; the public key only, its private half on ops1 only"
     owner: root
     mode: '0644'
+    reaches_other_host: false
 
 # Installed code the scan does not count. Each root is the exact directory one role installs
 # third-party or signed code into, root-owned and written only by that role, and no row can name

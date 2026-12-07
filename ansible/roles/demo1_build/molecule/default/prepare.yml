@@ -132,7 +132,7 @@
     - name: Place the owner's DNS token file, root's and mode 0600, holding a stand-in value
       ansible.builtin.copy:
         content: "STAND-IN-DNS-TOKEN-NOT-A-CREDENTIAL\n"
-        dest: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+        dest: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
         owner: root
         group: root
         mode: '0600'

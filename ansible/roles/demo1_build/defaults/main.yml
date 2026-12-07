@@ -58,7 +58,7 @@ demo1_build_wildcard_base: ''
 # The root-only file the owner places once, holding the DNS-01 token of the demo's own
 # DNS project. The role never reads it: it only looks at the file's owner and mode, and
 # gives Caddy the path. A file directly in /etc/branchleft/secrets.
-demo1_build_dns_token_file: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+demo1_build_dns_token_file: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
 
 # The Caddy image that judges the production candidate: the demo edge's image, with the
 # Hetzner DNS module, loaded on the host by the owner (the role never pulls). The role has

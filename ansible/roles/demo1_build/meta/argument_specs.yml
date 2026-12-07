@@ -112,7 +112,7 @@ argument_specs:
           is a stated skip, not a failure. A link, a directory, a file not owned
           by root:root, a file with a group or other bit or an execute bit, and
           an empty file are each refused.
-        default: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+        default: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
       demo1_build_caddy_image:
         type: str
         description: >-
