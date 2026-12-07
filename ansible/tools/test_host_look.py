@@ -2794,7 +2794,45 @@ class PortalStackTests(unittest.TestCase):
         self.assertEqual(got["portal_stack_other_containers"], "0")
         for plant in PLANTS:
             self.assertNotIn(plant, text)
-        self.assertNotIn("ghcr.io", text)
+        self.assertNotIn("registry.example", text)
+
+    def test_each_container_prints_its_reference_as_name_tag_and_digest(self) -> None:
+        got, _ = self.look_at(list(STACK_NAMES.values()))
+        self.assertEqual(
+            got["portal_stack_portal_image"], f"ghcr.io/branchleft/portal-apps@{STACK_PIN}"
+        )
+        self.assertEqual(
+            got["portal_stack_zitadel_image"],
+            f"ghcr.io/zitadel/zitadel:v4.19.4@{ZITADEL_DIGEST}",
+        )
+
+    def test_a_tenant_registry_reference_is_other_and_its_name_never_prints(self) -> None:
+        refs = {**STACK_REFS, STACK_NAMES["console"]: f"registry.example/{TENANT}/x@{STACK_PIN}"}
+        got, text = self.look_at(list(STACK_NAMES.values()), refs)
+        self.assertEqual(got["portal_stack_console_image"], "other")
+        self.assertEqual(got["portal_stack_console_digest"], STACK_PIN)
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn("registry.example", text)
+
+    def test_a_stopped_container_or_a_tagless_reference_is_none_or_digest_only(self) -> None:
+        refs = {**STACK_REFS, STACK_NAMES["portal"]: f"ghcr.io/branchleft/portal-apps@{STACK_PIN}"}
+        got, _ = self.look_at([STACK_NAMES["portal"]], refs)
+        self.assertEqual(
+            got["portal_stack_portal_image"], f"ghcr.io/branchleft/portal-apps@{STACK_PIN}"
+        )
+        self.assertEqual(got["portal_stack_console_image"], "none")
+
+    def test_a_reference_with_no_digest_prints_other_never_the_text(self) -> None:
+        refs = {**STACK_REFS, STACK_NAMES["portal"]: "ghcr.io/branchleft/portal-apps:latest"}
+        got, text = self.look_at(list(STACK_NAMES.values()), refs)
+        self.assertEqual(got["portal_stack_portal_image"], "other")
+        self.assertNotIn("latest", text)
+
+    def test_the_closed_list_is_the_only_repositories_a_line_may_name(self) -> None:
+        self.assertEqual(
+            set(look.PORTAL_IMAGE_REPOSITORIES),
+            {"ghcr.io/branchleft/portal-apps", "ghcr.io/zitadel/zitadel"},
+        )
 
     def test_another_container_is_counted_never_named_and_never_inspected(self) -> None:
         calls: list[tuple[str, ...]] = []
