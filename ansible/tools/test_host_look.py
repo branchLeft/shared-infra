@@ -764,6 +764,8 @@ class HostileFiles(look.Files):
             return look.Raw(0, ("dir 0755 0 0", "file 0644 1000 1000", "file 0644 1000 1000"))
         if directory.endswith("secrets"):
             return look.Raw(0, ("file 0600 0 0",) * 7)
+        if directory.endswith("control-plane/journey"):
+            return look.Raw(0, ("file 0400 0 0", "file 0400 0 0"))
         if directory.endswith("control-plane"):
             return look.Raw(0, ("file 0644 1000 1000", "dir 0700 0 0"))
         return look.Raw(0, ("dir 0700 0 0", "link 0777 0 0", "file 0600 0 0"))
@@ -1836,6 +1838,10 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "run_branchleft_files",
         "run_branchleft_root_only",
         "run_branchleft_files_not_private",
+        "journey_dir_state",
+        "journey_dir_files",
+        "journey_dir_root_only",
+        "journey_dir_files_not_private",
         "counter_volume_state",
         "counter_volume_owner_uid",
         "counter_volume_owner_gid",
@@ -2122,6 +2128,28 @@ class NewFieldTests(unittest.TestCase):
         got = _fields("etc-branchleft", Private())
         self.assertEqual(got["run_branchleft_root_only"], "true")
         self.assertEqual(got["run_branchleft_files_not_private"], "0")
+
+    def test_the_journey_directory_shows_the_two_files_and_that_each_is_private_to_root(
+        self,
+    ) -> None:
+        got = _fields("etc-branchleft")
+        self.assertEqual(got["journey_dir_state"], "present")
+        self.assertEqual(got["journey_dir_files"], "2")
+        self.assertEqual(got["journey_dir_root_only"], "true")
+        self.assertEqual(got["journey_dir_files_not_private"], "0")
+        self.assertIn("/var/lib/branchleft/control-plane/journey", look.LIST_DIRECTORIES)
+
+    def test_a_journey_file_open_to_others_is_counted_not_private(self) -> None:
+        class Open(HostileFiles):
+            def names(self, directory: str) -> look.Raw:
+                if directory.endswith("journey"):
+                    return look.Raw(0, ("file 0400 0 0", "file 0644 1000 1000"))
+                return super().names(directory)
+
+        got = _fields("etc-branchleft", Open())
+        self.assertEqual(got["journey_dir_files"], "2")
+        self.assertEqual(got["journey_dir_root_only"], "false")
+        self.assertEqual(got["journey_dir_files_not_private"], "1")
 
     def test_the_counter_volume_and_file_owners_are_numbers_and_never_a_path(self) -> None:
         got = _fields("etc-branchleft")
