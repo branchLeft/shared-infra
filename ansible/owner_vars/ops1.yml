@@ -74,7 +74,7 @@ ci_step_login_from:
 # its value. The bundle digest and URL are set only when a bundle exists. No repository name is built
 # into the role.
 ring_controller_host_bundle_sha256: ''
-ring_controller_host_bundle_url: ''
+ring_controller_host_bundle_url: 'https://github.com/branchLeft/ghost-platform/releases/download/ring-controller-v0.1.2/ring-controller-bundle-0.1.2.tgz'
 #
 # The six provisioning_controller_host_ keys here are the public inputs of that role. All are empty text
 # until the owner sets them. An empty bundle digest keeps the controller's trigger held off, and the
