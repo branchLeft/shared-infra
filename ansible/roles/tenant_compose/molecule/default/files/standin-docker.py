@@ -2,10 +2,12 @@
 """Test stand-in for the one `docker` call the deploy wrapper makes before it pins an image.
 
 The wrapper renders the stack's Compose model with `docker compose config --format json`
-and holds every image in it to the attestation rule. The test host has no Docker, so this
-prints the same model: the stack's `compose.yml` in the current directory, as JSON. It reads
-no override file because the role writes none. Every other `docker` call fails, as it would
-with no daemon, so nothing here pretends a container exists.
+(with `--no-interpolate` for the image check, and without it for the Nextcloud check) and holds
+every image in it to the attestation rule. The test host has no Docker, so this prints the same
+model: the stack's `compose.yml` in the current directory, as JSON. The test stacks use no
+`${...}` interpolation, so both forms print the same model. It reads no override file because
+the role writes none. Every other `docker` call fails, as it would with no daemon, so nothing
+here pretends a container exists.
 """
 
 import json
@@ -14,8 +16,8 @@ from pathlib import Path
 
 
 def main(argv: list[str]) -> int:
-    if argv[1:3] != ["compose", "--profile"] or "config" not in argv or "--no-interpolate" not in argv:
-        print("stand-in docker: only `compose config --no-interpolate` is supported", file=sys.stderr)
+    if argv[1:3] != ["compose", "--profile"] or "config" not in argv:
+        print("stand-in docker: only `compose config` is supported", file=sys.stderr)
         return 1
     try:
         import yaml
