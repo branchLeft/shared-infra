@@ -4353,5 +4353,116 @@ class JumpKeyReadTests(unittest.TestCase):
         self.assertNotIn("jump_controller_key_fingerprint", _jump_keys(ci_only))
 
 
+def _readable(*messages: str) -> str:
+    """The `controller-pass` output for a controller journal holding exactly these messages."""
+    text = _journal_text("provisioning-controller", messages)
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        return (0, text) if "provisioning-controller.service" in argv else (0, "")
+
+    return look.run_check("controller-pass", runner, HostileFiles())
+
+
+class ReadableApprovalsTests(unittest.TestCase):
+    """controller-pass prints `readable_approvals`: the controller's count, or `unreadable`.
+
+    The controller prints `{"readable_approvals":N}` on each pass (N rows of the approvals table
+    that its database role can read), or the fixed word `unreadable`. Nothing else is accepted.
+    """
+
+    def value(self, *messages: str) -> str | None:
+        text = _readable(*messages)
+        return dict(allowed_lines("controller-pass", text)).get("readable_approvals")
+
+    def test_a_count_and_the_word_unreadable_are_printed(self) -> None:
+        self.assertEqual(self.value('{"readable_approvals":3}'), "3")
+        self.assertEqual(self.value('{"readable_approvals":0}'), "0")
+        self.assertEqual(self.value('{"readable_approvals":"unreadable"}'), "unreadable")
+
+    def test_the_latest_pass_is_the_one_shown(self) -> None:
+        got = self.value(
+            '{"readable_approvals":1}',
+            json.dumps(RUN_COMPLETE),
+            '{"readable_approvals":"unreadable"}',
+            '{"readable_approvals":4}',
+        )
+        self.assertEqual(got, "4")
+
+    def test_no_such_line_prints_no_field(self) -> None:
+        self.assertIsNone(self.value(json.dumps(RUN_COMPLETE)))
+        self.assertNotIn("fields_rejected", _readable(json.dumps(RUN_COMPLETE)))
+
+    def test_the_line_does_not_change_what_the_other_fields_say(self) -> None:
+        plain = dict(allowed_lines("controller-pass", _readable(json.dumps(RUN_COMPLETE))))
+        counted = dict(
+            allowed_lines(
+                "controller-pass", _readable(json.dumps(RUN_COMPLETE), '{"readable_approvals":2}')
+            )
+        )
+        self.assertEqual(counted.pop("readable_approvals"), "2")
+        for name in ("journal_controller_entries", "journal_controller_last_entry"):
+            plain.pop(name)
+            counted.pop(name)
+        self.assertEqual(plain, counted)
+
+    BAD = (
+        ('"' + TENANT + '"', "a tenant name"),
+        ('"' + LOGIN + '"', "a name"),
+        ("-1", "a negative number"),
+        ("3.5", "a fraction"),
+        ("1000000000", "ten digits"),
+        ("true", "a boolean"),
+        ("null", "null"),
+        ('"3"', "a number as text"),
+        ('"Unreadable"', "another case of the word"),
+        ('"unreadable "', "the word with a space"),
+        ('{"tenant":"' + TENANT + '"}', "a nested object"),
+        ('["' + TENANT + '"]', "a list"),
+    )
+
+    def test_red_then_green_anything_else_is_refused_and_never_printed(self) -> None:
+        for value, label in self.BAD:
+            with self.subTest(label):
+                text = _readable('{"readable_approvals":' + value + "}")
+                self.assertNotIn("readable_approvals", text)
+                for plant in (TENANT, LOGIN, "1000000000", "3.5"):
+                    self.assertNotIn(plant, text)
+                self.assertIn("fields_rejected: 1", text)
+
+    def test_red_then_green_each_of_the_two_guards_alone_keeps_a_tenant_name_out(self) -> None:
+        line = '{"readable_approvals":"' + TENANT + '"}'
+
+        def raw(out: look.Out, records: Sequence[dict[str, object]]) -> None:
+            out.put("readable_approvals", records[-1]["readable_approvals"])
+
+        widened = {**look.SCHEMAS["controller-pass"], "readable_approvals": re.compile(r".+")}
+        # Red: with both guards removed (the formatter passes the value on, the schema takes any
+        # text) the tenant name is printed.
+        with (
+            mock.patch.object(look, "_readable_approvals", raw),
+            mock.patch.dict(look.SCHEMAS, {"controller-pass": widened}),
+        ):
+            red = _readable(line)
+        self.assertIn(f"readable_approvals: {TENANT}", red)
+        # Each guard alone is enough: the formatter's check with a schema that takes any text ...
+        with mock.patch.dict(look.SCHEMAS, {"controller-pass": widened}):
+            formatter_only = _readable(line)
+        self.assertNotIn(TENANT, formatter_only)
+        # ... and the schema with a formatter that passes the value on.
+        with mock.patch.object(look, "_readable_approvals", raw):
+            schema_only = _readable(line)
+        self.assertNotIn(TENANT, schema_only)
+        self.assertIn("fields_rejected: 1", schema_only)
+        # Green: both in place, nothing printed and the refusal counted.
+        green = _readable(line)
+        self.assertNotIn(TENANT, green)
+        self.assertIn("fields_rejected: 1", green)
+
+    def test_another_key_in_the_line_is_not_the_count(self) -> None:
+        text = _readable('{"readable_approvals_extra":5,"tenant":"' + TENANT + '"}')
+        self.assertNotIn("readable_approvals", text)
+        self.assertNotIn(TENANT, text)
+
+
 if __name__ == "__main__":
     unittest.main()

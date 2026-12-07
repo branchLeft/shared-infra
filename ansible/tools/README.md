@@ -526,6 +526,14 @@ jump hosts' owner variables. This is the file's `permitopen` set, not what sshd 
 read-back cover the rest. The first and last entry times are the earliest and the latest of the
 window, whichever order `journalctl` lists them in (`JournalReachTests`).
 
+`controller-pass` also prints `readable_approvals`: the count the provisioning controller prints on
+each database-backed pass (`{"readable_approvals":N}`, the rows of the approvals table its database
+role can read), or the word `unreadable` when it could not read them. It is the latest such line in
+the controller's journal. A number is a non-negative integer of at most nine digits; anything else
+(text, a boolean, a negative or fractional number, an object) is refused, never printed, and counted
+in `fields_rejected`. No line, row, id, tenant or database message is printed. A journal with no such
+line prints no field (a controller that does not print it yet).
+
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
 and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,
