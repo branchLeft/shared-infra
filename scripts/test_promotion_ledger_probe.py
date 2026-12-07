@@ -28,11 +28,12 @@ class ProbeRules(unittest.TestCase):
     def test_the_defaults_are_the_program_bucket_folder_and_body(self) -> None:
         self.assertEqual(probe.DEFAULT_BUCKET, program_constant("PROMOTION_LEDGER_BUCKET"))
         self.assertEqual(probe.FOLDER, program_constant("PROMOTION_LEDGER_PREFIX"))
-        self.assertEqual(probe.BODY, program_constant("PROMOTION_LEDGER_BODY_NAME"))
+        self.assertEqual(probe.READ_CHECK, program_constant("PROMOTION_LEDGER_READ_CHECK_NAME"))
 
-    def test_the_get_holds_on_200_and_on_404_and_fails_on_403(self) -> None:
-        for code, held in ((200, True), (404, True), (403, False), (500, False)):
-            check = probe.probes(probe.DEFAULT_ENDPOINT, probe.DEFAULT_BUCKET)[0]
+    def test_the_get_probes_the_stacks_read_check_object_and_holds_on_200_only(self) -> None:
+        check = probe.probes(probe.DEFAULT_ENDPOINT, probe.DEFAULT_BUCKET)[0]
+        self.assertTrue(check.url.endswith(f"/{probe.FOLDER}{probe.READ_CHECK}"), check.url)
+        for code, held in ((200, True), (404, False), (403, False), (500, False)):
             self.assertIs(check.holds(code), held, code)
 
     def test_both_listings_hold_on_403_only(self) -> None:
@@ -43,7 +44,7 @@ class ProbeRules(unittest.TestCase):
 
     def test_a_clean_bucket_passes_and_names_each_probe(self) -> None:
         lines: list[str] = []
-        self.assertEqual(run_with((404, 403, 403), lines), 0)
+        self.assertEqual(run_with((200, 403, 403), lines), 0)
         self.assertEqual(len(lines), 3)
         self.assertTrue(all(line.startswith("PASS ") for line in lines), lines)
 

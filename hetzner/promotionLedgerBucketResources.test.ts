@@ -76,6 +76,14 @@ describe('the promotion-ledger bucket, as the provider is asked to create it', (
     ]);
   });
 
+  it('puts one fixed read-check object under the folder, never a ledger', async () => {
+    const objects = await ofType('aws:s3/bucketObjectv2:BucketObjectv2', 1);
+    expect(objects.map((o) => o.inputs.key)).toEqual(['promotion-ledger/v1/read-check.txt']);
+    expect(objects[0]?.inputs.content).toBe(
+      'branchLeft promotion ledger: public read check, not a ledger\n'
+    );
+  });
+
   it('attaches the policy: anonymous read of the folder, the writer put into it', async () => {
     const [policy] = await ofType('aws:s3/bucketPolicy:BucketPolicy', 1);
     const doc = JSON.parse(policy?.inputs.policy);
