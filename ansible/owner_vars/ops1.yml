@@ -102,3 +102,8 @@ provisioning_controller_host_db_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AA
 health_collector_host_hosts:
   - name: app-t1
     address: '10.20.1.201'
+#
+# The demo lifecycle worker's broker address: the address a container on ops1 reaches the demo broker
+# on, through the broker_tunnel_client forward. It is Docker's default bridge address on ops1, which no
+# other host or public side routes to. Public text, not a secret.
+demo_lifecycle_broker_url: 'http://172.17.0.1:18090'
