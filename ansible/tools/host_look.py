@@ -240,6 +240,13 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     # (`render_router_unit.py`): both are rendered files a delivery puts in place.
     "/etc/sudoers.d/branchleft-slot": "sudoers_branchleft_slot",
     "/etc/systemd/system/branchleft-health-router@.service": "unit_file_health_router",
+    # edge1: three files of the monitoring stack the `monitoring_stack` role delivers by byte copy
+    # (`monitoring_stack_files`): Alertmanager's template (placeholder names, no value), the alert
+    # rules and the Prometheus config. Compare with `hetzner/monitoring/stack/` on the commit
+    # applied; the config is the one of the role's two renderings that it chose.
+    "/opt/branchleft/monitoring/alertmanager/alertmanager.yml.tmpl": "edge1_alertmanager_template",
+    "/opt/branchleft/monitoring/prometheus/alerts.yml": "edge1_prometheus_alerts",
+    "/opt/branchleft/monitoring/prometheus/prometheus.yml": "edge1_prometheus_config",
 }
 DIGEST_PATHS: Final[tuple[str, ...]] = tuple(DIGEST_FIELDS)
 # The export code the export_bundler role ships to app1 and demo1: the bundler's package.json, its
@@ -308,6 +315,10 @@ DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
         "/opt/branchleft/db/provision",
         "/opt/branchleft/website",
         "/opt/branchleft/mail-spool",
+        # edge1's monitoring stack: two exact directories, never the stack's root or the siblings
+        # that hold credentials (`ntfy`, `grafana`).
+        "/opt/branchleft/monitoring/alertmanager",
+        "/opt/branchleft/monitoring/prometheus",
         "/usr/local/lib/branchleft",
         # The export_bundler role's two fixed directories (`EXPORT_DIGEST_FIELDS`). Not a tree: the
         # state directory next to them, and any other path under /root, stay refused.
