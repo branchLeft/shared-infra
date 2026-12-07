@@ -40,6 +40,7 @@ from sink_support import (
     _when,
     _written,
     _yaml,
+    handler_findings,
     mounts_of,
     parse_run,
 )
@@ -349,6 +350,7 @@ class TimerHoldTests(unittest.TestCase):
             (False, True, False),
         ):
             context: dict[str, object] = {
+                "ansible_check_mode": False,
                 "control_plane_start_units": start_units,
                 "control_plane_lifecycle_ready": ready,
             }
@@ -357,6 +359,13 @@ class TimerHoldTests(unittest.TestCase):
                 runs,
                 (start_units, ready),
             )
+        # In check mode it never runs, whatever else is true.
+        context = {
+            "ansible_check_mode": True,
+            "control_plane_start_units": True,
+            "control_plane_lifecycle_ready": True,
+        }
+        self.assertFalse(all(_truth(environment, c, context) for c in _when(handler)))
 
     def test_the_timer_is_the_contracts(self) -> None:
         unit = _Unit(_text(TIMER))
@@ -1006,6 +1015,13 @@ class WorkerUnitFileTests(unittest.TestCase):
         self.assertEqual(worker_findings(text, values), [])
         red = worker_findings(_changed(text, "--no-healthcheck ", ""), values)
         self.assertTrue(any("--no-healthcheck" in finding for finding in red), red)
+
+    def test_the_timer_handler_leaves_check_mode_alone_and_red_without_the_guard(self) -> None:
+        text = _text(HANDLERS)
+        self.assertEqual(handler_findings(text), [])
+        anchor = "{{ control_plane_lifecycle_timer_name }}'\n    state: restarted\n  when:\n"
+        red = handler_findings(_changed(text, anchor + "    - not ansible_check_mode\n", anchor))
+        self.assertEqual(red, ["Restart the demo lifecycle timer may run in check mode"])
 
 
 class WorkerAccountTests(unittest.TestCase):

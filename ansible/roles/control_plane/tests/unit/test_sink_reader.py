@@ -452,7 +452,8 @@ class CheckModeAndRepeatTests(unittest.TestCase):
     def test_the_restart_handler_leaves_check_mode_alone_and_red_without_the_guard(self) -> None:
         text = _text(HANDLERS)
         self.assertEqual(handler_findings(text), [])
-        red = handler_findings(_changed(text, "    - not ansible_check_mode\n", ""))
+        anchor = "{{ control_plane_sink_reader_unit_name }}'\n    state: restarted\n  when:\n"
+        red = handler_findings(_changed(text, anchor + "    - not ansible_check_mode\n", anchor))
         self.assertEqual(red, ["Restart the sink reader may run in check mode"])
 
     def test_the_reader_is_started_only_on_the_run_that_enabled_it_and_red_otherwise(self) -> None:

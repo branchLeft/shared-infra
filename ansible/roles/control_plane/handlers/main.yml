@@ -16,11 +16,13 @@
     - control_plane_sink_reader_ready | ansible.builtin.bool
 
 # For a timer whose unit file changed, and only where it is meant to run: a restart of the timer
-# would otherwise start a worker the role is holding off.
+# would otherwise start a worker the role is holding off. Not in check mode, for the reader's reason
+# above: the module fails on a unit systemd does not know yet.
 - name: Restart the demo lifecycle timer
   ansible.builtin.systemd_service:
     name: '{{ control_plane_lifecycle_timer_name }}'
     state: restarted
   when:
+    - not ansible_check_mode
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_lifecycle_ready | ansible.builtin.bool
