@@ -3928,6 +3928,8 @@ class RunStateSabotageTests(unittest.TestCase):
         self.assertIn(TENANT, red, "red: with no schema the tenant id reaches the output")
         self.assertNotIn(TENANT, green)
         self.assertIn("fields_rejected", green)
+
+
 def _journal_step(unit: str, count: int, *extra: str, selector: str = "-u") -> look.Run:
     return look.Run(
         (look.JOURNALCTL, selector, unit, "-n", str(count), "--no-pager", "-o", "short-iso", *extra)
