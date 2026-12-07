@@ -421,7 +421,13 @@ accepted only when its approval id, time, event and step key (`TENANT/STEP`, the
 controller's) have the controller's shapes; no id, key, digest, reason or tenant id is printed.
 
 **Digests of delivered files.** `files-sha256` and `delivery` print `sha256_<name>` for each file in
-`DIGEST_FIELDS`: a 64-digit digest, or `absent`, `not-regular`, `too-large` or `unreadable`. To show a
+`DIGEST_FIELDS`: a 64-digit digest, or `absent`, `not-regular`, `too-large` or `unreadable`. `files-sha256`
+also prints `export_bundler_source_commit`: the commit id the export bundler was built from, read from
+`/root/export-bundler/COMMIT` (the role writes it as `export_bundler_source_sha`). It is the id itself, 40
+lower-case hex, or `absent` (no file) or `malformed`. `malformed` covers every other case: text that is not a
+commit id, a symlink, a file that is not regular, a file over 256 bytes, and an unreadable file. The text of
+a malformed file is never printed. Compare it with the pinned `export_bundler_source_sha` in the role's `defaults/main.yml` and with the
+ghost-platform main commit it names; the digests show the bytes beside it. To show a
 delivery, compute `git show <commit>:<path in the repository> | shasum -a 256` for the commit that was
 applied (or hand-delivered) and compare. Three are for ghost-platform and website files that no
 gated apply renders: `sha256_db_bounded_snapshot` and `sha256_db_rewrite_media_links` (db1,

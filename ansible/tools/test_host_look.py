@@ -1671,6 +1671,61 @@ class ExportDigestTests(unittest.TestCase):
         self.assertEqual(len(set(names)), len(names))
         self.assertFalse(set(names) & set(look.DIGEST_FIELDS.values()))
 
+    COMMIT_ID = "664ef25ffa3c4dbc5b5d727e8113ce5d110c923f"
+
+    def test_the_commit_is_printed_as_its_id_when_the_file_holds_one(self) -> None:
+        commit_id = self.COMMIT_ID
+
+        class Holds(HostileFiles):
+            def commit(self, path: str) -> look.Raw:
+                return look.Raw(0, (f"{commit_id}\n",))
+
+        text = look.run_check("files-sha256", hostile_runner, Holds())
+        got = dict(allowed_lines("files-sha256", text))
+        self.assertEqual(got["export_bundler_source_commit"], self.COMMIT_ID)
+
+    def test_a_commit_file_that_is_not_an_id_is_a_word_and_its_text_is_not_printed(self) -> None:
+        class Junk(HostileFiles):
+            def commit(self, path: str) -> look.Raw:
+                return look.Raw(0, ("token=abc123 " + "x" * 40,))
+
+        text = look.run_check("files-sha256", hostile_runner, Junk())
+        got = dict(allowed_lines("files-sha256", text))
+        self.assertEqual(got["export_bundler_source_commit"], "malformed")
+        self.assertNotIn("token=abc123", text)
+
+    def test_an_absent_commit_file_is_the_word_absent(self) -> None:
+        class Absent(HostileFiles):
+            def commit(self, path: str) -> look.Raw:
+                return look.Raw(1)
+
+        text = look.run_check("files-sha256", hostile_runner, Absent())
+        got = dict(allowed_lines("files-sha256", text))
+        self.assertEqual(got["export_bundler_source_commit"], "absent")
+
+    def test_the_real_commit_reader_gives_the_id_a_plain_file_holds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "release-id.txt"
+            path.write_text(f"{self.COMMIT_ID}\n", encoding="ascii")
+            raw = look.Files().commit(str(path))
+            self.assertEqual(look._commit(raw), self.COMMIT_ID)
+            missing = look.Files().commit(str(Path(tmp) / "missing"))
+            self.assertEqual(look._commit(missing), "absent")
+            link = Path(tmp) / "link"
+            link.symlink_to(path)
+            self.assertEqual(look._commit(look.Files().commit(str(link))), "malformed")
+
+    def test_the_commit_step_reads_only_the_role_commit_file(self) -> None:
+        look.assert_read_only(look.Commit(look.EXPORT_COMMIT_PATH))
+        for path in (
+            "/root/export-bundler/package.json",
+            "/root/export-bundler/dist/operatorToken.js",
+            "/root/export-bundler-state/COMMIT",
+            "/etc/passwd",
+        ):
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Commit(path))
+
     def test_the_guard_allows_the_export_files_and_nothing_else(self) -> None:
         for path in look.EXPORT_DIGEST_PATHS:
             look.assert_read_only(look.Digest(path))
