@@ -559,7 +559,7 @@ it. The image is not run by the role beyond `caddy adapt`, which fails on such a
 
 ### The pin
 
-`demo1_build_source_sha` is `735fdb240a8c9de3cf1150234e8bf9b8306e57ce`: the commit every
+`demo1_build_source_sha` is `567033aad2e12092935e295691f18b1b0c7a401c`: the commit every
 copy under `files/ghost-platform` is of, and the name of the release directory. Every commit named here is at or after
 `0a23634b652a37260d77e656ded3c37ff24d62ec`, the ghost-platform commit that moved the
 drain flags out of the slot directory to
