@@ -1,0 +1,47 @@
+# One pass of the demo lifecycle worker: one container of the control plane's applications image,
+# run to its end. Installed by the control_plane role as a static file, never templated. The timer
+# starts it, and the role holds the timer off until every input and file the pass needs is there.
+#
+# It is not a Compose service. The image is the one the deploy wrapper last pinned for the stack
+# (the record below). The container joins the stack's network, where the database is `db`, and
+# publishes nothing.
+#
+# What the container is given, and nothing else:
+#  - the sink directory and its own state directory, read and write;
+#  - the database login address, the broker signing key, the estate description and the mail login,
+#    each a single file, read only. The database login address and the mail login are the role's
+#    own copies, in /etc/branchleft/demo-lifecycle, owned by the worker's account and readable by
+#    it alone: the originals stay root-only and are never mounted. The signing key is put there by
+#    the work that opens the tunnel to the broker, and the role neither makes nor changes it;
+#  - the public settings of the one environment file the role writes.
+# The broker's address in that file is a private address of this host, which a container on the
+# stack's network can reach; a loopback address would be the container itself.
+# The worker takes the database's own lock, so a pass that overlaps another exits at once.
+[Unit]
+Description=Demo lifecycle worker, one pass
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/etc/branchleft/demo-lifecycle/broker-signing-key
+ConditionPathExists=/etc/branchleft/demo-lifecycle/estate.json
+ConditionPathExists=/etc/branchleft/demo-lifecycle/database-url
+ConditionPathExists=/etc/branchleft/demo-lifecycle/smtp-password
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/branchleft/control-plane.image.env
+TimeoutStartSec=1800
+# A container left behind by an unclean stop would hold the name; remove it by name, ignoring a miss.
+ExecStartPre=-/usr/bin/docker rm --force branchleft-demo-lifecycle
+ExecStart=/usr/bin/docker run --rm --pull never --name branchleft-demo-lifecycle \
+    --user 10102:10100 \
+    --network control-plane_default \
+    --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --no-healthcheck --pids-limit 128 --memory 192m \
+    --env-file /etc/branchleft/demo-lifecycle/lifecycle.env \
+    --mount type=bind,source=/var/lib/branchleft/mail-sink,target=/var/lib/mail-sink \
+    --mount type=bind,source=/var/lib/branchleft/demo-lifecycle,target=/var/lib/demo-lifecycle \
+    --mount type=bind,source=/etc/branchleft/demo-lifecycle/database-url,target=/run/lifecycle/database-url,readonly \
+    --mount type=bind,source=/etc/branchleft/demo-lifecycle/broker-signing-key,target=/run/lifecycle/broker-signing-key,readonly \
+    --mount type=bind,source=/etc/branchleft/demo-lifecycle/estate.json,target=/run/lifecycle/estate.json,readonly \
+    --mount type=bind,source=/etc/branchleft/demo-lifecycle/smtp-password,target=/run/lifecycle/smtp-password,readonly \
+    ${IMAGE} node dist/lifecycle/main.js
