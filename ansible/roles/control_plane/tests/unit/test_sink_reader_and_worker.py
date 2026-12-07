@@ -252,6 +252,7 @@ class _Unit:
 
 VALUE_OPTIONS = {
     "--name",
+    "--pull",
     "--user",
     "--publish",
     "--network",
@@ -366,6 +367,7 @@ def _common_findings(run: DockerRun, *, name: str, user: str, pids: str, memory:
             findings.append(f"{flag} is set")
     expected = {
         "--name": [name],
+        "--pull": ["never"],
         "--user": [user],
         "--cap-drop": ["ALL"],
         "--security-opt": ["no-new-privileges:true"],
@@ -1090,6 +1092,20 @@ class WorkerMountTests(unittest.TestCase):
             _changed(self.text, "--network control-plane_default", "--network bridge"), self.values
         )
         self.assertTrue(any("network is" in finding for finding in red), red)
+
+
+class PullNeverTests(unittest.TestCase):
+    """Neither unit may fetch an image: the one it runs arrived with the deploy that pinned it."""
+
+    def test_both_units_refuse_to_pull_and_a_unit_without_it_is_red(self) -> None:
+        values = _resolved_vars()
+        for path, check in ((READER, reader_findings), (WORKER, worker_findings)):
+            text = _text(path)
+            self.assertEqual(check(text, values), [], path.name)
+            for name, replacement in (("it is dropped", ""), ("it says always", "--pull always ")):
+                with self.subTest(unit=path.name, sabotage=name):
+                    red = check(_changed(text, "--pull never ", replacement), values)
+                    self.assertTrue(any("--pull" in finding for finding in red), red)
 
 
 class UnitFileTests(unittest.TestCase):

@@ -32,7 +32,7 @@ Restart=on-failure
 RestartSec=10
 # A container left behind by an unclean stop would hold the name; remove it by name, ignoring a miss.
 ExecStartPre=-/usr/bin/docker rm --force branchleft-sink-reader
-ExecStart=/usr/bin/docker run --rm --name branchleft-sink-reader \
+ExecStart=/usr/bin/docker run --rm --pull never --name branchleft-sink-reader \
     --user 10101:10100 \
     -p 10.20.1.50:8305:8305 \
     --read-only --cap-drop ALL --security-opt no-new-privileges:true \

@@ -26,7 +26,7 @@ EnvironmentFile=/etc/branchleft/control-plane.image.env
 TimeoutStartSec=1800
 # A container left behind by an unclean stop would hold the name; remove it by name, ignoring a miss.
 ExecStartPre=-/usr/bin/docker rm --force branchleft-demo-lifecycle
-ExecStart=/usr/bin/docker run --rm --name branchleft-demo-lifecycle \
+ExecStart=/usr/bin/docker run --rm --pull never --name branchleft-demo-lifecycle \
     --user 10102:10100 \
     --network control-plane_default \
     --read-only --cap-drop ALL --security-opt no-new-privileges:true \

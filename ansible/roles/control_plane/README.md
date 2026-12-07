@@ -234,7 +234,9 @@ each unit's `docker run` does.
 - **Static units.** The three files in `files/` are copied byte for byte and never templated, so the
   flags of each `docker run` can be read in the file. They restate the paths and ids in
   `vars/main.yml`, and a unit test holds the two equal. The image is the one in
-  `/etc/branchleft/control-plane.image.env`, as for the other units of this host.
+  `/etc/branchleft/control-plane.image.env`, as for the other units of this host. Both run with
+  `--pull never`: the image arrived with the deploy that pinned it, so a missing one fails the start
+  and is never fetched.
 - **Plan output.** The reader's unit and the environment file are copied with `diff: false` (ANS-16):
   one line of each names a mounted file in a form the plan's secret scan reads as an assignment, and
   the name is the worker's own. Neither holds a secret, and the owner's values are in the change that
