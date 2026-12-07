@@ -45,6 +45,23 @@
     fail_msg: broker_tunnel_client_demo1_host_key must be 'ssh-ed25519 <base64>', one line, no comment.
   when: broker_tunnel_client_configured
 
+# The optional second forward. Unset (the default) adds nothing to the configuration. Set, it
+# is one private IPv4 address, and nothing else: never a public address, a wildcard or loopback.
+- name: Read the container bind address, unset as empty
+  ansible.builtin.set_fact:
+    broker_tunnel_client_bind_in: "{{ broker_tunnel_client_container_bind_address | default('') }}"
+
+- name: Refuse a container bind address that is not one private IPv4 address
+  ansible.builtin.assert:
+    that:
+      - broker_tunnel_client_bind_in is match(broker_tunnel_client_ipv4_pattern)
+      - broker_tunnel_client_bind_in is match(broker_tunnel_client_private_pattern)
+    quiet: true
+    fail_msg: >-
+      broker_tunnel_client_container_bind_address must be one private IPv4 address (10/8, 172.16/12
+      or 192.168/16), never a public, wildcard or loopback address.
+  when: broker_tunnel_client_bind_in | length > 0
+
 - name: Look at /etc/branchleft
   ansible.builtin.stat:
     path: /etc/branchleft

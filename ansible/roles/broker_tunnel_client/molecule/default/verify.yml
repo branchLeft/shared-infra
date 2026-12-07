@@ -118,6 +118,16 @@
           address: 203.0.113.80
           host_key: '{{ test_host_key }} root@demo1'
           expect: one line, no comment
+        - name: a public container bind address
+          address: 203.0.113.80
+          host_key: '{{ test_host_key }}'
+          bind: 8.8.8.8
+          expect: one private IPv4 address
+        - name: a wildcard container bind address
+          address: 203.0.113.80
+          host_key: '{{ test_host_key }}'
+          bind: 0.0.0.0
+          expect: one private IPv4 address
         - name: an RSA host key
           address: 203.0.113.80
           host_key: ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ

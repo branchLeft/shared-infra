@@ -14,7 +14,8 @@ broker_tunnel_client_unit_path: '/etc/systemd/system/{{ broker_tunnel_client_uni
 broker_tunnel_client_remote_user: brokertunnel
 broker_tunnel_client_broker_open: 127.0.0.1:8090
 # The local end on ops1's loopback: what the control plane's broker client dials.
-broker_tunnel_client_local_end: 127.0.0.1:18090
+broker_tunnel_client_local_port: 18090
+broker_tunnel_client_local_end: '127.0.0.1:{{ broker_tunnel_client_local_port }}'
 
 # Shapes, matched with \Z so a trailing line break does not pass. An octet is 0 to
 # 255 with no leading zero.
@@ -26,3 +27,6 @@ broker_tunnel_client_non_public_pattern: >-
   ^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|22[4-9]\.|23[0-9]\.|24[0-9]\.|25[0-5]\.)
 # A host key: the type and the 68 base64 characters of an ed25519 key, no comment.
 broker_tunnel_client_host_key_pattern: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z'
+# The container forward's bind address: private IPv4 only (RFC 1918), so the forward is never
+# on a public or wildcard address. Checked together with the shape pattern above.
+broker_tunnel_client_private_pattern: '^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)'

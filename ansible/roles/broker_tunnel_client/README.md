@@ -49,10 +49,33 @@ from `host_inputs` as optional keys, with no default (ANS-16): absent from
 `/etc/branchleft/host-inputs.json`, they are unset, which the role reads as empty, and the tunnel
 stays unconfigured.
 
-| Variable                              | Default | Meaning                                             |
-| ------------------------------------- | ------- | --------------------------------------------------- |
-| `broker_tunnel_client_demo1_address`  | none    | demo1's public IPv4 address. Private: never logged  |
-| `broker_tunnel_client_demo1_host_key` | none    | demo1's `ssh-ed25519 <base64>` host key, no comment |
+| Variable                                      | Default | Meaning                                                                                |
+| --------------------------------------------- | ------- | -------------------------------------------------------------------------------------- |
+| `broker_tunnel_client_demo1_address`          | none    | demo1's public IPv4 address. Private: never logged                                     |
+| `broker_tunnel_client_demo1_host_key`         | none    | demo1's `ssh-ed25519 <base64>` host key, no comment                                    |
+| `broker_tunnel_client_container_bind_address` | none    | Optional second forward: one private IPv4 address, for a container. Unset adds nothing |
+
+### The container forward
+
+A container on ops1's Docker networks cannot reach `127.0.0.1`, so the role can hold a second
+`LocalForward` on one private address, to the same broker: `<address>:18090` to `127.0.0.1:8090`.
+The input is refused unless it is one private IPv4 address (10/8, 172.16/12 or 192.168/16); never
+a public, wildcard or loopback address. Unset (the default) the configuration has the one forward
+it always had.
+
+ops1's value is `172.17.0.1`, the address of Docker's default bridge (`docker0`), and the one this
+forward should use from the worker. Why that address and not ops1's own `10.20.1.50`:
+
+- `172.17.0.0/16` is outside the estate's network (`hetzner-host/addressPlan.ts`), so no host on
+  the private network, and nothing on the public side, has a route to it. A forward on
+  `10.20.1.50` would be reachable from every private host, and ops1 has no input policy that
+  would stop it.
+- The address exists only on the host, so the forward listens only where a container on ops1 can
+  reach it. The unit starts after `docker.service`, so `docker0` exists before ssh binds it. If it
+  does not exist, ssh exits at once on the forward (`ExitOnForwardFailure`) and systemd retries.
+- Residual: the input is not filtered by DOCKER-USER (that chain filters forwarded traffic), so
+  any container on ops1 can reach the forward, not only the worker. The broker's own checks
+  still apply. A follow-up input rule could restrict it to the worker's bridge.
 
 The paths, the remote account, the destination and the local end are constants in `vars/main.yml`
 and the unit file, not inputs: an inventory value cannot move them.
@@ -72,7 +95,8 @@ are all there: a missing one leaves the unit inactive and not failed, and the ne
 
 The unit runs `ssh -F /etc/branchleft/broker-tunnel/demo1.conf -N demo1`. The configuration holds:
 
-- `LocalForward 127.0.0.1:18090 127.0.0.1:8090`, and no other forward;
+- `LocalForward 127.0.0.1:18090 127.0.0.1:8090`, and, only when the container bind address is set, one
+  more `LocalForward` on that address to the same destination;
 - `User brokertunnel`, `IdentityFile` of the owner's key, `IdentitiesOnly yes`, `IdentityAgent none`,
   `PreferredAuthentications publickey`, `BatchMode yes`: one key is offered, and no agent or password;
 - `StrictHostKeyChecking yes` against the role's `known_hosts`, `HostKeyAlias demo1`,
@@ -133,8 +157,9 @@ a private address, an address with a second line, a host key with a comment and 
 - The container has no demo1 and no private key, so the tunnel is never connected here. That the
   forward reaches the broker and nothing else is proven against a real sshd by ghost-platform's
   `demo-host-broker-tunnel-ci.yml`; that it does so between ops1 and demo1 needs the live hosts.
-- The local end is on ops1's loopback. A control plane that runs in a container reaches it only
-  with host networking or a further forward; wiring the control plane to the tunnel is separate work.
+- The local end is on ops1's loopback. A container reaches the broker through the container forward
+  above, on `172.17.0.1` (ops1's value is set in owner_vars in a separate PR). Wiring a container to
+  it is separate work.
 
 ## Licence
 
