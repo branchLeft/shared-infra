@@ -96,6 +96,16 @@ describe('blackboxTargets', () => {
   });
 });
 
+describe("the front door's probe", () => {
+  // Signed out, the front door's root answers 401, which a probe that wants a status below 300
+  // reads as down for good. Its health path answers 200 to anyone, by design.
+  it('is the health path, on the external probe and on the status page alike', () => {
+    expect(blackboxTargets(sites)).toContain('https://start.publicpress.co.uk/healthz');
+    expect(blackboxTargets(sites)).not.toContain('https://start.publicpress.co.uk');
+    expect(renderPrometheusConfig(sites)).toContain('https://start.publicpress.co.uk/healthz');
+  });
+});
+
 describe("the pager's own liveness", () => {
   it('is probed from outside by the same external probe every public hostname gets', () => {
     expect(blackboxTargets(sites)).toContain('https://ntfy.branchleft.co.uk');
