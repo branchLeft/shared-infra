@@ -112,6 +112,63 @@
       loop_control:
         label: '{{ item.item }}'
 
+    # ----- The wrapper's Nextcloud guard, through the compose stand-in -----
+
+    # The volume's name is in the environment file only, so the unresolved render cannot
+    # show it: only the stand-in's resolved render can. A stand-in that does not resolve it,
+    # or fails, turns the assertion below red. It runs before the records are read, so a
+    # deploy that got as far as the verifier also fails the attestation assertion.
+    - name: Make the directory of a stack that would use a Nextcloud volume
+      ansible.builtin.file:
+        path: '{{ tenant_compose_stack_root }}/nc-probe'
+        state: directory
+        mode: '0755'
+
+    - name: Name the Nextcloud volume in that stack's environment file only
+      ansible.builtin.copy:
+        content: "CONTENT_VOLUME=nextcloud-app\n"
+        dest: '{{ tenant_compose_config_root }}/nc-probe.env'
+        mode: '0600'
+
+    - name: Write that stack's compose file
+      ansible.builtin.copy:
+        content: |
+          name: 'nc-probe'
+          services:
+            app:
+              image: '${IMAGE}'
+              healthcheck:
+                test: ['CMD', 'true']
+              volumes: ['content:/data']
+          volumes:
+            content:
+              external: true
+              name: '${CONTENT_VOLUME:?}'
+        dest: '{{ tenant_compose_stack_root }}/nc-probe/compose.yml'
+        mode: '0644'
+
+    - name: Ask the deploy wrapper to deploy it
+      ansible.builtin.command:
+        argv: ['{{ tenant_compose_deploy_program }}', nc-probe, '{{ scenario_image }}']
+      register: tenant_compose_verify_nextcloud
+      changed_when: false
+      failed_when: false
+
+    - name: Look for a pin of that stack
+      ansible.builtin.stat:
+        path: '{{ tenant_compose_config_root }}/nc-probe.image.env'
+      register: tenant_compose_verify_nextcloud_pin
+
+    - name: Assert the wrapper refused it for the Nextcloud name and pinned nothing
+      ansible.builtin.assert:
+        that:
+          - tenant_compose_verify_nextcloud.rc == 1
+          - >-
+            "names 'nextcloud-app'" in tenant_compose_verify_nextcloud.stderr
+          - not tenant_compose_verify_nextcloud_pin.stat.exists
+        quiet: true
+        fail_msg: 'The wrapper did not refuse a Nextcloud volume: {{ tenant_compose_verify_nextcloud.stderr }}'
+
     # ----- What the stand-ins were asked -----
 
     - name: Read the stand-ins' records
