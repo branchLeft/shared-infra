@@ -6,9 +6,11 @@ The text of the long comment blocks in this file, moved here verbatim (CMT-3). T
 
 ```text
 The resource name is part of each rrset's URN, in zone.json's order. The
-names through `_domainconnect-cname` are already applied for
-branchleft.co.uk: a change to any one is a delete-and-create of a live
-record, mail included, so those are literal and any drift fails.
+names listed here are already applied for branchleft.co.uk: a change to any
+one is a delete-and-create of a live record, mail included, so those are
+literal and any drift fails. The three `_acme-challenge` CNAMEs and
+`_domainconnect-cname` were removed from zone.json (workspace#1289), so they
+are not listed.
 `_smtp._tls-txt` is the TLS-RPT record added by a later change: it is a
 create when the zone is applied, not a rename of anything live.
 ```
