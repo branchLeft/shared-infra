@@ -2069,8 +2069,14 @@ def _journal(out: Out, prefix: str, raw: Raw, *, ssh: bool = False) -> None:
         ("denied", _DENIED_CLASS),
     ):
         out.put(f"{prefix}_entries_{name}", sum(1 for _, text in entries if pattern.search(text)))
-    first = entries[0][0].strftime("%Y-%m-%dT%H:%M:%SZ") if entries else "none"
-    last = entries[-1][0].strftime("%Y-%m-%dT%H:%M:%SZ") if entries else "none"
+    # The earliest and latest times, whichever order journalctl lists them in (with `--grep` and
+    # `-n` it may list the newest first).
+    first = (
+        min(moment for moment, _ in entries).strftime("%Y-%m-%dT%H:%M:%SZ") if entries else "none"
+    )
+    last = (
+        max(moment for moment, _ in entries).strftime("%Y-%m-%dT%H:%M:%SZ") if entries else "none"
+    )
     out.put(f"{prefix}_first_entry", first)
     out.put(f"{prefix}_last_entry", last)
     if ssh:

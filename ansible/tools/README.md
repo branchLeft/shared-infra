@@ -515,7 +515,10 @@ port outside the table or a name is never printed. Options are read as sshd read
 controller's line has one target, `edget:22`; on edge-t, two, `appt1:22` and `dbt1:22`; any `other`,
 or a count that differs, is the controller's key reaching more than the design says. A test holds the
 table, the file path and each host's expected destinations equal to the role's variables and the two
-jump hosts' owner variables.
+jump hosts' owner variables. This is the file's `permitopen` set, not what sshd effectively allows
+(a `Match` block or another file could still narrow or widen it); `ssh-effective` and the role's own
+read-back cover the rest. The first and last entry times are the earliest and the latest of the
+window, whichever order `journalctl` lists them in (`JournalReachTests`).
 
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`

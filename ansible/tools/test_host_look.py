@@ -3934,6 +3934,23 @@ def _journal_step(unit: str, count: int, *extra: str, selector: str = "-u") -> l
     )
 
 
+class JournalReachTests(unittest.TestCase):
+    """The first and last entry times are the earliest and the latest, in either listing order."""
+
+    def test_the_times_do_not_depend_on_the_order_journalctl_lists_the_entries(self) -> None:
+        lines = _journal_text("sshd", [_accepted("root", "10.0.0.5", CI_FP) for _ in range(3)])
+        forward = lines.splitlines()
+        for order in (forward, forward[::-1]):
+            text = look.run_check(
+                "journal-ssh-keys",
+                lambda argv, timeout, order=order: (0, "\n".join(order) + "\n"),
+                _JumpKeyFiles(),
+            )
+            got = dict(allowed_lines("journal-ssh-keys", text))
+            self.assertLess(got["journal_ssh_keys_first_entry"], got["journal_ssh_keys_last_entry"])
+        self.assertEqual(got["journal_ssh_keys_entries"], "3")
+
+
 class JournalWindowGuardTests(unittest.TestCase):
     """The wide read is the ssh unit's accepted logins, by one filter and one bound, alone."""
 
