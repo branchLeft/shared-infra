@@ -386,5 +386,16 @@ class EdgeHostTests(unittest.TestCase):
                     self.assertNotEqual(_applied_plainly(host, *texts), [], label)
 
 
+class UnitNameTests(unittest.TestCase):
+    def test_the_units_list_names_the_unit_the_node_exporter_role_installs(self) -> None:
+        role_vars = _variables(ROOT / "ansible" / "roles" / "node_exporter" / "vars" / "main.yml")
+        installed = Path(str(role_vars["node_exporter_unit_path"])).name
+        self.assertIn(
+            installed,
+            host_look.UNITS,
+            "the role installs a unit the look program does not read",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

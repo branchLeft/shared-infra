@@ -82,7 +82,9 @@ UNITS: Final[tuple[str, ...]] = (
     "ssh.service",
     "branchleft-broker.service",
     "branchleft-firewall.service",
-    "node-exporter.service",
+    # The name the node_exporter role installs (ansible/roles/node_exporter/vars/main.yml). edge1
+    # and demo1 run their exporter another way, so this unit reads inactive there by design.
+    "node_exporter.service",
     "ring-controller.service",
     "ring-controller.timer",
     # ops1: the portal's health collector, which a timer runs once a minute and which writes
