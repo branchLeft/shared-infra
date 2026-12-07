@@ -53,7 +53,7 @@ def _is_comment_line(line: str, suffix: str) -> bool:
 CALLER_ROLES = frozenset({"tenant_compose", "tenant_entry"})
 
 # One file per carried release outside the caller roles names the program by path, and only those
-# files: the broker's release bundle (roles/broker_deploy, releases 0.2.0 and 0.2.1, plugins/renderCorePlugin.mjs). Its
+# files: the broker's release bundle (roles/broker_deploy, releases 0.2.0, 0.2.1 and 0.2.2, plugins/renderCorePlugin.mjs). Its
 # renderProvisionScript writes a per-tenant shell script that calls the installed program at
 # /root/platform-provision/provision_tenant_volume.py and never writes or installs the program. It
 # is a caller by path, as tenant_compose and tenant_entry are. The file is a pinned, attested
@@ -63,6 +63,7 @@ CALLER_FILES = frozenset(
     {
         "roles/broker_deploy/files/releases/0.2.0/plugins/renderCorePlugin.mjs",
         "roles/broker_deploy/files/releases/0.2.1/plugins/renderCorePlugin.mjs",
+        "roles/broker_deploy/files/releases/0.2.2/plugins/renderCorePlugin.mjs",
     }
 )
 
@@ -269,6 +270,7 @@ class RuleTests(unittest.TestCase):
             [
                 "roles/broker_deploy/files/releases/0.2.0/plugins/renderCorePlugin.mjs",
                 "roles/broker_deploy/files/releases/0.2.1/plugins/renderCorePlugin.mjs",
+                "roles/broker_deploy/files/releases/0.2.2/plugins/renderCorePlugin.mjs",
             ],
         )
 
