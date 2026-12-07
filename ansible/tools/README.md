@@ -566,6 +566,13 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   `units` and `unit-status` show whether the timer is active and the service's last result. The
   collector reports what it wrote; this look does not read the database.
 
+**Fifth batch: the backup, binlog-pull and warm-up units (no new check name).** `branchleft-binlog-pull`
+(service and timer), `branchleft-control-plane-backup` (service, timer and its `-failed` unit) and
+`warmup-controller` (service and timer, the stage controller's timer too) join `UNITS`. `units` and
+`unit-status` then show whether each timer is active and each service's last result, through the
+existing `systemctl is-active`, `status` and `list-timers` reads. Nothing is started, stopped or read
+from the units' files.
+
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
 look account can run nothing else as root, and the program accepts one check name and nothing else
 (`parse_request`). The workflow's menus are a convenience in front of that, not the control.

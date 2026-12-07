@@ -103,6 +103,15 @@ UNITS: Final[tuple[str, ...]] = (
     # Private-only hosts: the host-egress reconciler (default route and resolver) and its timer.
     "branchleft-host-egress.service",
     "branchleft-host-egress.timer",
+    # ops1: the binlog pull (every 15 minutes), the control-plane backup and its failure unit (which
+    # its OnFailure= starts), and the warm-up controller, also the stage controller's timer.
+    "branchleft-binlog-pull.service",
+    "branchleft-binlog-pull.timer",
+    "branchleft-control-plane-backup.service",
+    "branchleft-control-plane-backup.timer",
+    "branchleft-control-plane-backup-failed.service",
+    "warmup-controller.service",
+    "warmup-controller.timer",
 )
 BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
