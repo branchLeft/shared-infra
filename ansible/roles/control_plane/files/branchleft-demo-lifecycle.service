@@ -36,7 +36,7 @@ ExecStart=/usr/bin/docker run --rm --pull never --name branchleft-demo-lifecycle
     --user 10102:10100 \
     --network control-plane_default \
     --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --pids-limit 128 --memory 192m \
+    --no-healthcheck --pids-limit 128 --memory 192m \
     --env-file /etc/branchleft/demo-lifecycle/lifecycle.env \
     --mount type=bind,source=/var/lib/branchleft/mail-sink,target=/var/lib/mail-sink \
     --mount type=bind,source=/var/lib/branchleft/demo-lifecycle,target=/var/lib/demo-lifecycle \

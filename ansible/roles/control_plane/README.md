@@ -293,7 +293,8 @@ its host side in place; it does not build or pull its image.
 - **The unit** (`branchleft-demo-lifecycle.service`, one pass, started by
   `branchleft-demo-lifecycle.timer` every minute) joins the stack's network, publishes nothing, and
   mounts the database address copy, the signing key, the estate file and the mail login copy
-  (read only), and the sink and its own state directory (writable). It is started with `--pull never`.
+  (read only), and the sink and its own state directory (writable). It is started with `--pull never`
+  and `--no-healthcheck` (the image's baked health check probes a port this process does not serve).
 - **When the timer runs.** One expression, `control_plane_lifecycle_ready` in `vars/main.yml`: the
   three inputs are set and every file and directory in `control_plane_lifecycle_required_paths`
   exists (the signing key, the two copies, the estate file and the sink directory). Then the timer is

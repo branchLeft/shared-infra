@@ -1000,6 +1000,13 @@ class WorkerUnitFileTests(unittest.TestCase):
                 red = worker_findings(_changed(text, "--pull never ", replacement), values)
                 self.assertTrue(any("--pull" in finding for finding in red), red)
 
+    def test_the_unit_switches_the_health_check_off_and_a_unit_without_it_is_red(self) -> None:
+        values = _resolved_vars()
+        text = _text(WORKER)
+        self.assertEqual(worker_findings(text, values), [])
+        red = worker_findings(_changed(text, "--no-healthcheck ", ""), values)
+        self.assertTrue(any("--no-healthcheck" in finding for finding in red), red)
+
 
 class WorkerAccountTests(unittest.TestCase):
     """The account is made at a fixed id, system, with no login and no home, in the sink group."""
