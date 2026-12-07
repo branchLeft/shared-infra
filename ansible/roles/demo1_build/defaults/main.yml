@@ -60,6 +60,10 @@ demo1_build_wildcard_base: ''
 # gives Caddy the path. A file directly in /etc/branchleft/secrets.
 demo1_build_dns_token_file: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
 
+# The public half of ops1's broker tunnel key, one 'ssh-ed25519 <base64> [comment]' line, set
+# in owner_vars/demo1.yml. Empty, nothing is written and a key file already there is left alone.
+demo1_build_tunnel_ops1_public_key: ''
+
 # The Caddy image that judges the production candidate: the demo edge's image, with the
 # Hetzner DNS module, loaded on the host by the owner (the role never pulls). The role has
 # Caddy adapt the rendered Caddyfile in it and judges the config Caddy would run. Pinned by

@@ -113,6 +113,12 @@ argument_specs:
           by root:root, a file with a group or other bit or an execute bit, and
           an empty file are each refused.
         default: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
+      demo1_build_tunnel_ops1_public_key:
+        type: str
+        default: ''
+        description: >-
+          The public half of ops1's broker tunnel key, from owner_vars/demo1.yml. Written to the
+          tunnel's root-only input file. Empty writes nothing.
       demo1_build_caddy_image:
         type: str
         description: >-
