@@ -43,7 +43,7 @@ provisioner:
         control_plane_db_identity_hostnames:
           console: console.example.invalid
           portal: portal.example.invalid
-          frontdoor: frontdoor.example.invalid
+          frontdoor: start.publicpress.co.uk
           identity: identity.example.invalid
         # Throwaways made from the harness's run id: never committed, and the
         # verify play looks for them in every run's output.
