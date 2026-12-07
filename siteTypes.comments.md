@@ -178,3 +178,22 @@ set of text files, proxying nowhere. Always rendered, never proxied;
 hostname and addressing only. Why it is distinct from `EdgeSite`: `sites.md`
 section "Static sites".
 ```
+
+## Block 18 (`PathRoute` and `EdgeSite.pathRoute`)
+
+```text
+One literal path of an existing site that goes to a different private
+upstream, for the one case where a single hostname fronts two services and the
+second is reached on one method and one path only. The edge proxies `method`
+on `path` to `upstream` under the route's own `requestBodyMaxSize`; the same
+path with any other method is answered 405 by the edge and reaches neither
+upstream; every other request on the site is exactly what it was. The path is
+matched against the request target as the client sent it, so a different case,
+a trailing slash, an escape or a dot segment is not the route. The route sits
+inside the site's own throttle, CrowdSec and AppSec: nothing on it is exempt.
+Not a general router: it cannot be combined with `publicPaths`,
+`publicReadOnlyPaths`, `inboundWebhookPath`, `signedObjectGateway`,
+`trustedSession`, `injectionWafPreviewOnly` or a Ghost or Nextcloud backend,
+and it cannot share a path with `discardRoute`. Why, and what it lets through:
+`hetzner/edge/render.md`, "`siteBlock`: path route".
+```

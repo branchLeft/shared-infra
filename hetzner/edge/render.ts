@@ -2,7 +2,14 @@ import { createHash } from 'node:crypto';
 
 import { APP_HOST_IPS, HOST_IPS } from '@branchleft/hetzner-host';
 
-import type { EdgeSite, HostRedirect, SiteMedia, StaticSite } from '../../siteTypes';
+import type {
+  EdgeSite,
+  HostRedirect,
+  PathRoute,
+  PrivateUpstream,
+  SiteMedia,
+  StaticSite,
+} from '../../siteTypes';
 import {
   BAN_LADDER_MINUTES,
   BAN_LADDER_WINDOW,
@@ -719,6 +726,105 @@ function discardRouteResponses(): string[] {
   return ['header @discard Allow POST', 'respond @discard_post 204', 'respond @discard 405'];
 }
 
+const PATH_ROUTE_METHOD = 'POST';
+
+const BINARY_SIZE_UNITS: Record<string, number> = { KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3 };
+
+/** The bytes in a size `BINARY_SIZE` accepts. */
+function binarySizeBytes(size: string): number {
+  const [, count, unit] = /^([1-9][0-9]*)(KiB|MiB|GiB)$/.exec(size) ?? [];
+  return Number(count) * (BINARY_SIZE_UNITS[unit ?? ''] ?? Number.NaN);
+}
+
+/** One or more `/segment`s of letters, digits, `_` and `-`: no query, no wildcard, no empty segment. */
+const PATH_ROUTE_PATH = /^(?:\/[A-Za-z0-9_-]+)+$/;
+
+interface PathRouteLines {
+  /** Named matchers, defined at site-block scope. */
+  matchers: string[];
+  /** The route's own body cap, after the site's: the lesser of the two applies. */
+  bodyCap: string[];
+  /** After the protection chain: the wrong-method answer, then the proxy. */
+  answers: string[];
+}
+
+/** A site's path route (`EdgeSite.pathRoute`), validated. Why and how: `render.md`, "`siteBlock`: path route". */
+function pathRouteLines(site: EdgeSite): PathRouteLines | undefined {
+  const route: PathRoute | undefined = site.pathRoute;
+  if (route === undefined) {
+    return undefined;
+  }
+  if (
+    site.signedObjectGateway === true ||
+    site.inboundWebhookPath !== undefined ||
+    site.publicPaths !== undefined ||
+    site.publicReadOnlyPaths !== undefined ||
+    site.trustedSession !== undefined ||
+    site.injectionWafPreviewOnly === true ||
+    (site.backend !== undefined && site.backend !== 'other')
+  ) {
+    throw new Error(
+      `site ${site.name} declares a pathRoute and cannot also be a webhook or signed object gateway site, ` +
+        'a Ghost or Nextcloud site, or declare publicPaths, publicReadOnlyPaths, trustedSession or injectionWafPreviewOnly'
+    );
+  }
+  if (!PATH_ROUTE_PATH.test(route.path)) {
+    throw new Error(
+      `site ${site.name} pathRoute path ${route.path} must be a plain literal path (one or more /segments of letters, digits, _ -)`
+    );
+  }
+  if (
+    site.discardRoute !== undefined &&
+    site.discardRoute.toLowerCase() === route.path.toLowerCase()
+  ) {
+    throw new Error(`site ${site.name} pathRoute path ${route.path} is also its discardRoute`);
+  }
+  if (String(route.method) !== PATH_ROUTE_METHOD) {
+    throw new Error(`site ${site.name} pathRoute method must be ${PATH_ROUTE_METHOD}`);
+  }
+  if (route.upstream === undefined) {
+    throw new Error(`site ${site.name} pathRoute names no upstream`);
+  }
+  if (!BINARY_SIZE.test(route.requestBodyMaxSize)) {
+    throw new Error(
+      `site ${site.name} pathRoute requestBodyMaxSize ${route.requestBodyMaxSize} is not a binary size (KiB, MiB or GiB) this renderer will emit`
+    );
+  }
+  const siteCap = site.requestBodyMaxSize;
+  if (
+    siteCap !== undefined &&
+    BINARY_SIZE.test(siteCap) &&
+    binarySizeBytes(route.requestBodyMaxSize) > binarySizeBytes(siteCap)
+  ) {
+    // The route's cap is applied after the site's, so the lesser wins: a larger one would do nothing.
+    throw new Error(
+      `site ${site.name} pathRoute requestBodyMaxSize ${route.requestBodyMaxSize} is larger than the site's own ${siteCap}`
+    );
+  }
+  const onPath = `{http.request.orig_uri}.matches('^${route.path}(?:[?]|$)')`;
+  return {
+    matchers: [
+      '@path_route_path {',
+      `\texpression \`${onPath}\``,
+      '}',
+      '@path_route {',
+      `\tmethod ${PATH_ROUTE_METHOD}`,
+      `\texpression \`${onPath}\``,
+      '}',
+      '@path_route_wrong_method {',
+      `\tnot method ${PATH_ROUTE_METHOD}`,
+      `\texpression \`${onPath}\``,
+      '}',
+    ],
+    bodyCap: ['request_body @path_route_path {', `\tmax_size ${route.requestBodyMaxSize}`, '}'],
+    answers: [
+      `header @path_route_wrong_method Allow ${PATH_ROUTE_METHOD}`,
+      'respond @path_route_wrong_method 405',
+      `reverse_proxy @path_route ${resolvePrivateAddress(route.upstream.host, route.upstream.port)}`,
+    ],
+  };
+}
+
 /** See render.comments.md, block 44. */
 const PUBLIC_PATH_DOT_SEGMENT_REGEXP =
   '^[^?]*(?:/|%2[Ff])(?:[.]|%2[Ee])(?:[.]|%2[Ee])?(?:/|%2[Ff]|[?]|$)';
@@ -913,6 +1019,9 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
   if (upstream === undefined) {
     throw new Error(`site ${site.name} has no privateUpstream and must not be rendered`);
   }
+  // Before the dispatch below, so a path route on a webhook or gateway site
+  // refuses to render instead of being silently dropped.
+  const pathRoute = pathRouteLines(site);
   // Checked first, so a site that is both refuses to render instead of
   // silently becoming a webhook site.
   if (
@@ -944,6 +1053,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
   if (site.discardRoute !== undefined) {
     body.push(...discardRouteMatchers(site.discardRoute));
   }
+  body.push(...(pathRoute?.matchers ?? []));
   const publicPaths = publicPathRefusal(site);
   body.push(...publicPaths.matchers);
   // See render.comments.md, block 53.
@@ -966,6 +1076,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
     // Why: does not terminate handler chain; ordering buys tidiness only. AppSec
     // caps at appsec_max_body_bytes anyway. See render.md §"siteBlock: request_body ordering".
     ...requestBodyDirective(site).map((line) => `\t${line}`),
+    ...(pathRoute?.bodyCap ?? []).map((line) => `\t${line}`),
     ...protectionChain(posture, `${site.name}_per_ip`, {
       appsec: pathExemption ? 'except-authoring' : 'all',
       ...(site.backend === 'nextcloud' ? { rateLimitEvents: NEXTCLOUD_RATE_LIMIT_EVENTS } : {}),
@@ -982,6 +1093,8 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
     ...(isGhost && site.media !== undefined
       ? tenantMedia(site.media, address).map((line) => `\t${line}`)
       : []),
+    // After the whole protection chain, so the route is inspected like any other path.
+    ...(pathRoute?.answers ?? []).map((line) => `\t${line}`),
     `\treverse_proxy ${address}`,
     '}'
   );
@@ -1192,16 +1305,23 @@ function assertUpstreamsAreDistinct(servable: readonly EdgeSite[]): void {
   for (const site of servable) {
     const upstream = site.privateUpstream;
     if (upstream === undefined) continue;
-    const address = `${upstream.host}:${upstream.port}`;
-    const owner = seen.get(address);
-    if (owner !== undefined) {
-      throw new Error(
-        `sites ${owner} and ${site.name} both proxy to ${address}. Two hostnames sharing one ` +
-          "backend means each serves the other's content and sessions -- take each site's port " +
-          'from its own stack rather than from what is free on the host.'
-      );
+    // A path route's upstream is a backend of this site too, and no other site may share it.
+    const proxied: Array<[PrivateUpstream, string]> = [[upstream, site.name]];
+    if (site.pathRoute?.upstream !== undefined) {
+      proxied.push([site.pathRoute.upstream, `${site.name} pathRoute`]);
     }
-    seen.set(address, site.name);
+    for (const [target, label] of proxied) {
+      const address = `${target.host}:${target.port}`;
+      const owner = seen.get(address);
+      if (owner !== undefined) {
+        throw new Error(
+          `sites ${owner} and ${label} both proxy to ${address}. Two hostnames sharing one ` +
+            "backend means each serves the other's content and sessions -- take each site's port " +
+            'from its own stack rather than from what is free on the host.'
+        );
+      }
+      seen.set(address, label);
+    }
   }
 }
 

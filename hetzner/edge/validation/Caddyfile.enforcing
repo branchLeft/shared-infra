@@ -569,6 +569,17 @@ portal.publicpress.co.uk {
 	tls {
 		protocols tls1.2 tls1.3
 	}
+	@path_route_path {
+		expression `{http.request.orig_uri}.matches('^/test-mail/read(?:[?]|$)')`
+	}
+	@path_route {
+		method POST
+		expression `{http.request.orig_uri}.matches('^/test-mail/read(?:[?]|$)')`
+	}
+	@path_route_wrong_method {
+		not method POST
+		expression `{http.request.orig_uri}.matches('^/test-mail/read(?:[?]|$)')`
+	}
 	@members_magic_link {
 		method POST
 		path /members/api/send-magic-link /members/api/send-magic-link/
@@ -583,6 +594,9 @@ portal.publicpress.co.uk {
 		uri @break_glass_strip query -bl_break_glass
 		request_body {
 			max_size 1MiB
+		}
+		request_body @path_route_path {
+			max_size 4KiB
 		}
 		rate_limit {
 			zone tenant-portal_per_ip {
@@ -608,6 +622,9 @@ portal.publicpress.co.uk {
 		crowdsec
 		appsec
 		respond @ghost_setup 403
+		header @path_route_wrong_method Allow POST
+		respond @path_route_wrong_method 405
+		reverse_proxy @path_route 10.20.1.50:8305
 		reverse_proxy 10.20.1.50:8301
 	}
 	handle_errors {

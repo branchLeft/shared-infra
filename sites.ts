@@ -81,6 +81,16 @@ export const sites: EdgeSite[] = [
     backend: 'other',
     // Form posts at sign-in and sign-out only; no upload surface exists.
     requestBodyMaxSize: '1MiB',
+    // The test-mail reader, a token-only endpoint of its own on ops1: the one
+    // path and method below reach it, every other request is the portal's. It
+    // is inspected like any other path: hetzner/edge/render.md, "`siteBlock`:
+    // path route".
+    pathRoute: {
+      path: '/test-mail/read',
+      method: 'POST',
+      upstream: { host: 'ops1', port: 8305 },
+      requestBodyMaxSize: '4KiB',
+    },
   },
 
   {
