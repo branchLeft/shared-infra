@@ -18,6 +18,13 @@
     # The digest in the deploy wrapper's record in the record cases.
     verify_recorded_image: example.invalid/example-app@sha256:4444444444444444444444444444444444444444444444444444444444444444
     verify_sink_source: '{{ verify_repo }}ansible/roles/control_plane/files'
+    # The worker's three inputs as molecule.yml sets them.
+    verify_lifecycle_broker_url: http://10.20.1.50:18091
+    verify_lifecycle_owner_email: owner@example.invalid
+    verify_lifecycle_estate:
+      zones:
+        a: b
+      uidBase: 31000
     verify_stack_files:
       - compose.yml
       - compose.init.yml
@@ -43,6 +50,10 @@
           value: '{{ verify_policy_source }}/branchleft-docker-user-policy.service'
         - key: branchleft-sink-reader.service
           value: '{{ verify_sink_source }}/branchleft-sink-reader.service'
+        - key: branchleft-demo-lifecycle.service
+          value: '{{ verify_sink_source }}/branchleft-demo-lifecycle.service'
+        - key: branchleft-demo-lifecycle.timer
+          value: '{{ verify_sink_source }}/branchleft-demo-lifecycle.timer'
       loop_control:
         label: '{{ item.key }}'
       no_log: true
@@ -1295,6 +1306,127 @@
         quiet: true
         fail_msg: branchleft-sink-reader.service differs from its source in the repository.
       no_log: true
+
+    # ----- The demo lifecycle worker's host side -----
+    # The scenario sets the worker's three inputs (molecule.yml), so its files are written. No original
+    # of the two secrets exists in the container, so no copy is made; the units are not started here.
+    - name: Look up the worker's account on the instance
+      ansible.builtin.getent:
+        database: passwd
+        key: demo-lifecycle
+      register: control_plane_verify_worker_id
+
+    - name: Assert the account has its fixed id, the shared group and no shell
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_worker_id.ansible_facts.getent_passwd['demo-lifecycle'][1] == '10102'
+          - control_plane_verify_worker_id.ansible_facts.getent_passwd['demo-lifecycle'][2] == '10100'
+          - control_plane_verify_worker_id.ansible_facts.getent_passwd['demo-lifecycle'][5] == '/usr/sbin/nologin'
+        quiet: true
+        fail_msg: The worker's account is not at its fixed id, in the shared group, with no login shell.
+
+    - name: Look at the worker's directories
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/branchleft/demo-lifecycle
+        - /var/lib/branchleft/demo-lifecycle
+      register: control_plane_verify_worker_stats
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Assert their owners, groups and modes
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_worker_stats.results[0].stat.mode == '0755'
+          - control_plane_verify_worker_stats.results[0].stat.pw_name == 'root'
+          - control_plane_verify_worker_stats.results[0].stat.gr_name == 'root'
+          - control_plane_verify_worker_stats.results[1].stat.mode == '0755'
+          - control_plane_verify_worker_stats.results[1].stat.pw_name == 'demo-lifecycle'
+          - control_plane_verify_worker_stats.results[1].stat.gr_name == 'mailsink'
+        quiet: true
+        fail_msg: A worker directory does not have the owner, group and mode the role sets.
+
+    - name: Read the worker's two unit files on the instance
+      ansible.builtin.slurp:
+        src: '/etc/systemd/system/{{ item }}'
+      loop:
+        - branchleft-demo-lifecycle.service
+        - branchleft-demo-lifecycle.timer
+      register: control_plane_verify_worker_units
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Assert each unit file is byte-equal to its source in the repository
+      ansible.builtin.assert:
+        that:
+          - (item.content | ansible.builtin.b64decode) == control_plane_verify_sources[item.item]
+        quiet: true
+        fail_msg: '{{ item.item }} differs from its source in the repository.'
+      loop: '{{ control_plane_verify_worker_units.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      no_log: true
+
+    - name: Read the worker's environment file and estate file
+      ansible.builtin.slurp:
+        src: '/etc/branchleft/demo-lifecycle/{{ item }}'
+      loop:
+        - lifecycle.env
+        - estate.json
+      register: control_plane_verify_lifecycle_files
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Assert the environment file holds the three inputs and the estate file reads back equal
+      ansible.builtin.assert:
+        that:
+          - "('LIFECYCLE_BROKER_URL=' ~ verify_lifecycle_broker_url) in control_plane_verify_env_lines"
+          - "('OWNER_DUE_DILIGENCE_EMAIL=' ~ verify_lifecycle_owner_email) in control_plane_verify_env_lines"
+          - control_plane_verify_estate_read == verify_lifecycle_estate
+        quiet: true
+        fail_msg: The worker's environment file or estate file does not hold the inputs.
+      vars:
+        control_plane_verify_env_lines: >-
+          {{ (control_plane_verify_lifecycle_files.results[0].content | ansible.builtin.b64decode).splitlines() }}
+        control_plane_verify_estate_read: >-
+          {{ control_plane_verify_lifecycle_files.results[1].content | ansible.builtin.b64decode | ansible.builtin.from_json }}
+
+    - name: Run the role with a loopback broker address
+      block:
+        - name: Apply the role with the tunnel's loopback address, which a container cannot reach
+          ansible.builtin.include_role:
+            name: branchleft.control_plane
+          vars:
+            demo_lifecycle_broker_url: 'http://127.0.0.1:18090'
+        - name: Fail if the role went on
+          ansible.builtin.fail:
+            msg: The role went on with a loopback broker address.
+      rescue:
+        - name: Record the message the run stopped with
+          ansible.builtin.set_fact:
+            control_plane_verify_message: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Assert the run stopped with its own code, named the input and did not print the value
+      ansible.builtin.assert:
+        that:
+          - "control_plane_verify_message.startswith('control_plane[demo-lifecycle-broker-url]: ')"
+          - "'demo_lifecycle_broker_url' in control_plane_verify_message"
+          - "'127.0.0.1' not in control_plane_verify_message"
+        quiet: true
+        fail_msg: 'The refusal was not the broker address refusal: {{ control_plane_verify_message | truncate(200) }}'
+
+    - name: Read the environment file again after the refused run
+      ansible.builtin.slurp:
+        src: /etc/branchleft/demo-lifecycle/lifecycle.env
+      register: control_plane_verify_lifecycle_after
+
+    - name: Assert the refused run changed nothing
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_lifecycle_after.content == control_plane_verify_lifecycle_files.results[0].content
+        quiet: true
+        fail_msg: A run refused for a loopback broker address still wrote the environment file.
 
     # Last, so the log holds every apply above, the two with different values too.
     # Both marker prefixes contain THROWAWAY-.

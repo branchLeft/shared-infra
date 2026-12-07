@@ -84,3 +84,29 @@ argument_specs:
           control_plane_app_image is given, because the applications image the stack already runs
           may not carry the service. Off, the role writes an interpolation file that keeps it at
           scale 0. Not a secret.
+      demo_lifecycle_broker_url:
+        type: str
+        default: ''
+        description: >-
+          The address of the broker the demo lifecycle worker calls, as the worker's container reaches
+          it. Public text, written to the worker's environment file. Empty, or an http address whose
+          host is a private IPv4 address (10/8, 172.16/12 or 192.168/16), with an optional port and an
+          optional path of plain characters, and no login, query or fragment. Never a loopback
+          address and never a name: the worker runs in a container, where a loopback address is the
+          container itself. The worker's timer stays off until this, demo_lifecycle_owner_email and
+          demo_lifecycle_estate are all set.
+      demo_lifecycle_owner_email:
+        type: str
+        default: ''
+        description: >-
+          The address the demo lifecycle worker sends its due-diligence mail to. Public text, written
+          to the worker's environment file. Empty or one plain address (letters, digits and . _ + -
+          before the at sign, a dotted host after it), with no space, quote, backslash, dollar sign or
+          hash.
+      demo_lifecycle_estate:
+        type: dict
+        default: {}
+        description: >-
+          What is the same for every demo (the demo estate the broker builds a descriptor from), as a
+          mapping. Public values. Written, sorted and as JSON, to the worker's estate file. Empty means
+          not set.

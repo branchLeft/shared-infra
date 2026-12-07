@@ -136,6 +136,17 @@ def _written(name: str, text: str | None = None) -> object:
     return _mapping(_yaml(text if text is not None else _text(VARS)))[name]
 
 
+def _fill(value: object, environment: Environment, merged: Mapping[str, object]) -> object:
+    """Return a value with every string inside it rendered."""
+    if isinstance(value, str):
+        return environment.from_string(value).render(**merged) if "{{" in value else value
+    if isinstance(value, list):
+        return [_fill(item, environment, merged) for item in value]
+    if isinstance(value, Mapping):
+        return {key: _fill(item, environment, merged) for key, item in value.items()}
+    return value
+
+
 def _resolved_vars(text: str | None = None) -> dict[str, object]:
     """Return vars/main.yml with each plain `{{ name }}` filled in from the same file.
 
@@ -145,11 +156,10 @@ def _resolved_vars(text: str | None = None) -> dict[str, object]:
     merged = dict(_mapping(_yaml(text if text is not None else _text(VARS))))
     for _ in range(6):
         for key, value in list(merged.items()):
-            if isinstance(value, str) and "{{" in value:
-                try:
-                    merged[key] = environment.from_string(value).render(**merged)
-                except UndefinedError:
-                    continue
+            try:
+                merged[key] = _fill(value, environment, merged)
+            except UndefinedError:
+                continue
     return merged
 
 
