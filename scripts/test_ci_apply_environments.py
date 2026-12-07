@@ -91,9 +91,15 @@ PLAN_ENVIRONMENTS = {
     TENANTS_PLAN: "tenants-plan",
     RR_PLAN: "release-records-plan",
 }
-# The three secrets that can write the DNS zone. They live in `dns-plan` and
-# `production-dns`, so only these two jobs may name them.
-DNS_SECRETS = ("HCLOUD_TOKEN_DNS", "PULUMI_PASSPHRASE_HETZNER_DNS", "PULUMI_SALT_HETZNER_DNS")
+# The secrets that can write a DNS zone. They live in `dns-plan` and
+# `production-dns`, so only these two jobs may name them. HCLOUD_TOKEN_DEMO_DNS
+# is the demo-dns project's own token, for the demo domain's zone.
+DNS_SECRETS = (
+    "HCLOUD_TOKEN_DNS",
+    "HCLOUD_TOKEN_DEMO_DNS",
+    "PULUMI_PASSPHRASE_HETZNER_DNS",
+    "PULUMI_SALT_HETZNER_DNS",
+)
 
 # The reviewer App's integration id, as `app.id` on the live rule object.
 REVIEWER_APP_ID = 5090756
@@ -1711,6 +1717,12 @@ class DnsApplyIsolationTests(unittest.TestCase):
             "(12) the dns apply moves into dns-plan": self.mutate(
                 text, DNS_APPLY, "    environment: production-dns", "    environment: dns-plan"
             ),
+            "(13) the network plan reads the demo dns token": self.mutate(
+                text,
+                "hetzner-network-plan",
+                "secrets.HCLOUD_TOKEN_ESTATE",
+                "secrets.HCLOUD_TOKEN_DEMO_DNS",
+            ),
         }
 
     def test_sabotaged_workflows_are_flagged_and_the_real_one_is_clean(self):
@@ -1736,6 +1748,7 @@ class DnsApplyIsolationTests(unittest.TestCase):
             "(10)": plan_environment_violations,
             "(11)": plan_environment_violations,
             "(12)": plan_environment_violations,
+            "(13)": plan_environment_violations,
         }
         for name, mutated in self.mutations().items():
             with self.subTest(mutation=name):
