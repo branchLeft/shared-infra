@@ -349,6 +349,10 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
         "/etc/branchleft/control-plane/provisioning/demos/demos.json",
         "/var/lib/branchleft/control-plane/provisioning/state.json",
     ),
+    # ops1: the controller's run history, one JSON record per line (`state.jsonl` of its executor).
+    # Read for each approval's final event and its step counts, never printed: a line's text, an
+    # approval id, a step key and a reason stay on the host (see `_run_state`).
+    "run-state": ("/var/lib/branchleft/provisioning-controller/run-state.jsonl",),
     # demo1: the staged candidate of the demo edge's one combined site file, read for how many site
     # blocks it has and what it routes for ActivityPub, WebFinger and NodeInfo.
     "demo-edge": ("/var/lib/branchleft/demo-candidates/Caddyfile",),
@@ -617,6 +621,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         _journal_ident("branchleft-tenant-db-entry", 200),
         _journal_unit("ssh.service", 100),
         Fact("tenant-ids"),
+        Fact("run-state"),
     ),
 }
 
@@ -909,6 +914,14 @@ ENTRY_REASON_WORDS: Final = (
     "volumes", "write",
 )  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
+# The events of the controller's run history (`STEP_EVENTS` and `RUN_EVENTS` in its
+# `executePorts.ts`): a line of any other event is refused, and an approval's final event is one of
+# them.
+RUN_STATE_STEP_EVENTS: Final = (
+    "started", "complete", "not-applicable", "attempt-failed", "step-failed", "digest-mismatch",
+)  # fmt: skip
+RUN_STATE_RUN_EVENTS: Final = ("run-halted", "run-complete")
+RUN_STATE_EVENTS: Final = (*RUN_STATE_STEP_EVENTS, *RUN_STATE_RUN_EVENTS)
 # The plan steps of the provisioning controller (`STEP_IDS` and `DEPARTURE_STEP_IDS` in its
 # `plan.ts`): the only step names a look prints. A run's stopped step is a key of the form
 # `TENANT/STEP`; only the part after the slash, and only when it is one of these, leaves the host.
@@ -966,6 +979,18 @@ GATEWAY_CLASS: Final = ("onlink", "private", "public", "loopback", "link-local",
 PROTECT_SYSTEM: Final = ("yes", "full", "strict", "no", OTHER)
 # The controller's register entry for the test tenant keeps this slot (its `appHostSlot`).
 DEMO_TENANT_SLOT: Final = "demo-tenant"
+# What a run-history approval's tenant is called: the public slug when it is the test tenant (the
+# register entry that keeps `DEMO_TENANT_SLOT`), else one word. `none` is an approval with no step
+# line, `mixed` one whose step keys name more than one tenant, `unknown` a tenant the register does
+# not show or a register that could not be read. No other tenant datum is ever printed.
+RUN_STATE_TENANTS: Final = (DEMO_TENANT_SLOT, OTHER, "unknown", "mixed", "none")
+# A run-history line is one JSON object; its identifiers must be of the controller's own shapes.
+RUN_STATE_ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+RUN_STATE_AT: Final = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,9})?Z\Z", re.ASCII
+)
+# The controller caps a reason at 200 characters; a longer one is not its own line.
+RUN_STATE_REASON_LIMIT: Final = 1000
 
 # The key exchange names a look may print, and nothing else: a name outside this list is counted and
 # printed as `other`. The hybrids are the post-quantum ones; `KEX_CURVE25519` are the classical
@@ -1236,6 +1261,29 @@ _CONTROLLER_ERRORS: Final[Mapping[str, str]] = {
     "TrustedFileError": "trusted_file",
     "SshEntryStartupError": "ssh_entry_startup",
 }
+# The controller's run history (`run-state.jsonl`), by approval in the order each first appears and
+# never by id: how the file read, the counts of its lines, and for each of the last `MAX_RUNS`
+# approvals its final event, its tenant (the public test slug or one word), its step counts, its
+# last failure as a word and the time of its last line. No id, key, digest or reason is printed.
+_RUN_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "run_state_status": _enum(*READ_STATUS),
+    "run_state_lines": _INT,
+    "run_state_lines_refused": _INT,
+    "run_state_approvals": _INT,
+    "run_state_approvals_run_complete": _INT,
+    "run_state_first_record": _TS,
+    "run_state_last_record": _TS,
+    "run_state_#_final": _enum(*RUN_STATE_EVENTS),
+    "run_state_#_tenant": _enum(*RUN_STATE_TENANTS),
+    "run_state_#_steps_complete": _INT,
+    "run_state_#_steps_not_applicable": _INT,
+    "run_state_#_steps_failed": _INT,
+    "run_state_#_attempts_failed": _INT,
+    "run_state_#_digest_mismatches": _INT,
+    "run_state_#_run_complete_records": _INT,
+    "run_state_#_last_failure": _enum(*_CONTROLLER_FAILURE_WORDS, "none"),
+    "run_state_#_last_record": _TS,
+}
 
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
@@ -1376,6 +1424,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _journal_schema("journal_entry"),
         _journal_schema("journal_db_entry"),
         _journal_schema("journal_ssh", ssh=True),
+        _RUN_STATE_SCHEMA,
         {
             "controller_runs": _INT,
             "controller_runs_complete": _INT,
@@ -2602,10 +2651,142 @@ def _relay_results(out: Out, raw: Raw) -> None:
     out.put("relay_runs_refused", sum(1 for text in texts if _RELAY_REFUSED.search(text)))
 
 
+@dataclass(frozen=True)
+class _StateLine:
+    """One run-history line that has the controller's own shape. Read here, never printed."""
+
+    approval: str
+    event: str
+    tenant: str | None
+    key: str | None
+    at: str
+    reason: object
+
+
+def _run_state_time(at: object) -> str | None:
+    """A history line's time as `YYYY-MM-DDTHH:MM:SSZ`, or None unless it is ASCII, a real UTC
+    date and time, and ends in `Z` (a fraction of a second is cut off)."""
+    stamp = RUN_STATE_AT.match(at) if isinstance(at, str) else None
+    if stamp is None:
+        return None
+    try:
+        datetime.strptime(stamp[1], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+    return f"{stamp[1]}Z"
+
+
+def _state_line(text: str) -> _StateLine | None:
+    """The record a history line holds, or None when it is not one of the controller's own shape.
+
+    A record is one JSON object whose `approvalId`, `at` and `event` are present and fit the shapes
+    and the closed event list above; a step event also carries a `key` of the form `TENANT/STEP`
+    (the step one of `CONTROLLER_STEPS`) and an `inputDigest` text, a run event carries no `key`,
+    and `attempt` and `reason`, when present, are a whole number and text. Anything else is refused.
+    """
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    approval, event, at = value.get("approvalId"), value.get("event"), value.get("at")
+    if not (isinstance(approval, str) and RUN_STATE_ID.match(approval)):
+        return None
+    if not (isinstance(event, str) and event in RUN_STATE_EVENTS):
+        return None
+    stamp = _run_state_time(at)
+    if stamp is None:
+        return None
+    attempt, reason = value.get("attempt"), value.get("reason")
+    if attempt is not None and not (isinstance(attempt, int) and not isinstance(attempt, bool)):
+        return None
+    if reason is not None and not (
+        isinstance(reason, str) and len(reason) <= RUN_STATE_REASON_LIMIT
+    ):
+        return None
+    key, tenant = value.get("key"), None
+    if event in RUN_STATE_STEP_EVENTS:
+        if not (isinstance(key, str) and isinstance(value.get("inputDigest"), str)):
+            return None
+        tenant, _, step = key.rpartition("/")
+        if not (RUN_STATE_ID.match(tenant) and step in CONTROLLER_STEPS):
+            return None
+    elif key is not None:
+        return None
+    return _StateLine(approval, event, tenant, key, stamp, reason)
+
+
+def _run_state_tenant(tenants: set[str], demo: set[str], known: set[str] | None) -> str:
+    """One word for the tenants an approval's step keys name, by the controller's register."""
+    if not tenants:
+        return "none"
+    if len(tenants) > 1:
+        return "mixed"
+    (tenant,) = tenants
+    if known is None or tenant not in known:
+        return "unknown"
+    return DEMO_TENANT_SLOT if tenant in demo else OTHER
+
+
+def _run_state(out: Out, raw: Raw, register: Raw) -> None:
+    """Each approval's final event, tenant word and step counts from the controller's run history.
+
+    By position (the order each approval first appears), never by id: no approval id, step key,
+    input digest, reason or tenant id is printed. A line that is not of the controller's own shape
+    is counted in `run_state_lines_refused` and nothing of it is read further. The tenant is the
+    public test slug when the approval's step keys name the register entry that keeps it.
+    """
+    status, text = raw.lines
+    out.put("run_state_status", _pick(status, READ_STATUS, "unreadable"))
+    if status != "ok":
+        return
+    entries = _items(_json_object(register.lines[0], register.lines[1]), "entries")
+    known = None if entries is None else _id_set(entries, "tenantId")
+    kept = [entry for entry in entries or [] if entry.get("appHostSlot") == DEMO_TENANT_SLOT]
+    demo = _id_set(kept, "tenantId")
+    lines = text.split("\n")
+    lines.pop()  # the last piece is a write that never finished, or nothing; the executor skips it
+    parsed = [_state_line(line) for line in lines]
+    records = [record for record in parsed if record is not None]
+    out.put("run_state_lines", len(records))
+    out.put("run_state_lines_refused", len(parsed) - len(records))
+    by_approval: dict[str, list[_StateLine]] = {}
+    for record in records:
+        by_approval.setdefault(record.approval, []).append(record)
+    out.put("run_state_approvals", len(by_approval))
+    finals = [history[-1].event for history in by_approval.values()]
+    out.put("run_state_approvals_run_complete", finals.count("run-complete"))
+    if records:
+        out.put("run_state_first_record", min(record.at for record in records))
+        out.put("run_state_last_record", max(record.at for record in records))
+    for index, history in enumerate(list(by_approval.values())[-MAX_RUNS:], start=1):
+        done: dict[str, str] = {}
+        for record in history:
+            if record.key is not None and record.event in ("complete", "not-applicable"):
+                done[record.key] = record.event
+        events = [record.event for record in history]
+        failures = [record for record in history if record.event == "step-failed"]
+        tenants = {record.tenant for record in history if record.tenant is not None}
+        prefix = f"run_state_{index}"
+        out.put(f"{prefix}_final", events[-1])
+        out.put(f"{prefix}_tenant", _run_state_tenant(tenants, demo, known))
+        out.put(f"{prefix}_steps_complete", list(done.values()).count("complete"))
+        out.put(f"{prefix}_steps_not_applicable", list(done.values()).count("not-applicable"))
+        out.put(f"{prefix}_steps_failed", len(failures))
+        out.put(f"{prefix}_attempts_failed", events.count("attempt-failed"))
+        out.put(f"{prefix}_digest_mismatches", events.count("digest-mismatch"))
+        out.put(f"{prefix}_run_complete_records", events.count("run-complete"))
+        why = _failure_word(failures[-1].reason) if failures else "none"
+        out.put(f"{prefix}_last_failure", why)
+        out.put(f"{prefix}_last_record", history[-1].at)
+
+
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
-    unit, relay, entry, db_entry, ssh, tenant_ids = results
+    unit, relay, entry, db_entry, ssh, tenant_ids, run_state = results
     _tenant_ids(out, tenant_ids)
+    _run_state(out, run_state, Raw(0, tenant_ids.lines[:2]))
     _controller(out, unit)
     _relay_results(out, relay)
     _entry_results(out, entry)

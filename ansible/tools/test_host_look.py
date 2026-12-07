@@ -597,6 +597,53 @@ REQUEST_STATE = json.dumps(
         ]
     }
 )
+APPROVAL_A = f"apr-{BLOB}"
+APPROVAL_B = f"apr-{LOGIN}.{IP}"
+APPROVAL_C = "apr-c"
+OTHER_TENANT = f"other-{LOGIN}"
+
+
+def _state(
+    approval: str,
+    event: str,
+    step: str | None = None,
+    *,
+    at: str = "2026-12-04T14:52:50.079Z",
+    reason: str | None = None,
+    tenant: str = TENANT,
+) -> str:
+    """One run-history line, as the controller's store writes it."""
+    record: dict[str, object] = {"at": at, "approvalId": approval, "event": event}
+    if step is not None:
+        record |= {"key": f"{tenant}/{step}", "inputDigest": f"sha256:{'a' * 64}", "attempt": 1}
+    if reason is not None:
+        record["reason"] = reason
+    return json.dumps(record)
+
+
+# Approval A is the demo tenant's run, finished with two steps not applicable; B is another
+# tenant's, stopped by a failed step whose reason holds an address and a path; C was halted.
+RUN_STATE = "\n".join(
+    (
+        _state(APPROVAL_A, "started", "create-database", at="2026-12-04T14:52:41.001Z"),
+        _state(APPROVAL_A, "complete", "create-database", at="2026-12-04T14:52:42.002Z"),
+        _state(APPROVAL_A, "not-applicable", "publish-mail-dns", reason=f"mail off {IP}"),
+        _state(APPROVAL_A, "not-applicable", "enrol-backups", reason="backups off"),
+        _state(APPROVAL_A, "started", "first-deploy"),
+        _state(APPROVAL_A, "complete", "first-deploy"),
+        _state(APPROVAL_A, "run-complete", at="2026-12-04T14:52:55.500Z"),
+        _state(APPROVAL_B, "started", "create-database", tenant=OTHER_TENANT),
+        _state(APPROVAL_B, "attempt-failed", "create-database", tenant=OTHER_TENANT, reason="x"),
+        _state(
+            APPROVAL_B,
+            "step-failed",
+            "create-database",
+            tenant=OTHER_TENANT,
+            reason=f"SshTransportError: {LOGIN}@{IP} {SECRET_PATH}",
+        ),
+        _state(APPROVAL_C, "run-halted", reason=f"approval withdrawn {SECRET_FILE}"),
+    )
+)
 EDGE_FILE = (
     f"{{\n\temail {LOGIN}@{IP}\n}}\n(slot1-upstream) {{\n\treverse_proxy {IP}:8101\n}}\n"
     f"demo-{TENANT}.example.test {{\n"
@@ -657,6 +704,7 @@ class HostileFiles(look.Files):
                 "ok",
                 REQUEST_STATE,
             ),
+            "run-state": ("ok", RUN_STATE + "\n"),
             "demo-edge": ("ok", EDGE_FILE),
             "routes": ("ok", ROUTE_V4, "ok", ROUTE_V6),
             "resolver": ("ok", RESOLV_CONF),
@@ -1642,6 +1690,23 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "essentials_requests_pending",
         "essentials_pending_demo_tenant",
         "essentials_pending_other_tenant",
+        "run_state_status",
+        "run_state_lines",
+        "run_state_lines_refused",
+        "run_state_approvals",
+        "run_state_approvals_run_complete",
+        "run_state_first_record",
+        "run_state_last_record",
+        "run_state_1_final",
+        "run_state_1_tenant",
+        "run_state_1_steps_complete",
+        "run_state_1_steps_not_applicable",
+        "run_state_1_steps_failed",
+        "run_state_1_attempts_failed",
+        "run_state_1_digest_mismatches",
+        "run_state_1_run_complete_records",
+        "run_state_1_last_failure",
+        "run_state_1_last_record",
         "journal_ssh_accepted_from_private",
         "entry_owner_first_result",
         "entry_owner_last_result",
@@ -2048,6 +2113,7 @@ class NamedReadGuardTests(unittest.TestCase):
             "/etc/branchleft/control-plane/provisioning/demos/demos.json",
             "/var/lib/branchleft/control-plane/provisioning/state.json",
         ),
+        "run-state": ("/var/lib/branchleft/provisioning-controller/run-state.jsonl",),
         "demo-edge": ("/var/lib/branchleft/demo-candidates/Caddyfile",),
         "resolver": ("/etc/resolv.conf",),
         "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
@@ -2227,7 +2293,14 @@ class NewFieldSabotageTests(unittest.TestCase):
         class Garbage(HostileFiles):
             def fact(self, name: str) -> look.Raw:
                 junk = f"{TENANT} {IP} {SECRET_PATH}\x00\n{{{{ ]["
-                counts = {"tenant-ids": 6, "demo-edge": 2, "routes": 4, "resolver": 2, "owners": 3}
+                counts = {
+                    "tenant-ids": 6,
+                    "run-state": 2,
+                    "demo-edge": 2,
+                    "routes": 4,
+                    "resolver": 2,
+                    "owners": 3,
+                }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
                 )
@@ -3349,6 +3422,358 @@ class JournalSshKeysTests(unittest.TestCase):
             self.assertRegex(account, r"[a-z][a-z-]{1,31}\Z")
         text = Path(look.__file__).read_text()
         self.assertNotIn("branchleft-jump", text)
+
+
+class StateFiles(HostileFiles):
+    """The planted files, with the run history (and the register) replaced by a test's own."""
+
+    def __init__(
+        self,
+        state: tuple[str, str] | None = None,
+        register: tuple[str, str] | None = None,
+    ) -> None:
+        self.state = state
+        self.register = register
+
+    def fact(self, name: str) -> look.Raw:
+        raw = super().fact(name)
+        if name == "run-state" and self.state is not None:
+            return look.Raw(0, self.state)
+        if name == "tenant-ids" and self.register is not None:
+            return look.Raw(0, (*self.register, *raw.lines[2:]))
+        return raw
+
+
+def _state_fields(text: str, register: tuple[str, str] | None = None) -> dict[str, str]:
+    return _fields("controller-pass", StateFiles(("ok", text), register))
+
+
+def _registered(tenant: str, slot: str) -> tuple[str, str]:
+    return "ok", json.dumps({"entries": [{"tenantId": tenant, "appHostSlot": slot}]})
+
+
+class RunStateTests(unittest.TestCase):
+    """The controller's run history, read for each approval's final event and step counts."""
+
+    def test_each_approval_prints_its_final_event_tenant_and_step_counts_by_position(self) -> None:
+        got = _fields("controller-pass")
+        self.assertEqual(got["run_state_status"], "ok")
+        self.assertEqual(got["run_state_lines"], "11")
+        self.assertEqual(got["run_state_lines_refused"], "0")
+        self.assertEqual(got["run_state_approvals"], "3")
+        self.assertEqual(got["run_state_approvals_run_complete"], "1")
+        self.assertEqual(got["run_state_first_record"], "2026-12-04T14:52:41Z")
+        self.assertEqual(got["run_state_last_record"], "2026-12-04T14:52:55Z")
+        demo = {
+            "final": "run-complete",
+            "tenant": "demo-tenant",
+            "steps_complete": "2",
+            "steps_not_applicable": "2",
+            "steps_failed": "0",
+            "attempts_failed": "0",
+            "digest_mismatches": "0",
+            "run_complete_records": "1",
+            "last_failure": "none",
+            "last_record": "2026-12-04T14:52:55Z",
+        }
+        stopped = {
+            "final": "step-failed",
+            "tenant": "unknown",
+            "steps_complete": "0",
+            "steps_not_applicable": "0",
+            "steps_failed": "1",
+            "attempts_failed": "1",
+            "run_complete_records": "0",
+            "last_failure": "ssh_transport",
+        }
+        halted = {"final": "run-halted", "tenant": "none", "last_failure": "none"}
+        for position, want in ((1, demo), (2, stopped), (3, halted)):
+            for field, value in want.items():
+                with self.subTest(position=position, field=field):
+                    self.assertEqual(got[f"run_state_{position}_{field}"], value)
+        self.assertNotIn("run_state_4_final", got)
+
+    def test_no_id_key_digest_reason_or_tenant_id_is_printed(self) -> None:
+        text = _look("controller-pass")
+        for plant in (*PLANTS, APPROVAL_A, APPROVAL_B, OTHER_TENANT, "sha256", "mail off", "apr-"):
+            self.assertNotIn(plant, text)
+        shown = [line for line in text.splitlines() if line.startswith("run_state_")]
+        self.assertTrue(shown)
+        for line in shown:
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["controller-pass"], name, value), line)
+
+    def test_the_tenant_is_the_test_slug_only_when_the_register_says_so(self) -> None:
+        keyed = "\n".join((_state(APPROVAL_A, "complete", "create-database"), ""))
+        cases = (
+            (_registered(TENANT, "demo-tenant"), "demo-tenant"),
+            (_registered(TENANT, f"slot-{LOGIN}"), "other"),
+            (_registered(f"x-{TENANT}", "demo-tenant"), "unknown"),
+            (("absent", ""), "unknown"),
+            (("ok", "not json"), "unknown"),
+        )
+        for register, word in cases:
+            with self.subTest(register=register[0], word=word):
+                got = _state_fields(keyed, register)
+                self.assertEqual(got["run_state_1_tenant"], word)
+
+    def test_a_key_that_says_demo_tenant_is_not_the_test_tenant_unless_registered(self) -> None:
+        forged = "\n".join(
+            (_state(APPROVAL_A, "complete", "create-database", tenant="demo-tenant"), "")
+        )
+        got = _state_fields(forged, _registered(TENANT, "demo-tenant"))
+        self.assertEqual(got["run_state_1_tenant"], "unknown")
+        got = _state_fields(forged, _registered("demo-tenant", f"slot-{LOGIN}"))
+        self.assertEqual(got["run_state_1_tenant"], "other")
+
+    def test_step_keys_of_two_tenants_in_one_approval_are_mixed(self) -> None:
+        text = "\n".join(
+            (
+                _state(APPROVAL_A, "complete", "create-database"),
+                _state(APPROVAL_A, "complete", "first-deploy", tenant=OTHER_TENANT),
+                "",
+            )
+        )
+        got = _state_fields(text, _registered(TENANT, "demo-tenant"))
+        self.assertEqual(got["run_state_1_tenant"], "mixed")
+
+    def test_a_step_done_twice_counts_once_and_the_last_record_of_a_step_wins(self) -> None:
+        text = "\n".join(
+            (
+                _state(APPROVAL_A, "complete", "create-database"),
+                _state(APPROVAL_A, "complete", "create-database"),
+                _state(APPROVAL_A, "complete", "first-deploy"),
+                _state(APPROVAL_A, "not-applicable", "first-deploy"),
+                "",
+            )
+        )
+        got = _state_fields(text)
+        self.assertEqual(got["run_state_1_steps_complete"], "1")
+        self.assertEqual(got["run_state_1_steps_not_applicable"], "1")
+
+    def test_a_line_not_of_the_controllers_shape_is_refused_counted_and_never_read(self) -> None:
+        good = _state(APPROVAL_A, "complete", "create-database")
+        base = json.loads(good)
+        bad_lines = [
+            "not json " + SECRET_PATH,
+            "",
+            json.dumps([base]),
+            json.dumps({**base, "approvalId": f"{TENANT}/{IP}"}),
+            json.dumps({**base, "approvalId": 7}),
+            json.dumps({k: v for k, v in base.items() if k != "approvalId"}),
+            json.dumps({**base, "event": "run-deleted"}),
+            json.dumps({**base, "event": ["complete"]}),
+            json.dumps({**base, "at": "yesterday"}),
+            json.dumps({**base, "at": 1733323970}),
+            json.dumps({k: v for k, v in base.items() if k != "key"}),
+            json.dumps({k: v for k, v in base.items() if k != "inputDigest"}),
+            json.dumps({**base, "key": f"{TENANT}/{SECRET_FILE}"}),
+            json.dumps({**base, "key": f"{TENANT}/{TENANT}/create-database"}),
+            json.dumps({**base, "key": "/create-database"}),
+            json.dumps({**base, "attempt": True}),
+            json.dumps({**base, "attempt": "1"}),
+            json.dumps({**base, "reason": {"secret": IP}}),
+            json.dumps({**base, "event": "run-complete"}),
+            json.dumps({**base, "at": "٢٠٢٦-12-04T14:52:50Z"}),
+            json.dumps({**base, "at": "２０２６-12-04T14:52:50Z"}),
+            json.dumps({**base, "at": "9999-99-99T99:99:99Z"}),
+            json.dumps({**base, "at": "2026-02-30T14:52:50Z"}),
+            json.dumps({**base, "at": "2026-12-04T14:52:50Zjunk"}),
+            json.dumps({**base, "at": "2026-12-04T14:52:50Z\n"}),
+            json.dumps({**base, "at": "2026-12-04T14:52:50+00:00"}),
+            json.dumps({**base, "approvalId": "a" * 129}),
+            json.dumps({**base, "approvalId": f"{TENANT}\n"}),
+            json.dumps({**base, "reason": "x" * (look.RUN_STATE_REASON_LIMIT + 1)}),
+            "[" * 100000,
+            "[" * 100000 + "]" * 100000,
+        ]
+        text = "\n".join((good, *bad_lines, good, ""))
+        got = _state_fields(text)
+        self.assertEqual(got["run_state_lines"], "2")
+        self.assertEqual(got["run_state_lines_refused"], str(len(bad_lines)))
+        self.assertEqual(got["run_state_approvals"], "1")
+        self.assertEqual(got["run_state_1_final"], "complete")
+        printed = _look("controller-pass", StateFiles(("ok", text)))
+        self.assertNotIn(
+            "fields_rejected", printed, "the schema is the second guard, not the first"
+        )
+        for plant in PLANTS:
+            self.assertNotIn(plant, printed)
+
+    def test_a_time_is_printed_only_as_ascii_digits_of_a_real_date(self) -> None:
+        for at, want in (
+            ("2026-12-04T14:52:50Z", "2026-12-04T14:52:50Z"),
+            ("2026-12-04T14:52:50.123456789Z", "2026-12-04T14:52:50Z"),
+            ("2028-02-29T00:00:00Z", "2028-02-29T00:00:00Z"),
+            ("2026-02-29T00:00:00Z", None),
+            ("٢٠٢٦-12-04T14:52:50Z", None),
+            ("2026-12-04T24:00:00Z", None),
+            ("2026-12-04T14:52:50", None),
+            (None, None),
+            (1733323970, None),
+        ):
+            with self.subTest(at=at):
+                self.assertEqual(look._run_state_time(at), want)
+
+    def test_a_last_line_with_no_newline_is_a_write_that_never_finished_and_is_ignored(
+        self,
+    ) -> None:
+        good = _state(APPROVAL_A, "complete", "create-database")
+        got = _state_fields(good + "\n" + _state(APPROVAL_A, "run-complete"))
+        self.assertEqual(got["run_state_lines"], "1")
+        self.assertEqual(got["run_state_lines_refused"], "0")
+        self.assertEqual(got["run_state_1_final"], "complete")
+
+    def test_an_empty_history_prints_zero_counts_and_no_approval(self) -> None:
+        got = _state_fields("")
+        self.assertEqual(got["run_state_status"], "ok")
+        self.assertEqual(got["run_state_lines"], "0")
+        self.assertEqual(got["run_state_approvals"], "0")
+        self.assertNotIn("run_state_1_final", got)
+        self.assertNotIn("run_state_first_record", got)
+
+    def test_a_file_that_was_not_read_is_one_word(self) -> None:
+        for state, word in (
+            ("absent", "absent"),
+            ("unreadable", "unreadable"),
+            ("not-regular", "not-regular"),
+            ("too-large", "too-large"),
+            (f"{TENANT}", "unreadable"),
+        ):
+            with self.subTest(state=state):
+                text = _look("controller-pass", StateFiles((state, RUN_STATE + "\n")))
+                got = dict(allowed_lines("controller-pass", text))
+                self.assertEqual(got["run_state_status"], word)
+                self.assertNotIn("run_state_lines", got)
+                self.assertNotIn("run_state_1_final", got)
+                self.assertNotIn(TENANT, text)
+
+    def test_only_the_last_twenty_approvals_are_shown_and_all_are_counted(self) -> None:
+        lines = [
+            _state(f"apr-{n}", "run-complete", at=f"2026-12-04T14:52:{n:02d}Z") for n in range(25)
+        ]
+        got = _state_fields("\n".join((*lines, "")))
+        self.assertEqual(got["run_state_approvals"], "25")
+        self.assertEqual(got["run_state_approvals_run_complete"], "25")
+        self.assertEqual(got["run_state_1_last_record"], "2026-12-04T14:52:05Z")
+        self.assertEqual(got["run_state_20_last_record"], "2026-12-04T14:52:24Z")
+        self.assertNotIn("run_state_21_final", got)
+
+    def test_the_failure_word_is_the_last_failed_step_and_text_outside_the_words_is_other(
+        self,
+    ) -> None:
+        text = "\n".join(
+            (
+                _state(APPROVAL_A, "step-failed", "create-database", reason="SshTransportError: x"),
+                _state(APPROVAL_A, "step-failed", "first-deploy", reason=f"surprise {SECRET_PATH}"),
+                "",
+            )
+        )
+        got = _state_fields(text)
+        self.assertEqual(got["run_state_1_last_failure"], "other")
+        self.assertEqual(got["run_state_1_steps_failed"], "2")
+
+    def test_the_run_history_is_one_named_read_of_one_file(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["run-state"],
+            ("/var/lib/branchleft/provisioning-controller/run-state.jsonl",),
+        )
+        steps = look.CHECKS["controller-pass"]
+        self.assertEqual(
+            [s for s in steps if s == look.Fact("run-state")], [look.Fact("run-state")]
+        )
+        for check, others in look.CHECKS.items():
+            if check != "controller-pass":
+                self.assertNotIn(look.Fact("run-state"), others, check)
+
+    def test_the_event_words_are_the_controllers_own(self) -> None:
+        self.assertEqual(
+            look.RUN_STATE_EVENTS,
+            (
+                "started", "complete", "not-applicable", "attempt-failed", "step-failed",
+                "digest-mismatch", "run-halted", "run-complete",
+            ),
+        )  # fmt: skip
+
+
+def _loose_times() -> dict[str, re.Pattern[str]]:
+    """The time fields of the run history with the old, Unicode-digit pattern."""
+    loose = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+    return {name: loose for name in look.SCHEMAS["controller-pass"] if name.endswith("_record")}
+
+
+class RunStateSabotageTests(unittest.TestCase):
+    """Red then green: each guard removed lets its case through; the real guard stops it."""
+
+    def test_with_a_loose_time_pattern_unicode_digits_are_printed_and_with_it_they_are_not(
+        self,
+    ) -> None:
+        arabic = "٢٠٢٦-12-04T14:52:50Z"
+        line = json.dumps({**json.loads(_state(APPROVAL_A, "run-complete")), "at": arabic})
+        loose = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z\Z")
+        with (
+            mock.patch.object(look, "RUN_STATE_AT", loose),
+            mock.patch.object(look, "_TS", re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")),
+            mock.patch.dict(
+                look.SCHEMAS,
+                {"controller-pass": {**look.SCHEMAS["controller-pass"], **_loose_times()}},
+            ),
+        ):
+            red = _state_fields(line + "\n")
+        self.assertEqual(red.get("run_state_first_record"), arabic, "red: the time is printed")
+        green = _state_fields(line + "\n")
+        self.assertEqual(green["run_state_lines_refused"], "1", "green: the line is refused")
+        self.assertNotIn("run_state_first_record", green)
+
+    HOSTILE = "\n".join(
+        (
+            _state(APPROVAL_A, "complete", "create-database"),
+            json.dumps({"approvalId": f"{TENANT}/{IP}", "event": "complete", "at": "x"}),
+            json.dumps({"approvalId": APPROVAL_B, "event": "run-deleted", "at": "x"}),
+            "",
+        )
+    )
+
+    def test_without_the_shape_check_a_malformed_line_is_read_and_with_it_it_is_refused(
+        self,
+    ) -> None:
+        def lenient(text: str) -> look._StateLine | None:
+            try:
+                value = json.loads(text)
+            except ValueError:
+                return None
+            return look._StateLine(
+                str(value["approvalId"]),
+                str(value["event"]),
+                None,
+                None,
+                "2026-12-04T14:52:50Z",
+                None,
+            )
+
+        with mock.patch.object(look, "_state_line", lenient):
+            red = _state_fields(self.HOSTILE)
+        self.assertEqual(red["run_state_lines_refused"], "0", "red: the lines were read")
+        self.assertEqual(red["run_state_approvals"], "3")
+        green = _state_fields(self.HOSTILE)
+        self.assertEqual(green["run_state_lines_refused"], "2", "green: both are refused")
+        self.assertEqual(green["run_state_approvals"], "1")
+
+    def test_without_the_schema_a_leaking_tenant_word_is_printed_and_with_it_it_is_not(
+        self,
+    ) -> None:
+        def leaky(tenants: set[str], demo: set[str], known: set[str] | None) -> str:
+            return ",".join(sorted(tenants))
+
+        schema = look.SCHEMAS["controller-pass"]
+        open_schema = {**schema, "run_state_#_tenant": re.compile(r".*")}
+        with mock.patch.object(look, "_run_state_tenant", leaky):
+            with mock.patch.dict(look.SCHEMAS, {"controller-pass": open_schema}):
+                red = _look("controller-pass")
+            green = _look("controller-pass")
+        self.assertIn(TENANT, red, "red: with no schema the tenant id reaches the output")
+        self.assertNotIn(TENANT, green)
+        self.assertIn("fields_rejected", green)
 
 
 if __name__ == "__main__":

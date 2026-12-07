@@ -401,6 +401,25 @@ database host's, `db_entry_created`, `db_entry_created_undelivered` and `db_entr
 approvals relay, `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and
 `relay_runs_refused`. A line of another verb or result is counted nowhere.
 
+**The controller's run history.** `controller-pass` also reads one file on ops1, the controller's
+`/var/lib/branchleft/provisioning-controller/run-state.jsonl` (the named read `run-state`), for what
+the journal at `-n 200` no longer reaches: whether an approval's run ended in `run-complete`, and its
+step counts. It prints `run_state_status` (`ok`, or one word for why the file was not read),
+`run_state_lines` (lines of the controller's own shape), `run_state_lines_refused` (any other line, but
+for a last line with no newline, which is a write that never finished and is ignored as the executor
+ignores it), `run_state_approvals`, `run_state_approvals_run_complete`, and `run_state_first_record`
+and `run_state_last_record` (UTC, to the second). Then, by position (the order each approval first
+appears, the last 20 shown) and never by id, `run_state_N_*`: `final` (the approval's last event, one
+of the eight the controller writes), `tenant` (`demo-tenant` when its step keys name the register
+entry that keeps the demo slot, else `other`, `unknown`, `mixed` or `none`), `steps_complete` and
+`steps_not_applicable` (steps whose last done record is that event, each counted once), `steps_failed`,
+`attempts_failed`, `digest_mismatches`, `run_complete_records`, `last_failure` (the word of
+`STEP_FAILURE_WORDS` for the last failed step, else `other`, or `none`) and `last_record`. Steps a
+later pass found already done ("skipped" in the journal) are not recorded in the file, so they are not
+printed; a complete run's `steps_complete` plus `steps_not_applicable` is its whole plan. A line is
+accepted only when its approval id, time, event and step key (`TENANT/STEP`, the step one of the
+controller's) have the controller's shapes; no id, key, digest, reason or tenant id is printed.
+
 **Digests of delivered files.** `files-sha256` and `delivery` print `sha256_<name>` for each file in
 `DIGEST_FIELDS`: a 64-digit digest, or `absent`, `not-regular`, `too-large` or `unreadable`. To show a
 delivery, compute `git show <commit>:<path in the repository> | shasum -a 256` for the commit that was
