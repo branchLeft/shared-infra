@@ -986,7 +986,11 @@ DEMO_TENANT_SLOT: Final = "demo-tenant"
 RUN_STATE_TENANTS: Final = (DEMO_TENANT_SLOT, OTHER, "unknown", "mixed", "none")
 # A run-history line is one JSON object; its identifiers must be of the controller's own shapes.
 RUN_STATE_ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
-RUN_STATE_AT: Final = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z\Z")
+RUN_STATE_AT: Final = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,9})?Z\Z", re.ASCII
+)
+# The controller caps a reason at 200 characters; a longer one is not its own line.
+RUN_STATE_REASON_LIMIT: Final = 1000
 
 # The key exchange names a look may print, and nothing else: a name outside this list is counted and
 # printed as `other`. The hybrids are the post-quantum ones; `KEX_CURVE25519` are the classical
@@ -2659,6 +2663,19 @@ class _StateLine:
     reason: object
 
 
+def _run_state_time(at: object) -> str | None:
+    """A history line's time as `YYYY-MM-DDTHH:MM:SSZ`, or None unless it is ASCII, a real UTC
+    date and time, and ends in `Z` (a fraction of a second is cut off)."""
+    stamp = RUN_STATE_AT.match(at) if isinstance(at, str) else None
+    if stamp is None:
+        return None
+    try:
+        datetime.strptime(stamp[1], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+    return f"{stamp[1]}Z"
+
+
 def _state_line(text: str) -> _StateLine | None:
     """The record a history line holds, or None when it is not one of the controller's own shape.
 
@@ -2678,13 +2695,15 @@ def _state_line(text: str) -> _StateLine | None:
         return None
     if not (isinstance(event, str) and event in RUN_STATE_EVENTS):
         return None
-    stamp = RUN_STATE_AT.match(at) if isinstance(at, str) else None
+    stamp = _run_state_time(at)
     if stamp is None:
         return None
     attempt, reason = value.get("attempt"), value.get("reason")
     if attempt is not None and not (isinstance(attempt, int) and not isinstance(attempt, bool)):
         return None
-    if reason is not None and not isinstance(reason, str):
+    if reason is not None and not (
+        isinstance(reason, str) and len(reason) <= RUN_STATE_REASON_LIMIT
+    ):
         return None
     key, tenant = value.get("key"), None
     if event in RUN_STATE_STEP_EVENTS:
@@ -2695,7 +2714,7 @@ def _state_line(text: str) -> _StateLine | None:
             return None
     elif key is not None:
         return None
-    return _StateLine(approval, event, tenant, key, f"{stamp[1]}Z", reason)
+    return _StateLine(approval, event, tenant, key, stamp, reason)
 
 
 def _run_state_tenant(tenants: set[str], demo: set[str], known: set[str] | None) -> str:

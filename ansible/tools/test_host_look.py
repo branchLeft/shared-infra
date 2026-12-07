@@ -3574,7 +3574,18 @@ class RunStateTests(unittest.TestCase):
             json.dumps({**base, "attempt": "1"}),
             json.dumps({**base, "reason": {"secret": IP}}),
             json.dumps({**base, "event": "run-complete"}),
+            json.dumps({**base, "at": "٢٠٢٦-12-04T14:52:50Z"}),
+            json.dumps({**base, "at": "２０２６-12-04T14:52:50Z"}),
+            json.dumps({**base, "at": "9999-99-99T99:99:99Z"}),
+            json.dumps({**base, "at": "2026-02-30T14:52:50Z"}),
+            json.dumps({**base, "at": "2026-12-04T14:52:50Zjunk"}),
+            json.dumps({**base, "at": "2026-12-04T14:52:50Z\n"}),
+            json.dumps({**base, "at": "2026-12-04T14:52:50+00:00"}),
+            json.dumps({**base, "approvalId": "a" * 129}),
+            json.dumps({**base, "approvalId": f"{TENANT}\n"}),
+            json.dumps({**base, "reason": "x" * (look.RUN_STATE_REASON_LIMIT + 1)}),
             "[" * 100000,
+            "[" * 100000 + "]" * 100000,
         ]
         text = "\n".join((good, *bad_lines, good, ""))
         got = _state_fields(text)
@@ -3582,8 +3593,27 @@ class RunStateTests(unittest.TestCase):
         self.assertEqual(got["run_state_lines_refused"], str(len(bad_lines)))
         self.assertEqual(got["run_state_approvals"], "1")
         self.assertEqual(got["run_state_1_final"], "complete")
+        printed = _look("controller-pass", StateFiles(("ok", text)))
+        self.assertNotIn(
+            "fields_rejected", printed, "the schema is the second guard, not the first"
+        )
         for plant in PLANTS:
-            self.assertNotIn(plant, _look("controller-pass", StateFiles(("ok", text))))
+            self.assertNotIn(plant, printed)
+
+    def test_a_time_is_printed_only_as_ascii_digits_of_a_real_date(self) -> None:
+        for at, want in (
+            ("2026-12-04T14:52:50Z", "2026-12-04T14:52:50Z"),
+            ("2026-12-04T14:52:50.123456789Z", "2026-12-04T14:52:50Z"),
+            ("2028-02-29T00:00:00Z", "2028-02-29T00:00:00Z"),
+            ("2026-02-29T00:00:00Z", None),
+            ("٢٠٢٦-12-04T14:52:50Z", None),
+            ("2026-12-04T24:00:00Z", None),
+            ("2026-12-04T14:52:50", None),
+            (None, None),
+            (1733323970, None),
+        ):
+            with self.subTest(at=at):
+                self.assertEqual(look._run_state_time(at), want)
 
     def test_a_last_line_with_no_newline_is_a_write_that_never_finished_and_is_ignored(
         self,
@@ -3666,8 +3696,34 @@ class RunStateTests(unittest.TestCase):
         )  # fmt: skip
 
 
+def _loose_times() -> dict[str, re.Pattern[str]]:
+    """The time fields of the run history with the old, Unicode-digit pattern."""
+    loose = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+    return {name: loose for name in look.SCHEMAS["controller-pass"] if name.endswith("_record")}
+
+
 class RunStateSabotageTests(unittest.TestCase):
     """Red then green: each guard removed lets its case through; the real guard stops it."""
+
+    def test_with_a_loose_time_pattern_unicode_digits_are_printed_and_with_it_they_are_not(
+        self,
+    ) -> None:
+        arabic = "٢٠٢٦-12-04T14:52:50Z"
+        line = json.dumps({**json.loads(_state(APPROVAL_A, "run-complete")), "at": arabic})
+        loose = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z\Z")
+        with (
+            mock.patch.object(look, "RUN_STATE_AT", loose),
+            mock.patch.object(look, "_TS", re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")),
+            mock.patch.dict(
+                look.SCHEMAS,
+                {"controller-pass": {**look.SCHEMAS["controller-pass"], **_loose_times()}},
+            ),
+        ):
+            red = _state_fields(line + "\n")
+        self.assertEqual(red.get("run_state_first_record"), arabic, "red: the time is printed")
+        green = _state_fields(line + "\n")
+        self.assertEqual(green["run_state_lines_refused"], "1", "green: the line is refused")
+        self.assertNotIn("run_state_first_record", green)
 
     HOSTILE = "\n".join(
         (
