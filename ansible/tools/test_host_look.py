@@ -1843,6 +1843,19 @@ class NewFieldTests(unittest.TestCase):
             self.assertIn(unit, look.UNITS)
             self.assertRegex(unit, look.UNIT_NAME)
 
+    def test_the_backup_pull_warm_up_and_stage_units_are_in_the_unit_checks(self) -> None:
+        for unit in (
+            "branchleft-binlog-pull.service",
+            "branchleft-binlog-pull.timer",
+            "branchleft-control-plane-backup.service",
+            "branchleft-control-plane-backup.timer",
+            "branchleft-control-plane-backup-failed.service",
+            "warmup-controller.service",
+            "warmup-controller.timer",
+        ):
+            self.assertIn(unit, look.UNITS)
+            self.assertRegex(unit, look.UNIT_NAME)
+
     def test_the_broker_sandbox_is_counts_and_two_facts_never_a_path(self) -> None:
         got = _fields("unit-status")
         self.assertEqual(got["broker_sandbox_protect_system"], "strict")
