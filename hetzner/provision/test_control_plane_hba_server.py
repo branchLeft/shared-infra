@@ -104,6 +104,7 @@ _bind_mount_wedge: str | None = None
 
 RULE_PROVISIONER = re.compile(r"^host\s+portal\s+portal_provisioner_login\s.*\n", re.MULTILINE)
 RULE_MIGRATOR = re.compile(r"^host\s+portal\s+portal_migrator_login\s.*\n", re.MULTILINE)
+RULE_PROSPECT = re.compile(r"^host\s+portal\s+portal_prospect_login\s.*\n", re.MULTILINE)
 RULE_MIGRATOR_DATABASES = re.compile(r"^(host\s+)portal(\s+portal_migrator_login\b)", re.MULTILINE)
 RULE_OWNER_DATABASES = re.compile(r"^(host\s+)portal(\s+portal_owner_login\b)", re.MULTILINE)
 FIRST_REJECT = re.compile(r"^local\s+all\s+all\s+reject", re.MULTILINE)
@@ -242,6 +243,11 @@ def dropping_the_migrator_rule(text: str) -> str:
     return RULE_MIGRATOR.sub("", text)
 
 
+def dropping_the_prospect_rule(text: str) -> str:
+    """The file with the prospect (front door) login's rule deleted."""
+    return RULE_PROSPECT.sub("", text)
+
+
 def letting_the_migrator_into_the_administrators_database(text: str) -> str:
     """The file with the migrator login's rule widened to the postgres database."""
     return RULE_MIGRATOR_DATABASES.sub(r"\1portal,postgres\2", text, count=1)
@@ -263,6 +269,7 @@ def letting_the_owner_login_into_the_sign_in_database(text: str) -> str:
 SABOTAGES = {
     "no_provisioner_rule": (dropping_the_provisioner_rule, {("portal_provisioner_login", "portal"): False}),
     "no_migrator_rule": (dropping_the_migrator_rule, {("portal_migrator_login", "portal"): False}),
+    "no_prospect_rule": (dropping_the_prospect_rule, {("portal_prospect_login", "portal"): False}),
     "migrator_in_postgres_database": (
         letting_the_migrator_into_the_administrators_database,
         {("portal_migrator_login", "postgres"): True},
@@ -649,6 +656,16 @@ class ControlPlaneHbaServerTests(unittest.TestCase):
         for database in PROBED_DATABASES:
             if database != "portal":
                 self.assertFalse(matrix[(MIGRATOR, database)], database)
+
+    def test_the_prospect_login_reaches_authentication_on_the_portal_database_alone(self) -> None:
+        matrix = self.matrices["real"]
+        self.assertTrue(matrix[("portal_prospect_login", "portal")])
+        for database in PROBED_DATABASES:
+            if database != "portal":
+                self.assertFalse(matrix[("portal_prospect_login", database)], database)
+
+    def test_dropping_the_prospect_rule_is_seen(self) -> None:
+        self._assert_sabotage_flips("no_prospect_rule")
 
     def test_dropping_the_migrator_rule_is_seen(self) -> None:
         self._assert_sabotage_flips("no_migrator_rule")

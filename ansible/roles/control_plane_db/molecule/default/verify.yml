@@ -2066,19 +2066,25 @@
           register: control_plane_db_verify_new_login_reads
           no_log: true
 
-        - name: Assert each new login's credential is root-only and the staged passwords are gone
+        # The provisioner's credential stays root-only. The prospect login's is the front door's: the container reads
+        # it through the group, so the plain apply that kept it then set it to root:1000 0640 (tasks/main.yml).
+        - name: Assert the provisioner's credential is root-only, the prospect's is the front door's, and the staged passwords are gone
           ansible.builtin.assert:
             that:
               - control_plane_db_verify_new_login_stats.results[0].stat.exists
               - control_plane_db_verify_new_login_stats.results[0].stat.mode == '0600'
               - control_plane_db_verify_new_login_stats.results[0].stat.pw_name == 'root'
+              - control_plane_db_verify_new_login_stats.results[0].stat.gid == 0
               - control_plane_db_verify_new_login_stats.results[1].stat.exists
-              - control_plane_db_verify_new_login_stats.results[1].stat.mode == '0600'
+              - control_plane_db_verify_new_login_stats.results[1].stat.mode == '0640'
               - control_plane_db_verify_new_login_stats.results[1].stat.pw_name == 'root'
+              - control_plane_db_verify_new_login_stats.results[1].stat.gid == 1000
               - not control_plane_db_verify_new_login_stats.results[2].stat.exists
               - not control_plane_db_verify_new_login_stats.results[3].stat.exists
             quiet: true
-            fail_msg: A new login's credential is missing or not root-only, or a staged password was left on the disk.
+            fail_msg: >-
+              A new login's credential is missing, the provisioner's is not root-only, the prospect's is not root:1000 0640,
+              or a staged password was left on the disk.
 
         - name: Work out the credentials the program's given passwords make
           ansible.builtin.set_fact:
@@ -2131,6 +2137,13 @@
             path: '{{ verify_state }}/migrate-{{ verify_digest_one }}'
             state: absent
 
+        - name: Put the prospect credential back to root-only, as one kept before the front door existed would be
+          ansible.builtin.file:
+            path: '{{ verify_prospect_credential }}'
+            owner: root
+            group: root
+            mode: '0600'
+
         - name: Request the apply when no principal is absent
           ansible.builtin.import_tasks: tasks/ask.yml
           vars:
@@ -2167,6 +2180,25 @@
             quiet: true
             fail_msg: A database that lacked nothing was not left as it was, a login that existed was given a password, or its credential was made again.
           no_log: true
+
+        - name: Look at the credentials after the apply that found no login absent
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop:
+            - '{{ verify_provisioner_credential }}'
+            - '{{ verify_prospect_credential }}'
+          register: control_plane_db_verify_new_login_again_stats
+
+        - name: Assert the plain apply brought the older prospect credential to the front door's mode and left the provisioner's alone
+          ansible.builtin.assert:
+            that:
+              - control_plane_db_verify_new_login_again_stats.results[0].stat.mode == '0600'
+              - control_plane_db_verify_new_login_again_stats.results[0].stat.gid == 0
+              - control_plane_db_verify_new_login_again_stats.results[1].stat.mode == '0640'
+              - control_plane_db_verify_new_login_again_stats.results[1].stat.pw_name == 'root'
+              - control_plane_db_verify_new_login_again_stats.results[1].stat.gid == 1000
+            quiet: true
+            fail_msg: A credential kept before the front door existed was not brought to root:1000 0640, or another login's credential was widened.
 
         - name: Start from a clean slate for an image that does not carry the principals mode
           ansible.builtin.import_tasks: tasks/reset.yml
@@ -2277,6 +2309,19 @@
               - not control_plane_db_verify_principals_nopw_stats.results[1].stat.exists
             quiet: true
             fail_msg: A missing administrator password did not stop the apply before any program ran, or left a staged copy or a marker.
+
+    # The sections above leave the kept credentials as their last step made them, and a step that makes
+    # a login's credential makes it root-only. A plain apply, which is what a host gets next, brings the
+    # front door's to its group; the check run that follows must then find nothing left to change.
+    - name: Leave the instance configured with a plain apply
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}"
+          - '{{ playbook_dir }}/converge.yml'
+      delegate_to: localhost
+      changed_when: false
 
     - name: The log holds no secret
       when: verify_sections | length == 0 or 'log' in verify_sections
