@@ -219,7 +219,7 @@ class CallerTests(unittest.TestCase):
                 job_of(document)["uses"] = workflow + ref
 
             self.assert_names(self.weakened(set_uses), "exact tag")
-        for ref in ("@v1.4.0", "@v1.4.1", "@v2.3.4"):
+        for ref in ("@v1.6.0", "@v1.6.1", "@v2.3.4"):
 
             def set_good(document: dict[str, object], ref: str = ref) -> None:
                 job_of(document)["uses"] = workflow + ref
@@ -230,7 +230,17 @@ class CallerTests(unittest.TestCase):
         # The call passes plan-environment, prepare-command and has no job before the call, and a
         # release that does not declare the inputs fails it, or leaves the plan behind the shards.
         workflow = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml"
-        for ref in ("@v1.3.4", "@v1.3.3", "@v1.2.7", "@v1.0.23", "@v1.0.22", "@v1.0.0", "@v0.9.99"):
+        for ref in (
+            "@v1.5.0",
+            "@v1.4.0",
+            "@v1.3.4",
+            "@v1.3.3",
+            "@v1.2.7",
+            "@v1.0.23",
+            "@v1.0.22",
+            "@v1.0.0",
+            "@v0.9.99",
+        ):
 
             def set_old(document: dict[str, object], ref: str = ref) -> None:
                 job_of(document)["uses"] = workflow + ref
@@ -323,6 +333,7 @@ class CallerTests(unittest.TestCase):
             "ssh_jump2_hosts",
             "ssh_apply_key",
             "ssh_host_apply_keys",
+            "ssh_push_delivery",
         )
         self.assertEqual(set(names), set(check_delivery.SECRETS))
         self.assertEqual([], self.weakened(lambda document: None))
@@ -337,6 +348,18 @@ class CallerTests(unittest.TestCase):
             for change in (drop_secret, feed_from_another_name):
                 with self.subTest(name=name, change=change.__name__):
                     self.assert_names(self.weakened(change), f"secrets.{name} must be")
+
+    def test_the_delivery_goes_under_the_one_name_the_receiver_files_it_by(self) -> None:
+        for value in (None, "", "authorized-keys", "demo1-dns-token-2"):
+
+            def set_name(document: dict[str, object], value: str | None = value) -> None:
+                inputs = section(job_of(document), "with")
+                if value is None:
+                    del inputs[check_delivery.PUSH_DELIVERY_NAME_INPUT]
+                else:
+                    inputs[check_delivery.PUSH_DELIVERY_NAME_INPUT] = value
+
+            self.assert_names(self.weakened(set_name), "with.push-delivery-name must be")
 
     def test_a_caller_without_a_host_key_map_is_named(self) -> None:
         for name in ("ssh_host_apply_keys",):
