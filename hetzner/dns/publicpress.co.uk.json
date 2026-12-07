@@ -14,7 +14,18 @@
     "The apex NS and SOA are absent on purpose: each provider serves its own.",
     "Values are in zone-file presentation form, which is also what the Hetzner",
     "API takes: absolute names end in a dot, TXT is one or more quoted strings of",
-    "at most 255 characters each."
+    "at most 255 characters each.",
+    "",
+    "hetzner_only lists rrsets declared here and applied at Hetzner that were never",
+    "made at the registrar's servers. check-capture and the registrar side of",
+    "compare expect them absent there; the Hetzner side expects them present.",
+    "Drop an entry once the registrar serves it and the capture shows it."
+  ],
+  "hetzner_only": [
+    {
+      "name": "start",
+      "type": "A"
+    }
   ],
   "zone": "publicpress.co.uk",
   "rrsets": [
@@ -109,6 +120,14 @@
     },
     {
       "name": "sites",
+      "type": "A",
+      "ttl": 3600,
+      "values": [
+        "46.225.95.167"
+      ]
+    },
+    {
+      "name": "start",
       "type": "A",
       "ttl": 3600,
       "values": [
@@ -247,6 +266,7 @@
     "smtp",
     "sso",
     "staging",
+    "start",
     "static",
     "status",
     "support",
