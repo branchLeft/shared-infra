@@ -644,6 +644,79 @@ service's own login surface, protected by the service and its policy (second fac
 lockout: branchLeft/workspace#4154). A path an application newly needs is a deliberate
 addition to the list in `sites.ts`.
 
+## `siteBlock`: path route
+
+`EdgeSite.pathRoute` is one literal path of an ordinary site that goes to a different private
+upstream, for the case where one hostname fronts two services and the second is reached on one
+method and one path only. The shipped entry is the tenant portal's `POST /test-mail/read`, which
+goes to the test-mail reader on `ops1:8305`; every other request on `portal.publicpress.co.uk`
+is the portal's, on `ops1:8301`, exactly as before.
+
+What the block lets through, and nothing else:
+
+- `POST` on the one literal path, with a body of at most the route's own `requestBodyMaxSize`
+  (4 KiB for the shipped entry), from a client under the site's own throttle, CrowdSec and
+  AppSec, to the route's upstream, with the path unchanged.
+- Any other method on that path gets 405 with `Allow: POST`, from the edge. It reaches neither
+  upstream: the 405 is ahead of both `reverse_proxy` lines.
+- Every other request is what it was. The block is the site's block with lines added: the
+  matchers at site scope, the route's `request_body` after the site's, and the 405 and the
+  route's `reverse_proxy` ahead of the site's. `pathRoute.test.ts` removes them from the render
+  and compares the rest byte for byte with the render of the registry without the route.
+
+Matching is on the raw request target, not on Caddy's `path` matcher. That matcher is
+case-insensitive, merges slashes, resolves dot segments and decodes escapes, so `/TEST-MAIL/READ`,
+`//test-mail/read` and `/x/../test-mail/read` would all match it and be forwarded to the reader
+as sent. The three matchers instead test `{http.request.orig_uri}` with
+`^<path>(?:[?]|$)`: the path, then a query or the end. A trailing slash, a longer name, a prefix, a
+different case, an escape (`%72`, `%2F`) and a dot segment are none of them the route and go to the
+portal like any other request. A query on the route path is the route's (the reader receives it and
+answers for itself). The same reading is what `breakGlassStripMatcher` and the public-path
+dot-segment refusal use. `pathRouteLive.test.ts` runs each spelling against a real Caddy, and runs
+the same lines with the native `path` matcher to show the difference.
+
+The route sits inside the same protection chain as the site, after it: nothing on it is exempt.
+The throttle, CrowdSec and AppSec all run before the 405 and the proxy, under any posture the site
+has, and there is no `@inspected`-style path matcher. It is a public endpoint whose only
+protection of its own is a token the reader checks, so it is inspected like any other path. It
+shares the site's per-address throttle zone (there is no zone of its own, unlike the inbound
+webhook): the reader's caller is one test user, and a separate budget would be a second thing to
+tune for no demonstrated need.
+
+The body cap is the lesser of two `request_body` directives, because Caddy wraps the body once per
+directive and the later one reads through the earlier. The site's own line is not touched; the
+route's has the path matcher and comes after it. The renderer therefore refuses a route cap larger
+than the site's, which would do nothing. `pathRouteLive.test.ts` sends 4096 and 4097 bytes at the
+route and 64 KiB at the rest of the site against a real Caddy. As with every site, the cap bounds
+what is read and does not end the handler chain (see "`siteBlock`: `request_body` ordering").
+
+What the renderer refuses, each with a message naming the site:
+
+- a path that is not one or more `/segment`s of letters, digits, `_` and `-`: no query, no wildcard,
+  no empty segment, no trailing slash, no escape (a plain literal, like `discardRoute`'s, and a
+  little stricter);
+- a method other than `POST`, a missing upstream, a cap that is not a binary size or is larger than
+  the site's, and an upstream the address plan does not know (or `edge1` on a port it does not
+  publish: `resolvePrivateAddress` runs on the route's upstream too);
+- a path equal to the site's `discardRoute`, in any case;
+- a site that also sets `publicPaths` or `publicReadOnlyPaths` (the allow-list answers 404 to the
+  route's path before the route could run, or, were the path listed, would let it in under rules
+  written for a different surface), `inboundWebhookPath`, `signedObjectGateway`, `trustedSession`,
+  `injectionWafPreviewOnly`, or a Ghost or Nextcloud backend;
+- an upstream address that another site, or the same site's own upstream, already uses
+  (`assertUpstreamsAreDistinct` counts the route's).
+
+Not a probe target. `blackboxTargets`, and so the Prometheus blackbox config and the status page,
+read hostnames and `probePath` only; they never read `pathRoute`. A probe of the route would send a
+token-less request every minute. `pathRoute.test.ts` renders both with and without the route and
+compares them, and fails for a site whose `probePath` is its own route path.
+
+Not proven here: the reader's own behaviour (its token check, its 4 KiB cap, what it answers for a
+body it does not like) and the DOCKER-USER policy on `ops1` that refuses `8305` to every source but
+`edge1` (`ansible/roles/deploy_tooling`); both are separate changes, and the policy must be
+delivered before the reader's unit starts. Nothing here makes the route reachable before the
+reader exists: until then the edge answers it with a 502.
+
 ## `siteBlock`: `request_body` ordering
 
 Ahead of everything else, including request_body -- see hstsDirective's own comment for
