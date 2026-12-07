@@ -493,6 +493,76 @@
     state: absent
   when: control_plane_provisioning_enabled | ansible.builtin.bool
 
+# The live-journey runner's read token for the test mail sink (ghost-platform-docs 12a, option M1).
+# Nobody types, places or holds it: the apply makes it on the host, once, into the journey directory
+# beside the test user's password, root-only, and the owner copies it from there into the run's
+# environment on one card. A file that holds a value is never rewritten (a new token would turn the
+# run's copy into a refusal); an empty one is filled. Made only on a host that declares a journey test
+# user. Nothing reads the file yet: the route that does is absent (404) until a later change mounts it.
+# Every task that touches the value is no_log and prints nothing.
+- name: Make the journey directory when a journey test user is declared
+  ansible.builtin.file:
+    path: '{{ control_plane_journey_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: control_plane_journey_sink_token_wanted | ansible.builtin.bool
+
+- name: Look at the journey directory before the mail sink token is written
+  ansible.builtin.stat:
+    path: '{{ control_plane_journey_dir }}'
+    get_checksum: false
+  register: control_plane_journey_dir_stat
+  when: control_plane_journey_sink_token_wanted | ansible.builtin.bool
+
+- name: Look at the journey mail sink token before anything is written
+  ansible.builtin.stat:
+    path: '{{ control_plane_journey_sink_token_file }}'
+    get_checksum: false
+  register: control_plane_journey_sink_token_stat
+  when: control_plane_journey_sink_token_wanted | ansible.builtin.bool
+
+# The value lives in a register until the write has read it. The always section empties it after the
+# write, and after a failure, so no later task can print it.
+- name: Generate and write the journey mail sink token, then empty the value it was made from
+  block:
+    - name: Generate the journey mail sink token on the host, once, when its file is absent or empty
+      ansible.builtin.command:
+        argv: ['openssl', 'rand', '-hex', '32']
+      register: control_plane_journey_sink_token_generated
+      changed_when: true
+      # Runs in check mode too so the write task has a value to render; check mode writes nothing.
+      check_mode: false
+      diff: false
+      when:
+        - control_plane_journey_sink_token_wanted | ansible.builtin.bool
+        - not control_plane_journey_sink_token_stat.stat.exists or (control_plane_journey_sink_token_stat.stat.size | default(0)) == 0
+      no_log: true
+
+    # The directory is root 0700, so the file is unreachable to anyone else while it is briefly 0644.
+    # In check mode on a host that has no journey directory yet there is nothing to write into.
+    - name: Write the journey mail sink token once, root:root mode 0400, never over a placed file
+      ansible.builtin.copy:
+        content: '{{ control_plane_journey_sink_token_generated.stdout }}'
+        dest: '{{ control_plane_journey_sink_token_file }}'
+        owner: root
+        group: root
+        mode: '0400'
+        force: true
+      diff: false
+      when:
+        - control_plane_journey_sink_token_wanted | ansible.builtin.bool
+        - control_plane_journey_dir_stat.stat.exists
+        - not control_plane_journey_sink_token_stat.stat.exists or (control_plane_journey_sink_token_stat.stat.size | default(0)) == 0
+      no_log: true
+  always:
+    - name: Empty the generated journey mail sink token from memory after the write
+      ansible.builtin.set_fact:
+        control_plane_journey_sink_token_generated: {}
+      diff: false
+      no_log: true
+
 # The credentials are made above; the role puts their owner, group and mode right on every run so a
 # file made as root alone is readable by the container user and never writable. Attributes only,
 # never content. Enabled alone: a host that has not enabled the API has none to set.

@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Protocol
 
 from jinja2 import Environment, StrictUndefined
 from ruamel.yaml import YAML
@@ -1025,6 +1026,143 @@ class FreshHostCheckModeTests(unittest.TestCase):
         self.assertTrue(runs(check_mode=False, exists=True), "real run")
         self.assertTrue(runs(check_mode=False, exists=False), "real run, file missing")
         self.assertFalse(runs(check_mode=False, exists=True, enabled=False), "switch off")
+
+
+SINK_DIR_TASK = "Make the journey directory when a journey test user is declared"
+SINK_DIR_STAT = "Look at the journey directory before the mail sink token is written"
+SINK_STAT = "Look at the journey mail sink token before anything is written"
+SINK_GEN = (
+    "Generate the journey mail sink token on the host, once, when its file is absent or empty"
+)
+SINK_WRITE = "Write the journey mail sink token once, root:root mode 0400, never over a placed file"
+SINK_EMPTY = "Empty the generated journey mail sink token from memory after the write"
+
+
+class _Condition(Protocol):
+    """A compiled Jinja condition: called with the variables it reads."""
+
+    def __call__(self, **context: object) -> object: ...
+
+
+def _sink_conditions(tasks: list[dict[str, object]], name: str) -> list[_Condition]:
+    """Compile the `when` list of the named task."""
+    task = {str(item.get("name")): item for item in _flat_tasks(tasks)}[name]
+    environment = _expression_environment()
+    return [environment.compile_expression(c) for c in _conditions(task)]
+
+
+def _sink_runs(
+    conditions: list[_Condition],
+    *,
+    wanted: bool,
+    token_size: int | None,
+    directory: bool,
+) -> bool:
+    """Whether every condition holds for a host with the given token file and directory."""
+    context = {
+        "control_plane_journey_sink_token_wanted": wanted,
+        "control_plane_journey_sink_token_stat": {
+            "stat": {"exists": token_size is not None, "size": token_size or 0}
+        },
+        "control_plane_journey_dir_stat": {"stat": {"exists": directory}},
+    }
+    return all(bool(condition(**context)) for condition in conditions)
+
+
+class JourneySinkTokenTests(unittest.TestCase):
+    """The journey mail sink token is made on the host once, kept root-only, and never printed."""
+
+    def setUp(self) -> None:
+        self.names = [name for name, _ in all_task_lines(TASKS)]
+        self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
+
+    def test_the_directory_and_the_token_are_root_only(self) -> None:
+        directory = _section(self.by_name[SINK_DIR_TASK], "ansible.builtin.file")
+        self.assertEqual(
+            (directory["state"], directory["owner"], directory["group"], directory["mode"]),
+            ("directory", "root", "root", "0700"),
+        )
+        copy = _section(self.by_name[SINK_WRITE], "ansible.builtin.copy")
+        self.assertEqual((copy["owner"], copy["group"], copy["mode"]), ("root", "root", "0400"))
+        self.assertEqual(copy["dest"], "{{ control_plane_journey_sink_token_file }}")
+
+    def test_the_value_is_made_by_openssl_and_nothing_that_holds_it_prints_it(self) -> None:
+        generate = self.by_name[SINK_GEN]
+        self.assertEqual(_argv(generate), ["openssl", "rand", "-hex", "32"])
+        self.assertIs(generate["check_mode"], False)
+        for name in (SINK_GEN, SINK_WRITE, SINK_EMPTY):
+            self.assertIs(self.by_name[name]["no_log"], True, name)
+            self.assertIs(self.by_name[name]["diff"], False, name)
+        for task in _flat_tasks(_tasks()):
+            if any(key in task for key in ("block", "always", "rescue")):
+                continue
+            if "journey_sink_token_generated" in str(task) and task.get("name") != SINK_EMPTY:
+                self.assertIs(task.get("no_log"), True, task.get("name"))
+        # The always section empties the register, so a failure cannot leave it for a later task.
+        block = next(t for t in _tasks() if SINK_GEN in _names(t.get("block")))
+        self.assertEqual(_names(block.get("always")), [SINK_EMPTY])
+
+    def test_the_order_is_directory_then_looks_then_generate_then_write(self) -> None:
+        order = [SINK_DIR_TASK, SINK_DIR_STAT, SINK_STAT, SINK_GEN, SINK_WRITE]
+        positions = [self.names.index(name) for name in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(self.names.index(FIRST_WRITE), positions[0])
+
+    def test_a_token_that_holds_a_value_is_never_rewritten_and_an_empty_one_is_filled(self) -> None:
+        tasks = _tasks()
+        for name in (SINK_GEN, SINK_WRITE):
+            conditions = _sink_conditions(tasks, name)
+            held = _sink_runs(conditions, wanted=True, token_size=65, directory=True)
+            self.assertFalse(held, f"{name}: a held token must not be rewritten")
+            self.assertTrue(_sink_runs(conditions, wanted=True, token_size=None, directory=True))
+            self.assertTrue(_sink_runs(conditions, wanted=True, token_size=0, directory=True))
+            self.assertFalse(_sink_runs(conditions, wanted=False, token_size=None, directory=True))
+
+    def test_the_write_waits_for_a_directory_in_check_mode_on_a_fresh_host(self) -> None:
+        write = _sink_conditions(_tasks(), SINK_WRITE)
+        self.assertFalse(_sink_runs(write, wanted=True, token_size=None, directory=False))
+
+    def test_sabotage_a_removed_size_check_rewrites_a_held_token(self) -> None:
+        """RED: with the absent-or-empty condition gone, a held token is replaced."""
+        text = TASKS.read_text(encoding="utf-8")
+        condition = (
+            "        - not control_plane_journey_sink_token_stat.stat.exists "
+            "or (control_plane_journey_sink_token_stat.stat.size | default(0)) == 0\n"
+        )
+        self.assertEqual(text.count(condition), 2)
+        with tempfile.TemporaryDirectory() as directory:
+            mutated = Path(directory) / "main.yml"
+            mutated.write_text(text.replace(condition, ""), encoding="utf-8")
+            loaded = _load(mutated)
+            if not isinstance(loaded, list):
+                self.fail("the mutated tasks are not a list")
+            tasks = [task for task in loaded if isinstance(task, dict)]
+        for name in (SINK_GEN, SINK_WRITE):
+            red = _sink_conditions(tasks, name)
+            self.assertTrue(_sink_runs(red, wanted=True, token_size=65, directory=True), name)
+            green = _sink_conditions(_tasks(), name)
+            self.assertFalse(_sink_runs(green, wanted=True, token_size=65, directory=True), name)
+
+    def test_the_journey_directory_is_the_one_the_database_role_makes(self) -> None:
+        mine = _load(ROLE / "vars" / "main.yml")
+        theirs = _load(ROLE.parent / "control_plane_db" / "vars" / "main.yml")
+        if not isinstance(mine, Mapping) or not isinstance(theirs, Mapping):
+            self.fail("a vars file is not a mapping")
+        self.assertEqual(mine["control_plane_journey_dir"], theirs["control_plane_db_journey_dir"])
+
+    def test_a_host_with_no_journey_user_makes_nothing(self) -> None:
+        mine = _load(ROLE / "vars" / "main.yml")
+        if not isinstance(mine, Mapping):
+            self.fail("vars/main.yml is not a mapping")
+        wanted = str(mine["control_plane_journey_sink_token_wanted"])
+        self.assertIn("control_plane_db_identity_journey_user | default(none)", wanted)
+        environment = _expression_environment()
+        template = environment.from_string(wanted)
+        self.assertEqual(template.render(control_plane_db_identity_journey_user=None), "False")
+        self.assertEqual(
+            template.render(control_plane_db_identity_journey_user={"username": "journey-test"}),
+            "True",
+        )
 
 
 if __name__ == "__main__":

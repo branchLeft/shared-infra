@@ -176,6 +176,19 @@ service is never asked to start it.
   directory mount whether or not the API is enabled, so Compose recreates both once. The 10-second
   window in "How a changed pg_hba.conf reaches the running database" is not measured for this either.
 
+### The journey mail sink token
+
+On a host whose play declares a journey test user (`control_plane_db_identity_journey_user`, set in
+`owner_vars/ops1.yml`), the role makes `/var/lib/branchleft/control-plane/journey/mail-sink-token`
+(`root:root 0400`, in the journey directory, `root:root 0700`, beside the test user's password): the
+read token of the live-journey mail sink. It is `openssl rand -hex 32`, generated on the host with
+`no_log` and printed nowhere, once, when the file is absent or empty. A file that holds a value is
+never rewritten, so a second apply changes nothing. Nobody types or holds the value; the owner copies
+it from this file into the `live-journey` run's environment on one card. A host with no journey test
+user gets no directory and no file. Nothing reads the file yet: the route that does stays absent
+(404) until a later change mounts it. The journey directory is also made by the `control_plane_db`
+role's identity step; both make it `root:root 0700`, and a test holds the two paths equal.
+
 ### What the role does not do
 
 - It does not generate the secrets. The runbook generated them on the host with

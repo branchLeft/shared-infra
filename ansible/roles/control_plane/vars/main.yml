@@ -255,3 +255,12 @@ control_plane_project_names:
 # service and the applications image. A copy of deploy_verifier_registry_docker_dir (a role imports
 # no role): test_registry_key_callers.py holds it.
 control_plane_registry_docker_config: /etc/branchleft/registry/docker
+
+# The journey test user's directory and the mail sink read token the apply makes in it (tasks/main.yml).
+# The directory is control_plane_db_journey_dir, written out again because a role imports no role
+# (ANS-12): test_control_plane.py holds the two equal. The token is made only on a host whose play
+# declares a journey test user; control_plane_db_identity_journey_user is that play's own variable
+# (owner_vars), and a host that does not set it gets no directory and no token.
+control_plane_journey_dir: /var/lib/branchleft/control-plane/journey
+control_plane_journey_sink_token_file: '{{ control_plane_journey_dir }}/mail-sink-token'
+control_plane_journey_sink_token_wanted: '{{ (control_plane_db_identity_journey_user | default(none)) is not none }}'
