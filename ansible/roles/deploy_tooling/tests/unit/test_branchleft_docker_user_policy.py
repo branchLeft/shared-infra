@@ -132,13 +132,15 @@ PORT_8301 = PORT_8300.replace("8300", "8301")
 PORT_8302 = PORT_8300.replace("8300", "8302")
 PORT_8303 = PORT_8300.replace("8300", "8303")
 PORT_8304 = PORT_8300.replace("8300", "8304")
-PROTECTED_PORT_RULES = [PORT_8300, PORT_8301, PORT_8302, PORT_8303, PORT_8304]
+PORT_8305 = PORT_8300.replace("8300", "8305")
+PROTECTED_PORT_RULES = [PORT_8300, PORT_8301, PORT_8302, PORT_8303, PORT_8304, PORT_8305]
 # The whole DOCKER-USER chain of ops1, top to bottom: the established accept, the spool's
-# forward drop, the five port drops (the last inserted is the first evaluated), the subnet
+# forward drop, the six port drops (the last inserted is the first evaluated), the subnet
 # drop and the metadata drop, and no database exception.
 OPS1_CHAIN = [
     "-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
     FORWARD_DROP,
+    PORT_8305,
     PORT_8304,
     PORT_8303,
     PORT_8302,
@@ -239,6 +241,7 @@ class PolicyCase(unittest.TestCase):
         ip6_docker_user: bool = True,
         ip6_docker_user_exit: str | None = None,
         ip_exit: str = "0",
+        program: Path = PROGRAM,
     ) -> subprocess.CompletedProcess[str]:
         """Run the program as a host would, as a separate process."""
         if drop_iptables:
@@ -264,7 +267,7 @@ class PolicyCase(unittest.TestCase):
             extra=extra,
         )
         return subprocess.run(  # noqa: S603 -- the interpreter and the program are fixed paths
-            [sys.executable, "-I", str(PROGRAM), *arguments],
+            [sys.executable, "-I", str(program), *arguments],
             env=env,
             capture_output=True,
             text=True,
@@ -486,7 +489,7 @@ class SpoolBridgeTests(PolicyCase):
 class ProtectedPortTests(PolicyCase):
     """ops1's published control-plane ports are reachable from the gateway alone."""
 
-    def test_ops1_refuses_every_source_but_the_gateway_on_8300_to_8304(self) -> None:
+    def test_ops1_refuses_every_source_but_the_gateway_on_8300_to_8305(self) -> None:
         result = self.run_program(OPS1_ADDRESSES)
         self.assertEqual(result.returncode, 0, result.stderr)
         order = self.final_chain_order()
@@ -500,7 +503,8 @@ class ProtectedPortTests(PolicyCase):
 
     def test_the_status_page_port_is_one_of_the_protected_ports(self) -> None:
         self.assertEqual(
-            policy.DEFAULT_PROTECTED_PORTS.split(), ["8300", "8301", "8302", "8303", "8304"]
+            policy.DEFAULT_PROTECTED_PORTS.split(),
+            ["8300", "8301", "8302", "8303", "8304", "8305"],
         )
 
     def test_the_port_drops_sit_under_the_conntrack_accept_on_a_boot(self) -> None:
@@ -519,18 +523,18 @@ class ProtectedPortTests(PolicyCase):
         order = replay(self.inserted(), "DOCKER-USER", EXISTING_POLICY)
         self.assertEqual(order[0], EXISTING_POLICY[0])
         for rule in PROTECTED_PORT_RULES:
-            self.assertIn(rule, order[:6])
+            self.assertIn(rule, order[:7])
 
     def test_the_port_drops_name_tcp_and_one_original_port_each_not_the_host(self) -> None:
         # Nextcloud's published port (and every other) must match nothing.
         self.run_program(OPS1_ADDRESSES)
         drops = [c for c in self.inserted() if "ctorigdstport" in c]
-        self.assertEqual(len(drops), 5)
+        self.assertEqual(len(drops), 6)
         for call in drops:
             self.assertIn("-p tcp", call)
             self.assertIn("--ctorigdst 10.20.1.50", call)
             self.assertNotIn("11000", call)
-        for port in ("8300", "8301", "8302", "8303", "8304"):
+        for port in ("8300", "8301", "8302", "8303", "8304", "8305"):
             self.assertEqual(len([c for c in drops if f"--ctorigdstport {port} " in c]), 1, port)
 
     def test_an_ordinary_app_host_gets_no_port_drops(self) -> None:
@@ -562,7 +566,7 @@ class ProtectedPortTests(PolicyCase):
 
     def test_the_protected_address_default_is_ops1s(self) -> None:
         self.assertEqual(policy.DEFAULT_PROTECTED_ADDRESS, "10.20.1.50")
-        self.assertEqual(policy.DEFAULT_PROTECTED_PORTS, "8300 8301 8302 8303 8304")
+        self.assertEqual(policy.DEFAULT_PROTECTED_PORTS, "8300 8301 8302 8303 8304 8305")
 
     def test_the_ports_match_the_compose_publishes(self) -> None:
         compose = CONTROL_PLANE_COMPOSE.read_text(encoding="utf-8")
@@ -570,6 +574,110 @@ class ProtectedPortTests(PolicyCase):
         self.assertIn("'10.20.1.50:8300:8080'", compose)
         for port in ("8301", "8302"):
             self.assertIn(f"'10.20.1.50:{port}:{port}'", compose)
+
+
+GATEWAY = "10.20.1.10"
+SOURCES_THAT_MUST_BE_REFUSED = ("10.20.1.20", "10.20.1.100", "10.20.1.60", "203.0.113.9")
+
+
+def refused_sources(chain: Sequence[str], port: str) -> list[str]:
+    """Return which of the sources are dropped on a port, by reading the chain's own rules.
+
+    A rule of the shape the program writes, ``... --ctorigdstport PORT ! -s GATEWAY -j DROP``,
+    drops every source but the one it names; one with no ``! -s`` drops every source. A chain
+    with no rule for the port refuses nobody.
+    """
+    dropped: list[str] = []
+    for source in (GATEWAY, *SOURCES_THAT_MUST_BE_REFUSED):
+        for rule in chain:
+            match = re.fullmatch(
+                rf"-p tcp -m conntrack --ctorigdst 10\.20\.1\.50 --ctorigdstport {port} "
+                r"(?:! -s (\S+) )?-j DROP",
+                rule,
+            )
+            if match and match.group(1) != source:
+                dropped.append(source)
+                break
+    return dropped
+
+
+class ReaderPortGuardTests(PolicyCase):
+    """The test mail sink reader's port 8305 is refused to every source but the gateway.
+
+    The reader unit publishes 8305 on ops1's private address. Without this guard any host
+    on the private network could read the sink. The guard is the one entry in the protected
+    list, so each case below breaks that one entry and shows the check naming 8305.
+    """
+
+    def assert_8305_refused_to_all_but_the_gateway(self, chain: Sequence[str]) -> None:
+        dropped = refused_sources(chain, "8305")
+        self.assertNotIn(GATEWAY, dropped, "8305 must stay open to the gateway (edge1)")
+        self.assertEqual(
+            sorted(dropped),
+            sorted(SOURCES_THAT_MUST_BE_REFUSED),
+            "port 8305 is not dropped for every source but the gateway",
+        )
+
+    def sabotaged_program(self, old: str, new: str) -> Path:
+        """Write a copy of the program with one literal changed, and prove the change landed."""
+        text = PROGRAM.read_text(encoding="utf-8")
+        broken = text.replace(old, new)
+        self.assertNotEqual(broken, text, f"the sabotage found nothing to change: {old!r}")
+        path = Path(self.tmp.name) / "sabotaged_policy.py"
+        path.write_text(broken, encoding="utf-8")
+        return path
+
+    def test_8305_is_dropped_for_every_source_but_the_gateway(self) -> None:
+        result = self.run_program(OPS1_ADDRESSES)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_8305_refused_to_all_but_the_gateway(self.final_chain_order())
+        self.assertEqual(self.final_chain_order().count(PORT_8305), 1)
+
+    def test_a_neighbouring_port_is_not_taken_for_8305(self) -> None:
+        # The check reads the port, not a count: 8304's rule refuses nobody on 8305.
+        self.assertEqual(refused_sources([PORT_8304], "8305"), [])
+        self.assertEqual(
+            sorted(refused_sources([PORT_8305], "8305")), sorted(SOURCES_THAT_MUST_BE_REFUSED)
+        )
+
+    def test_a_rule_that_exempts_another_source_fails_the_check(self) -> None:
+        other = PORT_8305.replace("! -s 10.20.1.10", "! -s 10.20.1.20")
+        with self.assertRaises(AssertionError) as caught:
+            self.assert_8305_refused_to_all_but_the_gateway([other])
+        self.assertIn("8305", str(caught.exception))
+
+    def test_sabotage_8305_removed_from_the_protected_list_is_caught(self) -> None:
+        # Red: the one mechanism, the entry in DEFAULT_PROTECTED_PORTS, is taken out. The
+        # program still runs and still drops 8300 to 8304, so only this check can see it.
+        broken = self.sabotaged_program(
+            'DEFAULT_PROTECTED_PORTS = "8300 8301 8302 8303 8304 8305"',
+            'DEFAULT_PROTECTED_PORTS = "8300 8301 8302 8303 8304"',
+        )
+        result = self.run_program(OPS1_ADDRESSES, program=broken)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sabotaged_chain = self.final_chain_order()
+        self.assertEqual(
+            refused_sources(sabotaged_chain, "8304"), refused_sources(sabotaged_chain, "8300")
+        )
+        self.assertTrue(refused_sources(sabotaged_chain, "8304"))
+        with self.assertRaises(AssertionError) as caught:
+            self.assert_8305_refused_to_all_but_the_gateway(sabotaged_chain)
+        self.assertIn("8305", str(caught.exception))
+        # Green: the program as it stands passes the same check.
+        self.iptables_log.unlink()
+        result = self.run_program(OPS1_ADDRESSES)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_8305_refused_to_all_but_the_gateway(self.final_chain_order())
+
+    def test_sabotage_the_gateway_exemption_dropped_is_caught(self) -> None:
+        # Red: a second mechanism. 8305 stays in the list but the source exemption is lost,
+        # so the rule drops the gateway too and the edge could no longer reach the reader.
+        broken = self.sabotaged_program('        *("!", "-s", settings.gateway_ip),\n', "")
+        result = self.run_program(OPS1_ADDRESSES, program=broken)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with self.assertRaises(AssertionError) as caught:
+            self.assert_8305_refused_to_all_but_the_gateway(self.final_chain_order())
+        self.assertIn("8305 must stay open to the gateway", str(caught.exception))
 
 
 class VariantTests(PolicyCase):
@@ -581,15 +689,15 @@ class VariantTests(PolicyCase):
         result = self.run_program(OPS1_ADDRESSES)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any("--dport" in call for call in self.inserted()))
-        # 6 as for any host with no db1 exception, plus the five port drops.
-        self.assertEqual(len(self.inserted()), 11)
+        # 6 as for any host with no db1 exception, plus the six port drops.
+        self.assertEqual(len(self.inserted()), 12)
 
     def test_explicit_db_host_override_wins_over_self_identification(self) -> None:
         # Self-identification is a default, not a lock.
         result = self.run_program(OPS1_ADDRESSES, policy_env={"DB_HOST": "10.20.1.20"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any("10.20.1.20" in call for call in self.inserted()))
-        self.assertEqual(len(self.inserted()), 12)
+        self.assertEqual(len(self.inserted()), 13)
 
     def test_ordinary_app_host_is_not_self_identified_as_non_tenant(self) -> None:
         # app1's own address must not trip the default meant for ops1, or every Ghost tenant
@@ -867,7 +975,7 @@ class ProgramFileTests(unittest.TestCase):
     def test_no_environment_leaves_every_value_at_the_estates_own(self) -> None:
         settings = policy.read_settings({})
         self.assertEqual(settings.subnet, "10.20.1.0/24")
-        self.assertEqual(settings.protected_ports, ("8300", "8301", "8302", "8303", "8304"))
+        self.assertEqual(settings.protected_ports, ("8300", "8301", "8302", "8303", "8304", "8305"))
         self.assertIsNone(settings.db_host_override)
 
     def test_every_default_passes_its_own_check(self) -> None:

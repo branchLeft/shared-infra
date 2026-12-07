@@ -524,10 +524,11 @@ decides again at the next boot unless the script itself can re-derive it.
 
 **`ops1` also gets a source rule on its published control-plane ports.** The
 same self-identification adds, on `ops1` only, a drop of every new connection
-to ports 8300, 8301, 8302, 8303 and 8304 from any source but `edge1`, matched on the
+to ports 8300, 8301, 8302, 8303, 8304 and 8305 from any source but `edge1`, matched on the
 original destination because a published port is a DNAT.
 Port 8300 is the sign-in service's private listener, which the edge proxies to;
-8301 and 8302 are the portal and the console, 8303 the status page and 8304 the front door.
+8301 and 8302 are the portal and the console, 8303 the status page, 8304 the front door and
+8305 the test mail sink reader (the edge proxies `POST /test-mail/read` to it).
 
 **App hosts only, and the reconciler enforces that itself.** `edge1` is the
 estate's NAT gateway: it forwards every private-only host's own internet

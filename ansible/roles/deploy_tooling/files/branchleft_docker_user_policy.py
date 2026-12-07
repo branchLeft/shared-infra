@@ -4,7 +4,7 @@
 Every container's forwarded reach is limited to db1:3306 (skipped on a host that
 is not a Ghost tenant host), and everything a container on the mail spool's
 drain bridge opens is refused, over IPv4 and IPv6. On ops1 alone the published
-control-plane ports 8300, 8301, 8302, 8303 and 8304 are also refused to every source
+control-plane ports 8300, 8301, 8302, 8303, 8304 and 8305 are also refused to every source
 but the gateway. Installed as /usr/local/sbin/branchleft-docker-user-policy by
 the deploy_tooling role and re-run at boot by its unit, with no arguments and
 no environment. Refuses to run on edge1. Idempotent: every rule is checked
@@ -49,11 +49,11 @@ DEFAULT_DB_HOST = "10.20.1.20"
 # exception for db1 and recognises itself from its own address alone.
 DEFAULT_NO_DB_EXCEPTION_ADDRESSES = "10.20.1.50"
 # ops1's published control-plane ports (the sign-in service, the tenant portal, the
-# owner console and the status page): reachable from the gateway alone. A host
-# holding the protected address gets one drop per port for every source but the
-# gateway; any other host gets none.
+# owner console, the status page, the front door and the test mail sink reader):
+# reachable from the gateway alone. A host holding the protected address gets one
+# drop per port for every source but the gateway; any other host gets none.
 DEFAULT_PROTECTED_ADDRESS = "10.20.1.50"
-DEFAULT_PROTECTED_PORTS = "8300 8301 8302 8303 8304"
+DEFAULT_PROTECTED_PORTS = "8300 8301 8302 8303 8304 8305"
 # The spool's one non-internal network, a bridge with a fixed name so a host rule
 # can match it. The spool opens no connection of its own, so everything it opens
 # off this bridge is refused.
