@@ -20,3 +20,9 @@
 # apart (`../projectGuard.ts`'s `assertProject`, `requireOwnMarker: true`).
 # `RUNBOOK-dns-cutover.md` carries the first-time stack creation and every
 # later step.
+#
+# The trypublicpress.co.uk zone is in the `demo-dns` project, which that token
+# cannot reach. It is built through a second provider whose token is the
+# HCLOUD_TOKEN_DEMO_DNS environment variable, never written here either, and
+# `../dnsZone.ts` refuses it unless `project-marker-demo-dns` is visible to it.
+# `RUNBOOK-dns-demo-zone-import.md` carries the token and the import.

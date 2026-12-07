@@ -52,3 +52,16 @@ What the registrar's NS records must name at each cutover, read from the
 API rather than copied. `authoritativeNameservers` stays the first zone's,
 as before; the map names every zone.
 ```
+
+## Block 6 (above `const usesDemoProject = ZONE_FILES.some((zoneFile) => zoneFile.project === 'demo-dns');`)
+
+```text
+The demo domain's zone lives in the `demo-dns` Hetzner project, which a
+token for the stack's own `dns` project cannot reach, so it is built through
+an explicit provider holding that project's token (`HCLOUD_TOKEN_DEMO_DNS`).
+The provider is built only when a zone file names the project, and a missing
+token stops the whole program rather than falling back to the default
+provider: a fallback would plan the zone's creation inside the wrong project.
+The project guard for it reads the project through that same provider, so it
+checks the token the zone will actually be built with.
+```

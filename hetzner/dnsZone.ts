@@ -2,6 +2,7 @@ import * as hcloud from '@pulumi/hcloud';
 import * as pulumi from '@pulumi/pulumi';
 
 import { checkProjectResults } from './projectGuard';
+import type { ProjectName } from './projects';
 
 /** See dnsZone.comments.md, block 1. */
 
@@ -124,6 +125,9 @@ export function rrsetResourceName(
   return prefix ? `${prefix}-${name}` : name;
 }
 
+/** The Hetzner projects a zone file may live in; each has its own token and marker. */
+export type DnsProjectName = Extract<ProjectName, 'dns' | 'demo-dns'>;
+
 /** See dnsZone.comments.md, block 4. */
 export interface ZoneFile {
   /** File name under `dns/`. */
@@ -132,6 +136,12 @@ export interface ZoneFile {
   zoneResource: string;
   /** Prefix for this zone's rrset resource names; none for the first zone. */
   rrsetPrefix?: string;
+  /** The project holding the zone; the default `dns` uses the stack's own token. */
+  project?: DnsProjectName;
+  /** Import the zone and every rrset it declares instead of creating them. */
+  adopt?: boolean;
+  /** Hetzner's own delete protection on the zone; `true` unless stated. */
+  deleteProtection?: boolean;
 }
 
 export const ZONE_FILES: readonly ZoneFile[] = [
@@ -141,11 +151,37 @@ export const ZONE_FILES: readonly ZoneFile[] = [
     zoneResource: 'publicpress-co-uk',
     rrsetPrefix: 'publicpress-co-uk',
   },
+  // See dnsZone.comments.md, block 7: false until the import has landed.
+  {
+    file: 'trypublicpress.co.uk.json',
+    zoneResource: 'trypublicpress-co-uk',
+    rrsetPrefix: 'trypublicpress-co-uk',
+    project: 'demo-dns',
+    adopt: true,
+    deleteProtection: false,
+  },
 ];
+
+/** The ID an import names the zone by: Hetzner takes the zone's name. */
+export function zoneImportId(zone: string): string {
+  return zone;
+}
+
+/** The ID an import names an rrset by: `<zone>/<owner>/<type>`, the apex owner being `@`. */
+export function rrsetImportId(zone: string, rrset: Pick<RrsetSpec, 'name' | 'type'>): string {
+  return `${zone}/${rrset.name}/${rrset.type}`;
+}
 
 /** See dnsZone.comments.md, block 5. */
 const DNS_PROJECT_FIX =
   "Export the dns project's token as HCLOUD_TOKEN; see hetzner/dns/RUNBOOK-dns-cutover.md";
+
+/** The demo project's token is a second variable, never the stack's default `HCLOUD_TOKEN`. */
+export const DEMO_DNS_TOKEN_VARIABLE = 'HCLOUD_TOKEN_DEMO_DNS';
+
+const DEMO_DNS_PROJECT_FIX =
+  `Export the demo-dns project's token as ${DEMO_DNS_TOKEN_VARIABLE}; ` +
+  'see hetzner/dns/RUNBOOK-dns-demo-zone-import.md';
 
 /** See dnsZone.comments.md, block 6. */
 export function assertDnsOnlyProject(
@@ -167,9 +203,41 @@ export function checkDnsOnlyProject(
   return checkProjectResults('dns', servers, firewalls, DNS_PROJECT_FIX);
 }
 
+/** The same own-marker check for either DNS project; the demo one names its own token variable. */
+export function checkDnsProject(
+  project: DnsProjectName,
+  servers: { servers: { name: string }[] },
+  firewalls: { firewalls: { name: string }[] }
+): boolean {
+  const fix = project === 'dns' ? DNS_PROJECT_FIX : DEMO_DNS_PROJECT_FIX;
+  return checkProjectResults(project, servers, firewalls, fix);
+}
+
 /** Awaited by construction as a stack output, like `verifyEstateProject`. */
 export function verifyDnsOnlyProject(): pulumi.Output<boolean> {
   return pulumi
     .all([pulumi.output(hcloud.getServers()), pulumi.output(hcloud.getFirewalls())])
     .apply(([servers, firewalls]) => checkDnsOnlyProject(servers, firewalls));
+}
+
+/** The demo-dns guard: what the demo provider's token can see, read through that provider. */
+export function verifyDemoDnsProject(provider: hcloud.Provider): pulumi.Output<boolean> {
+  return pulumi
+    .all([
+      pulumi.output(hcloud.getServers({}, { provider })),
+      pulumi.output(hcloud.getFirewalls({}, { provider })),
+    ])
+    .apply(([servers, firewalls]) => checkDnsProject('demo-dns', servers, firewalls));
+}
+
+/** Refuses an unset or blank token rather than falling back to the stack's default one. */
+export function demoDnsToken(env: Readonly<Record<string, string | undefined>>): string {
+  const token = env[DEMO_DNS_TOKEN_VARIABLE]?.trim();
+  if (!token) {
+    throw new Error(
+      `${DEMO_DNS_TOKEN_VARIABLE} is empty or unset, so the demo-dns zone cannot be read. ` +
+        `${DEMO_DNS_PROJECT_FIX}.`
+    );
+  }
+  return token;
 }
