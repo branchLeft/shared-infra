@@ -23,3 +23,7 @@ Host demo1
     ServerAliveCountMax 3
     ConnectTimeout 15
     LocalForward {{ broker_tunnel_client_local_end }} {{ broker_tunnel_client_broker_open }}
+{% if broker_tunnel_client_bind_in | length > 0 %}
+    # The container's forward: the same destination, on the one private address the worker reaches.
+    LocalForward {{ broker_tunnel_client_bind_in }}:{{ broker_tunnel_client_local_port }} {{ broker_tunnel_client_broker_open }}
+{% endif %}

@@ -12,7 +12,7 @@
 # the call as unanswered.
 [Unit]
 Description=Broker tunnel from ops1 to the demo broker on demo1
-After=network-online.target
+After=network-online.target docker.service
 Wants=network-online.target
 ConditionPathExists=/etc/branchleft/broker-tunnel/demo1.conf
 ConditionPathExists=/etc/branchleft/broker-tunnel/known_hosts

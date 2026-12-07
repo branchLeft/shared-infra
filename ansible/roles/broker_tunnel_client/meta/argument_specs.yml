@@ -19,3 +19,9 @@ argument_specs:
         description: >-
           demo1's host key, 'ssh-ed25519 <base64>', pinned under the alias demo1. From host_inputs,
           with no default and not required. Set together with the address.
+      broker_tunnel_client_container_bind_address:
+        type: str
+        description: >-
+          Optional second forward, for a container that cannot reach 127.0.0.1: the same broker on
+          this one private IPv4 address (10/8, 172.16/12 or 192.168/16). No default and not required:
+          unset adds no forward. Never a public or wildcard address.
