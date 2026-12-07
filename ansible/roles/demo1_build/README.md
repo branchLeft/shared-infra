@@ -37,7 +37,9 @@ What the role does, in the order of `tasks/main.yml`:
    `BROKER_DRAIN_FLAG_DIR=/var/lib/branchleft-broker/drain-flags`.
    2a. **Refuses a secret the holder list does not name** (`_holder_scan.yml`), read-only
    and before anything is staged or written. demo1 holds only the secrets listed in
-   `demo1_build_secret_holders` (`vars/main.yml`). The step finds secret-bearing files under
+   `demo1_build_secret_holders` (`vars/main.yml`). Each row also declares `reaches_other_host`;
+   a row declaring `true` refuses the host before anything is scanned, naming the rows
+   (`tests/unit/test_reaches_other_host.py`). The step finds secret-bearing files under
    `/etc`, `/root`, `/home`, `/opt`, `/srv`, `/var/backups` and `/var/lib` by name (an
    authorised-keys file, a private key's usual name, a binary `*-key.bin` file, which grep
    cannot read), by content (a PEM or PGP private key block, a bare `KEY=value` line or an

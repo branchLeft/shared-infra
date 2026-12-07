@@ -37,17 +37,25 @@
 # only the file's name: ansible.builtin.command's output is the list of names, and no_log is set on
 # every task that could show a value.
 # A holder row that reaches another host is a refusal before anything is scanned: the host holds a
-# secret whose use is not confined to this host. Rows are named, never their values.
+# secret whose use is not confined to this host. Rows are named, never their values. The names come
+# from the role's own rows, never from the host, and the message takes the same bound as the paths of
+# the refusal below, with the full count beside it.
 - name: Name the holder rows that reach another host
   ansible.builtin.set_fact:
     demo1_build_secret_reaching_other: >-
       {{ demo1_build_secret_holders | selectattr('reaches_other_host') | map(attribute='name') | list }}
 
+- name: Write out the first of those names, bounded
+  ansible.builtin.set_fact:
+    demo1_build_secret_reaching_shown: >-
+      {{ demo1_build_secret_reaching_other[:demo1_build_secret_refusal_paths_shown] | join(', ') }}
+
 - name: Refuse a holder row that reaches another host
   ansible.builtin.fail:
     msg: >-
-      demo1 holds a secret that reaches another host. Rows that declare reaches_other_host: true in
-      demo1_build_secret_holders (vars/main.yml), by name: {{ demo1_build_secret_reaching_other | join(', ') }}.
+      demo1 holds a secret that reaches another host. {{ demo1_build_secret_reaching_other | length }}
+      row(s) of demo1_build_secret_holders (vars/main.yml) declare reaches_other_host as true, by name
+      (at most {{ demo1_build_secret_refusal_paths_shown }}): {{ demo1_build_secret_reaching_shown }}.
       Names only; no value is read or printed.
   when: demo1_build_secret_reaching_other | length > 0
 

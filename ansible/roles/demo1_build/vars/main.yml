@@ -364,8 +364,10 @@ demo1_build_secret_holders:
     path_regex: '/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard'
     reaches:
       "the demo DNS project's records, demo zone only; group 65532, the demo edge image's user, reads it.
-      It is worthless elsewhere: the project holds no other zone and no host, so the token reaches no other
-      zone or host. Lead's ruling on branchLeft/workspace#4048, on the repository config (hetzner/README.md, the project table)"
+      Condition: the token comes from a DNS project that holds the demo zone, no other zone and no host
+      (documented in hetzner/README.md, the project table; not verified). If it comes from any other project,
+      this row reaches another host. Writing the challenge record needs a Read & Write token, which can also
+      create billable resources in that project and use up the account-wide server cap"
     owner: root
     mode: '0640'
     reaches_other_host: false
