@@ -44,6 +44,10 @@ overrides:
   broker_tunnel_client_host_key_in:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  # The container forward's address as the role holds it: one private IPv4 address, or empty (unset).
+  broker_tunnel_client_bind_in:
+    type: str
+    value: 172.17.0.1
   demo1_build_tunnel_ops1_key:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10 offline-render-dummy
