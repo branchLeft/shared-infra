@@ -131,13 +131,15 @@ PORT_8300 = (
 PORT_8301 = PORT_8300.replace("8300", "8301")
 PORT_8302 = PORT_8300.replace("8300", "8302")
 PORT_8303 = PORT_8300.replace("8300", "8303")
-PROTECTED_PORT_RULES = [PORT_8300, PORT_8301, PORT_8302, PORT_8303]
+PORT_8304 = PORT_8300.replace("8300", "8304")
+PROTECTED_PORT_RULES = [PORT_8300, PORT_8301, PORT_8302, PORT_8303, PORT_8304]
 # The whole DOCKER-USER chain of ops1, top to bottom: the established accept, the spool's
-# forward drop, the four port drops (the last inserted is the first evaluated), the subnet
+# forward drop, the five port drops (the last inserted is the first evaluated), the subnet
 # drop and the metadata drop, and no database exception.
 OPS1_CHAIN = [
     "-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
     FORWARD_DROP,
+    PORT_8304,
     PORT_8303,
     PORT_8302,
     PORT_8301,
@@ -484,7 +486,7 @@ class SpoolBridgeTests(PolicyCase):
 class ProtectedPortTests(PolicyCase):
     """ops1's published control-plane ports are reachable from the gateway alone."""
 
-    def test_ops1_refuses_every_source_but_the_gateway_on_8300_to_8303(self) -> None:
+    def test_ops1_refuses_every_source_but_the_gateway_on_8300_to_8304(self) -> None:
         result = self.run_program(OPS1_ADDRESSES)
         self.assertEqual(result.returncode, 0, result.stderr)
         order = self.final_chain_order()
@@ -497,7 +499,9 @@ class ProtectedPortTests(PolicyCase):
         self.assertEqual(self.final_chain_order(), OPS1_CHAIN)
 
     def test_the_status_page_port_is_one_of_the_protected_ports(self) -> None:
-        self.assertEqual(policy.DEFAULT_PROTECTED_PORTS.split(), ["8300", "8301", "8302", "8303"])
+        self.assertEqual(
+            policy.DEFAULT_PROTECTED_PORTS.split(), ["8300", "8301", "8302", "8303", "8304"]
+        )
 
     def test_the_port_drops_sit_under_the_conntrack_accept_on_a_boot(self) -> None:
         # Above the accept they would drop the replies of the gateway's own allowed
@@ -515,18 +519,18 @@ class ProtectedPortTests(PolicyCase):
         order = replay(self.inserted(), "DOCKER-USER", EXISTING_POLICY)
         self.assertEqual(order[0], EXISTING_POLICY[0])
         for rule in PROTECTED_PORT_RULES:
-            self.assertIn(rule, order[:5])
+            self.assertIn(rule, order[:6])
 
     def test_the_port_drops_name_tcp_and_one_original_port_each_not_the_host(self) -> None:
         # Nextcloud's published port (and every other) must match nothing.
         self.run_program(OPS1_ADDRESSES)
         drops = [c for c in self.inserted() if "ctorigdstport" in c]
-        self.assertEqual(len(drops), 4)
+        self.assertEqual(len(drops), 5)
         for call in drops:
             self.assertIn("-p tcp", call)
             self.assertIn("--ctorigdst 10.20.1.50", call)
             self.assertNotIn("11000", call)
-        for port in ("8300", "8301", "8302", "8303"):
+        for port in ("8300", "8301", "8302", "8303", "8304"):
             self.assertEqual(len([c for c in drops if f"--ctorigdstport {port} " in c]), 1, port)
 
     def test_an_ordinary_app_host_gets_no_port_drops(self) -> None:
@@ -558,7 +562,7 @@ class ProtectedPortTests(PolicyCase):
 
     def test_the_protected_address_default_is_ops1s(self) -> None:
         self.assertEqual(policy.DEFAULT_PROTECTED_ADDRESS, "10.20.1.50")
-        self.assertEqual(policy.DEFAULT_PROTECTED_PORTS, "8300 8301 8302 8303")
+        self.assertEqual(policy.DEFAULT_PROTECTED_PORTS, "8300 8301 8302 8303 8304")
 
     def test_the_ports_match_the_compose_publishes(self) -> None:
         compose = CONTROL_PLANE_COMPOSE.read_text(encoding="utf-8")
@@ -577,15 +581,15 @@ class VariantTests(PolicyCase):
         result = self.run_program(OPS1_ADDRESSES)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any("--dport" in call for call in self.inserted()))
-        # 6 as for any host with no db1 exception, plus the four port drops.
-        self.assertEqual(len(self.inserted()), 10)
+        # 6 as for any host with no db1 exception, plus the five port drops.
+        self.assertEqual(len(self.inserted()), 11)
 
     def test_explicit_db_host_override_wins_over_self_identification(self) -> None:
         # Self-identification is a default, not a lock.
         result = self.run_program(OPS1_ADDRESSES, policy_env={"DB_HOST": "10.20.1.20"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any("10.20.1.20" in call for call in self.inserted()))
-        self.assertEqual(len(self.inserted()), 11)
+        self.assertEqual(len(self.inserted()), 12)
 
     def test_ordinary_app_host_is_not_self_identified_as_non_tenant(self) -> None:
         # app1's own address must not trip the default meant for ops1, or every Ghost tenant
@@ -863,7 +867,7 @@ class ProgramFileTests(unittest.TestCase):
     def test_no_environment_leaves_every_value_at_the_estates_own(self) -> None:
         settings = policy.read_settings({})
         self.assertEqual(settings.subnet, "10.20.1.0/24")
-        self.assertEqual(settings.protected_ports, ("8300", "8301", "8302", "8303"))
+        self.assertEqual(settings.protected_ports, ("8300", "8301", "8302", "8303", "8304"))
         self.assertIsNone(settings.db_host_override)
 
     def test_every_default_passes_its_own_check(self) -> None:
