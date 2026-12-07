@@ -36,6 +36,21 @@
 # The content grep is the one place a scan can read a secret. It reads a file for a match and prints
 # only the file's name: ansible.builtin.command's output is the list of names, and no_log is set on
 # every task that could show a value.
+# A holder row that reaches another host is a refusal before anything is scanned: the host holds a
+# secret whose use is not confined to this host. Rows are named, never their values.
+- name: Name the holder rows that reach another host
+  ansible.builtin.set_fact:
+    demo1_build_secret_reaching_other: >-
+      {{ demo1_build_secret_holders | selectattr('reaches_other_host') | map(attribute='name') | list }}
+
+- name: Refuse a holder row that reaches another host
+  ansible.builtin.fail:
+    msg: >-
+      demo1 holds a secret that reaches another host. Rows that declare reaches_other_host: true in
+      demo1_build_secret_holders (vars/main.yml), by name: {{ demo1_build_secret_reaching_other | join(', ') }}.
+      Names only; no value is read or printed.
+  when: demo1_build_secret_reaching_other | length > 0
+
 - name: Find which scanned roots exist on this host
   ansible.builtin.stat:
     path: '{{ item }}'
