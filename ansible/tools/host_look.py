@@ -364,6 +364,11 @@ LIST_DIRECTORIES: Final[tuple[str, ...]] = (
     "/etc/branchleft/control-plane",
     # The slot wrapper's lock directory (the broker unit makes it): counted, with its modes.
     "/run/branchleft",
+    # ops1's journey directory (the test user's password file and the mail sink read token): only
+    # the count of files, whether each is closed to everyone but root, and the directory's own
+    # state. The token's name is not asked for: `SECRET_FILE_NAME` refuses it as a named read, and
+    # a listing never prints a name.
+    "/var/lib/branchleft/control-plane/journey",
 )
 # The only files whose lines may be read, and how many of the last lines. Their content is fixed
 # fields written by the pull program, never a secret; even so, only named fields of it are printed.
@@ -1432,6 +1437,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _dir_schema("secrets_dir"),
         _dir_schema("control_plane"),
         _dir_schema("run_branchleft"),
+        _dir_schema("journey_dir"),
         _OWNERS_SCHEMA,
     ),
     "listeners": _schema(
@@ -2437,10 +2443,10 @@ def _directory(out: Out, prefix: str, raw: Raw) -> None:
 
 
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
-    """The count of entries in four directories, whether they are root-only, and three owners."""
+    """The count of entries in five directories, whether they are root-only, and three owners."""
     *directories, owners = results
     for prefix, raw in zip(
-        ("etc_branchleft", "secrets_dir", "control_plane", "run_branchleft"),
+        ("etc_branchleft", "secrets_dir", "control_plane", "run_branchleft", "journey_dir"),
         directories,
         strict=True,
     ):
