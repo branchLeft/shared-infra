@@ -148,6 +148,13 @@ PORTAL_STACK_CONTAINERS: Final[Mapping[str, str]] = {
     "zitadel": "control-plane-zitadel-1",
 }
 PORTAL_STACK_PINNED: Final[tuple[str, ...]] = ("portal", "console", "provisioning")
+# The only repositories whose name a stack line may print: the portal's own image and the identity
+# service's upstream image. A reference to any other repository (a tenant's own registry path,
+# for one) is printed as `other`, never by name, so a tenant's name cannot reach the public log.
+PORTAL_IMAGE_REPOSITORIES: Final[tuple[str, ...]] = (
+    "ghcr.io/branchleft/portal-apps",
+    "ghcr.io/zitadel/zitadel",
+)
 # The only docker client configuration looked at, by `lstat` alone: whether it exists and how many
 # bytes it is. It holds registry credentials when a login was made, so it is never opened. root runs
 # every docker command.
@@ -1193,6 +1200,12 @@ _DOCUMENT_SCHEMA: Final = {
 # The portal stack's fixed containers: running or not, the digest each runs, and for the three that
 # run the owner's pin whether it is that digest. A digest, or `none` when the reference has none.
 _STACK_DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}|none")
+# A stack container's reference as the image is named: the repository on the closed list, an
+# optional tag, and the digest. `other` for any reference outside the list; `none` when not running.
+_PORTAL_IMAGE: Final = re.compile(
+    "(?:" + "|".join(re.escape(repo) for repo in PORTAL_IMAGE_REPOSITORIES) + ")"
+    r"(?::[A-Za-z0-9._-]{1,128})?@sha256:[0-9a-f]{64}|other|none"
+)
 _PORTAL_STACK_SCHEMA: Final = {
     "portal_stack_other_containers": _INT,
     "portal_stack_pin": re.compile(
@@ -1200,6 +1213,7 @@ _PORTAL_STACK_SCHEMA: Final = {
     ),
     **{f"portal_stack_{service}_running": _BOOL for service in PORTAL_STACK_CONTAINERS},
     **{f"portal_stack_{service}_digest": _STACK_DIGEST for service in PORTAL_STACK_CONTAINERS},
+    **{f"portal_stack_{service}_image": _PORTAL_IMAGE for service in PORTAL_STACK_CONTAINERS},
     **{f"portal_stack_{service}_matches_pin": _BOOL for service in PORTAL_STACK_PINNED},
 }
 SLOT_VOLUME_KINDS: Final = ("data", "content")
@@ -2121,6 +2135,24 @@ def _slot_volumes(out: Out, listing: Raw, directories: Sequence[Raw]) -> None:
 
 
 _STACK_REFERENCE: Final = re.compile(r"[a-z0-9][^\s@]*@(sha256:[0-9a-f]{64})\Z")
+_STACK_IMAGE: Final = re.compile(
+    r"([a-z0-9][a-z0-9._/-]{0,199})(?::([A-Za-z0-9._-]{1,128}))?@(sha256:[0-9a-f]{64})\Z"
+)
+
+
+def _stack_image(text: str) -> str:
+    """The reference a container runs, as `repository:tag@digest` (the tag optional) when the
+    repository is on `PORTAL_IMAGE_REPOSITORIES`; `other` for any other reference, `none` when the
+    container is not running or the reference has no digest."""
+    if text == "absent" or not text:
+        return "none"
+    found = _STACK_IMAGE.fullmatch(text)
+    if found is None:
+        return "other"
+    repo, tag, digest = found[1], found[2], found[3]
+    if repo not in PORTAL_IMAGE_REPOSITORIES:
+        return "other"
+    return f"{repo}:{tag}@{digest}" if tag else f"{repo}@{digest}"
 
 
 def _portal_stack(out: Out, named: Raw, pin: Raw) -> None:
@@ -2137,6 +2169,7 @@ def _portal_stack(out: Out, named: Raw, pin: Raw) -> None:
         digest = found[1] if found else "none"
         out.put(f"portal_stack_{service}_running", text != "absent")
         out.put(f"portal_stack_{service}_digest", digest)
+        out.put(f"portal_stack_{service}_image", _stack_image(text))
         if service in PORTAL_STACK_PINNED:
             out.put(
                 f"portal_stack_{service}_matches_pin",
