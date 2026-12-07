@@ -103,6 +103,9 @@ BIND_MOUNT_WEDGE = (
 _bind_mount_wedge: str | None = None
 
 RULE_PROVISIONER = re.compile(r"^host\s+portal\s+portal_provisioner_login\s.*\n", re.MULTILINE)
+RULE_DOCUMENTS_READER = re.compile(
+    r"^host\s+portal\s+portal_documents_reader_login\s.*\n", re.MULTILINE
+)
 RULE_MIGRATOR = re.compile(r"^host\s+portal\s+portal_migrator_login\s.*\n", re.MULTILINE)
 RULE_MIGRATOR_DATABASES = re.compile(r"^(host\s+)portal(\s+portal_migrator_login\b)", re.MULTILINE)
 RULE_OWNER_DATABASES = re.compile(r"^(host\s+)portal(\s+portal_owner_login\b)", re.MULTILINE)
@@ -237,6 +240,11 @@ def dropping_the_provisioner_rule(text: str) -> str:
     return RULE_PROVISIONER.sub("", text)
 
 
+def dropping_the_documents_reader_rule(text: str) -> str:
+    """The file with the documents reader login's rule deleted."""
+    return RULE_DOCUMENTS_READER.sub("", text)
+
+
 def dropping_the_migrator_rule(text: str) -> str:
     """The file with the migrator login's rule deleted."""
     return RULE_MIGRATOR.sub("", text)
@@ -262,6 +270,10 @@ def letting_the_owner_login_into_the_sign_in_database(text: str) -> str:
 # that must flip, so a sabotage that changed nothing, or the wrong thing, is red.
 SABOTAGES = {
     "no_provisioner_rule": (dropping_the_provisioner_rule, {("portal_provisioner_login", "portal"): False}),
+    "no_documents_reader_rule": (
+        dropping_the_documents_reader_rule,
+        {("portal_documents_reader_login", "portal"): False},
+    ),
     "no_migrator_rule": (dropping_the_migrator_rule, {("portal_migrator_login", "portal"): False}),
     "migrator_in_postgres_database": (
         letting_the_migrator_into_the_administrators_database,
@@ -683,6 +695,12 @@ class ControlPlaneHbaServerTests(unittest.TestCase):
             with self.subTest(action=action):
                 result = self.superuser_server.as_migrator("portal", command)
                 self.assertEqual(result.returncode, 0, f"the superuser could not {action}: {result.stderr}")
+
+    def test_the_documents_reader_login_reaches_authentication_on_the_portal_database(self) -> None:
+        self.assertTrue(self.matrices["real"][("portal_documents_reader_login", "portal")])
+
+    def test_dropping_the_documents_reader_rule_is_seen(self) -> None:
+        self._assert_sabotage_flips("no_documents_reader_rule")
 
     def test_dropping_the_provisioner_rule_is_seen(self) -> None:
         self._assert_sabotage_flips("no_provisioner_rule")
