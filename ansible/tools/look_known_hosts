@@ -6,5 +6,5 @@
 # Every line is checked against the host it names by the gated delivery: the host_look role stops
 # the run for that host when its line here differs from the host's own
 # /etc/ssh/ssh_host_ed25519_key.pub, so a wrong line fails the plan, before any apply. A host with
-# no line yet prints its own key in the plan; copy that line here. See the host_look README, "Host
+# no line yet shows its own key in the plan log as the look fact NAME-ssh-host-key; copy it here. See the host_look README, "Host
 # keys".

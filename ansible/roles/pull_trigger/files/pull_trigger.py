@@ -244,11 +244,19 @@ LOOK_MAX_ISSUE: Final = 99_999_999
 LOOK_UNIT_STATES: Final = frozenset(
     {"active", "inactive", "failed", "activating", "deactivating", "reloading", "maintenance"}
 )
-# The one public key file an ssh_public_key fact may read: exactly this path, no glob and no
-# directory. It is the provisioning controller's public key, which shared-infra delivers (mode 0444)
-# and which is public by design, not a secret. Adding a path is a change to this program, reviewed
-# by the owner. Only the key type and the key of its first line are printed; the comment is dropped.
-LOOK_SSH_PUBLIC_KEY_PATH: Final = "/etc/branchleft/provisioning-controller/ssh.pub"
+# The public key files an ssh_public_key fact may read: exactly these two paths, no glob and no
+# directory. One is the provisioning controller's public key, which shared-infra delivers (mode
+# 0444). The other is the host's own ed25519 host key, `.pub` only, which is how the delivery's
+# strictly checked connection brings a host's key into the plan log so it can be committed to
+# ansible/tools/look_known_hosts. Both are public by design, not secrets, and a private key's path
+# is never on this list. Adding a path is a change to this program, reviewed by the owner. Only the
+# key type and the key of the first line are printed; the comment is dropped.
+LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
+    {
+        "/etc/branchleft/provisioning-controller/ssh.pub",
+        "/etc/ssh/ssh_host_ed25519_key.pub",
+    }
+)
 LOOK_SSH_KEY_TYPES: Final = (
     "ssh-ed25519",
     "ssh-rsa",
@@ -642,7 +650,7 @@ def _kind_problem(  # noqa: PLR0911 - one answer per field of a kind
     """Return the reason a kind's own fields are refused, or None."""
     if kind is LookKind.FILE_SHA256 and not look_path_allowed(entry["path"], roots):
         return LookWhy.PATH_NOT_ALLOWED
-    if kind is LookKind.SSH_PUBLIC_KEY and entry["path"] != LOOK_SSH_PUBLIC_KEY_PATH:
+    if kind is LookKind.SSH_PUBLIC_KEY and entry["path"] not in LOOK_SSH_PUBLIC_KEY_PATHS:
         return LookWhy.PATH_NOT_ALLOWED
     if kind is LookKind.UPTIME_90D:
         if entry["path"] != LOOK_UPTIME_REPORT_PATH:
@@ -2665,7 +2673,7 @@ class Looker:
         The file is opened without following a link, and only its first line is read. The comment
         after the key is free text and is never printed.
         """
-        if path != LOOK_SSH_PUBLIC_KEY_PATH:
+        if path not in LOOK_SSH_PUBLIC_KEY_PATHS:
             return LookWhy.PATH_NOT_ALLOWED.value
         try:
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)

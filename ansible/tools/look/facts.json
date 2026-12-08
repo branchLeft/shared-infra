@@ -127,6 +127,62 @@
       "path": "/etc/branchleft/provisioning-controller/ssh.pub"
     },
     {
+      "issue": 4863,
+      "name": "app1-ssh-host-key",
+      "playbook": "ansible/playbooks/app1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/ssh/ssh_host_ed25519_key.pub"
+    },
+    {
+      "issue": 4863,
+      "name": "appt1-ssh-host-key",
+      "playbook": "ansible/playbooks/appt1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/ssh/ssh_host_ed25519_key.pub"
+    },
+    {
+      "issue": 4863,
+      "name": "db1-ssh-host-key",
+      "playbook": "ansible/playbooks/db1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/ssh/ssh_host_ed25519_key.pub"
+    },
+    {
+      "issue": 4863,
+      "name": "dbt1-ssh-host-key",
+      "playbook": "ansible/playbooks/dbt1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/ssh/ssh_host_ed25519_key.pub"
+    },
+    {
+      "issue": 4863,
+      "name": "demo1-ssh-host-key",
+      "playbook": "ansible/playbooks/demo1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/ssh/ssh_host_ed25519_key.pub"
+    },
+    {
+      "issue": 4863,
+      "name": "edge1-ssh-host-key",
+      "playbook": "ansible/playbooks/edge1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/ssh/ssh_host_ed25519_key.pub"
+    },
+    {
+      "issue": 4863,
+      "name": "edget-ssh-host-key",
+      "playbook": "ansible/playbooks/edget.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/ssh/ssh_host_ed25519_key.pub"
+    },
+    {
+      "issue": 4863,
+      "name": "ops1-ssh-host-key",
+      "playbook": "ansible/playbooks/ops1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/ssh/ssh_host_ed25519_key.pub"
+    },
+    {
       "issue": 2103,
       "name": "ops1-uptime-90d",
       "playbook": "ansible/playbooks/ops1.yml",

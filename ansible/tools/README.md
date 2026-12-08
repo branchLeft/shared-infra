@@ -374,7 +374,7 @@ first jump, `edget` as the second hop) when it writes the temporary known-hosts 
 host never vouches for another's address. A line comes from the delivery, not from the look: the
 `host_look` role, run on the host by the gated pull, compares the line with the host's own
 `/etc/ssh/ssh_host_ed25519_key.pub` and stops that host's run when they differ, and for a host with
-no line it prints the line to add, in the plan. See the role's README, "Host keys". A malformed file
+no line its key is in the plan log as the look fact `NAME-ssh-host-key`. See the role's README, "Host keys". A malformed file
 refuses every look (`the-committed-host-keys-are-malformed`); `test_host_look.py` holds the file in the
 repository to the format and to the look's host list.
 
