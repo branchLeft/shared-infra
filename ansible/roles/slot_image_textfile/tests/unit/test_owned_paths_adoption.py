@@ -569,5 +569,87 @@ class TaskOrder(unittest.TestCase):
         self.assertIsNotNone(re.fullmatch(r"[a-z][a-z0-9_]{0,62}", ROLE.name))
 
 
+def systemd_tasks() -> list[dict[str, object]]:
+    return [task for task in role_tasks() if task_module(task) == "ansible.builtin.systemd_service"]
+
+
+class TaskDetails(Host):
+    """Five details of the task file that the other tests do not pin, each changed on its own.
+
+    A task's ``when`` is evaluated as Ansible evaluates it, against the registered values a run
+    would hand it. A task with no ``when`` always runs.
+    """
+
+    def holds(self, task: Mapping[str, object], local: Mapping[str, object]) -> bool:
+        if "when" not in task:
+            return True
+        condition = self.environment.compile_expression(as_text(task["when"]))
+        return bool(condition(dict(local)))
+
+    def reloads(self) -> list[dict[str, object]]:
+        """The daemon-reload tasks in order: the one before the stop, then the one after placing."""
+        found = [
+            task
+            for task in systemd_tasks()
+            if as_mapping(task["ansible.builtin.systemd_service"]).get("daemon_reload")
+        ]
+        self.assertEqual(len(found), 2)
+        return found
+
+    def enable_task(self) -> dict[str, object]:
+        found = [
+            task
+            for task in systemd_tasks()
+            if as_mapping(task["ansible.builtin.systemd_service"]).get("enabled") is True
+        ]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def unit_items(self) -> list[Mapping[str, object]]:
+        return [as_mapping(item) for item in self.declared() if as_mapping(item)["kind"] == "unit"]
+
+    def test_the_reload_after_a_change_runs_when_the_plan_or_a_placed_unit_asks(self) -> None:
+        plan = self.result(self.replay(), "plan")
+        reload = self.reloads()[1]
+        quiet = {"slot_image_textfile_units": {"results": [{"changed": False}]}}
+        changed = {"slot_image_textfile_units": {"results": [{"changed": True}]}}
+        asked = {"slot_image_textfile_plan": {**plan, "reload_needed": True}}
+        unasked = {"slot_image_textfile_plan": {**plan, "reload_needed": False}}
+        self.assertTrue(self.holds(reload, {**asked, **quiet}))
+        self.assertFalse(self.holds(reload, {**unasked, **quiet}))
+        self.assertTrue(self.holds(reload, {**unasked, **changed}))
+
+    def test_the_load_before_the_stop_runs_only_when_a_unit_is_to_be_stopped(self) -> None:
+        plan = self.result(self.replay(), "plan")
+        load = self.reloads()[0]
+        stopping = {"slot_image_textfile_plan": {**plan, "units_to_stop": ["x.timer"]}}
+        idle = {"slot_image_textfile_plan": {**plan, "units_to_stop": []}}
+        self.assertTrue(self.holds(load, stopping))
+        self.assertFalse(self.holds(load, idle))
+
+    def test_the_unit_task_starts_the_timer_and_never_restarts_it(self) -> None:
+        body = as_mapping(self.enable_task()["ansible.builtin.systemd_service"])
+        self.assertEqual(body["state"], "started")
+        self.assertEqual(body["enabled"], True)
+
+    def test_only_the_timer_is_enabled_and_started(self) -> None:
+        enable = self.enable_task()
+        started = [
+            unit["path"]
+            for unit in self.unit_items()
+            if self.holds(enable, {"item": {"item": unit, "stat": {"exists": True}}})
+        ]
+        self.assertEqual(started, self.expected(TIMER))
+
+    def test_the_enable_waits_for_the_unit_file_to_be_on_disk(self) -> None:
+        enable = self.enable_task()
+        for unit in self.unit_items():
+            absent = {"item": {"item": unit, "stat": {"exists": False}}}
+            self.assertFalse(self.holds(enable, absent), str(unit["path"]))
+        timer = next(unit for unit in self.unit_items() if unit["path"] == self.expected(TIMER)[0])
+        present = {"item": {"item": timer, "stat": {"exists": True}}}
+        self.assertTrue(self.holds(enable, present))
+
+
 if __name__ == "__main__":
     unittest.main()
