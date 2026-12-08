@@ -87,6 +87,23 @@ NEVER_LIST_PATHS = [
     "ansible/owner_vars/mx1.yml",
 ]
 
+# The lock-out roles and the data roles, owned whole (kind (h) of CODEOWNERS): a role that can
+# lock the owner out of a host or lose data. Their Markdown is released, as the rule requires.
+LOCKOUT_PATHS = [
+    "ansible/roles/breakglass_mint_host/tasks/main.yml",
+    "ansible/roles/ci_jump/tasks/main.yml",
+    "ansible/roles/deploy_tooling/tasks/_watch.yml",
+    "ansible/roles/edge_firewall/tasks/main.yml",
+    "ansible/roles/egress_nat/tasks/main.yml",
+    "ansible/roles/host_baseline/tasks/_ssh.yml",
+    "ansible/roles/pull_trigger/tasks/main.yml",
+    "ansible/roles/tunnel_account/tasks/db1.yml",
+    "ansible/roles/control_plane_db/tasks/_hba.yml",
+    "ansible/roles/db1_grants/tasks/_apply.yml",
+    "ansible/roles/backup_restore/tasks/main.yml",
+    "ansible/roles/backup_worker/defaults/main.yml",
+]
+
 # The service register and its checker: the register's `live` flag is the owner's declaration.
 REGISTER_PATHS = [
     "ansible/service_register.yml",
@@ -155,11 +172,7 @@ RELEASED_PATHS = [
     "ansible/playbooks/edge1.yml",
     "ansible/inventories/production/hosts.yml",
     "ansible/owner_vars/edge1.yml",
-    "ansible/roles/ci_jump/tasks/main.yml",
     "ansible/roles/ci_login/tasks/_sudoers.yml",
-    "ansible/roles/host_baseline/tasks/_ssh.yml",
-    "ansible/roles/pull_trigger/tasks/main.yml",
-    "ansible/roles/backup_worker/defaults/main.yml",
     "ansible/roles/edge_stack/tasks/main.yml",
     "ansible/roles/deploy_verifier/vars/main.yml",
     "ansible/tools/seed_host_inputs.py",
@@ -191,13 +204,39 @@ STANDS_FOR_MORE = {
     "hetzner/edge/publicpress/index.html",
 }
 
+# The lock-out and data role directories, each owned whole (kind (h)).
+LOCKOUT_DIRECTORIES = tuple(
+    f"ansible/roles/{role}/"
+    for role in (
+        "backup_restore",
+        "backup_worker",
+        "breakglass_mint_host",
+        "ci_jump",
+        "control_plane_db",
+        "db1_grants",
+        "deploy_tooling",
+        "edge_firewall",
+        "egress_nat",
+        "host_baseline",
+        "pull_trigger",
+        "tunnel_account",
+    )
+)
+
 # The directories whose Markdown CODEOWNERS releases again after owning the directory whole.
-RELEASED_DIRECTORIES = (".github/", "ansible/trust/", "hetzner/dns/", "mail/")
+RELEASED_DIRECTORIES = (
+    ".github/",
+    *LOCKOUT_DIRECTORIES,
+    "ansible/trust/",
+    "hetzner/dns/",
+    "mail/",
+)
 
 # The directories CODEOWNERS owns whole.
 OWNED_DIRECTORIES = (
     ".claude/",
     ".github/",
+    *LOCKOUT_DIRECTORIES,
     "ansible/trust/",
     "hetzner/dns/",
     "hetzner/edge/publicpress/",
@@ -391,6 +430,10 @@ class CodeownersTests(unittest.TestCase):
 
     def test_a_new_file_in_a_trust_directory_is_owned_before_it_is_listed(self) -> None:
         self.assert_owned(["ansible/trust/newhost.yml"])
+
+    def test_the_lockout_and_data_roles_are_owned(self) -> None:
+        # Kind (h): the eight lock-out roles and the four data roles, each owned whole.
+        self.assert_owned(LOCKOUT_PATHS)
 
     def test_dns_and_mail_are_owned_whole(self) -> None:
         # Live mail is the owner's: every file under /mail/, the mx1 playbook and variables, and
