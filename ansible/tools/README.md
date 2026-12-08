@@ -687,10 +687,14 @@ Checks `ansible/service_register.yml` and prints each host's computed protection
 inventory, the playbooks and the workflows and changes nothing. The fields, the rules and the way a
 service goes live are in `docs/service-register.md`.
 
-## host_roundtrip.py: is a commit pair returnable on one host?
+## host_roundtrip.py: is a commit pair returnable for a host playbook?
 
-Applies one host's whole playbook in a container three times and compares the result with a
-second container that only ever had the older commit. It decides nothing by itself: it prints
+Applies one host playbook's whole role list in a container three times and compares the result
+with a second container that only ever had the older commit. A result describes the playbook as
+applied in a container; it is not a statement about a machine. The playbook's host name may have no
+delivered host behind it (`micros1` has none today), and the printed header reads
+`playbook NAME (container):` and `result.json` carries `"subject": "playbook-in-container"` so a
+record that copies the verdict cannot lose that. It decides nothing by itself: it prints
 `clean`, or each difference by name, or `not proven` with the reason, and what a container cannot
 prove.
 
@@ -786,9 +790,10 @@ used a synthetic local commit that was never pushed, so that pair cannot be re-r
 repository; the two real pairs can. The runs recorded with the first version of the harness
 predate the whole-filesystem capture and the shared snapshot and are to be run again.
 
-### Which host first, and what blocks the others
+### Which playbook first, and what blocks the others
 
-`micros1` is first: ten roles, none of them takes `host_inputs` (no private inputs to invent), none
+`micros1` is first, and it is a playbook with no delivered host behind it today (it is not an
+enrolled host; the other playbooks in the table below are read, not run): ten roles, none of them takes `host_inputs` (no private inputs to invent), none
 needs the Docker daemon (`storage_gateway` holds its unit off until the owner places its files),
 and its one firewall role loads its rule into the container's own namespace. Run, not read: it
 converges and a second apply changes at most one task. The table for the other nine is read from

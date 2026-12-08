@@ -1,5 +1,5 @@
 # ruff: noqa: TRY003, DOC501
-"""Whole-host container round trip: is a commit pair returnable on one host?
+"""Container round trip of a host playbook: is a commit pair returnable?
 
 Builds a container from the role tests' pinned Debian 13 systemd image, applies the host's whole
 playbook at the older commit, at the newer, and at the older again, and compares the container
@@ -62,6 +62,10 @@ EXIT_CLEAN: Final = 0
 EXIT_LEFTOVER: Final = 1
 EXIT_REFUSED: Final = 2
 EXIT_NOT_PROVEN: Final = 3
+# What a result describes: a playbook applied in a container, not a machine. The playbook's host
+# name may have no delivered host behind it, so the printed header and result.json say so.
+SUBJECT: Final = "playbook-in-container"
+SUBJECT_LABEL: Final = "playbook"
 CLEAN: Final = "clean"
 CLEAN_NOTHING_CHANGED: Final = "clean (newer release changed nothing on this host)"
 LEFTOVER: Final = "leftover"
@@ -836,7 +840,10 @@ class Runner:
 
 def render(result: Result) -> str:
     """The printed result: verdict, differences by name, what was exercised, and the limits."""
-    lines = [f"host {result.host}: {result.older[:8]} -> {result.newer[:8]} -> {result.older[:8]}"]
+    lines = [
+        f"{SUBJECT_LABEL} {result.host} (container): "
+        f"{result.older[:8]} -> {result.newer[:8]} -> {result.older[:8]}"
+    ]
     lines.append(f"result: {result.verdict}")
     if result.reason:
         lines.append(f"not proven: {result.reason}")
@@ -868,6 +875,7 @@ def result_json(result: Result) -> str:
     """The result as JSON, for a release record to carry."""
     return json.dumps(
         {
+            "subject": SUBJECT,
             "host": result.host,
             "older": result.older,
             "newer": result.newer,

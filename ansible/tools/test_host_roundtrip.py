@@ -62,6 +62,7 @@ SENTINELS = (
     ("/etc/systemd/system/x-", "full"),
     ("/etc/systemd/system/thing.timer.d/10.conf", "full"),
     ("/etc/systemd/system/multi-user.target.wants/thing.service", "full"),
+    ("/etc/ssh/sshd_config", "full"),
     ("/etc/ssh/sshd_config.d/01-thing.conf", "full"),
     ("/etc/ssh/authorized_keys.d/thing", "full"),
     ("/etc/ssl/certs/thing-ca.crt", "full"),
@@ -334,6 +335,11 @@ class CompareTest(unittest.TestCase):
             found = hides(widened, probe.make_policy())
             self.assertIsNotNone(found, f"a rule over {root} went unseen")
             self.assertIn("hides", found or "")
+
+    def test_sabotage_a_one_segment_rule_over_a_directory_with_a_sentinel_is_red(self) -> None:
+        for directory in ("/etc", "/etc/ssh", "/etc/sudoers.d", "/root", "/usr/bin"):
+            widened = (*rt.DEFAULT_EXCLUDES, (f"file:{directory}/*", "widened"))
+            self.assertIsNotNone(hides(widened, probe.make_policy()), directory)
 
     def test_sabotage_excluding_any_sentinel_root_as_a_tree_is_red(self) -> None:
         for root in SENTINEL_ROOTS:
@@ -719,6 +725,10 @@ class RunTest(unittest.TestCase):
         self.assertEqual(result.stand_in_play, "demo.prepare.yml")
         text = rt.render(result)
         self.assertIn("result: clean", text)
+        self.assertEqual(
+            text.splitlines()[0], "playbook demo (container): olderold -> newernew -> olderold"
+        )
+        self.assertNotIn("host demo", text)
         self.assertIn("captures compared: 4 of 4", text)
         self.assertIn("roles applied: alpha, gamma", text)
         self.assertIn("roles skipped: beta", text)
@@ -731,6 +741,8 @@ class RunTest(unittest.TestCase):
         self.assertIn("not proven (container cannot): firewall rules", text)
         data = json.loads(rt.result_json(result))
         self.assertEqual(data["verdict"], "clean")
+        self.assertEqual(data["subject"], "playbook-in-container")
+        self.assertEqual(data["host"], "demo")
         self.assertEqual(data["stand_in_play"], "demo.prepare.yml")
         self.assertEqual(data["roles_applied"], ["alpha", "gamma"])
         self.assertEqual(data["roles_skipped"], {"beta": "needs a kernel"})
