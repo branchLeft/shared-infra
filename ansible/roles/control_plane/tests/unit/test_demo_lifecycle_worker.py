@@ -805,12 +805,10 @@ class InputTests(unittest.TestCase):
                 )
             copy = _args(task, "copy")
             self.assertEqual((copy["owner"], copy["group"], copy["mode"]), ("root", "root", mode))
-        self.assertIs(
-            tasks["Write the demo lifecycle worker's environment file from its three inputs"][
-                "diff"
-            ],
-            False,
-        )
+        env_task = tasks["Write the demo lifecycle worker's environment file from its three inputs"]
+        self.assertIs(env_task["diff"], False)
+        # It holds the owner's private address, so the result of the task is not logged either.
+        self.assertIs(env_task["no_log"], True)
 
     def test_the_estate_is_written_as_sorted_json_that_reads_back_equal(self) -> None:
         task = _named(_tasks(_text(WORKER_TASKS)))[ESTATE_TASK]
@@ -1463,11 +1461,15 @@ class WorkerOrderTests(unittest.TestCase):
             file = task.get("ansible.builtin.file")
             if isinstance(file, Mapping):
                 self.assertNotEqual(file.get("state"), "absent", task["name"])
-        # The one task that handles a secret says so, and no other task does.
+        # The task that handles a secret says so, and so does the one that writes the owner's
+        # private address; no other task does.
         no_log = [
             str(task["name"]) for task in _tasks(_text(WORKER_TASKS)) if task.get("no_log") is True
         ]
-        self.assertEqual(no_log, [COPY_TASK])
+        self.assertEqual(
+            no_log,
+            ["Write the demo lifecycle worker's environment file from its three inputs", COPY_TASK],
+        )
 
 
 if __name__ == "__main__":

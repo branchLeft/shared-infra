@@ -116,7 +116,8 @@
 # one line names the mounted mail login file in a form the plan's secret scan reads as an assignment,
 # and the name is the worker's own, which this role cannot reword (ANS-16, owner ruling: choice A).
 # The file holds no secret, but it holds the owner's own address, which is private (it comes from the
-# host's inputs file, never from the repository), so only root reads it. Docker reads it as root.
+# host's inputs file, never from the repository), so only root reads it, and the task's result is not
+# logged. Docker reads the file as root.
 - name: Write the demo lifecycle worker's environment file from its three inputs
   ansible.builtin.copy:
     content: '{{ control_plane_lifecycle_env_text }}'
@@ -125,6 +126,7 @@
     group: root
     mode: '0600'
   diff: false
+  no_log: true
   when: control_plane_lifecycle_inputs_set | ansible.builtin.bool
 
 - name: Write the demo lifecycle worker's estate file from where the repository holds it
