@@ -3342,6 +3342,46 @@ class JournalHealthTests(unittest.TestCase):
         self.assertEqual(got["journal_health_last_failed"], "1")
         self.assertEqual(got["journal_health_entries"], "5")
 
+    def test_the_newest_versions_line_gives_its_counts_and_its_versions(self) -> None:
+        messages = (
+            *COLLECTOR_MESSAGES,
+            "health: health_versions tenants=1 version_match_true=1 "
+            "version_match_false=0 versions=6.50.0",
+            "health: health_versions tenants=3 version_match_true=2 "
+            "version_match_false=1 versions=6.54.0,6.55.0",
+            "health: run done: recorded=3 unknown=0 left_out=0 failed=0",
+        )  # fmt: skip
+        got = _fields("journal-health", runner=_collector_runner(messages))
+        self.assertEqual(got["journal_health_versions_tenants"], "3")
+        self.assertEqual(got["journal_health_versions_match_true"], "2")
+        self.assertEqual(got["journal_health_versions_match_false"], "1")
+        self.assertEqual(got["journal_health_version_1"], "6.54.0")
+        self.assertEqual(got["journal_health_version_2"], "6.55.0")
+        self.assertNotIn("journal_health_version_3", got)
+        self.assertEqual(got["journal_health_last_recorded"], "3")
+
+    def test_a_run_with_no_versions_line_prints_no_version_fields(self) -> None:
+        got = _fields("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
+        self.assertFalse([name for name in got if name.startswith("journal_health_version")])
+
+    def test_an_empty_version_list_prints_counts_and_no_version_name(self) -> None:
+        messages = (
+            "health: health_versions tenants=0 version_match_true=0 "
+            "version_match_false=0 versions=",
+        )
+        got = _fields("journal-health", runner=_collector_runner(messages))
+        self.assertEqual(got["journal_health_versions_tenants"], "0")
+        self.assertFalse([name for name in got if name.startswith("journal_health_version_")])
+
+    def test_a_versions_line_with_a_tenant_name_is_dropped_not_printed(self) -> None:
+        messages = (
+            "health: health_versions tenants=1 version_match_true=1 "
+            "version_match_false=0 versions=6.55.0 acme-site",
+        )
+        text = look.run_check("journal-health", _collector_runner(messages))
+        self.assertNotIn("acme", text)
+        self.assertNotIn("journal_health_versions_tenants", text)
+
     def test_a_tenant_line_is_counted_and_its_name_never_printed(self) -> None:
         text = _look("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
         got = dict(allowed_lines("journal-health", text))
