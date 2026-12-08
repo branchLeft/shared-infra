@@ -146,6 +146,19 @@ control_plane_db_hba_logins:
   - '{{ control_plane_db_provisioner_login }}'
   - '{{ control_plane_db_migrator_login }}'
   - '{{ control_plane_db_documents_reader_login }}'
+# The logins the delivery's own migration needs the running rules to admit (_deliver.yml): the four it
+# has always checked. The delivery runs before the control_plane role, which is what delivers a changed
+# pg_hba.conf, so a login whose rule is newly added to the file cannot be in the host's copy yet, and
+# checking it here would refuse every apply that carries both the new rule and an image to migrate. The
+# documents reader is left out because nothing the delivery runs connects as it: the principals mode
+# creates it as the administrator and only observes that no portal login gets into another database.
+# The service that connects as it starts after the control_plane role has delivered the file. The
+# provision step still checks all five (control_plane_db_hba_logins above).
+control_plane_db_hba_delivery_logins:
+  - '{{ control_plane_db_tenant_login }}'
+  - '{{ control_plane_db_owner_login }}'
+  - '{{ control_plane_db_provisioner_login }}'
+  - '{{ control_plane_db_migrator_login }}'
 control_plane_db_hba_rule_prefix: '(?m)^host[ \t]+(?:[^ \t,#]+,)*portal(?:,[^ \t,#]+)*[ \t]+'
 control_plane_db_hba_rule_suffix: '[ \t]+\S+[ \t]+scram-sha-256[ \t]*$'
 

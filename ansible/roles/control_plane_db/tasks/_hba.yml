@@ -20,7 +20,8 @@
 #         delivered by an apply that failed before its reload is on disk and in the
 #         container, and is refused here by name. pg_hba_file_rules alone cannot show this,
 #         because it reads the file on disk each time, not the postmaster's loaded copy.
-# The importing file runs this before it reads any secret file. A command is skipped in
+# The importer may set control_plane_db_hba_check_logins to the logins it needs admitted; without it all five
+# are required. The importing file runs this before it reads any secret file. A command is skipped in
 # check mode, so neither read of the running container is made in one.
 
 - name: Look at the pg_hba.conf the stack delivered
@@ -55,7 +56,7 @@
     fail_msg: >-
       REFUSED: {{ control_plane_db_hba_file }} has no accepting rule for the portal login {{ item }},
       so provisioning would create it and then be refused its own proof.
-  loop: '{{ control_plane_db_hba_logins }}'
+  loop: '{{ control_plane_db_hba_check_logins | default(control_plane_db_hba_logins) }}'
 
 - name: Read the pg_hba.conf the running database holds
   ansible.builtin.command:

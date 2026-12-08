@@ -46,7 +46,10 @@ keeps its credential root-only". There is no step for the owner, ever. A plain a
    apply here, before the `control_plane` role moves the stack onto the image, and names the reason: the
    configuration directory is absent, the database is not running (the first provision of a new stack stays
    the owner's step), or the database is not running on the access rules the stack delivered (the check
-   `provision` makes, `tasks/_hba.yml`). Nothing is held back: the stack never starts a digest whose marker is absent.
+   `provision` makes, `tasks/_hba.yml`, over the four logins this migration connects as and
+   not the documents reader, whose rule only the `control_plane` role's later delivery can bring: the delivery runs
+   before that role, so a rule added in the same apply is never in the host's copy yet; `provision` still requires
+   all five). Nothing is held back: the stack never starts a digest whose marker is absent.
 3. It makes the migration login with the module `control_plane_db_login`: a login that is not a superuser,
    cannot create roles or databases, and has no BYPASSRLS or replication; its password is a SCRAM-SHA-256
    verifier made by the module and sent over standard input of `docker exec ... psql` in the `db` container,

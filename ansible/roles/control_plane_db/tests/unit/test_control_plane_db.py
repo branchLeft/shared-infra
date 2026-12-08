@@ -439,7 +439,10 @@ class DatabaseRulesTests(unittest.TestCase):
             t for t in _tasks(ROLE / "tasks" / "_hba.yml") if "accepting rule" in str(t["name"])
         ]
         self.assertEqual(len(checks), 1)
-        self.assertEqual(checks[0]["loop"], "{{ control_plane_db_hba_logins }}")
+        self.assertEqual(
+            checks[0]["loop"],
+            "{{ control_plane_db_hba_check_logins | default(control_plane_db_hba_logins) }}",
+        )
         self.assertEqual(
             _vars()["control_plane_db_hba_logins"],
             [
@@ -454,6 +457,39 @@ class DatabaseRulesTests(unittest.TestCase):
         self.assertEqual(
             constants["control_plane_db_provisioner_login"], "portal_provisioner_login"
         )
+
+    def test_provision_requires_all_five_logins_and_the_delivery_the_four_it_connects_as(
+        self,
+    ) -> None:
+        """The delivery runs before the role that delivers a changed file, so a rule added in the
+        same apply cannot be in the host's copy yet: it checks the logins its own migration uses."""
+        provision = next(
+            t for t in _tasks(ROLE / "tasks" / "_provision.yml") if t["name"] == HBA_CHECK
+        )
+        self.assertNotIn("vars", provision)
+        constants = _vars()
+        self.assertEqual(
+            constants["control_plane_db_hba_delivery_logins"],
+            [
+                "{{ control_plane_db_tenant_login }}",
+                "{{ control_plane_db_owner_login }}",
+                "{{ control_plane_db_provisioner_login }}",
+                "{{ control_plane_db_migrator_login }}",
+            ],
+        )
+        deliver = _text("_deliver.yml")
+        self.assertIn(
+            "control_plane_db_hba_check_logins: '{{ control_plane_db_hba_delivery_logins }}'",
+            deliver,
+        )
+
+    def test_the_delivery_check_keeps_the_migration_login_and_the_ones_it_had(self) -> None:
+        constants = _vars()
+        delivery = set(cast(list[str], constants["control_plane_db_hba_delivery_logins"]))
+        all_five = set(cast(list[str], constants["control_plane_db_hba_logins"]))
+        self.assertLess(delivery, all_five)
+        self.assertIn("{{ control_plane_db_migrator_login }}", delivery)
+        self.assertNotIn("{{ control_plane_db_documents_reader_login }}", delivery)
 
     def test_the_delivered_path_is_the_one_the_control_plane_role_delivers_to(self) -> None:
         control_plane = cast(
