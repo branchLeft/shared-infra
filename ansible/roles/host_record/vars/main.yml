@@ -1,0 +1,13 @@
+---
+# Constants of the role, not inputs: role variables outrank a play or an inventory value, and the
+# pull route has no -e, so a caller cannot move the program or loosen its mode.
+host_record_program: /usr/local/sbin/host-record
+host_record_owner: root
+host_record_group: root
+host_record_mode: '0700'
+# The directory the roles' declarations of what they manage are kept in. The program holds the
+# same path (DECLARATION_DIR); tests/unit holds the two, and each declaring role's copy, equal.
+host_record_declaration_dir: /etc/host-record.d
+host_record_declaration_file: /etc/host-record.d/host_record.dirs
+host_record_declaration: |
+  /etc/host-record.d

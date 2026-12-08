@@ -41,8 +41,11 @@ No variable of this role is a secret. The tool is a program and holds none.
 
 - The file `/usr/local/sbin/seed_host_inputs.py`: a copy of `ansible/tools/seed_host_inputs.py`,
   root:root, `0700`. A file of another owner or mode, or with other text, is replaced.
+- The directory `/etc/host-record.d` (root, `0755`) and the file `seed_host_inputs_tool.dirs` in it
+  (root, `0644`), one line, `/usr/local/sbin`: the directory this role manages, declared to the host
+  record program (the `host_record` role). Nothing reads it until that program runs.
 
-No services, ports, users or other files.
+No services, ports or users.
 
 ## How to test it
 

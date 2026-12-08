@@ -1,0 +1,35 @@
+---
+# One case of the scenario: compare the host with the record and require an exit status and the
+# exact lines. A register or a fact from an earlier case outlives it, so the result is emptied
+# first and a case that reads the last case's answer cannot pass.
+- name: Forget the last case's result
+  ansible.builtin.set_fact:
+    host_record_verify_result: {}
+
+# A clean host is retried a few times, because a unit can change state in the second after the
+# record was taken. A case that expects a difference is not retried into passing: it asks again
+# only until it sees the exit status it expects.
+- name: Compare the host with the record, case
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/host-record
+      - compare
+      - '{{ host_record_verify_commit }}'
+  register: host_record_verify_result
+  changed_when: false
+  failed_when: false
+  until: host_record_verify_result.rc == host_record_verify_case_rc
+  retries: 3
+  delay: 2
+
+- name: Assert the exit status, the lines and a clean error stream, case
+  ansible.builtin.assert:
+    that:
+      - host_record_verify_result.rc == host_record_verify_case_rc
+      - host_record_verify_result.stdout_lines == host_record_verify_case_lines
+      - host_record_verify_case_stderr in host_record_verify_result.stderr
+    fail_msg: >-
+      The case expected exit {{ host_record_verify_case_rc }} and the lines
+      {{ host_record_verify_case_lines }}, and got exit {{ host_record_verify_result.rc }} and
+      {{ host_record_verify_result.stdout_lines }} with {{ host_record_verify_result.stderr }}.
+    quiet: true

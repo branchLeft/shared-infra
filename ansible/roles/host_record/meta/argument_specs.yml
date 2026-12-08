@@ -1,0 +1,11 @@
+---
+argument_specs:
+  main:
+    short_description: Keep the host record program installed, root-only, at its one fixed path
+    description: >-
+      Copies the typed host record program from the signed checkout to /usr/local/sbin/host-record,
+      owned by root with mode 0700, and declares the one directory this role manages to the
+      program. The role has no input of its own and never runs the program: its paths are constants
+      in vars/main.yml. No value is a secret.
+    author: branchLeft
+    options: {}

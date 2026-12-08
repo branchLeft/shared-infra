@@ -1,0 +1,76 @@
+---
+# Test setup only, never part of the role. It puts on the host what the program is asked to record:
+# a directory a role would declare, with one file in it, and a package built here with dpkg-deb
+# from nothing but a control file, so the test needs no network and no apt index. The package is
+# named PLACEHOLDER and holds no file.
+- name: Prepare the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make the directory the roles declare what they manage in
+      ansible.builtin.file:
+        path: /etc/host-record.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Declare a directory the way a role does
+      ansible.builtin.copy:
+        content: |
+          /opt/record-test
+        dest: /etc/host-record.d/record-test.dirs
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Make the declared directory
+      ansible.builtin.file:
+        path: /opt/record-test
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Put a configuration file in it
+      ansible.builtin.copy:
+        content: "setting = one\n"
+        dest: /opt/record-test/app.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Make the directory the placeholder package is built in
+      ansible.builtin.file:
+        path: /usr/local/share/host_record_test/pkg/DEBIAN
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Describe the placeholder package
+      ansible.builtin.copy:
+        content: |
+          Package: host-record-test-pkg
+          Version: 0.0.0+placeholder
+          Architecture: all
+          Maintainer: PLACEHOLDER <placeholder@example.invalid>
+          Description: PLACEHOLDER package for the host_record test
+        dest: /usr/local/share/host_record_test/pkg/DEBIAN/control
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Build the placeholder package
+      ansible.builtin.command:
+        argv:
+          - dpkg-deb
+          - --build
+          - /usr/local/share/host_record_test/pkg
+          - /usr/local/share/host_record_test/pkg.deb
+        creates: /usr/local/share/host_record_test/pkg.deb
+
+    - name: Install the placeholder package from its local file
+      ansible.builtin.apt:
+        deb: /usr/local/share/host_record_test/pkg.deb
+        state: present

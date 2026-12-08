@@ -15,3 +15,24 @@
     group: '{{ seed_host_inputs_tool_group }}'
     mode: '{{ seed_host_inputs_tool_mode }}'
   diff: false
+
+# The tool lives in a directory other roles also fill, so the declaration names the directory and
+# the host record then covers every program in it.
+- name: Make the directory the host record's declarations are kept in
+  ansible.builtin.file:
+    path: '{{ seed_host_inputs_tool_declaration_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Not a second copy task: the delivery of the tool is pinned as exactly one copy (the look's unit
+# tests in the pull_trigger role). The file holds this one line, and no other role writes it.
+- name: Declare the directory this role manages to the host record
+  ansible.builtin.lineinfile:
+    path: '{{ seed_host_inputs_tool_declaration_file }}'
+    line: '{{ seed_host_inputs_tool_declaration }}'
+    create: true
+    owner: root
+    group: root
+    mode: '0644'

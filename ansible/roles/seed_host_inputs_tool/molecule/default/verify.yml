@@ -34,3 +34,12 @@
             (seed_host_inputs_tool_verify_content.content | ansible.builtin.b64decode)
             == lookup('ansible.builtin.file', seed_host_inputs_tool_verify_source, rstrip=False)
         success_msg: The installed tool is the checkout's file.
+    - name: Read the declaration the host record program reads
+      ansible.builtin.slurp:
+        src: /etc/host-record.d/seed_host_inputs_tool.dirs
+      register: seed_host_inputs_tool_verify_declaration
+    - name: Assert the declaration names the directory the tool lives in
+      ansible.builtin.assert:
+        that:
+          - (seed_host_inputs_tool_verify_declaration.content | ansible.builtin.b64decode | trim) == '/usr/local/sbin'
+        success_msg: The host record's declaration names /usr/local/sbin.

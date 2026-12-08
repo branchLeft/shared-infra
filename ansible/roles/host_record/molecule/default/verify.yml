@@ -1,0 +1,259 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    # The program in the checkout: this scenario is four directories below ansible/.
+    host_record_verify_source: '{{ playbook_dir }}/../../files/host_record.py'
+    host_record_verify_commit: 0123456789abcdef0123456789abcdef01234567
+    host_record_verify_unknown_commit: fedcba9876543210fedcba9876543210fedcba98
+    host_record_verify_clean_lines:
+      - clean
+  tasks:
+    - name: Look at the installed program
+      ansible.builtin.stat:
+        path: /usr/local/sbin/host-record
+        follow: false
+      register: host_record_verify_program
+    - name: Assert the program is a regular file, root's, with mode 0700
+      ansible.builtin.assert:
+        that:
+          - host_record_verify_program.stat.exists
+          - host_record_verify_program.stat.isreg
+          - host_record_verify_program.stat.pw_name == 'root'
+          - host_record_verify_program.stat.gr_name == 'root'
+          - host_record_verify_program.stat.mode == '0700'
+        success_msg: The program is a root-only regular file.
+    - name: Read the installed program
+      ansible.builtin.slurp:
+        src: /usr/local/sbin/host-record
+      register: host_record_verify_content
+    - name: Assert the installed program is the checkout's, byte for byte
+      ansible.builtin.assert:
+        that:
+          - >-
+            (host_record_verify_content.content | ansible.builtin.b64decode)
+            == lookup('ansible.builtin.file', host_record_verify_source, rstrip=False)
+        success_msg: The installed program is the checkout's file.
+
+    - name: Record the host
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - record
+          - '{{ host_record_verify_commit }}'
+      register: host_record_verify_recorded
+      changed_when: false
+      failed_when: false
+    - name: Assert the record was written with nothing printed
+      ansible.builtin.assert:
+        that:
+          - host_record_verify_recorded.rc == 0
+          - host_record_verify_recorded.stdout == ''
+          - host_record_verify_recorded.stderr == ''
+        fail_msg: 'record exited {{ host_record_verify_recorded.rc }}: {{ host_record_verify_recorded.stderr }}'
+        quiet: true
+
+    - name: Look at the record store and the record
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+      loop:
+        - /var/lib/host-record
+        - '/var/lib/host-record/{{ host_record_verify_commit }}.json'
+      register: host_record_verify_store
+    - name: Assert the store is root's with mode 0700 and the record root's with mode 0600
+      ansible.builtin.assert:
+        that:
+          - host_record_verify_store.results[0].stat.isdir
+          - host_record_verify_store.results[0].stat.pw_name == 'root'
+          - host_record_verify_store.results[0].stat.mode == '0700'
+          - host_record_verify_store.results[1].stat.isreg
+          - host_record_verify_store.results[1].stat.pw_name == 'root'
+          - host_record_verify_store.results[1].stat.mode == '0600'
+        quiet: true
+
+    - name: Read the record
+      ansible.builtin.slurp:
+        src: '/var/lib/host-record/{{ host_record_verify_commit }}.json'
+      register: host_record_verify_text
+    - name: Assert the record holds hashes and no file content
+      ansible.builtin.assert:
+        that:
+          - "'/opt/record-test/app.conf' in (host_record_verify_text.content | ansible.builtin.b64decode)"
+          - "'setting = one' not in (host_record_verify_text.content | ansible.builtin.b64decode)"
+          - "'host-record-test-pkg:all' in (host_record_verify_text.content | ansible.builtin.b64decode)"
+        quiet: true
+
+    - name: Compare the untouched host with its record
+      ansible.builtin.include_tasks: tasks/compare_case.yml
+      vars:
+        host_record_verify_case_rc: 0
+        host_record_verify_case_lines: '{{ host_record_verify_clean_lines }}'
+        host_record_verify_case_stderr: ''
+
+    - name: List the records
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - list
+      register: host_record_verify_listed
+      changed_when: false
+    - name: Assert the one record is listed
+      ansible.builtin.assert:
+        that:
+          - host_record_verify_listed.stdout_lines == [host_record_verify_commit]
+
+    # Sabotage 1: an added unit is named and the exit is 1. The unit is taken away again and the
+    # host must read clean, so the next case starts from the record.
+    - name: Add a unit
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=PLACEHOLDER unit for the host_record test
+          [Service]
+          Type=oneshot
+          ExecStart=/bin/true
+        dest: /etc/systemd/system/record-test-added.service
+        owner: root
+        group: root
+        mode: '0644'
+    - name: Compare after a unit was added
+      ansible.builtin.include_tasks: tasks/compare_case.yml
+      vars:
+        host_record_verify_case_rc: 1
+        host_record_verify_case_lines:
+          - added unit record-test-added.service
+        host_record_verify_case_stderr: ''
+    - name: Take the unit away
+      ansible.builtin.file:
+        path: /etc/systemd/system/record-test-added.service
+        state: absent
+    - name: Compare after the unit was taken away
+      ansible.builtin.include_tasks: tasks/compare_case.yml
+      vars:
+        host_record_verify_case_rc: 0
+        host_record_verify_case_lines: '{{ host_record_verify_clean_lines }}'
+        host_record_verify_case_stderr: ''
+
+    # Sabotage 2: a changed mode and then changed content are each named, with no hash printed.
+    - name: Change the mode of the declared file
+      ansible.builtin.file:
+        path: /opt/record-test/app.conf
+        mode: '0600'
+    - name: Compare after the mode changed
+      ansible.builtin.include_tasks: tasks/compare_case.yml
+      vars:
+        host_record_verify_case_rc: 1
+        host_record_verify_case_lines:
+          - changed file /opt/record-test/app.conf mode 0644 -> 0600
+        host_record_verify_case_stderr: ''
+    - name: Restore the mode and change the content
+      ansible.builtin.copy:
+        content: "setting = two\n"
+        dest: /opt/record-test/app.conf
+        owner: root
+        group: root
+        mode: '0644'
+    - name: Compare after the content changed
+      ansible.builtin.include_tasks: tasks/compare_case.yml
+      vars:
+        host_record_verify_case_rc: 1
+        host_record_verify_case_lines:
+          - changed file /opt/record-test/app.conf content
+        host_record_verify_case_stderr: ''
+    - name: Restore the content
+      ansible.builtin.copy:
+        content: "setting = one\n"
+        dest: /opt/record-test/app.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    # A link in the declared directory is recorded as a link and never followed.
+    - name: Add a link to a file that holds secrets
+      ansible.builtin.file:
+        src: /etc/shadow
+        dest: /opt/record-test/link
+        state: link
+    - name: Compare after a link was added
+      ansible.builtin.include_tasks: tasks/compare_case.yml
+      vars:
+        host_record_verify_case_rc: 1
+        host_record_verify_case_lines:
+          - added symlink /opt/record-test/link
+        host_record_verify_case_stderr: ''
+    - name: Take the link away
+      ansible.builtin.file:
+        path: /opt/record-test/link
+        state: absent
+
+    # Sabotage 3: a package that is gone is named and the exit is 1.
+    - name: Remove the placeholder package
+      ansible.builtin.command:
+        argv:
+          - dpkg
+          - --remove
+          - host-record-test-pkg
+      register: host_record_verify_removed
+      changed_when: host_record_verify_removed.rc == 0
+    - name: Compare after a package went missing
+      ansible.builtin.include_tasks: tasks/compare_case.yml
+      vars:
+        host_record_verify_case_rc: 1
+        host_record_verify_case_lines:
+          - missing package host-record-test-pkg:all
+        host_record_verify_case_stderr: ''
+    - name: Install the placeholder package again
+      ansible.builtin.apt:
+        deb: /usr/local/share/host_record_test/pkg.deb
+        state: present
+
+    # A failure is never clean: a commit with no record, and a record that others can read.
+    - name: Compare a commit that has no record
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - compare
+          - '{{ host_record_verify_unknown_commit }}'
+      register: host_record_verify_unknown
+      changed_when: false
+      failed_when: false
+    - name: Assert it failed with exit 2 and printed no line of a result
+      ansible.builtin.assert:
+        that:
+          - host_record_verify_unknown.rc == 2
+          - host_record_verify_unknown.stdout == ''
+          - "'no readable record' in host_record_verify_unknown.stderr"
+        quiet: true
+    - name: Let others read the record
+      ansible.builtin.file:
+        path: '/var/lib/host-record/{{ host_record_verify_commit }}.json'
+        mode: '0644'
+    - name: Compare with a record that others can read
+      ansible.builtin.include_tasks: tasks/compare_case.yml
+      vars:
+        host_record_verify_case_rc: 2
+        host_record_verify_case_lines: []
+        host_record_verify_case_stderr: no access for others
+    - name: Make the record root-only again
+      ansible.builtin.file:
+        path: '/var/lib/host-record/{{ host_record_verify_commit }}.json'
+        mode: '0600'
+    - name: Compare once more, with everything put back
+      ansible.builtin.include_tasks: tasks/compare_case.yml
+      vars:
+        host_record_verify_case_rc: 0
+        host_record_verify_case_lines: '{{ host_record_verify_clean_lines }}'
+        host_record_verify_case_stderr: ''
+
+    - name: Read the declaration the role itself made
+      ansible.builtin.slurp:
+        src: /etc/host-record.d/host_record.dirs
+      register: host_record_verify_declaration
+    - name: Assert the role declared its own directory
+      ansible.builtin.assert:
+        that:
+          - (host_record_verify_declaration.content | ansible.builtin.b64decode | trim) == '/etc/host-record.d'
+        quiet: true

@@ -1,0 +1,29 @@
+---
+# The program reads and hashes files as root, so it is root's and root-only. It is a plain copy:
+# check mode shows it as a change when the installed file differs, and a second run reports none.
+# Nothing here runs it, and nothing runs it on a schedule: wiring it into a delivery is another change.
+- name: Install the host record program, root-only, at its one fixed path
+  ansible.builtin.copy:
+    src: host_record.py
+    dest: '{{ host_record_program }}'
+    owner: '{{ host_record_owner }}'
+    group: '{{ host_record_group }}'
+    mode: '{{ host_record_mode }}'
+
+# Each role that has something to record puts one file here, of the directories it manages. The
+# program refuses a file that is not root's or that others can write, so the mode is part of it.
+- name: Make the directory the roles declare what they manage in
+  ansible.builtin.file:
+    path: '{{ host_record_declaration_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Declare this role's own directory to the host record
+  ansible.builtin.copy:
+    content: '{{ host_record_declaration }}'
+    dest: '{{ host_record_declaration_file }}'
+    owner: root
+    group: root
+    mode: '0644'

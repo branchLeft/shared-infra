@@ -15,3 +15,9 @@ seed_host_inputs_tool_dest: /usr/local/sbin/seed_host_inputs.py
 seed_host_inputs_tool_owner: root
 seed_host_inputs_tool_group: root
 seed_host_inputs_tool_mode: '0700'
+# The host record's declaration of the directory this role manages (the program in the host_record
+# role reads /etc/host-record.d). The path is held equal to that role's by its unit tests, because
+# a role imports no role (ANS-12).
+seed_host_inputs_tool_declaration_dir: /etc/host-record.d
+seed_host_inputs_tool_declaration_file: /etc/host-record.d/seed_host_inputs_tool.dirs
+seed_host_inputs_tool_declaration: /usr/local/sbin
