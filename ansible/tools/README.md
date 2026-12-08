@@ -657,3 +657,12 @@ the `backup_worker` role); wiring a host to call this tool is a separate change.
 **Sabotage.** `test_restore_order.py` runs the ordering test against a stand-in that sorts by slug
 alone (the Professional site is not first, red) and against the tool (first, green). The tests also
 hold the default window to 7 and a wider window to be a parameter, not a constant.
+
+## service_register.py: the check of the service register
+
+    service_register.py check [--register FILE]
+    service_register.py hosts [--register FILE]
+
+Checks `ansible/service_register.yml` and prints each host's computed protection. It reads the
+inventory, the playbooks and the workflows and changes nothing. The fields, the rules and the way a
+service goes live are in `docs/service-register.md`.
