@@ -56,6 +56,11 @@ NAMES_ONLY_TREES: Final = (
         "state systemd rewrites itself (random seed, catalog); the names carry the meaning",
     ),
     ("/var/lib/logrotate", "the rotation status file holds dates"),
+    (
+        "/var/lib/fail2ban/fail2ban.sqlite3",
+        "the ban database the fail2ban daemon rewrites as it runs, so its bytes differ between two "
+        "containers that ran for different lengths; its presence, mode and owner are compared",
+    ),
 )
 # Trees of which only the directories are captured: files are logs written by time, but a
 # directory a role makes for its own logs, with its mode and owner, is role state.

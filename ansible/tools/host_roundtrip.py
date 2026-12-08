@@ -48,6 +48,8 @@ NETWORK_SUBNET: Final = "10.20.1.0/24"
 CONTAINER_ADDRESS: Final = "10.20.1.10"
 INVENTORY_CONNECTION: Final = "community.docker.docker"
 READY_SECONDS: Final = 120
+# What `systemctl is-system-running --wait` prints once boot is over.
+SETTLED_STATES: Final = ("running", "degraded")
 APPLY_SECONDS: Final = 1800
 PROBE_SECONDS: Final = 900
 RECAP: Final = re.compile(
@@ -432,13 +434,31 @@ class Engine:
         )
         if code != 0:
             raise RoundTripError(f"container start failed: {out.strip()[:300]}")
+        self.settle(name)
+
+    def pending_jobs(self, name: str) -> bool:
+        """Return True while systemd in the container has a queued job, or cannot be asked."""
+        code, out = self.docker("exec", name, "systemctl", "list-jobs", "--no-pager", "--no-legend")
+        return code != 0 or any(
+            line.split()[0].isdigit() for line in out.splitlines() if line.strip()
+        )
+
+    def settle(self, name: str) -> None:
+        """Wait until systemd has finished booting and has no job queued, or refuse.
+
+        Both sides are captured only after this, so a boot-time unit that has not run yet, or a
+        job an apply queued, cannot make two equal containers differ.
+        """
         deadline = time.monotonic() + READY_SECONDS
         while time.monotonic() < deadline:
-            code, out = self.docker("exec", name, "systemctl", "is-system-running")
-            if out.strip() in {"running", "degraded"}:
+            _, out = self.docker(
+                "exec", name, "systemctl", "is-system-running", "--wait", limit=READY_SECONDS
+            )
+            lines = out.strip().splitlines()
+            if lines and lines[-1] in SETTLED_STATES and not self.pending_jobs(name):
                 return
             time.sleep(2)
-        raise RoundTripError(f"systemd in {name} was not up in {READY_SECONDS}s")
+        raise RoundTripError(f"systemd in {name} had not settled in {READY_SECONDS}s")
 
     def remove(self, name: str) -> None:
         """Remove a container and its volumes; absent is fine."""
@@ -527,8 +547,10 @@ def scope_report(scenario: Scenario) -> list[tuple[str, str, str]]:
 def capture(engine: Engine, container: str, scenario: Scenario) -> State:
     """Capture the container's state, or raise. The one function the host record program replaces.
 
-    What it returns has been checked complete; `scope_report` names what it leaves out.
+    What it returns has been checked complete; `scope_report` names what it leaves out. The
+    container has finished booting and has no job queued before anything is read.
     """
+    engine.settle(container)
     return check_complete(engine.probe(container, probe_policy(scenario)))
 
 
@@ -765,27 +787,29 @@ class Runner:
         if not done.recap:
             raise RoundTripError(f"{step} printed no play recap, so what it changed is unknown")
 
-    def container(
-        self,
-        name: str,
-        steps: Sequence[tuple[str, Tree]],
-        image: str | None = None,
-        snapshot: str | None = None,
-    ) -> list[State]:
-        """Start a container, apply each step, capture after each, remove it.
+    def prepared(self, name: str, snapshot: str) -> None:
+        """Make the prepared state once: boot the pinned image, run the stand-in play, snapshot.
 
-        From the pinned image (`image` None) it is first made like the provisioned host by the
-        stand-in play and, with `snapshot`, committed as that image. From `image` (the
-        snapshot) the stand-in play is not run again: both sides share one prepared state.
+        This container only prepares. Neither side of the comparison is it, because a container
+        booted from the raw image runs systemd's first-boot units (they run when `/etc` or `/usr`
+        is newer than their stamp) and a container booted from a snapshot does not, which would
+        show as a difference between two equal hosts.
         """
+        self.engine.start(name)
+        write_inventory(self.inventory, self.scenario.host, name)
+        try:
+            self.prepare()
+            self.engine.commit(name, snapshot)
+        finally:
+            self.engine.remove(name)
+
+    def container(self, name: str, steps: Sequence[tuple[str, Tree]], image: str) -> list[State]:
+        """Start a container from the prepared snapshot, apply each step, capture after each,
+        remove it. Both sides start this way, so both go through the same boot."""
         self.engine.start(name, image)
         write_inventory(self.inventory, self.scenario.host, name)
         states: list[State] = []
         try:
-            if image is None:
-                self.prepare()
-                if snapshot is not None:
-                    self.engine.commit(name, snapshot)
             for step, tree in steps:
                 self.apply(step, tree)
                 states.append(capture(self.engine, name, self.scenario))
@@ -810,10 +834,11 @@ class Runner:
                 self.result.not_proven = f"release changes skipped role {', '.join(changed)}"
                 return self.finish(started)
             self.engine.create_network()
+            self.prepared(name, snapshot)
             first, second, third = self.container(
                 name,
                 [("older", self.older), ("newer", self.newer), ("older again", self.older)],
-                snapshot=snapshot,
+                snapshot,
             )
             self.result.newer_changed_state = len(compare(second, first, rules))
             self.result.newer_changed_tasks = [
@@ -822,7 +847,7 @@ class Runner:
                 if apply.step == "newer"
                 for task in apply.changed_tasks
             ]
-            (control,) = self.container(name, [("control older", self.older)], image=snapshot)
+            (control,) = self.container(name, [("control older", self.older)], snapshot)
             self.result.differences = compare(third, control, rules)
         except RoundTripError as error:
             self.result.not_proven = str(error)

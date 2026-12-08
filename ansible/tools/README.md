@@ -720,16 +720,23 @@ Both commits are checked out as detached worktrees of `--repo`; nothing in the c
 It runs on this machine's Docker only (a `DOCKER_HOST` that is not a local socket is refused) and
 refuses to start while another round-trip container exists, so one container runs at a time.
 
-Per run: container A is made from the image the role tests pin (read from
-`roles/host_baseline/molecule/default/molecule.yml`) and given the host's stand-in play. A
-snapshot of it (`docker commit`) is taken before any apply, and container B starts from that
-snapshot, so both sides share one prepared state and a package mirror that moves between the two
-prepares cannot show as a difference. A then gets the playbook at the older commit, at the newer,
-and at the older again, with the state captured after each. B gets the older commit only. The
-result is A after the return against B. Both sit on one Docker network in the estate's private
-prefix with one fixed address, so a role that binds the private address writes the same text in
-both. The snapshot holds the filesystem, not running processes: a service that was started but not
-enabled before the snapshot is stopped in B, which can only show as noise, never hide a leftover.
+Per run: a preparing container is made from the image the role tests pin (read from
+`roles/host_baseline/molecule/default/molecule.yml`) and given the host's stand-in play. A snapshot
+of it (`docker commit`) is taken before any apply and the preparing container is removed. Neither
+side is the preparing container: A and B both start from the snapshot, so both share one prepared
+state, a package mirror that moves between two prepares cannot show as a difference, and both go
+through the same boot. (A container booted from the raw image runs systemd's first-boot units, the
+ones that run when `/etc` or `/usr` is newer than their stamp, and generates sockets such as
+`sshd-unix-local.socket` that start only at the next boot; a container booted from a snapshot does
+neither. When A was the preparing container and B the snapshot's, five units read as different
+between two equal hosts.) A then gets the playbook at the older commit, at the newer, and at the
+older again, with the state captured after each. B gets the older commit only. The result is A
+after the return against B. Before each capture the container is settled: `systemctl
+is-system-running --wait` has answered `running` or `degraded` and `systemctl list-jobs` is empty,
+and a container that does not settle in two minutes is `not proven`. Both sit on one Docker network
+in the estate's private prefix with one fixed address, so a role that binds the private address
+writes the same text in both. The snapshot holds the filesystem, not running processes: a service
+that was started but not enabled before the snapshot is stopped in both.
 
 The playbook is the host's real one at each commit. A role the container cannot run is left out of
 a copy of it, by name, and printed as "not proven"; no role is edited and no task is faked. The
@@ -763,7 +770,10 @@ printed in every result). No time is recorded.
   `/var/tmp`, `/var/cache`, `/var/backups`, `/var/lib/apt/lists`, `/var/lib/systemd/timers`,
   `/var/log/journal`, and the controller's scratch under `/root` (`.ansible`, `.cache`,
   `.local/state/gh`). Nothing is read under a directory named `__pycache__`.
-- Names, modes and owners but not content: `/var/lib/systemd`, `/var/lib/logrotate`, and what a
+- Names, modes and owners but not content: `/var/lib/systemd`, `/var/lib/logrotate`, the one file
+  `/var/lib/fail2ban/fail2ban.sqlite3` (the ban database the fail2ban daemon rewrites as it runs, so
+  its bytes differ between two containers that ran for different lengths; a leftover that deleted or
+  re-owned it would still show, and the rest of `/var/lib/fail2ban` is read in full), and what a
   scenario lists under `names_only_trees` (micros1: `/var/lib/branchleft/backup-worker-exporter`,
   whose metric files carry the time of their run).
 - Directories only: `/var/log` (log files are written by time; a role's log directory, with its
@@ -785,10 +795,31 @@ holds them (the container only has its own network namespace), kernel settings, 
 the Docker daemon with its images and compose stacks, the content of data in databases and volumes,
 and a package install against a mirror that has changed since.
 
-The leftover proof in the first run (a unit and its enable added to `node_exporter` for the proof)
-used a synthetic local commit that was never pushed, so that pair cannot be re-run from the
-repository; the two real pairs can. The runs recorded with the first version of the harness
-predate the whole-filesystem capture and the shared snapshot and are to be run again.
+Runs with this version, each a playbook applied in containers on an arm64 Mac (the playbook of
+`micros1`, which has no delivered host), one at a time, with `ansible-core` 2.21 and the pinned
+image. The pair `2fee7ad1` -> `969a0d53` (the newer commit changes `pull_trigger`):
+
+| Run                                       | Older -> newer                                    | Result                   | Differences                                                                                                                                                | Wall time |
+| ----------------------------------------- | ------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| the real pair                             | `2fee7ad1` -> `969a0d53`                          | `clean`, 4 of 4 captures | none                                                                                                                                                       | 423 s     |
+| a drop-in planted by a local commit       | `2fee7ad1` -> a never-pushed commit on `969a0d53` | `leftover`               | `left behind: file:/etc/systemd/system/node_exporter.service.d` (a directory) and `file:/etc/systemd/system/node_exporter.service.d/10-planted.conf`       | 510 s     |
+| a new unit, enabled, planted the same way | `2fee7ad1` -> a never-pushed commit on `969a0d53` | `leftover`               | `left behind: unit:planted-leftover.service` (`enabled-state=enabled`), its file under `/etc/systemd/system`, and its link under `multi-user.target.wants` | 519 s     |
+
+The planted commits add two tasks to the `node_exporter` role (a drop-in file in a new directory;
+a unit file and its enable) and were never pushed, so those two pairs cannot be re-run from the
+repository; the real pair can. The same pair read `leftover` before the capture was made equal:
+the one run at the earlier head named six differences, all noise (`fail2ban.sqlite3`, four
+first-boot units and `sshd-unix-local.socket`), and the three above have none of them.
+
+The planted unit is a unit the capture must not be blind to: no rule in the harness names a unit,
+so a unit left enabled is named. The only rules added for the noise are the one file under "Names,
+modes and owners but not content" above and the two equal-boot changes in the per-run paragraph.
+What is still not equal and is not hidden: nothing was seen in these runs, but a daemon whose
+state a role leaves different between two containers that ran for different lengths of time would
+still show, and so would a boot-time unit one side has run and the other has not.
+
+The runs recorded with the first version of the harness predate the whole-filesystem capture and
+the shared snapshot and are to be run again.
 
 ### Which playbook first, and what blocks the others
 

@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import redirect_stdout
@@ -87,6 +88,9 @@ SENTINELS = (
     ("/var/spool/cron/crontabs/thing", "full"),
     ("/var/log/pull-trigger", "dirs"),
     ("/var/lib/systemd/linger/thing", "names"),
+    ("/var/lib/fail2ban/fail2ban.sqlite3", "names"),
+    ("/var/lib/fail2ban/jail-state", "full"),
+    ("/var/lib/fail2ban/fail2ban.sqlite3-wal", "full"),
     ("/srv/thing/data", "full"),
     ("/mnt/thing", "full"),
     ("/boot/thing", "full"),
@@ -112,8 +116,10 @@ SENTINEL_ROOTS = (
     "/usr/share/keyrings",
     "/opt",
     "/opt/branchleft",
+    "/var/lib",
     "/var/lib/branchleft",
     "/var/lib/pull-trigger",
+    "/var/lib/fail2ban",
     "/var/spool",
     "/srv",
 )
@@ -348,9 +354,29 @@ class CompareTest(unittest.TestCase):
             self.assertIsNotNone(found, f"an excluded tree {root} went unseen")
 
     def test_sabotage_a_tree_read_without_content_is_red(self) -> None:
-        for root in ("/etc/sudoers.d", "/usr/local", "/opt/branchleft", "/root"):
+        for root in (
+            "/etc/sudoers.d",
+            "/usr/local",
+            "/opt/branchleft",
+            "/root",
+            "/var/lib/fail2ban",
+        ):
             policy = probe.make_policy({"names_only_trees": [root]})
             self.assertIsNotNone(hides(rt.DEFAULT_EXCLUDES, policy), root)
+
+    def test_the_fail2ban_database_is_the_one_file_read_by_name_not_its_directory(self) -> None:
+        # Sabotage target: widen the entry to its directory and a neighbour's content goes unread.
+        policy = probe.make_policy()
+        self.assertEqual(probe.treatment("/var/lib/fail2ban/fail2ban.sqlite3", policy), "names")
+        self.assertEqual(probe.treatment("/var/lib/fail2ban/other", policy), "full")
+        widened = tuple(
+            ("/var/lib/fail2ban", why)
+            if path == "/var/lib/fail2ban/fail2ban.sqlite3"
+            else (path, why)
+            for path, why in probe.NAMES_ONLY_TREES
+        )
+        with mock.patch.object(probe, "NAMES_ONLY_TREES", widened):
+            self.assertIsNotNone(hides(rt.DEFAULT_EXCLUDES, probe.make_policy()))
 
     def test_a_scenario_rule_can_exclude_a_generated_value(self) -> None:
         returned, control = (
@@ -652,6 +678,9 @@ class FakeEngine(rt.Engine):
     def remove(self, name: str) -> None:
         return None
 
+    def settle(self, name: str) -> None:
+        self.events.append("settle")
+
     def probe(self, name: str, policy: Mapping[str, Sequence[str]]) -> rt.State:
         self.events.append("capture")
         return self.states.pop(0)
@@ -661,6 +690,66 @@ class RealProbeEngine(FakeEngine):
     """A fake engine whose probe is the real one, so what `docker exec` does can be scripted."""
 
     probe = rt.Engine.probe
+
+
+class ScriptedDocker(rt.Engine):
+    """An engine whose docker answers are scripted, to read how it waits for systemd."""
+
+    def __init__(self, answers: Sequence[tuple[int, str]]) -> None:
+        super().__init__({}, "image@sha256:" + "0" * 64, "fake")
+        self.answers = list(answers)
+        self.asked: list[str] = []
+
+    def docker(self, *argv: str, limit: int = 120) -> tuple[int, str]:
+        self.asked.append(" ".join(argv))
+        return self.answers.pop(0)
+
+
+class SettleTest(unittest.TestCase):
+    BUS_NOT_UP = (1, "Failed to connect to system scope bus via local transport")
+    WAIT = "exec c systemctl is-system-running --wait"
+    JOBS = "exec c systemctl list-jobs --no-pager --no-legend"
+
+    def check_settle_waits_for_boot_and_for_queued_jobs(self) -> None:
+        engine = ScriptedDocker(
+            [
+                self.BUS_NOT_UP,
+                (1, "degraded"),
+                (0, "41 ldconfig.service start running\n"),
+                (1, "degraded"),
+                (0, ""),
+            ]
+        )
+        with mock.patch.object(time, "sleep", lambda seconds: None):
+            engine.settle("c")
+        if engine.asked != [self.WAIT, self.WAIT, self.JOBS, self.WAIT, self.JOBS]:
+            self.fail(
+                f"fail-open: settle returned before boot or a queued job finished: {engine.asked}"
+            )
+
+    def test_settle_waits_for_boot_and_for_queued_jobs(self) -> None:
+        # Sabotage target: make `pending_jobs` return False and the job is not waited for.
+        self.check_settle_waits_for_boot_and_for_queued_jobs()
+
+    def test_sabotage_a_settle_that_ignores_queued_jobs_is_red(self) -> None:
+        with (
+            mock.patch.object(rt.Engine, "pending_jobs", lambda self, name: False),
+            self.assertRaisesRegex(AssertionError, "fail-open: settle returned before"),
+        ):
+            self.check_settle_waits_for_boot_and_for_queued_jobs()
+
+    def test_a_container_that_never_settles_is_refused_by_name(self) -> None:
+        engine = ScriptedDocker([(1, "stopping")] * 5)
+        with (
+            mock.patch.object(time, "sleep", lambda seconds: None),
+            mock.patch.object(rt, "READY_SECONDS", 0),
+            self.assertRaisesRegex(rt.RoundTripError, "had not settled"),
+        ):
+            engine.settle("c")
+
+    def test_a_job_list_that_cannot_be_read_counts_as_a_job_queued(self) -> None:
+        self.assertTrue(ScriptedDocker([(1, "")]).pending_jobs("c"))
+        self.assertFalse(ScriptedDocker([(0, "No jobs running.\n")]).pending_jobs("c"))
 
 
 class FakeRunner(rt.Runner):
@@ -912,23 +1001,55 @@ class RunTest(unittest.TestCase):
     def test_a_pair_that_changes_a_skipped_role_is_not_proven(self) -> None:
         self.check_skipped_role_change_is_not_proven()
 
-    def test_the_control_starts_from_the_prepared_snapshot_and_is_not_prepared_again(self) -> None:
+    def test_both_sides_start_from_the_prepared_snapshot_and_only_one_container_prepares(
+        self,
+    ) -> None:
         base = complete_state()
         engine = FakeEngine([base, {**base, "file:/etc/new": "x"}, base, base])
         runner = make_runner(engine)
         result = runner.run()
         self.assertEqual(result.verdict, "clean")
+        snapshot = "hostrt-fake-prepared"
         self.assertEqual(
             engine.started,
-            [("hostrt-fake", None), ("hostrt-fake", "hostrt-fake-prepared")],
+            [("hostrt-fake", None), ("hostrt-fake", snapshot), ("hostrt-fake", snapshot)],
+            "a side of the comparison booted from the raw image, so its first-boot units differ",
         )
-        self.assertEqual(engine.committed, ["hostrt-fake-prepared"])
+        self.assertEqual(engine.committed, [snapshot])
         self.assertEqual(
             runner.steps,
             ["prepare", "older", "newer", "older again", "control older"],
         )
-        self.assertEqual(engine.events[:3], ["start from the pinned image", "commit", "capture"])
-        self.assertEqual(engine.removed_images, ["hostrt-fake-prepared"])
+        self.assertEqual(
+            engine.events[:5],
+            [
+                "start from the pinned image",
+                "commit",
+                f"start from {snapshot}",
+                "settle",
+                "capture",
+            ],
+        )
+        self.assertEqual(engine.removed_images, [snapshot])
+
+    def test_every_capture_waits_for_the_container_to_settle_first(self) -> None:
+        base = complete_state()
+        engine = FakeEngine([base, base, base, base])
+        make_runner(engine).run()
+        captures = [i for i, event in enumerate(engine.events) if event == "capture"]
+        self.assertEqual(len(captures), 4)
+        for index in captures:
+            self.assertEqual(engine.events[index - 1], "settle", "a capture was read unsettled")
+
+    def test_sabotage_a_capture_that_does_not_settle_first_is_red(self) -> None:
+        def unsettled(engine: rt.Engine, container: str, scenario: rt.Scenario) -> rt.State:
+            return rt.check_complete(engine.probe(container, rt.probe_policy(scenario)))
+
+        with (
+            mock.patch.object(rt, "capture", unsettled),
+            self.assertRaisesRegex(AssertionError, "a capture was read unsettled"),
+        ):
+            self.test_every_capture_waits_for_the_container_to_settle_first()
 
     def test_an_apply_that_prints_no_recap_is_not_proven_not_a_change_of_nothing(self) -> None:
         class NoRecap(FakeRunner):
