@@ -14,6 +14,10 @@ slot_image_textfile_owner: slot_image_textfile
 slot_image_textfile_unit_dir: /etc/systemd/system
 slot_image_textfile_service: branchleft-slot-image-textfile.service
 slot_image_textfile_timer: branchleft-slot-image-textfile.timer
+# The units the role places, each from the file of its own name in files/.
+slot_image_textfile_unit_names:
+  - '{{ slot_image_textfile_service }}'
+  - '{{ slot_image_textfile_timer }}'
 # Both directories are shared with other roles, so each is a root only for names that start with
 # this prefix, and the module refuses any other name under it. The textfile directory is
 # node_exporter's and is not a root: this role never removes it.
@@ -22,9 +26,9 @@ slot_image_textfile_roots:
     name_prefixes: [branchleft-slot-image-textfile]
   - path: /etc/systemd/system
     name_prefixes: [branchleft-slot-image-textfile]
-# Every path the role places, and the one list the delivery tasks read: a file is placed from
-# files/ under its name with underscores and .py, and each unit from the file of its own name. A
-# path left out of this list is neither delivered nor recorded, and the next run removes it.
+# Every path the role places. Each placement task runs only for a path in this list (its `when`),
+# so a path left out is neither delivered nor recorded, and the next run removes it. tests/unit
+# holds this list equal to the program path and the unit names above.
 slot_image_textfile_declared:
   - path: '{{ slot_image_textfile_program }}'
     kind: file

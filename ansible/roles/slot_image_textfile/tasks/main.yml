@@ -45,30 +45,26 @@
     group: root
     mode: '0755'
 
-# The program reads each pin file as root, so it runs as root and is owned by root. It is placed
-# from the declared list like the units, so a release cannot place what it does not declare. Its
-# source in files/ is its installed name with underscores and the suffix .py.
+# The program reads each pin file as root, so it runs as root and is owned by root. Each placement
+# runs only for a path the declared list names, so a release cannot place what it does not declare.
 - name: Install the program that writes the slot image digest gauge
   ansible.builtin.copy:
-    src: '{{ item.path | basename | replace("-", "_") }}.py'
-    dest: '{{ item.path }}'
+    src: branchleft_slot_image_textfile.py
+    dest: '{{ slot_image_textfile_program }}'
     owner: root
     group: root
     mode: '0755'
-  loop: '{{ slot_image_textfile_declared | selectattr("kind", "equalto", "file") | list }}'
-  loop_control:
-    label: '{{ item.path }}'
+  when: slot_image_textfile_program in (slot_image_textfile_declared | map(attribute="path") | list)
 
 - name: Install the service and timer units
   ansible.builtin.copy:
-    src: '{{ item.path | basename }}'
-    dest: '{{ item.path }}'
+    src: '{{ item }}'
+    dest: '{{ slot_image_textfile_unit_dir }}/{{ item }}'
     owner: root
     group: root
     mode: '0644'
-  loop: '{{ slot_image_textfile_declared | selectattr("kind", "equalto", "unit") | list }}'
-  loop_control:
-    label: '{{ item.path }}'
+  loop: '{{ slot_image_textfile_unit_names }}'
+  when: (slot_image_textfile_unit_dir ~ "/" ~ item) in (slot_image_textfile_declared | map(attribute="path") | list)
   register: slot_image_textfile_units
 
 # One reload after both the removals and the placements, read from results and not from a

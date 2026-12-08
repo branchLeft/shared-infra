@@ -218,13 +218,21 @@ class Host(unittest.TestCase):
         return document
 
     def copy(self, task: Mapping[str, object], context: dict[str, object]) -> None:
-        """Place the files of one ``copy`` task, from the role's own files/ directory."""
+        """Place the files of one ``copy`` task, from the role's own files/ directory.
+
+        The task's ``when`` is read as Ansible reads it, against the variables resolved first.
+        """
         body = as_mapping(task[task_module(task)])
+        resolved = {key: self.render(value, context) for key, value in context.items()}
         items: list[object] = [None]
         if "loop" in task:
-            items = as_list(self.render(task["loop"], context))
+            items = as_list(self.render(task["loop"], resolved))
         for item in items:
-            local = {**context, "item": item}
+            local = {**resolved, "item": item}
+            if "when" in task:
+                condition = self.environment.compile_expression(as_text(task["when"]))
+                if not condition(local):
+                    continue
             source = ROLE / "files" / as_text(self.render(body["src"], local))
             target = Path(as_text(self.render(body["dest"], local)))
             shutil.copyfile(source, target)
@@ -470,9 +478,7 @@ class FrozenBytes(unittest.TestCase):
 
 
 class Declaration(Host):
-    def test_every_declared_path_is_in_a_root_under_its_prefix_and_has_a_file_to_place(
-        self,
-    ) -> None:
+    def test_every_declared_path_is_in_a_root_under_its_prefix(self) -> None:
         roots = tuple(
             module.Root(
                 as_text(as_mapping(root)["path"]),
@@ -483,18 +489,30 @@ class Declaration(Host):
         declared = self.declared()
         self.assertEqual(len(declared), 3)
         for item in declared:
-            body = as_mapping(item)
-            path = as_text(body["path"])
+            path = as_text(as_mapping(item)["path"])
             self.assertIsInstance(module.root_for(path, roots), module.Root, path)
-            name = os.path.basename(path)
-            source = name.replace("-", "_") + ".py" if body["kind"] == "file" else name
-            self.assertTrue((ROLE / "files" / source).is_file(), source)
 
-    def test_the_program_is_declared_at_the_path_it_is_placed_and_run_from(self) -> None:
-        program = as_text(self.vars["slot_image_textfile_program"])
-        paths = [as_text(as_mapping(item)["path"]) for item in self.declared()]
-        self.assertIn(program, paths)
+    def test_the_declared_list_is_the_program_and_the_units_the_tasks_place(self) -> None:
+        program = as_text(self.render(self.vars["slot_image_textfile_program"], self.vars))
+        names = as_list(self.render(self.vars["slot_image_textfile_unit_names"], self.vars))
+        unit_dir = as_text(self.vars["slot_image_textfile_unit_dir"])
+        declared = [as_mapping(item) for item in self.declared()]
+        self.assertEqual(
+            [(item["path"], item["kind"]) for item in declared],
+            [(program, "file"), *((f"{unit_dir}/{name}", "unit") for name in names)],
+        )
         self.assertEqual(program, str(self.sbin / "branchleft-slot-image-textfile"))
+        for name in names:
+            self.assertTrue((ROLE / "files" / as_text(name)).is_file(), name)
+
+    def test_every_placement_runs_only_for_a_declared_path(self) -> None:
+        copies = [task for task in role_tasks() if task_module(task) == "ansible.builtin.copy"]
+        self.assertEqual(len(copies), 2)
+        for task in copies:
+            self.assertIn("slot_image_textfile_declared", as_text(task["when"]), task["name"])
+            body = as_mapping(task["ansible.builtin.copy"])
+            if "loop" not in task:
+                self.assertTrue((ROLE / "files" / as_text(body["src"])).is_file())
 
     def test_the_roots_are_only_the_two_shared_directories_with_one_prefix_each(self) -> None:
         roots = as_list(self.render(self.vars["slot_image_textfile_roots"], self.vars))
