@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "delivered": {
+    "app1": "pull",
+    "appt1": "pull",
+    "db1": "pull",
+    "dbt1": "pull",
+    "demo1": "push",
+    "edge1": "pull",
+    "edget": "pull",
+    "ops1": "pull"
+  },
+  "excluded": {
+    "mx1": "the mail host is never released by a workflow; its delivery stays by hand"
+  },
+  "not_enrolled": {
+    "micros1": "not enrolled for delivery yet; enrolling it adds one line to delivered"
+  }
+}

@@ -21,6 +21,12 @@ it), so a change to it alone selects none.
   on a run that tested its own tree). A cancelled, failed, running or missing job, or a
   confirm step that is skipped, failed, missing or unreadable on a skipped-lint run, is no
   pass. No such commit within reach selects every shard.
+- **A release run on main counts as a delivery run.** The same test is applied to the runs of
+  `.github/workflows/release.yml` whose event is `schedule` or `workflow_dispatch` and whose head
+  branch is `main`, so a base is found once releases replace the push delivery. A change to that
+  file runs every shard, as a change to `ansible-delivery.yml` does. Its run list is read after the
+  delivery's, and a failure reading it (the file may not exist yet) is no evidence, never an error:
+  less evidence gives an older base and so more shards.
 - **A comment-only edit of a lint setting is not a change.** `.ansible-lint` and `.yamllint` are
   read by every shard, so `ci_select.py` runs every shard for any change to them. A delivery
   reads their text at the base and at the pushed commit, and drops the file from the changed

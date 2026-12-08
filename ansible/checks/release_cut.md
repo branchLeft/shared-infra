@@ -1,0 +1,91 @@
+# release_cut.py: may this host release tag be cut on this commit
+
+`release_cut.py` answers one question and does nothing else: may the tag `<host>/YYYY.MM.DD.N` be
+cut on this commit now? It never creates a tag, never calls a write endpoint of any API, and is
+wired into no workflow. The program that will cut a tag asks it first and cuts only on a yes.
+
+- `release_cut.py check --host H --tag T --commit C --ref R --rulesets FILE` exits 0 and prints the
+  tag when it may be cut. Any refusal, and any input it cannot read, exits 1 with the rule
+  broken. `--tip-ref` (default `refs/remotes/origin/main`) is the ref the caller keeps at the live
+  tip of `main`, `--delivered` the list of hosts, `--today` the date (default: today, UTC).
+- `release_cut.py next-tag --host H` prints the first name of that host after all its tags.
+- The same functions are importable: `check_cut`, `next_tag`, `parse_tag`, `ruleset_refusal`,
+  `load_delivered`, `playbook_problems` and `return_switch_problems`.
+
+The caller fetches `main` and all tags just before it asks, so the answer is about the repository
+as it is now. A re-run of an old job therefore meets the tags a newer run made.
+
+## A tag is an asset
+
+`release_select.py since-tags` reads a host's newest tag as "this host runs this commit". A tag
+that is wrong, forged or older than the host's latest drops a host's changes from every later
+range, silently. Each rule below closes one way that happens. They are tried in this order and
+the first that fails is the refusal.
+
+1. **The name is read whole.** `parse_tag` takes `[a-z0-9]+/\d{4}\.\d{2}\.\d{2}\.\d+` with
+   `fullmatch`, ASCII only, never a `<host>/` prefix. On top of it the day must exist and the number
+   must be written from 1 with no leading zero, so one release has one name. The tag ruleset's
+   pattern `*/*` does not cover a deeper name (`edge1/x/y`), so anyone with write access can create
+   one: every reader of host tags holds the same form, `release_select.HOST_TAG`, and ignores any
+   other name under `<host>/` with a warning. The host in the name is the host asked for.
+2. **The host is delivered.** `delivered_hosts.json` lists the hosts a release reaches, each with
+   its route (`pull`, or `push` for the one the trigger serves by bundle), then `excluded` (mx1, by
+   rule: live mail is never released by a workflow) and `not_enrolled` (micros1). A host in none of
+   them, a prefix of a host (`edge`), and a host with a number added (`edge2`) are refused. A test
+   fails on any playbook in none of the three sections, and on a section naming a host without a
+   playbook, so enrolling a host is one line in the enrolment change. A list that is missing,
+   malformed, has a key twice or a host in two sections refuses every cut.
+3. **The run is on `main`.** The ref must be exactly `refs/heads/main`. A manual run can be started
+   on any branch or tag, so this is checked inside the job as well as by the environment's rule.
+4. **The tag ruleset exists and is active.** `ruleset_refusal` reads the repository's list of
+   rulesets: exactly one named `host release tags`, of target `tag`, enforcement `active`. Who may
+   bypass it is not read here: standards' ruleset checks own that. A `bypass_actors` that is null or
+   not a list is what a token without admin rights is shown, so a document carrying one is refused as
+   unreadable and is never taken to mean that nobody may bypass. A list that is present is not read.
+5. **The date is not after today.** A tag dated ahead would sort above every later name.
+6. **The host is not held.** `hold_reader()` names the hosts held after a return; a held host is
+   refused, and a hold that cannot be read is a refusal.
+7. **The commit is a whole commit id** that this checkout holds as a commit (not an abbreviation, a
+   branch name, the null id or the id of a tag object).
+8. **The commit is an ancestor of `main`'s tip** (the history of `--tip-ref`).
+9. **The commit and the name are after every tag the host has.** Each existing tag of the whole form
+   must name a commit that is strictly behind the new commit, and a name that sorts strictly below
+   the new one (by day, then by number as a number, so `.10` follows `.9`). A tag that equals the
+   new name, names the same commit, names a commit the new one lacks, names no commit, or has the
+   form of a name but not a real day is a refusal. So a re-run of a cut that was already made, and
+   a re-run that carries the output of an earlier decision after a newer tag was cut, make nothing.
+
+A name made by a person with write access below the pattern (`edge1/x/y`, `edge1/2026.12.09.1/x`)
+neither blocks a cut nor counts as a tag.
+
+## The return switch
+
+The automatic return of a host is a later part of the programme. A return needs the host to be
+held at the commit it went back to, or the next release delivers the bad commit again. The hold
+marker is read through one function, `hold_reader`, which today is `empty_hold`, a stand-in that
+names no host. `return_switch_problems` scans `ansible/` and `.github/` (YAML, JSON and templates)
+for `pull_trigger_return_enabled` set to anything but false, no, off or 0 (a template, an empty
+value or any other text counts as on; a commented line does not), and names each file and line
+while `hold_reader` is still `empty_hold`. A test runs it on this tree, so switching returns on
+fails the build until the real reader replaces the stand-in. The return mode of the cut program,
+which cuts a new tag on the commit gone back to, does not exist yet and every older commit is
+refused (rule 9), so no host can be returned under a stale tag.
+
+## Not here
+
+- Creating the tag, the annotated message, the environment and the key are the release workflow's.
+- The task record of the previous run, which the plan and apply summaries read to flag a host that
+  fails on the same task twice, is read by `ssh_task_record.py` in `branchLeft/github-workflows`,
+  which looks only at earlier push runs; it is changed there, not here.
+- The base lookup of `delivery_select.py` now also reads runs of `release.yml` (see
+  `delivery_select.md`).
+
+## Tests
+
+`test_release_cut.py` holds a table of refused cases (each with the words of its refusal) over
+throwaway repositories, and for each rule the cases that only that rule refuses. The sabotage test
+breaks one rule at a time and fails unless those cases are then allowed. The cases vary the host,
+the ref, the commit and the tags; they include a bad name, a commit off `main`, a tag older than the
+host's latest, mx1, a stale re-run, a null bypass list and a disabled ruleset. Further tests hold the
+delivered list to the playbooks and to the trigger role's list of pushed hosts, hold the command to
+exit codes and to read-only git, and run the return-switch scan over planted trees.
