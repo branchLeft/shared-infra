@@ -39,13 +39,14 @@
 # parses it. The key is chosen by the host's name in the play and a constant list in vars/main.yml.
 - name: Write the configuration
   ansible.builtin.copy:
-    content: "{{ pull_trigger_config | ansible.builtin.combine(pull_trigger_config_source) | ansible.builtin.to_nice_json }}\n"
+    content: "{{ pull_trigger_config | ansible.builtin.combine(pull_trigger_config_source, pull_trigger_config_return) | ansible.builtin.to_nice_json }}\n"
     dest: '{{ pull_trigger_config_path }}'
     owner: root
     group: root
     mode: '0644'
   vars:
     pull_trigger_config_source: "{{ {'source': 'bundle'} if (enrolled_host | default('')) in pull_trigger_bundle_hosts else {} }}"
+    pull_trigger_config_return: "{{ {'return_enabled': true} if pull_trigger_return_enabled | bool else {} }}"
     pull_trigger_config:
       remote_url: '{{ pull_trigger_remote_url }}'
       signers: '{{ pull_trigger_signers }}'

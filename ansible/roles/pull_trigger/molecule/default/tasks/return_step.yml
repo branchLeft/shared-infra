@@ -1,0 +1,21 @@
+---
+# One request of the return scene and its answer. Takes step_name, step_text, step_commit, step_rc and
+# optionally step_mode (default apply). It runs against the scene's own configuration and asserts the
+# exit status and that the summary line names the mode and the commit.
+- name: 'Request: {{ step_name }}'
+  ansible.builtin.include_tasks: request.yml
+  vars:
+    request_name: '{{ step_name }}'
+    request_text: '{{ step_text }}'
+    request_mode: '{{ step_mode | default("apply") }}'
+    request_config: /var/tmp/ptt/cfg/return.json
+
+- name: 'The answer is the one the scene expects: {{ step_name }}'
+  ansible.builtin.assert:
+    that:
+      - pull_trigger_request_result.rc == step_rc
+      - "('mode=' ~ (step_mode | default('apply')) ~ ' commit=' ~ step_commit ~ ' ') in pull_trigger_request_result.stdout"
+    fail_msg: >-
+      wrong answer for {{ step_name }}: rc={{ pull_trigger_request_result.rc }}
+      {{ pull_trigger_request_result.stdout }} {{ pull_trigger_request_result.stderr }}
+    success_msg: 'as expected: {{ step_name }}'

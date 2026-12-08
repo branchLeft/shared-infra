@@ -1141,8 +1141,16 @@ class ConfigSourceTests(unittest.TestCase):
     def test_the_optional_set_is_exactly_the_keys_a_host_may_leave_out(self) -> None:
         # ``release_signers`` and ``require_release_tag`` are the release-tag route's two keys
         # (test_pull_trigger_release_tag); a host that does not use it carries neither.
+        # ``return_enabled`` is the return route's one key (test_pull_trigger_return).
         self.assertEqual(
-            {"steps", "source", "release_signers", "require_release_tag", "lock_wait_seconds"},
+            {
+                "steps",
+                "source",
+                "release_signers",
+                "require_release_tag",
+                "lock_wait_seconds",
+                "return_enabled",
+            },
             set(trigger.OPTIONAL_CONFIG_KEYS),
         )
 

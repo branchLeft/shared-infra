@@ -92,6 +92,34 @@ BUNDLE_MAIN_REF: Final = "refs/remotes/origin/main"
 BUNDLE_HEADERS: Final = (b"# v2 git bundle\n", b"# v3 git bundle\n")
 BUNDLE_SUMMARY_PREFIX: Final = "push-receiver"
 PULL_SUMMARY_PREFIX: Final = "pull-trigger"
+
+# The records of the return route, beside the floor in the private state directory. Each is one
+# short line, written by this program only, replaced whole by a rename, and read with no link
+# followed (``read_state_record``). ``last-good`` is a commit (a return goes to it);
+# ``present`` is the release now on the host (its commit, whether it was applied as returnable,
+# whether a second pass of it came back clean); ``returned-from`` is the commit a return left.
+LAST_GOOD_NAME: Final = "last-good"
+PRESENT_NAME: Final = "present"
+RETURNED_FROM_NAME: Final = "returned-from"
+RETURNABLE_YES: Final = "returnable=yes"
+RETURNABLE_NO: Final = "returnable=no"
+COMMIT_RECORD: Final = re.compile(r"[0-9a-f]{40}\n")
+PRESENT_RECORD: Final = re.compile(
+    r"(?P<commit>[0-9a-f]{40}) returnable=(?P<returnable>yes|no) proven=(?P<proven>yes|no)\n"
+)
+MAX_RECORD_BYTES: Final = 128
+CHECKOUT_NAME: Final = re.compile(r"(?P<commit>[0-9a-f]{40})\.[A-Za-z0-9_]+")
+STALE_RECORD_TEMP: Final = re.compile(
+    r"(last-applied|last-good|present|returned-from)\.[A-Za-z0-9_]+\.new"
+)
+# The host record program: ``record <commit>`` snapshots the host, ``compare <commit>`` checks the
+# host against that snapshot (exit 0 clean, exit 1 differences, anything else could not compare).
+HOST_RECORD_SECONDS: Final = 120.0
+COMPARE_CLEAN: Final = "clean"
+COMPARE_NOT_CLEAN: Final = "not-clean"
+COMPARE_NOT_COMPARED: Final = "not-compared"
+LAST_GOOD_NOT_RECORDED: Final = "last-good=not-recorded"
+LAST_GOOD_RECORDED: Final = "last-good=recorded"
 # The release tag (docs/pull-signer-trust.md, T8). A release is an annotated tag whose own text
 # names a commit of this history and a name of this fixed shape, signed by a release key. The tags
 # are fetched into this private namespace, which is emptied first on the pull route, so a tag
@@ -150,8 +178,17 @@ CONFIG_KEYS: Final = frozenset(
 # bundles, so every other host keeps a configuration a program from before this key still parses.
 # ``release_signers`` and ``require_release_tag`` are written only for a host that is moved to the
 # release-tag route, so every other host keeps a configuration a program from before them parses.
+# ``return_enabled`` is written only for a host that takes return requests (default false, so a
+# host that is not told keeps a configuration byte for byte as it was).
 OPTIONAL_CONFIG_KEYS: Final = frozenset(
-    {"steps", "source", "release_signers", "require_release_tag", "lock_wait_seconds"}
+    {
+        "steps",
+        "source",
+        "release_signers",
+        "require_release_tag",
+        "lock_wait_seconds",
+        "return_enabled",
+    }
 )
 
 # The closed list of steps this program will ever run. A step is a routine, named task of a
@@ -378,6 +415,33 @@ class Mode(enum.Enum):
     APPLY = "apply"
     CHECK = "check"
     STEP = "step"
+    RETURN = "return"
+
+
+@dataclasses.dataclass(frozen=True)
+class ModeRules:
+    """What a mode does to the host's state. Every mode has exactly one row in ``MODE_RULES``.
+
+    ``_run`` used to treat "not a check" as "changes the host", which would give a new mode a
+    floor write by default. A mode is now an explicit row, and a test fails for a mode with none.
+    """
+
+    promotes: bool  # the checkout becomes ``current``
+    raises_floor: bool  # the floor is moved up to the commit when the run starts
+    checks_floor: bool  # a commit older than the floor is refused
+    starts_release: bool  # a new release: last good is captured and the present record written
+    may_prove: bool  # a run that ends unchanged proves the release (a second pass came back clean)
+    runs_check: bool  # ansible-playbook is told ``--check``
+
+
+MODE_RULES: Final[Mapping[Mode, ModeRules]] = {
+    Mode.APPLY: ModeRules(True, True, True, True, True, False),
+    Mode.CHECK: ModeRules(False, False, True, False, False, True),
+    Mode.STEP: ModeRules(True, True, True, False, False, False),
+    # The one exception to the floor. It is keyed on this mode and on nothing else: the check
+    # that replaces it (the commit must equal the recorded last good) is ``_require_return_target``.
+    Mode.RETURN: ModeRules(True, False, False, False, False, False),
+}
 
 
 class Why(enum.Enum):
@@ -390,7 +454,7 @@ class Why(enum.Enum):
     OPTION_UNKNOWN = "unknown option"
     MODE_MISSING = "--mode is required"
     OPTION_REPEATED = "an option was given twice"
-    MODE_UNKNOWN = "--mode must be apply, check or step"
+    MODE_UNKNOWN = "--mode must be apply, check, step or return"
     CONFIG_OPTION_RELATIVE = "--config must be an absolute path"
     COMMIT_REPEATED = "the commit was given twice"
     COMMIT_COUNT = "exactly one commit is required"
@@ -452,7 +516,7 @@ class Why(enum.Enum):
     CONFIG_SOURCE = "source must be remote or bundle"
     BUNDLE_REQUEST_SHAPE = "a request is a mode, a commit and a playbook, as three words"
     BUNDLE_REQUEST_INPUT = "a bundle request comes only in the text of the SSH command"
-    BUNDLE_MODE_WORD = "the mode word of a request is apply or check"
+    BUNDLE_MODE_WORD = "the mode word of a request is apply, check or return"
     BUNDLE_STEP_MODE = "a step is not requested of a host that takes bundles"
     MODE_MISMATCH = "the mode in the request is not the mode this key is fixed to"
     FLOOR_ABSENT = "this host has no record of a last applied commit, so it has no floor"
@@ -470,6 +534,15 @@ class Why(enum.Enum):
     CONFIG_RELEASE_SIGNERS = "release_signers must be a list, and not empty when a tag is required"
     RELEASE_TAG_ABSENT = "no release tag signed by a release key names this commit"
     RELEASE_TAG_FLOOD = "more release tags name this commit than the limit"
+    CONFIG_RETURN_FLAG = "return_enabled must be true or false"
+    RETURNABLE_SHAPE = "the returnable word must be returnable=yes or returnable=no"
+    RETURNABLE_APPLY_ONLY = "a returnable word is only for an apply request"
+    RETURN_NOT_ENABLED = "this host does not take return requests"
+    LAST_GOOD_ABSENT = "this host has no record of a last good release"
+    RETURN_NOT_LAST_GOOD = "the commit is not this host's recorded last good release"
+    NOT_RETURNABLE = "the release now on this host was not applied as returnable"
+    RETURNED_FROM = "this commit was returned from and is not applied again until a newer one is"
+    RECORD_DAMAGED = "a record the program keeps is not as it must be"
 
 
 class LookKind(enum.Enum):
@@ -880,6 +953,36 @@ class PlaybookNotAllowedError(RefusedError):
     reason = "playbook-not-allowed"
 
 
+class ReturnNotEnabledError(RefusedError):
+    """A return was asked of a host the configuration does not enable it on."""
+
+    reason = "return-not-enabled"
+
+
+class NoLastGoodError(RefusedError):
+    """A return was asked and the host has no record of a last good release."""
+
+    reason = "no-last-good"
+
+
+class ReturnNotLastGoodError(RefusedError):
+    """A return named a commit that is not the host's recorded last good release."""
+
+    reason = "return-not-last-good"
+
+
+class NotReturnableError(RefusedError):
+    """The release on the host was not applied as returnable, so it is not returned from."""
+
+    reason = "not-returnable"
+
+
+class ReturnedFromError(RefusedError):
+    """The commit was returned from and no different newer commit has been applied since."""
+
+    reason = "returned-from"
+
+
 class ConfigError(TriggerError):
     """The configuration file is unsafe, unreadable or invalid."""
 
@@ -911,6 +1014,8 @@ class Verdict:
     exit_code: Exit
     reason: str
     changed: int | None = None
+    # Only a return reports it: ``clean``, ``not-clean`` or ``not-compared`` (see ``HostRecord``).
+    compare: str | None = None
 
     @property
     def name(self) -> str:
@@ -927,6 +1032,9 @@ class Tools:
     gpgconf: Path = Path("/usr/bin/gpgconf")
     ssh_keygen: Path = Path("/usr/bin/ssh-keygen")
     systemctl: Path = Path("/usr/bin/systemctl")
+    # The host record program (another role installs it). Optional: its absence is reported, it
+    # is never read as a clean host and never stops a delivery.
+    host_record: Path = Path("/usr/local/sbin/host-record")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -964,6 +1072,7 @@ class Config:
     release_signers: tuple[Signer, ...] = ()
     require_release_tag: bool = False
     lock_wait_seconds: int = DEFAULT_LOCK_WAIT_SECONDS
+    return_enabled: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -986,6 +1095,9 @@ class Request:
     commit: str
     step: str | None = None
     word: str | None = None
+    # ``returnable=yes|no`` after the commit of an apply request; None when the word is absent,
+    # which means no. Only an apply may carry it.
+    returnable: bool | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1000,6 +1112,7 @@ class BundleRequest:
     mode: Mode
     commit: str
     playbook: str
+    returnable: bool | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1096,8 +1209,8 @@ def resolve_request(arguments: Arguments, environ: Mapping[str, str]) -> Request
         words = original.split(" ")
     else:
         words = list(arguments.positional)
-        wanted = 3 if arguments.mode is Mode.STEP else 1
-        if len(words) != wanted:
+        wanted = (3,) if arguments.mode is Mode.STEP else (1, 2)
+        if len(words) not in wanted:
             raise BadRequestError(
                 Why.STEP_REQUEST_SHAPE if arguments.mode is Mode.STEP else Why.COMMIT_COUNT
             )
@@ -1106,18 +1219,33 @@ def resolve_request(arguments: Arguments, environ: Mapping[str, str]) -> Request
     return request
 
 
+def returnable_from(word: str) -> bool:
+    """Return what a ``returnable=yes`` or ``returnable=no`` word says.
+
+    Raises:
+        BadRequestError: The word is neither of the two, in exactly that spelling.
+    """
+    if word == RETURNABLE_YES:
+        return True
+    if word == RETURNABLE_NO:
+        return False
+    raise BadRequestError(Why.RETURNABLE_SHAPE)
+
+
 def _request_from(words: Sequence[str]) -> Request:
     """Return the request the words make, matching each against its pattern.
 
     Raises:
-        BadRequestError: There are not one or three words, or a word is malformed.
+        BadRequestError: There are not one, two or three words, or a word is malformed.
     """
-    if len(words) not in (1, 3):
+    if len(words) not in (1, 2, 3):
         raise BadRequestError(Why.REQUEST_WORDS)
     if COMMIT_PATTERN.fullmatch(words[0]) is None:
         raise BadRequestError(Why.COMMIT_SHAPE)
     if len(words) == 1:
         return Request(words[0])
+    if len(words) == 2:  # noqa: PLR2004 - a commit and its returnable word
+        return Request(words[0], returnable=returnable_from(words[1]))
     if STEP_ID_PATTERN.fullmatch(words[1]) is None or WORD_PATTERN.fullmatch(words[2]) is None:
         raise BadRequestError(Why.STEP_WORDS_SHAPE)
     return Request(words[0], words[1], words[2])
@@ -1138,6 +1266,8 @@ def require_mode_fits(mode: Mode, request: Request) -> None:
         raise StepModeOnlyError(Why.STEP_MODE_ONLY)
     if request.step is None and mode is Mode.STEP:
         raise BadRequestError(Why.STEP_REQUEST_SHAPE)
+    if request.returnable is not None and mode is not Mode.APPLY:
+        raise BadRequestError(Why.RETURNABLE_APPLY_ONLY)
 
 
 def resolve_bundle_request(arguments: Arguments, environ: Mapping[str, str]) -> BundleRequest:
@@ -1157,15 +1287,20 @@ def resolve_bundle_request(arguments: Arguments, environ: Mapping[str, str]) -> 
     if original is None or arguments.positional:
         raise BadRequestError(Why.BUNDLE_REQUEST_INPUT)
     words = original.split(" ")
-    if len(words) != 3:  # noqa: PLR2004 - a mode, a commit and a playbook
+    # A mode, a commit and a playbook; an apply may add a fourth word, ``returnable=yes|no``.
+    if len(words) not in (3, 4):
         raise BadRequestError(Why.BUNDLE_REQUEST_SHAPE)
-    word, commit, playbook = words
-    if word not in (Mode.APPLY.value, Mode.CHECK.value):
+    word, commit, playbook = words[:3]
+    if word not in (Mode.APPLY.value, Mode.CHECK.value, Mode.RETURN.value):
         raise BadRequestError(Why.BUNDLE_MODE_WORD)
     if COMMIT_PATTERN.fullmatch(commit) is None:
         raise BadRequestError(Why.COMMIT_SHAPE)
     if canonical_playbook(playbook) is None:
         raise BadRequestError(Why.CONFIG_PLAYBOOK_PATH)
+    if len(words) == 4:  # noqa: PLR2004 - the optional returnable word
+        if word != Mode.APPLY.value:
+            raise BadRequestError(Why.RETURNABLE_APPLY_ONLY)
+        return BundleRequest(Mode(word), commit, playbook, returnable_from(words[3]))
     return BundleRequest(Mode(word), commit, playbook)
 
 
@@ -1352,6 +1487,9 @@ def parse_config(text: str) -> Config:
     if source not in SOURCES:
         raise ConfigError(Why.CONFIG_SOURCE)
     release_signers = _release_signers_from(data)
+    return_enabled = data.get("return_enabled", False)
+    if not isinstance(return_enabled, bool):
+        raise ConfigError(Why.CONFIG_RETURN_FLAG)
     return Config(
         remote_url=url,
         signers=tuple(_signer_from(entry) for entry in signers_value),
@@ -1371,6 +1509,7 @@ def parse_config(text: str) -> Config:
             if "lock_wait_seconds" in data
             else DEFAULT_LOCK_WAIT_SECONDS
         ),
+        return_enabled=return_enabled,
     )
 
 
@@ -1465,6 +1604,114 @@ def write_private_file(path: Path, text: str) -> None:
     except BaseException:
         pending.unlink(missing_ok=True)
         raise
+
+
+def write_state_record(path: Path, text: str) -> None:
+    """Replace a return-route record whole, and make the replacement durable.
+
+    ``write_private_file`` renames a synced temporary file over the record, so a crash leaves the
+    old record or the new one and never a torn one. The directory is synced afterwards so that a
+    power loss is less likely to bring the old record back. (The floor's own write does not do
+    this: that is named limit (e) in the README, and it is not changed here.)
+    """
+    write_private_file(path, text)
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def read_state_record(path: Path, longest: int) -> str | None:
+    """Return the text of a record this program keeps, or None when there is none.
+
+    The record is opened with no link followed and judged by ``fstat`` of the open descriptor,
+    not by its path, so what was checked is what is read. It must be a regular file of this
+    user, with no group or other permission bits and no other name, and no longer than
+    ``longest``. Each failed check is its own fixed word, so a test can name the mechanism.
+
+    Raises:
+        StateError: The record exists and is not exactly what the program writes.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise StateError(Why.RECORD_DAMAGED, f"{path.name} link-or-unreadable") from None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise StateError(Why.RECORD_DAMAGED, f"{path.name} not-regular")
+        if info.st_uid != os.geteuid():
+            raise StateError(Why.RECORD_DAMAGED, f"{path.name} owner")
+        if info.st_mode & 0o177:
+            raise StateError(Why.RECORD_DAMAGED, f"{path.name} mode")
+        if info.st_nlink != 1:
+            raise StateError(Why.RECORD_DAMAGED, f"{path.name} links")
+        if info.st_size > longest:
+            raise StateError(Why.RECORD_DAMAGED, f"{path.name} size")
+        data = os.read(descriptor, longest + 1)
+    except OSError:
+        raise StateError(Why.RECORD_DAMAGED, f"{path.name} unreadable") from None
+    finally:
+        os.close(descriptor)
+    try:
+        return data.decode("ascii")
+    except UnicodeDecodeError:
+        raise StateError(Why.RECORD_DAMAGED, f"{path.name} content") from None
+
+
+def read_commit_record(path: Path) -> str | None:
+    """Return the commit a record holds (forty lowercase hex digits and one newline), or None.
+
+    Raises:
+        StateError: The record exists and is anything else.
+    """
+    text = read_state_record(path, MAX_RECORD_BYTES)
+    if text is None:
+        return None
+    if COMMIT_RECORD.fullmatch(text) is None:
+        raise StateError(Why.RECORD_DAMAGED, f"{path.name} content")
+    return text[:40]
+
+
+@dataclasses.dataclass(frozen=True)
+class Present:
+    """The release now on the host, as the program recorded it when the release started."""
+
+    commit: str
+    returnable: bool
+    proven: bool
+
+    def text(self) -> str:
+        """Return the record's exact text."""
+        returnable = "yes" if self.returnable else "no"
+        proven = "yes" if self.proven else "no"
+        return f"{self.commit} returnable={returnable} proven={proven}\n"
+
+
+def read_present(path: Path) -> Present | None:
+    """Return the present-release record, or None when there is none.
+
+    Raises:
+        StateError: The record exists and is not exactly the one line the program writes.
+    """
+    text = read_state_record(path, MAX_RECORD_BYTES)
+    if text is None:
+        return None
+    match = PRESENT_RECORD.fullmatch(text)
+    if match is None:
+        raise StateError(Why.RECORD_DAMAGED, f"{path.name} content")
+    return Present(match["commit"], match["returnable"] == "yes", match["proven"] == "yes")
+
+
+def _record_or_none[Record](reader: Callable[[Path], Record | None], path: Path) -> Record | None:
+    """Read a record for a run that must not stop on a damaged one: a damaged record is absent."""
+    try:
+        return reader(path)
+    except StateError:
+        return None
 
 
 @contextlib.contextmanager
@@ -2167,12 +2414,84 @@ class ReleaseVerifier(Verifier):
         )
 
 
+class HostRecord:
+    """The host record program, called as an optional, absent-tolerant helper.
+
+    ``record <commit>`` snapshots the host as it is; ``compare <commit>`` checks the host against
+    the snapshot of that commit. Neither can stop or fail a delivery: every fault is a result
+    word, and an absent or unusable program is ``not-compared`` and is never read as clean. The
+    program is run only if it is a regular file of this user that no one else can write, found
+    by its fixed path in a root-only directory. Its output is never relayed or logged: it names
+    units and files, and the caller's log is public.
+    """
+
+    def __init__(self, program: Path, home: Path) -> None:
+        """Remember the program's path and a private HOME to run it in."""
+        self._program = program
+        self._home = home
+
+    def usable(self) -> bool:
+        """Say whether the program is a regular, executable file of this user and not writable."""
+        try:
+            info = self._program.lstat()
+        except OSError:
+            return False
+        return (
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.geteuid()
+            and not info.st_mode & 0o022
+            and bool(info.st_mode & 0o100)
+        )
+
+    def _run(self, action: str, commit: str) -> int | None:
+        """Run ``action commit`` and return its exit status, or None when it did not finish."""
+        if not self.usable():
+            return None
+        environment = {"PATH": SEARCH_PATH, "HOME": str(self._home), "LC_ALL": "C.UTF-8"}
+        try:
+            # The program is a fixed path and the commit is 40 validated hex digits. No shell.
+            done = subprocess.run(  # noqa: S603
+                [str(self._program), action, commit],
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=HOST_RECORD_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.returncode
+
+    def record(self, commit: str) -> bool:
+        """Snapshot the host as the record of ``commit``; say whether it succeeded."""
+        return self._run("record", commit) == 0
+
+    def compare(self, commit: str) -> str:
+        """Compare the host with the record of ``commit`` and return one result word.
+
+        Returns:
+            ``clean`` only when the program ran and exited 0, ``not-clean`` when it ran and
+            exited 1 (it found differences), and ``not-compared`` in every other case: absent,
+            unusable, not startable, timed out, killed, or any other exit status.
+        """
+        status = self._run("compare", commit)
+        if status == 0:
+            return COMPARE_CLEAN
+        if status == 1:
+            return COMPARE_NOT_CLEAN
+        return COMPARE_NOT_COMPARED
+
+
 class Workspace:
     """The program's private state: cache, work directories, floor, lock and the current link."""
 
     def __init__(self, state_dir: Path) -> None:
         """Name the paths under the state directory."""
         self.root = state_dir
+        self.last_good = state_dir / LAST_GOOD_NAME
+        self.present = state_dir / PRESENT_NAME
+        self.returned_from = state_dir / RETURNED_FROM_NAME
         self.repo = state_dir / "repo.git"
         self.work = state_dir / "work"
         self.scratch = state_dir / "tmp"
@@ -2202,6 +2521,34 @@ class Workspace:
                 shutil.rmtree(stale, ignore_errors=True)
         for stale in self.scratch.iterdir():
             shutil.rmtree(stale, ignore_errors=True)
+        # A record write that was killed between its temporary file and its rename leaves a
+        # ``.new`` file. Only this program, under this lock, writes them, so any is stale.
+        for leftover in self.root.iterdir():
+            if STALE_RECORD_TEMP.fullmatch(leftover.name) and leftover.is_file():
+                leftover.unlink(missing_ok=True)
+
+    def current_commit(self) -> str | None:
+        """Return the commit the ``current`` link's checkout was made from, or None.
+
+        The name of the directory is the commit and a random suffix, made by this program inside
+        the work directory. A link that points anywhere else, or at another name, is no release.
+        """
+        try:
+            target = Path(os.readlink(self.current))
+        except OSError:
+            return None
+        match = CHECKOUT_NAME.fullmatch(target.name)
+        if match is None or target.parent != self.work:
+            return None
+        return match["commit"]
+
+    def drop_last_good(self) -> None:
+        """Remove the last-good record, so a return is refused rather than going further back.
+
+        Raises:
+            OSError: The record exists and cannot be removed.
+        """
+        self.last_good.unlink(missing_ok=True)
 
     def sweep_bundle(self, oldest: float) -> None:
         """Remove quarantines and old uploads that a run which died left (called under the lock).
@@ -2308,6 +2655,10 @@ def describe(verdict: Verdict, mode: str, commit: str, playbook: str, step: str 
         f"verdict={verdict.name} exit={int(verdict.exit_code)} reason={verdict.reason} "
         f"mode={mode} commit={commit} playbook={playbook} changed={changed}"
     )
+    if mode == Mode.RETURN.value:
+        # Only a return line carries the comparison, and only as one of three fixed words, ``-``
+        # when no return ran. The lines of apply, check and step are what they were.
+        return f"{fields} compare={verdict.compare or '-'}"
     return f"{fields} step={step}" if mode == Mode.STEP.value else fields
 
 
@@ -2322,6 +2673,9 @@ class Entry:
     started: datetime
     finished: datetime
     step: str = "-"
+    # A fixed word for the log line only (never the summary a workflow matches), such as
+    # ``last-good=not-recorded``. Empty adds nothing.
+    note: str = ""
 
 
 class Journal:
@@ -2356,6 +2710,8 @@ class Journal:
         """
         fields = describe(entry.verdict, entry.mode, entry.commit, entry.playbook, entry.step)
         line = f"{fields} started={stamp(entry.started)} finished={stamp(entry.finished)}"
+        if entry.note:
+            line = f"{line} {entry.note}"
         descriptor = os.open(
             self._dir / "pull-trigger.log",
             os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
@@ -2888,7 +3244,9 @@ class Trigger:
         self._receiving = receiving or Receiving()
         self._workspace = Workspace(config.state_dir)
         self._journal = Journal(config.log_dir, config.keep_runs)
+        self._host_record = HostRecord(tools.host_record, self._workspace.home)
         self._step_label = "-"
+        self._note = ""
 
     @property
     def playbook_label(self) -> str:
@@ -2957,6 +3315,7 @@ class Trigger:
                     started,
                     self._clock(),
                     self.step_label,
+                    self._note,
                 ),
             )
         except OSError as error:
@@ -2987,15 +3346,18 @@ class Trigger:
             with self._single_flight(spool):
                 self._workspace.sweep()
                 self._workspace.sweep_bundle(self._receiving.deadline_seconds + SPOOL_GRACE_SECONDS)
-                return self._admitted_bundle(mode, request.commit, spool)
+                return self._admitted_bundle(mode, request.commit, spool, request.returnable)
         finally:
             spool.unlink(missing_ok=True)
 
-    def _admitted_bundle(self, mode: Mode, commit: str, spool: Path) -> Verdict:
+    def _admitted_bundle(
+        self, mode: Mode, commit: str, spool: Path, returnable: bool | None = None
+    ) -> Verdict:
         """Admit the bundle into a quarantine, then verify and run as the pull route does.
 
         The commit must be an ancestor of the tip of main the bundle carries, then the signature
-        is checked, then the floor; the role README gives the floor rules.
+        is checked, then the floor; the role README gives the floor rules. A return is first
+        compared with the host's own records (``_admit_by_record``), before the bundle is opened.
 
         Raises:
             BadBundleError: The bundle is refused by the quarantine.
@@ -3005,6 +3367,7 @@ class Trigger:
             PlaybookNotAllowedError: The playbook is not a regular file in the commit.
         """
         self._require_tools()
+        leaving = self._admit_by_record(mode, commit)
         directory = Path(tempfile.mkdtemp(prefix="q-", dir=self._workspace.quarantine))
         try:
             git = Git(self._tools, directory, self._workspace.home, protocols="file")
@@ -3015,11 +3378,13 @@ class Trigger:
             floor = self._workspace.last_applied()
             if floor is None:
                 raise NoFloorError(Why.FLOOR_ABSENT)
-            if floor != commit and not (
-                quarantine.has_commit(floor) and quarantine.is_ancestor(floor, commit)
+            if (
+                MODE_RULES[mode].checks_floor
+                and floor != commit
+                and not (quarantine.has_commit(floor) and quarantine.is_ancestor(floor, commit))
             ):
                 raise RollbackError(Why.COMMIT_OLDER)
-            return self._checked_out_and_run(quarantine, mode, commit, None)
+            return self._checked_out_and_run(quarantine, mode, commit, None, returnable, leaving)
         finally:
             shutil.rmtree(directory, ignore_errors=True)
 
@@ -3038,7 +3403,7 @@ class Trigger:
         step = self._admit_step(request)
         with self._single_flight():
             self._workspace.sweep()
-            return self._admitted(mode, request.commit, step)
+            return self._admitted(mode, request.commit, step, request.returnable)
 
     def _single_flight(self, spool: Path | None = None) -> contextlib.AbstractContextManager[None]:
         """Take the host lock, waiting for it as long as the configuration allows.
@@ -3080,27 +3445,91 @@ class Trigger:
             raise ConfirmMismatchError(Why.STEP_WORD_WRONG)
         return entry
 
-    def _admitted(self, mode: Mode, commit: str, step: Step | None) -> Verdict:
+    def _admitted(
+        self, mode: Mode, commit: str, step: Step | None, returnable: bool | None = None
+    ) -> Verdict:
         """Fetch, verify, check out and run, under the lock.
 
         The rollback floor is the same one a plain apply uses, for a step too: a step on a
         commit older than the floor is refused, and a step that has started raises the floor
-        to its commit as an apply does (the README states what follows from that).
+        to its commit as an apply does (the README states what follows from that). A return is
+        the one mode that skips the floor comparison, because it must equal the recorded last
+        good instead (``_admit_by_record``, checked first, before anything is fetched).
 
         Raises:
             RollbackError: the commit is older than the last one applied here.
             PlaybookNotAllowedError: the playbook is not a regular file in the commit.
         """
         self._require_tools()
+        leaving = self._admit_by_record(mode, commit)
         git = Git(self._tools, self._workspace.repo, self._workspace.home)
         cache = Cache(git, self._config.remote_url)
         cache.fetch_main(release_tags=self._config.require_release_tag)
         cache.require_ancestor_of_main(commit)
         floor = self._workspace.last_applied()
-        if floor is not None and floor != commit and not cache.is_ancestor(floor, commit):
+        if (
+            MODE_RULES[mode].checks_floor
+            and floor is not None
+            and floor != commit
+            and not cache.is_ancestor(floor, commit)
+        ):
             raise RollbackError(Why.COMMIT_OLDER)
         self._require_authority(git, cache, commit)
-        return self._checked_out_and_run(cache, mode, commit, step)
+        return self._checked_out_and_run(cache, mode, commit, step, returnable, leaving)
+
+    def _admit_by_record(self, mode: Mode, commit: str) -> Present | None:
+        """Judge the request against the host's own records, before anything is fetched.
+
+        Both sources call this one method at the same point, so the return gate has one home.
+        A return must equal the recorded last good and be of a returnable release; an apply or a
+        step of the commit a return left is refused. Returns the present release a return leaves
+        (None for every other mode).
+
+        Raises:
+            ReturnNotEnabledError: a return was asked of a host that does not take them.
+            NoLastGoodError: a return was asked and there is no record of a last good release.
+            ReturnNotLastGoodError: the commit is not the recorded last good release.
+            NotReturnableError: the release now on the host was not applied as returnable.
+            ReturnedFromError: the commit is the one a return left.
+            StateError: a record that is read is not exactly what the program writes.
+        """
+        if mode is Mode.RETURN:
+            return self._require_return_target(commit)
+        if self._config.return_enabled and MODE_RULES[mode].raises_floor:
+            self._require_not_returned_from(commit)
+        return None
+
+    def _require_return_target(self, commit: str) -> Present:
+        """Require that a return names exactly the recorded last good, of a returnable release.
+
+        Raises:
+            ReturnNotEnabledError: this host's configuration does not enable returns.
+            NoLastGoodError: there is no last-good record (never "no floor", never accept).
+            ReturnNotLastGoodError: the commit is anything but the record, older or newer.
+            NotReturnableError: there is no present-release record, or it says not returnable.
+            StateError: a record exists and is damaged.
+        """
+        if not self._config.return_enabled:
+            raise ReturnNotEnabledError(Why.RETURN_NOT_ENABLED)
+        good = read_commit_record(self._workspace.last_good)
+        if good is None:
+            raise NoLastGoodError(Why.LAST_GOOD_ABSENT)
+        if commit != good:
+            raise ReturnNotLastGoodError(Why.RETURN_NOT_LAST_GOOD)
+        present = read_present(self._workspace.present)
+        if present is None or not present.returnable:
+            raise NotReturnableError(Why.NOT_RETURNABLE)
+        return present
+
+    def _require_not_returned_from(self, commit: str) -> None:
+        """Refuse an apply or step of the commit a return left, until another commit is applied.
+
+        Raises:
+            ReturnedFromError: the commit is the one the record names.
+            StateError: the record exists and is damaged.
+        """
+        if read_commit_record(self._workspace.returned_from) == commit:
+            raise ReturnedFromError(Why.RETURNED_FROM)
 
     def _require_authority(self, git: Git, repository: Repository, commit: str) -> None:
         """Require what makes this host run the commit: a commit signer, or a release tag.
@@ -3129,8 +3558,14 @@ class Trigger:
         ):
             raise ReleaseTagMissingError(Why.RELEASE_TAG_ABSENT)
 
-    def _checked_out_and_run(
-        self, repository: Repository, mode: Mode, commit: str, step: Step | None
+    def _checked_out_and_run(  # noqa: PLR0913 - what a run needs: where from, what, and what it leaves
+        self,
+        repository: Repository,
+        mode: Mode,
+        commit: str,
+        step: Step | None,
+        returnable: bool | None = None,
+        leaving: Present | None = None,
     ) -> Verdict:
         """Check the commit out of its repository and run the playbook: the same for both sources.
 
@@ -3142,7 +3577,7 @@ class Trigger:
         checkout = self._workspace.new_checkout(repository.git, commit)
         try:
             declaration = self._declared_look(repository, commit) if mode is Mode.CHECK else None
-            return self._run(mode, commit, checkout, step, declaration)
+            return self._run(mode, commit, checkout, step, declaration, returnable, leaving)
         finally:
             # Only an apply that got as far as running keeps its checkout (as
             # ``current``); a check, a refusal and a failure before that leave nothing behind.
@@ -3194,18 +3629,21 @@ class Trigger:
             if not (program.is_file() and os.access(program, os.X_OK)):
                 raise ToolMissingError(Why.TOOL_MISSING, program.name)
 
-    def _run(
+    def _run(  # noqa: PLR0913 - what a run needs: the request, its checkout, and what it leaves
         self,
         mode: Mode,
         commit: str,
         checkout: Path,
         step: Step | None,
         declaration: LookDeclaration | None = None,
+        returnable: bool | None = None,
+        leaving: Present | None = None,
     ) -> Verdict:
         """Run the playbook in the checkout and turn its end into a verdict.
 
         A check run that has a look declaration prints the look after the playbook's own output,
-        when the playbook ended by itself; the look never changes the verdict.
+        when the playbook ended by itself; the look never changes the verdict. What a mode does to
+        the host's state is read from ``MODE_RULES``, never from "is it a check".
 
         Raises:
             PlaybookNotAllowedError: the playbook resolves outside ansible/playbooks.
@@ -3213,9 +3651,13 @@ class Trigger:
         require_playbook_in_checkout(checkout, self._config.playbook)
         if self._stop.is_set():
             return Verdict(Exit.FAILED, "interrupted")
-        if mode is not Mode.CHECK:
-            self._workspace.record_applied(commit)
+        rules = MODE_RULES[mode]
+        if rules.promotes:
+            self._before_promotion(mode, commit, leaving)
+            if rules.raises_floor:
+                self._workspace.record_applied(commit)
             self._workspace.promote(checkout)
+            self._after_promotion(mode, commit, returnable)
         started = self._clock()
         log_path = self._journal.run_log_path(started, mode, commit)
         runner = PlaybookRunner(
@@ -3227,6 +3669,12 @@ class Trigger:
         self._journal.prune()
         if declaration is not None and not (result.timed_out or result.interrupted):
             self._print_look(declaration)
+        verdict = self._verdict_of(result, mode, log_path)
+        return self._after_run(mode, commit, verdict)
+
+    @staticmethod
+    def _verdict_of(result: PlaybookResult, mode: Mode, log_path: Path) -> Verdict:
+        """Turn how the playbook ended into a verdict."""
         if result.timed_out:
             return Verdict(Exit.TIMED_OUT, "timed-out")
         if result.interrupted:
@@ -3239,6 +3687,122 @@ class Trigger:
         if changed == 0:
             return Verdict(Exit.UNCHANGED, "ok", 0)
         return Verdict(Exit.WOULD_CHANGE if mode is Mode.CHECK else Exit.APPLIED, "ok", changed)
+
+    def _before_promotion(self, mode: Mode, commit: str, leaving: Present | None) -> None:
+        """Do what the return route needs before the floor moves and the checkout is promoted.
+
+        Nothing here runs on a host that does not enable returns. An apply captures the release
+        now on the host as last good (or marks that it could not), and forgets the commit a
+        return left; a step puts last good out of reach (a step changes data a return does not
+        undo); a return records the commit it leaves, first, so that a return that fails half way
+        still keeps that commit from being applied again.
+
+        Raises:
+            OSError: a return cannot record the commit it leaves, so it does not start.
+        """
+        if not self._config.return_enabled:
+            return
+        if mode is Mode.RETURN and leaving is not None:
+            write_state_record(self._workspace.returned_from, f"{leaving.commit}\n")
+        elif MODE_RULES[mode].starts_release:
+            self._note = self._capture_last_good(commit)
+            with contextlib.suppress(OSError):
+                self._workspace.returned_from.unlink(missing_ok=True)
+        elif mode is Mode.STEP:
+            with contextlib.suppress(OSError):
+                self._workspace.drop_last_good()
+
+    def _after_promotion(self, mode: Mode, commit: str, returnable: bool | None) -> None:
+        """Write the present-release record of a release that has just become ``current``.
+
+        A fault here never stops the run: with no record the release is not returnable and is not
+        proven, which only makes a later return refuse. A step is never returnable, and a repeat
+        of the commit already present can lower its returnable flag and never raise it.
+        """
+        if not self._config.return_enabled or mode not in (Mode.APPLY, Mode.STEP):
+            return
+        flag = mode is Mode.APPLY and returnable is True
+        try:
+            before = read_present(self._workspace.present)
+            if mode is Mode.APPLY and before is not None and before.commit == commit:
+                flag = flag and before.returnable
+            write_state_record(self._workspace.present, Present(commit, flag, False).text())
+        except (OSError, StateError):
+            with contextlib.suppress(OSError):
+                self._workspace.present.unlink(missing_ok=True)
+
+    def _after_run(self, mode: Mode, commit: str, verdict: Verdict) -> Verdict:
+        """Record what a finished run proved, and report the comparison after a return.
+
+        An apply that ends unchanged (its second pass came back clean) proves its release. A
+        return that ended well leaves the host on a release that is no longer returnable from,
+        and is followed by the comparison with the host record. A fault in either never changes
+        the verdict.
+        """
+        if not self._config.return_enabled:
+            return verdict
+        ended = verdict.exit_code in (Exit.UNCHANGED, Exit.APPLIED)
+        if MODE_RULES[mode].may_prove and verdict.exit_code is Exit.UNCHANGED:
+            self._mark_proven(commit)
+        if mode is Mode.RETURN:
+            if ended:
+                self._mark_returned(commit)
+            compared = self._host_record.compare(commit) if ended else COMPARE_NOT_COMPARED
+            return dataclasses.replace(verdict, compare=compared)
+        return verdict
+
+    def _capture_last_good(self, commit: str) -> str:
+        """At the start of an apply of a new commit, make the release now on the host last good.
+
+        Only a release that proved itself (a second pass of it came back clean) and is not
+        already last good is captured: first the host is snapshotted as it is under that release
+        (the host record program), and only if that succeeds is the commit written. A release
+        that never proved itself leaves the older last good where it is. A fault anywhere does
+        not stop the apply: the last-good record is removed so that a later return is refused
+        rather than going two releases back, and the log line says so.
+
+        Returns:
+            Empty, or ``last-good=recorded`` or ``last-good=not-recorded`` for the log line.
+        """
+        workspace = self._workspace
+        current = workspace.current_commit()
+        if current is None or current == commit:
+            return ""
+        try:
+            good = _record_or_none(read_commit_record, workspace.last_good)
+            present = _record_or_none(read_present, workspace.present)
+            if good == current:
+                return ""
+            known = present is not None and present.commit == current
+            if known and present is not None and not present.proven:
+                return ""
+            workspace.drop_last_good()
+            if known and self._host_record.record(current):
+                write_state_record(workspace.last_good, f"{current}\n")
+                return LAST_GOOD_RECORDED
+        except (OSError, StateError):
+            pass
+        say(f"pull-trigger: {LAST_GOOD_NOT_RECORDED}\n")
+        return LAST_GOOD_NOT_RECORDED
+
+    def _mark_proven(self, commit: str) -> None:
+        """Mark the present release proven, if it is this commit and the floor still reads it."""
+        try:
+            present = read_present(self._workspace.present)
+            if (
+                present is not None
+                and present.commit == commit
+                and self._workspace.last_applied() == commit
+            ):
+                proven = dataclasses.replace(present, proven=True)
+                write_state_record(self._workspace.present, proven.text())
+        except (OSError, StateError):
+            return
+
+    def _mark_returned(self, commit: str) -> None:
+        """After a return, the host is on its last good: not returnable from, already proven."""
+        with contextlib.suppress(OSError):
+            write_state_record(self._workspace.present, Present(commit, False, True).text())
 
 
 def summary(
