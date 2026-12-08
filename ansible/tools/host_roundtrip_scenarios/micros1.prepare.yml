@@ -1,0 +1,104 @@
+---
+# The host as it is provisioned, before its playbook runs. Everything here is a stand-in and the
+# round trip lists it in its result. Real packages stand in for the base install; a placeholder
+# stands in for what cannot run in a container (the Docker daemon).
+- name: Provision the container as a host would be
+  hosts: all
+  gather_facts: false
+  vars:
+    prepare_placeholder_packages:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-compose-plugin
+  tasks:
+    - name: Refresh the apt index, which the image ships empty
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install the packages every provisioned host already has
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - sudo
+          - acl
+          - iptables
+          - iproute2
+        state: present
+
+    - name: Make the CI deploy account, as the host's first boot does
+      ansible.builtin.user:
+        name: deploy
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Put the deploy sudoers drop-in in place, as the host's first boot does
+      ansible.builtin.copy:
+        content: "deploy ALL=(root) NOPASSWD: /usr/local/sbin/branchleft-deploy\n"
+        dest: /etc/sudoers.d/50-branchleft-deploy
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Make a directory for each placeholder package
+      ansible.builtin.file:
+        path: '/usr/local/share/roundtrip-placeholder/{{ item }}/DEBIAN'
+        state: directory
+        mode: '0755'
+      loop: '{{ prepare_placeholder_packages }}'
+
+    - name: Describe each placeholder package
+      ansible.builtin.copy:
+        content: |
+          Package: {{ item }}
+          Version: 0.0.0+placeholder
+          Architecture: all
+          Maintainer: PLACEHOLDER <placeholder@example.invalid>
+          Description: PLACEHOLDER for the whole-host round trip, no daemon behind it
+        dest: '/usr/local/share/roundtrip-placeholder/{{ item }}/DEBIAN/control'
+        mode: '0644'
+      loop: '{{ prepare_placeholder_packages }}'
+
+    - name: Build each placeholder package
+      ansible.builtin.command:
+        argv:
+          - dpkg-deb
+          - --build
+          - '/usr/local/share/roundtrip-placeholder/{{ item }}'
+          - '/usr/local/share/roundtrip-placeholder/{{ item }}.deb'
+        creates: '/usr/local/share/roundtrip-placeholder/{{ item }}.deb'
+      loop: '{{ prepare_placeholder_packages }}'
+
+    - name: Install each placeholder package from its file
+      ansible.builtin.apt:
+        deb: '/usr/local/share/roundtrip-placeholder/{{ item }}.deb'
+        state: present
+      loop: '{{ prepare_placeholder_packages }}'
+
+    - name: Give Docker a unit that starts and does nothing
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=PLACEHOLDER docker for the whole-host round trip
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/true
+          [Install]
+          WantedBy=multi-user.target
+        dest: /usr/lib/systemd/system/docker.service
+        mode: '0644'
+
+    - name: Make systemd read the placeholder unit
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    # The role asserts a root-owned docker client; the placeholder package ships none.
+    - name: Put a docker client that does nothing in place
+      ansible.builtin.copy:
+        content: "#!/bin/sh\nexit 0\n"
+        dest: /usr/bin/docker
+        owner: root
+        group: root
+        mode: '0755'

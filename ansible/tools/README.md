@@ -686,3 +686,164 @@ hold the default window to 7 and a wider window to be a parameter, not a constan
 Checks `ansible/service_register.yml` and prints each host's computed protection. It reads the
 inventory, the playbooks and the workflows and changes nothing. The fields, the rules and the way a
 service goes live are in `docs/service-register.md`.
+
+## host_roundtrip.py: is a commit pair returnable for a host playbook?
+
+Applies one host playbook's whole role list in a container three times and compares the result
+with a second container that only ever had the older commit. A result describes the playbook as
+applied in a container; it is not a statement about a machine. The playbook's host name may have no
+delivered host behind it (`micros1` has none today), and the printed header reads
+`playbook NAME (container):` and `result.json` carries `"subject": "playbook-in-container"` so a
+record that copies the verdict cannot lose that. It decides nothing by itself: it prints
+`clean`, or each difference by name, or `not proven` with the reason, and what a container cannot
+prove.
+
+    host_roundtrip.py --host micros1 --older OLDER --newer NEWER [--out DIR]
+
+Result and exit code:
+
+| Result                                               | Exit | Means                                                                                                                                                                                                 |
+| ---------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clean`                                              | 0    | four complete captures were compared and matched, and the newer release changed something on this host                                                                                                |
+| `clean (newer release changed nothing on this host)` | 0    | the same, but the newer apply changed no task and no captured name, so this pair says nothing about whether a task change returns cleanly; it is a distinct value and not evidence of that            |
+| `leftover`                                           | 1    | each difference is named (`left behind`, `missing after return`, `differs`)                                                                                                                           |
+| refused                                              | 2    | an input was refused before anything ran (a commit, a scenario, a remote `DOCKER_HOST`, another round-trip container)                                                                                 |
+| `not proven: REASON`                                 | 3    | anything else: an apply failed, a capture failed or was empty or partial, the probe crashed, any uncaught exception, or the commit range changes a skipped role (`release changes skipped role NAME`) |
+
+`clean` is printed only when four complete captures were compared. A capture is refused, never
+read as empty, when a command it runs exits non-zero, times out or prints what cannot be parsed,
+when a directory or file cannot be read, when a section (units, packages, files, accounts) is
+empty, or when the state lacks what every host has (`user:root`, `file:/etc/passwd`, systemd, and
+a minimum number of files, units, packages and accounts).
+
+Both commits are checked out as detached worktrees of `--repo`; nothing in the checkout changes.
+It runs on this machine's Docker only (a `DOCKER_HOST` that is not a local socket is refused) and
+refuses to start while another round-trip container exists, so one container runs at a time.
+
+Per run: a preparing container is made from the image the role tests pin (read from
+`roles/host_baseline/molecule/default/molecule.yml`) and given the host's stand-in play. A snapshot
+of it (`docker commit`) is taken before any apply and the preparing container is removed. Neither
+side is the preparing container: A and B both start from the snapshot, so both share one prepared
+state, a package mirror that moves between two prepares cannot show as a difference, and both go
+through the same boot. (A container booted from the raw image runs systemd's first-boot units, the
+ones that run when `/etc` or `/usr` is newer than their stamp, and generates sockets such as
+`sshd-unix-local.socket` that start only at the next boot; a container booted from a snapshot does
+neither. When A was the preparing container and B the snapshot's, five units read as different
+between two equal hosts.) A then gets the playbook at the older commit, at the newer, and at the
+older again, with the state captured after each. B gets the older commit only. The result is A
+after the return against B. Before each capture the container is settled: `systemctl
+is-system-running --wait` has answered `running` or `degraded` and `systemctl list-jobs` is empty,
+and a container that does not settle in two minutes is `not proven`. Both sit on one Docker network
+in the estate's private prefix with one fixed address, so a role that binds the private address
+writes the same text in both. The snapshot holds the filesystem, not running processes: a service
+that was started but not enabled before the snapshot is stopped in both.
+
+The playbook is the host's real one at each commit. A role the container cannot run is left out of
+a copy of it, by name, and printed as "not proven"; no role is edited and no task is faked. The
+run first diffs the two commits over each skipped role's directory: a skipped role is applied on
+neither side, so a change to it cannot show, and the pair is `not proven: release changes skipped
+role NAME` before any container starts.
+
+A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
+`excludes` (state-name patterns), `excluded_trees` and `names_only_trees`, each with its reason (an
+item without one is refused), and optionally `HOST.prepare.yml`, the stand-in play that makes the
+container look like the provisioned host (packages first boot installs, accounts it makes,
+placeholders for the Docker daemon). Docker writes `/etc/hosts`, `/etc/hostname` and
+`/etc/resolv.conf` per container, so a scenario lists them under `excludes` (micros1 does, because
+no micros1 role manages them); a host whose role does manage one lists the rest and not that one.
+
+`result.json` and the text carry: the verdict and the reason, the differences, how many captures
+were compared, the stand-in play, the roles applied, the roles skipped with their reasons, the
+names of the tasks the newer apply changed, how many captured names the newer release changed,
+every tree the capture leaves out or reads in part, every exclusion rule, and what a container
+cannot prove.
+
+### What is captured
+
+State is captured by `host_roundtrip_probe.py`, run inside the container, behind one function
+(`capture`, which also checks the state complete). It records systemd units with their enabled
+and active states, packages, users and groups, and the type, mode, owner, size and sha256 of
+every path on the whole filesystem, minus the listed trees (each with its reason in the probe, and
+printed in every result). No time is recorded.
+
+- Left out (the directory's own entry is kept): `/proc`, `/sys`, `/dev`, `/run`, `/tmp`,
+  `/var/tmp`, `/var/cache`, `/var/backups`, `/var/lib/apt/lists`, `/var/lib/systemd/timers`,
+  `/var/log/journal`, and the controller's scratch under `/root` (`.ansible`, `.cache`,
+  `.local/state/gh`). Nothing is read under a directory named `__pycache__`.
+- Names, modes and owners but not content: `/var/lib/systemd`, `/var/lib/logrotate`, the one file
+  `/var/lib/fail2ban/fail2ban.sqlite3` (the ban database the fail2ban daemon rewrites as it runs, so
+  its bytes differ between two containers that ran for different lengths; a leftover that deleted or
+  re-owned it would still show, and the rest of `/var/lib/fail2ban` is read in full), and what a
+  scenario lists under `names_only_trees` (micros1: `/var/lib/branchleft/backup-worker-exporter`,
+  whose metric files carry the time of their run).
+- Directories only: `/var/log` (log files are written by time; a role's log directory, with its
+  mode and owner, is compared).
+
+Per-container throwaways in what remains are removed by `DEFAULT_EXCLUDES` plus the scenario's
+`excludes`. A rule is an exact path or one path segment with a wildcard: `*` stays inside one
+segment (`file:/etc/*-` does not hide `/etc/sudoers.d/x-`) and `**` crosses directories only where
+a scenario writes it. `test_host_roundtrip` holds a list of paths a role could plausibly write
+(sudoers and cron drop-ins, apt sources and keyrings, root's and a user's `.ssh`, systemd units,
+`/usr/local`, `/opt/branchleft`, the role data directories, the CA directory, `/srv`, and the
+names Docker writes) and requires that no default rule and no excluded tree hides one of them;
+widening any rule or tree over any of the listed roots turns it red. The list is a sample of
+places, not every path a role will ever write, so a new place is covered by being outside every
+excluded tree, not by being on the list.
+
+What a container cannot prove, printed with every result: firewall rules as the host's kernel
+holds them (the container only has its own network namespace), kernel settings, mounts and disks,
+the Docker daemon with its images and compose stacks, the content of data in databases and volumes,
+and a package install against a mirror that has changed since.
+
+Runs with this version, each a playbook applied in containers on an arm64 Mac (the playbook of
+`micros1`, which has no delivered host), one at a time, with `ansible-core` 2.21 and the pinned
+image. The pair `2fee7ad1` -> `969a0d53` (the newer commit changes `pull_trigger`):
+
+| Run                                       | Older -> newer                                    | Result                   | Differences                                                                                                                                                | Wall time |
+| ----------------------------------------- | ------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| the real pair                             | `2fee7ad1` -> `969a0d53`                          | `clean`, 4 of 4 captures | none                                                                                                                                                       | 423 s     |
+| a drop-in planted by a local commit       | `2fee7ad1` -> a never-pushed commit on `969a0d53` | `leftover`               | `left behind: file:/etc/systemd/system/node_exporter.service.d` (a directory) and `file:/etc/systemd/system/node_exporter.service.d/10-planted.conf`       | 510 s     |
+| a new unit, enabled, planted the same way | `2fee7ad1` -> a never-pushed commit on `969a0d53` | `leftover`               | `left behind: unit:planted-leftover.service` (`enabled-state=enabled`), its file under `/etc/systemd/system`, and its link under `multi-user.target.wants` | 519 s     |
+
+The planted commits add two tasks to the `node_exporter` role (a drop-in file in a new directory;
+a unit file and its enable) and were never pushed, so those two pairs cannot be re-run from the
+repository; the real pair can. The same pair read `leftover` before the capture was made equal:
+the one run at the earlier head named six differences, all noise (`fail2ban.sqlite3`, four
+first-boot units and `sshd-unix-local.socket`), and the three above have none of them.
+
+The planted unit is a unit the capture must not be blind to: no rule in the harness names a unit,
+so a unit left enabled is named. The only rules added for the noise are the one file under "Names,
+modes and owners but not content" above and the two equal-boot changes in the per-run paragraph.
+What is still not equal and is not hidden: nothing was seen in these runs, but a daemon whose
+state a role leaves different between two containers that ran for different lengths of time would
+still show, and so would a boot-time unit one side has run and the other has not.
+
+The runs recorded with the first version of the harness predate the whole-filesystem capture and
+the shared snapshot and are to be run again.
+
+### Which playbook first, and what blocks the others
+
+`micros1` is first, and it is a playbook with no delivered host behind it today (it is not an
+enrolled host; the other playbooks in the table below are read, not run): ten roles, none of them takes `host_inputs` (no private inputs to invent), none
+needs the Docker daemon (`storage_gateway` holds its unit off until the owner places its files),
+and its one firewall role loads its rule into the container's own namespace. Run, not read: it
+converges and a second apply changes at most one task. The table for the other nine is read from
+the playbooks and role tasks and has not been run.
+
+Every host also carries `ansible_runtime`, `pull_trigger`, `host_look`, `deploy_verifier` and
+`node_exporter`, which converge here (they download from the package mirrors, PyPI and GitHub
+releases), and `host_baseline`, which needs the Docker packages and unit stood in (see
+`micros1.prepare.yml`). Seven hosts also carry `egress_nat`, which sets `ip_forward` with sysctl
+and cannot run: it is a skipped, listed role.
+
+| Host  | Roles that would block it, and why                                                                                                                                                                                                                                                                                                    |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| dbt1  | `host_inputs` (a seeded root-only inputs file with the tenant entry key and an address: values to invent), `egress_nat`, `db_t1` (starts a database image through the deploy program: Docker daemon, data directory, DOCKER-USER rules), `db_t1_tenant_entry` (stand-in play of 149 lines for its own test)                           |
+| appt1 | `host_inputs`, `seed_host_inputs_tool`, `egress_nat`, `tenant_onboarding` (volume program drives Docker), `tenant_entry` (node runtime download, secrets program), `deploy_tooling` as class app (loads DOCKER-USER chains that Docker itself makes)                                                                                  |
+| edget | `host_inputs`, `egress_nat`, `ci_jump` (sshd and account arrangements; the role's own stand-in play is 283 lines), `edge_stack` (compose project and CrowdSec; may be held by the owner switch, which would let it run), `tenant_scrape_tunnel`, `deploy_tooling` class app                                                           |
+| app1  | `host_inputs` (needs at least one deploy slot and SMTP values), `breakglass_grant_host` (pulls an image by digest: Docker daemon), `website_app1` and `publicpress_website_app1` (compose files; with no image they deploy nothing, so likely run), `deploy_tooling` class app, `tenant_onboarding`, `promote_host`, `export_bundler` |
+| mx1   | `host_inputs` (optional there), `mx1_stack` (apt resolver and unbound on port 53, resolvconf mask, Stalwart compose project: Docker daemon, DNS), `mail_reconcilers` (mints mailbox credentials against a running Stalwart). An agent never touches mx1                                                                               |
+| db1   | `host_inputs`, `egress_nat`, `db1_stack` (MySQL packages from a vendor repository, data directory, compose project), `db1_grants` (needs a running MySQL), `deploy_tooling` class app                                                                                                                                                 |
+| demo1 | `host_inputs`, `demo1_build` (compose, router and broker accounts, uid register), `demo1_egress_spool` (DOCKER-USER rules, image carried by file), `broker_deploy`, `spool_path_account`, `node_exporter_public` (client-certificate web config)                                                                                      |
+| edge1 | twenty roles: `edge_firewall` (nftables, sysctl, masks `nftables.service`), `egress_nat`, `edge_stack`, `monitoring_stack` and `sweego_receiver` (compose, DOCKER-USER), `ci_jump`, `ntfy_pager`, `host_inputs` and more                                                                                                              |
+| ops1  | twenty-seven roles: compose stacks (`control_plane`, `nextcloud_stack`, `status_page`), databases that must be running (`control_plane_db`, `backup_worker`, `backup_restore`), `spool_paths` (a dummy network interface), `host_inputs`, `egress_nat`                                                                                |

@@ -1,0 +1,1035 @@
+# ruff: noqa: TRY003, DOC501
+"""Container round trip of a host playbook: is a commit pair returnable?
+
+Builds a container from the role tests' pinned Debian 13 systemd image, applies the host's whole
+playbook at the older commit, at the newer, and at the older again, and compares the container
+with a second one that started from the same prepared snapshot and only ever had the older commit.
+Prints `clean` only when four complete captures were compared, else each difference by name or
+`not proven: <reason>`, and lists what the container cannot prove. Containers on this machine
+only, one at a time. The rules, the scenario files and the limits are in ansible/tools/README.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+from typing import Final
+
+import host_roundtrip_probe as scope
+from ruamel.yaml import YAML
+
+TOOLS_DIR: Final = Path(__file__).resolve().parent
+ANSIBLE_DIR: Final = TOOLS_DIR.parent
+REPO_ROOT: Final = ANSIBLE_DIR.parent
+SCENARIO_DIR: Final = TOOLS_DIR / "host_roundtrip_scenarios"
+PROBE: Final = TOOLS_DIR / "host_roundtrip_probe.py"
+IMAGE_SOURCE: Final = "roles/host_baseline/molecule/default/molecule.yml"
+IMAGE_PATTERN: Final = re.compile(r"^[a-z0-9./_-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}\Z")
+CAPABILITY: Final = re.compile(r"[A-Z][A-Z_]+\Z")
+HOST_NAME: Final = re.compile(r"[a-z][a-z0-9]*\Z")
+COMMIT_NAME: Final = re.compile(r"[0-9a-f]{7,40}\Z")
+LABEL: Final = "branchleft.host-roundtrip"
+# The network the containers sit on: the estate's private prefix, so a role that binds it
+# finds an address there, and one fixed address so both containers hold the same one.
+NETWORK_SUBNET: Final = "10.20.1.0/24"
+CONTAINER_ADDRESS: Final = "10.20.1.10"
+INVENTORY_CONNECTION: Final = "community.docker.docker"
+READY_SECONDS: Final = 120
+# What `systemctl is-system-running --wait` prints once boot is over.
+SETTLED_STATES: Final = ("running", "degraded")
+APPLY_SECONDS: Final = 1800
+PROBE_SECONDS: Final = 900
+RECAP: Final = re.compile(
+    r"^\S+\s*:\s+ok=(\d+)\s+changed=(\d+)\s+unreachable=(\d+)\s+failed=(\d+)", re.MULTILINE
+)
+CHANGED_LINE: Final = re.compile(r"^changed: \[")
+TASK_LINE: Final = re.compile(r"^(?:TASK|RUNNING HANDLER) \[(.*?)\]")
+
+# Exit codes: 0 clean, 1 a leftover, 2 refused before anything ran, 3 not proven (anything that
+# stopped the run, or a capture that could not be complete, or a release the run cannot vouch for).
+EXIT_CLEAN: Final = 0
+EXIT_LEFTOVER: Final = 1
+EXIT_REFUSED: Final = 2
+EXIT_NOT_PROVEN: Final = 3
+# What a result describes: a playbook applied in a container, not a machine. The playbook's host
+# name may have no delivered host behind it, so the printed header and result.json say so.
+SUBJECT: Final = "playbook-in-container"
+SUBJECT_LABEL: Final = "playbook"
+CLEAN: Final = "clean"
+CLEAN_NOTHING_CHANGED: Final = "clean (newer release changed nothing on this host)"
+LEFTOVER: Final = "leftover"
+NOT_PROVEN: Final = "not proven"
+# `clean` is printed only when this many complete captures were compared: the older and the newer
+# and the older again of the container that was returned, and the control.
+CAPTURES_REQUIRED: Final = 4
+# What every captured host holds at least: a capture without these is partial, never clean.
+MIN_ENTRIES: Final = {"file": 1000, "unit": 20, "package": 50, "user": 5, "group": 5}
+ANCHORS: Final = ("user:root", "group:root", "file:/etc/passwd", "file:/usr/lib/systemd/systemd")
+RULE_KINDS: Final = ("file:/", "unit:", "package:", "user:", "group:")
+
+# What no container can prove, printed with every result.
+CANNOT_PROVE: Final = (
+    "firewall rules (no network admin in the container; a stand-in or a skip, never the kernel)",
+    "kernel settings (sysctl)",
+    "mounts and disks (the container's own mounts)",
+    "the Docker daemon, images, running containers and compose stacks",
+    "data in volumes and databases (only names, modes and owners where a tree is listed so)",
+    "package installation against a changed mirror (the mirror is today's)",
+)
+# Per-container throwaway state, never role state: a state-name pattern and the reason it is
+# excluded. `*` does not cross `/`; `**` does and is written out. Each rule is an exact path or
+# one path segment with a wildcard. What differs from host to host (the names Docker writes per
+# container, a resolver a role manages) belongs in the host's scenario, not here.
+DEFAULT_EXCLUDES: Final = (
+    ("file:/etc/machine-id", "machine id, made per container"),
+    ("file:/etc/mtab", "link into /proc"),
+    (
+        "file:/etc/ssh/ssh_host_*",
+        "host keys, made per container; one segment, so no directory below",
+    ),
+    ("file:/etc/ld.so.cache", "rebuilt by ldconfig"),
+    ("file:/etc/.pwd.lock", "lock file"),
+    ("file:/etc/passwd-", "backup the account tools write"),
+    ("file:/etc/group-", "backup the account tools write"),
+    ("file:/etc/shadow-", "backup the account tools write"),
+    ("file:/etc/gshadow-", "backup the account tools write"),
+    ("file:/etc/subuid-", "backup the account tools write"),
+    ("file:/etc/subgid-", "backup the account tools write"),
+)
+
+State = dict[str, str]
+
+
+class RoundTripError(Exception):
+    """The round trip could not run; the message says why."""
+
+
+class CaptureError(RoundTripError):
+    """A capture is missing, partial or unreadable: nothing is proven from it."""
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """What one host needs to converge in a container, every item with its reason."""
+
+    host: str
+    skip_roles: Mapping[str, str]
+    capabilities: Mapping[str, str]
+    prepare: Path | None
+    extra_vars: Mapping[str, str]
+    excludes: tuple[tuple[str, str], ...]
+    excluded_trees: tuple[tuple[str, str], ...] = ()
+    names_only_trees: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass
+class Apply:
+    """One playbook run in the container."""
+
+    step: str
+    seconds: float
+    returncode: int
+    ok: int = 0
+    changed: int = 0
+    failed: int = 0
+    changed_tasks: list[str] = field(default_factory=list)
+    tail: str = ""
+    recap: bool = True
+
+
+@dataclass(frozen=True)
+class Difference:
+    """One name on which the returned container and the control disagree."""
+
+    name: str
+    returned: str | None
+    control: str | None
+
+    def line(self) -> str:
+        """Render for the result."""
+        if self.control is None:
+            return f"left behind: {self.name} = {self.returned}"
+        if self.returned is None:
+            return f"missing after return: {self.name} (control has {self.control})"
+        return f"differs: {self.name}: returned {self.returned} / control {self.control}"
+
+
+def mapping(node: object, what: str) -> Mapping[str, object]:
+    """Return node as a string-keyed mapping or refuse."""
+    if not isinstance(node, Mapping) or not all(isinstance(k, str) for k in node):
+        raise RoundTripError(f"{what}: not a mapping")
+    return node
+
+
+def reasons(node: object, what: str) -> dict[str, str]:
+    """Return a mapping of name to reason, each a non-empty string."""
+    found: dict[str, str] = {}
+    for name, why in mapping(node if node is not None else {}, what).items():
+        if not isinstance(why, str) or not why.strip():
+            raise RoundTripError(f"{what}: {name} has no reason")
+        found[name] = why
+    return found
+
+
+def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
+    """Read the scenario file of a host; a host without one is refused."""
+    if HOST_NAME.fullmatch(host) is None:
+        raise RoundTripError(f"{host!r} is not a host name")
+    path = directory / f"{host}.yml"
+    if not path.is_file():
+        raise RoundTripError(f"no scenario for {host}: {path.name} is not in {directory.name}")
+    doc = mapping(YAML(typ="safe").load(path.read_text(encoding="utf-8")), path.name)
+    allowed = {
+        "host",
+        "skip_roles",
+        "capabilities",
+        "extra_vars",
+        "excludes",
+        "excluded_trees",
+        "names_only_trees",
+    }
+    unknown = set(doc) - allowed
+    if unknown or doc.get("host") != host:
+        raise RoundTripError(f"{path.name}: unknown key or wrong host: {sorted(unknown)}")
+    variables = mapping(doc.get("extra_vars") or {}, "extra_vars")
+    excludes = reasons(doc.get("excludes"), "excludes")
+    for pattern in excludes:
+        if not pattern.startswith(RULE_KINDS):
+            raise RoundTripError(f"excludes: {pattern!r} names no kind of state it applies to")
+    excluded_trees = reasons(doc.get("excluded_trees"), "excluded_trees")
+    names_only_trees = reasons(doc.get("names_only_trees"), "names_only_trees")
+    for tree in (*excluded_trees, *names_only_trees):
+        if not scope.valid_tree(tree):
+            raise RoundTripError(f"{tree!r} is not an absolute normalised tree path")
+    prepare = directory / f"{host}.prepare.yml"
+    return Scenario(
+        host=host,
+        skip_roles=reasons(doc.get("skip_roles"), "skip_roles"),
+        capabilities=reasons(doc.get("capabilities"), "capabilities"),
+        prepare=prepare if prepare.is_file() else None,
+        extra_vars={k: str(v) for k, v in variables.items()},
+        excludes=tuple(excludes.items()),
+        excluded_trees=tuple(excluded_trees.items()),
+        names_only_trees=tuple(names_only_trees.items()),
+    )
+
+
+def role_entries(play: Mapping[str, object]) -> list[object]:
+    """Return the roles list of a one-play host playbook."""
+    roles = play.get("roles")
+    if not isinstance(roles, list):
+        raise RoundTripError("the playbook has no roles list")
+    return list(roles)
+
+
+def entry_name(entry: object) -> str:
+    """Return the role directory name of one roles entry."""
+    value = entry.get("role") if isinstance(entry, Mapping) else entry
+    if not isinstance(value, str):
+        raise RoundTripError("a roles entry names no role")
+    return value.rsplit("/", maxsplit=1)[-1]
+
+
+def load_playbook(path: Path) -> list[Mapping[str, object]]:
+    """Read a host playbook as its list of plays."""
+    loaded = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, list) or len(loaded) != 1:
+        raise RoundTripError(f"{path.name}: a host playbook is exactly one play")
+    return [mapping(loaded[0], path.name)]
+
+
+def host_roles(playbook: Path) -> list[str]:
+    """Return the roles of a host playbook, in order."""
+    return [entry_name(e) for e in role_entries(load_playbook(playbook)[0])]
+
+
+def derive_playbook(source: Path, dest: Path, skip: Collection[str]) -> list[str]:
+    """Write the playbook without the skipped roles beside the original; return the kept roles."""
+    yaml = YAML()
+    yaml.width = 4096
+    play = yaml.load(source.read_text(encoding="utf-8"))
+    names = [entry_name(e) for e in role_entries(play[0])]
+    absent = sorted(set(skip) - set(names))
+    if absent:
+        raise RoundTripError(f"{source.name} has no role {absent} to skip")
+    play[0]["roles"] = [e for e, n in zip(play[0]["roles"], names, strict=True) if n not in skip]
+    with dest.open("w", encoding="utf-8") as handle:
+        yaml.dump(play, handle)
+    return [n for n in names if n not in skip]
+
+
+def pinned_image(repo_ansible: Path = ANSIBLE_DIR) -> str:
+    """Return the image the role tests run on, read from one role's scenario."""
+    doc = mapping(
+        YAML(typ="safe").load((repo_ansible / IMAGE_SOURCE).read_text(encoding="utf-8")),
+        IMAGE_SOURCE,
+    )
+    platforms = doc.get("platforms")
+    image = platforms[0].get("image") if isinstance(platforms, list) and platforms else None
+    if not isinstance(image, str) or IMAGE_PATTERN.fullmatch(image) is None:
+        raise RoundTripError(f"{IMAGE_SOURCE}: no image pinned by digest")
+    return image
+
+
+@cache
+def pattern_regex(pattern: str) -> re.Pattern[str]:
+    """Compile a state-name pattern: `*` stays inside one path segment, `**` crosses them."""
+    out: list[str] = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**", index):
+            out.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            out.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            out.append("[^/]")
+            index += 1
+        else:
+            out.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("".join(out))
+
+
+def keep(name: str, excludes: Sequence[tuple[str, str]]) -> bool:
+    """Return True when a state name is role state, False when a rule excludes it."""
+    return not any(pattern_regex(pattern).fullmatch(name) for pattern, _ in excludes)
+
+
+def compare(
+    returned: State, control: State, excludes: Sequence[tuple[str, str]]
+) -> list[Difference]:
+    """Return one Difference per name that is on one side only or differs, in name order."""
+    found: list[Difference] = []
+    for name in sorted(set(returned) | set(control)):
+        if not keep(name, excludes):
+            continue
+        if returned.get(name) != control.get(name):
+            found.append(Difference(name, returned.get(name), control.get(name)))
+    return found
+
+
+def parse_apply(step: str, output: str, returncode: int, seconds: float) -> Apply:
+    """Read the recap, the changed task names and the tail out of one run's output."""
+    recaps = RECAP.findall(output)
+    ok, changed, _, failed = (int(x) for x in recaps[-1]) if recaps else (0, 0, 0, 0)
+    task = ""
+    names: list[str] = []
+    for line in output.splitlines():
+        found = TASK_LINE.match(line)
+        if found:
+            task = found.group(1)
+        elif CHANGED_LINE.match(line):
+            names.append(task)
+    return Apply(
+        step,
+        seconds,
+        returncode,
+        ok,
+        changed,
+        failed,
+        names,
+        "\n".join(output.splitlines()[-25:]),
+        recap=bool(recaps),
+    )
+
+
+def sh(argv: Sequence[str], cwd: Path, env: Mapping[str, str], limit: int = 600) -> tuple[int, str]:
+    """Run a command to completion; return its status and combined output."""
+    try:
+        done = subprocess.run(  # noqa: S603 - argv is built here from constants and checked values
+            list(argv),
+            cwd=cwd,
+            env=dict(env),
+            capture_output=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=limit,
+        )
+    except subprocess.TimeoutExpired as error:
+        return 124, f"timed out after {limit}s: {argv[0]} {error}"
+    return done.returncode, done.stdout.decode("utf-8", "replace") + done.stderr.decode(
+        "utf-8", "replace"
+    )
+
+
+class Engine:
+    """The few docker commands the round trip needs, against the local engine only."""
+
+    def __init__(
+        self, env: Mapping[str, str], image: str, run_id: str, capabilities: Sequence[str] = ()
+    ) -> None:
+        self.env = env
+        self.capabilities = [f"--cap-add={c}" for c in capabilities if CAPABILITY.fullmatch(c)]
+        self.image = image
+        self.run_id = run_id
+        self.network = f"hostrt-{run_id}"
+
+    def docker(self, *argv: str, limit: int = 120) -> tuple[int, str]:
+        """Run one docker command."""
+        return sh(["docker", *argv], Path.cwd(), self.env, limit)
+
+    def refuse_if_busy(self) -> None:
+        """Refuse when another round trip's container exists: one container at a time."""
+        code, out = self.docker("ps", "-aq", "--filter", f"label={LABEL}")
+        if code != 0 or out.strip():
+            raise RoundTripError(
+                f"a round-trip container exists or docker is not answering: {out.strip()[:200]}"
+            )
+
+    def create_network(self) -> None:
+        """Make the one network both containers use."""
+        code, out = self.docker(
+            "network",
+            "create",
+            "--subnet",
+            NETWORK_SUBNET,
+            "--label",
+            f"{LABEL}={self.run_id}",
+            self.network,
+        )
+        if code != 0:
+            raise RoundTripError(f"network create failed: {out.strip()[:300]}")
+
+    def start(self, name: str, image: str | None = None) -> None:
+        """Start a systemd container as the role tests do: no privilege, host cgroup namespace.
+
+        `image` is a snapshot of an earlier container; by default it is the pinned image.
+        """
+        code, out = self.docker(
+            "run",
+            "-d",
+            "--name",
+            name,
+            "--label",
+            f"{LABEL}={self.run_id}",
+            "--network",
+            self.network,
+            "--ip",
+            CONTAINER_ADDRESS,
+            "--cgroupns=host",
+            "-v",
+            "/sys/fs/cgroup:/sys/fs/cgroup:rw",
+            "--tmpfs",
+            "/run",
+            "--tmpfs",
+            "/run/lock",
+            *self.capabilities,
+            image or self.image,
+            "/lib/systemd/systemd",
+        )
+        if code != 0:
+            raise RoundTripError(f"container start failed: {out.strip()[:300]}")
+        self.settle(name)
+
+    def pending_jobs(self, name: str) -> bool:
+        """Return True while systemd in the container has a queued job, or cannot be asked."""
+        code, out = self.docker("exec", name, "systemctl", "list-jobs", "--no-pager", "--no-legend")
+        return code != 0 or any(
+            line.split()[0].isdigit() for line in out.splitlines() if line.strip()
+        )
+
+    def settle(self, name: str) -> None:
+        """Wait until systemd has finished booting and has no job queued, or refuse.
+
+        Both sides are captured only after this, so a boot-time unit that has not run yet, or a
+        job an apply queued, cannot make two equal containers differ.
+        """
+        deadline = time.monotonic() + READY_SECONDS
+        while time.monotonic() < deadline:
+            _, out = self.docker(
+                "exec", name, "systemctl", "is-system-running", "--wait", limit=READY_SECONDS
+            )
+            lines = out.strip().splitlines()
+            if lines and lines[-1] in SETTLED_STATES and not self.pending_jobs(name):
+                return
+            time.sleep(2)
+        raise RoundTripError(f"systemd in {name} had not settled in {READY_SECONDS}s")
+
+    def remove(self, name: str) -> None:
+        """Remove a container and its volumes; absent is fine."""
+        self.docker("rm", "-f", "-v", name)
+
+    def commit(self, name: str, tag: str) -> None:
+        """Snapshot a container as an image, so the control can start from the same state."""
+        code, out = self.docker("commit", "--change", f"LABEL {LABEL}={self.run_id}", name, tag)
+        if code != 0:
+            raise RoundTripError(f"snapshot of {name} failed: {out.strip()[:300]}")
+
+    def remove_image(self, tag: str) -> None:
+        """Remove a snapshot image; absent is fine."""
+        self.docker("rmi", "-f", tag)
+
+    def remove_network(self) -> None:
+        """Remove the run's network."""
+        self.docker("network", "rm", self.network)
+
+    def probe(self, name: str, policy: Mapping[str, Sequence[str]]) -> State:
+        """Run the probe inside the container and return its state, or raise CaptureError."""
+        try:
+            with PROBE.open("rb") as handle:
+                done = subprocess.run(  # noqa: S603
+                    ["docker", "exec", "-i", name, "python3", "-", json.dumps(dict(policy))],  # noqa: S607
+                    env=dict(self.env),
+                    stdin=handle,
+                    capture_output=True,
+                    check=False,
+                    timeout=PROBE_SECONDS,
+                )
+        except subprocess.TimeoutExpired as error:
+            raise CaptureError(f"the probe in {name} timed out after {PROBE_SECONDS}s") from error
+        except OSError as error:
+            raise CaptureError(f"the probe could not run in {name}: {error}") from error
+        if done.returncode != 0:
+            tail = done.stderr.decode("utf-8", "replace")[-500:].strip()
+            raise CaptureError(f"the probe in {name} exited {done.returncode}: {tail}")
+        try:
+            loaded = json.loads(done.stdout)
+        except ValueError as error:
+            raise CaptureError(f"the probe in {name} printed unparsable output: {error}") from error
+        if not isinstance(loaded, dict) or not all(isinstance(v, str) for v in loaded.values()):
+            raise CaptureError(f"the probe in {name} printed something that is not a state")
+        return {str(k): str(v) for k, v in loaded.items()}
+
+
+def check_complete(state: State) -> State:
+    """Return the state if it can be a whole host's, else refuse: an empty or partial capture
+    compares as equal to another one and would read as clean."""
+    if not state:
+        raise CaptureError("the capture is empty")
+    counts = Counter(name.split(":", maxsplit=1)[0] for name in state)
+    short = [
+        f"{kind} {counts[kind]} < {least}"
+        for kind, least in MIN_ENTRIES.items()
+        if counts[kind] < least
+    ]
+    if short:
+        raise CaptureError(f"the capture is partial ({'; '.join(short)})")
+    absent = [anchor for anchor in ANCHORS if anchor not in state]
+    if absent:
+        raise CaptureError(f"the capture lacks what every host has: {', '.join(absent)}")
+    return state
+
+
+def probe_policy(scenario: Scenario) -> dict[str, list[str]]:
+    """The trees the scenario adds to the probe's own lists."""
+    return {
+        "excluded_trees": [path for path, _ in scenario.excluded_trees],
+        "names_only_trees": [path for path, _ in scenario.names_only_trees],
+    }
+
+
+def scope_report(scenario: Scenario) -> list[tuple[str, str, str]]:
+    """Every tree the capture leaves out or reads in part, as (treatment, what, reason)."""
+    lines = [("excluded tree", path, why) for path, why in scope.EXCLUDED_TREES]
+    lines += [("excluded tree", path, why) for path, why in scenario.excluded_trees]
+    lines += [("names, modes and owners only", p, why) for p, why in scope.NAMES_ONLY_TREES]
+    lines += [("names, modes and owners only", p, why) for p, why in scenario.names_only_trees]
+    lines += [("directories only", path, why) for path, why in scope.DIRS_ONLY_TREES]
+    lines += [("nothing under a directory named", n, why) for n, why in scope.EXCLUDED_DIR_NAMES]
+    return lines
+
+
+def capture(engine: Engine, container: str, scenario: Scenario) -> State:
+    """Capture the container's state, or raise. The one function the host record program replaces.
+
+    What it returns has been checked complete; `scope_report` names what it leaves out. The
+    container has finished booting and has no job queued before anything is read.
+    """
+    engine.settle(container)
+    return check_complete(engine.probe(container, probe_policy(scenario)))
+
+
+@dataclass
+class Tree:
+    """A detached checkout of the repository at one commit."""
+
+    commit: str
+    path: Path
+
+    @property
+    def ansible(self) -> Path:
+        """The ansible directory of this checkout."""
+        return self.path / "ansible"
+
+
+def add_tree(repo: Path, commit: str, where: Path, env: Mapping[str, str]) -> Tree:
+    """Check the commit out as a detached worktree."""
+    code, out = sh(
+        ["git", "-C", str(repo), "worktree", "add", "--detach", str(where), commit], repo, env
+    )
+    if code != 0:
+        raise RoundTripError(f"cannot check out {commit}: {out.strip()[:300]}")
+    return Tree(commit, where)
+
+
+def drop_tree(repo: Path, tree: Tree, env: Mapping[str, str]) -> None:
+    """Remove the worktree; ignore a failure to."""
+    sh(["git", "-C", str(repo), "worktree", "remove", "--force", str(tree.path)], repo, env)
+
+
+def link_roles(tree: Tree, work: Path) -> Path:
+    """Make the namespaced role names the role tests' plays use, as Molecule does."""
+    directory = work / f"roles-{tree.commit[:12]}"
+    if not directory.exists():
+        directory.mkdir()
+        for role in sorted((tree.ansible / "roles").iterdir()):
+            (directory / f"branchleft.{role.name}").symlink_to(role)
+    return directory
+
+
+def ansible_env(base: Mapping[str, str], work: Path, tools: Path) -> dict[str, str]:
+    """The controller environment: caches in the run's own directory, no colour."""
+    env = dict(base)
+    env["PATH"] = f"{tools}{os.pathsep}{base.get('PATH', '')}"
+    env["ANSIBLE_HOME"] = str(work / "ansible-home")
+    env["ANSIBLE_COLLECTIONS_PATH"] = str(work / "collections")
+    env["ANSIBLE_NOCOLOR"] = "1"
+    env["ANSIBLE_HOST_KEY_CHECKING"] = "False"
+    env["NO_COLOR"] = "1"
+    env["ANSIBLE_DEPRECATION_WARNINGS"] = "False"
+    env["PY_COLORS"] = "0"
+    return env
+
+
+def write_inventory(path: Path, host: str, container: str) -> None:
+    """Write the one-host inventory: the logical host name, reached through the container."""
+    path.write_text(
+        json.dumps(
+            {
+                "all": {
+                    "hosts": {
+                        host: {
+                            "ansible_connection": INVENTORY_CONNECTION,
+                            "ansible_host": container,
+                            "ansible_python_interpreter": "/usr/bin/python3",
+                        }
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+@dataclass
+class Result:
+    """Everything the round trip learned."""
+
+    host: str
+    older: str
+    newer: str
+    roles_applied: list[str] = field(default_factory=list)
+    roles_skipped: dict[str, str] = field(default_factory=dict)
+    stand_in_play: str = ""
+    applies: list[Apply] = field(default_factory=list)
+    newer_changed_tasks: list[str] = field(default_factory=list)
+    newer_changed_state: int = 0
+    differences: list[Difference] = field(default_factory=list)
+    captures_compared: int = 0
+    scope: list[tuple[str, str, str]] = field(default_factory=list)
+    exclusion_rules: list[tuple[str, str]] = field(default_factory=list)
+    not_proven: str = ""
+    seconds: float = 0.0
+
+    @property
+    def reason(self) -> str:
+        """Why nothing is proven, or an empty string when something is."""
+        if self.not_proven:
+            return self.not_proven
+        if self.captures_compared != CAPTURES_REQUIRED:
+            return (
+                f"{self.captures_compared} of {CAPTURES_REQUIRED} complete captures were compared"
+            )
+        return ""
+
+    @property
+    def verdict(self) -> str:
+        """The result: a clean one (two kinds), `leftover` or `not proven`."""
+        if self.reason:
+            return NOT_PROVEN
+        if self.differences:
+            return LEFTOVER
+        if not self.newer_changed_tasks and self.newer_changed_state == 0:
+            return CLEAN_NOTHING_CHANGED
+        return CLEAN
+
+    @property
+    def exit_code(self) -> int:
+        """The process exit code of the verdict."""
+        return {
+            CLEAN: EXIT_CLEAN,
+            CLEAN_NOTHING_CHANGED: EXIT_CLEAN,
+            LEFTOVER: EXIT_LEFTOVER,
+        }.get(self.verdict, EXIT_NOT_PROVEN)
+
+
+def roles_changed(
+    where: Path, older: str, newer: str, roles: Collection[str], env: Mapping[str, str]
+) -> list[str]:
+    """Return the roles, of those named, whose directory differs between two commits.
+
+    A role the run skips is applied on neither side, so a change to it cannot show; refuse to
+    call the pair proven when the pair changes one. A git failure is an error, never "no change".
+    """
+    changed: list[str] = []
+    for role in sorted(roles):
+        code, out = sh(
+            [
+                "git",
+                "-C",
+                str(where),
+                "diff",
+                "--name-only",
+                older,
+                newer,
+                "--",
+                f"ansible/roles/{role}",
+            ],
+            where,
+            env,
+        )
+        if code != 0:
+            raise RoundTripError(f"cannot compare {role} between the commits: {out.strip()[:200]}")
+        if out.strip():
+            changed.append(role)
+    return changed
+
+
+class Runner:
+    """Drives the containers for one host and one commit pair."""
+
+    def __init__(
+        self,
+        engine: Engine,
+        scenario: Scenario,
+        older: Tree,
+        newer: Tree,
+        work: Path,
+        env: Mapping[str, str],
+    ) -> None:
+        self.engine, self.scenario, self.older, self.newer = engine, scenario, older, newer
+        self.work, self.env = work, env
+        self.inventory = work / "inventory.json"
+        self.extra = work / "extra-vars.json"
+        self.extra.write_text(json.dumps(dict(scenario.extra_vars)), encoding="utf-8")
+        self.result = Result(scenario.host, older.commit, newer.commit)
+        self.logs = 0
+
+    def playbook(self, tree: Tree) -> Path:
+        """Derive the host playbook at a commit, without the skipped roles."""
+        source = tree.ansible / "playbooks" / f"{self.scenario.host}.yml"
+        dest = source.with_name(f"{self.scenario.host}.roundtrip.yml")
+        kept = derive_playbook(source, dest, set(self.scenario.skip_roles))
+        if tree is self.older:
+            self.result.roles_applied = kept
+        return dest
+
+    def skipped_role_changes(self) -> list[str]:
+        """The skipped roles that the commit range changes."""
+        return roles_changed(
+            self.newer.path,
+            self.older.commit,
+            self.newer.commit,
+            self.scenario.skip_roles,
+            self.env,
+        )
+
+    def play(self, step: str, tree: Tree, playbook: Path) -> Apply:
+        """Run one playbook in the container and keep its log."""
+        started = time.monotonic()
+        argv = [
+            "ansible-playbook",
+            "-i",
+            str(self.inventory),
+            "-e",
+            f"@{self.extra}",
+            str(playbook),
+        ]
+        env = dict(self.env)
+        env["ANSIBLE_ROLES_PATH"] = str(link_roles(tree, self.work))
+        code, out = sh(argv, tree.ansible, env, APPLY_SECONDS)
+        done = parse_apply(step, out, code, time.monotonic() - started)
+        self.logs += 1
+        log = self.work / f"{self.logs:02d}-{step.replace(' ', '-')}.log"
+        log.write_text(out, encoding="utf-8")
+        return done
+
+    def prepare(self) -> None:
+        """Run the scenario's stand-in play once, before the first apply."""
+        if self.scenario.prepare is None:
+            return
+        done = self.play("prepare", self.older, self.scenario.prepare)
+        if done.returncode != 0:
+            raise RoundTripError(f"the stand-in play failed:\n{done.tail}")
+        self.result.stand_in_play = self.scenario.prepare.name
+
+    def apply(self, step: str, tree: Tree) -> None:
+        """Apply the whole playbook at a commit; a failure, or a run with no recap, ends the run."""
+        done = self.play(step, tree, self.playbook(tree))
+        self.result.applies.append(done)
+        if done.returncode != 0:
+            raise RoundTripError(f"{step} failed (rc={done.returncode}):\n{done.tail}")
+        if not done.recap:
+            raise RoundTripError(f"{step} printed no play recap, so what it changed is unknown")
+
+    def prepared(self, name: str, snapshot: str) -> None:
+        """Make the prepared state once: boot the pinned image, run the stand-in play, snapshot.
+
+        This container only prepares. Neither side of the comparison is it, because a container
+        booted from the raw image runs systemd's first-boot units (they run when `/etc` or `/usr`
+        is newer than their stamp) and a container booted from a snapshot does not, which would
+        show as a difference between two equal hosts.
+        """
+        self.engine.start(name)
+        write_inventory(self.inventory, self.scenario.host, name)
+        try:
+            self.prepare()
+            self.engine.commit(name, snapshot)
+        finally:
+            self.engine.remove(name)
+
+    def container(self, name: str, steps: Sequence[tuple[str, Tree]], image: str) -> list[State]:
+        """Start a container from the prepared snapshot, apply each step, capture after each,
+        remove it. Both sides start this way, so both go through the same boot."""
+        self.engine.start(name, image)
+        write_inventory(self.inventory, self.scenario.host, name)
+        states: list[State] = []
+        try:
+            for step, tree in steps:
+                self.apply(step, tree)
+                states.append(capture(self.engine, name, self.scenario))
+                self.result.captures_compared += 1
+        finally:
+            self.engine.remove(name)
+        return states
+
+    def run(self) -> Result:
+        """The round trip: older, newer, older again; then the control with only the older."""
+        started = time.monotonic()
+        name = f"hostrt-{self.engine.run_id}"
+        snapshot = f"{name}-prepared"
+        rules = self.scenario.excludes + DEFAULT_EXCLUDES
+        try:
+            self.result.roles_skipped = dict(self.scenario.skip_roles)
+            self.result.scope = scope_report(self.scenario)
+            self.result.exclusion_rules = list(rules)
+            self.playbook(self.older)
+            changed = self.skipped_role_changes()
+            if changed:
+                self.result.not_proven = f"release changes skipped role {', '.join(changed)}"
+                return self.finish(started)
+            self.engine.create_network()
+            self.prepared(name, snapshot)
+            first, second, third = self.container(
+                name,
+                [("older", self.older), ("newer", self.newer), ("older again", self.older)],
+                snapshot,
+            )
+            self.result.newer_changed_state = len(compare(second, first, rules))
+            self.result.newer_changed_tasks = [
+                task
+                for apply in self.result.applies
+                if apply.step == "newer"
+                for task in apply.changed_tasks
+            ]
+            (control,) = self.container(name, [("control older", self.older)], snapshot)
+            self.result.differences = compare(third, control, rules)
+        except RoundTripError as error:
+            self.result.not_proven = str(error)
+        except Exception as error:  # noqa: BLE001 - whatever stopped the run, nothing is proven
+            self.result.not_proven = f"unexpected {type(error).__name__}: {error}"
+        return self.finish(started)
+
+    def finish(self, started: float) -> Result:
+        """Remove what the run made on the engine and stamp the time."""
+        self.engine.remove_image(f"hostrt-{self.engine.run_id}-prepared")
+        self.engine.remove_network()
+        self.result.seconds = time.monotonic() - started
+        return self.result
+
+
+def render(result: Result) -> str:
+    """The printed result: verdict, differences by name, what was exercised, and the limits."""
+    lines = [
+        f"{SUBJECT_LABEL} {result.host} (container): "
+        f"{result.older[:8]} -> {result.newer[:8]} -> {result.older[:8]}"
+    ]
+    lines.append(f"result: {result.verdict}")
+    if result.reason:
+        lines.append(f"not proven: {result.reason}")
+    lines += [d.line() for d in result.differences]
+    for apply in result.applies:
+        lines.append(
+            f"apply {apply.step}: {apply.seconds:.0f}s ok={apply.ok} "
+            f"changed={apply.changed} failed={apply.failed}"
+        )
+    lines.append(f"captures compared: {result.captures_compared} of {CAPTURES_REQUIRED}")
+    lines.append(f"state names the newer release changed: {result.newer_changed_state}")
+    lines.append(f"tasks the newer release changed: {len(result.newer_changed_tasks)}")
+    lines += [f"  changed by the newer release: {task}" for task in result.newer_changed_tasks]
+    lines.append(f"roles applied: {', '.join(result.roles_applied)}")
+    lines.append(f"roles skipped: {', '.join(result.roles_skipped) or 'none'}")
+    lines += [
+        f"not proven (skipped role) {role}: {why}" for role, why in result.roles_skipped.items()
+    ]
+    if result.stand_in_play:
+        lines.append(f"stand-in play (not proven, see the file): {result.stand_in_play}")
+    lines += [f"capture leaves out, {kind} {what}: {why}" for kind, what, why in result.scope]
+    lines += [f"state excluded by rule {pattern}: {why}" for pattern, why in result.exclusion_rules]
+    lines += [f"not proven (container cannot): {item}" for item in CANNOT_PROVE]
+    lines.append(f"total: {result.seconds:.0f}s")
+    return "\n".join(lines)
+
+
+def result_json(result: Result) -> str:
+    """The result as JSON, for a release record to carry."""
+    return json.dumps(
+        {
+            "subject": SUBJECT,
+            "host": result.host,
+            "older": result.older,
+            "newer": result.newer,
+            "verdict": result.verdict,
+            "reason": result.reason,
+            "differences": [d.line() for d in result.differences],
+            "captures_compared": result.captures_compared,
+            "stand_in_play": result.stand_in_play,
+            "roles_applied": result.roles_applied,
+            "roles_skipped": result.roles_skipped,
+            "newer_changed_tasks": result.newer_changed_tasks,
+            "newer_changed_state": result.newer_changed_state,
+            "capture_scope": [
+                {"treatment": kind, "what": what, "reason": why} for kind, what, why in result.scope
+            ],
+            "exclusion_rules": [
+                {"pattern": pattern, "reason": why} for pattern, why in result.exclusion_rules
+            ],
+            "cannot_prove": list(CANNOT_PROVE),
+            "seconds": round(result.seconds),
+            "applies": [
+                {
+                    "step": a.step,
+                    "seconds": round(a.seconds),
+                    "changed": a.changed,
+                    "tasks": a.changed_tasks,
+                }
+                for a in result.applies
+            ],
+        },
+        indent=2,
+        sort_keys=True,
+    )
+
+
+def resolve(repo: Path, commit: str, env: Mapping[str, str]) -> str:
+    """Return the full id of a commit, or refuse."""
+    if COMMIT_NAME.fullmatch(commit) is None:
+        raise RoundTripError(f"{commit!r} is not a commit id")
+    code, out = sh(
+        ["git", "-C", str(repo), "rev-parse", "--verify", f"{commit}^{{commit}}"], repo, env
+    )
+    if code != 0:
+        raise RoundTripError(f"{commit} is not a commit of {repo.name}")
+    return out.strip()
+
+
+def round_trip(
+    args: argparse.Namespace,
+    env: Mapping[str, str],
+    work: Path,
+    tools: Path | None,
+    runner: type[Runner],
+) -> Result:
+    """Check both commits out, run the round trip, and remove the checkouts."""
+    scenario = load_scenario(args.host)
+    repo = args.repo.resolve()
+    older_id, newer_id = resolve(repo, args.older, env), resolve(repo, args.newer, env)
+    engine = Engine(env, pinned_image(), uuid.uuid4().hex[:10], list(scenario.capabilities))
+    engine.refuse_if_busy()
+    run_env = ansible_env(env, work, tools if tools is not None else Path(sys.executable).parent)
+    trees: list[Tree] = []
+    try:
+        trees = [
+            add_tree(repo, older_id, work / "older", env),
+            add_tree(repo, newer_id, work / "newer", env),
+        ]
+        return runner(engine, scenario, trees[0], trees[1], work, run_env).run()
+    finally:
+        for tree in trees:
+            drop_tree(repo, tree, env)
+
+
+def guarded(call: Callable[[], int]) -> int:
+    """Run the tool; anything that escapes it is `not proven`, never a leftover or a pass."""
+    try:
+        return call()
+    except Exception as error:  # noqa: BLE001
+        print(f"result: {NOT_PROVEN}")
+        print(f"not proven: unexpected {type(error).__name__}: {error}")
+        return EXIT_NOT_PROVEN
+
+
+def execute(
+    argv: Sequence[str],
+    base_env: Mapping[str, str] | None,
+    tools: Path | None,
+    runner: type[Runner],
+) -> int:
+    """Parse the arguments, run the round trip and print the result."""
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", maxsplit=1)[0])
+    parser.add_argument("--host", required=True)
+    parser.add_argument("--older", required=True, help="the commit the host is returned to")
+    parser.add_argument("--newer", required=True, help="the commit the release applies")
+    parser.add_argument("--repo", type=Path, default=REPO_ROOT)
+    parser.add_argument("--out", type=Path, help="where the logs and result.json go")
+    args = parser.parse_args(list(argv))
+    env = dict(os.environ if base_env is None else base_env)
+    host_url = env.get("DOCKER_HOST", "")
+    if host_url and not host_url.startswith("unix://"):
+        print("refused: DOCKER_HOST is not a local socket")
+        return EXIT_REFUSED
+    work = Path(tempfile.mkdtemp(prefix="host-roundtrip-"))
+    try:
+        result = round_trip(args, env, work, tools, runner)
+    except RoundTripError as error:
+        print(f"refused: {error}")
+        return EXIT_REFUSED
+    finally:
+        if args.out is not None:
+            args.out.mkdir(parents=True, exist_ok=True)
+            for log in work.glob("*.log"):
+                shutil.copy(log, args.out / log.name)
+        shutil.rmtree(work, ignore_errors=True)
+    print(render(result))
+    if args.out is not None:
+        (args.out / "result.json").write_text(result_json(result), encoding="utf-8")
+    return result.exit_code
+
+
+def main(
+    argv: Sequence[str],
+    base_env: Mapping[str, str] | None = None,
+    tools: Path | None = None,
+    runner: type[Runner] = Runner,
+) -> int:
+    """Run the round trip; exit 0 clean, 1 leftover, 2 refused, 3 not proven."""
+    return guarded(lambda: execute(argv, base_env, tools, runner))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
