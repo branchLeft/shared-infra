@@ -87,6 +87,12 @@ NEVER_LIST_PATHS = [
     "ansible/owner_vars/mx1.yml",
 ]
 
+# The service register and its checker: the register's `live` flag is the owner's declaration.
+REGISTER_PATHS = [
+    "ansible/service_register.yml",
+    "ansible/tools/service_register.py",
+]
+
 # Human-facing documents and the owner's words.
 DOCUMENT_PATHS = [
     "README.md",
@@ -391,6 +397,9 @@ class CodeownersTests(unittest.TestCase):
         # the DNS directory, documents included.
         self.assert_owned(NEVER_LIST_PATHS)
 
+    def test_the_service_register_and_its_checker_are_owned(self) -> None:
+        self.assert_owned(REGISTER_PATHS)
+
     def test_the_human_facing_documents_are_owned_by_the_owner(self) -> None:
         self.assert_owned(DOCUMENT_PATHS)
 
@@ -493,6 +502,7 @@ class CodeownersTests(unittest.TestCase):
             + EXEMPTION_PATHS
             + TRUST_PATHS
             + NEVER_LIST_PATHS
+            + REGISTER_PATHS
             + DOCUMENT_PATHS
             + RELEASED_PATHS
             + [sample.path for sample in SAMPLES]

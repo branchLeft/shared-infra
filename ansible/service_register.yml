@@ -1,0 +1,197 @@
+---
+# The service register: each service the estate runs, where, what data it holds, and whether
+# the owner has declared it live. Fields, rules and the way a service goes live:
+# docs/service-register.md. Checked by ansible/tools/service_register.py.
+# Only the owner changes `live`: the owner's merge of that change is the declaration, and
+# `declared_by: owner` records it. `content_paths_verified: false` marks a path list not yet seen on its host.
+# No address, secret or tenant name appears here.
+services:
+  # ---- Declared live ----
+  - id: mail
+    purpose: The owner's self-hosted mail (Stalwart, its Mailgun-compatible shim and the abuse page).
+    hosts: [mx1]
+    data: [personal-content, personal-identifiers, credentials, operational]
+    live: true
+    live_since: 2026-12-07
+    declared_by: owner
+    route: ansible-delivery.yml:ansible-hosts
+    content_paths_verified: false
+    content_paths:
+      - /var/lib/docker/volumes/stalwart_stalwart-data
+      - /var/lib/docker/containers
+
+  - id: nextcloud
+    purpose: Self-hosted Nextcloud, used daily for the owner's video calls, calendar and files.
+    hosts: [ops1]
+    data: [personal-content, personal-identifiers, credentials, operational]
+    live: true
+    live_since: 2026-12-07
+    declared_by: owner
+    route: ansible-delivery.yml:ansible-hosts
+    content_paths:
+      - /var/lib/docker/volumes/nextcloud1_nextcloud-app
+      - /var/lib/docker/volumes/nextcloud1_nextcloud-db
+
+  - id: website
+    purpose: The public branchLeft website.
+    hosts: [app1]
+    data: [public, personal-identifiers, credentials, operational]
+    live: true
+    live_since: 2026-12-07
+    declared_by: owner
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: publicpress-website
+    purpose: The public PublicPress website (promotional content for now).
+    hosts: [app1]
+    data: [public, personal-identifiers, credentials, operational]
+    live: true
+    live_since: 2026-12-07
+    declared_by: owner
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: edge
+    purpose: The estate's one public front door (Caddy, CrowdSec, host firewall, NAT gateway); every live site is reached through it.
+    hosts: [edge1]
+    data: [personal-identifiers, credentials, operational]
+    live: true
+    live_since: 2026-12-07
+    declared_by: owner
+    route: ansible-delivery.yml:ansible-hosts
+
+  # ---- Not declared live ----
+  - id: dns
+    purpose: The branchleft.co.uk zone as code for Hetzner DNS; it has no host of its own.
+    hosts: []
+    data: [public]
+    live: false
+    route: ci.yml:production-dns
+
+  - id: monitoring
+    purpose: Prometheus, Alertmanager, Grafana, Karma and the blackbox probes, with the tenant scrape tunnel.
+    hosts: [edge1]
+    data: [credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: pager
+    purpose: The owner's ntfy pager, the channel monitoring alerts reach the owner by.
+    hosts: [edge1]
+    data: [credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: mail-complaints-receiver
+    purpose: Receives the mail provider's signed complaint callbacks; holds no hostname until the owner names one.
+    hosts: [edge1]
+    data: [personal-identifiers, credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: control-plane
+    purpose: The platform's control plane (sign-in service, tenant portal, owner console, provisioning API, ring and provisioning controllers).
+    hosts: [ops1]
+    data: [personal-identifiers, credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: status-page
+    purpose: The public status page (Gatus), probing every hostname the edge serves.
+    hosts: [ops1]
+    data: [public, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: backups
+    purpose: Nightly dumps, the tenant backup worker, and the state copy and restore drill.
+    hosts: [ops1, db1]
+    data: [personal-content, personal-identifiers, credentials]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: mail-collector
+    purpose: Drains each demo host's outbound mail spool and submits it; the spool volume is on the demo host.
+    hosts: [ops1, demo1]
+    data: [personal-content, personal-identifiers, credentials]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+    content_paths:
+      - /var/lib/docker/volumes/branchleft-mail-spool-data
+
+  - id: safety-service
+    purpose: The content-safety service that returns verdicts on the perceptual hashes hosts queue.
+    hosts: [ops1]
+    data: [credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: warmup-controller
+    purpose: The mail sending-IP warm-up controller.
+    hosts: [ops1]
+    data: [operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: blog
+    purpose: The tenant-zero Ghost blog on app1, with the host's tenant deploy and promotion tooling.
+    hosts: [app1]
+    data: [public, personal-identifiers, credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: shared-database
+    purpose: The MySQL host for the Ghost tenants served from app1.
+    hosts: [db1]
+    data: [personal-content, personal-identifiers, credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+    content_paths:
+      - /var/lib/docker/volumes/db_mysql-data
+
+  - id: demo-ring
+    purpose: The demo host's broker, demo slots and mail spool; demo data only.
+    hosts: [demo1]
+    data: [credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: tenant-apps
+    purpose: The tenant ring's app host, where each tenant's stack runs.
+    hosts: [appt1]
+    data: [personal-content, personal-identifiers, credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+    content_paths:
+      - /var/lib/docker/volumes
+
+  - id: tenant-database
+    purpose: The tenant ring's shared MySQL host.
+    hosts: [dbt1]
+    data: [personal-content, personal-identifiers, credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+    content_paths:
+      - /var/lib/docker/volumes/dbt1_mysql-data
+
+  - id: storage-gateway
+    purpose: The private gateway between each tenant's Ghost and the object storage service.
+    hosts: [micros1]
+    data: [personal-content, credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+    content_paths:
+      - /var/lib/storage-gateway/spool
+
+  - id: tenant-edge
+    purpose: The tenant ring's edge and NAT gateway.
+    hosts: [edget]
+    data: [personal-identifiers, credentials, operational]
+    live: false
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: object-storage
+    purpose: Hetzner object storage, with no host (the shared tenant media buckets with public reads, and the release-records bucket).
+    hosts: []
+    data: [personal-content, public, operational]
+    live: false
+    route: ci.yml:production
