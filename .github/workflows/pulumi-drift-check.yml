@@ -15,13 +15,18 @@ name: Pulumi drift check
 # preview, unchanged): the same plan environment (no reviewer, deployments from `main` only,
 # so a scheduled run on the default branch reads its secrets and a run from any other branch
 # cannot), the same credentials, the same working directory. scripts/test_pulumi_drift_check_workflow.py
-# pins the environment, the credentials and the concurrency group of each job equal to ci.yml's.
-# The concurrency group of each job is the group of that stack's apply job, so a check never
-# runs while an apply for the stack does, and it never cancels one.
+# pins the environment and the credentials of each job equal to ci.yml's.
 #
-# A stack that has merged a change still waiting for its apply approval shows as DRIFT until
-# the apply lands: its code and its running state differ, which is what the check says. The
-# verdicts and what each means are in scripts/pulumi_drift_verdict.md; the section "Drift
+# Each job has a concurrency group of its own, never an apply's: GitHub keeps one pending run
+# per group and replaces an older pending run with a newer one, so a check in an apply's group
+# could cancel a pending apply. Instead a `guard` job, which holds no credential, reads the
+# Actions API first for a queued, waiting or running apply (for tenants, also a state re-key) of
+# each stack. A stack with one is SKIPPED (listed with the run it deferred to, not red) and no
+# pulumi command runs for it, so a merged change still waiting for its apply approval is SKIPPED,
+# not drift, while its run waits. An API read that fails is UNREADABLE, never SKIPPED. A change
+# that starts after the guard has read is caught by the state fingerprint.
+#
+# The verdicts and what each means are in scripts/pulumi_drift_verdict.md; the section "Drift
 # check of the Pulumi stacks" of .github/workflows/ci.md says how to read a red run.
 #
 # The release-records stack is not checked: its plan job writes five values into the stack's
@@ -38,21 +43,64 @@ permissions:
   packages: read
 
 jobs:
+  # Is an apply, or a change to a stack's state, queued, waiting or running? It reads the Actions
+  # API and nothing else: no environment, no secret, no checkout of anything it runs but this
+  # repository's script, and the one read permission it needs. It always ends green; its answer
+  # for each stack is an output (`proceed`, `skipped` with the run it deferred to, or
+  # `unreadable`), and the overview turns an `unreadable` into a red run.
+  guard:
+    name: Guard (no apply or state change in flight)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mail: ${{ steps.guard.outputs.mail }}
+      mail_run: ${{ steps.guard.outputs.mail_run }}
+      network: ${{ steps.guard.outputs.network }}
+      network_run: ${{ steps.guard.outputs.network_run }}
+      estate: ${{ steps.guard.outputs.estate }}
+      estate_run: ${{ steps.guard.outputs.estate_run }}
+      dns: ${{ steps.guard.outputs.dns }}
+      dns_run: ${{ steps.guard.outputs.dns_run }}
+      tenants: ${{ steps.guard.outputs.tenants }}
+      tenants_run: ${{ steps.guard.outputs.tenants_run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Actions API for an apply or a state change in flight
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 -I scripts/pulumi_drift_verdict.py guard --repo "$REPOSITORY" \
+            --stack mail --stack network --stack estate --stack dns --stack tenants \
+            --github-output "$GITHUB_OUTPUT"
+
   mail:
     name: Drift (mail, pulumi preview --refresh)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: [guard]
     # A manual run from any other ref stops here, and so does a fork. The environment's own
-    # branch policy (main only) is the control; this keeps the run from asking it.
-    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+    # branch policy (main only) is the control; this keeps the run from asking it. The guard
+    # must also have found no apply or state change for this stack queued, waiting or running.
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false && needs.guard.outputs.mail == 'proceed'
 
     # The environment of mail-plan in ci.yml: no reviewer, deployments from `main` only.
     environment: mail-plan
 
-    # The group of the mail apply. A check waits for an apply in progress and an apply waits
-    # for a check in progress; neither cancels the other.
+    # A group of its own, never an apply's: GitHub keeps one pending run per group and
+    # replaces an older pending run with a newer one, so a check in an apply's group could
+    # cancel a pending apply. The guard above keeps a check off a stack with an apply in flight.
     concurrency:
-      group: pulumi-mail-deploy
+      group: pulumi-drift-mail
       cancel-in-progress: false
 
     outputs:
@@ -184,16 +232,17 @@ jobs:
     name: Drift (hetzner network, pulumi preview --refresh)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: [guard]
     # See mail.
-    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false && needs.guard.outputs.network == 'proceed'
 
     # The environment of hetzner-network-plan in ci.yml. Never `production-free` or
     # `production`, which are the apply's.
     environment: network-plan
 
-    # The group of the network apply. See mail.
+    # A group of its own. See mail.
     concurrency:
-      group: pulumi-hetzner-network-deploy
+      group: pulumi-drift-network
       cancel-in-progress: false
 
     outputs:
@@ -315,15 +364,16 @@ jobs:
     name: Drift (hetzner estate, pulumi preview --refresh)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: [guard]
     # See mail.
-    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false && needs.guard.outputs.estate == 'proceed'
 
     # The environment of hetzner-estate-plan in ci.yml. Never an apply environment.
     environment: estate-plan
 
-    # The group of the estate apply. See mail.
+    # A group of its own. See mail.
     concurrency:
-      group: pulumi-hetzner-estate-deploy
+      group: pulumi-drift-estate
       cancel-in-progress: false
 
     outputs:
@@ -447,16 +497,17 @@ jobs:
     name: Drift (hetzner dns, pulumi preview --refresh)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: [guard]
     # See mail.
-    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false && needs.guard.outputs.dns == 'proceed'
 
     # The environment of hetzner-dns-plan in ci.yml, which holds the three DNS secrets with
     # the main-only policy. Never `production-dns`, the apply's.
     environment: dns-plan
 
-    # The group of the dns apply. See mail.
+    # A group of its own. See mail.
     concurrency:
-      group: pulumi-hetzner-dns-deploy
+      group: pulumi-drift-dns
       cancel-in-progress: false
 
     outputs:
@@ -580,15 +631,17 @@ jobs:
     name: Drift (hetzner tenants, pulumi preview --refresh)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # See mail.
-    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+    needs: [guard]
+    # See mail. The guard also reads the tenants dispatch workflows (an apply, a state re-key).
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false && needs.guard.outputs.tenants == 'proceed'
 
     # The environment of hetzner-tenants-plan in ci.yml. Never `production`, the apply's.
     environment: tenants-plan
 
-    # The group of the tenants apply. See mail.
+    # A group of its own. See mail. The tenants group of the applies is also used by the two
+    # tenants dispatch workflows, and no check is ever in it.
     concurrency:
-      group: pulumi-hetzner-tenants-deploy
+      group: pulumi-drift-tenants
       cancel-in-progress: false
 
     outputs:
@@ -712,31 +765,42 @@ jobs:
           python3 -I ../../scripts/pulumi_drift_verdict.py check --stack tenants --preview preview.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
-  # One table over every stack, and the run's red signal. It runs whatever the stack jobs
-  # did, and reads a job that was skipped, cancelled or failed before it gave a verdict as
-  # UNREADABLE, never as clean. It has no environment, no secret and no write permission,
-  # and files no issue.
+  # One table over every stack, and the run's red signal. It runs whatever the other jobs
+  # did. A stack the guard deferred is SKIPPED and does not make the run red; a stack whose
+  # guard could not read the API, or whose job was skipped, cancelled or failed before it gave
+  # a verdict, is UNREADABLE, never clean. It has no environment, no secret and no write
+  # permission, and files no issue.
   overview:
     name: Drift overview
-    needs: [mail, network, estate, dns, tenants]
+    needs: [guard, mail, network, estate, dns, tenants]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     env:
+      MAIL_GUARD: ${{ needs.guard.outputs.mail }}
+      MAIL_DEFERRED: ${{ needs.guard.outputs.mail_run }}
       MAIL_VERDICT: ${{ needs.mail.outputs.verdict }}
       MAIL_COUNTS: ${{ needs.mail.outputs.counts }}
       MAIL_RESULT: ${{ needs.mail.result }}
+      NETWORK_GUARD: ${{ needs.guard.outputs.network }}
+      NETWORK_DEFERRED: ${{ needs.guard.outputs.network_run }}
       NETWORK_VERDICT: ${{ needs.network.outputs.verdict }}
       NETWORK_COUNTS: ${{ needs.network.outputs.counts }}
       NETWORK_RESULT: ${{ needs.network.result }}
+      ESTATE_GUARD: ${{ needs.guard.outputs.estate }}
+      ESTATE_DEFERRED: ${{ needs.guard.outputs.estate_run }}
       ESTATE_VERDICT: ${{ needs.estate.outputs.verdict }}
       ESTATE_COUNTS: ${{ needs.estate.outputs.counts }}
       ESTATE_RESULT: ${{ needs.estate.result }}
+      DNS_GUARD: ${{ needs.guard.outputs.dns }}
+      DNS_DEFERRED: ${{ needs.guard.outputs.dns_run }}
       DNS_VERDICT: ${{ needs.dns.outputs.verdict }}
       DNS_COUNTS: ${{ needs.dns.outputs.counts }}
       DNS_RESULT: ${{ needs.dns.result }}
+      TENANTS_GUARD: ${{ needs.guard.outputs.tenants }}
+      TENANTS_DEFERRED: ${{ needs.guard.outputs.tenants_run }}
       TENANTS_VERDICT: ${{ needs.tenants.outputs.verdict }}
       TENANTS_COUNTS: ${{ needs.tenants.outputs.counts }}
       TENANTS_RESULT: ${{ needs.tenants.result }}

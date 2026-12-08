@@ -215,32 +215,50 @@ to this one scheduled read, on the default branch only.
 Each stack has a job of its own, a copy of that stack's plan job up to its preview: the same plan
 environment (`mail-plan`, `network-plan`, `estate-plan`, `dns-plan`, `tenants-plan`, each with no
 reviewer and deployments from `main` only), the same credentials and working directory, and no
-other. Its concurrency group is that of the stack's apply job, never cancelling, so a check does not
-run while an apply for the stack does. `scripts/test_pulumi_drift_check_workflow.py` pins all of
-this to `ci.yml`. The release-records stack is left out: its plan job sets configuration, can
-initialise the stack and holds the bucket administrator's key.
+other. `scripts/test_pulumi_drift_check_workflow.py` pins all of this to `ci.yml`. The
+release-records stack is left out: its plan job sets configuration, can initialise the stack and
+holds the bucket administrator's key.
+
+A check never shares a concurrency group with an apply. GitHub keeps one pending run per group and
+replaces an older pending run with a newer one, so a check in an apply's group could cancel a
+pending apply. Each stack job has a group of its own (`pulumi-drift-<stack>`, never cancelling), and
+the workflow test refuses any drift group that equals a group of `ci.yml`, `tenants-preview.yml` or
+`tenants-state-rewrap.yml`. What keeps a check off a stack with an apply in flight is the `guard`
+job instead. It holds no credential and only `actions: read`, and reads the Actions API for a
+queued, waiting or running apply of each stack (a `ci.yml` push run, and for tenants also
+`tenants-preview.yml` and the re-key of `tenants-state-rewrap.yml`). A stack with one is `SKIPPED`
+and no pulumi command runs for it. A run that has not yet listed the stack's apply job counts as
+in flight, because it may still apply. A read of the API that fails, or a page that is not whole,
+makes the stack `UNREADABLE`, never `SKIPPED`.
 
 The state is fingerprinted (a hash of a read-only export, never kept) before and after the
-previews, and a difference makes the stack unreadable, so a preview that wrote state would be
-seen. The verdict of a stack, by `scripts/pulumi_drift_verdict.py`:
+previews, and a difference makes the stack unreadable, so a preview that wrote state, or an apply
+that began after the guard read, would be seen. The verdict of a stack, by
+`scripts/pulumi_drift_verdict.py`:
 
 - `CLEAN`: the preview succeeded, the state did not change, the shared `plan-has-changes` action
   says the plan changes nothing, and no step is a change.
 - `DRIFT`: a create, update, replace or delete is listed, or `plan-has-changes` says there is a
   change (an output-only difference, or a plan shape it does not understand; its line in the job
   summary says which).
-- `UNREADABLE`: the preview failed or is not a preview, the state could not be fingerprinted or
-  changed during the check, or the job ended before it gave a verdict. This is red, never clean.
+- `SKIPPED`: the guard found an apply or state change for the stack in flight. The overview names the
+  run it deferred to. Not red.
+- `UNREADABLE`: the preview failed or reported an error diagnostic (its first line is shown), the state
+  could not be fingerprinted or changed during the check, the guard could not read the API, or the
+  job ended before it gave a verdict. This is red, never clean.
 
 The `overview` job prints one table (stack, verdict, changes by operation) and is red unless every
-stack is `CLEAN`. A red scheduled run is the signal: the workflow files no issue and holds no write
-permission, as for the Ansible drift check. The tables hold operation names and counts only. The
-one other line a job summary can hold is the shared action's reason line, which names key names,
-operation names and resource type tokens; no resource name, address or value is printed.
+stack is `CLEAN` or `SKIPPED`. A red scheduled run is the signal: the workflow files no issue and
+holds no write permission, as for the Ansible drift check. The tables hold operation names and
+counts only. The other lines a job summary can hold are the shared action's reason line, which names
+key names, operation names and resource type tokens, and the first line of a preview error
+diagnostic, cleaned to plain text and cut at 120 characters; no resource name, address or value is
+printed by this workflow.
 
 Reading a red run: open the stack's own job summary. A stack with a change merged and waiting for
-its apply approval is `DRIFT` until the apply lands, which is what the check says: the code and
-the running state differ. A `DRIFT` with no change listed by operation is an output or a plan shape
-the action does not understand. A check queued behind an apply in its concurrency group waits for
-it, and GitHub replaces a pending run in a group with a newer one, so a night's check can be
-cancelled by the next night's while an apply still holds the group.
+its apply approval is `SKIPPED` while that run waits, not `DRIFT`; once the apply has finished, the
+next night's check compares the running state with the code. A `DRIFT` with no change listed by
+operation is an output or a plan shape the action does not understand. The first night after this
+check was added may be red on every stack, because the shared action has never read a preview taken
+with `--refresh`: read each stack's job summary for the action's reason line, which names what it did
+not recognise.

@@ -55,6 +55,7 @@
 /hetzner/dns/                                                @branchLeft/branchleft-admin
 /hetzner/edge/publicpress/                                   @branchLeft/branchleft-admin
 /mail/                                                       @branchLeft/branchleft-admin
+/scripts/pulumi_drift_verdict.py                             @branchLeft/branchleft-admin
 branchleft-verify-image*                                     @branchLeft/branchleft-admin
 
 # Released, with no owner: the Markdown in the owned directories that merged on the reviewer App's

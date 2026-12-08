@@ -15,7 +15,9 @@ from typing import Any
 
 import yaml
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+import pulumi_drift_verdict as verdict
+
+ROOT =pathlib.Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 DRIFT = WORKFLOWS / "pulumi-drift-check.yml"
 CI = WORKFLOWS / "ci.yml"
@@ -63,12 +65,39 @@ def run_text(job: Mapping) -> str:
     return "\n".join(str(step.get("run", "")) for step in job["steps"])
 
 
-def problems(drift: Mapping, ci: Mapping) -> list[str]:
+def job_groups(workflow: Mapping) -> set[str]:
+    """Every job-level concurrency group of a workflow."""
+    return {
+        str(job["concurrency"]["group"])
+        for job in workflow["jobs"].values()
+        if isinstance(job.get("concurrency"), dict)
+    }
+
+
+def other_groups() -> set[str]:
+    """The groups of every job that can apply or change a stack's state: ci.yml's jobs and the
+    two tenants dispatch workflows'. No drift job may be in any of them."""
+    groups = job_groups(load(CI.read_text(encoding="utf-8")))
+    for name in ("tenants-preview.yml", "tenants-state-rewrap.yml"):
+        groups |= job_groups(load((WORKFLOWS / name).read_text(encoding="utf-8")))
+    return groups
+
+
+def problems(drift: Mapping, ci: Mapping, others: set[str] | None = None) -> list[str]:
     """Every way the drift workflow is looser than the ci.yml jobs it is pinned to."""
     found: list[str] = []
+    others = other_groups() if others is None else others
     jobs = drift["jobs"]
-    if sorted(jobs) != sorted([*STACKS, "overview"]):
+    if sorted(jobs) != sorted([*STACKS, "guard", "overview"]):
         found.append(f"jobs are {sorted(jobs)}")
+    own = [str(job["concurrency"]["group"]) for name, job in jobs.items() if name in STACKS and "concurrency" in job]
+    if len(set(own)) != len(own):
+        found.append("two drift jobs share a concurrency group")
+    guard = jobs.get("guard", {})
+    if guard.get("permissions") != {"contents": "read", "actions": "read"}:
+        found.append("guard: permissions are not read-only contents and actions")
+    if "environment" in guard or "secrets." in yaml.safe_dump(guard).replace("github.token", ""):
+        found.append("guard: holds an environment or a secret")
     triggers = drift["on"]
     if sorted(triggers) != ["schedule", "workflow_dispatch"]:
         found.append(f"triggers are {sorted(triggers)}")
@@ -87,10 +116,15 @@ def problems(drift: Mapping, ci: Mapping) -> list[str]:
             found.append(f"{where}: env is not the plan job's, credential for credential")
         if job.get("defaults") != plan["defaults"]:
             found.append(f"{where}: working directory is not the plan job's")
-        if job.get("concurrency") != {**apply["concurrency"], "cancel-in-progress": False}:
-            found.append(f"{where}: concurrency is not the apply job's group, never cancelling")
-        if job.get("concurrency", {}).get("cancel-in-progress") is not False:
-            found.append(f"{where}: concurrency may cancel")
+        # GitHub keeps one pending run per group and replaces an older pending run with a newer
+        # one, so a check in an apply's group could cancel a pending apply. Its group is its own.
+        concurrency = job.get("concurrency", {})
+        if concurrency != {"group": f"pulumi-drift-{stack}", "cancel-in-progress": False}:
+            found.append(f"{where}: concurrency is not its own group pulumi-drift-{stack}, never cancelling")
+        if str(concurrency.get("group")) in others or concurrency.get("group") == apply["concurrency"]["group"]:
+            found.append(f"{where}: shares an apply group, so it could cancel a pending apply")
+        if f"needs.guard.outputs.{stack} == 'proceed'" not in str(job.get("if", "")) or job.get("needs") != ["guard"]:
+            found.append(f"{where}: does not wait for the guard's proceed")
         if job.get("permissions") != {"contents": "read", "packages": "read"}:
             found.append(f"{where}: permissions are not read-only contents and packages")
         condition = " ".join(str(job.get("if", "")).split())
@@ -128,8 +162,8 @@ def problems(drift: Mapping, ci: Mapping) -> list[str]:
         found.append("overview: permissions are not read-only contents")
     if "environment" in overview or "secrets." in yaml.safe_dump(overview):
         found.append("overview: holds an environment or a secret")
-    if sorted(overview.get("needs", [])) != sorted(STACKS):
-        found.append("overview: does not need every stack job")
+    if sorted(overview.get("needs", [])) != sorted([*STACKS, "guard"]):
+        found.append("overview: does not need every stack job and the guard")
     if "always()" not in str(overview.get("if", "")):
         found.append("overview: does not run after a failed stack job")
     for name, job in jobs.items():
@@ -174,12 +208,51 @@ class DriftWorkflowTests(unittest.TestCase):
         covered = sorted(plan for plan, _ in STACKS.values())
         self.assertEqual(sorted(set(plans) - set(covered)), ["hetzner-release-records-plan"])
 
-    def test_the_apply_group_it_shares_is_a_plain_literal(self) -> None:
+    def test_each_drift_group_is_its_own_plain_literal_and_no_apply_group(self) -> None:
+        groups = other_groups()
+        # The control: the sets read here hold the groups the applies and the tenants state
+        # changes use, so "not in them" is a statement about something.
+        for apply_group in (
+            "pulumi-mail-deploy",
+            "pulumi-hetzner-network-deploy",
+            "pulumi-hetzner-estate-deploy",
+            "pulumi-hetzner-dns-deploy",
+            "pulumi-hetzner-tenants-deploy",
+        ):
+            self.assertIn(apply_group, groups)
         for stack, (_, apply_name) in STACKS.items():
             group = self.drift["jobs"][stack]["concurrency"]["group"]
             with self.subTest(stack=stack):
+                self.assertEqual(group, f"pulumi-drift-{stack}")
                 self.assertNotIn("${{", group)
-                self.assertEqual(group, self.ci["jobs"][apply_name]["concurrency"]["group"])
+                self.assertNotIn(group, groups)
+                self.assertNotEqual(group, self.ci["jobs"][apply_name]["concurrency"]["group"])
+
+    def test_the_guard_is_the_first_thing_every_stack_job_waits_for(self) -> None:
+        for stack in STACKS:
+            with self.subTest(stack=stack):
+                self.assertEqual(self.drift["jobs"][stack]["needs"], ["guard"])
+
+    def test_the_guard_watches_the_apply_jobs_by_the_names_ci_gives_them(self) -> None:
+        # A job renamed in ci.yml would otherwise leave the guard waiting for a name that
+        # no longer exists, and every stack would read as nothing in flight.
+        for stack, (_, apply_name) in STACKS.items():
+            with self.subTest(stack=stack):
+                self.assertEqual(verdict.APPLY_JOB_NAMES[stack], self.ci["jobs"][apply_name]["name"])
+        preview = load((WORKFLOWS / "tenants-preview.yml").read_text(encoding="utf-8"))
+        rewrap = load((WORKFLOWS / "tenants-state-rewrap.yml").read_text(encoding="utf-8"))
+        self.assertEqual(verdict.APPLY_JOB_NAMES["tenants"], preview["jobs"]["apply"]["name"])
+        self.assertEqual(verdict.REWRAP_JOB_NAME, rewrap["jobs"]["rewrap"]["name"])
+        names = {w.workflow for stack in STACKS for w in verdict.watches(stack)}
+        self.assertEqual(names, {"ci.yml", "tenants-preview.yml", "tenants-state-rewrap.yml"})
+
+    def test_the_script_is_owned_by_the_owner(self) -> None:
+        rows = [
+            line.split()
+            for line in (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8").splitlines()
+            if line.startswith("/scripts/pulumi_drift_verdict.py")
+        ]
+        self.assertEqual(rows, [["/scripts/pulumi_drift_verdict.py", "@branchLeft/branchleft-admin"]])
 
 
 class SabotageTests(unittest.TestCase):
@@ -205,16 +278,43 @@ class SabotageTests(unittest.TestCase):
     def test_a_missing_credential(self) -> None:
         self.assertFound(lambda d: d["jobs"]["estate"]["env"].pop("HCLOUD_TOKEN"), "credential for credential")
 
-    def test_a_group_of_another_stack(self) -> None:
+    def test_a_drift_job_put_back_in_its_apply_group(self) -> None:
+        # The loosening the reviewer found: in an apply's group a check replaces a pending
+        # apply. Each stack is put back in turn, and the tenants group is also the group of the
+        # two tenants dispatch workflows.
+        for stack, (_, apply_name) in STACKS.items():
+            group = self.ci["jobs"][apply_name]["concurrency"]["group"]
+            with self.subTest(stack=stack):
+                self.assertFound(
+                    lambda d, s=stack, g=group: d["jobs"][s]["concurrency"].update(group=g),
+                    "shares an apply group, so it could cancel a pending apply",
+                )
+
+    def test_a_drift_job_in_a_tenants_dispatch_workflows_group_only(self) -> None:
+        # With ci.yml's groups left out, the tenants group alone must still be refused, so the
+        # two dispatch workflows' groups are read, not only ci.yml's.
+        drift = copy.deepcopy(self.drift)
+        drift["jobs"]["mail"]["concurrency"]["group"] = "pulumi-hetzner-tenants-deploy"
+        found = problems(drift, self.ci, {"pulumi-hetzner-tenants-deploy"})
+        self.assertTrue(any("shares an apply group" in line for line in found), found)
+
+    def test_two_drift_jobs_in_one_group(self) -> None:
         self.assertFound(
-            lambda d: d["jobs"]["tenants"]["concurrency"].update(group="pulumi-hetzner-dns-deploy"),
-            "concurrency is not the apply job's group",
+            lambda d: d["jobs"]["tenants"]["concurrency"].update(group="pulumi-drift-dns"),
+            "two drift jobs share a concurrency group",
         )
+
+    def test_a_stack_job_that_does_not_wait_for_the_guard(self) -> None:
+        self.assertFound(lambda d: d["jobs"]["estate"].pop("needs"), "does not wait for the guard")
+
+    def test_a_guard_with_a_write_permission_or_an_environment(self) -> None:
+        self.assertFound(lambda d: d["jobs"]["guard"]["permissions"].update(issues="write"), "guard: permissions")
+        self.assertFound(lambda d: d["jobs"]["guard"].update(environment="mail-plan"), "guard: holds")
 
     def test_a_cancelling_group(self) -> None:
         self.assertFound(
             lambda d: d["jobs"]["network"]["concurrency"].update({"cancel-in-progress": True}),
-            "may cancel",
+            "never cancelling",
         )
 
     def test_an_issue_permission(self) -> None:
@@ -258,7 +358,7 @@ class SabotageTests(unittest.TestCase):
         self.assertFound(lambda d: d.update(concurrency={"group": "x"}), "top-level concurrency")
 
     def test_an_overview_that_skips_a_stack(self) -> None:
-        self.assertFound(lambda d: d["jobs"]["overview"].update(needs=["mail"]), "every stack job")
+        self.assertFound(lambda d: d["jobs"]["overview"].update(needs=["mail"]), "every stack job and the guard")
 
     def test_an_overview_that_does_not_run_after_a_failure(self) -> None:
         self.assertFound(lambda d: d["jobs"]["overview"].pop("if"), "after a failed stack job")
