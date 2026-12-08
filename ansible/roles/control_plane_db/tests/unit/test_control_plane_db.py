@@ -483,7 +483,7 @@ class DatabaseRulesTests(unittest.TestCase):
             deliver,
         )
 
-    def test_the_delivery_check_still_requires_the_migration_login_and_the_ones_it_had(self) -> None:
+    def test_the_delivery_check_keeps_the_migration_login_and_the_ones_it_had(self) -> None:
         constants = _vars()
         delivery = set(cast(list[str], constants["control_plane_db_hba_delivery_logins"]))
         all_five = set(cast(list[str], constants["control_plane_db_hba_logins"]))
