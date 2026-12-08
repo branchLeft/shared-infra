@@ -119,9 +119,9 @@ single run, and every one must be clean.
 ### What is left out, by rule
 
 - **Units:** a transient unit (`Transient=yes`), a name the host has no file for (`LoadState` is
-  `not-found`), a template (`name@.service`; its running instances are recorded), a login's own
-  units (`user@N.service`, `user-runtime-dir@N.service`), and every other kind of unit (scope,
-  slice, mount, device, swap).
+  `not-found`), a template (`name@.service`, `name@.socket` and so on; its running instances are
+  recorded), a login's own units (`user@N.service`, `user-runtime-dir@N.service`), and every other
+  kind of unit (scope, slice, mount, device, swap).
   A service that starts and stops by itself is recorded `idle`, whether it is running or not,
   unless it is `failed`. That is a oneshot that does not stay active (`Type=oneshot` with
   `RemainAfterExit=no`), and any service something else starts: a timer of its own name or of

@@ -72,6 +72,8 @@ FORBIDDEN_ROOTS: Final = (
 EXCLUDED_NAMES: Final = ("__pycache__", "*.pyc", "*.swp", "*.swo", "*~", "*.tmp", ".#*")
 # Units whose names carry a login session's number, so they come and go with who is logged in.
 SESSION_UNIT: Final = re.compile(r"\A(?:user|user-runtime-dir)@[0-9]+\.service\Z")
+# A template (`name@.service`, `name@.socket`, ...): systemd cannot show it, and its instances run.
+TEMPLATE_UNIT: Final = re.compile(r"@\.[a-z]+\Z")
 UNIT_TYPES: Final = "service,timer,socket,path"
 UNIT_PROPERTIES: Final = (
     "Id,LoadState,ActiveState,UnitFileState,Type,RemainAfterExit,Transient,TriggeredBy,BusName"
@@ -210,13 +212,13 @@ def fail(message: str) -> NoReturn:
 def parse_unit_names(*listings: str) -> list[str]:
     """The sorted, de-duplicated unit names in the first column of systemctl listings.
 
-    A template (`name@.service`) is left out: its instances are the units that run.
+    A template (`name@.service`, `name@.socket`) is left out: its instances are the units that run.
     """
     names: set[str] = set()
     for listing in listings:
         for line in listing.splitlines():
             fields = line.split()
-            if fields and "." in fields[0] and not fields[0].endswith("@.service"):
+            if fields and "." in fields[0] and not TEMPLATE_UNIT.search(fields[0]):
                 names.add(fields[0])
     return sorted(names)
 

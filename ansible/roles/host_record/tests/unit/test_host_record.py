@@ -188,12 +188,15 @@ class UnitParsing(unittest.TestCase):
     def test_names_come_from_both_listings_once_and_templates_are_left_out(self) -> None:
         files = (
             "ssh.service enabled enabled\ngetty@.service enabled enabled\nbackup.timer enabled -\n"
+            "systemd-journald@.socket static -\nfoo@.timer static -\nbar@.path static -\n"
+            "getty@tty1.service enabled enabled\n"
         )
         loaded = (
             "ssh.service loaded active running OpenSSH\nrun-x.service loaded active running x\n"
         )
         self.assertEqual(
-            hr.parse_unit_names(files, loaded), ["backup.timer", "run-x.service", "ssh.service"]
+            hr.parse_unit_names(files, loaded),
+            ["backup.timer", "getty@tty1.service", "run-x.service", "ssh.service"],
         )
 
     def test_blocks_are_split_on_blank_lines(self) -> None:
