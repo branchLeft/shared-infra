@@ -1,4 +1,4 @@
-"""Sort the change between two commits into empty, content, proof or unprovable, by one list.
+"""Sort the change between two commits into empty, proof or unprovable, by one list.
 
 See risk_class.md.
 """
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -19,10 +20,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIST_PATH = "ansible/checks/risk_class.json"
 EMPTY = "empty"
-CONTENT = "content"
 PROOF = "proof"
 UNPROVABLE = "unprovable"
-SEVERITY = {EMPTY: 0, CONTENT: 1, PROOF: 2, UNPROVABLE: 3}
+SEVERITY = {EMPTY: 0, PROOF: 1, UNPROVABLE: 2}
 ROLES_PREFIX = "ansible/roles/"
 TOOLS_PREFIX = "ansible/tools/"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9_]*")
@@ -49,8 +49,8 @@ COMMANDS = frozenset(
         "vgcreate", "pvcreate",
     )
 )  # fmt: skip
-TEMPLATE_KEY = re.compile(r"^\s*-?\s*(?:ansible\.builtin\.)?(?:template|copy)\s*:")
-TASK_START = re.compile(r"^\s*-\s")
+SYMLINK_MODE = "120000"
+MAX_LINK_HOPS = 16
 
 
 class ListError(ValueError):
@@ -76,7 +76,6 @@ class Rules:
     lock_out_roles: frozenset[str]
     data_roles: frozenset[str]
     container_roles: frozenset[str]
-    content_role_dirs: frozenset[str]
     proof_role_dirs: frozenset[str]
     installed_tools: frozenset[str]
     unprovable_prefixes: tuple[Prefix, ...]
@@ -115,22 +114,36 @@ class ToolReference:
     status: str
 
 
+@dataclass(frozen=True)
+class Link:
+    """One tracked symlink, and the repository path it leads to (None when it leads nowhere)."""
+
+    path: str
+    target: str | None
+
+
 @dataclass
 class Outside:
-    """Where the paths outside ansible/ are read by a role or playbook, and at what class."""
+    """What the tree says besides the changed paths: reads, symlinks and unexercisable modules."""
 
     targets: dict[str, tuple[str, str]] = field(default_factory=dict)
-    forced_proof_roles: set[str] = field(default_factory=set)
+    scanned: dict[str, frozenset[str]] = field(default_factory=dict)
+    links: tuple[Link, ...] = ()
 
     def lookup(self, path: str) -> tuple[str, str] | None:
         """Return the class and the reference that give ``path`` one, or None."""
-        found: tuple[str, str] | None = None
-        pieces = path.split("/")
-        for depth in range(len(pieces), 0, -1):
-            hit = self.targets.get("/".join(pieces[:depth]))
-            if hit is not None and (found is None or SEVERITY[hit[0]] > SEVERITY[found[0]]):
-                found = hit
-        return found
+        return _best(self.targets, path)
+
+
+def _best(table: dict[str, tuple[str, str]], path: str) -> tuple[str, str] | None:
+    """Return the most severe entry of ``table`` keyed by ``path`` or a directory above it."""
+    found: tuple[str, str] | None = None
+    pieces = path.split("/")
+    for depth in range(len(pieces), 0, -1):
+        hit = table.get("/".join(pieces[:depth]))
+        if hit is not None and (found is None or SEVERITY[hit[0]] > SEVERITY[found[0]]):
+            found = hit
+    return found
 
 
 NO_OUTSIDE = Outside()
@@ -237,8 +250,8 @@ def load_rules(text: str) -> Rules:
     if not isinstance(document, dict):
         message = "the list is not a JSON object"
         raise ListError(message)
-    if document.get("schema") != 4:
-        message = "the list has no schema 4"
+    if document.get("schema") != 5:
+        message = "the list has no schema 5"
         raise ListError(message)
     drop = _section(document, "not_host_reaching")
     return Rules(
@@ -246,9 +259,6 @@ def load_rules(text: str) -> Rules:
         data_roles=_role_names(document.get("data_roles"), "data_roles"),
         container_roles=_role_names(
             document.get("container_unexercisable_roles"), "container_unexercisable_roles"
-        ),
-        content_role_dirs=frozenset(
-            _strings(document.get("content_role_dirs"), "content_role_dirs")
         ),
         proof_role_dirs=frozenset(_strings(document.get("proof_role_dirs"), "proof_role_dirs")),
         installed_tools=_tools(document.get("installed_tools"), "installed_tools"),
@@ -274,15 +284,27 @@ def _well_formed(path: str) -> bool:
 def host_reaching(path: str, rules: Rules) -> bool:
     """Return whether ``path`` can reach a host; the not-host-reaching kinds say when not.
 
-    A malformed path, and every kind the list keeps, always counts.
+    A malformed path, every kind the list keeps, and anything inside a role's payload (its
+    files, templates, defaults, vars, tasks, handlers, meta or library) always counts: a
+    directory copied to a host carries its notes and test-named files with it.
     """
     if not _well_formed(path) or path in rules.keep or path in rules.installed_tools:
         return True
-    if path.startswith(rules.drop_prefixes) or path.endswith(rules.drop_suffixes):
+    if path.startswith(rules.drop_prefixes):
+        return False
+    if _in_payload(path, rules):
+        return True
+    if path.endswith(rules.drop_suffixes):
         return False
     if rules.drop_directory_names & set(path.split("/")[:-1]):
         return False
     return not path.split("/")[-1].startswith(rules.drop_name_prefixes)
+
+
+def _in_payload(path: str, rules: Rules) -> bool:
+    """Return whether ``path`` is a file under a payload directory of a role."""
+    parts = path.split("/")
+    return path.startswith(ROLES_PREFIX) and len(parts) >= 5 and parts[3] in rules.proof_role_dirs
 
 
 def _role_of(path: str) -> tuple[str, str]:
@@ -315,15 +337,13 @@ def _finding(path: str, rules: Rules, older_roles: frozenset[str], outside: Outs
             return Finding(
                 path, f"role {role} uses a module a container cannot exercise", UNPROVABLE
             )
+        if role in outside.scanned:
+            used = ", ".join(sorted(outside.scanned[role]))
+            return Finding(
+                path, f"role {role} uses {used}, which a container cannot exercise", UNPROVABLE
+            )
         if role not in older_roles:
             return Finding(path, f"new role {role}", PROOF)
-        if kind in rules.content_role_dirs:
-            cls = CONTENT
-            rule = f"{kind} of role {role}, not on the list"
-            if role in outside.forced_proof_roles:
-                cls = PROOF
-                rule = f"{rule}; an unresolvable reference to a path outside ansible/"
-            return Finding(path, rule, cls)
         if kind in rules.proof_role_dirs:
             return Finding(path, f"{kind} changed in role {role}, not on the list", PROOF)
         return Finding(path, f"role {role} changes {kind}, of no known kind", UNPROVABLE)
@@ -344,14 +364,55 @@ def verdict(
     """Return the class of ``paths``: the most severe class any host-reaching path has.
 
     A range whose every path is dropped, or is outside ansible/ and read by nothing under
-    it, is empty. A rename arrives as its old and new path, and a deletion as its path.
+    it, is empty. A rename arrives as its old and new path, and a deletion as its path. A path
+    a role delivers through a symlink takes the class of the role that holds the link, and a
+    symlink that resolves to nothing is unprovable.
     """
-    kept = [path for path in paths if host_reaching(path, rules)]
-    if not kept:
+    held = _held_targets(rules, older_roles, outside)
+    found: list[Finding] = []
+    for path in paths:
+        linked = _best(held, path)
+        if linked is None and not host_reaching(path, rules):
+            continue
+        if host_reaching(path, rules):
+            finding = _finding(path, rules, older_roles, outside)
+        else:
+            finding = Finding(path, "not host-reaching by name", EMPTY)
+        if linked is not None and SEVERITY[linked[0]] > SEVERITY[finding.cls]:
+            finding = Finding(path, linked[1], linked[0])
+        found.append(finding)
+    found.extend(
+        Finding(link.path, "a symlink whose target cannot be resolved", UNPROVABLE)
+        for link in outside.links
+        if link.target is None and host_reaching(link.path, rules)
+    )
+    if not found:
         return Verdict(EMPTY, ())
-    found = tuple(_finding(path, rules, older_roles, outside) for path in kept)
     worst = max((finding.cls for finding in found), key=SEVERITY.__getitem__)
-    return Verdict(worst, found)
+    return Verdict(worst, tuple(found))
+
+
+def _held_targets(
+    rules: Rules, older_roles: frozenset[str], outside: Outside
+) -> dict[str, tuple[str, str]]:
+    """Return, per resolved link target, the most severe class of the links that deliver it.
+
+    The class is the one a change to the link's own path has: the role that holds the link.
+    A link that is itself not host-reaching delivers nothing. A link into a directory makes
+    every path under that directory a target.
+    """
+    held: dict[str, tuple[str, str]] = {}
+    for link in outside.links:
+        if link.target is None or not host_reaching(link.path, rules):
+            continue
+        holder = _finding(link.path, rules, older_roles, outside)
+        known = held.get(link.target)
+        if holder.cls != EMPTY and (known is None or SEVERITY[holder.cls] > SEVERITY[known[0]]):
+            held[link.target] = (
+                holder.cls,
+                f"delivered through the link {link.path} ({holder.rule})",
+            )
+    return held
 
 
 def classify(paths: Sequence[str], rules: Rules, older_roles: frozenset[str]) -> list[Finding]:
@@ -413,38 +474,38 @@ def unlisted_container_users(root: Path, rules: Rules) -> list[str]:
     return problems
 
 
-def _site_class(relative: str, lines: list[str], number: int, rules: Rules) -> str:
-    """Return the class a reference at ``number`` in ``relative`` gives its path.
+def _site_class(relative: str, rules: Rules, scanned: Iterable[str]) -> str:
+    """Return the class a reference made by ``relative`` gives its path.
 
-    A file under a locked role is unprovable. A template, a copy, or a file under a content
-    directory is content; any other read is proof.
+    A file under a locked role, a data role, or a role that uses a module a container cannot
+    exercise is unprovable; any other read is proof.
     """
     if relative.startswith(ROLES_PREFIX):
-        role, kind = _role_of(relative)
-        if role in rules.lock_out_roles | rules.data_roles | rules.container_roles:
+        role = _role_of(relative)[0]
+        if role in rules.lock_out_roles | rules.data_roles | rules.container_roles | set(scanned):
             return UNPROVABLE
-        if kind in rules.content_role_dirs:
-            return CONTENT
-    start = number
-    while start > 0 and not TASK_START.match(lines[start]):
-        start -= 1
-    if any(TEMPLATE_KEY.match(text) for text in lines[start : number + 1]):
-        return CONTENT
     return PROOF
 
 
 def build_outside(
-    root: Path, rules: Rules, repo_files: frozenset[str], older_roles: frozenset[str]
+    root: Path,
+    rules: Rules,
+    repo_files: frozenset[str],
+    older_roles: frozenset[str],
+    scan_roots: Sequence[Path] = (),
 ) -> Outside:
-    """Read every role, playbook and pattern under ``root`` for references outside ansible/.
+    """Read ``root`` for what the changed paths are judged against.
 
-    A token that names a file or directory of the repository outside ansible/ is a reference,
-    classed by how it is read. A token that starts with a top-level name outside ansible/ and
-    names nothing is unresolvable, and makes its referencing role proof.
+    Every role, playbook and pattern is read for references outside ansible/: a token that
+    names a file or directory of the repository is a reference, classed by the file that makes
+    it. Every role's tasks are scanned for modules a container cannot exercise, in ``root`` and
+    in each of ``scan_roots``, so a role the list does not name is still found.
     """
     outside = Outside()
+    for scan_root in (root, *scan_roots):
+        for role, names in container_users(scan_root).items():
+            outside.scanned[role] = outside.scanned.get(role, frozenset()) | names
     dirs = {"/".join(p.split("/")[:d]) for p in repo_files for d in range(1, p.count("/") + 1)}
-    tops = {p.split("/")[0] for p in repo_files if not p.startswith("ansible/")}
     for top in SCANNED_ROOTS:
         base = root / top
         if not base.is_dir():
@@ -465,12 +526,10 @@ def build_outside(
                         if not host_reaching(token, rules) and token not in dirs:
                             continue
                         site = f"{relative}:{number + 1}"
-                        cls = _site_class(relative, lines, number, rules)
+                        cls = _site_class(relative, rules, outside.scanned)
                         known = outside.targets.get(token)
                         if known is None or SEVERITY[cls] > SEVERITY[known[0]]:
                             outside.targets[token] = (cls, site)
-                    elif token.split("/")[0] in tops and relative.startswith(ROLES_PREFIX):
-                        outside.forced_proof_roles.add(_role_of(relative)[0])
     return outside
 
 
@@ -565,10 +624,73 @@ def _older_roles(repo: Path, older: str) -> frozenset[str]:
     return frozenset(name for name in names if ROLE_NAME.fullmatch(name))
 
 
+def _tree(repo: Path, commit: str) -> list[tuple[str, str, str]]:
+    """Return the mode, object id and path of every entry the commit tracks."""
+    out = _git(repo, "ls-tree", "-r", "-z", "--full-tree", commit)
+    entries: list[tuple[str, str, str]] = []
+    for part in out.split(b"\0"):
+        if part:
+            meta, _, name = part.decode("utf-8").partition("\t")
+            mode, _kind, sha = meta.split(" ")
+            entries.append((mode, sha, name))
+    return entries
+
+
 def _repo_files(repo: Path, commit: str) -> frozenset[str]:
     """Return every file path the commit tracks."""
-    out = _git(repo, "ls-tree", "-r", "--name-only", "-z", commit)
-    return frozenset(part.decode("utf-8") for part in out.split(b"\0") if part)
+    return frozenset(name for _mode, _sha, name in _tree(repo, commit))
+
+
+def _resolve_link(
+    path: str, texts: dict[str, str], known: frozenset[str], dirs: frozenset[str]
+) -> str | None:
+    """Return the repository path the symlink ``path`` leads to, or None.
+
+    Links are followed whether the link is the path itself or a directory above it. A target
+    that is absolute, leaves the repository, loops, or names nothing the commit tracks is None.
+    """
+    current = path
+    for _ in range(MAX_LINK_HOPS):
+        pieces = current.split("/")
+        hop = next(
+            (
+                "/".join(pieces[:depth])
+                for depth in range(len(pieces), 0, -1)
+                if "/".join(pieces[:depth]) in texts
+            ),
+            None,
+        )
+        if hop is None:
+            return current if current in known or current in dirs else None
+        text = texts[hop]
+        if not text or text.startswith("/") or "\\" in text or "\0" in text:
+            return None
+        joined = posixpath.normpath(
+            posixpath.join(posixpath.dirname(hop), text) + current[len(hop) :]
+        )
+        if joined == "." or joined == ".." or joined.startswith("../"):
+            return None
+        current = joined
+    return None
+
+
+def read_links(repo: Path, commit: str) -> tuple[Link, ...]:
+    """Return every symlink the commit tracks, read from git's tree and resolved.
+
+    A link is a tree entry of mode 120000 whose blob is the target text; the working tree is
+    never read, so a link is found even where a snapshot would show it dangling.
+
+    Raises:
+        GitError: git could not list the tree or read a link.
+    """
+    entries = _tree(repo, commit)
+    known = frozenset(name for _mode, _sha, name in entries)
+    dirs = frozenset("/".join(p.split("/")[:d]) for p in known for d in range(1, p.count("/") + 1))
+    texts: dict[str, str] = {}
+    for mode, sha, name in entries:
+        if mode == SYMLINK_MODE:
+            texts[name] = _git(repo, "cat-file", "blob", sha).decode("utf-8", "replace")
+    return tuple(Link(name, _resolve_link(name, texts, known, dirs)) for name in sorted(texts))
 
 
 def _extract_ansible(repo: Path, commit: str, into: Path) -> None:
@@ -605,10 +727,13 @@ def decide(repo: Path, older_rev: str, newer_rev: str) -> Verdict:
         return Verdict(UNPROVABLE, (Finding(LIST_PATH, f"unreadable list: {error}", UNPROVABLE),))
     paths = _changed(repo, older, newer)
     roles = _older_roles(repo, older)
-    with tempfile.TemporaryDirectory() as name:
-        snapshot = Path(name)
-        _extract_ansible(repo, newer, snapshot)
-        outside = build_outside(snapshot, rules, _repo_files(repo, newer), roles)
+    with tempfile.TemporaryDirectory() as now, tempfile.TemporaryDirectory() as before:
+        _extract_ansible(repo, newer, Path(now))
+        _extract_ansible(repo, older, Path(before))
+        outside = build_outside(
+            Path(now), rules, _repo_files(repo, newer), roles, scan_roots=(Path(before),)
+        )
+    outside.links = tuple(dict.fromkeys(read_links(repo, older) + read_links(repo, newer)))
     return verdict(paths, rules, roles, outside)
 
 
