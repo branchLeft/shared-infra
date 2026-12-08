@@ -11,18 +11,10 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from ci_select import MERGE_GROUP, NO_SHARD, PULL_REQUEST
+from ci_select import NO_SHARD
 
 LIST_FILE = Path(__file__).with_name("blocking_shards.json")
 KEY = "blocking"
-# The events whose shards are split between blocking and advisory. Every other event
-# (the scheduled sweep, a manual run, one nobody planned for) treats every shard as
-# blocking, so an event the split does not know fails closed.
-SPLIT_EVENTS = (PULL_REQUEST, MERGE_GROUP)
-# The schedule of the sweep that runs every shard as blocking (ansible.yml `schedule:`).
-NIGHTLY = "cron 41 2 * * *"
-MAX_NAMED = 5
-MAX_LISTED = 40
 
 
 class ListError(Exception):
@@ -85,18 +77,6 @@ def parse_matrix(text: str) -> list[dict[str, str]]:
     return [{str(key): str(value) for key, value in entry.items()} for entry in include]
 
 
-def partition(
-    event: str, selected: Sequence[Mapping[str, str]], blocking: frozenset[str]
-) -> tuple[list[Mapping[str, str]], list[Mapping[str, str]]]:
-    """Return the selected shards as (blocking, advisory) for this event."""
-    if event not in SPLIT_EVENTS:
-        return list(selected), []
-    return (
-        [shard for shard in selected if shard["name"] in blocking],
-        [shard for shard in selected if shard["name"] not in blocking],
-    )
-
-
 def matrix_lines(label: str, shards: Sequence[Mapping[str, str]]) -> list[str]:
     """Return the two output lines for one kind of shard."""
     chosen = list(shards) or [NO_SHARD]
@@ -122,58 +102,17 @@ def selected_from(selection: str) -> list[dict[str, str]]:
     raise ListError(message)
 
 
-def listed_in(selection: str, key: str) -> list[str] | None:
-    """Return the JSON list of strings on the ``key=`` line of the selection, or None.
-
-    See blocking_shards.comments.md, block 5.
-    """
-    for line in selection.splitlines():
-        if line.startswith(key + "="):
-            try:
-                document: object = json.loads(line.removeprefix(key + "="))
-            except ValueError:
-                return None
-            if isinstance(document, list) and all(isinstance(entry, str) for entry in document):
-                return [str(entry) for entry in document]
-            return None
-    return None
-
-
-def defer_advisory(
-    event: str, advisory: Sequence[Mapping[str, str]], direct: Sequence[str] | None
-) -> tuple[list[Mapping[str, str]], list[Mapping[str, str]]]:
-    """Return the advisory shards as (run now, left to the nightly run).
+def lockout_gaps(
+    listed: Sequence[str], every: Sequence[Mapping[str, str]], selected: Sequence[Mapping[str, str]]
+) -> list[str]:
+    """Return the listed shards a selected role or pattern leaves out of the selection.
 
     See blocking_shards.comments.md, block 6.
     """
-    if event != PULL_REQUEST or direct is None:
-        return list(advisory), []
-    chosen = frozenset(direct)
-    return (
-        [shard for shard in advisory if shard["name"] in chosen],
-        [shard for shard in advisory if shard["name"] not in chosen],
-    )
-
-
-def deferral_note(deferred: Sequence[Mapping[str, str]], triggers: Sequence[str] | None) -> str:
-    """Return the plain note, as Markdown, of the advisory shards left to the nightly run."""
-    if not deferred:
-        return ""
-    shown = list(triggers or [])[:MAX_NAMED]
-    files = ", ".join(f"`{name}`" for name in shown) or "a shared file"
-    lines = [
-        f"### {len(deferred)} advisory shard(s) left to the nightly run",
-        "",
-        f"This pull request changed {files}, which makes every shard run. On a pull request "
-        "that runs the blocking shards and any shard the pull request's own role or pattern "
-        "files select. The advisory shards below were not run here: the scheduled sweep "
-        f"({NIGHTLY}) runs every shard, each one blocking.",
-        "",
-        *[f"- {shard['name']}" for shard in deferred[:MAX_LISTED]],
-    ]
-    if len(deferred) > MAX_LISTED:
-        lines.append(f"- and {len(deferred) - MAX_LISTED} more")
-    return "\n".join(lines) + "\n"
+    path_of = {shard["name"]: shard.get("path", "") for shard in every}
+    chosen = {shard["name"] for shard in selected}
+    chosen_paths = {shard.get("path", "") for shard in selected}
+    return [name for name in listed if path_of.get(name, "") in chosen_paths and name not in chosen]
 
 
 def main(argv: Sequence[str]) -> int:
@@ -184,10 +123,12 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--list-file", type=Path, default=LIST_FILE)
     parser.add_argument("--event", default="")
     parser.add_argument("--selection-file", type=Path, default=None)
+    # Accepted and ignored: the workflow passes it until its advisory job is removed.
     parser.add_argument("--summary-file", type=Path, default=None)
     args = parser.parse_args(argv)
     try:
-        known = [shard["name"] for shard in parse_matrix(args.all_file.read_text(encoding="utf-8"))]
+        every = parse_matrix(args.all_file.read_text(encoding="utf-8"))
+        known = [shard["name"] for shard in every]
         listed = read_list(args.list_file)
         wrong = problems(listed, known)
         if wrong:
@@ -205,24 +146,19 @@ def main(argv: Sequence[str]) -> int:
     except (ListError, OSError) as error:
         print(error, file=sys.stderr)
         return 1
-    blocking, advisory = partition(args.event, selected, frozenset(listed))
-    advisory, deferred = defer_advisory(args.event, advisory, listed_in(selection, "direct"))
-    print(
-        f"{args.event}: {len(blocking)} blocking and {len(advisory)} advisory shard(s).",
-        file=sys.stderr,
-    )
-    for shard in advisory:
-        print(f"  advisory: {shard['name']}", file=sys.stderr)
-    note = deferral_note(deferred, listed_in(selection, "run_everything_files"))
-    if note:
-        print(note, file=sys.stderr)
-        if args.summary_file is not None:
-            try:
-                with args.summary_file.open("a", encoding="utf-8") as summary:
-                    summary.write(note)
-            except OSError as error:
-                print(f"the step summary cannot be written: {error}", file=sys.stderr)
-    for line in [*matrix_lines("blocking", blocking), *matrix_lines("advisory", advisory)]:
+    gaps = lockout_gaps(listed, every, selected)
+    if gaps:
+        for name in gaps:
+            print(
+                f"{args.list_file.name}: {name} is a lock-out shard of a role that is selected, "
+                "and the selection leaves it out",
+                file=sys.stderr,
+            )
+        return 1
+    print(f"{args.event}: {len(selected)} blocking shard(s).", file=sys.stderr)
+    # The workflow still reads the `advisory` outputs until its advisory job is removed, so they
+    # are printed, empty. See blocking_shards.comments.md, block 5.
+    for line in [*matrix_lines("blocking", selected), *matrix_lines("advisory", [])]:
         print(line)
     return 0
 
