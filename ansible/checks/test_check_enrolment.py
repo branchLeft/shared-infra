@@ -1721,9 +1721,7 @@ class Sabotage(unittest.TestCase):
             "demo_lifecycle_broker_url: 'http",
             "demo_lifecycle_broker_url: 7\n#",
         )
-        self._assert_one(
-            f"R10 owner_vars/ops1.yml: {DEMO_LIFECYCLE_BROKER_URL_KEY} must be text"
-        )
+        self._assert_one(f"R10 owner_vars/ops1.yml: {DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
 
     # The step account's two values are public text and a list of text, read by type only (the
     # role holds the shapes). Each wrong type is refused by name, each missing key is refused as a
