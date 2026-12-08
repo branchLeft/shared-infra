@@ -6,7 +6,7 @@ release no longer declares. The point is a return: applying an older release aft
 leaves the host as a fresh install of the older release would, because the older release reads
 the newer one's record and cleans up after it. The directory is also a small role that the harness
 runs like `roles/`, to prove the module on two containers. It is a pattern: it is never applied to
-a host and no playbook names it. No role uses it yet.
+a host and no playbook names it. One role uses it so far (see "Roles that use it").
 
 ## What it deletes, and what it never does
 
@@ -230,7 +230,7 @@ PYTHONPATH=library ../../../.venv/bin/python -m unittest discover -b -s tests/un
 ../../../.venv/bin/mypy --strict library tests/unit
 ```
 
-No role links the module yet, so no role's unit suite runs these tests. The test
+The role that links the module runs these tests in its own unit suite too. The test
 `ansible/checks/test_owned_paths_pattern.py` runs them, lints them, and breaks the module in 40
 named ways, one for each guard. Each break must turn red the unit test named for it. When a
 guard is changed, its row there changes with it.
@@ -242,10 +242,21 @@ own `library/`, and a host receives it with the role, from the signed checkout.
 
 ## How to change it safely
 
-A change here changes every role that links the module. Every guard above has a unit test and a
+A change here changes every role that links the module, and `ansible/checks/ci_select.py` reads
+the links, so the shard of each of them runs. Every guard above has a unit test and a
 row in `ansible/checks/test_owned_paths_pattern.py` that breaks it. A change to a guard breaks the
 row: change both, and run the check. A change to the manifest format is a new format number, never
 an edit of format 1.
+
+## Roles that use it
+
+- `slot_image_textfile`: links `roles/slot_image_textfile/library/owned_paths.py` and this directory's unit
+  test. It records the program and the two units it places, in `/usr/local/sbin` and
+  `/etc/systemd/system`, each root limited to names that start with `branchleft-slot-image-textfile`.
+
+The first adopter freezes the manifest bytes in its own unit test, and proves in its Molecule
+scenario that the first apply on an instance with no manifest removes nothing, that a release which
+stops declaring a path removes that file alone, and that a path outside the roots is refused.
 
 ## How a role uses it
 
