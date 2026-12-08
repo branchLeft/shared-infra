@@ -1,3 +1,4 @@
+# docs-lint-disable-next-line DL009 ruff rule codes, not ticket ids
 # ruff: noqa: S101, D102, ANN401, S603, S607, TRY003
 """Tests for the whole-host round trip: scenario reading, the playbook derivation, the comparison
 and its exclusion rules, the recap reader, the probe, and the whole run against a fake engine.
