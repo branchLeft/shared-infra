@@ -23,6 +23,7 @@ concurrency:
 jobs:
   metrics:
     name: Compute the CI metrics for yesterday
+    # Runner image pinned per ansible/README.md, "The CI runner image pin".
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
