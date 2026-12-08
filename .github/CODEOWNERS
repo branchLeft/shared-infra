@@ -17,7 +17,7 @@
 #   (f) This file, in the shared set below.
 #   (g) The service register and its checker: its `live` flag is the owner's declaration.
 #   (h) The roles that can lock the owner out of a host or lose data: the eight lock-out roles and
-#       the four data roles. Their releases are never returned to automatically.
+#       the four data roles.
 # Lint, format, type and test configuration, the floors, the gate scripts and their tests, the
 # guard tests, the apply-gate allowlists and all application and infrastructure source are not
 # listed: CI checks them. The last matching line wins and there is no catch-all, and the only
