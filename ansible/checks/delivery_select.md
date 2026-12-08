@@ -38,6 +38,11 @@ it), so a change to it alone selects none.
   its `tested` line, the discover job of the reusable workflow writes `shards=true` and
   `tested=false` itself and tests the `role-directories` the caller passed, which is every role
   and pattern (`check_delivery.py` pins that input to `roles/*` and `patterns/*`).
+- **A delivery runs no shard.** `DELIVERY_RUNS_SHARDS` is off, so `select_delivery` answers
+  `shards=false` for every push, whatever changed, and reads no diff. The nightly sweep runs every
+  shard. The rules above stay in the code behind the switch, and their tests run with it on. With
+  `shards=false` the reusable workflow skips lint and the shards only when the merge queue passed
+  this commit; a commit it did not pass still runs both, every role.
 - **No shard means the lint and the shards are skipped, on two conditions.** The call sets
   `skip-rerun-after-merge-group` to the boolean `true`, and the reusable workflow then skips
   only when the preparation said `shards=false` (this program found no file any shard reads)
