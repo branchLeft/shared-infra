@@ -867,13 +867,12 @@ class ProvisioningApiTests(unittest.TestCase):
         }
         self.assertEqual(enabled, provisioning)
 
-    def test_the_documents_gate_is_the_built_module_and_reads_the_documents_reader_login_by_file(
+    def test_the_documents_gate_is_the_built_module_and_reads_the_console_owner_login_by_file(
         self,
     ) -> None:
         # The promotion's documents gate. The module is the portal image's build of
-        # src/provisioning/documentsGate.ts. The connection file is the documents reader's own
-        # secret, the one control_plane_db's provision step writes: a login in the read-only
-        # portal_documents_reader role, never the owner login the console holds.
+        # src/provisioning/documentsGate.ts; the connection file is the console's own secret, the
+        # one control_plane_db's provision step writes, so no new secret is placed on the host.
         provisioning = self.services["provisioning"]
         environment = provisioning["environment"]
         self.assertEqual(
@@ -881,24 +880,22 @@ class ProvisioningApiTests(unittest.TestCase):
             "/app/portal/apps/dist/provisioning/documentsGate.js",
         )
         self.assertEqual(
-            environment["PROVISIONING_DATABASE_URL_FILE"],
-            "/run/secrets/documents-reader-database-url",
+            environment["PROVISIONING_DATABASE_URL_FILE"], "/run/secrets/console-database-url"
         )
-        self.assertEqual(provisioning["secrets"], ["documents-reader-database-url"])
-        self.assertNotIn("console-database-url", provisioning["secrets"])
-        self.assertNotEqual(
-            environment["PROVISIONING_DATABASE_URL_FILE"],
-            self.services["console"]["environment"]["CONSOLE_DATABASE_URL_FILE"],
-        )
+        self.assertIn("console-database-url", provisioning["secrets"])
         self.assertEqual(
-            self.compose_secrets["documents-reader-database-url"]["file"],
-            "/etc/branchleft/control-plane/documents-reader-database-url",
+            self.services["console"]["environment"]["CONSOLE_DATABASE_URL_FILE"],
+            environment["PROVISIONING_DATABASE_URL_FILE"],
+        )
+        secrets = self.compose_secrets
+        self.assertEqual(
+            secrets["console-database-url"]["file"],
+            "/etc/branchleft/control-plane/console-database-url",
         )
         db_vars = (ROLE.parent / "control_plane_db" / "vars" / "main.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("documents-reader-database-url", db_vars)
-        self.assertIn("control_plane_db_documents_reader_login", db_vars)
+        self.assertIn("console-database-url", db_vars)
         # The value is never in the environment: only a path to the file that holds it.
         for key, value in environment.items():
             if "DATABASE" in key:
