@@ -10,6 +10,7 @@ must be red, and the red names the mechanism."""
 
 from __future__ import annotations
 
+import faulthandler
 import fnmatch
 import io
 import json
@@ -24,6 +25,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+faulthandler.dump_traceback_later(300, exit=True)
 import host_roundtrip as rt
 import host_roundtrip_probe as probe
 
