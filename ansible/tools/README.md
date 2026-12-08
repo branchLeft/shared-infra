@@ -691,41 +691,100 @@ service goes live are in `docs/service-register.md`.
 
 Applies one host's whole playbook in a container three times and compares the result with a
 second container that only ever had the older commit. It decides nothing by itself: it prints
-`clean`, or each difference by name, and what a container cannot prove.
+`clean`, or each difference by name, or `not proven` with the reason, and what a container cannot
+prove.
 
     host_roundtrip.py --host micros1 --older OLDER --newer NEWER [--out DIR]
 
-Exit 0 clean, 1 a leftover (named), 2 refused, 3 could not run (the failing task is printed).
+Result and exit code:
+
+| Result                                               | Exit | Means                                                                                                                                                                                                 |
+| ---------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clean`                                              | 0    | four complete captures were compared and matched, and the newer release changed something on this host                                                                                                |
+| `clean (newer release changed nothing on this host)` | 0    | the same, but the newer apply changed no task and no captured name, so this pair says nothing about whether a task change returns cleanly; it is a distinct value and not evidence of that            |
+| `leftover`                                           | 1    | each difference is named (`left behind`, `missing after return`, `differs`)                                                                                                                           |
+| refused                                              | 2    | an input was refused before anything ran (a commit, a scenario, a remote `DOCKER_HOST`, another round-trip container)                                                                                 |
+| `not proven: REASON`                                 | 3    | anything else: an apply failed, a capture failed or was empty or partial, the probe crashed, any uncaught exception, or the commit range changes a skipped role (`release changes skipped role NAME`) |
+
+`clean` is printed only when four complete captures were compared. A capture is refused, never
+read as empty, when a command it runs exits non-zero, times out or prints what cannot be parsed,
+when a directory or file cannot be read, when a section (units, packages, files, accounts) is
+empty, or when the state lacks what every host has (`user:root`, `file:/etc/passwd`, systemd, and
+a minimum number of files, units, packages and accounts).
+
 Both commits are checked out as detached worktrees of `--repo`; nothing in the checkout changes.
 It runs on this machine's Docker only (a `DOCKER_HOST` that is not a local socket is refused) and
 refuses to start while another round-trip container exists, so one container runs at a time.
 
 Per run: container A is made from the image the role tests pin (read from
-`roles/host_baseline/molecule/default/molecule.yml`), given the host's stand-in play, then gets the
-playbook at the older commit, at the newer, and at the older again, with the state captured after
-each. Container B gets the stand-in play and the older commit only. The result is A after the
-return against B. Both sit on one Docker network in the estate's private prefix with one fixed
-address, so a role that binds the private address writes the same text in both.
+`roles/host_baseline/molecule/default/molecule.yml`) and given the host's stand-in play. A
+snapshot of it (`docker commit`) is taken before any apply, and container B starts from that
+snapshot, so both sides share one prepared state and a package mirror that moves between the two
+prepares cannot show as a difference. A then gets the playbook at the older commit, at the newer,
+and at the older again, with the state captured after each. B gets the older commit only. The
+result is A after the return against B. Both sit on one Docker network in the estate's private
+prefix with one fixed address, so a role that binds the private address writes the same text in
+both. The snapshot holds the filesystem, not running processes: a service that was started but not
+enabled before the snapshot is stopped in B, which can only show as noise, never hide a leftover.
 
 The playbook is the host's real one at each commit. A role the container cannot run is left out of
-a copy of it, by name, and printed as "not proven"; no role is edited and no task is faked.
+a copy of it, by name, and printed as "not proven"; no role is edited and no task is faked. The
+run first diffs the two commits over each skipped role's directory: a skipped role is applied on
+neither side, so a change to it cannot show, and the pair is `not proven: release changes skipped
+role NAME` before any container starts.
 
-A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars` and
-`excludes`, each with its reason (an item without one is refused), and optionally `HOST.prepare.yml`,
-the stand-in play that makes the container look like the provisioned host (packages first boot
-installs, accounts it makes, placeholders for the Docker daemon). The result names that file.
+A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
+`excludes` (state-name patterns), `excluded_trees` and `names_only_trees`, each with its reason (an
+item without one is refused), and optionally `HOST.prepare.yml`, the stand-in play that makes the
+container look like the provisioned host (packages first boot installs, accounts it makes,
+placeholders for the Docker daemon). Docker writes `/etc/hosts`, `/etc/hostname` and
+`/etc/resolv.conf` per container, so a scenario lists them under `excludes` (micros1 does, because
+no micros1 role manages them); a host whose role does manage one lists the rest and not that one.
+
+`result.json` and the text carry: the verdict and the reason, the differences, how many captures
+were compared, the stand-in play, the roles applied, the roles skipped with their reasons, the
+names of the tasks the newer apply changed, how many captured names the newer release changed,
+every tree the capture leaves out or reads in part, every exclusion rule, and what a container
+cannot prove.
+
+### What is captured
 
 State is captured by `host_roundtrip_probe.py`, run inside the container, behind one function
-(`capture`). It records systemd units with their enabled and active states, packages, users and
-groups, and the name, mode, owner, size and sha256 of every file under `/etc`, `/opt`,
-`/usr/local`, `/usr/lib/systemd/system`, `/var/lib/branchleft`, `/root` and `/home`. No time is
-recorded. Per-container throwaways are removed by the listed rules `DEFAULT_EXCLUDES` plus the
-scenario's own; a test holds that no default rule can hide a path a role writes.
+(`capture`, which also checks the state complete). It records systemd units with their enabled
+and active states, packages, users and groups, and the type, mode, owner, size and sha256 of
+every path on the whole filesystem, minus the listed trees (each with its reason in the probe, and
+printed in every result). No time is recorded.
+
+- Left out (the directory's own entry is kept): `/proc`, `/sys`, `/dev`, `/run`, `/tmp`,
+  `/var/tmp`, `/var/cache`, `/var/backups`, `/var/lib/apt/lists`, `/var/lib/systemd/timers`,
+  `/var/log/journal`, and the controller's scratch under `/root` (`.ansible`, `.cache`,
+  `.local/state/gh`). Nothing is read under a directory named `__pycache__`.
+- Names, modes and owners but not content: `/var/lib/systemd`, `/var/lib/logrotate`, and what a
+  scenario lists under `names_only_trees` (micros1: `/var/lib/branchleft/backup-worker-exporter`,
+  whose metric files carry the time of their run).
+- Directories only: `/var/log` (log files are written by time; a role's log directory, with its
+  mode and owner, is compared).
+
+Per-container throwaways in what remains are removed by `DEFAULT_EXCLUDES` plus the scenario's
+`excludes`. A rule is an exact path or one path segment with a wildcard: `*` stays inside one
+segment (`file:/etc/*-` does not hide `/etc/sudoers.d/x-`) and `**` crosses directories only where
+a scenario writes it. `test_host_roundtrip` holds a list of paths a role could plausibly write
+(sudoers and cron drop-ins, apt sources and keyrings, root's and a user's `.ssh`, systemd units,
+`/usr/local`, `/opt/branchleft`, the role data directories, the CA directory, `/srv`, and the
+names Docker writes) and requires that no default rule and no excluded tree hides one of them;
+widening any rule or tree over any of the listed roots turns it red. The list is a sample of
+places, not every path a role will ever write, so a new place is covered by being outside every
+excluded tree, not by being on the list.
 
 What a container cannot prove, printed with every result: firewall rules as the host's kernel
 holds them (the container only has its own network namespace), kernel settings, mounts and disks,
-the Docker daemon with its images and compose stacks, data, and a package install against a mirror
-that has changed since.
+the Docker daemon with its images and compose stacks, the content of data in databases and volumes,
+and a package install against a mirror that has changed since.
+
+The leftover proof in the first run (a unit and its enable added to `node_exporter` for the proof)
+used a synthetic local commit that was never pushed, so that pair cannot be re-run from the
+repository; the two real pairs can. The runs recorded with the first version of the harness
+predate the whole-filesystem capture and the shared snapshot and are to be run again.
 
 ### Which host first, and what blocks the others
 
