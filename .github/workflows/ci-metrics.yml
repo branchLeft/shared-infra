@@ -1,0 +1,66 @@
+name: CI metrics
+
+# The daily computation of the CI and delivery numbers for this repository. Each run reads one
+# day (yesterday, UTC) through the built-in GITHUB_TOKEN, within a budget of 600 calls, and
+# writes that day's file. The 7-day and 14-day figures come from the day files that earlier
+# runs stored: the last three successful runs' artifacts are restored first, and this run's
+# artifact carries every stored day forward. The job summary gets the Markdown. Nothing is
+# committed and nothing is pushed to a branch. The token has read permissions only.
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ci-metrics
+  cancel-in-progress: false
+
+jobs:
+  metrics:
+    name: Compute the CI metrics for yesterday
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The stored days come from the artifacts of the last three successful runs of this
+      # workflow. A run whose artifact is gone is skipped: the windows fill from what remains.
+      - name: Restore the stored days
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HISTORY_DIR: ${{ runner.temp }}/history
+        run: |
+          mkdir -p "$HISTORY_DIR"
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-metrics.yml \
+            --status success --limit 3 --json databaseId --jq '.[].databaseId' |
+            while read -r run_id; do
+              gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name ci-metrics \
+                --dir "$HISTORY_DIR/$run_id" || echo "no artifact for run $run_id"
+            done
+
+      - name: Compute yesterday
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 ansible/tools/ci_metrics.py "$GITHUB_REPOSITORY"
+          --out-dir "$RUNNER_TEMP/ci-metrics"
+          --history-dir "$RUNNER_TEMP/history"
+          --budget 600
+
+      # Published even when the run stopped early, so the partial day is kept for the next run.
+      - name: Publish the stored days
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-metrics
+          path: ${{ runner.temp }}/ci-metrics/
+          if-no-files-found: warn
+          retention-days: 90
