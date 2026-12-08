@@ -8,6 +8,11 @@
 - name: Install the sudoers file of the look account
   ansible.builtin.import_tasks: _sudoers.yml
 
+# Reads only, so a plan and an apply run it the same: it stops the run for a host whose committed host
+# key differs from the host's own, and prints the host's key line when none is committed yet.
+- name: Check the host's own key against the committed look host keys
+  ansible.builtin.import_tasks: _hostkey.yml
+
 # With no key declared nothing is read, checked or written.
 - name: Keep the one key line of the look account
   ansible.builtin.import_tasks: _keys.yml
