@@ -4544,6 +4544,7 @@ class SshFailureTests(unittest.TestCase):
             "JUMP_KEY": "JUMPKEYBODY",
         }
         for raw, hop, reason in self.CASES:
+
             def runner(argv: Sequence[str], timeout: int, raw: str = raw) -> tuple[int, str]:
                 return 255, raw
 
