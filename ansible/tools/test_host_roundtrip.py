@@ -25,18 +25,22 @@ from unittest import mock
 import host_roundtrip as rt
 import host_roundtrip_probe as probe
 
-PLAYBOOK = """---
-- name: A host
-  hosts: all
-  vars:
-    enrolled_host: demo
-  roles:
-    - role: ../roles/alpha # noqa: role-name[path]
-      vars:
-        alpha_x: 1
-    - role: ../roles/beta # noqa: role-name[path]
-    - role: ../roles/gamma # noqa: role-name[path]
-"""
+PLAYBOOK = "\n".join(
+    [
+        "---",
+        "- name: A host",
+        "  hosts: all",
+        "  vars:",
+        "    enrolled_host: demo",
+        "  roles:",
+        "    - role: ../roles/alpha # noqa: role-name[path]",
+        "      vars:",
+        "        alpha_x: 1",
+        "    - role: ../roles/beta # noqa: role-name[path]",
+        "    - role: ../roles/gamma # noqa: role-name[path]",
+        "",
+    ]
+)
 
 # Paths a role could plausibly write, each with how the capture must treat it. No default
 # exclusion rule and no excluded tree may ever hide one: a rule that does would make a leftover
