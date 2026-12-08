@@ -1112,6 +1112,55 @@
             group: root
             mode: '0644'
 
+        # The three compose secret files the role does not write are absent on the instance, as on
+        # a host whose database steps have not run. The run must stop before it delivers anything,
+        # name those paths and leave the rules on disk as they were.
+        - name: Run the role with the units switched on, where compose secret files are absent
+          block:
+            - name: Apply the role
+              ansible.builtin.include_role:
+                name: branchleft.control_plane
+              vars:
+                control_plane_start_units: true
+                control_plane_preflight_reads_host: false
+            - name: Fail if the role went on
+              ansible.builtin.fail:
+                msg: The role went on although compose secret files are absent.
+          rescue:
+            - name: Record the message the run stopped with
+              ansible.builtin.set_fact:
+                control_plane_verify_message: '{{ ansible_failed_result.msg | default("") }}'
+
+        - name: Read the rules on disk after the refused run
+          ansible.builtin.slurp:
+            src: '{{ verify_rules_path }}'
+          register: control_plane_verify_rules_refused
+          no_log: true
+
+        - name: Assert the run refused by name, listed the absent files and left the rules alone
+          ansible.builtin.assert:
+            that:
+              - "control_plane_verify_message.startswith('control_plane[secret-file-missing]: ')"
+              - "'/etc/branchleft/control-plane/identity-outputs.json' in control_plane_verify_message"
+              - "'/etc/branchleft/control-plane/portal-database-url' in control_plane_verify_message"
+              - "'/etc/branchleft/control-plane/console-database-url' in control_plane_verify_message"
+              - "'zitadel-masterkey' not in control_plane_verify_message"
+              - (control_plane_verify_rules_refused.content | ansible.builtin.b64decode) == verify_old_rules
+            quiet: true
+            fail_msg: 'The refusal was not the secret-file refusal, or the rules changed: {{ control_plane_verify_message | truncate(300) }}'
+
+        - name: Place the three compose secret files the database steps write on a real host
+          ansible.builtin.copy:
+            content: ''
+            dest: '{{ item }}'
+            owner: root
+            group: '1000'
+            mode: '0640'
+          loop:
+            - /etc/branchleft/control-plane/identity-outputs.json
+            - /etc/branchleft/control-plane/portal-database-url
+            - /etc/branchleft/control-plane/console-database-url
+
         - name: Run the role with the units switched on, where a step after the delivery fails
           block:
             - name: Apply the role

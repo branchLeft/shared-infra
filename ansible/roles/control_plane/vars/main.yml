@@ -67,6 +67,15 @@ control_plane_secret_files:
     group: '1000'
     mode: '0400'
 
+# The host path of every file the stack's compose file names under its top-level `secrets:`,
+# read from the compose file the role delivers, so no second list can drift from it. The role
+# refuses to start the stack while any of them is absent (control_plane[secret-file-missing]).
+# This is a different set from control_plane_secret_files above: those two files the role
+# writes, these are all the files compose mounts, some written by control_plane_db.
+control_plane_compose_secret_files: >-
+  {{ (lookup('ansible.builtin.file', 'stack/compose.yml') | ansible.builtin.from_yaml).secrets
+     | ansible.builtin.dict2items | map(attribute='value.file', default='') | select | list }}
+
 # The entry for each secret file, found by path. The create-empty and fill tasks use
 # these, so a reordered list cannot give a file another file's owner, group or mode.
 # A file with no entry fails the lookup (first on an empty list), loudly.

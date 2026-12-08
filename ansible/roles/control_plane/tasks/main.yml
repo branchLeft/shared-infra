@@ -350,6 +350,35 @@
     mode: '0755'
   loop: '{{ control_plane_stack_dirs }}'
 
+# Every file the compose file mounts as a secret must be on the host before anything of this
+# run is delivered. On 8 Dec a compose file mounted a file the host did not have, the start
+# failed inside the deploy wrapper, which put back only the image pin, and the console was down
+# for four hours. Refusing here leaves the compose file and the running stack as they were.
+# The list is read from the compose file itself (control_plane_compose_secret_files). The run
+# makes no file of these except the master key, and check mode makes none at all, so an absent
+# file fails an apply only; a plan skips it, as the attribute tasks above skip an absent file.
+# The message holds the paths, never a value, and stat takes no checksum.
+- name: Look at each file the stack's compose file names as a secret
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+  loop: '{{ control_plane_compose_secret_files }}'
+  register: control_plane_compose_secret_stats
+
+- name: Refuse a start while a file the stack's compose file names as a secret is absent
+  ansible.builtin.fail:
+    msg: >-
+      control_plane[secret-file-missing]: the stack's compose file mounts
+      {{ control_plane_compose_secret_stats.results | rejectattr('stat.exists') | list | length }}
+      secret file(s) that are absent from this host, and nothing was delivered or started:
+      {{ control_plane_compose_secret_stats.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
+      The role takes no value for them. control_plane_db writes the database URLs and the identity
+      outputs when its steps run; place or generate the file the owner owns, then apply again.
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - not ansible_check_mode
+    - control_plane_compose_secret_stats.results | rejectattr('stat.exists') | list | length > 0
+
 # Copied with explicit modes, not rsync. The runbook's rsync used --delete, so a
 # file removed from the repository was removed from the host; this does not
 # delete, and a file dropped from the list stays on the host until removed by hand.
