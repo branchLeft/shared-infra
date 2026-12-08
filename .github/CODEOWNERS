@@ -49,6 +49,8 @@
 /.image-scan-exemptions.json                                 @branchLeft/branchleft-admin
 /LICENSE                                                     @branchLeft/branchleft-admin
 /README.md                                                   @branchLeft/branchleft-admin
+# The list of what is never returned automatically changes only by a pull request the owner reviews.
+/ansible/checks/risk_class.json                                @branchLeft/branchleft-admin
 /ansible/owner_vars/mx1.yml                                  @branchLeft/branchleft-admin
 /ansible/playbooks/includes/require_signers.yml              @branchLeft/branchleft-admin
 /ansible/playbooks/mx1.yml                                   @branchLeft/branchleft-admin
