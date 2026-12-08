@@ -4513,5 +4513,48 @@ class ReadableApprovalsTests(unittest.TestCase):
         self.assertNotIn(TENANT, text)
 
 
+class SshFailureTests(unittest.TestCase):
+    """An ssh exit 255 names its hop and reason from a closed list; the raw text is never printed."""
+
+    CASES = (
+        ("open failed: administratively prohibited: open failed\n", "jump", "refused"),
+        ("channel 0: open failed: connect failed: Connection refused\n", "target", "refused"),
+        ("ssh: connect to host 198.51.100.7 port 22: Operation timed out\n", "jump", "timeout"),
+        ("ssh: connect to host 198.51.100.7 port 22: Connection refused\n", "jump", "refused"),
+        ("Host key verification failed.\n", "unknown", "hostkey"),
+        ("ansible-look@198.51.100.8: Permission denied (publickey).\n", "unknown", "auth"),
+        ("Connection timed out during banner exchange\n", "unknown", "timeout"),
+        ("kex_exchange_identification: Connection closed by remote host\n", "unknown", "other"),
+    )
+
+    def test_each_raw_text_is_classed_into_the_closed_lists(self) -> None:
+        for raw, hop, reason in self.CASES:
+            self.assertEqual(client.classify_ssh_failure(raw), (hop, reason), raw)
+            self.assertIn(hop, client.HOPS)
+            self.assertIn(reason, client.REASONS)
+
+    def test_the_header_names_the_hop_and_reason_and_never_the_raw_text(self) -> None:
+        env = {
+            "HOST": "app1",
+            "CHECK": "units",
+            "TARGETS": json.dumps({"app1": "ansible-look@198.51.100.8"}),
+            "KEY": "KEYBODY",
+            "KNOWN_HOSTS": "198.51.100.8 ssh-ed25519 AAAA",
+            "JUMP_HOST": "jump@203.0.113.1",
+            "JUMP_KEY": "JUMPKEYBODY",
+        }
+        for raw, hop, reason in self.CASES:
+            code, text = client.look_at(env, lambda argv, timeout, raw=raw: (255, raw))
+            self.assertEqual(code, 1)
+            self.assertIn(f"look_ssh_fail_hop={hop} look_ssh_fail_reason={reason}\n", text)
+            for address in ("198.51.100.8", "203.0.113.1", "ansible-look", "Permission", "Connection"):
+                self.assertNotIn(address, text, (raw, address))
+
+    def test_a_clean_exit_carries_no_failure_field(self) -> None:
+        env = {**ClientTests.ENV}
+        _, text = client.look_at(env, Recorder("active\n"))
+        self.assertNotIn("look_ssh_fail", text)
+
+
 if __name__ == "__main__":
     unittest.main()

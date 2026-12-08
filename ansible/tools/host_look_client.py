@@ -137,6 +137,30 @@ def run_ssh(argv: Sequence[str], timeout: int) -> tuple[int, str]:
     return done.returncode, done.stdout.decode("utf-8", errors="replace")
 
 
+HOPS: Final = ("jump", "target", "unknown")
+REASONS: Final = ("auth", "refused", "timeout", "hostkey", "other")
+
+
+def classify_ssh_failure(text: str) -> tuple[str, str]:
+    """Name the hop and the reason class of an ssh exit 255, from its text, which is never returned.
+
+    With ProxyJump, a plain connect failure is to the jump; a refused forward is the jump's
+    refusal; a failed connect from the jump to the target is the target's. Auth and host-key
+    failures are named unknown: a jump's own key failure prints the same words.
+    """
+    if "open failed" in text:
+        return ("target", "refused") if "connect failed" in text else ("jump", "refused")
+    if "connect to host" in text:
+        return ("jump", "timeout") if "timed out" in text else ("jump", "refused")
+    if "Host key verification failed" in text:
+        return "unknown", "hostkey"
+    if "Permission denied" in text:
+        return "unknown", "auth"
+    if "timed out" in text:
+        return "unknown", "timeout"
+    return "unknown", "other"
+
+
 def look_at(env: Mapping[str, str], runner: Run | None = None) -> tuple[int, str]:
     """Run one look. Return (exit status, text for the job log: the allowed fields only)."""
     try:
@@ -155,6 +179,9 @@ def look_at(env: Mapping[str, str], runner: Run | None = None) -> tuple[int, str
     for secret in sorted(masks, key=len, reverse=True):
         kept = kept.replace(secret, "[host]")
     header = f"host-look host={host} check={check} exit={code}\n"
+    if code == 255:
+        hop, reason = classify_ssh_failure(text)
+        header += f"look_ssh_fail_hop={hop} look_ssh_fail_reason={reason}\n"
     tail = f"lines_dropped: {dropped}\n" if dropped else ""
     return (0 if code == 0 else 1), header + kept + tail
 
