@@ -21,12 +21,18 @@ declares less, only a path that all of these are true of:
 - No other role's manifest lists the path.
 - The path is not marked secret or state.
 - A file or unit still has the sha256 the manifest recorded. A link still has its recorded target.
+- The manifest recorded it as delivered. A path a release declared and a run died before recording
+  is `pending`: no sweep touches it (see "Pending").
 - A unit file is removed only after the role says it has stopped and disabled the unit.
 
 It never:
 
 - deletes a file that has changed since it was recorded, or one whose hash was never recorded. It
-  moves that file to `/var/lib/branchleft/owned_paths/quarantine/ROLE/TIME/` and reports it.
+  moves that file to `/var/lib/branchleft/owned_paths/quarantine/ROLE/TIME/` and reports it. A
+  quarantine name is the path with its slashes written as two underscores; past 200 bytes it is
+  cut and ends with `~` and 16 hex digits of the sha256 of the whole name, so it is always the same
+  for one path and never too long for the filesystem.
+- forgets a path it refused to remove while the path still exists (see "Retained").
 - touches a path marked `secret` or `state`: it does not open, hash, move or remove it. A secret
   that something else holds the other half of (a database login, a write-once key) stays.
 - removes a directory that holds anything, or removes anything recursively.
@@ -40,15 +46,15 @@ It never:
 
 ## The steps, in the order a role keeps
 
-| Step                | Who                                     | Does                                                                                               | Check mode                             |
-| ------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| 1. `plan`           | module                                  | Reads the manifest and says what would go: `to_remove`, `to_quarantine`, `units_to_stop`, the rest | runs; changes nothing                  |
-| 2. stop and disable | role, `ansible.builtin.systemd_service` | Stops and disables each unit in `units_to_stop`, first                                             | as the module does                     |
-| 3. `apply`          | module                                  | Removes and quarantines; then, if it changed, writes the manifest as old entries plus declared     | reports the same lists; writes nothing |
-| 4. deliver          | role                                    | Places the release's own files, directories and units                                              | as the role does                       |
-| 5. reload           | role, `systemd_service`                 | `daemon_reload`, when `reload_needed` or a unit file was placed                                    | as the module does                     |
-| 6. start            | role                                    | Enables and starts the declared units                                                              | as the module does                     |
-| 7. `record`         | module                                  | Writes the manifest as exactly the declared entries, with the sha256 each file has now             | does nothing                           |
+| Step                | Who                                     | Does                                                                                                           | Check mode                             |
+| ------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| 1. `plan`           | module                                  | Reads the manifest and says what would go: `to_remove`, `to_quarantine`, `units_to_stop`, the rest             | runs; changes nothing                  |
+| 2. stop and disable | role, `ansible.builtin.systemd_service` | Stops and disables each unit in `units_to_stop`, first                                                         | as the module does                     |
+| 3. `apply`          | module                                  | Removes and quarantines; then, if it changed, writes old entries plus declared, marking refused paths retained | reports the same lists; writes nothing |
+| 4. deliver          | role                                    | Places the release's own files, directories and units                                                          | as the role does                       |
+| 5. reload           | role, `systemd_service`                 | `daemon_reload`, when `reload_needed` or a unit file was placed                                                | as the module does                     |
+| 6. start            | role                                    | Enables and starts the declared units                                                                          | as the module does                     |
+| 7. `record`         | module                                  | Writes the manifest as the declared entries, with the sha256 each file has now, plus the retained              | does nothing                           |
 
 `apply` takes `stopped_units`, the names the role stopped. It refuses to remove a unit file whose
 name is not in it, so a role that skips step 2 does not remove a running unit's file: the unit
@@ -62,7 +68,7 @@ Why two writes of the manifest. A crash can come between any two steps, and the 
 | stop and disable, before apply | a unit stopped, its file present                                   | stops again (no change), removes it                                                                      |
 | part of apply                  | some paths removed, manifest still the old one                     | a removed path is `gone`, the rest are removed                                                           |
 | apply, before delivery         | files removed; the manifest the old entries plus the declared ones | delivers; record writes the final manifest                                                               |
-| part of delivery               | the manifest already lists everything the release may have placed  | an older release still removes it (a file with no hash is quarantined, not deleted)                      |
+| part of delivery               | the manifest lists what the release may have placed, as pending    | an older release leaves it, names it in `undelivered`, forgets it                                        |
 | delivery, before reload        | a unit file gone or new, systemd not told                          | `reload_needed` is true while the manifest lists a unit the release does not declare, so the reload runs |
 | the manifest's temporary file  | the old manifest whole, a stray `.OWNER.json.*`                    | the next write removes the stray and writes by rename                                                    |
 | record                         | the manifest as `apply` left it                                    | record runs again                                                                                        |
@@ -71,9 +77,10 @@ The choice, and why. The manifest is changed only after the removals it describe
 succeeded, never before, so a run that dies half-way never forgets a path it still has to remove.
 The first write (`apply`) is the old entries plus the declared ones, so a crash during delivery
 leaves a manifest that covers everything the release may have placed. Only the last write
-(`record`) drops what was removed, and it runs after the reload. Both writes are a temporary
-file in the same directory, fsynced, then renamed over the manifest and the directory fsynced:
-a reader sees the old file or the new one, never half of either.
+(`record`) drops what was removed, and it runs after the reload. It keeps what was refused and
+still exists. Both writes are a temporary file in the same directory, fsynced, then renamed over
+the manifest and the directory fsynced: a reader sees the old file or the new one, never half of
+either.
 
 ## The first run, and a deleted manifest
 
@@ -100,18 +107,50 @@ it is a link, has a link above it, is not owned by root or can be entered by gro
 Another role's manifest that cannot be read stops a run that has anything to remove, because
 the module cannot then tell whose a path is.
 
-A single listed path the module will not touch is not an error. It is skipped, named in
-`refused` with its reason, and dropped from the next manifest: `outside_roots`,
-`name_not_allowed`, `is_a_root`, `claimed_by_another_owner`, `link_in_path`,
-`not_a_regular_file`, `not_a_link`, `not_a_directory`, `not_empty`, `mount_point`,
-`unit_not_stopped`, `changed_during_run`. Each is also a warning in the run's output.
+A single listed path the module will not touch is not an error. It is skipped and named in
+`refused` with its reason: `outside_roots`, `name_not_allowed`, `is_a_root`,
+`claimed_by_another_owner`, `link_in_path`, `not_a_regular_file`, `not_a_link`,
+`not_a_directory`, `not_empty`, `mount_point`, `unit_not_stopped`, `changed_during_run`. Each is
+also a warning in the run's output. What happens to it next is in "Retained".
+
+## Retained
+
+A refused path that still exists is not forgotten. `apply` marks its manifest entry `retained`
+with the reason, `record` keeps it though no release declares it, and every later run judges it
+again and names it in `retained` (and in a warning) until one of these is true:
+
+- it is removed or quarantined, which happens when the reason has cleared (a directory emptied, a
+  unit stopped, a root declared again, the path put back as recorded);
+- it is gone, which the module reads without following a link, from `/` down;
+- a release declares it again, which makes it an ordinary entry.
+
+A path that is not there is never retained, whatever the reason: for `outside_roots` and
+`name_not_allowed` the module cannot act on the path, only read whether it exists. Two reasons
+are never retained: `is_a_root` (a root is the role's own, and is never removed) and
+`claimed_by_another_owner` (the other owner's manifest lists it and removes it, and two
+retaining owners would each wait for the other). A run with nothing changed since the last one
+changes nothing: the manifest bytes are the same and `changed` is false, though each retained path
+is still reported.
+
+## Pending
+
+`apply` writes a path a release declares, and the manifest has not listed as delivered, as
+`pending`: no hash, and nothing says the module put what is there. A run that dies before `record`
+leaves it so. No sweep touches a pending entry: it is not removed, not quarantined. A later release
+that no longer declares it leaves whatever is at the path, names it in `undelivered`, and drops
+the entry; a release that declares it again keeps it pending until `record` has hashed what the
+role placed, and then it is an ordinary entry. This is the cost of never moving a file the module
+cannot show it delivered: after a crash in delivery, an older release leaves what the newer one
+had placed, and says so.
 
 ## The manifest
 
 `/var/lib/branchleft/owned_paths/ROLE.json`, root, `0600`, in a root-only `0700` directory. Format
 1 is frozen: a test holds the exact bytes, and every later version must read a version 1 file.
-Entries are sorted by path and the file holds no timestamp, so a round trip leaves it
-byte-identical.
+Two optional keys of an entry, `status` and `reason`, were added to format 1 before any role
+adopted the module, so no host holds a manifest without them; from the first adoption nothing is
+added to format 1. The format is an integer: `true` and `1.0` are refused, not read as 1. Entries
+are sorted by path and the file holds no timestamp, so a round trip leaves it byte-identical.
 
 ```json
 {
@@ -120,14 +159,24 @@ byte-identical.
     { "kind": "unit", "path": "/etc/systemd/system/ROLE.timer", "sha256": "64 hex digits" },
     { "kind": "link", "path": "/opt/ROLE/files/current", "target": "releases/1" },
     { "kind": "directory", "path": "/opt/ROLE/files/extra.d" },
-    { "kind": "file", "path": "/etc/ROLE/key", "protect": "secret" }
+    { "kind": "file", "path": "/etc/ROLE/key", "protect": "secret" },
+    { "kind": "file", "path": "/opt/ROLE/files/new.conf", "status": "pending" },
+    {
+      "kind": "directory",
+      "path": "/opt/ROLE/files/old.d",
+      "reason": "not_empty",
+      "status": "retained"
+    }
   ],
   "format": 1,
   "owner": "ROLE"
 }
 ```
 
-It holds paths, kinds, hashes of non-secret files and link targets, and nothing else. A path
+`status` is `pending` or `retained`; `reason` is only on a retained entry, and is one of the
+refusal reasons that retain. A pending entry has no hash or target, and a protected entry has no
+status. It holds paths, kinds, hashes of non-secret files, link targets, those two marks and
+nothing else. A path
 marked `secret` or `state` carries no hash, because a hash of a small secret can be guessed, and
 the module never reads the file.
 
@@ -182,7 +231,7 @@ PYTHONPATH=library ../../../.venv/bin/python -m unittest discover -b -s tests/un
 ```
 
 No role links the module yet, so no role's unit suite runs these tests. The test
-`ansible/checks/test_owned_paths_pattern.py` runs them, lints them, and breaks the module in 23
+`ansible/checks/test_owned_paths_pattern.py` runs them, lints them, and breaks the module in 40
 named ways, one for each guard. Each break must turn red the unit test named for it. When a
 guard is changed, its row there changes with it.
 
@@ -224,5 +273,9 @@ library/owned_paths.py` from the role's directory, and the unit test as `restart
 - The quarantine is never pruned. It holds only what an operator changed by hand, and the run
   reports it.
 - A check-mode `apply` reports a directory as removable when everything in it is going too.
+- A retained path is reported on every run until it clears, and nothing here clears it for the
+  role: a directory a person keeps filling stays named. The module has no way to give a path up.
+- A pending path is left behind when a run dies in delivery and an older release then returns
+  (see "Pending"); the run names it, once.
 - The module runs as root and trusts root's own files: an attacker who is already root can
   forge a manifest, and `refused` is not a defence against that.

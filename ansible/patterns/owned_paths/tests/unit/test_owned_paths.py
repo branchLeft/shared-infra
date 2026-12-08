@@ -14,6 +14,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 import unittest
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
@@ -69,7 +70,10 @@ class Host(unittest.TestCase):
         self.units = self.tmp / "units"
         self.files.mkdir(parents=True)
         self.units.mkdir()
-        self.roots = (module.Root(str(self.files)), module.Root(str(self.units), ("demo",)))
+        self.roots: tuple[module.Root, ...] = (
+            module.Root(str(self.files)),
+            module.Root(str(self.units), ("demo",)),
+        )
 
     def file(self, name: str, kind: module.Kind = "file") -> module.Declared:
         return module.Declared(str(self.files / name), kind)
@@ -127,6 +131,17 @@ class Host(unittest.TestCase):
 
     def manifest_bytes(self) -> bytes:
         return module.manifest_path(self.settings, OWNER).read_bytes()
+
+    def entries(self) -> dict[str, module.Entry]:
+        """The manifest's entries by path."""
+        manifest = module.read_manifest(self.settings, OWNER)
+        assert manifest is not None  # noqa: S101 - narrows the type for the checker
+        return {entry.path: entry for entry in manifest.entries}
+
+    def add_entry(self, entry: module.Entry) -> None:
+        """List one more path in the manifest, as an older release's run would have left it."""
+        listed = {**self.entries(), entry.path: entry}
+        module.write_manifest(self.settings, OWNER, list(listed.values()))
 
     def tree(self) -> list[tuple[str, str]]:
         """Every path under the two roots with its content, to compare before and after."""
@@ -240,6 +255,15 @@ class Refusals(Host):
         bad = self.manifest_bytes().replace(b'"format": 1', b'"format": 2')
         module.manifest_path(self.settings, OWNER).write_bytes(bad)
         self.assert_refuses(module.ManifestFormatError, bad)
+
+    def test_a_manifest_whose_format_only_equals_one_is_refused(self) -> None:
+        self.start()
+        for spelling in (b"true", b"1.0", b'"1"'):
+            bad = self.manifest_bytes().replace(b'"format": 1', b'"format": ' + spelling)
+            module.manifest_path(self.settings, OWNER).write_bytes(bad)
+            with self.assertRaises(module.ManifestFormatError, msg=spelling.decode()):
+                self.apply([self.file("a")])
+            self.assertTrue((self.files / "b").exists())
 
     def test_a_protected_entry_that_carries_a_hash_is_refused(self) -> None:
         self.start()
@@ -422,8 +446,9 @@ class Sweeping(Host):
         self.assertEqual(stat.S_IMODE(kept.parent.stat().st_mode), 0o700)
 
     def test_a_file_with_no_recorded_hash_is_quarantined_not_deleted(self) -> None:
-        self.apply([self.file("base"), self.file("extra")])
-        self.place([self.file("base"), self.file("extra")])
+        self.converge(self.file("base"))
+        (self.files / "extra").write_text("extra\n", encoding="utf-8")
+        self.add_entry(module.Entry(str(self.files / "extra"), "file"))
         answer = self.converge(self.file("base"))
         self.assertEqual(answer["to_quarantine"], [str(self.files / "extra")])
         self.assertFalse((self.files / "extra").exists())
@@ -797,12 +822,390 @@ class Crashes(Host):
         newer = [self.file("base"), self.file("extra"), self.unit("demo_x.service")]
         self.apply(newer)
         self.place([self.file("extra")])
-        listed = [entry.path for entry in module.read_manifest(self.settings, OWNER).entries]  # type: ignore[union-attr]
-        self.assertIn(str(self.files / "extra"), listed)
-        self.assertIn(str(self.units / "demo_x.service"), listed)
+        listed = self.entries()
+        self.assertEqual(listed[str(self.files / "extra")].status, "pending")
+        self.assertEqual(listed[str(self.units / "demo_x.service")].status, "pending")
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["to_remove"], [])
+        self.assertEqual(answer["to_quarantine"], [])
+        self.assertEqual(
+            answer["undelivered"],
+            [str(self.files / "extra"), str(self.units / "demo_x.service")],
+        )
+        self.assertTrue((self.files / "extra").exists())
+        self.assertEqual(list(self.entries()), [str(self.files / "base")])
+
+
+class Retention(Host):
+    """A path the sweep refused, that still exists, stays in the manifest until it is cleared."""
+
+    def kept(self, answer: dict[str, object], path: Path, reason: str) -> None:
+        self.assertIn({"path": str(path), "reason": reason}, list_of(answer, "retained"))
+        entry = self.entries()[str(path)]
+        self.assertEqual((entry.status, entry.reason), ("retained", reason))
+        self.assertTrue(path.exists() or path.is_symlink())
+
+    def assert_second_run_is_a_no_op(self, declared: Sequence[module.Declared]) -> None:
+        before = self.manifest_bytes()
+        answer = self.apply(declared)
+        self.assertFalse(answer["changed"])
+        self.assertEqual(answer["to_remove"], [])
+        self.assertEqual(answer["to_quarantine"], [])
+        self.assertFalse(self.record(declared)["changed"])
+        self.assertEqual(self.manifest_bytes(), before)
+
+    def assert_cleared(self, path: Path) -> None:
+        answer = self.converge(self.file("base"))
+        self.assertIn(str(path), list_of(answer, "to_remove"))
+        self.assertEqual(answer["retained"], [])
+        self.assertNotIn(str(path), self.entries())
+        self.assertFalse(path.exists() or path.is_symlink())
+
+    def test_a_directory_that_is_not_empty_is_retained_until_it_empties(self) -> None:
+        self.converge(self.file("base"), self.file("d", "directory"))
+        (self.files / "d" / "foreign").write_text("someone else's\n", encoding="utf-8")
+        answer = self.converge(self.file("base"))
+        self.kept(answer, self.files / "d", "not_empty")
+        self.assert_second_run_is_a_no_op([self.file("base")])
+        (self.files / "d" / "foreign").unlink()
+        self.assert_cleared(self.files / "d")
+
+    def test_a_path_behind_a_link_is_retained_until_the_link_is_gone(self) -> None:
         self.converge(self.file("base"))
-        self.assertFalse((self.files / "extra").exists())
-        self.assertEqual(len(list(self.files.iterdir())), 1)
+        real = self.files / "real"
+        real.mkdir()
+        (real / "f").write_text("f\n", encoding="utf-8")
+        (self.files / "via").symlink_to(real)
+        digest = hashlib.sha256(b"f\n").hexdigest()
+        listed = module.Entry(str(self.files / "via" / "f"), "file", sha256=digest)
+        self.add_entry(listed)
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["retained"], [{"path": listed.path, "reason": "link_in_path"}])
+        self.assertEqual(self.entries()[listed.path].reason, "link_in_path")
+        self.assertTrue((real / "f").exists())
+        self.assert_second_run_is_a_no_op([self.file("base")])
+        (self.files / "via").unlink()
+        (self.files / "via").mkdir()
+        (real / "f").rename(self.files / "via" / "f")
+        self.assert_cleared(self.files / "via" / "f")
+
+    def test_a_path_swapped_while_the_run_acts_is_retained_and_removed_next_run(self) -> None:
+        self.converge(self.file("base"), self.file("extra"))
+        extra = self.files / "extra"
+        real_judge = module._judge  # noqa: SLF001 - wrapped to swap the file after it is judged
+
+        def swap_after_judging(
+            entry: module.Entry, parent: int, name: str, info: os.stat_result, run: module.Run
+        ) -> tuple[module.Action, str]:
+            verdict = real_judge(entry, parent, name, info, run)
+            replacement = self.files / "swap.new"
+            replacement.write_text("extra\n", encoding="utf-8")
+            os.replace(replacement, extra)
+            return verdict
+
+        with mock.patch.object(module, "_judge", side_effect=swap_after_judging):
+            answer = self.converge(self.file("base"))
+            self.kept(answer, extra, "changed_during_run")
+            self.assert_second_run_is_a_no_op([self.file("base")])
+        self.assertEqual(extra.read_text(encoding="utf-8"), "extra\n")
+        self.assert_cleared(extra)
+
+    def test_a_path_outside_the_roots_is_retained_until_a_root_covers_it(self) -> None:
+        self.converge(self.file("base"))
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "precious").write_text("keep\n", encoding="utf-8")
+        digest = hashlib.sha256(b"keep\n").hexdigest()
+        self.add_entry(module.Entry(str(elsewhere / "precious"), "file", sha256=digest))
+        answer = self.converge(self.file("base"))
+        self.kept(answer, elsewhere / "precious", "outside_roots")
+        self.assert_second_run_is_a_no_op([self.file("base")])
+        self.roots = (*self.roots, module.Root(str(elsewhere)))
+        self.assert_cleared(elsewhere / "precious")
+
+    def test_a_refused_path_that_is_not_there_is_not_retained(self) -> None:
+        self.converge(self.file("base"))
+        gone = self.tmp / "elsewhere" / "deep" / "never"
+        self.add_entry(module.Entry(str(gone), "file", sha256=SHA))
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["retained"], [])
+        self.assertEqual(answer["refused"], [{"path": str(gone), "reason": "outside_roots"}])
+        self.assertEqual(list(self.entries()), [str(self.files / "base")])
+
+    def test_a_name_without_the_prefix_is_retained_until_the_prefix_allows_it(self) -> None:
+        self.converge(self.file("base"))
+        (self.units / "other.service").write_text("not ours yet\n", encoding="utf-8")
+        digest = hashlib.sha256(b"not ours yet\n").hexdigest()
+        self.add_entry(module.Entry(str(self.units / "other.service"), "unit", sha256=digest))
+        answer = self.converge(self.file("base"))
+        self.kept(answer, self.units / "other.service", "name_not_allowed")
+        self.assert_second_run_is_a_no_op([self.file("base")])
+        self.roots = (self.roots[0], module.Root(str(self.units), ("demo", "other")))
+        self.assert_cleared(self.units / "other.service")
+
+    def test_a_mount_point_is_retained_until_it_is_not_one(self) -> None:
+        self.converge(self.file("base"), self.file("d", "directory"))
+        with mock.patch.object(module, "same_device", return_value=False):
+            answer = self.converge(self.file("base"))
+            self.kept(answer, self.files / "d", "mount_point")
+            self.assert_second_run_is_a_no_op([self.file("base")])
+        self.assert_cleared(self.files / "d")
+
+    def test_a_unit_that_was_not_stopped_is_retained_until_it_is(self) -> None:
+        self.converge(self.file("base"), self.unit("demo_a.service"))
+        unit = self.units / "demo_a.service"
+        declared = [self.file("base")]
+        answer = module.apply_step(
+            self.settings, OWNER, declared, self.roots, frozenset(), check_mode=False
+        )
+        self.record(declared)
+        self.kept(answer, unit, "unit_not_stopped")
+        self.assertIsNotNone(self.entries()[str(unit)].sha256)
+        self.assert_cleared(unit)
+
+    def test_a_path_whose_type_changed_is_retained_until_it_is_what_was_recorded(self) -> None:
+        self.converge(
+            self.file("base"),
+            self.file("f"),
+            self.file("l", "link"),
+            self.file("d", "directory"),
+        )
+        (self.files / "f").unlink()
+        (self.files / "f").mkdir()
+        (self.files / "l").unlink()
+        (self.files / "l").write_text("a file now\n", encoding="utf-8")
+        (self.files / "d").rmdir()
+        (self.files / "d").write_text("a file now\n", encoding="utf-8")
+        answer = self.converge(self.file("base"))
+        self.kept(answer, self.files / "f", "not_a_regular_file")
+        self.kept(answer, self.files / "l", "not_a_link")
+        self.kept(answer, self.files / "d", "not_a_directory")
+        self.assert_second_run_is_a_no_op([self.file("base")])
+        (self.files / "f").rmdir()
+        (self.files / "f").write_text("f\n", encoding="utf-8")
+        (self.files / "l").unlink()
+        (self.files / "l").symlink_to("target")
+        (self.files / "d").unlink()
+        (self.files / "d").mkdir()
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["retained"], [])
+        self.assertEqual(list(self.entries()), [str(self.files / "base")])
+        self.assertEqual(list(self.files.iterdir()), [self.files / "base"])
+
+    def test_a_retained_path_that_is_gone_leaves_the_manifest(self) -> None:
+        self.converge(self.file("base"), self.file("d", "directory"))
+        (self.files / "d" / "foreign").write_text("x\n", encoding="utf-8")
+        self.kept(self.converge(self.file("base")), self.files / "d", "not_empty")
+        (self.files / "d" / "foreign").unlink()
+        (self.files / "d").rmdir()
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["gone"], [str(self.files / "d")])
+        self.assertEqual(answer["retained"], [])
+        self.assertEqual(list(self.entries()), [str(self.files / "base")])
+
+    def test_a_retained_path_a_release_declares_again_is_an_ordinary_entry(self) -> None:
+        self.converge(self.file("base"), self.file("d", "directory"))
+        (self.files / "d" / "foreign").write_text("x\n", encoding="utf-8")
+        self.kept(self.converge(self.file("base")), self.files / "d", "not_empty")
+        self.converge(self.file("base"), self.file("d", "directory"))
+        entry = self.entries()[str(self.files / "d")]
+        self.assertEqual((entry.status, entry.reason), (None, None))
+        self.assertTrue((self.files / "d" / "foreign").exists())
+
+    def test_a_root_and_a_path_another_owner_lists_are_not_retained(self) -> None:
+        self.converge(self.file("base"), self.file("shared"))
+        module.write_manifest(
+            self.settings, OTHER, [module.Entry(str(self.files / "shared"), "file", sha256=SHA)]
+        )
+        self.add_entry(module.Entry(str(self.files), "directory"))
+        answer = self.converge(self.file("base"))
+        self.assertEqual(
+            answer["refused"],
+            [
+                {"path": str(self.files / "shared"), "reason": "claimed_by_another_owner"},
+                {"path": str(self.files), "reason": "is_a_root"},
+            ],
+        )
+        self.assertEqual(answer["retained"], [])
+        self.assertEqual(list(self.entries()), [str(self.files / "base")])
+
+    def test_plan_and_record_name_what_is_retained(self) -> None:
+        self.converge(self.file("base"), self.file("d", "directory"))
+        (self.files / "d" / "foreign").write_text("x\n", encoding="utf-8")
+        self.converge(self.file("base"))
+        wanted = [{"path": str(self.files / "d"), "reason": "not_empty"}]
+        self.assertEqual(self.plan([self.file("base")])["retained"], wanted)
+        self.assertEqual(self.record([self.file("base")])["retained"], wanted)
+        self.assertEqual(self.record([self.file("base")], check_mode=True)["retained"], wanted)
+
+
+class Pending(Host):
+    """A declared path nobody recorded as delivered is never swept."""
+
+    def test_a_declared_path_not_yet_delivered_is_pending_in_the_first_manifest(self) -> None:
+        self.converge(self.file("base"))
+        self.apply([self.file("base"), self.file("new")])
+        listed = self.entries()
+        self.assertEqual(listed[str(self.files / "new")].status, "pending")
+        self.assertIsNone(listed[str(self.files / "new")].sha256)
+        self.assertIsNone(listed[str(self.files / "base")].status)
+
+    def test_a_pending_path_is_never_swept_and_is_named(self) -> None:
+        self.converge(self.file("base"))
+        self.apply([self.file("base"), self.file("new")])
+        (self.files / "new").write_text("someone else's\n", encoding="utf-8")
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["to_remove"], [])
+        self.assertEqual(answer["to_quarantine"], [])
+        self.assertEqual(answer["undelivered"], [str(self.files / "new")])
+        self.assertEqual((self.files / "new").read_text(encoding="utf-8"), "someone else's\n")
+        self.assertFalse((self.settings.manifest_dir / "quarantine").exists())
+        self.assertEqual(list(self.entries()), [str(self.files / "base")])
+
+    def test_a_pending_path_is_recorded_as_delivered_once_the_release_places_it(self) -> None:
+        self.converge(self.file("base"))
+        newer = [self.file("base"), self.file("new")]
+        self.apply(newer)
+        self.apply(newer)
+        self.assertEqual(self.entries()[str(self.files / "new")].status, "pending")
+        self.place(newer)
+        self.record(newer)
+        entry = self.entries()[str(self.files / "new")]
+        self.assertIsNone(entry.status)
+        self.assertEqual(entry.sha256, hashlib.sha256(b"new\n").hexdigest())
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["to_remove"], [str(self.files / "new")])
+        self.assertEqual(answer["undelivered"], [])
+
+    def test_the_marks_round_trip_through_the_manifest(self) -> None:
+        entries = (
+            module.Entry("/opt/a/b/p", "file", status="pending"),
+            module.Entry("/opt/a/b/r", "file", sha256=SHA, status="retained", reason="not_empty"),
+            module.Entry("/opt/a/b/s", "link", target="f", status="retained", reason="mount_point"),
+        )
+        raw = module.encode(OWNER, entries)
+        self.assertEqual(module.decode(OWNER, raw, Path("x")).entries, entries)
+        self.assertEqual(module.encode(OWNER, module.decode(OWNER, raw, Path("x")).entries), raw)
+
+    def test_marks_that_do_not_fit_each_other_are_refused(self) -> None:
+        base = {"kind": "file", "path": "/opt/a/b/f"}
+        for marks in (
+            {"status": "retained"},
+            {"status": "retained", "reason": "nonsense"},
+            {"reason": "not_empty"},
+            {"status": "pending", "reason": "not_empty"},
+            {"status": "pending", "sha256": SHA},
+            {"status": "pending", "protect": "secret"},
+            {"status": "odd"},
+        ):
+            document = {"format": 1, "owner": OWNER, "entries": [{**base, **marks}]}
+            with self.assertRaises(module.ManifestMalformedError, msg=str(marks)):
+                module.decode(OWNER, json.dumps(document).encode(), Path("x"))
+
+
+class Quarantine(Host):
+    def test_a_regular_file_at_a_recorded_link_path_is_refused_and_kept(self) -> None:
+        self.converge(self.file("base"), self.file("l", "link"))
+        (self.files / "l").unlink()
+        (self.files / "l").write_text("precious\n", encoding="utf-8")
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["to_quarantine"], [])
+        self.assertEqual(
+            answer["refused"], [{"path": str(self.files / "l"), "reason": "not_a_link"}]
+        )
+        self.assertEqual((self.files / "l").read_text(encoding="utf-8"), "precious\n")
+        self.assertFalse((self.settings.manifest_dir / "quarantine").exists())
+
+    def test_a_file_at_a_recorded_directory_path_is_refused_and_kept(self) -> None:
+        self.converge(self.file("base"), self.file("d", "directory"))
+        (self.files / "d").rmdir()
+        (self.files / "d").write_text("precious\n", encoding="utf-8")
+        answer = self.converge(self.file("base"))
+        self.assertEqual(
+            answer["refused"], [{"path": str(self.files / "d"), "reason": "not_a_directory"}]
+        )
+        self.assertEqual((self.files / "d").read_text(encoding="utf-8"), "precious\n")
+
+    def test_a_directory_at_a_recorded_file_path_is_refused_and_kept(self) -> None:
+        self.converge(self.file("base"), self.file("extra"))
+        (self.files / "extra").unlink()
+        (self.files / "extra").mkdir()
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["to_quarantine"], [])
+        self.assertEqual(
+            answer["refused"], [{"path": str(self.files / "extra"), "reason": "not_a_regular_file"}]
+        )
+        self.assertTrue((self.files / "extra").is_dir())
+
+    def swapped(self) -> tuple[int, str, os.stat_result]:
+        """Return a directory descriptor, a name and the stat of a file replaced since."""
+        victim = self.files / "victim"
+        victim.write_text("victim\n", encoding="utf-8")
+        parent = os.open(self.files, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, parent)
+        examined = os.stat("victim", dir_fd=parent, follow_symlinks=False)
+        stranger = self.files / "stranger"
+        stranger.write_text("stranger\n", encoding="utf-8")
+        os.replace(stranger, victim)
+        return parent, "victim", examined
+
+    def test_the_hash_is_taken_of_the_file_that_was_examined(self) -> None:
+        parent, name, examined = self.swapped()
+        with self.assertRaises(module.ChangedDuringRunError):
+            module._digest(parent, name, examined)  # noqa: SLF001 - the guard under test
+
+    def test_the_act_re_checks_the_path_it_examined(self) -> None:
+        parent, name, examined = self.swapped()
+        run = module.make_run(self.settings, OWNER, act=True, stopped=None)
+        entry = module.Entry(str(self.files / name), "file", sha256=SHA)
+        with self.assertRaises(module.ChangedDuringRunError):
+            module._act(run, entry, "remove", parent, name, examined)  # noqa: SLF001 - ditto
+        self.assertEqual((self.files / name).read_text(encoding="utf-8"), "stranger\n")
+
+    def test_free_name_skips_a_name_that_is_taken(self) -> None:
+        taken = self.tmp / "q"
+        taken.mkdir()
+        directory = os.open(taken, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, directory)
+        self.assertEqual(module._free_name(directory, "a"), "a")  # noqa: SLF001 - under test
+        (taken / "a").write_text("1\n", encoding="utf-8")
+        self.assertEqual(module._free_name(directory, "a"), "a.1")  # noqa: SLF001
+        (taken / "a.1").write_text("2\n", encoding="utf-8")
+        self.assertEqual(module._free_name(directory, "a"), "a.2")  # noqa: SLF001
+
+    def test_two_quarantines_of_one_path_in_one_second_keep_both(self) -> None:
+        extra = self.files / "extra"
+        with mock.patch.object(time, "strftime", return_value="T0"):
+            for edit in ("first edit\n", "second edit\n"):
+                self.converge(self.file("base"), self.file("extra"))
+                extra.write_text(edit, encoding="utf-8")
+                self.converge(self.file("base"))
+        kept = sorted(
+            path.read_text(encoding="utf-8")
+            for path in (self.settings.manifest_dir / "quarantine" / OWNER / "T0").iterdir()
+        )
+        self.assertEqual(kept, ["first edit\n", "second edit\n"])
+
+    def test_a_very_long_path_is_quarantined_under_a_short_name_that_is_always_the_same(
+        self,
+    ) -> None:
+        self.converge(self.file("base"))
+        deep = self.files
+        for number in range(8):
+            deep = deep / f"{'d' * 40}{number}"
+        deep.mkdir(parents=True)
+        (deep / "f").write_text("edited\n", encoding="utf-8")
+        listed = module.Entry(str(deep / "f"), "file", sha256=SHA)
+        self.add_entry(listed)
+        answer = self.converge(self.file("base"))
+        self.assertEqual(answer["to_quarantine"], [listed.path])
+        kept = list(Path(str(answer["quarantine_dir"])).iterdir())
+        self.assertEqual([item.name for item in kept], [module.quarantine_name(listed.path)])
+        self.assertLessEqual(len(os.fsencode(kept[0].name)), 255)
+        self.assertEqual(kept[0].read_text(encoding="utf-8"), "edited\n")
+        sibling = listed.path[:-1] + "g"
+        self.assertNotEqual(module.quarantine_name(sibling), module.quarantine_name(listed.path))
+        self.assertEqual(len({module.quarantine_name(listed.path) for _ in range(3)}), 1)
 
 
 class Main(Host):
@@ -829,6 +1232,22 @@ class Main(Host):
             recorded = run_main(self.settings, self.args("record", declared))
             self.assertFalse(recorded.get("failed"))
         self.assertFalse((self.units / "demo_x.service").exists())
+
+    def test_main_names_each_retained_path_in_its_output_and_warnings(self) -> None:
+        keep = [{"path": str(self.files / "base"), "kind": "file"}]
+        both = [*keep, {"path": str(self.files / "d"), "kind": "directory"}]
+        for declared in (both, keep):
+            self.place(module.declared_from(declared))
+            run_main(self.settings, self.args("apply", declared))
+            run_main(self.settings, self.args("record", declared))
+            if declared is both:
+                (self.files / "d" / "foreign").write_text("x\n", encoding="utf-8")
+        document = run_main(self.settings, self.args("plan", keep))
+        wanted = [{"path": str(self.files / "d"), "reason": "not_empty"}]
+        self.assertEqual(document["retained"], wanted)
+        warnings = " ".join(str(item) for item in list_of(document, "warnings"))
+        self.assertIn("keeps in the manifest", warnings)
+        self.assertIn(str(self.files / "d"), warnings)
 
     def test_main_stops_before_anything_for_a_refused_root(self) -> None:
         args = self.args("plan", [])
