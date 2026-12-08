@@ -25,32 +25,36 @@ from ansible.module_utils.testing import patch_module_args
 OWNER = "demo_role"
 OTHER = "other_role"
 SHA = hashlib.sha256(b"x").hexdigest()
-GOLDEN = f"""{{
-  "entries": [
-    {{
-      "kind": "directory",
-      "path": "/opt/a/b/d"
-    }},
-    {{
-      "kind": "file",
-      "path": "/opt/a/b/f",
-      "sha256": "{SHA}"
-    }},
-    {{
-      "kind": "link",
-      "path": "/opt/a/b/l",
-      "target": "f"
-    }},
-    {{
-      "kind": "file",
-      "path": "/opt/a/b/s",
-      "protect": "secret"
-    }}
-  ],
-  "format": 1,
-  "owner": "demo_role"
-}}
-""".encode()
+GOLDEN = "\n".join(
+    [
+        "{",
+        '  "entries": [',
+        "    {",
+        '      "kind": "directory",',
+        '      "path": "/opt/a/b/d"',
+        "    },",
+        "    {",
+        '      "kind": "file",',
+        '      "path": "/opt/a/b/f",',
+        f'      "sha256": "{SHA}"',
+        "    },",
+        "    {",
+        '      "kind": "link",',
+        '      "path": "/opt/a/b/l",',
+        '      "target": "f"',
+        "    },",
+        "    {",
+        '      "kind": "file",',
+        '      "path": "/opt/a/b/s",',
+        '      "protect": "secret"',
+        "    }",
+        "  ],",
+        '  "format": 1,',
+        '  "owner": "demo_role"',
+        "}",
+        "",
+    ]
+).encode()
 
 
 class Host(unittest.TestCase):
