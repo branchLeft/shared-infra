@@ -9,7 +9,7 @@ name: CI metrics
 
 on:
   schedule:
-    - cron: '23 4 * * *'
+    - cron: '21 4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -38,13 +38,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HISTORY_DIR: ${{ runner.temp }}/history
         run: |
+          set -euo pipefail
           mkdir -p "$HISTORY_DIR"
-          gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-metrics.yml \
-            --status success --limit 3 --json databaseId --jq '.[].databaseId' |
-            while read -r run_id; do
-              gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name ci-metrics \
-                --dir "$HISTORY_DIR/$run_id" || echo "no artifact for run $run_id"
-            done
+          # No earlier run yet means an empty list, so the loop does nothing and history starts empty.
+          # Any other failure (listing or downloading) fails the step.
+          run_ids=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-metrics.yml \
+            --branch main --status success --limit 3 --json databaseId --jq '.[].databaseId')
+          for run_id in $run_ids; do
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name ci-metrics \
+              --dir "$HISTORY_DIR/$run_id"
+          done
 
       - name: Compute yesterday
         env:
