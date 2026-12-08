@@ -484,8 +484,10 @@ class DatabaseRulesTests(unittest.TestCase):
         )
 
     def test_the_delivery_check_still_requires_the_migration_login_and_the_ones_it_had(self) -> None:
-        delivery = set(_vars()["control_plane_db_hba_delivery_logins"])
-        self.assertLess(delivery, set(_vars()["control_plane_db_hba_logins"]))
+        constants = _vars()
+        delivery = set(cast(list[str], constants["control_plane_db_hba_delivery_logins"]))
+        all_five = set(cast(list[str], constants["control_plane_db_hba_logins"]))
+        self.assertLess(delivery, all_five)
         self.assertIn("{{ control_plane_db_migrator_login }}", delivery)
         self.assertNotIn("{{ control_plane_db_documents_reader_login }}", delivery)
 
