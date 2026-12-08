@@ -1,0 +1,112 @@
+---
+# The round_trip instance runs release B first and then release A, as a host does when an older
+# release is applied after a newer one. The B step is skipped once the manifest exists, so a
+# second converge runs release A alone and changes nothing.
+- name: Converge the round-trip instance through release B
+  hosts: round_trip
+  gather_facts: false
+  tasks:
+    - name: Read whether the instance has run a release already
+      ansible.builtin.stat:
+        path: /var/lib/branchleft/owned_paths/owned_paths_example.json
+      register: converge_manifest
+
+    - name: Apply release B on an instance that has run none
+      ansible.builtin.include_role:
+        # Molecule links the role under its namespace and name, the namespace
+        # from galaxy_info in meta/main.yml.
+        name: branchleft.owned_paths
+      vars:
+        owned_paths_release: B
+      when: not converge_manifest.stat.exists
+
+    # A check-mode run changes nothing, so there is nothing to assert about release B then.
+    - name: Prove release B added its paths and edit one of them by hand
+      when: not converge_manifest.stat.exists and not ansible_check_mode
+      block:
+        - name: Read the timer release B added
+          ansible.builtin.systemd_service:
+            name: owned_paths_example_extra.timer
+          register: converge_timer
+
+        - name: Read the paths release B added
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop:
+            - /opt/owned_paths_example/files/extra.conf
+            - /opt/owned_paths_example/files/extra.d/inner.conf
+            - /etc/systemd/system/owned_paths_example_extra.service
+            - /etc/systemd/system/owned_paths_example_extra.timer
+          register: converge_added
+
+        - name: Assert release B is on the instance and its timer is running
+          ansible.builtin.assert:
+            that:
+              - converge_added.results | map(attribute='stat.exists') | min
+              - converge_timer.status.ActiveState == 'active'
+              - converge_timer.status.UnitFileState == 'enabled'
+            quiet: true
+
+        - name: Edit a file release B added, as an operator might
+          ansible.builtin.lineinfile:
+            path: /opt/owned_paths_example/files/extra.conf
+            line: edited by hand
+            create: false
+
+        - name: Read the manifest before release A is applied in check mode
+          ansible.builtin.stat:
+            path: /var/lib/branchleft/owned_paths/owned_paths_example.json
+          register: converge_before_check
+
+        - name: Apply release A in check mode over release B
+          ansible.builtin.include_role:
+            name: branchleft.owned_paths
+            apply:
+              check_mode: true
+          vars:
+            owned_paths_release: A
+
+        - name: Read what the check-mode run left
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop:
+            - /opt/owned_paths_example/files/extra.conf
+            - /opt/owned_paths_example/files/extra.d/inner.conf
+            - /etc/systemd/system/owned_paths_example_extra.timer
+            - /var/lib/branchleft/owned_paths/owned_paths_example.json
+          register: converge_after_check
+
+        - name: Assert the check-mode run listed the removals and changed nothing
+          ansible.builtin.assert:
+            that:
+              - owned_paths_last_to_remove | sort == [
+                '/etc/systemd/system/owned_paths_example_extra.service',
+                '/etc/systemd/system/owned_paths_example_extra.timer',
+                '/opt/owned_paths_example/files/extra.d',
+                '/opt/owned_paths_example/files/extra.d/inner.conf']
+              - owned_paths_last_to_quarantine == ['/opt/owned_paths_example/files/extra.conf']
+              - owned_paths_last_units == ['owned_paths_example_extra.service', 'owned_paths_example_extra.timer']
+              - converge_after_check.results | map(attribute='stat.exists') | min
+              - converge_after_check.results[3].stat.checksum == converge_before_check.stat.checksum
+            quiet: true
+            fail_msg: The check-mode run did not list the removals, or it changed the instance.
+
+- name: Converge every instance at release A
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply release A
+      ansible.builtin.include_role:
+        name: branchleft.owned_paths
+      vars:
+        owned_paths_release: A
+
+    - name: Assert release A removed what release B added and moved the edited file
+      ansible.builtin.assert:
+        that:
+          - owned_paths_last_to_remove | length == 4
+          - owned_paths_last_to_quarantine | length == 1
+        quiet: true
+      when: >-
+        inventory_hostname in groups['round_trip'] and
+        not converge_manifest.stat.exists and not ansible_check_mode
