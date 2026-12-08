@@ -1,0 +1,58 @@
+name: Round trip nested Docker probe
+
+# A one-off probe on a branch that is never merged: does the whole-host container round trip,
+# with a Docker daemon of its own inside the test container, run on a GitHub-hosted Ubuntu
+# runner with no credentials and no privilege beyond the runner's own Docker? It reads
+# nothing secret and reaches no host.
+on:
+  push:
+    branches: [roundtrip-nested-docker-probe-4905]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The runner's own Docker
+        run: |
+          uname -r
+          docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}'
+          docker info --format 'driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} rootless={{.SecurityOptions}}'
+          id
+
+      - name: Create the tool environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible-venv"
+          "$RUNNER_TEMP/ansible-venv/bin/pip" install --require-virtualenv --require-hashes --only-binary=:all: -r ansible/checks/pip-requirements.txt
+          "$RUNNER_TEMP/ansible-venv/bin/pip" install --require-virtualenv --require-hashes --only-binary=:all: -r ansible/requirements.txt
+          echo "$RUNNER_TEMP/ansible-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Round trip, ops1 partial (the status page stack), content pair
+        run: >-
+          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py --host ops1
+          --older a5f6a396d471f896454f2df45fc0ca2e0680b915
+          --newer 8dc2e1fff34d78bb1c025a90b2fdc24e1c24386a
+          --out "$RUNNER_TEMP/out-ops1"
+
+      - name: Round trip, app1 (the whole host), host look pair
+        if: always()
+        run: >-
+          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py --host app1
+          --older 2de400d81ac4b019cbd62c434e0f39ed199a737c
+          --newer 2fee7ad138170f798e3950485dc18262810dfe78
+          --out "$RUNNER_TEMP/out-app1"
+
+      - name: Result files
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/out-*/result.json; do echo "== $f"; head -c 3000 "$f"; echo; done
+          docker ps -a --format '{{.Names}} {{.Status}}'
