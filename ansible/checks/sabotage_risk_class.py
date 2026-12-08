@@ -15,10 +15,11 @@ from pathlib import Path
 from risk_class import (
     LIST_PATH,
     REPO_ROOT,
+    UNPROVABLE,
     Rules,
-    classify,
     load_rules,
     tool_reference_problems,
+    verdict,
 )
 
 LIST_TEXT = (REPO_ROOT / LIST_PATH).read_text(encoding="utf-8")
@@ -28,17 +29,17 @@ SABOTAGED_ROLES = ("ci_jump", "backup_worker", "tunnel_account")
 SABOTAGED_TOOL = "ansible/tools/seed_host_inputs.py"
 
 
-def assert_role_is_high(rules: Rules, role: str) -> None:
-    """Assert that a change to a data file of ``role`` is high-risk.
+def assert_role_is_unprovable(rules: Rules, role: str) -> None:
+    """Assert that a change to a data file of ``role`` is unprovable.
 
     Raises:
-        AssertionError: the change is routine, so the list does not guard the role.
+        AssertionError: the change is a content class, so the list does not guard the role.
     """
-    # A data directory: only the list makes it high, since any other role's data is routine.
+    # A data directory: only the list makes it unprovable, since any other role's data is content.
     path = f"ansible/roles/{role}/templates/guarded.j2"
-    found = classify([path], rules, frozenset({role}))
-    if not found:
-        message = f"{role}: a change to {path} is routine, so the list does not guard it"
+    cls = verdict([path], rules, frozenset({role})).cls
+    if cls != UNPROVABLE:
+        message = f"{role}: a change to {path} is {cls}, so the list does not guard it"
         raise AssertionError(message)
 
 
@@ -76,13 +77,13 @@ class Sabotage(unittest.TestCase):
     def test_the_real_list_guards_each_sabotaged_role(self) -> None:
         for role in SABOTAGED_ROLES:
             with self.subTest(role=role):
-                assert_role_is_high(load_rules(LIST_TEXT), role)
+                assert_role_is_unprovable(load_rules(LIST_TEXT), role)
 
     def test_a_role_dropped_from_the_list_turns_the_assertion_red_naming_it(self) -> None:
         for role in SABOTAGED_ROLES:
             with self.subTest(role=role):
                 with self.assertRaises(AssertionError) as caught:
-                    assert_role_is_high(list_without(role), role)
+                    assert_role_is_unprovable(list_without(role), role)
                 self.assertIn(role, str(caught.exception))
 
     def test_the_real_tree_references_only_listed_tools(self) -> None:

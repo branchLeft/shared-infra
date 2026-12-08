@@ -1,4 +1,4 @@
-"""Classify the change between two commits as routine, high-risk or empty, by one reviewed list.
+"""Sort the change between two commits into empty, content, proof or unprovable, by one list.
 
 See risk_class.md.
 """
@@ -15,11 +15,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIST_PATH = "ansible/checks/risk_class.json"
-ROUTINE = "routine"
-HIGH = "high-risk"
 EMPTY = "empty"
+CONTENT = "content"
+PROOF = "proof"
+UNPROVABLE = "unprovable"
+SEVERITY = {EMPTY: 0, CONTENT: 1, PROOF: 2, UNPROVABLE: 3}
 ROLES_PREFIX = "ansible/roles/"
-ANSIBLE_PREFIX = "ansible/"
 TOOLS_PREFIX = "ansible/tools/"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 REVISION_ARGUMENT = re.compile(r"[^-\s\x00][^\s\x00]*")
@@ -38,7 +39,7 @@ class GitError(RuntimeError):
 
 @dataclass(frozen=True)
 class Prefix:
-    """A path prefix that makes a change high-risk, and the rule it stands for."""
+    """A path prefix that makes a change unprovable, and the rule it stands for."""
 
     text: str
     rule: str
@@ -50,11 +51,10 @@ class Rules:
 
     lock_out_roles: frozenset[str]
     data_roles: frozenset[str]
-    role_routine_dirs: frozenset[str]
+    content_role_dirs: frozenset[str]
+    proof_role_dirs: frozenset[str]
     installed_tools: frozenset[str]
-    high_prefixes: tuple[Prefix, ...]
-    routine_prefixes: tuple[str, ...]
-    routine_paths: frozenset[str]
+    unprovable_prefixes: tuple[Prefix, ...]
     drop_prefixes: tuple[str, ...]
     drop_suffixes: tuple[str, ...]
     drop_directory_names: frozenset[str]
@@ -64,15 +64,16 @@ class Rules:
 
 @dataclass(frozen=True)
 class Finding:
-    """One path, or one fail-closed reason, that makes the range high-risk."""
+    """One path that decides a class, with its class and the rule that matched it."""
 
     path: str
     rule: str
+    cls: str
 
 
 @dataclass(frozen=True)
 class Verdict:
-    """The class of a range, and the findings that decided it when it is high-risk."""
+    """The class of a range (the most severe present), and the findings for its paths."""
 
     cls: str
     findings: tuple[Finding, ...]
@@ -135,7 +136,7 @@ def _tools(value: object, name: str) -> frozenset[str]:
 
 
 def _prefixes(value: object, name: str) -> tuple[Prefix, ...]:
-    """Return the high-risk prefixes, each a relative path with a rule.
+    """Return the unprovable prefixes, each a relative path with a rule.
 
     Raises:
         ListError: an entry lacks a prefix or a rule, or the list is empty.
@@ -189,20 +190,19 @@ def load_rules(text: str) -> Rules:
     if not isinstance(document, dict):
         message = "the list is not a JSON object"
         raise ListError(message)
-    if document.get("schema") != 2:
-        message = "the list has no schema 2"
+    if document.get("schema") != 3:
+        message = "the list has no schema 3"
         raise ListError(message)
     drop = _section(document, "not_host_reaching")
     return Rules(
         lock_out_roles=_role_names(document.get("lock_out_roles"), "lock_out_roles"),
         data_roles=_role_names(document.get("data_roles"), "data_roles"),
-        role_routine_dirs=frozenset(
-            _strings(document.get("role_routine_dirs"), "role_routine_dirs")
+        content_role_dirs=frozenset(
+            _strings(document.get("content_role_dirs"), "content_role_dirs")
         ),
+        proof_role_dirs=frozenset(_strings(document.get("proof_role_dirs"), "proof_role_dirs")),
         installed_tools=_tools(document.get("installed_tools"), "installed_tools"),
-        high_prefixes=_prefixes(document.get("high_risk_prefixes"), "high_risk_prefixes"),
-        routine_prefixes=_strings(document.get("routine_prefixes"), "routine_prefixes"),
-        routine_paths=frozenset(_strings(document.get("routine_paths"), "routine_paths")),
+        unprovable_prefixes=_prefixes(document.get("unprovable_prefixes"), "unprovable_prefixes"),
         drop_prefixes=_strings(drop.get("prefixes"), "not_host_reaching.prefixes"),
         drop_suffixes=_strings(drop.get("suffixes"), "not_host_reaching.suffixes"),
         drop_directory_names=frozenset(
@@ -223,7 +223,7 @@ def _well_formed(path: str) -> bool:
 def host_reaching(path: str, rules: Rules) -> bool:
     """Return whether ``path`` can reach a host; the not-host-reaching kinds say when not.
 
-    A malformed path always counts, so that it cannot be dropped as well-known.
+    A malformed path, and every kind the list keeps, always counts.
     """
     if not _well_formed(path) or path in rules.keep or path in rules.installed_tools:
         return True
@@ -234,52 +234,46 @@ def host_reaching(path: str, rules: Rules) -> bool:
     return not path.split("/")[-1].startswith(rules.drop_name_prefixes)
 
 
-def _finding(path: str, rules: Rules, older_roles: frozenset[str]) -> Finding | None:
-    """Return why ``path`` is high-risk, or None when it is routine."""
+def _finding(path: str, rules: Rules, older_roles: frozenset[str]) -> Finding:
+    """Return the class of one host-reaching path, and the rule that gave it."""
     if not _well_formed(path):
-        return Finding(path, "malformed path")
+        return Finding(path, "malformed path", UNPROVABLE)
     if path in rules.installed_tools:
-        return Finding(path, "installed on a host, from ansible/tools")
-    for prefix in rules.high_prefixes:
+        return Finding(path, "installed on a host, from ansible/tools", UNPROVABLE)
+    for prefix in rules.unprovable_prefixes:
         if path.startswith(prefix.text):
-            return Finding(path, prefix.rule)
+            return Finding(path, prefix.rule, UNPROVABLE)
     if path.startswith(ROLES_PREFIX):
         parts = path[len(ROLES_PREFIX) :].split("/")
         if len(parts) < 3:
-            return Finding(path, "a file at the top of a role directory")
+            return Finding(path, "a file at the top of a role directory", UNPROVABLE)
         role, kind = parts[0], parts[1]
         if role in rules.lock_out_roles:
-            return Finding(path, f"lock-out role {role}")
+            return Finding(path, f"lock-out role {role}", UNPROVABLE)
         if role in rules.data_roles:
-            return Finding(path, f"data role {role}")
+            return Finding(path, f"data role {role}", UNPROVABLE)
         if role not in older_roles:
-            return Finding(path, f"new role {role}")
-        if kind in rules.role_routine_dirs:
-            return None
-        return Finding(path, f"role {role} changes outside its data directories")
-    if path.startswith(ANSIBLE_PREFIX):
-        if path in rules.routine_paths or path.startswith(rules.routine_prefixes):
-            return None
-        return Finding(path, "ansible path of no routine kind")
-    return None
+            return Finding(path, f"new role {role}", PROOF)
+        if kind in rules.content_role_dirs:
+            return Finding(path, f"{kind} of role {role}, not on the list", CONTENT)
+        if kind in rules.proof_role_dirs:
+            return Finding(path, f"{kind} changed in role {role}, not on the list", PROOF)
+        return Finding(path, f"role {role} changes {kind}, of no known kind", UNPROVABLE)
+    return Finding(path, "path of no known kind", UNPROVABLE)
 
 
 def verdict(paths: Sequence[str], rules: Rules, older_roles: frozenset[str]) -> Verdict:
-    """Return the class of ``paths``: empty when none can reach a host, else high or routine.
+    """Return the class of ``paths``: the most severe class any host-reaching path has.
 
-    A rename arrives as its old and new path, and a deletion as its path, so every path the
-    caller lists is judged on its own.
+    A range with no host-reaching path is empty. A rename arrives as its old and new path,
+    and a deletion as its path, so every path the caller lists is judged on its own.
     """
     kept = [path for path in paths if host_reaching(path, rules)]
     if not kept:
         return Verdict(EMPTY, ())
-    found = [f for path in kept if (f := _finding(path, rules, older_roles)) is not None]
-    return Verdict(HIGH if found else ROUTINE, tuple(found))
-
-
-def classify(paths: Sequence[str], rules: Rules, older_roles: frozenset[str]) -> list[Finding]:
-    """Return the findings that make ``paths`` high-risk; an empty list means not high."""
-    return list(verdict(paths, rules, older_roles).findings)
+    found = tuple(_finding(path, rules, older_roles) for path in kept)
+    worst = max((finding.cls for finding in found), key=SEVERITY.__getitem__)
+    return Verdict(worst, found)
 
 
 def _resolve(root: Path, file: str, line: int, tail: str) -> ToolReference:
@@ -389,28 +383,29 @@ def decide(repo: Path, older_rev: str, newer_rev: str) -> Verdict:
         GitError: a revision is not a commit, or git failed.
     """
     older = _commit(repo, older_rev)
-    newer = _commit(repo, newer_rev)
+    _commit(repo, newer_rev)
     try:
         rules = load_rules(_list_text(repo))
     except (ListError, OSError, UnicodeDecodeError) as error:
-        return Verdict(HIGH, (Finding(LIST_PATH, f"unreadable list: {error}"),))
-    return verdict(_changed(repo, older, newer), rules, _older_roles(repo, older))
+        return Verdict(UNPROVABLE, (Finding(LIST_PATH, f"unreadable list: {error}", UNPROVABLE),))
+    return verdict(_changed(repo, older, newer_rev), rules, _older_roles(repo, older))
 
 
 def main(argv: Sequence[str] | None = None, repo: Path = REPO_ROOT) -> int:
-    """Print the class and its deciding paths; exit 0 unless the arguments are wrong."""
+    """Print the class and its findings; exit 0 unless the arguments are wrong."""
     arguments = list(sys.argv[1:] if argv is None else argv)
     if len(arguments) != 2 or not all(REVISION_ARGUMENT.fullmatch(a) for a in arguments):
-        print(HIGH)
+        print(UNPROVABLE)
         print("usage: risk_class.py <older-commit> <newer-commit>", file=sys.stderr)
         return 2
     try:
         result = decide(repo, arguments[0], arguments[1])
     except (GitError, UnicodeDecodeError) as error:
-        result = Verdict(HIGH, (Finding(f"{arguments[0]}..{arguments[1]}", f"git error: {error}"),))
+        git_error = Finding(f"{arguments[0]}..{arguments[1]}", f"git error: {error}", UNPROVABLE)
+        result = Verdict(UNPROVABLE, (git_error,))
     print(result.cls)
     for finding in result.findings:
-        print(f"  {finding.path}  {finding.rule}")
+        print(f"  {finding.cls}  {finding.path}  {finding.rule}")
     return 0
 
 

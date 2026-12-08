@@ -1,38 +1,39 @@
-# risk_class: routine, high-risk or empty, by one reviewed list
+# risk_class: empty, content, proof or unprovable, by one list
 
-`risk_class.py <older-commit> <newer-commit>` prints one of three classes on its first line:
+`risk_class.py <older-commit> <newer-commit>` prints one class on its first line, exactly one of:
 
-- `high-risk`: a path that can reach a host is high-risk. Each deciding path follows, indented by two spaces, with the rule that matched it.
-- `routine`: a path can reach a host, and none is high-risk.
-- `empty`: no path in the range can reach a host.
+- `empty`: no changed path can reach a host.
+- `content`: a path that reaches a host, and only templates, files, defaults or vars of roles not on the list.
+- `proof`: tasks, handlers, meta or library changed in a role not on the list, or a new role. It is returnable only if a round trip proves it.
+- `unprovable`: anything in the lock-out or data roles, the playbooks, the installed tools files, the trigger program, the delivery and release workflows, the list and its check, and any path of no known kind.
 
-It exits 0 for any of the three. It exits 2, printing `high-risk` first, only for a usage error. It is not wired into any workflow.
+A range takes the most severe class present: `unprovable` > `proof` > `content` > `empty`. Below the class line the program prints each host-reaching path with its class and the rule that matched it, indented by two spaces. It exits 0 for any class. It exits 2, printing `unprovable` first, only for a usage error.
+
+The check does not decide who approves a release. The owner reviews the pull request; the class decides only whether a failed release can go back by itself (see the design note on #4901). It is not wired into any workflow.
 
 ## The list
 
-`ansible/checks/risk_class.json` (schema 2) is the only home of the rules. The program reads it from the checkout that runs it, which is the reviewed copy. A change to the list is itself high-risk (a `risk_class` entry), so it cannot pass a range as routine. Its parts:
+`ansible/checks/risk_class.json` (schema 3) is the only home of the rules. The program reads it from the checkout that runs it, which is the reviewed copy. A change to the list is itself `unprovable` (the `risk_class` prefix). Its parts:
 
-- `lock_out_roles`: any path in these roles is high-risk.
-- `data_roles`: any path in these roles is high-risk.
-- `role_routine_dirs`: in every other role, only changes under these directories are routine. A change to tasks, handlers or meta, or a top-level file of a role, or a new role, is high-risk. These can add a unit, package, user, key, firewall rule, mount or kernel setting.
-- `installed_tools`: the files under `ansible/tools/` that a host reads. Each is high-risk. Every other path under `ansible/tools/` is not host-reaching.
-- `high_risk_prefixes`: paths under these prefixes are high-risk, each with its rule.
-- `routine_prefixes`, `routine_paths`: the only `ansible/` paths outside roles that are routine.
-- `not_host_reaching`: the kinds a host never applies. A path of one of these kinds is dropped before the class is decided. The kinds are named in the file: the prefixes `docs/`, `ansible/checks/`, `ansible/tools/` and `.github/`; the suffix `.md`; the directory names `molecule` and `tests`; the name prefix `test_`. `keep` lists the exceptions that stay, which are the list and its check, the trigger program, and the release workflows (`ansible-delivery.yml`, `ci.yml`, `publish-edge-caddy.yml`, `publish-hetzner-host.yml`).
+- `lock_out_roles`, `data_roles`: any path in these roles is `unprovable`.
+- `content_role_dirs`: `templates`, `files`, `defaults`, `vars`. In a role not on the list, a change under these is `content`.
+- `proof_role_dirs`: `tasks`, `handlers`, `meta`, `library`. In a role not on the list, a change under these is `proof`. A new role is `proof` whatever it holds. Any other kind in a role is `unprovable`.
+- `installed_tools`: the files under `ansible/tools/` that a host reads. Each is `unprovable`. Every other path under `ansible/tools/` is not host-reaching.
+- `unprovable_prefixes`: playbooks, inventories, patterns, owner values, trust, the list and its check, and `.github/` (only the kept release workflows reach the classifier).
+- `not_host_reaching`: the kinds a host never applies. A path of one of these kinds is dropped before the class is decided. The file names them: the prefixes `docs/`, `ansible/checks/`, `ansible/tools/`, `.github/`, `ansible/harness/` and `ansible/role_skeleton/`; the suffix `.md`; the directory names `molecule` and `tests`; the name prefix `test_`. `keep` lists the exceptions that stay: the list and its check, the trigger program, and the delivery and release workflows (`ansible-delivery.yml`, `ci.yml`, `publish-edge-caddy.yml`, `publish-hetzner-host.yml`).
 
-A range whose paths are all dropped is `empty`.
+A range whose paths are all dropped is `empty`. Any path outside `ansible/` that is not dropped is of no known kind, so it is `unprovable`.
 
 ## Fail closed
 
-Each of these is high-risk, and each is tested:
+Each of these is `unprovable`, and each is tested:
 
-- the list is missing, empty, not JSON, not an object, not schema 2, or missing a section or field;
+- the list is missing, empty, not JSON, not an object, not schema 3, or missing a section or field;
 - a role list is empty or holds a name that is not a role name;
 - `installed_tools` is empty or holds a path outside `ansible/tools/`;
 - a prefix entry lacks a prefix or a rule;
 - a path is malformed (absolute, `..`, empty segment, backslash), and a malformed path is never dropped;
-- a path under `ansible/` is of no routine kind;
-- a role directory does not exist at the older commit (new role);
+- a path under `ansible/` or outside it is of no known kind;
 - a revision is not a commit, or git fails.
 
 A rename arrives as its old and new path, and a deletion as its path, because git runs with `--no-renames`.
@@ -43,7 +44,7 @@ The scan reads every host-reaching file under `ansible/roles/`, `ansible/playboo
 
 ## Tests
 
-- `test_risk_class.py`: the real list names only existing roles; a change in each listed role is high; the classifier without git; the three classes; each fail-closed case; the reference scanner on fixture trees; and the git front end on throwaway repositories.
-- `sabotage_risk_class.py`, run by `ansible-offline.yml`: three roles of two kinds (two lock-out, one data) must be guarded by the real list; dropping a role from a copy turns the assertion red naming it. Dropping an installed tool from a copy turns the reference assertion red naming the file. A planted whole-directory reference in a fixture tree turns it red as a directory reference.
+- `test_risk_class.py`: the real list names only existing roles; a change in each listed role is `unprovable`; one test per class boundary (`empty`, `content`, `proof`, `unprovable`); the most-severe rule for a range; each fail-closed case; the reference scan on fixture trees; and the git front end on throwaway repositories.
+- `sabotage_risk_class.py`, run by `ansible-offline.yml`: three roles of two kinds (two lock-out, one data) must be guarded by the real list, and dropping a role from a copy turns the assertion red naming it. Dropping an installed tool from a copy turns the reference assertion red naming the file. A planted whole-directory reference in a fixture tree turns it red as a directory reference.
 
-The sabotage was also run by hand on the real list: `ci_jump`, `backup_worker` and `tunnel_account` were each removed in turn, and `ansible/tools/seed_host_inputs.py` was removed from the installed list. Each made the assertion red naming the role or file; restoring each made it green again.
+The sabotage was also run by hand on the real list, red then green: `ci_jump` was removed from the lock-out list (red: its template change became `content`, and the assertion named `ci_jump`), and `ansible/tools/seed_host_inputs.py` was removed from the installed list (red: the reference scan named the file and its referencing lines). Each was restored and the suites went green.

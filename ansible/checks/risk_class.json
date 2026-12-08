@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "lock_out_roles": [
     "breakglass_mint_host",
     "ci_jump",
@@ -11,14 +11,15 @@
     "tunnel_account"
   ],
   "data_roles": ["control_plane_db", "db1_grants", "backup_restore", "backup_worker"],
-  "role_routine_dirs": ["templates", "files", "defaults", "vars"],
+  "content_role_dirs": ["templates", "files", "defaults", "vars"],
+  "proof_role_dirs": ["tasks", "handlers", "meta", "library"],
   "installed_tools": [
     "ansible/tools/host_look.py",
     "ansible/tools/look_known_hosts",
     "ansible/tools/look/facts.json",
     "ansible/tools/seed_host_inputs.py"
   ],
-  "high_risk_prefixes": [
+  "unprovable_prefixes": [
     {
       "prefix": "ansible/playbooks/",
       "rule": "playbooks"
@@ -41,17 +42,22 @@
     },
     {
       "prefix": "ansible/checks/risk_class",
-      "rule": "the risk list and its check"
+      "rule": "the list and its check"
     },
     {
       "prefix": ".github/",
-      "rule": "workflows and repository governance, the release path"
+      "rule": "the delivery and release workflows"
     }
   ],
-  "routine_prefixes": ["ansible/harness/", "ansible/role_skeleton/"],
-  "routine_paths": [],
   "not_host_reaching": {
-    "prefixes": ["docs/", "ansible/checks/", "ansible/tools/", ".github/"],
+    "prefixes": [
+      "docs/",
+      "ansible/checks/",
+      "ansible/tools/",
+      ".github/",
+      "ansible/harness/",
+      "ansible/role_skeleton/"
+    ],
     "suffixes": [".md"],
     "directory_names": ["molecule", "tests"],
     "name_prefixes": ["test_"],

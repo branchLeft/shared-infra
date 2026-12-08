@@ -1,4 +1,4 @@
-"""Tests for risk_class: the reviewed list, the classifier, the tool references and git.
+"""Tests for risk_class: the reviewed list, the four classes, the tool references and git.
 
 The classifier and the reference scanner are tested without git. The git front end is tested
 on throwaway repositories, so a rename, a deletion and a bad revision are seen as git reports
@@ -17,15 +17,14 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from risk_class import (
+    CONTENT,
     EMPTY,
-    HIGH,
     LIST_PATH,
+    PROOF,
     REPO_ROOT,
-    ROUTINE,
-    Finding,
+    UNPROVABLE,
     ListError,
     Rules,
-    classify,
     load_rules,
     main,
     tool_reference_problems,
@@ -37,6 +36,7 @@ LIST_TEXT = (REPO_ROOT / LIST_PATH).read_text(encoding="utf-8")
 REAL = load_rules(LIST_TEXT)
 ROLES = REPO_ROOT / "ansible" / "roles"
 TEMPLATE = "ansible/roles/{role}/templates/guarded.j2"
+ON_DISK = frozenset(path.name for path in ROLES.iterdir() if path.is_dir())
 
 
 def _rules(**changes: object) -> Rules:
@@ -46,13 +46,9 @@ def _rules(**changes: object) -> Rules:
     return load_rules(json.dumps(document))
 
 
-def _judge(
-    paths: list[str], rules: Rules = REAL, roles: frozenset[str] | None = None
-) -> list[Finding]:
-    """Classify ``paths``; every role on disk counts as existing unless ``roles`` says otherwise."""
-    if roles is None:
-        roles = frozenset(path.name for path in ROLES.iterdir() if path.is_dir())
-    return classify(paths, rules, roles)
+def _cls(paths: list[str], rules: Rules = REAL, roles: frozenset[str] = ON_DISK) -> str:
+    """Return the class of a range of ``paths``; every role on disk is an older role."""
+    return verdict(paths, rules, roles).cls
 
 
 class RealList(unittest.TestCase):
@@ -61,33 +57,14 @@ class RealList(unittest.TestCase):
         missing = sorted(role for role in named if not (ROLES / role).is_dir())
         self.assertEqual([], missing)
 
-    def test_a_change_in_each_listed_role_is_high_risk_naming_the_role(self) -> None:
+    def test_a_change_in_each_listed_role_is_unprovable_naming_the_role(self) -> None:
         for role in sorted(REAL.lock_out_roles | REAL.data_roles):
             with self.subTest(role=role):
-                found = _judge([TEMPLATE.format(role=role)])
-                self.assertEqual(1, len(found))
+                found = verdict([TEMPLATE.format(role=role)], REAL, ON_DISK).findings
+                self.assertEqual(UNPROVABLE, found[0].cls)
                 self.assertIn(role, found[0].rule)
 
-    def test_a_data_file_in_an_ordinary_role_is_routine(self) -> None:
-        self.assertEqual([], _judge(["ansible/roles/website_app1/templates/site.j2"]))
-
-    def test_the_release_path_is_high_risk(self) -> None:
-        for path in (
-            "ansible/playbooks/app1.yml",
-            "ansible/inventories/production/hosts.yml",
-            ".github/workflows/ansible-delivery.yml",
-            ".github/workflows/ci.yml",
-            "ansible/roles/pull_trigger/files/pull_trigger.py",
-            "ansible/checks/risk_class.json",
-            "ansible/tools/seed_host_inputs.py",
-        ):
-            with self.subTest(path=path):
-                self.assertEqual(HIGH, verdict([path], REAL, frozenset()).cls)
-
-    def test_a_change_outside_ansible_is_routine(self) -> None:
-        self.assertEqual(ROUTINE, verdict(["hetzner/edge/render.ts"], REAL, frozenset()).cls)
-
-    def test_the_list_names_the_three_installed_tools_and_the_trigger_reads(self) -> None:
+    def test_the_list_names_the_four_installed_tools(self) -> None:
         self.assertEqual(
             {
                 "ansible/tools/host_look.py",
@@ -99,7 +76,7 @@ class RealList(unittest.TestCase):
         )
 
 
-class NotHostReaching(unittest.TestCase):
+class EmptyClass(unittest.TestCase):
     def test_a_change_of_only_not_host_reaching_kinds_is_empty(self) -> None:
         paths = [
             "docs/index.md",
@@ -108,58 +85,102 @@ class NotHostReaching(unittest.TestCase):
             "ansible/roles/website_app1/tests/unit/test_site.py",
             "ansible/checks/check_enrolment.py",
             "ansible/tools/README.md",
-            ".github/workflows/ansible.yml",
+            "ansible/harness/run.py",
+            ".github/workflows/standards.yml",
         ]
-        self.assertEqual(EMPTY, verdict(paths, REAL, frozenset()).cls)
+        self.assertEqual(EMPTY, _cls(paths))
 
     def test_an_empty_range_is_empty(self) -> None:
-        self.assertEqual(EMPTY, verdict([], REAL, frozenset()).cls)
+        self.assertEqual(EMPTY, _cls([]))
 
-    def test_an_uninstalled_tool_is_not_host_reaching_but_an_installed_one_is(self) -> None:
-        self.assertEqual(
-            EMPTY, verdict(["ansible/tools/carry_broker_release.py"], REAL, frozenset()).cls
-        )
-        self.assertEqual(HIGH, verdict(["ansible/tools/host_look.py"], REAL, frozenset()).cls)
-
-    def test_a_release_workflow_is_kept_out_of_the_dropped_github_tree(self) -> None:
-        self.assertEqual(
-            HIGH, verdict([".github/workflows/publish-edge-caddy.yml"], REAL, frozenset()).cls
-        )
-        self.assertEqual(EMPTY, verdict([".github/workflows/standards.yml"], REAL, frozenset()).cls)
-
-    def test_a_malformed_path_is_never_dropped(self) -> None:
-        self.assertEqual(HIGH, verdict(["docs/../ansible/x.md"], REAL, frozenset()).cls)
+    def test_an_uninstalled_tool_is_empty(self) -> None:
+        self.assertEqual(EMPTY, _cls(["ansible/tools/carry_broker_release.py"]))
 
 
-class PureClassifier(unittest.TestCase):
-    def test_a_lock_out_role_is_high_whatever_the_path(self) -> None:
-        found = _judge(["ansible/roles/ci_jump/defaults/main.yml"])
+class ContentClass(unittest.TestCase):
+    def test_templates_files_defaults_and_vars_of_a_role_not_on_the_list_are_content(self) -> None:
+        for kind in ("templates/x.j2", "files/x.conf", "defaults/main.yml", "vars/main.yml"):
+            with self.subTest(kind=kind):
+                self.assertEqual(CONTENT, _cls([f"ansible/roles/website_app1/{kind}"]))
+
+
+class ProofClass(unittest.TestCase):
+    def test_tasks_handlers_meta_and_library_of_a_role_not_on_the_list_are_proof(self) -> None:
+        for kind in ("tasks/main.yml", "handlers/main.yml", "meta/main.yml", "library/m.py"):
+            with self.subTest(kind=kind):
+                self.assertEqual(PROOF, _cls([f"ansible/roles/website_app1/{kind}"]))
+
+    def test_a_new_role_is_proof_even_in_its_templates(self) -> None:
+        self.assertEqual(PROOF, _cls(["ansible/roles/brand_new/templates/x.j2"], roles=frozenset()))
+
+
+class UnprovableClass(unittest.TestCase):
+    def test_a_lock_out_role_is_unprovable_whatever_the_path(self) -> None:
+        found = verdict(["ansible/roles/ci_jump/defaults/main.yml"], REAL, ON_DISK).findings
         self.assertEqual(["lock-out role ci_jump"], [f.rule for f in found])
 
-    def test_a_new_role_is_high_even_in_its_templates(self) -> None:
-        found = _judge(["ansible/roles/brand_new/templates/x.j2"], roles=frozenset())
-        self.assertEqual(["new role brand_new"], [f.rule for f in found])
+    def test_a_data_role_is_unprovable_whatever_the_path(self) -> None:
+        self.assertEqual(UNPROVABLE, _cls(["ansible/roles/backup_worker/templates/x.j2"]))
 
-    def test_a_role_file_outside_its_data_directories_is_high(self) -> None:
-        for path in (
-            "ansible/roles/website_app1/handlers/main.yml",
-            "ansible/roles/website_app1/meta/main.yml",
-        ):
-            with self.subTest(path=path):
-                self.assertNotEqual([], _judge([path]))
+    def test_a_playbook_is_unprovable(self) -> None:
+        self.assertEqual(UNPROVABLE, _cls(["ansible/playbooks/app1.yml"]))
 
-    def test_a_path_outside_every_known_kind_under_ansible_is_high(self) -> None:
-        found = _judge(["ansible/unknown_dir/x.yml"])
-        self.assertEqual(["ansible path of no routine kind"], [f.rule for f in found])
+    def test_an_installed_tool_is_unprovable(self) -> None:
+        self.assertEqual(UNPROVABLE, _cls(["ansible/tools/host_look.py"]))
 
-    def test_malformed_paths_are_high(self) -> None:
+    def test_the_trigger_program_is_unprovable(self) -> None:
+        self.assertEqual(UNPROVABLE, _cls(["ansible/roles/pull_trigger/files/pull_trigger.py"]))
+
+    def test_a_delivery_or_release_workflow_is_unprovable(self) -> None:
+        self.assertEqual(UNPROVABLE, _cls([".github/workflows/publish-edge-caddy.yml"]))
+        self.assertEqual(UNPROVABLE, _cls([".github/workflows/ansible-delivery.yml"]))
+
+    def test_the_list_and_its_check_are_unprovable(self) -> None:
+        self.assertEqual(UNPROVABLE, _cls(["ansible/checks/risk_class.json"]))
+        self.assertEqual(UNPROVABLE, _cls(["ansible/checks/risk_class.py"]))
+
+    def test_a_path_of_unknown_kind_is_unprovable(self) -> None:
+        self.assertEqual(UNPROVABLE, _cls(["hetzner/edge/render.ts"]))
+        self.assertEqual(UNPROVABLE, _cls(["ansible/unknown_dir/x.yml"]))
+
+    def test_a_malformed_path_is_never_dropped(self) -> None:
+        self.assertEqual(UNPROVABLE, _cls(["docs/../ansible/x.md"]))
         for path in ("/etc/passwd", "../x", "a//b", "ansible/roles/a/../x", "", "a\\b"):
             with self.subTest(path=path):
-                self.assertEqual(["malformed path"], [f.rule for f in _judge([path])])
+                self.assertEqual(UNPROVABLE, _cls([path]))
 
-    def test_every_path_is_judged_so_one_high_path_decides_a_range(self) -> None:
-        found = _judge(["docs/a.md", "ansible/playbooks/app1.yml", "hetzner/x.ts"])
-        self.assertEqual(["ansible/playbooks/app1.yml"], [f.path for f in found])
+    def test_a_role_file_of_no_known_kind_is_unprovable(self) -> None:
+        self.assertEqual(UNPROVABLE, _cls(["ansible/roles/website_app1/pyproject.toml"]))
+        self.assertEqual(UNPROVABLE, _cls(["ansible/roles/website_app1/x/y.yml"]))
+
+
+class Severity(unittest.TestCase):
+    def test_the_most_severe_class_present_decides_the_range(self) -> None:
+        cases = [
+            (["docs/x.md"], EMPTY),
+            (["docs/x.md", "ansible/roles/website_app1/templates/a.j2"], CONTENT),
+            (
+                [
+                    "ansible/roles/website_app1/templates/a.j2",
+                    "ansible/roles/website_app1/tasks/t.yml",
+                ],
+                PROOF,
+            ),
+            (["ansible/roles/website_app1/tasks/t.yml", "ansible/playbooks/app1.yml"], UNPROVABLE),
+            (
+                ["ansible/roles/website_app1/templates/a.j2", "ansible/playbooks/app1.yml"],
+                UNPROVABLE,
+            ),
+        ]
+        for paths, expected in cases:
+            with self.subTest(paths=paths):
+                self.assertEqual(expected, _cls(paths))
+
+    def test_each_class_boundary_is_a_distinct_class(self) -> None:
+        self.assertEqual(EMPTY, _cls(["docs/a.md"]))
+        self.assertEqual(CONTENT, _cls(["ansible/roles/website_app1/vars/a.yml"]))
+        self.assertEqual(PROOF, _cls(["ansible/roles/website_app1/handlers/a.yml"]))
+        self.assertEqual(UNPROVABLE, _cls(["ansible/roles/ci_jump/vars/a.yml"]))
 
 
 class FailClosedList(unittest.TestCase):
@@ -177,7 +198,7 @@ class FailClosedList(unittest.TestCase):
 
     def test_the_wrong_schema_is_refused(self) -> None:
         with self.assertRaises(ListError):
-            load_rules(json.dumps({**json.loads(LIST_TEXT), "schema": 1}))
+            load_rules(json.dumps({**json.loads(LIST_TEXT), "schema": 2}))
 
     def test_a_missing_role_list_is_refused(self) -> None:
         document = json.loads(LIST_TEXT)
@@ -206,7 +227,7 @@ class FailClosedList(unittest.TestCase):
     def test_a_prefix_entry_without_a_rule_is_refused(self) -> None:
         with self.assertRaises(ListError):
             load_rules(
-                json.dumps({**json.loads(LIST_TEXT), "high_risk_prefixes": [{"prefix": "x/"}]})
+                json.dumps({**json.loads(LIST_TEXT), "unprovable_prefixes": [{"prefix": "x/"}]})
             )
 
     def test_a_missing_not_host_reaching_section_is_refused(self) -> None:
@@ -227,9 +248,8 @@ class ToolReferences(unittest.TestCase):
         )
 
     def test_a_reference_to_an_unlisted_file_is_a_problem_naming_it(self) -> None:
-        with _tree(
-            {"ansible/roles/a/tasks/main.yml": "src: '{{ role_path }}/../../tools/extra.py'\n"}
-        ) as root:
+        text = "src: '{{ role_path }}/../../tools/extra.py'\n"
+        with _tree({"ansible/roles/a/tasks/main.yml": text}) as root:
             problems = tool_reference_problems(
                 root, _rules(installed_tools=["ansible/tools/extra.py"])
             )
@@ -256,12 +276,11 @@ class ToolReferences(unittest.TestCase):
 
     def test_a_comment_and_a_test_directory_are_not_read(self) -> None:
         text = "# src: '{{ role_path }}/../../tools/'\n"
-        with _tree(
-            {
-                "ansible/roles/a/tasks/main.yml": text,
-                "ansible/roles/a/tests/x.yml": "ansible/tools/\n",
-            }
-        ) as root:
+        files = {
+            "ansible/roles/a/tasks/main.yml": text,
+            "ansible/roles/a/tests/x.yml": "ansible/tools/\n",
+        }
+        with _tree(files) as root:
             self.assertEqual([], tool_reference_problems(root, REAL))
 
     def test_a_word_that_is_not_a_path_is_not_a_reference(self) -> None:
@@ -346,15 +365,25 @@ class GitFrontEnd(unittest.TestCase):
         self.addCleanup(self.repo.temp.cleanup)
         self.base = self.repo.commit({})
 
-    def test_a_routine_range_prints_routine_and_exits_zero(self) -> None:
+    def test_a_content_range_prints_content_and_exits_zero(self) -> None:
         newer = self.repo.commit({"ansible/roles/website_app1/templates/b.j2": "b"})
-        self.assertEqual((0, [ROUTINE]), _run(self.repo.root, self.base, newer))
+        self.assertEqual(
+            (
+                0,
+                [
+                    "content",
+                    "  content  ansible/roles/website_app1/templates/b.j2  "
+                    "templates of role website_app1, not on the list",
+                ],
+            ),
+            _run(self.repo.root, self.base, newer),
+        )
 
     def test_a_docs_only_range_prints_empty_and_exits_zero(self) -> None:
         newer = self.repo.commit({"docs/x.md": "x"})
         self.assertEqual((0, [EMPTY]), _run(self.repo.root, self.base, newer))
 
-    def test_a_rename_out_of_a_data_directory_counts_both_paths(self) -> None:
+    def test_a_rename_out_of_a_content_directory_counts_both_paths(self) -> None:
         older = self.repo.commit({"ansible/roles/website_app1/templates/c.j2": "c"})
         newer = self.repo.commit(
             {
@@ -364,42 +393,44 @@ class GitFrontEnd(unittest.TestCase):
         )
         code, lines = _run(self.repo.root, older, newer)
         self.assertEqual(0, code)
-        self.assertEqual(HIGH, lines[0])
+        self.assertEqual(PROOF, lines[0])
         self.assertIn("ansible/roles/website_app1/tasks/c.yml", "\n".join(lines))
 
-    def test_a_deleted_lock_out_file_is_high_naming_the_path(self) -> None:
+    def test_a_deleted_lock_out_file_is_unprovable_naming_the_path(self) -> None:
         older = self.repo.commit({"ansible/roles/ci_jump/defaults/main.yml": "x"})
         newer = self.repo.commit({"ansible/roles/ci_jump/defaults/main.yml": None})
         code, lines = _run(self.repo.root, older, newer)
-        self.assertEqual(HIGH, lines[0])
-        self.assertIn("  ansible/roles/ci_jump/defaults/main.yml  lock-out role ci_jump", lines)
+        self.assertEqual(UNPROVABLE, lines[0])
+        self.assertIn(
+            "  unprovable  ansible/roles/ci_jump/defaults/main.yml  lock-out role ci_jump", lines
+        )
         self.assertEqual(0, code)
 
-    def test_a_bad_revision_is_high_with_a_git_error(self) -> None:
+    def test_a_bad_revision_is_unprovable_with_a_git_error(self) -> None:
         code, lines = _run(self.repo.root, "0" * 40, self.base)
         self.assertEqual(0, code)
-        self.assertEqual(HIGH, lines[0])
+        self.assertEqual(UNPROVABLE, lines[0])
         self.assertIn("git error", "\n".join(lines))
 
-    def test_a_list_missing_from_the_checkout_is_high(self) -> None:
+    def test_a_list_missing_from_the_checkout_is_unprovable(self) -> None:
         newer = self.repo.commit({"ansible/roles/website_app1/templates/d.j2": "d"})
         (self.repo.root / LIST_PATH).unlink()
         _code, lines = _run(self.repo.root, self.base, newer)
-        self.assertEqual(HIGH, lines[0])
+        self.assertEqual(UNPROVABLE, lines[0])
         self.assertIn("unreadable list", "\n".join(lines))
 
-    def test_a_malformed_list_in_the_checkout_is_high(self) -> None:
+    def test_a_malformed_list_in_the_checkout_is_unprovable(self) -> None:
         newer = self.repo.commit({"ansible/roles/website_app1/templates/d.j2": "d"})
         (self.repo.root / LIST_PATH).write_text("", encoding="utf-8")
         _code, lines = _run(self.repo.root, self.base, newer)
-        self.assertEqual(HIGH, lines[0])
+        self.assertEqual(UNPROVABLE, lines[0])
 
-    def test_the_wrong_number_of_arguments_prints_high_risk_and_exits_two(self) -> None:
+    def test_the_wrong_number_of_arguments_prints_unprovable_and_exits_two(self) -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = main(["only-one"], repo=self.repo.root)
         self.assertEqual(2, code)
-        self.assertEqual(HIGH, out.getvalue().splitlines()[0])
+        self.assertEqual(UNPROVABLE, out.getvalue().splitlines()[0])
 
 
 if __name__ == "__main__":
