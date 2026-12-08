@@ -1110,12 +1110,20 @@ class Tags(unittest.TestCase):
             "app1/2026.12.03",
             "app1/2026-12-03.1",
             "app1/latest",
+            "app1/2026.13.45.1",
+            "app1/2026.02.30.1",
+            "app1/2026.12.03.01",
+            "app1/2026.12.03.0",
         )
         for name in forged:
             self.repo.tag(name, second)
         self.assertEqual(self.newest("app1", second), (first, ""))
         for name in forged:
             self.assertIn(f"ignoring tag {name}", self.stderr.getvalue())
+
+    def test_the_reader_checks_the_day_and_the_number_as_the_cutter_does(self) -> None:
+        names = ("a/2026.13.45.1", "a/2026.12.03.01", "a/2026.12.03.0", "a/2026.12.03.10")
+        self.assertEqual([rs.host_tag_parts(n) is not None for n in names], [False] * 3 + [True])
 
     def test_a_host_that_is_a_prefix_of_another_reads_none_of_its_tags(self) -> None:
         _, second = self.two_commits("2026-12-01T10:00:00+00:00", "2026-12-02T10:00:00+00:00")

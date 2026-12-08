@@ -11,7 +11,7 @@
     "ops1": "pull"
   },
   "excluded": {
-    "mx1": "the mail host is never released by a workflow; its delivery stays by hand"
+    "mx1": "excluded from releases by rule; its delivery is approved by the owner"
   },
   "not_enrolled": {
     "micros1": "not enrolled for delivery yet; enrolling it adds one line to delivered"

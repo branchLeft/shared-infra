@@ -6,8 +6,8 @@ wired into no workflow. The program that will cut a tag asks it first and cuts o
 
 - `release_cut.py check --host H --tag T --commit C --ref R --rulesets FILE` exits 0 and prints the
   tag when it may be cut. Any refusal, and any input it cannot read, exits 1 with the rule
-  broken. `--tip-ref` (default `refs/remotes/origin/main`) is the ref the caller keeps at the live
-  tip of `main`, `--delivered` the list of hosts, `--today` the date (default: today, UTC).
+  broken. `--delivered` is the list of hosts and `--today` the date (default: today, UTC). The
+  caller does not choose the tip of `main`: see rule 8.
 - `release_cut.py next-tag --host H` prints the first name of that host after all its tags.
 - The same functions are importable: `check_cut`, `next_tag`, `parse_tag`, `ruleset_refusal`,
   `load_delivered`, `playbook_problems` and `return_switch_problems`.
@@ -26,11 +26,12 @@ the first that fails is the refusal.
    `fullmatch`, ASCII only, never a `<host>/` prefix. On top of it the day must exist and the number
    must be written from 1 with no leading zero, so one release has one name. The tag ruleset's
    pattern `*/*` does not cover a deeper name (`edge1/x/y`), so anyone with write access can create
-   one: every reader of host tags holds the same form, `release_select.HOST_TAG`, and ignores any
-   other name under `<host>/` with a warning. The host in the name is the host asked for.
+   one: every reader of host tags holds the same reading, `release_select.host_tag_parts`, the whole
+   form with the real day and the number check, and ignores any other name under `<host>/` with a
+   warning. The host in the name is the host asked for.
 2. **The host is delivered.** `delivered_hosts.json` lists the hosts a release reaches, each with
    its route (`pull`, or `push` for the one the trigger serves by bundle), then `excluded` (mx1, by
-   rule: live mail is never released by a workflow) and `not_enrolled` (micros1). A host in none of
+   rule; its delivery is approved by the owner) and `not_enrolled` (micros1). A host in none of
    them, a prefix of a host (`edge`), and a host with a number added (`edge2`) are refused. A test
    fails on any playbook in none of the three sections, and on a section naming a host without a
    playbook, so enrolling a host is one line in the enrolment change. A list that is missing,
@@ -47,7 +48,11 @@ the first that fails is the refusal.
    refused, and a hold that cannot be read is a refusal.
 7. **The commit is a whole commit id** that this checkout holds as a commit (not an abbreviation, a
    branch name, the null id or the id of a tag object).
-8. **The commit is an ancestor of `main`'s tip** (the history of `--tip-ref`).
+8. **The commit is an ancestor of `main`'s tip.** The tip is `refs/remotes/origin/main`, fixed in
+   the program and not given by the caller. `actions/checkout` leaves that remote-tracking ref for
+   the branch a run was started on (and with full history, for every branch), and the caller's
+   `git fetch origin main` moves it to the live tip. A local `refs/heads/main` is never read: a
+   job or a person can move it, and a ref the caller names would let any commit be "on main".
 9. **The commit and the name are after every tag the host has.** Each existing tag of the whole form
    must name a commit that is strictly behind the new commit, and a name that sorts strictly below
    the new one (by day, then by number as a number, so `.10` follows `.9`). A tag that equals the
@@ -66,8 +71,11 @@ marker is read through one function, `hold_reader`, which today is `empty_hold`,
 names no host. `return_switch_problems` scans `ansible/` and `.github/` (YAML, JSON and templates)
 for `pull_trigger_return_enabled` set to anything but false, no, off or 0 (a template, an empty
 value or any other text counts as on; a commented line does not), and names each file and line
-while `hold_reader` is still `empty_hold`. A test runs it on this tree, so switching returns on
-fails the build until the real reader replaces the stand-in. The return mode of the cut program,
+while `hold_reader` is still `empty_hold`. Every file below a `host_vars` or `group_vars`
+directory is read whatever its name, as Ansible loads them; elsewhere only YAML, JSON and
+templates. A test runs it on this tree, so switching returns on
+fails the build until the real reader replaces the stand-in. The scan cannot see an `-e` passed
+by a workflow in another repository, or one built in a script. The return mode of the cut program,
 which cuts a new tag on the commit gone back to, does not exist yet and every older commit is
 refused (rule 9), so no host can be returned under a stale tag.
 

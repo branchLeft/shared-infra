@@ -15,6 +15,7 @@ import re
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 import ci_select
@@ -579,6 +580,24 @@ def _playbook_host(relative: str, hosts: frozenset[str]) -> str | None:
     return None
 
 
+def host_tag_parts(name: str) -> tuple[str, date, int] | None:
+    """Return the host, the day and the number of a host release tag, or None for any other name.
+
+    The form is HOST_TAG, held whole. On top of it the day must exist and the number must be
+    written from 1 with no leading zero, so one release has one name. This is the one reading of
+    a host tag: the readers here and the program that cuts tags both use it.
+    """
+    if HOST_TAG.fullmatch(name) is None:
+        return None
+    host, _, version = name.partition("/")
+    year, month, day, number = version.split(".")
+    try:
+        parts = (host, date(int(year), int(month), int(day)), int(number))
+    except ValueError:
+        return None
+    return parts if number == str(parts[2]) and parts[2] >= 1 else None
+
+
 def warn(message: str) -> None:
     """Print a warning to standard error; it does not change the answer."""
     print(f"release_select: warning: {message}", file=sys.stderr)
@@ -663,7 +682,7 @@ def tag_commits(root: Path, host: str) -> dict[str, str]:
     for line in lines:
         direct, direct_type, peeled, peeled_type, ref = line.split(" ", 4)
         name = ref.removeprefix(TAG_REF)
-        if not name.startswith(f"{host}/") or HOST_TAG.fullmatch(name) is None:
+        if not name.startswith(f"{host}/") or host_tag_parts(name) is None:
             warn(f"ignoring tag {name}: it is not of the form {host}/YYYY.MM.DD.N")
         elif direct_type == "commit":
             found[name] = direct

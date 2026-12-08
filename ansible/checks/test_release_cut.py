@@ -65,7 +65,7 @@ class World(Repository):
         world.c2 = world.commit({"f.txt": "2\n"}, T2)
         world.c3 = world.commit({"f.txt": "3\n"}, T3)
         world.tag("edge1/2026.12.07.1", world.c1, annotated=True)
-        world.git("update-ref", rc.DEFAULT_TIP_REF, world.c3)
+        world.git("update-ref", rc.MAIN_TIP_REF, world.c3)
         return world
 
     def copy_to(self, root: Path) -> World:
@@ -141,6 +141,20 @@ def with_tags(*tags: tuple[str, str], tag: str, commit: str = "c3") -> Callable[
 def off_main_commit(world: World) -> Attempt:
     """A commit made on top of the host's last tag, on a branch main does not contain."""
     return good(world).asking(commit=world.off_main(world.c1))
+
+
+def only_local_main(world: World) -> Attempt:
+    """The local main branch moved onto a commit that origin/main does not hold."""
+    side = world.off_main(world.c1)
+    world.git("update-ref", "refs/heads/main", side)
+    return good(world).asking(commit=side)
+
+
+def on_another_remote_branch(world: World) -> Attempt:
+    """A commit that another remote branch holds, as a review branch or a pull request does."""
+    side = world.off_main(world.c1)
+    world.git("update-ref", "refs/remotes/origin/review", side)
+    return good(world).asking(commit=side)
 
 
 def a_tag_object_id(world: World) -> Attempt:
@@ -267,7 +281,12 @@ HOLDS: list[Case] = [
 ]
 NOT_ON_MAIN: list[Case] = [
     Case("a commit off main, after the last tag", "not an ancestor of main", off_main_commit),
+    Case("a commit that only the local main branch holds", "not an ancestor", only_local_main),
+    Case("a commit on another branch of the remote", "not an ancestor", on_another_remote_branch),
 ]
+# Each of these two is refused only because the tip is fixed at origin/main.
+LOCAL_MAIN: list[Case] = NOT_ON_MAIN[1:2]
+OTHER_REMOTE_BRANCH: list[Case] = NOT_ON_MAIN[2:]
 NOT_A_COMMIT: list[Case] = [
     Case("an abbreviated id", "not a full commit id", lambda w: good(w).asking(commit=w.c3[:12])),
     Case("a branch name", "not a full commit id", lambda w: good(w).asking(commit="main")),
@@ -374,14 +393,22 @@ MECHANISMS: dict[str, tuple[list[Case], Callable[[], AbstractContextManager[obje
     ),
     "the commit must be an ancestor of main": (
         NOT_ON_MAIN,
-        lambda: mock.patch.object(rc, "_check_on_main", lambda root, commit, tip_ref: None),
+        lambda: mock.patch.object(rc, "_check_on_main", lambda root, commit: None),
+    ),
+    "the tip is origin/main, not the local main branch": (
+        LOCAL_MAIN,
+        lambda: mock.patch.object(rc, "MAIN_TIP_REF", "refs/heads/main"),
+    ),
+    "the tip is origin/main, not another ref the caller could name": (
+        OTHER_REMOTE_BRANCH,
+        lambda: mock.patch.object(rc, "MAIN_TIP_REF", "refs/remotes/origin/review"),
     ),
     "the commit must be a whole commit id of main": (
         NOT_A_COMMIT,
         lambda: mock.patch.multiple(
             rc,
             _check_commit=lambda root, commit: None,
-            _check_on_main=lambda root, commit, tip_ref: None,
+            _check_on_main=lambda root, commit: None,
         ),
     ),
     "the commit must be after the commit of the host's latest tag": (
@@ -681,7 +708,7 @@ class DeliveredList(unittest.TestCase):
             ),
             "a section missing": '{"schema": 1, "delivered": {"a": "pull"}, "excluded": {}}',
             "a reason that is empty": good_text.replace(
-                '"the mail host is never released by a workflow; its delivery stays by hand"', '""'
+                '"excluded from releases by rule; its delivery is approved by the owner"', '""'
             ),
         }
         for label, text in bad.items():
@@ -726,6 +753,31 @@ class ReturnSwitch(unittest.TestCase):
                 self.assertEqual(1, len(found), found)
                 self.assertIn("defaults/main.yml:1", found[0])
                 self.assertIn("empty stand-in", found[0])
+
+    def test_a_vars_file_with_no_extension_counts_and_so_does_a_directory_of_them(self) -> None:
+        homes = (
+            "ansible/inventories/production/host_vars/edge1",
+            "ansible/inventories/production/group_vars/all",
+            "ansible/inventories/production/group_vars/all/main",
+            "ansible/inventories/production/host_vars/edge1/vars.txt",
+        )
+        for relative in homes:
+            with self.subTest(relative), tempfile.TemporaryDirectory() as tmp:
+                self.plant(Path(tmp), relative, f"{rc.RETURN_VARIABLE}: true\n")
+                found = rc.return_switch_problems(Path(tmp))
+                self.assertEqual(1, len(found), found)
+                self.assertIn(relative, found[0])
+                with mock.patch.object(rc, "VARS_DIRECTORIES", ()):
+                    self.assertEqual(
+                        rc.return_switch_problems(Path(tmp)), [], "the sabotage is red"
+                    )
+
+    def test_a_file_with_no_extension_outside_a_vars_directory_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.plant(Path(tmp), "ansible/notes", f"{rc.RETURN_VARIABLE}: true\n")
+            self.plant(Path(tmp), "ansible/group_vars_notes/x", f"{rc.RETURN_VARIABLE}: true\n")
+            self.plant(Path(tmp), "ansible/host_vars/edge1", f"{rc.RETURN_VARIABLE}: false\n")
+            self.assertEqual(rc.return_switch_problems(Path(tmp)), [])
 
     def test_the_other_homes_of_a_setting_count_too(self) -> None:
         homes = {
@@ -889,6 +941,17 @@ class CommandLine(CutTestCase):
             args[args.index(str(listing))] = str(listing.with_name("missing.json"))
             self.assertEqual(1, run_main(world.root, "check", *args)[0])
 
+    def test_the_caller_cannot_choose_the_tip_of_main(self) -> None:
+        with self.assertRaises(TypeError):
+            rc.CutRequest("edge1", "edge1/2026.12.08.1", "a" * 40, rc.MAIN_REF, tip_ref="x")  # type: ignore[call-arg]
+        with tempfile.TemporaryDirectory() as work:
+            world = self.base.copy_to(Path(work) / "w")
+            world.git("update-ref", "refs/heads/review", world.c3)
+            args = [*check_args(commit=world.c3), "--tip-ref", "refs/heads/review"]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                run_main(world.root, "check", *args)
+            self.assertEqual(error.exception.code, 2)
+
     def test_next_tag_prints_the_name(self) -> None:
         with tempfile.TemporaryDirectory() as work:
             world = self.base.copy_to(Path(work) / "w")
@@ -933,12 +996,28 @@ class SelectReaderAgrees(unittest.TestCase):
     """The reader of host tags in release_select holds the same whole form."""
 
     def test_both_read_one_pattern(self) -> None:
-        for name in ("edge1/2026.12.08.1", "edge1/x/y", "edge1/2026.12.08.1/x", "a/2026.01.01.1"):
-            self.assertEqual(
-                release_select.HOST_TAG.fullmatch(name) is not None,
-                rc.parse_tag(name) is not None,
-                name,
-            )
+        names = (
+            "edge1/2026.12.08.1",
+            "edge1/x/y",
+            "edge1/2026.12.08.1/x",
+            "a/2026.01.01.1",
+            "edge1/2026.13.45.1",
+            "edge1/2026.02.30.1",
+            "edge1/2026.12.08.01",
+            "edge1/2026.12.08.0",
+            "edge1/2026.12.08.1\n",
+            "edge/2026.12.08.10",
+        )
+        for name in names:
+            parts = release_select.host_tag_parts(name)
+            tag = rc.parse_tag(name)
+            self.assertEqual(parts is not None, tag is not None, name)
+            if parts is not None and tag is not None:
+                self.assertEqual(parts, (tag.host, tag.day, tag.number), name)
+
+    def test_the_cutter_has_no_reading_of_its_own(self) -> None:
+        with mock.patch.object(release_select, "host_tag_parts", return_value=None):
+            self.assertIsNone(rc.parse_tag("edge1/2026.12.08.1"))
 
 
 if __name__ == "__main__":

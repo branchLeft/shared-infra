@@ -22,21 +22,25 @@ import release_select
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DELIVERED_PATH = REPO_ROOT / "ansible" / "checks" / "delivered_hosts.json"
 PLAYBOOKS = "ansible/playbooks"
-# The only ref a cut may run on, and the ref the caller keeps at the live tip of main.
+# The only ref a cut may run on, and the one ref the ancestry of a commit is judged against. The
+# caller does not choose it: actions/checkout leaves the remote-tracking ref of the branch it was
+# started on, and a fetch of main moves it; a local branch of the same name is what a job or a
+# person can move, so it is never read. See release_cut.md, rule 8.
 MAIN_REF = "refs/heads/main"
-DEFAULT_TIP_REF = "refs/remotes/origin/main"
+MAIN_TIP_REF = "refs/remotes/origin/main"
 RULESET_NAME = "host release tags"
 SCHEMA = 1
 ROUTES = ("pull", "push")
 SECTIONS = ("delivered", "excluded", "not_enrolled")
 HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
-GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*", re.ASCII)
 # The switch that turns the automatic return of a host on. It belongs to the return route; until
 # the hold marker is real, no file may set it to anything but false. See release_cut.md.
 RETURN_VARIABLE = "pull_trigger_return_enabled"
 RETURN_SETTING = re.compile(RETURN_VARIABLE + r"[\"']?\s*[:=]\s*[\"']?([^\s\"'#,}]*)")
 RETURN_OFF = frozenset({"false", "no", "off", "0"})
 SETTING_SUFFIXES = (".yml", ".yaml", ".json", ".j2")
+# Ansible loads every file in these directories, whatever its name (host_vars/edge1).
+VARS_DIRECTORIES = ("host_vars", "group_vars")
 SETTING_ROOTS = ("ansible", ".github")
 
 # The hosts held after a return: the next release must not carry them forward.
@@ -75,7 +79,6 @@ class CutRequest:
     tag: str
     commit: str
     ref: str
-    tip_ref: str = DEFAULT_TIP_REF
 
 
 @dataclass(frozen=True)
@@ -90,18 +93,11 @@ class Delivered:
 def parse_tag(name: str) -> TagName | None:
     """Return the tag read whole, or None for any name that is not exactly ``host/YYYY.MM.DD.N``.
 
-    The form is release_select.HOST_TAG, held whole. On top of it the day must exist and N must
-    be written as a number from 1 with no leading zero, so one release has one name.
+    The reading is release_select.host_tag_parts, the one the readers of host tags use: the whole
+    form, a day that exists, and N from 1 with no leading zero, so one release has one name.
     """
-    if release_select.HOST_TAG.fullmatch(name) is None:
-        return None
-    host, _, version = name.partition("/")
-    year, month, day, number = version.split(".")
-    try:
-        named = TagName(host, date(int(year), int(month), int(day)), int(number))
-    except ValueError:
-        return None
-    return named if number == str(named.number) and named.number >= 1 else None
+    parts = release_select.host_tag_parts(name)
+    return None if parts is None else TagName(*parts)
 
 
 def _no_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -221,7 +217,8 @@ def return_switch_problems(root: Path, reader: HoldReader | None = None) -> list
     """Name every file that switches returns on while the hold reader is still the stand-in.
 
     A setting counts as on unless its value is false, no, off or 0: a template, an empty value
-    and any other text are on. A commented line is not a setting.
+    and any other text are on. A commented line is not a setting. Every file below a host_vars or
+    group_vars directory is read, whatever its name; elsewhere only YAML, JSON and templates.
     """
     held = reader if reader is not None else hold_reader
     if held is not empty_hold:
@@ -229,7 +226,8 @@ def return_switch_problems(root: Path, reader: HoldReader | None = None) -> list
     problems: list[str] = []
     for top in SETTING_ROOTS:
         for path in sorted((root / top).rglob("*")):
-            if path.suffix not in SETTING_SUFFIXES or not path.is_file():
+            in_vars = any(part in VARS_DIRECTORIES for part in path.relative_to(root).parts[:-1])
+            if not (path.suffix in SETTING_SUFFIXES or in_vars) or not path.is_file():
                 continue
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             for number, line in enumerate(lines, start=1):
@@ -324,11 +322,8 @@ def _history(root: Path, tip: str) -> set[str]:
         raise CutRefused(message) from error
 
 
-def _check_on_main(root: Path, commit: str, tip_ref: str) -> None:
-    if GIT_REF.fullmatch(tip_ref) is None:
-        message = f"{tip_ref!r} is not a ref name"
-        raise CutRefused(message)
-    tip = _rev_parse(root, f"{tip_ref}^{{commit}}")
+def _check_on_main(root: Path, commit: str) -> None:
+    tip = _rev_parse(root, f"{MAIN_TIP_REF}^{{commit}}")
     if commit not in _history(root, tip):
         message = f"{commit[:12]} is not an ancestor of main ({tip[:12]})"
         raise CutRefused(message)
@@ -405,7 +400,7 @@ def check_cut(
     _check_not_future(named, today)
     _check_not_held(request.host, hold if hold is not None else hold_reader)
     _check_commit(root, request.commit)
-    _check_on_main(root, request.commit, request.tip_ref)
+    _check_on_main(root, request.commit)
     _check_after_tags(root, named, request.commit)
     return named
 
@@ -448,7 +443,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     check = commands.add_parser("check", help="may this tag be cut on this commit")
     for name in ("host", "tag", "commit", "ref", "rulesets"):
         check.add_argument(f"--{name}", required=True)
-    check.add_argument("--tip-ref", default=DEFAULT_TIP_REF)
     check.add_argument("--delivered", type=Path, default=DELIVERED_PATH)
     following = commands.add_parser("next-tag", help="the next name for a host")
     following.add_argument("--host", required=True)
@@ -458,7 +452,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "next-tag":
             sys.stdout.write(next_tag(args.root, args.host, today) + "\n")
             return 0
-        request = CutRequest(args.host, args.tag, args.commit, args.ref, args.tip_ref)
+        request = CutRequest(args.host, args.tag, args.commit, args.ref)
         named = check_cut(
             args.root,
             request,
