@@ -1165,5 +1165,18 @@ class JourneySinkTokenTests(unittest.TestCase):
         )
 
 
+class StackActiveCheckModeTests(unittest.TestCase):
+    """The plan (check mode) runs no deploy wrapper, so it must not assert the stack is active.
+
+    A stack that is down can only be brought up by an apply; a plan that refuses a down stack
+    blocks the apply that would fix it (8 Dec: ops1's console stayed down behind its own plan).
+    """
+
+    def test_the_active_assert_is_skipped_in_check_mode(self) -> None:
+        by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
+        task = by_name["Refuse a stack unit that is not active after the deploy"]
+        self.assertIn("not ansible_check_mode", _conditions(task))
+
+
 if __name__ == "__main__":
     unittest.main()

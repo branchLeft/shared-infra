@@ -794,7 +794,11 @@
           - control_plane_stack_unit_state.status.ActiveState == 'active'
         quiet: true
         fail_msg: 'The stack unit is {{ control_plane_stack_unit_state.status.ActiveState }}, not active, after the deploy wrapper ran.'
-      when: control_plane_start_units | ansible.builtin.bool
+      # Check mode runs no wrapper, so there is no deploy to judge: a down stack would refuse
+      # the plan and block the apply that brings it back up.
+      when:
+        - control_plane_start_units | ansible.builtin.bool
+        - not ansible_check_mode
 
     # The database reads pg_hba.conf only when told to. The file reaches the container through
     # a directory mount, so a delivered file is visible at once, but the server still holds the
