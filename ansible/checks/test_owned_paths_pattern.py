@@ -1,8 +1,8 @@
 """Run the owned_paths pattern's unit tests, and break each guard of its module on purpose.
 
-No role links the module yet, so no role's unit suite runs its tests. This is the step that runs
-them, and each sabotage below must turn the named unit test red: a guard whose test cannot go
-red proves nothing.
+The one role that links the module runs the tests in its own unit suite as well. This is the step
+that breaks the module on purpose, and each sabotage below must turn the named unit test red: a
+guard whose test cannot go red proves nothing.
 """
 
 from __future__ import annotations

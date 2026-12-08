@@ -1,20 +1,25 @@
 [project]
 name = "slot-image-textfile-role"
 version = "0.0.0"
-# The oldest interpreter any machine that runs these tests provides: the repository's floor.
-requires-python = ">=3.12"
+# The oldest interpreter any target host provides (PY-3): Debian 13 ships Python 3.13. The
+# linked owned_paths module and its tests need it.
+requires-python = ">=3.13"
 
 [tool.mypy]
 strict = true
-mypy_path = "$MYPY_CONFIG_FILE_DIR/files"
+# The module is a single file in library/, and the program the role installs is one in files/;
+# the tests import each by its own name.
+mypy_path = "$MYPY_CONFIG_FILE_DIR/library:$MYPY_CONFIG_FILE_DIR/files"
 disallow_any_explicit = true
-python_version = "3.12"
+python_version = "3.13"
 
-# PyYAML ships no type information. This names the one module; it is not a blanket ignore.
+# ANS-2: Ansible's own imports are untyped, so the override names the ansible.* modules and
+# nothing else. PyYAML ships no type information either; it is named too, not ignored in bulk.
 [[tool.mypy.overrides]]
-module = ["yaml"]
+module = ["ansible.*", "yaml"]
 ignore_missing_imports = true
 
 [tool.ruff]
 # The repository's ruff policy (ansible/pyproject.toml).
 extend = "../../pyproject.toml"
+target-version = "py313"
