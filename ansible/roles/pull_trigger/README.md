@@ -606,30 +606,24 @@ enables returns.
 
 **What counts as last good.** At the start of an ordinary apply of a new commit, if the
 release now on the host proved itself (an apply of it was followed by a second pass that
-reported nothing to change) and is not already last good, the host record program is asked to
-snapshot the host as it is (`host-record record <commit>`), and only if that succeeds is the
-commit written to `last-good`. A release that never proved itself does not replace the older
-last good. A step removes `last-good` (a step changes data that a return does not undo). A
-return never writes `last-good` and never calls `record`; the record of the present last good
-is always kept. If the snapshot or the write fails, the apply goes on as if nothing had
-happened, and `last-good` is removed, so that a later return is refused `no-last-good` instead of
-going two releases back. That is reported only in the journal line (`last-good=not-recorded`)
-and on standard error, not in the summary line on standard output, which the apply workflow reads
-with an anchored pattern and which is unchanged.
+reported nothing to change) and is not already last good, its commit is written to `last-good`.
+A release that never proved itself does not replace the older last good. A step removes
+`last-good` (a step changes data that a return does not undo). A return never writes
+`last-good`; the record of the present last good is always kept. If the write fails, the apply
+goes on as if nothing had happened, and `last-good` is removed, so that a later return is
+refused `no-last-good` instead of going two releases back. That is reported only in the journal
+line (`last-good=not-recorded`) and on standard error, not in the summary line on standard
+output, which the apply workflow reads with an anchored pattern and which is unchanged.
 
 **What a return does.** After the checks above, the program records `returned-from` (the
 release it is leaving), promotes the last-good release, runs the playbook, and, if that ended
 well, marks the release as not returnable from and proven. It does not touch `last-good` and it
 does not lower the rollback floor, so the commits between the last good release and the
-floor stay refused as `rollback`. Afterwards it asks the host record program to compare the host
-with the snapshot (`host-record compare <commit>`) and adds one field to the summary line:
-`compare=clean` (exit 0), `compare=not-clean` (exit 1) or `compare=not-compared` (anything else,
-including no program, a program that is not a plain root-owned file that nobody else can
-write, a hang, a kill, or a failed playbook). A missing comparison is never reported as clean.
-What the program prints is never relayed or logged. The field is on the line of a return and no
-other (a refused return prints `compare=-`), so the lines of apply, check and step are what they
-were. A caller that gets a return answered with `compare=not-compared` must treat it as red:
-the host was returned, and nothing has shown that it is the host that was snapshotted.
+floor stay refused as `rollback`. The summary line of a return has the same fields as the
+line of an apply, and no more. The program does not look at the host afterwards: it
+reports that the playbook of the last good release ran and how it ended, and nothing
+about whether the host is now in the state that release alone would have produced (see
+"What a return does not undo").
 
 **The states, and what each request does to them.** "Not returnable" and "unproven" are
 stored in `present`; "last good" and "returned-from" in their own records.
@@ -638,7 +632,7 @@ stored in `present`; "last good" and "returned-from" in their own records.
 | -------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------ |
 | on a release that has a last good, applied returnable    | records the present release as last good if it proved itself, then applies | applies it; floor and `last-good` stay; the host is then on a not-returnable release | refused `return-not-last-good` |
 | on a release applied without `returnable=yes`            | as above                                                                   | refused `not-returnable`                                                             | refused `return-not-last-good` |
-| with no last good (new host, snapshot failed, step)      | applies; last good appears only after a later apply                        | refused `no-last-good`                                                               | refused `no-last-good`         |
+| with no last good (new host, failed write, step)         | applies; last good appears only after a later apply                        | refused `no-last-good`                                                               | refused `no-last-good`         |
 | just returned (on its last good, not returnable)         | applies, if not the commit that was returned from                          | refused `not-returnable`                                                             | refused `return-not-last-good` |
 | just returned, and the commit returned from is asked for | refused `returned-from` until a different, newer commit was applied        | not applicable                                                                       | not applicable                 |
 | on a host that does not enable returns                   | applies; no record is ever written                                         | refused `return-not-enabled`                                                         | refused `return-not-enabled`   |
@@ -658,15 +652,15 @@ works), because it is the record that keeps a bad release from being applied aga
 is the one place a record can lock the delivery path out: remove the file by hand once a person
 has looked (see "Taking over by hand").
 
-**The host record program.** It lives at a fixed path, `/usr/local/sbin/host-record`, and is
-optional. The program runs it only if it is a regular file of root, executable, and writable by
-no one else, with an empty environment but `PATH` and a private `HOME`, and never relays what it
-prints. The contract it must meet: `record <commit>` snapshots the host as it is and exits 0
-only on success; `compare <commit>` exits 0 when the host matches the snapshot, 1 when it
-differs, and anything else (or no snapshot of that commit) means it could not compare. Only the
-start of an ordinary apply calls `record`, and the snapshot of the present last good is never
-removed or replaced by anything else; a return calls `compare` and nothing else. The program is
-trusted by its path and its mode, not by a hash.
+**What a return does not undo.** A return applies the playbook of the last good release.
+It does not take the host back to a recorded copy of itself. So it puts back what that
+release declares, and it removes only what a role of that release removes: a role that
+keeps a record of the paths it delivered, and removes those the present release no longer
+declares (the `owned_paths` pattern), cleans up after the release it is returning from. A
+file, unit or setting that a role of the newer release added, and that no role of the
+older release knows about, stays. Data changed by a step is not returned (a step removes
+`last-good` for that reason). This program makes no check of the host after a return and
+reports none.
 
 **Rolling it out.** Turning it on for a host only makes it keep records from that point.
 The first delivery after that writes `present`; the second is the first to capture a last good
@@ -711,8 +705,7 @@ and no record of a last good release), `return-not-last-good` (the commit is any
 record, older or newer), `not-returnable` (the release now on the host was not applied as
 returnable, or a return has already been made from it) and `returned-from` (an apply or a step
 of the commit a return left, until another commit has been applied). A return's summary line
-ends with `compare=clean`, `compare=not-clean`, `compare=not-compared` or, when it was refused,
-`compare=-`; no other mode's line has that field. A damaged record of the return route is exit
+has the fields of an apply's line and no more. A damaged record of the return route is exit
 40 `state-unsafe`.
 
 Exit 40 usually means the playbook was never reached, but `io-error` and
@@ -909,10 +902,13 @@ The eight limits found at review of the first version, each with its state:
 - **(j) The floor reader is the lax one.** `last-applied` is read by following links and
   stripping whitespace; the three return-route records are read strictly (see "Return
   requests"). Reading the floor the same strict way is a follow-up, not part of this change.
-- **(k) The host record program is trusted by its path.** It is run only if it is a regular
-  file of root that nobody else can write, but not checked against a hash. Its output is never
-  relayed. A `compare` that cannot run is "not compared", and the caller must treat that as red.
-- **(l) A snapshot or record write can fail, and the apply goes on.** That is by design (a
+- **(k) A return makes no check of the host.** It applies the last good release's playbook and
+  reports how that ended. Whether the host then matches what that release alone would have
+  produced is not read: what a role of the newer release added and no role of the older one
+  removes stays (see "What a return does not undo"). Closing that is the work of the roles
+  (the `owned_paths` pattern) and of the container tests that run a release and then a
+  return, not of this program.
+- **(l) A record write can fail, and the apply goes on.** That is by design (a
   fault in the return route's bookkeeping must not stop a delivery). The cost is that the host
   then has no last good until two later deliveries, and the journal line says
   `last-good=not-recorded`. The summary line on standard output does not carry it, because the
@@ -952,8 +948,8 @@ which control broke:
   floor as documented; a return of anything but the recorded last good, an apply or a check of
   the recorded last good, a return on a host that does not enable it and a return with step
   words are refused and leave the host byte for byte as it was; the return of the recorded last
-  good leaves the floor and `last-good` where they were, compares once without recording, and
-  prints nothing the host record stand-in printed; the commit the return left, a second return
+  good leaves the floor and `last-good` where they were and answers with the fields of an
+  apply's line; the commit the return left, a second return
   and the commits between are then refused; and a copy of the program with the returned-from
   block cut out applies the commit again (red);
 - step requests: no plain apply or check ever runs a step; a step request runs only the
@@ -1154,7 +1150,6 @@ returned-from block cut out (`no-returned-from`).
 | G3 a return is still signature-verified                                          | the authority check skipped                                                                      | G3a                                                                                                                           |
 | G4 a return is still an ancestor of `main`                                       | the ancestor check skipped                                                                       | G4                                                                                                                            |
 | G5 a return does not lower the floor                                             | the return mode's row given the floor write                                                      | G5                                                                                                                            |
-| G6 a return never re-records before it compares                                  | a `record` call added before `compare`                                                           | G6                                                                                                                            |
 | G7 a return cannot be chained                                                    | the return leaving its release returnable                                                        | G7                                                                                                                            |
 | G8 the commit a return left is not applied again                                 | the returned-from test removed                                                                   | G8; Molecule `no-returned-from`                                                                                               |
 | G9 only a release that proved itself becomes last good                           | the proven test removed                                                                          | G9                                                                                                                            |
@@ -1162,8 +1157,7 @@ returned-from block cut out (`no-returned-from`).
 | G11 a release not applied as returnable is not returned from                     | the flag test removed                                                                            | G11                                                                                                                           |
 | G12 a repeat of a commit can lower the returnable flag and never raise it        | the flag combined by "or"                                                                        | G12                                                                                                                           |
 | G13 the exception to the floor is the mode's, never the commit's, on each source | the exemption keyed on the record at each floor check                                            | G13a, G13b                                                                                                                    |
-| G14 an absent comparison is never clean                                          | an unusable program read as exit 0                                                               | G14                                                                                                                           |
-| G15 a failed snapshot removes last good                                          | the removal deleted                                                                              | G15                                                                                                                           |
+| G15 a failed write of last good removes last good                                | the removal deleted                                                                              | G15                                                                                                                           |
 | G16 a step puts last good out of reach                                           | the step branch disabled                                                                         | G16                                                                                                                           |
 | R1 to R7 each check of the record reader, one at a time                          | the not-a-file, owner, mode, link-count, size, link-following and content checks cut out in turn | `test_each_check_of_the_record_reader_is_its_own_mechanism`, `test_the_content_check_of_a_commit_record_is_its_own_mechanism` |
 

@@ -1035,24 +1035,11 @@
     # ------------------------------------------------ the return route
     # A host that takes returns keeps three records beside its floor (last good, the release now on
     # the host, and the commit a return left) and accepts one new request, a return of exactly its
-    # recorded last good. The host record program is a stand-in that logs its arguments and prints
-    # text that must never reach the caller.
+    # recorded last good.
     - name: Forget the marker, so that the first apply of the scene changes something
       ansible.builtin.file:
         path: '{{ verify_marker }}'
         state: absent
-
-    - name: Install a stand-in for the host record program, root-owned and not writable by others
-      ansible.builtin.copy:
-        content: |
-          #!/bin/sh
-          printf '%s\n' "$*" >> /var/tmp/ptt/host-record-calls
-          echo STUB-OUTPUT-NEVER-RELAYED
-          exit 0
-        dest: /usr/local/sbin/host-record
-        owner: root
-        group: root
-        mode: '0755'
 
     - name: Write the configuration of a host that takes returns
       ansible.builtin.include_tasks: tasks/scene.yml
@@ -1112,20 +1099,6 @@
           - (pull_trigger_return_records.results[2].content | ansible.builtin.b64decode) == pull_trigger_commits.broken ~ '\n'
         fail_msg: 'the records are wrong: {{ pull_trigger_return_records.results | map(attribute="content") | map("b64decode") | list }}'
         success_msg: the records are as documented
-
-    - name: Read what the host record program was asked
-      ansible.builtin.slurp:
-        src: /var/tmp/ptt/host-record-calls
-      register: pull_trigger_return_calls
-
-    - name: It was asked to record each release as the next one started, and never to compare
-      ansible.builtin.assert:
-        that:
-          - >-
-            (pull_trigger_return_calls.content | ansible.builtin.b64decode).splitlines() ==
-            ['record ' ~ pull_trigger_commits.old, 'record ' ~ pull_trigger_commits.good, 'record ' ~ pull_trigger_commits.pgp_good]
-        fail_msg: 'the host record program was called wrongly: {{ pull_trigger_return_calls.content | ansible.builtin.b64decode }}'
-        success_msg: it recorded the three releases and nothing else
 
     - name: Refuse what a return must refuse before it has happened, and leave the host as it was
       ansible.builtin.include_tasks: tasks/refuse.yml
@@ -1190,17 +1163,15 @@
         step_mode: return
         step_rc: 0
 
-    - name: The summary line of the return names the comparison, and what the stand-in printed went nowhere
+    - name: The summary line of the return has the fields of an apply and no more
       ansible.builtin.assert:
         that:
           - "'verdict=unchanged exit=0 reason=ok mode=return ' in pull_trigger_request_result.stdout"
-          - pull_trigger_request_result.stdout is search(' compare=clean$')
-          - "'STUB-OUTPUT-NEVER-RELAYED' not in pull_trigger_request_result.stdout"
-          - "'STUB-OUTPUT-NEVER-RELAYED' not in pull_trigger_request_result.stderr"
+          - pull_trigger_request_result.stdout is search(' changed=[0-9-]+$')
         fail_msg: 'the return line is wrong: {{ pull_trigger_request_result.stdout }}'
-        success_msg: the return was answered with its comparison
+        success_msg: the return was answered with the ordinary fields
 
-    - name: Read the records and the host record program's calls after the return
+    - name: Read the records after the return
       ansible.builtin.slurp:
         src: '{{ item }}'
       loop:
@@ -1208,7 +1179,6 @@
         - /var/tmp/ptt/st-return/present
         - /var/tmp/ptt/st-return/last-applied
         - /var/tmp/ptt/st-return/returned-from
-        - /var/tmp/ptt/host-record-calls
       register: pull_trigger_return_after
 
     - name: A return leaves the floor and last good where they were, and records what it left and that this release is not returnable
@@ -1218,10 +1188,8 @@
           - (pull_trigger_return_after.results[1].content | ansible.builtin.b64decode) == pull_trigger_commits.pgp_good ~ ' returnable=no proven=yes\n'
           - (pull_trigger_return_after.results[2].content | ansible.builtin.b64decode) == pull_trigger_commits.broken ~ '\n'
           - (pull_trigger_return_after.results[3].content | ansible.builtin.b64decode) == pull_trigger_commits.broken ~ '\n'
-          - (pull_trigger_return_after.results[4].content | ansible.builtin.b64decode).splitlines()[-1] == 'compare ' ~ pull_trigger_commits.pgp_good
-          - (pull_trigger_return_after.results[4].content | ansible.builtin.b64decode).splitlines() | length == 4
         fail_msg: 'the records after a return are wrong: {{ pull_trigger_return_after.results | map(attribute="content") | map("b64decode") | list }}'
-        success_msg: the return moved neither the floor nor last good, and compared once without recording
+        success_msg: the return moved neither the floor nor last good
 
     - name: The commit the return left cannot be applied again, a return cannot be repeated, and the commits between stay behind the floor
       ansible.builtin.include_tasks: tasks/refuse.yml
@@ -1283,11 +1251,6 @@
           - "'reason=returned-from' not in pull_trigger_request_result.stdout"
         fail_msg: 'the changed program still refused the commit a return left: {{ pull_trigger_request_result.stdout }}'
         success_msg: red as it must be, so the block is what stops it
-
-    - name: Take away the stand-in for the host record program
-      ansible.builtin.file:
-        path: /usr/local/sbin/host-record
-        state: absent
 
     # ------------------------------------------------ overlapping triggers
     - name: Write a configuration whose playbook is the slow stand-in

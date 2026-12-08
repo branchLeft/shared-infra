@@ -112,12 +112,6 @@ CHECKOUT_NAME: Final = re.compile(r"(?P<commit>[0-9a-f]{40})\.[A-Za-z0-9_]+")
 STALE_RECORD_TEMP: Final = re.compile(
     r"(last-applied|last-good|present|returned-from)\.[A-Za-z0-9_]+\.new"
 )
-# The host record program: ``record <commit>`` snapshots the host, ``compare <commit>`` checks the
-# host against that snapshot (exit 0 clean, exit 1 differences, anything else could not compare).
-HOST_RECORD_SECONDS: Final = 120.0
-COMPARE_CLEAN: Final = "clean"
-COMPARE_NOT_CLEAN: Final = "not-clean"
-COMPARE_NOT_COMPARED: Final = "not-compared"
 LAST_GOOD_NOT_RECORDED: Final = "last-good=not-recorded"
 LAST_GOOD_RECORDED: Final = "last-good=recorded"
 # The release tag (docs/pull-signer-trust.md, T8). A release is an annotated tag whose own text
@@ -1014,8 +1008,6 @@ class Verdict:
     exit_code: Exit
     reason: str
     changed: int | None = None
-    # Only a return reports it: ``clean``, ``not-clean`` or ``not-compared`` (see ``HostRecord``).
-    compare: str | None = None
 
     @property
     def name(self) -> str:
@@ -1032,9 +1024,6 @@ class Tools:
     gpgconf: Path = Path("/usr/bin/gpgconf")
     ssh_keygen: Path = Path("/usr/bin/ssh-keygen")
     systemctl: Path = Path("/usr/bin/systemctl")
-    # The host record program (another role installs it). Optional: its absence is reported, it
-    # is never read as a clean host and never stops a delivery.
-    host_record: Path = Path("/usr/local/sbin/host-record")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2414,75 +2403,6 @@ class ReleaseVerifier(Verifier):
         )
 
 
-class HostRecord:
-    """The host record program, called as an optional, absent-tolerant helper.
-
-    ``record <commit>`` snapshots the host as it is; ``compare <commit>`` checks the host against
-    the snapshot of that commit. Neither can stop or fail a delivery: every fault is a result
-    word, and an absent or unusable program is ``not-compared`` and is never read as clean. The
-    program is run only if it is a regular file of this user that no one else can write, found
-    by its fixed path in a root-only directory. Its output is never relayed or logged: it names
-    units and files, and the caller's log is public.
-    """
-
-    def __init__(self, program: Path, home: Path) -> None:
-        """Remember the program's path and a private HOME to run it in."""
-        self._program = program
-        self._home = home
-
-    def usable(self) -> bool:
-        """Say whether the program is a regular, executable file of this user and not writable."""
-        try:
-            info = self._program.lstat()
-        except OSError:
-            return False
-        return (
-            stat.S_ISREG(info.st_mode)
-            and info.st_uid == os.geteuid()
-            and not info.st_mode & 0o022
-            and bool(info.st_mode & 0o100)
-        )
-
-    def _run(self, action: str, commit: str) -> int | None:
-        """Run ``action commit`` and return its exit status, or None when it did not finish."""
-        if not self.usable():
-            return None
-        environment = {"PATH": SEARCH_PATH, "HOME": str(self._home), "LC_ALL": "C.UTF-8"}
-        try:
-            # The program is a fixed path and the commit is 40 validated hex digits. No shell.
-            done = subprocess.run(  # noqa: S603
-                [str(self._program), action, commit],
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=HOST_RECORD_SECONDS,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return done.returncode
-
-    def record(self, commit: str) -> bool:
-        """Snapshot the host as the record of ``commit``; say whether it succeeded."""
-        return self._run("record", commit) == 0
-
-    def compare(self, commit: str) -> str:
-        """Compare the host with the record of ``commit`` and return one result word.
-
-        Returns:
-            ``clean`` only when the program ran and exited 0, ``not-clean`` when it ran and
-            exited 1 (it found differences), and ``not-compared`` in every other case: absent,
-            unusable, not startable, timed out, killed, or any other exit status.
-        """
-        status = self._run("compare", commit)
-        if status == 0:
-            return COMPARE_CLEAN
-        if status == 1:
-            return COMPARE_NOT_CLEAN
-        return COMPARE_NOT_COMPARED
-
-
 class Workspace:
     """The program's private state: cache, work directories, floor, lock and the current link."""
 
@@ -2655,10 +2575,6 @@ def describe(verdict: Verdict, mode: str, commit: str, playbook: str, step: str 
         f"verdict={verdict.name} exit={int(verdict.exit_code)} reason={verdict.reason} "
         f"mode={mode} commit={commit} playbook={playbook} changed={changed}"
     )
-    if mode == Mode.RETURN.value:
-        # Only a return line carries the comparison, and only as one of three fixed words, ``-``
-        # when no return ran. The lines of apply, check and step are what they were.
-        return f"{fields} compare={verdict.compare or '-'}"
     return f"{fields} step={step}" if mode == Mode.STEP.value else fields
 
 
@@ -3244,7 +3160,6 @@ class Trigger:
         self._receiving = receiving or Receiving()
         self._workspace = Workspace(config.state_dir)
         self._journal = Journal(config.log_dir, config.keep_runs)
-        self._host_record = HostRecord(tools.host_record, self._workspace.home)
         self._step_label = "-"
         self._note = ""
 
@@ -3670,7 +3585,8 @@ class Trigger:
         if declaration is not None and not (result.timed_out or result.interrupted):
             self._print_look(declaration)
         verdict = self._verdict_of(result, mode, log_path)
-        return self._after_run(mode, commit, verdict)
+        self._after_run(mode, commit, verdict)
+        return verdict
 
     @staticmethod
     def _verdict_of(result: PlaybookResult, mode: Mode, log_path: Path) -> Verdict:
@@ -3731,32 +3647,26 @@ class Trigger:
             with contextlib.suppress(OSError):
                 self._workspace.present.unlink(missing_ok=True)
 
-    def _after_run(self, mode: Mode, commit: str, verdict: Verdict) -> Verdict:
-        """Record what a finished run proved, and report the comparison after a return.
+    def _after_run(self, mode: Mode, commit: str, verdict: Verdict) -> None:
+        """Record what a finished run proved.
 
         An apply that ends unchanged (its second pass came back clean) proves its release. A
-        return that ended well leaves the host on a release that is no longer returnable from,
-        and is followed by the comparison with the host record. A fault in either never changes
-        the verdict.
+        return that ended well leaves the host on a release that is no longer returnable from.
+        A fault here never changes the verdict.
         """
         if not self._config.return_enabled:
-            return verdict
+            return
         ended = verdict.exit_code in (Exit.UNCHANGED, Exit.APPLIED)
         if MODE_RULES[mode].may_prove and verdict.exit_code is Exit.UNCHANGED:
             self._mark_proven(commit)
-        if mode is Mode.RETURN:
-            if ended:
-                self._mark_returned(commit)
-            compared = self._host_record.compare(commit) if ended else COMPARE_NOT_COMPARED
-            return dataclasses.replace(verdict, compare=compared)
-        return verdict
+        if mode is Mode.RETURN and ended:
+            self._mark_returned(commit)
 
     def _capture_last_good(self, commit: str) -> str:
         """At the start of an apply of a new commit, make the release now on the host last good.
 
         Only a release that proved itself (a second pass of it came back clean) and is not
-        already last good is captured: first the host is snapshotted as it is under that release
-        (the host record program), and only if that succeeds is the commit written. A release
+        already last good is captured: its commit is written to the last-good record. A release
         that never proved itself leaves the older last good where it is. A fault anywhere does
         not stop the apply: the last-good record is removed so that a later return is refused
         rather than going two releases back, and the log line says so.
@@ -3777,7 +3687,7 @@ class Trigger:
             if known and present is not None and not present.proven:
                 return ""
             workspace.drop_last_good()
-            if known and self._host_record.record(current):
+            if known:
                 write_state_record(workspace.last_good, f"{current}\n")
                 return LAST_GOOD_RECORDED
         except (OSError, StateError):

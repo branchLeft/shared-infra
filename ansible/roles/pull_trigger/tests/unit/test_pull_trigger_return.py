@@ -1,11 +1,11 @@
 """Unit tests for the return route of pull_trigger: last good, return mode and what guards it.
 
-The cases use real git, real SSH signatures and a real host-record stand-in on throwaway
-repositories, and call the program through ``main`` exactly as the forced command does. The
-sabotage cases load a copy of the program with one mechanism cut out, run the same scenario on it
-and require the scenario to go red with a message that names the mechanism; the same scenario
-on the real program must be green. A replacement that no longer matches fails the test, so a
-sabotage cannot silently stop being one.
+The cases use real git and real SSH signatures on throwaway repositories, and call the program
+through ``main`` exactly as the forced command does. The sabotage cases load a copy of the
+program with one mechanism cut out, run the same scenario on it and require the scenario to go
+red with a message that names the mechanism; the same scenario on the real program must be
+green. A replacement that no longer matches fails the test, so a sabotage cannot silently stop
+being one.
 """
 
 import contextlib
@@ -52,8 +52,7 @@ APPLY_LINE = re.compile(
 )
 RETURN_LINE = re.compile(
     r"^pull-trigger verdict=([a-z-]+) exit=([0-9]+) reason=([a-z-]+) mode=return "
-    r"commit=([0-9a-f]{40}) playbook=[A-Za-z0-9_./-]+ changed=([0-9]+|-) "
-    r"compare=(clean|not-clean|not-compared|-)$"
+    r"commit=([0-9a-f]{40}) playbook=[A-Za-z0-9_./-]+ changed=([0-9]+|-)$"
 )
 CHAIN = ("c1", "c2", "c3", "c4", "c5", "c6")
 
@@ -104,7 +103,6 @@ class Harness:
         self.helper = self.root / "bin"
         self.helper.mkdir()
         self.ansible = fake_ansible(self.helper)
-        self.record_program = self.write_host_record()
         self.state = self.root / "state"
         self.logs = self.root / "logs"
         etc = self.root / "etc"
@@ -129,43 +127,6 @@ class Harness:
 
         self.config_path.write_text(json.dumps(dict(data)), encoding="utf-8")
         self.config_path.chmod(0o644)
-
-    def write_host_record(self) -> Path:
-        """Write a stand-in for the host record program that logs its arguments.
-
-        It prints text that must never reach the caller. Its exit status for each action is read
-        from a file ``hr-<action>`` (a number, ``kill`` or ``sleep``), so a case sets it.
-        """
-        program = self.helper / "host-record"
-        program.write_text(
-            f"#!{sys.executable}\n"
-            "import os, signal, sys, time\n"
-            f"here = {str(self.helper)!r}\n"
-            "with open(here + '/hr-calls.txt', 'a', encoding='utf-8') as handle:\n"
-            "    handle.write(' '.join(sys.argv[1:]) + '\\n')\n"
-            "print('compare=clean STUB-OUTPUT-NEVER-RELAYED')\n"
-            "try:\n"
-            "    code = open(here + '/hr-' + sys.argv[1], encoding='utf-8').read().strip()\n"
-            "except FileNotFoundError:\n"
-            "    code = '0'\n"
-            "if code == 'kill':\n"
-            "    os.kill(os.getpid(), signal.SIGKILL)\n"
-            "if code == 'sleep':\n"
-            "    time.sleep(30)\n"
-            "sys.exit(int(code))\n",
-            encoding="utf-8",
-        )
-        program.chmod(0o755)
-        return program
-
-    def host_record_says(self, action: str, value: str) -> None:
-        """Set what the stand-in answers to ``record`` or ``compare``."""
-        (self.helper / f"hr-{action}").write_text(value, encoding="utf-8")
-
-    def host_record_calls(self) -> list[str]:
-        """Return the argument lines the stand-in was called with."""
-        path = self.helper / "hr-calls.txt"
-        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
     def playbook_says(self, changed: int, code: int = 0) -> None:
         """Set what the stand-in ansible-playbook reports."""
@@ -192,7 +153,6 @@ class Harness:
             gpg=Path(GPG or "/usr/bin/gpg"),
             gpgconf=Path(GPGCONF or "/usr/bin/gpgconf"),
             ssh_keygen=SSH_KEYGEN,
-            host_record=self.record_program,
         )
         with contextlib.redirect_stderr(errors):
             code = self.module.main(
@@ -272,7 +232,6 @@ class Harness:
                 gpg=Path(GPG or "/usr/bin/gpg"),
                 gpgconf=Path(GPGCONF or "/usr/bin/gpgconf"),
                 ssh_keygen=SSH_KEYGEN,
-                host_record=self.record_program,
             )
             argv = ["--mode", mode, "--config", str(self.config_path)]
             with contextlib.redirect_stderr(errors):
@@ -626,7 +585,6 @@ class ReturnFlowTests(ReturnTestCase):
         self.assertEqual(0, host.apply("c1").code)
         self.assertEqual(f"{host.commit('c1')} returnable=yes proven=yes\n", host.read("present"))
         self.assertIsNone(host.read("last-good"), "no release before it, so no last good")
-        self.assertEqual([], host.host_record_calls())
 
     def test_the_release_before_the_present_one_becomes_last_good_when_a_newer_apply_starts(
         self,
@@ -635,7 +593,6 @@ class ReturnFlowTests(ReturnTestCase):
         host.deliver("c1")
         host.deliver("c2")
         self.assertEqual(f"{host.commit('c1')}\n", host.read("last-good"))
-        self.assertEqual([f"record {host.commit('c1')}"], host.host_record_calls())
         for name in ("last-good", "present"):
             self.assertEqual(0o600, stat.S_IMODE((host.state / name).stat().st_mode), name)
         self.assertEqual(f"{host.commit('c2')} returnable=yes proven=yes\n", host.read("present"))
@@ -644,7 +601,10 @@ class ReturnFlowTests(ReturnTestCase):
         host = self.host()
         host.deliver("c1")
         host.deliver("c2")
-        self.assertEqual(1, len(host.host_record_calls()))
+        before = host.read("last-good")
+        host.playbook_says(changed=0)
+        self.assertEqual(0, host.apply("c2").code)
+        self.assertEqual(before, host.read("last-good"))
 
     def test_a_return_applies_the_recorded_last_good_and_moves_nothing_else(self) -> None:
         host = self.host()
@@ -652,27 +612,15 @@ class ReturnFlowTests(ReturnTestCase):
         self.assertEqual(30, failed.code, failed.summary)
         self.assertEqual(f"{host.commit('c3')}\n", host.read("last-applied"))
         self.assertEqual(f"{host.commit('c2')}\n", host.read("last-good"))
-        calls = host.host_record_calls()
         result = host.send_return("c2")
         self.assertEqual(10, result.code, result.summary + result.errors)
         self.assertRegex(result.summary, RETURN_LINE)
-        self.assertTrue(result.has("compare=clean"))
         self.assertTrue(result.has("mode=return"))
         self.assertEqual(f"{host.commit('c3')}\n", host.read("last-applied"), "floor not lowered")
         self.assertEqual(f"{host.commit('c2')}\n", host.read("last-good"), "record not moved")
         self.assertEqual(host.commit("c2"), host.current())
         self.assertEqual(f"{host.commit('c3')}\n", host.read("returned-from"))
         self.assertEqual(f"{host.commit('c2')} returnable=no proven=yes\n", host.read("present"))
-        self.assertEqual([*calls, f"compare {host.commit('c2')}"], host.host_record_calls())
-
-    def test_a_return_never_re_records_before_it_compares(self) -> None:
-        host = self.host()
-        host.good_flow()
-        host.send_return("c2")
-        after_good_flow = [line for line in host.host_record_calls() if line.startswith("record")]
-        self.assertEqual(
-            [f"record {host.commit('c1')}", f"record {host.commit('c2')}"], after_good_flow
-        )
 
     def test_any_older_commit_that_is_not_the_record_is_refused_and_nothing_changes(self) -> None:
         host = self.host()
@@ -707,7 +655,6 @@ class ReturnFlowTests(ReturnTestCase):
         host.deliver("c2")
         for name in ("last-good", "present", "returned-from"):
             self.assertIsNone(host.read(name), f"{name} written on a host that is not enabled")
-        self.assertEqual([], host.host_record_calls())
         with self.untouched(host):
             self.assert_refused(host.send_return("c1"), "return-not-enabled")
         with self.untouched(host):
@@ -764,7 +711,6 @@ class ReturnFlowTests(ReturnTestCase):
         host.playbook_says(changed=1, code=2)
         failed = host.request(host.commit("c2"), mode="return")
         self.assertEqual(30, failed.code)
-        self.assertTrue(failed.has("compare=not-compared"))
         self.assertEqual(f"{host.commit('c3')}\n", host.read("last-applied"))
         self.assertEqual(f"{host.commit('c2')}\n", host.read("last-good"))
         self.assertEqual(f"{host.commit('c3')}\n", host.read("returned-from"))
@@ -868,20 +814,16 @@ class ReturnFlowTests(ReturnTestCase):
         host.playbook_says(changed=1)
         first = host.apply("c1")
         self.assertRegex(first.summary, APPLY_LINE)
-        self.assertNotIn("compare", first.summary)
         self.assertNotIn("last-good", first.summary)
-        check = host.request(host.commit("c1"), mode="check")
-        self.assertNotIn("compare", check.summary)
 
-    def test_a_return_that_is_refused_prints_no_comparison(self) -> None:
+    def test_the_line_of_a_return_has_the_same_fields_as_an_apply(self) -> None:
         host = self.host()
-        host.deliver("c1")
-        result = host.send_return("c1")
+        host.good_flow()
+        result = host.send_return("c2")
         self.assertRegex(result.summary, RETURN_LINE)
-        self.assertTrue(result.has("compare=-"))
-        self.assertNotIn(
-            "compare", [line for line in host.host_record_calls() if line == "compare"]
-        )
+        self.assertNotIn("compare", result.summary)
+        refused = host.send_return("c1")
+        self.assertRegex(refused.summary, RETURN_LINE)
 
     def test_a_record_left_half_written_is_swept_and_never_read(self) -> None:
         host = self.host()
@@ -920,13 +862,6 @@ class ReturnFlowTests(ReturnTestCase):
         with self.untouched(host):
             self.assert_refused(host.send_return("c2"), "not-on-main")
 
-    def test_the_record_program_is_called_with_exactly_the_action_and_the_commit(self) -> None:
-        host = self.host()
-        host.good_flow()
-        host.send_return("c2")
-        for line in host.host_record_calls():
-            self.assertRegex(line, r"^(record|compare) [0-9a-f]{40}$")
-
 
 class RecordFaultTests(ReturnTestCase):
     """A fault in the capture never stops a delivery, and never leaves a stale last good."""
@@ -950,43 +885,6 @@ class RecordFaultTests(ReturnTestCase):
             self.assert_refused(host.send_return("c1"), "no-last-good")
         with self.untouched(host):
             self.assert_refused(host.send_return("c2"), "no-last-good")
-
-    def test_a_record_program_that_fails_does_not_stop_the_apply(self) -> None:
-        host = self.host()
-        self.deliver_with_fault(host)
-        host.host_record_says("record", "3")
-        self.after_fault(host)
-
-    def test_a_record_program_that_is_killed_or_hangs_does_not_stop_the_apply(self) -> None:
-        for how in ("kill", "sleep"):
-            with self.subTest(how=how), mock.patch.object(trigger, "HOST_RECORD_SECONDS", 1.0):
-                host = self.host()
-                self.deliver_with_fault(host)
-                host.host_record_says("record", how)
-                self.after_fault(host)
-
-    def test_an_absent_record_program_does_not_stop_the_apply(self) -> None:
-        host = self.host()
-        self.deliver_with_fault(host)
-        host.record_program.unlink()
-        self.after_fault(host)
-
-    def test_an_unusable_record_program_is_not_run(self) -> None:
-        for how in ("symlink", "group-writable", "not-executable"):
-            with self.subTest(how=how):
-                host = self.host()
-                self.deliver_with_fault(host)
-                if how == "symlink":
-                    target = host.helper / "real-record"
-                    host.record_program.rename(target)
-                    host.record_program.symlink_to(target)
-                elif how == "group-writable":
-                    host.record_program.chmod(0o775)
-                else:
-                    host.record_program.chmod(0o644)
-                before = len(host.host_record_calls())
-                self.after_fault(host)
-                self.assertEqual(before, len(host.host_record_calls()))
 
     def test_a_write_of_last_good_that_fails_does_not_stop_the_apply(self) -> None:
         host = self.host()
@@ -1120,75 +1018,6 @@ class TamperTests(ReturnTestCase):
         self.assertNotIn("SECRETISH", result.errors + result.summary)
 
 
-class CompareTests(ReturnTestCase):
-    """The comparison after a return: three fixed words, never clean by absence."""
-
-    def after_failed_c3(self) -> Harness:
-        host = self.host()
-        host.good_flow()
-        return host
-
-    def returned(self, host: Harness) -> Run:
-        return host.send_return("c2")
-
-    def test_the_result_words_follow_the_exit_status(self) -> None:
-        cases = {"0": "clean", "1": "not-clean", "2": "not-compared", "kill": "not-compared"}
-        for status, word in cases.items():
-            with self.subTest(status=status):
-                host = self.after_failed_c3()
-                host.host_record_says("compare", status)
-                result = self.returned(host)
-                self.assertEqual(10, result.code, "the comparison changed the verdict")
-                self.assertTrue(result.has(f"compare={word}"), result.summary)
-                self.assertRegex(result.summary, RETURN_LINE)
-
-    def test_a_hang_is_not_compared_and_does_not_hold_the_host(self) -> None:
-        with mock.patch.object(trigger, "HOST_RECORD_SECONDS", 1.0):
-            host = self.after_failed_c3()
-            host.host_record_says("compare", "sleep")
-            result = self.returned(host)
-        self.assertEqual(10, result.code)
-        self.assertTrue(result.has("compare=not-compared"))
-
-    def test_an_absent_or_unusable_program_is_not_compared_and_never_clean(self) -> None:
-        for how in ("absent", "symlink", "group-writable", "world-writable", "not-executable"):
-            with self.subTest(how=how):
-                host = self.after_failed_c3()
-                if how == "absent":
-                    host.record_program.unlink()
-                elif how == "symlink":
-                    target = host.helper / "real-record"
-                    host.record_program.rename(target)
-                    host.record_program.symlink_to(target)
-                elif how == "group-writable":
-                    host.record_program.chmod(0o775)
-                elif how == "world-writable":
-                    host.record_program.chmod(0o757)
-                else:
-                    host.record_program.chmod(0o644)
-                result = self.returned(host)
-                self.assertEqual(10, result.code)
-                self.assertTrue(result.has("compare=not-compared"), result.summary)
-
-    def test_what_the_comparison_prints_never_reaches_the_caller_or_the_log(self) -> None:
-        host = self.after_failed_c3()
-        host.host_record_says("compare", "1")
-        result = self.returned(host)
-        everything = result.summary + result.errors + result.relayed
-        everything += (host.logs / "pull-trigger.log").read_text(encoding="utf-8")
-        for log in (host.logs / "runs").iterdir():
-            everything += log.read_text(encoding="utf-8")
-        self.assertNotIn("STUB-OUTPUT-NEVER-RELAYED", everything)
-
-    def test_a_failed_playbook_is_not_compared_and_the_comparison_is_not_run(self) -> None:
-        host = self.after_failed_c3()
-        host.playbook_says(changed=1, code=2)
-        result = host.request(host.commit("c2"), mode="return")
-        self.assertEqual(30, result.code)
-        self.assertTrue(result.has("compare=not-compared"))
-        self.assertNotIn(f"compare {host.commit('c2')}", host.host_record_calls())
-
-
 def bundle_host(test: unittest.TestCase, module: ModuleType, history: History) -> Harness:
     """Make a host that takes bundles, enables returns and has its bootstrap floor at c1."""
     host = Harness(test, module, history, source="bundle", steps=STEPS)
@@ -1240,7 +1069,8 @@ class BundleReturnTests(ReturnTestCase):
         self.assertEqual(before, host.frozen())
         result = host.push("c3", "return")
         self.assertEqual(10, result.code, result.summary + result.errors)
-        self.assertTrue(result.has("compare=clean"), result.summary)
+        self.assertTrue(result.has("mode=return"), result.summary)
+        self.assertNotIn("compare", result.summary)
         self.assertEqual(f"{host.commit('c4')}\n", host.read("last-applied"))
         self.assertEqual(host.commit("c3"), host.current())
 
@@ -1375,19 +1205,6 @@ def scenario_apply_key_cannot_use_the_exemption(h: Harness) -> str | None:
     return None
 
 
-def scenario_no_rerecord(h: Harness) -> str | None:
-    """A return must not re-record the host before it compares."""
-    h.good_flow()
-    h.send_return("c2")
-    after = [line for line in h.host_record_calls() if line == f"record {h.commit('c2')}"]
-    if len(after) > 1:
-        return "a return re-recorded the host before comparing it"
-    calls = h.host_record_calls()
-    if calls and calls[-1] != f"compare {h.commit('c2')}":
-        return "a return re-recorded the host before comparing it"
-    return None
-
-
 def scenario_chain(h: Harness) -> str | None:
     """After a return, a second return must be refused."""
     h.good_flow()
@@ -1455,23 +1272,20 @@ def scenario_flag_cannot_be_raised(h: Harness) -> str | None:
     return f"a repeat raised the returnable flag: {result.summary}"
 
 
-def scenario_absent_is_not_clean(h: Harness) -> str | None:
-    """With no host record program a return must report not-compared."""
-    h.good_flow()
-    h.record_program.unlink()
-    result = h.send_return("c2")
-    if result.has("compare=not-compared"):
-        return None
-    return f"an absent comparison was reported as clean: {result.summary}"
-
-
 def scenario_stale_last_good(h: Harness) -> str | None:
-    """A fault in the capture must remove last good, not leave one two releases back."""
+    """A failed write of last good must remove last good, not leave one two releases back."""
     h.deliver("c1")
     h.deliver("c2")
-    h.host_record_says("record", "3")
+    real = h.module.write_state_record
+
+    def failing(target: Path, text: str) -> None:
+        if target.name == "last-good":
+            raise OSError(28, "No space left on device")
+        real(target, text)
+
     h.playbook_says(changed=1)
-    h.apply("c3")
+    with mock.patch.object(h.module, "write_state_record", failing):
+        h.apply("c3")
     if h.read("last-good") is None:
         return None
     return "a stale last good was left after a fault in the capture"
@@ -1557,19 +1371,6 @@ SABOTAGES = (
         bundle=True,
     ),
     Sabotage(
-        "G6 a return does not re-record before it compares",
-        (
-            (
-                "compared = self._host_record.compare(commit) if ended else COMPARE_NOT_COMPARED",
-                "compared = (self._host_record.record(commit),"
-                " self._host_record.compare(commit))[1] if ended else COMPARE_NOT_COMPARED",
-                None,
-            ),
-        ),
-        scenario_no_rerecord,
-        "re-recorded the host before comparing",
-    ),
-    Sabotage(
         "G7 a return cannot be chained",
         (("Present(commit, False, True).text()", "Present(commit, True, True).text()", None),),
         scenario_chain,
@@ -1616,18 +1417,6 @@ SABOTAGES = (
         (("flag = flag and before.returnable", "flag = flag or before.returnable", None),),
         scenario_flag_cannot_be_raised,
         "raised the returnable flag",
-    ),
-    Sabotage(
-        "G14 an absent comparison is never clean",
-        (
-            (
-                "        if not self.usable():\n            return None",
-                "        if not self.usable():\n            return 0",
-                None,
-            ),
-        ),
-        scenario_absent_is_not_clean,
-        "reported as clean",
     ),
     Sabotage(
         "G15 a fault in the capture removes last good",
