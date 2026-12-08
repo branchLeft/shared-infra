@@ -1,19 +1,31 @@
-"""Red-then-green proof that risk_class guards each listed role (run by ansible-offline.yml).
+"""Red-then-green proof that risk_class guards what the list names (run by ansible-offline.yml).
 
-A role dropped from the reviewed list must turn the per-role assertion red, naming the role.
-The real list must keep it green. See risk_class.md.
+A role dropped from the reviewed list, an installed tool dropped from it, or a planted
+reference the list does not cover must each turn the matching assertion red, naming it. The
+real list must keep every assertion green. See risk_class.md.
 """
 
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from risk_class import LIST_PATH, REPO_ROOT, Rules, classify, load_rules
+from risk_class import (
+    LIST_PATH,
+    REPO_ROOT,
+    Rules,
+    classify,
+    load_rules,
+    tool_reference_problems,
+)
 
 LIST_TEXT = (REPO_ROOT / LIST_PATH).read_text(encoding="utf-8")
 # Three roles of two kinds: two lock-out roles and one data role.
 SABOTAGED_ROLES = ("ci_jump", "backup_worker", "tunnel_account")
+# An installed tool that a role and a playbook both read on a host.
+SABOTAGED_TOOL = "ansible/tools/seed_host_inputs.py"
 
 
 def assert_role_is_high(rules: Rules, role: str) -> None:
@@ -30,6 +42,17 @@ def assert_role_is_high(rules: Rules, role: str) -> None:
         raise AssertionError(message)
 
 
+def assert_tools_are_listed(rules: Rules, root: Path) -> None:
+    """Assert that every reference into ansible/tools/ under ``root`` is on the list.
+
+    Raises:
+        AssertionError: a reference is not on the list, or names a directory or nothing.
+    """
+    problems = tool_reference_problems(root, rules)
+    if problems:
+        raise AssertionError("; ".join(problems))
+
+
 def list_without(role: str) -> Rules:
     """Return the real rules with ``role`` taken off both role lists: the planted defect."""
     document: dict[str, object] = json.loads(LIST_TEXT)
@@ -37,6 +60,15 @@ def list_without(role: str) -> Rules:
         value = document[key]
         if isinstance(value, list):
             document[key] = [name for name in value if name != role]
+    return load_rules(json.dumps(document))
+
+
+def list_without_tool(tool: str) -> Rules:
+    """Return the real rules with ``tool`` taken off the installed list: the planted defect."""
+    document: dict[str, object] = json.loads(LIST_TEXT)
+    value = document["installed_tools"]
+    if isinstance(value, list):
+        document["installed_tools"] = [name for name in value if name != tool]
     return load_rules(json.dumps(document))
 
 
@@ -52,6 +84,29 @@ class Sabotage(unittest.TestCase):
                 with self.assertRaises(AssertionError) as caught:
                     assert_role_is_high(list_without(role), role)
                 self.assertIn(role, str(caught.exception))
+
+    def test_the_real_tree_references_only_listed_tools(self) -> None:
+        assert_tools_are_listed(load_rules(LIST_TEXT), REPO_ROOT)
+
+    def test_an_installed_tool_dropped_from_the_list_turns_the_assertion_red_naming_it(
+        self,
+    ) -> None:
+        with self.assertRaises(AssertionError) as caught:
+            assert_tools_are_listed(list_without_tool(SABOTAGED_TOOL), REPO_ROOT)
+        self.assertIn(SABOTAGED_TOOL, str(caught.exception))
+
+    def test_a_planted_whole_directory_reference_turns_the_assertion_red(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "ansible" / "tools").mkdir(parents=True)
+            role = root / "ansible" / "roles" / "planted" / "tasks"
+            role.mkdir(parents=True)
+            (role / "main.yml").write_text(
+                "src: '{{ role_path }}/../../tools/'\n", encoding="utf-8"
+            )
+            with self.assertRaises(AssertionError) as caught:
+                assert_tools_are_listed(load_rules(LIST_TEXT), root)
+            self.assertIn("directory reference", str(caught.exception))
 
 
 if __name__ == "__main__":

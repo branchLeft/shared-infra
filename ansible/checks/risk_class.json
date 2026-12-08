@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "lock_out_roles": [
     "breakglass_mint_host",
     "ci_jump",
@@ -12,6 +12,12 @@
   ],
   "data_roles": ["control_plane_db", "db1_grants", "backup_restore", "backup_worker"],
   "role_routine_dirs": ["templates", "files", "defaults", "vars"],
+  "installed_tools": [
+    "ansible/tools/host_look.py",
+    "ansible/tools/look_known_hosts",
+    "ansible/tools/look/facts.json",
+    "ansible/tools/seed_host_inputs.py"
+  ],
   "high_risk_prefixes": [
     {
       "prefix": "ansible/playbooks/",
@@ -34,10 +40,6 @@
       "rule": "signers and trust"
     },
     {
-      "prefix": "ansible/tools/",
-      "rule": "programs that run on hosts"
-    },
-    {
       "prefix": "ansible/checks/risk_class",
       "rule": "the risk list and its check"
     },
@@ -46,6 +48,21 @@
       "rule": "workflows and repository governance, the release path"
     }
   ],
-  "routine_prefixes": ["ansible/checks/", "ansible/harness/", "ansible/role_skeleton/"],
-  "routine_paths": []
+  "routine_prefixes": ["ansible/harness/", "ansible/role_skeleton/"],
+  "routine_paths": [],
+  "not_host_reaching": {
+    "prefixes": ["docs/", "ansible/checks/", "ansible/tools/", ".github/"],
+    "suffixes": [".md"],
+    "directory_names": ["molecule", "tests"],
+    "name_prefixes": ["test_"],
+    "keep": [
+      "ansible/checks/risk_class.json",
+      "ansible/checks/risk_class.py",
+      "ansible/roles/pull_trigger/files/pull_trigger.py",
+      ".github/workflows/ansible-delivery.yml",
+      ".github/workflows/ci.yml",
+      ".github/workflows/publish-edge-caddy.yml",
+      ".github/workflows/publish-hetzner-host.yml"
+    ]
+  }
 }

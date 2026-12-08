@@ -1,4 +1,4 @@
-"""Classify the change between two commits as routine or high-risk, by one reviewed path list.
+"""Classify the change between two commits as routine, high-risk or empty, by one reviewed list.
 
 See risk_class.md.
 """
@@ -17,10 +17,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 LIST_PATH = "ansible/checks/risk_class.json"
 ROUTINE = "routine"
 HIGH = "high-risk"
+EMPTY = "empty"
 ROLES_PREFIX = "ansible/roles/"
 ANSIBLE_PREFIX = "ansible/"
+TOOLS_PREFIX = "ansible/tools/"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 REVISION_ARGUMENT = re.compile(r"[^-\s\x00][^\s\x00]*")
+# A reference into ansible/tools/: `tools` after a slash, then the path it names.
+TOOLS_REFERENCE = re.compile(r"(?<=/)tools(?P<tail>/[^\s'\":`,)\]}]*)?(?=[\s'\":`,)\]}]|$)")
+SCANNED_ROOTS = ("ansible/roles", "ansible/playbooks", "ansible/patterns")
 
 
 class ListError(ValueError):
@@ -46,17 +51,41 @@ class Rules:
     lock_out_roles: frozenset[str]
     data_roles: frozenset[str]
     role_routine_dirs: frozenset[str]
+    installed_tools: frozenset[str]
     high_prefixes: tuple[Prefix, ...]
     routine_prefixes: tuple[str, ...]
     routine_paths: frozenset[str]
+    drop_prefixes: tuple[str, ...]
+    drop_suffixes: tuple[str, ...]
+    drop_directory_names: frozenset[str]
+    drop_name_prefixes: tuple[str, ...]
+    keep: frozenset[str]
 
 
 @dataclass(frozen=True)
 class Finding:
-    """One path, or one fail-closed reason, that makes the release high-risk."""
+    """One path, or one fail-closed reason, that makes the range high-risk."""
 
     path: str
     rule: str
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """The class of a range, and the findings that decided it when it is high-risk."""
+
+    cls: str
+    findings: tuple[Finding, ...]
+
+
+@dataclass(frozen=True)
+class ToolReference:
+    """One place a role, playbook or pattern names a path in ansible/tools/."""
+
+    file: str
+    line: int
+    target: str
+    status: str
 
 
 def _strings(value: object, name: str) -> tuple[str, ...]:
@@ -88,6 +117,23 @@ def _role_names(value: object, name: str) -> frozenset[str]:
     return frozenset(names)
 
 
+def _tools(value: object, name: str) -> frozenset[str]:
+    """Return the installed ansible/tools paths: non-empty, each one file under the tools dir.
+
+    Raises:
+        ListError: the list is empty or holds a path outside ansible/tools/.
+    """
+    paths = _strings(value, name)
+    if not paths:
+        message = f"{name} is empty"
+        raise ListError(message)
+    for path in paths:
+        if not path.startswith(TOOLS_PREFIX) or ".." in path.split("/") or path.endswith("/"):
+            message = f"{name} holds {path!r}, which is not a file under ansible/tools/"
+            raise ListError(message)
+    return frozenset(paths)
+
+
 def _prefixes(value: object, name: str) -> tuple[Prefix, ...]:
     """Return the high-risk prefixes, each a relative path with a rule.
 
@@ -113,6 +159,19 @@ def _prefixes(value: object, name: str) -> tuple[Prefix, ...]:
     return tuple(found)
 
 
+def _section(document: dict[str, object], name: str) -> dict[str, object]:
+    """Return a named object of the list.
+
+    Raises:
+        ListError: the section is missing or not an object.
+    """
+    value = document.get(name)
+    if not isinstance(value, dict):
+        message = f"{name} must be an object"
+        raise ListError(message)
+    return {str(key): item for key, item in value.items()}
+
+
 def load_rules(text: str) -> Rules:
     """Read the path list from its JSON text.
 
@@ -130,19 +189,27 @@ def load_rules(text: str) -> Rules:
     if not isinstance(document, dict):
         message = "the list is not a JSON object"
         raise ListError(message)
-    if document.get("schema") != 1:
-        message = "the list has no schema 1"
+    if document.get("schema") != 2:
+        message = "the list has no schema 2"
         raise ListError(message)
-    routine_paths = _strings(document.get("routine_paths"), "routine_paths")
+    drop = _section(document, "not_host_reaching")
     return Rules(
         lock_out_roles=_role_names(document.get("lock_out_roles"), "lock_out_roles"),
         data_roles=_role_names(document.get("data_roles"), "data_roles"),
         role_routine_dirs=frozenset(
             _strings(document.get("role_routine_dirs"), "role_routine_dirs")
         ),
+        installed_tools=_tools(document.get("installed_tools"), "installed_tools"),
         high_prefixes=_prefixes(document.get("high_risk_prefixes"), "high_risk_prefixes"),
         routine_prefixes=_strings(document.get("routine_prefixes"), "routine_prefixes"),
-        routine_paths=frozenset(routine_paths),
+        routine_paths=frozenset(_strings(document.get("routine_paths"), "routine_paths")),
+        drop_prefixes=_strings(drop.get("prefixes"), "not_host_reaching.prefixes"),
+        drop_suffixes=_strings(drop.get("suffixes"), "not_host_reaching.suffixes"),
+        drop_directory_names=frozenset(
+            _strings(drop.get("directory_names"), "not_host_reaching.directory_names")
+        ),
+        drop_name_prefixes=_strings(drop.get("name_prefixes"), "not_host_reaching.name_prefixes"),
+        keep=frozenset(_strings(drop.get("keep"), "not_host_reaching.keep")),
     )
 
 
@@ -153,10 +220,26 @@ def _well_formed(path: str) -> bool:
     return all(part not in ("", ".", "..") for part in path.split("/"))
 
 
+def host_reaching(path: str, rules: Rules) -> bool:
+    """Return whether ``path`` can reach a host; the not-host-reaching kinds say when not.
+
+    A malformed path always counts, so that it cannot be dropped as well-known.
+    """
+    if not _well_formed(path) or path in rules.keep or path in rules.installed_tools:
+        return True
+    if path.startswith(rules.drop_prefixes) or path.endswith(rules.drop_suffixes):
+        return False
+    if rules.drop_directory_names & set(path.split("/")[:-1]):
+        return False
+    return not path.split("/")[-1].startswith(rules.drop_name_prefixes)
+
+
 def _finding(path: str, rules: Rules, older_roles: frozenset[str]) -> Finding | None:
     """Return why ``path`` is high-risk, or None when it is routine."""
     if not _well_formed(path):
         return Finding(path, "malformed path")
+    if path in rules.installed_tools:
+        return Finding(path, "installed on a host, from ansible/tools")
     for prefix in rules.high_prefixes:
         if path.startswith(prefix.text):
             return Finding(path, prefix.rule)
@@ -181,18 +264,75 @@ def _finding(path: str, rules: Rules, older_roles: frozenset[str]) -> Finding | 
     return None
 
 
-def classify(paths: Sequence[str], rules: Rules, older_roles: frozenset[str]) -> list[Finding]:
-    """Return the findings that make ``paths`` high-risk; an empty list means routine.
+def verdict(paths: Sequence[str], rules: Rules, older_roles: frozenset[str]) -> Verdict:
+    """Return the class of ``paths``: empty when none can reach a host, else high or routine.
 
-    A rename arrives as its old and new path, and a deletion as its path, so every
-    path the caller lists is judged on its own.
+    A rename arrives as its old and new path, and a deletion as its path, so every path the
+    caller lists is judged on its own.
     """
-    found: list[Finding] = []
-    for path in paths:
-        finding = _finding(path, rules, older_roles)
-        if finding is not None:
-            found.append(finding)
+    kept = [path for path in paths if host_reaching(path, rules)]
+    if not kept:
+        return Verdict(EMPTY, ())
+    found = [f for path in kept if (f := _finding(path, rules, older_roles)) is not None]
+    return Verdict(HIGH if found else ROUTINE, tuple(found))
+
+
+def classify(paths: Sequence[str], rules: Rules, older_roles: frozenset[str]) -> list[Finding]:
+    """Return the findings that make ``paths`` high-risk; an empty list means not high."""
+    return list(verdict(paths, rules, older_roles).findings)
+
+
+def _resolve(root: Path, file: str, line: int, tail: str) -> ToolReference:
+    """Say what a reference's tail names: a file, a directory, or nothing resolvable."""
+    rel = tail[1:] if tail.startswith("/") else tail
+    target = f"{TOOLS_PREFIX}{rel}"
+    if not rel or rel.endswith("/"):
+        return ToolReference(file, line, TOOLS_PREFIX, "directory")
+    if "{{" in rel or "{%" in rel or "$" in rel or ".." in rel.split("/"):
+        return ToolReference(file, line, target, "unresolvable")
+    path = root / TOOLS_PREFIX / rel
+    if path.is_file():
+        return ToolReference(file, line, target, "file")
+    if path.is_dir():
+        return ToolReference(file, line, target, "directory")
+    return ToolReference(file, line, target, "unresolvable")
+
+
+def tool_references(root: Path, rules: Rules) -> list[ToolReference]:
+    """Return every reference into ansible/tools/ that a host-reaching file makes.
+
+    A file is read as a role or playbook reads it: comments, docs, molecule scenarios, tests
+    and the other not-host-reaching kinds are skipped by the same rules as the classifier.
+    """
+    found: list[ToolReference] = []
+    for top in SCANNED_ROOTS:
+        base = root / top
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            relative = path.relative_to(root).as_posix()
+            if not path.is_file() or not host_reaching(relative, rules):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for number, line in enumerate(text.splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                for match in TOOLS_REFERENCE.finditer(line):
+                    found.append(_resolve(root, relative, number, match["tail"] or ""))
     return found
+
+
+def tool_reference_problems(root: Path, rules: Rules) -> list[str]:
+    """Return one line per reference into ansible/tools/ that the list does not cover."""
+    problems: list[str] = []
+    for ref in tool_references(root, rules):
+        if ref.status != "file":
+            problems.append(f"{ref.file}:{ref.line}: {ref.status} reference to {ref.target}")
+        elif ref.target not in rules.installed_tools:
+            problems.append(
+                f"{ref.file}:{ref.line}: {ref.target} is read on a host, not on the list"
+            )
+    return problems
 
 
 def _git(repo: Path, *args: str) -> bytes:
@@ -242,8 +382,8 @@ def _list_text(repo: Path) -> str:
     return (repo / LIST_PATH).read_text(encoding="utf-8")
 
 
-def decide(repo: Path, older_rev: str, newer_rev: str) -> list[Finding]:
-    """Return the findings for the range; an empty list means routine.
+def decide(repo: Path, older_rev: str, newer_rev: str) -> Verdict:
+    """Return the verdict for the range.
 
     Raises:
         GitError: a revision is not a commit, or git failed.
@@ -253,8 +393,8 @@ def decide(repo: Path, older_rev: str, newer_rev: str) -> list[Finding]:
     try:
         rules = load_rules(_list_text(repo))
     except (ListError, OSError, UnicodeDecodeError) as error:
-        return [Finding(LIST_PATH, f"unreadable list: {error}")]
-    return classify(_changed(repo, older, newer), rules, _older_roles(repo, older))
+        return Verdict(HIGH, (Finding(LIST_PATH, f"unreadable list: {error}"),))
+    return verdict(_changed(repo, older, newer), rules, _older_roles(repo, older))
 
 
 def main(argv: Sequence[str] | None = None, repo: Path = REPO_ROOT) -> int:
@@ -265,14 +405,11 @@ def main(argv: Sequence[str] | None = None, repo: Path = REPO_ROOT) -> int:
         print("usage: risk_class.py <older-commit> <newer-commit>", file=sys.stderr)
         return 2
     try:
-        findings = decide(repo, arguments[0], arguments[1])
+        result = decide(repo, arguments[0], arguments[1])
     except (GitError, UnicodeDecodeError) as error:
-        findings = [Finding(f"{arguments[0]}..{arguments[1]}", f"git error: {error}")]
-    if not findings:
-        print(ROUTINE)
-        return 0
-    print(HIGH)
-    for finding in findings:
+        result = Verdict(HIGH, (Finding(f"{arguments[0]}..{arguments[1]}", f"git error: {error}"),))
+    print(result.cls)
+    for finding in result.findings:
         print(f"  {finding.path}  {finding.rule}")
     return 0
 
