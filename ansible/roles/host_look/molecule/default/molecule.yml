@@ -60,6 +60,11 @@ provisioner:
         scenario_sudoers_lines:
           - 'Defaults!/usr/local/sbin/host-look env_keep += "SSH_ORIGINAL_COMMAND"'
           - 'ansible-look ALL=(root) NOPASSWD: /usr/local/sbin/host-look ""'
+        # The host key the instance is given, and a different one, in the form the look's committed
+        # file holds them (names the look may be asked of, never an address). Not real keys.
+        scenario_hostkey_x: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEHOSTKEYONEEXAMPLEHOSTKEYONE00
+        scenario_hostkey_y: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEHOSTKEYTWOEXAMPLEHOSTKEYTWO00
+        scenario_hostkey_file: /etc/ssh/ssh_host_ed25519_key.pub
         scenario_key_line: 'restrict,command="sudo /usr/local/sbin/host-look" {{ scenario_look_public }}'
 verifier:
   name: ansible

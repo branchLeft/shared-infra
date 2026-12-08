@@ -30,6 +30,27 @@ It does not install `sudo` or an SSH server, edit `/etc/sudoers` or `sshd_config
 or read any of the host's secrets. What the program does when it runs, and the rules that keep it
 read-only, are in `ansible/tools/host_look.py` and `ansible/tools/README.md` ("The host look").
 
+## Host keys
+
+The look's workflow checks each host's SSH key strictly. Beside its repository secret it trusts
+`ansible/tools/look_known_hosts`, one `NAME ssh-ed25519 KEY` line per host (public keys, by host name,
+no address). The role is what makes a line there trustworthy: on each run, in a plan as in an apply, it
+reads the host's own `/etc/ssh/ssh_host_ed25519_key.pub` and, for the host the playbook names
+(`enrolled_host`), compares it with that host's line in the signed checkout.
+
+- A line that is not the host's key, or a second line for the host, stops the run at "Refuse a
+  committed line that is not this host's key" and prints the host's key line. The plan fails before
+  any apply. A committed line for a host with no readable key file stops it too.
+- A host with no line is not stopped: the plan prints `host_look_hostkey: no committed line for this
+host; add this line to ansible/tools/look_known_hosts: NAME ssh-ed25519 KEY`. The delivery reached
+  the host under strict host-key checking, so that line came from the host. Copy it into the file.
+- A play that sets no `enrolled_host` (a role test) does nothing here.
+
+The tasks only read: they change nothing on the host, in check mode or not. The key is public and the
+output is meant to be read. A host that is rebuilt gets a new key, so its line must change in the same
+pull request as the rebuild; until then its plan stops, which is the point. The constants
+(`host_look_hostkey_file`, `host_look_committed_keys_src`) are in `vars/main.yml`.
+
 ## The accepted risk: no source address limit
 
 The key line carries no `from=` option, as the pipeline account's key lines carry none: GitHub's
@@ -115,6 +136,8 @@ row of `AUTHORISATIONS.md`.
   nothing, so removing the key from the default does not remove it from a host. Remove it by setting
   a different key, or by deleting the account's file in a reviewed change to this role.
 - **A key body is checked for shape, not for being the right key.**
+- **A host is held to the committed file only from the run after a line is committed for it.** Until
+  then the plan only prints the line to add.
 
 ## How to change it safely
 

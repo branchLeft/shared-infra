@@ -29,3 +29,11 @@ host_look_key_shape: 'ssh-ed25519 [A-Za-z0-9+/]{68}'
 # One public key on one line: the type, a body of its length, an optional comment of printable
 # ASCII, and nothing in front. \Z, not $, so a trailing line break does not pass.
 host_look_key_pattern: '^({{ host_look_key_shape }})( [ -~]*)?\Z'
+
+# The host's own ed25519 host public key, and the committed list of the look's trusted host keys
+# (ansible/tools/look_known_hosts, read from the signed checkout). The delivery compares the two
+# on the host, so a wrong committed line fails the plan. `enrolled_host` is the playbook's own host
+# name; with none (a role test) the check does nothing.
+host_look_hostkey_file: /etc/ssh/ssh_host_ed25519_key.pub
+host_look_committed_keys_src: '{{ role_path }}/../../tools/look_known_hosts'
+host_look_host_name: "{{ enrolled_host | ansible.builtin.default('', true) }}"

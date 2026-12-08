@@ -366,6 +366,18 @@ its own jump secret names (`SSH_JUMP_HOST` for `edge1`, `SSH_JUMP2_HOST` for `ed
 refused, never routed through `edge1` quietly. It is the
 program on the host and the list the workflow's two menus must equal (a test holds them equal).
 
+**Host keys.** The client checks each host key strictly, against the repository secret `ANSIBLE_KNOWN_HOSTS`
+and, beside it, `look_known_hosts` in this directory: one `NAME ssh-ed25519 KEY` line per host, public
+keys only, by the look's host name and never an address (the repository is public). The client joins
+each name to the address it already holds in its own secrets (the target's by its name, `edge1` as the
+first jump, `edget` as the second hop) when it writes the temporary known-hosts file, so a line for one
+host never vouches for another's address. A line comes from the delivery, not from the look: the
+`host_look` role, run on the host by the gated pull, compares the line with the host's own
+`/etc/ssh/ssh_host_ed25519_key.pub` and stops that host's run when they differ, and for a host with
+no line it prints the line to add, in the plan. See the role's README, "Host keys". A malformed file
+refuses every look (`the-committed-host-keys-are-malformed`); `test_host_look.py` holds the file in the
+repository to the format and to the look's host list.
+
 **What a step is.** One of seven typed kinds (the last two are described under "Named reads"): a command as an argument list (`systemctl is-active` and
 `show` of named properties of named units, `docker ps` and `docker image ls`, `journalctl -u UNIT -n
 N` or `-t IDENT -n N` bounded to 500 lines, `ss -ltn`), a per-container `docker inspect` with one

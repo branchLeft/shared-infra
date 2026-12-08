@@ -4645,5 +4645,128 @@ class SshFailureTests(unittest.TestCase):
         self.assertNotIn("look_ssh_fail", text)
 
 
+KEY_A = "ssh-ed25519 " + "A" * 68
+KEY_B = "ssh-ed25519 " + "B" * 68
+KEY_C = "ssh-ed25519 " + "C" * 68
+
+
+def _known_hosts_of(env: dict[str, str], committed: str) -> str:
+    """The text of the known_hosts file the one ssh call is given (read before it is removed)."""
+    seen: list[str] = []
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        option = next(a for a in argv if a.startswith("UserKnownHostsFile="))
+        seen.append(Path(option.partition("=")[2]).read_text())
+        return 0, "ok\n"
+
+    client.look_at(env, runner, committed)
+    return seen[0]
+
+
+class CommittedHostKeyTests(unittest.TestCase):
+    """The look also trusts the committed public keys, by host name, never by address.
+
+    The control: a committed key is written to the temporary known_hosts only under the address
+    of the hop of that name (the target, edge1 as the first jump, edget as the second), so a line
+    for one host never vouches for another host's address, and the file holds no address.
+    """
+
+    ENV = {
+        "HOST": "app1",
+        "CHECK": "units",
+        "TARGETS": json.dumps(
+            {"app1": "ansible-look@198.51.100.8", "ops1": "ansible-look@10.0.0.7"}
+        ),
+        "KEY": "KEYBODY",
+        "KNOWN_HOSTS": "198.51.100.7 ssh-ed25519 SECRETLINE",
+        "JUMP_HOST": "jump@203.0.113.1",
+        "JUMP_KEY": "JUMPKEYBODY",
+    }
+
+    def test_the_target_gets_its_committed_key_under_its_address_beside_the_secret(self) -> None:
+        text = _known_hosts_of(self.ENV, f"app1 {KEY_A}\n")
+        lines = text.splitlines()
+        self.assertIn("198.51.100.7 ssh-ed25519 SECRETLINE", lines)
+        self.assertIn(f"198.51.100.8 {KEY_A}", lines)
+
+    def test_another_hosts_line_is_never_written_under_this_hosts_address(self) -> None:
+        text = _known_hosts_of(self.ENV, f"ops1 {KEY_B}\napp1 {KEY_A}\n")
+        self.assertNotIn(KEY_B, text)
+        self.assertEqual(text.count(KEY_A), 1)
+
+    def test_the_first_jump_is_edge1_and_the_second_is_edget(self) -> None:
+        env = {
+            **self.ENV,
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "J2",
+            "JUMP2_HOSTS": "ansible-look@198.51.100.8\n",
+        }
+        text = _known_hosts_of(env, f"edge1 {KEY_A}\nedget {KEY_B}\napp1 {KEY_C}\n")
+        lines = text.splitlines()
+        self.assertIn(f"203.0.113.1 {KEY_A}", lines)
+        self.assertIn(f"203.0.113.2 {KEY_B}", lines)
+        self.assertIn(f"198.51.100.8 {KEY_C}", lines)
+
+    def test_a_hop_the_chain_does_not_use_gets_nothing(self) -> None:
+        # No second hop for this address: edget's committed key is not written at all.
+        text = _known_hosts_of({**self.ENV, "JUMP2_HOST": "hop@203.0.113.2"}, f"edget {KEY_B}\n")
+        self.assertNotIn(KEY_B, text)
+        self.assertNotIn("203.0.113.2", text)
+
+    def test_edge1_and_edget_as_targets_get_their_own_key(self) -> None:
+        edge1 = {
+            **self.ENV,
+            "HOST": "edge1",
+            "TARGETS": json.dumps({"edge1": "ansible-look@203.0.113.1"}),
+        }
+        self.assertIn(f"203.0.113.1 {KEY_A}", _known_hosts_of(edge1, f"edge1 {KEY_A}\n"))
+        edget = {
+            **self.ENV,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "J2",
+        }
+        text = _known_hosts_of(edget, f"edge1 {KEY_A}\nedget {KEY_B}\n")
+        self.assertIn(f"203.0.113.1 {KEY_A}", text.splitlines())
+        self.assertIn(f"203.0.113.2 {KEY_B}", text.splitlines())
+
+    def test_with_nothing_committed_the_file_is_the_secret_alone(self) -> None:
+        text = _known_hosts_of(self.ENV, "# nothing yet\n\n")
+        self.assertEqual(text, "198.51.100.7 ssh-ed25519 SECRETLINE\n")
+
+    def test_a_malformed_committed_file_is_refused_and_repeats_nothing(self) -> None:
+        bad = (
+            f"mx1 {KEY_A}",  # never a look host
+            f"198.51.100.8 {KEY_A}",  # an address, not a name
+            f"app1 {KEY_A}\napp1 {KEY_B}",  # two lines for one host
+            "app1 ssh-rsa " + "A" * 68,  # not ed25519
+            "app1 ssh-ed25519 " + "A" * 40,  # a short body
+            f"app1 {KEY_A} trailing",  # anything after the key
+            f"app1,198.51.100.8 {KEY_A}",  # an address smuggled in the name field
+            f"@cert-authority app1 {KEY_A}",  # a marker
+            f"app1 {KEY_A}\r",  # a stray carriage return is not whitespace here
+        )
+        for text in bad:
+            recorder = Recorder()
+            code, out = client.look_at(self.ENV, recorder, text)
+            self.assertEqual((code, recorder.calls), (2, []), text)
+            self.assertEqual(out, "host-look refused: the-committed-host-keys-are-malformed\n")
+
+    def test_the_committed_file_in_the_repository_is_well_formed_and_holds_no_address(self) -> None:
+        text = client.COMMITTED_HOST_KEYS.read_text()
+        keys = client.parse_committed(text)
+        self.assertLessEqual(set(keys), set(look.HOSTS))
+        self.assertNotIn("mx1", keys)
+        self.assertNotRegex(text, r"\d+\.\d+\.\d+\.\d+|[0-9a-f]*:[0-9a-f]*:")
+
+    def test_the_key_shape_is_the_one_the_role_pins(self) -> None:
+        role = (ROOT / "ansible/roles/host_look/vars/main.yml").read_text()
+        shape = re.search(r"^host_look_key_shape: '(.*)'$", role, re.MULTILINE)
+        self.assertIsNotNone(shape)
+        assert shape is not None  # noqa: S101 (narrows the type for mypy)
+        self.assertEqual(client.KEY_SHAPE, shape.group(1))
+
+
 if __name__ == "__main__":
     unittest.main()

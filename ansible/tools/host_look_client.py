@@ -16,6 +16,12 @@ import host_look as look
 
 TARGET: Final = re.compile(r"[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.:-]{0,252}\Z")
 SSH_SECONDS: Final = 150
+# The public host keys the look trusts beside the secret, by host name (never by address). Each
+# line is `NAME ssh-ed25519 KEY`; the delivery checks every line against the host it names.
+COMMITTED_HOST_KEYS: Final = Path(__file__).resolve().parent / "look_known_hosts"
+# Held equal to `host_look_key_shape` of the host_look role by a test.
+KEY_SHAPE: Final = "ssh-ed25519 [A-Za-z0-9+/]{68}"
+_KEY_LINE: Final = re.compile(rf"(?P<name>[a-z][a-z0-9]*) (?P<key>{KEY_SHAPE})\Z")
 
 Run = Callable[[Sequence[str], int], tuple[int, str]]
 
@@ -45,6 +51,24 @@ def read_inputs(env: Mapping[str, str]) -> tuple[str, str, str]:
     return host, check, target
 
 
+def parse_committed(text: str) -> dict[str, str]:
+    """Read the committed host keys: host name to `ssh-ed25519 KEY`. Blank and `#` lines skipped.
+
+    Raises:
+        Refused: when a line is not `NAME KEY` for a host the look may be asked of, or a host has
+            two lines. The text is fixed and repeats nothing from the file.
+    """
+    keys: dict[str, str] = {}
+    for line in text.split("\n"):
+        if not line.strip() or line.startswith("#"):
+            continue
+        match = _KEY_LINE.fullmatch(line)
+        if match is None or match["name"] not in look.HOSTS or match["name"] in keys:
+            raise Refused("the-committed-host-keys-are-malformed")
+        keys[match["name"]] = match["key"]
+    return keys
+
+
 def _stanza(alias: str, hop: str, key_file: Path, known_hosts: Path) -> str:
     user, _, address = hop.partition("@")
     return (
@@ -57,17 +81,23 @@ def _stanza(alias: str, hop: str, key_file: Path, known_hosts: Path) -> str:
 
 
 def build_ssh(
-    env: Mapping[str, str], target: str, check: str, directory: Path
+    env: Mapping[str, str],
+    target: str,
+    check: str,
+    directory: Path,
+    committed: Mapping[str, str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Write the key files into `directory` and return (ssh argument list, secrets to mask).
 
     The only remote word is `check`. The argument list has no shell and holds no caller input.
+    `committed` (host name to key) is trusted beside the secret, each key under the address of the
+    hop of that name: the target, edge1 as the first jump, edget as the second.
 
     Raises:
         Refused: when a jump host or its key is not usable.
     """
     known_hosts = directory / "known_hosts"
-    known_hosts.write_text(env.get("KNOWN_HOSTS", "").strip() + "\n")
+    known_text = env.get("KNOWN_HOSTS", "").strip() + "\n"
     key = directory / "id"
     key.write_text(env.get("KEY", "").strip() + "\n")
     args = [
@@ -79,6 +109,7 @@ def build_ssh(
     masks = [target, target.partition("@")[2]]
     host = env.get("HOST", "")
     address = target.partition("@")[2]
+    hops = {host: address}
     jump, jump_key = env.get("JUMP_HOST", ""), env.get("JUMP_KEY", "")
     jump2, jump2_key = env.get("JUMP2_HOST", ""), env.get("JUMP2_KEY", "")
     # The cut is by host name. The target's address must be the one its own jump secret names,
@@ -100,6 +131,7 @@ def build_ssh(
         config = _stanza("jump_hop", jump, jump_file, known_hosts)
         chain = "jump_hop"
         masks += [jump, jump.partition("@")[2]]
+        hops["edge1"] = jump.partition("@")[2]
         # edget's chain is edge1 alone; every other name keeps the second-hop list.
         if host != "edget":
             # The list holds user@address lines; the match is on the address alone.
@@ -116,8 +148,14 @@ def build_ssh(
                 config += _stanza("jump_hop2", jump2, jump2_file, known_hosts)
                 chain = "jump_hop,jump_hop2"
                 masks += [jump2, jump2.partition("@")[2]]
+                hops["edget"] = jump2.partition("@")[2]
         (directory / "config").write_text(config)
         args += ["-F", str(directory / "config"), "-o", f"ProxyJump={chain}"]
+    trusted = committed or {}
+    for name, hop_address in hops.items():
+        if name in trusted:
+            known_text += f"{hop_address} {trusted[name]}\n"
+    known_hosts.write_text(known_text)
     for name in ("id", "jump_id", "jump2_id", "config", "known_hosts"):
         path = directory / name
         if path.exists():
@@ -195,17 +233,25 @@ def hop_addresses(env: Mapping[str, str], argv: Sequence[str], target: str) -> d
     return hops
 
 
-def look_at(env: Mapping[str, str], runner: Run | None = None) -> tuple[int, str]:
-    """Run one look. Return (exit status, text for the job log: the allowed fields only)."""
+def look_at(
+    env: Mapping[str, str], runner: Run | None = None, committed_text: str | None = None
+) -> tuple[int, str]:
+    """Run one look. Return (exit status, text for the job log: the allowed fields only).
+
+    `committed_text` is the committed host keys; None reads the file of the checkout.
+    """
     try:
         host, check, target = read_inputs(env)
+        committed = parse_committed(
+            COMMITTED_HOST_KEYS.read_text() if committed_text is None else committed_text
+        )
     except Refused as refusal:
         return 2, f"host-look refused: {refusal}\n"
     with tempfile.TemporaryDirectory() as scratch:
         directory = Path(scratch)
         directory.chmod(0o700)
         try:
-            argv, masks = build_ssh(env, target, check, directory)
+            argv, masks = build_ssh(env, target, check, directory, committed)
         except Refused as refusal:
             return 2, f"host-look refused: {refusal}\n"
         code, text = (runner or run_ssh)(argv, SSH_SECONDS)

@@ -1,0 +1,37 @@
+---
+# Applies the host-key check of the role (tasks/_hostkey.yml) as `app1`, against a committed-list
+# file of the scenario, and requires it to stop at `case_stops_at`, or to pass when that is empty.
+# Naming the task matters: a stop for some other reason must not count. Every fact the case sets
+# is reset first, so one case never reads the last one's result.
+- name: Forget the last case
+  ansible.builtin.set_fact:
+    host_look_case_stopped_at: ''
+    host_look_case_ran: false
+
+- name: Apply the host-key check
+  check_mode: '{{ case_check_mode | default(false) }}'
+  block:
+    - name: Run the check
+      ansible.builtin.include_role:
+        name: branchleft.host_look
+        tasks_from: _hostkey.yml
+      vars:
+        enrolled_host: '{{ case_host | default("app1") }}'
+        host_look_committed_keys_src: '{{ scenario_key_dir }}/{{ case_file }}'
+        host_look_hostkey_file: '{{ case_hostfile | default(scenario_hostkey_file) }}'
+
+    - name: Record that the check ran to its end
+      ansible.builtin.set_fact:
+        host_look_case_ran: true
+  rescue:
+    - name: Record which task stopped the check
+      ansible.builtin.set_fact:
+        host_look_case_stopped_at: '{{ ansible_failed_task.name }}'
+
+- name: Assert the check stopped where this case says, or not at all
+  ansible.builtin.assert:
+    that:
+      - host_look_case_stopped_at == case_stops_at
+      - case_stops_at | length > 0 or host_look_case_ran
+    fail_msg: 'Expected the check to stop at "{{ case_stops_at }}"; it stopped at "{{ host_look_case_stopped_at }}".'
+    quiet: true

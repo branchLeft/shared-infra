@@ -139,6 +139,62 @@
     - name: Assert the extra key is gone and the host is as the converge left it
       ansible.builtin.include_tasks: tasks/assert_state.yml
 
+    # The committed host keys (ansible/tools/look_known_hosts) are held to the host's own key.
+    # A line that is not the host's key must stop the run, in a plan (check mode) as in an apply; a
+    # host with no line only prints the line to commit; a host the playbook does not name is left
+    # alone. Each case names the task that must stop it.
+    - name: A committed line equal to the host's own key passes, in an apply and in a plan
+      ansible.builtin.include_tasks: tasks/hostkey_case.yml
+      vars:
+        case_file: committed_match
+        case_stops_at: ''
+        case_check_mode: '{{ item }}'
+      loop: [false, true]
+
+    - name: A committed line that is another key stops the run, in an apply and in a plan
+      ansible.builtin.include_tasks: tasks/hostkey_case.yml
+      vars:
+        case_file: committed_wrong
+        case_stops_at: Refuse a committed line that is not this host's key
+        case_check_mode: '{{ item }}'
+      loop: [false, true]
+
+    - name: Two committed lines for one host stop the run
+      ansible.builtin.include_tasks: tasks/hostkey_case.yml
+      vars:
+        case_file: committed_twice
+        case_stops_at: Refuse a committed line that is not this host's key
+
+    - name: A host with no key file stops the run when a line is committed for it
+      ansible.builtin.include_tasks: tasks/hostkey_case.yml
+      vars:
+        case_file: committed_match
+        case_hostfile: /etc/ssh/NO_SUCH_HOST_KEY.pub
+        case_stops_at: Refuse a host with no ed25519 host key where one is committed for it
+
+    - name: A host with no committed line is not stopped, and prints the line to commit
+      ansible.builtin.include_tasks: tasks/hostkey_case.yml
+      vars:
+        case_file: '{{ item }}'
+        case_stops_at: ''
+      loop: [committed_none, committed_other_host_only]
+
+    # The list holds a line for app1 that is the host's key. A run that names ops1 is held to
+    # ops1's own line, which is another key, so app1's good line does not vouch for it.
+    - name: A line committed for another host does not vouch for this one
+      ansible.builtin.include_tasks: tasks/hostkey_case.yml
+      vars:
+        case_file: committed_match
+        case_host: ops1
+        case_stops_at: Refuse a committed line that is not this host's key
+
+    - name: A run that names no host does nothing, whatever the list holds
+      ansible.builtin.include_tasks: tasks/hostkey_case.yml
+      vars:
+        case_file: committed_wrong
+        case_host: ''
+        case_stops_at: ''
+
     # ANS-16. The scenario sets verbosity 1 and a log path (molecule.yml), so a task that handles
     # key material without no_log prints it into this log. The sudoers task has no no_log on
     # purpose: the gated plan shows the owner its diff, so the sudoers lines must be in this log
@@ -161,6 +217,17 @@
       ansible.builtin.assert:
         that:
           - "'NOPASSWD: /usr/local/sbin/host-look' in host_look_verify_log"
+        quiet: true
+
+    - name: Assert the line to commit, and the mismatch message, reached the log with the host's key
+      ansible.builtin.assert:
+        that:
+          - "'host_look_hostkey: no committed line for this host; add this line to' in host_look_verify_log"
+          - "'app1 ' ~ scenario_hostkey_x in host_look_verify_log"
+          - "'the committed line for this host is not its own key' in host_look_verify_log"
+          # Only the two cases with no line for app1 print it. A matching case that printed it too
+          # would have compared nothing (the committed line was not found), and passed for that.
+          - "host_look_verify_log | regex_findall('no committed line for this host; add this line') | length == 2"
         quiet: true
 
     - name: Assert no key body reached the log

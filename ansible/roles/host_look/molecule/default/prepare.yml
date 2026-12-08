@@ -30,10 +30,44 @@
         - look
         - other
 
+    # The committed-list files the host-key cases read. The role reads its list from the controller.
+    - name: Write the committed-list files of the host-key cases
+      ansible.builtin.copy:
+        content: '{{ item.content }}'
+        dest: '{{ scenario_key_dir }}/{{ item.name }}'
+        mode: '0600'
+      loop:
+        - name: committed_match
+          content: "# a comment\napp1 {{ scenario_hostkey_x }}\nops1 {{ scenario_hostkey_y }}\n"
+        - name: committed_wrong
+          content: "app1 {{ scenario_hostkey_y }}\n"
+        - name: committed_other_host_only
+          content: "ops1 {{ scenario_hostkey_y }}\n"
+        - name: committed_none
+          content: "# nothing committed yet\n"
+        - name: committed_twice
+          content: "app1 {{ scenario_hostkey_x }}\napp1 {{ scenario_hostkey_x }}\n"
+
 - name: Prepare the instance
   hosts: all
   gather_facts: false
   tasks:
+    - name: Make the directory the host's own keys are in
+      ansible.builtin.file:
+        path: /etc/ssh
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Give the instance its own ed25519 host public key, as sshd leaves it
+      ansible.builtin.copy:
+        content: "{{ scenario_hostkey_x }} root@instance\n"
+        dest: '{{ scenario_hostkey_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+
     - name: Make the directory the program is installed in, as a host has it
       ansible.builtin.file:
         path: /usr/local/sbin
