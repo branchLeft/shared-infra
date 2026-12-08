@@ -4555,6 +4555,90 @@ class SshFailureTests(unittest.TestCase):
             for address in leaks:
                 self.assertNotIn(address, text, (raw, address))
 
+    HOSTKEY_ENV = {
+        "HOST": "app1",
+        "CHECK": "units",
+        "TARGETS": json.dumps({"app1": "ansible-look@198.51.100.80"}),
+        "KEY": "KEYBODY",
+        "KNOWN_HOSTS": "198.51.100.8 ssh-ed25519 AAAA",
+        "JUMP_HOST": "jump@198.51.100.8",
+        "JUMP_KEY": "JUMPKEYBODY",
+        "JUMP2_HOST": "hop@203.0.113.2",
+        "JUMP2_KEY": "JUMP2KEYBODY",
+        "JUMP2_HOSTS": "ansible-look@198.51.100.80\n",
+    }
+
+    @staticmethod
+    def _missing(address: str) -> str:
+        return (
+            f"No ED25519 host key is known for {address} and you have requested strict "
+            "checking.\nHost key verification failed.\n"
+        )
+
+    def _hop_of(self, raw: str, env: dict[str, str]) -> str:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 255, raw
+
+        _, text = client.look_at(env, runner)
+        self.assertIn("look_ssh_fail_reason=hostkey\n", text)
+        for address in ("198.51.100.8", "198.51.100.80", "203.0.113.2", "known for"):
+            self.assertNotIn(address, text, (raw, address))
+        return next(
+            word.partition("=")[2] for word in text.split() if word.startswith("look_ssh_fail_hop=")
+        )
+
+    def test_a_missing_host_key_names_the_hop_whose_address_it_names(self) -> None:
+        env = self.HOSTKEY_ENV
+        self.assertEqual(self._hop_of(self._missing("198.51.100.80"), env), "target")
+        self.assertEqual(self._hop_of(self._missing("198.51.100.8"), env), "jump")
+        self.assertEqual(self._hop_of(self._missing("203.0.113.2"), env), "jump2")
+
+    def test_a_changed_host_key_and_a_port_form_name_the_hop_too(self) -> None:
+        changed = (
+            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n"
+            "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n"
+            "Offending ED25519 key in /tmp/x/known_hosts:3\n"
+            "Host key for 198.51.100.80 has changed and you have requested strict checking.\n"
+            "Host key verification failed.\n"
+        )
+        self.assertEqual(self._hop_of(changed, self.HOSTKEY_ENV), "target")
+        ported = self._missing("[198.51.100.8]:2222")
+        self.assertEqual(self._hop_of(ported, self.HOSTKEY_ENV), "jump")
+
+    def test_a_longer_address_is_not_taken_for_a_shorter_one(self) -> None:
+        # The jump is 198.51.100.8 and the target 198.51.100.80: each is its own hop.
+        env = {**self.HOSTKEY_ENV, "JUMP2_HOSTS": ""}
+        self.assertEqual(self._hop_of(self._missing("198.51.100.80"), env), "target")
+        self.assertEqual(self._hop_of(self._missing("198.51.100.8"), env), "jump")
+
+    def test_an_address_of_no_hop_in_the_chain_stays_unknown(self) -> None:
+        env = {**self.HOSTKEY_ENV, "JUMP2_HOSTS": ""}
+        # jump2 is not in this chain, so its address names no hop; nor does a stranger's.
+        self.assertEqual(self._hop_of(self._missing("203.0.113.2"), env), "unknown")
+        self.assertEqual(self._hop_of(self._missing("192.0.2.9"), env), "unknown")
+        self.assertEqual(self._hop_of("Host key verification failed.\n", env), "unknown")
+
+    def test_edge1_and_edget_name_their_own_hop(self) -> None:
+        edge1 = {
+            "HOST": "edge1",
+            "CHECK": "units",
+            "TARGETS": json.dumps({"edge1": "ansible-look@198.51.100.8"}),
+            "KEY": "K",
+            "KNOWN_HOSTS": "x",
+            "JUMP_HOST": "jump@198.51.100.8",
+            "JUMP_KEY": "J",
+        }
+        self.assertEqual(self._hop_of(self._missing("198.51.100.8"), edge1), "target")
+        edget = {
+            **edge1,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "J2",
+        }
+        self.assertEqual(self._hop_of(self._missing("203.0.113.2"), edget), "target")
+        self.assertEqual(self._hop_of(self._missing("198.51.100.8"), edget), "jump")
+
     def test_a_clean_exit_carries_no_failure_field(self) -> None:
         env = {**ClientTests.ENV}
         _, text = client.look_at(env, Recorder("active\n"))

@@ -137,28 +137,62 @@ def run_ssh(argv: Sequence[str], timeout: int) -> tuple[int, str]:
     return done.returncode, done.stdout.decode("utf-8", errors="replace")
 
 
-HOPS: Final = ("jump", "target", "unknown")
+HOPS: Final = ("jump", "jump2", "target", "unknown")
 REASONS: Final = ("auth", "refused", "timeout", "hostkey", "other")
+# The lines of an ssh host-key failure that name the address whose key was refused. A missing
+# entry prints "No <type> host key is known for <address> and you have requested strict
+# checking."; a changed one prints "Host key for <address> has changed ...". The address is
+# `[address]:port` off port 22.
+HOSTKEY_LINE: Final = re.compile(r"host key is known for |Host key for ")
 
 
-def classify_ssh_failure(text: str) -> tuple[str, str]:
+def _names_address(line: str, address: str) -> bool:
+    """True when `line` holds `address` as a whole word, not as part of a longer one."""
+    return re.search(rf"(?<![\w.:-]){re.escape(address)}(?![\w.-])", line) is not None
+
+
+def _hostkey_hop(text: str, hops: Mapping[str, str]) -> str:
+    """The hop whose address the host-key lines of `text` name, or "unknown". Never the address."""
+    for line in text.splitlines():
+        if HOSTKEY_LINE.search(line):
+            for hop, address in hops.items():
+                if address and _names_address(line, address):
+                    return hop
+    return "unknown"
+
+
+def classify_ssh_failure(text: str, hops: Mapping[str, str] | None = None) -> tuple[str, str]:
     """Name the hop and the reason class of an ssh exit 255, from its text, which is never returned.
 
     With ProxyJump, a plain connect failure is to the jump; a refused forward is the jump's
-    refusal; a failed connect from the jump to the target is the target's. Auth and host-key
-    failures are named unknown: a jump's own key failure prints the same words.
+    refusal; a failed connect from the jump to the target is the target's. A host-key failure
+    names the address whose key was refused, so `hops` (hop name to the address that hop uses)
+    turns it into the hop; with no match it is unknown. Auth failures are named unknown: a
+    jump's own key failure prints the same words.
     """
     if "open failed" in text:
         return ("target", "refused") if "connect failed" in text else ("jump", "refused")
     if "connect to host" in text:
         return ("jump", "timeout") if "timed out" in text else ("jump", "refused")
     if "Host key verification failed" in text:
-        return "unknown", "hostkey"
+        return _hostkey_hop(text, hops or {}), "hostkey"
     if "Permission denied" in text:
         return "unknown", "auth"
     if "timed out" in text:
         return "unknown", "timeout"
     return "unknown", "other"
+
+
+def hop_addresses(env: Mapping[str, str], argv: Sequence[str], target: str) -> dict[str, str]:
+    """Map each hop this call's chain used to its address: target, and jump and jump2 if used."""
+    chain = next((a.partition("=")[2] for a in argv if a.startswith("ProxyJump=")), "")
+    used = chain.split(",") if chain else []
+    hops = {"target": target.partition("@")[2]}
+    if "jump_hop" in used:
+        hops["jump"] = env.get("JUMP_HOST", "").partition("@")[2]
+    if "jump_hop2" in used:
+        hops["jump2"] = env.get("JUMP2_HOST", "").partition("@")[2]
+    return hops
 
 
 def look_at(env: Mapping[str, str], runner: Run | None = None) -> tuple[int, str]:
@@ -180,7 +214,7 @@ def look_at(env: Mapping[str, str], runner: Run | None = None) -> tuple[int, str
         kept = kept.replace(secret, "[host]")
     header = f"host-look host={host} check={check} exit={code}\n"
     if code == 255:
-        hop, reason = classify_ssh_failure(text)
+        hop, reason = classify_ssh_failure(text, hop_addresses(env, argv, target))
         header += f"look_ssh_fail_hop={hop} look_ssh_fail_reason={reason}\n"
     tail = f"lines_dropped: {dropped}\n" if dropped else ""
     return (0 if code == 0 else 1), header + kept + tail
