@@ -100,6 +100,15 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _regex_search(value: object, pattern: str) -> str:
+    """Ansible's regex_search without back references: the first match's text, or nothing.
+
+    Nothing is the undefined value, so a source that lacks the line stops the render.
+    """
+    match = re.search(pattern, str(value))
+    return match.group(0) if match else ""
+
+
 def _environment() -> Environment:
     """Return a Jinja environment with the Ansible names the role's expressions use."""
     # Ansible keeps the final newline of a template, so this does too.
@@ -120,6 +129,7 @@ def _environment() -> Environment:
     environment.filters["ansible.builtin.to_nice_json"] = lambda value: json.dumps(
         value, indent=4, sort_keys=True
     )
+    environment.filters["ansible.builtin.regex_search"] = _regex_search
     # Ansible's `is changed` reads the registered result's `changed` key, false when absent.
     environment.tests["changed"] = lambda value: bool(value.get("changed", False))
     environment.tests["match"] = lambda value, pattern: bool(re.match(pattern, str(value)))

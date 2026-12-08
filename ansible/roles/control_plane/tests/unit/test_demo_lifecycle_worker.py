@@ -11,11 +11,14 @@ A check that only passes proves nothing, so every sabotage below first asserts t
 makes landed in the text (a replacement that finds nothing would pass for the wrong reason).
 """
 
+import ast
 import json
 import re
 import unittest
 from collections.abc import Mapping
+from pathlib import Path
 
+from jinja2 import Environment
 from sink_support import (
     DEFAULTS,
     HANDLERS,
@@ -56,12 +59,16 @@ COPY_TASK = "Copy each secret the worker reads for its own uid, from an original
 REFUSE_ACCOUNT = (
     "Refuse a worker account that exists at another id, in another group or with a shell"
 )
+ESTATE_TASK = "Write the demo lifecycle worker's estate file from where the repository holds it"
+REFUSE_ESTATE = "Refuse an estate that its sources did not give in full"
+REFUSE_DIGEST = "Refuse an image digest that is set and is not sha256 and 64 lower-case hex digits"
 REFUSE_BROKER = (
     "Refuse a broker address that is set and is not an http address of a private IPv4 address"
 )
 
-INPUTS = ("demo_lifecycle_broker_url", "demo_lifecycle_owner_email", "demo_lifecycle_estate")
-ESTATE = {"zones": {"a": "b"}, "image": "example.invalid/x@sha256:" + "a" * 64, "uidBase": 31000}
+INPUTS = ("demo_lifecycle_broker_url", "demo_lifecycle_owner_email", "demo_lifecycle_image_digest")
+DIGEST = "sha256:" + "a" * 64
+DEMO_HOST = {"slug": "demo-example", "kind": "demo", "app_host_ip": "10.20.9.9"}
 BROKER_URL = "http://10.20.1.50:18091"
 OWNER_EMAIL = "owner@example.invalid"
 
@@ -74,6 +81,74 @@ REQUIRED_PATH_NAMES = (
     "control_plane_lifecycle_estate_file",
     "control_plane_sink_dir",
 )
+
+
+BROKER_ENV_TEMPLATE = ROLE.parent / "broker_deploy" / "templates" / "broker.env.j2"
+BROKER_DEFAULTS = ROLE.parent / "broker_deploy" / "defaults" / "main.yml"
+BROKER_RELEASES = ROLE.parent / "broker_deploy" / "files" / "releases"
+SLOT_PROGRAMS = ROLE.parent / "demo1_build" / "files" / "ghost-platform" / "demo-host" / "provision"
+SLOT_PROGRAM = SLOT_PROGRAMS / "branchleft_slot.py"
+ROUTER_PROGRAM = SLOT_PROGRAMS / "health_router.py"
+
+# The three files of the repository the estate is read from, as vars/main.yml names the texts, and
+# the fields of the estate read from them or from the drain list. Each is read, never typed.
+SOURCE_TEXTS = (
+    "control_plane_lifecycle_broker_env_text",
+    "control_plane_lifecycle_slot_program_text",
+    "control_plane_lifecycle_router_program_text",
+)
+READ_FIELDS = ("zones", "image", "appHostIp", "uidBase", "appPortBase", "healthPortBase")
+
+
+def _native(rendered: str) -> object:
+    """Ansible turns a rendered variable that spells a number or a list back into one."""
+    try:
+        return ast.literal_eval(rendered)
+    except (ValueError, SyntaxError):
+        return rendered
+
+
+def _render_native(value: object, merged: Mapping[str, object], environment: Environment) -> object:
+    """Return a value with every template inside it rendered, as Ansible renders a variable."""
+    if isinstance(value, str):
+        if "{{" not in value:
+            return value
+        return _native(environment.from_string(value).render(**merged).strip())
+    if isinstance(value, Mapping):
+        return {key: _render_native(item, merged, environment) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_render_native(item, merged, environment) for item in value]
+    return value
+
+
+def _derived_estate(
+    *,
+    vars_text: str | None = None,
+    files: Mapping[Path, str] | None = None,
+    hosts: list[Mapping[str, str]] | None = None,
+) -> dict[str, object]:
+    """Return the estate the role builds, with `files` read in place of the named repository files.
+
+    Raises jinja2.UndefinedError when a field's source holds nothing for it, as the run would stop.
+    """
+    written = _mapping(_yaml(vars_text if vars_text is not None else _text(VARS)))
+    replaced = {path.resolve(): text for path, text in (files or {}).items()}
+
+    def lookup(_plugin: str, path: str) -> str:
+        where = Path(path).resolve()
+        return replaced.get(where, where.read_text(encoding="utf-8")).rstrip()
+
+    environment = _environment()
+    environment.globals["lookup"] = lookup
+    merged: dict[str, object] = {
+        "role_path": str(ROLE),
+        "demo_lifecycle_image_digest": DIGEST,
+        "control_plane_lifecycle_demo_hosts": [DEMO_HOST] if hosts is None else hosts,
+    }
+    for key in SOURCE_TEXTS:
+        merged[key] = environment.from_string(str(written[key])).render(**merged).strip()
+    estate = _render_native(written["control_plane_lifecycle_estate"], merged, environment)
+    return dict(_mapping(estate))
 
 
 def _ready(vars_text: str, *, inputs_set: bool, exists: Mapping[str, bool]) -> bool:
@@ -94,7 +169,8 @@ def _ready(vars_text: str, *, inputs_set: bool, exists: Mapping[str, bool]) -> b
         **values,
         "demo_lifecycle_broker_url": BROKER_URL if inputs_set else "",
         "demo_lifecycle_owner_email": OWNER_EMAIL if inputs_set else "",
-        "demo_lifecycle_estate": ESTATE if inputs_set else {},
+        "demo_lifecycle_image_digest": DIGEST if inputs_set else "",
+        "control_plane_lifecycle_demo_hosts": [DEMO_HOST] if inputs_set else [],
         "control_plane_lifecycle_required_paths": paths,
         "control_plane_lifecycle_required_stats": {
             "results": [
@@ -274,13 +350,16 @@ class TimerHoldTests(unittest.TestCase):
         full: dict[str, object] = {
             "demo_lifecycle_broker_url": BROKER_URL,
             "demo_lifecycle_owner_email": OWNER_EMAIL,
-            "demo_lifecycle_estate": ESTATE,
+            "demo_lifecycle_image_digest": DIGEST,
+            "control_plane_lifecycle_demo_hosts": [DEMO_HOST],
         }
         self.assertEqual(environment.from_string(expression).render(**full).strip(), "True")
         for name, empty in (
             ("demo_lifecycle_broker_url", ""),
             ("demo_lifecycle_owner_email", ""),
-            ("demo_lifecycle_estate", {}),
+            ("demo_lifecycle_image_digest", ""),
+            ("control_plane_lifecycle_demo_hosts", []),
+            ("control_plane_lifecycle_demo_hosts", [DEMO_HOST, DEMO_HOST]),
         ):
             with self.subTest(unset=name):
                 partial = {**full, name: empty}
@@ -477,7 +556,7 @@ class InputTests(unittest.TestCase):
             "demo_lifecycle_owner_email": self.main[
                 "Refuse an owner address that is set and is not one plain address"
             ],
-            "demo_lifecycle_estate": self.main["Refuse an estate that is not a mapping"],
+            "demo_lifecycle_image_digest": self.main[REFUSE_DIGEST],
         }[name]
         context: dict[str, object] = {
             name: value,
@@ -486,6 +565,9 @@ class InputTests(unittest.TestCase):
             ],
             "control_plane_lifecycle_owner_email_pattern": self.values[
                 "control_plane_lifecycle_owner_email_pattern"
+            ],
+            "control_plane_lifecycle_image_digest_pattern": self.values[
+                "control_plane_lifecycle_image_digest_pattern"
             ],
         }
         environment = _environment()
@@ -577,12 +659,23 @@ class InputTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertFalse(self.accepts("demo_lifecycle_owner_email", bad))
 
-    def test_the_estate_must_be_a_mapping(self) -> None:
-        self.assertTrue(self.accepts("demo_lifecycle_estate", {}))
-        self.assertTrue(self.accepts("demo_lifecycle_estate", ESTATE))
-        for bad in ("zones", ["zones"], 3, None):
+    def test_the_image_digest_is_sha256_and_64_lower_case_hex_digits(self) -> None:
+        self.assertTrue(self.accepts("demo_lifecycle_image_digest", ""))
+        self.assertTrue(self.accepts("demo_lifecycle_image_digest", DIGEST))
+        for bad in (
+            "a" * 64,
+            "sha256:" + "a" * 63,
+            "sha256:" + "a" * 65,
+            "sha256:" + "A" * 64,
+            "sha256:" + "g" * 64,
+            DIGEST + "\n",
+            f"ghcr.io/example/x@{DIGEST}",
+            3,
+            None,
+            {"a": "b"},
+        ):
             with self.subTest(bad=bad):
-                self.assertFalse(self.accepts("demo_lifecycle_estate", bad))
+                self.assertFalse(self.accepts("demo_lifecycle_image_digest", bad))
 
     def test_sabotage_a_pattern_that_admits_a_dollar_is_caught(self) -> None:
         loose = str(self.values["control_plane_lifecycle_broker_url_pattern"]).replace(
@@ -639,11 +732,7 @@ class InputTests(unittest.TestCase):
                 "demo-lifecycle-owner-email",
                 "demo_lifecycle_owner_email",
             ),
-            (
-                "Refuse an estate that is not a mapping",
-                "demo-lifecycle-estate",
-                "demo_lifecycle_estate",
-            ),
+            (REFUSE_DIGEST, "demo-lifecycle-image-digest", "demo_lifecycle_image_digest"),
         ):
             with self.subTest(refusal=name):
                 self.assertLess(names.index(name), first_write)
@@ -657,17 +746,20 @@ class InputTests(unittest.TestCase):
         defaults = _mapping(_yaml(_text(DEFAULTS)))
         spec = _mapping(_mapping(_mapping(_yaml(_text(SPECS)))["argument_specs"])["main"])
         options = _mapping(spec["options"])
-        for name, empty in (
-            ("demo_lifecycle_broker_url", ""),
-            ("demo_lifecycle_owner_email", ""),
-            ("demo_lifecycle_estate", {}),
-        ):
-            self.assertEqual(defaults[name], empty, name)
+        for name in ("demo_lifecycle_broker_url", "demo_lifecycle_image_digest"):
+            self.assertEqual(defaults[name], "", name)
             option = _mapping(options[name])
-            self.assertEqual(option["default"], empty, name)
+            self.assertEqual(option["default"], "", name)
             self.assertNotIn("no_log", option, f"{name} is public")
             self.assertNotIn("required", option)
-        self.assertEqual(_mapping(options["demo_lifecycle_estate"])["type"], "dict")
+        # The owner's address is a host input (ANS-16): no default anywhere, private, not required.
+        owner = _mapping(options["demo_lifecycle_owner_email"])
+        self.assertNotIn("demo_lifecycle_owner_email", defaults)
+        self.assertNotIn("default", owner)
+        self.assertNotIn("required", owner)
+        self.assertIs(owner["no_log"], True)
+        self.assertNotIn("demo_lifecycle_estate", options)
+        self.assertNotIn("demo_lifecycle_estate", defaults)
 
     def test_the_environment_file_is_the_contracts_and_holds_no_secret_value(self) -> None:
         text = _text(VARS)
@@ -700,9 +792,9 @@ class InputTests(unittest.TestCase):
     def test_the_two_files_are_written_only_when_all_three_inputs_are_set(self) -> None:
         tasks = _named(_tasks(_text(WORKER_TASKS)))
         environment = _environment()
-        for name in (
-            "Write the demo lifecycle worker's environment file from its three inputs",
-            "Write the demo lifecycle worker's estate file from its input",
+        for name, mode in (
+            ("Write the demo lifecycle worker's environment file from its three inputs", "0600"),
+            (ESTATE_TASK, "0644"),
         ):
             task = tasks[name]
             conditions = _when(task)
@@ -712,32 +804,262 @@ class InputTests(unittest.TestCase):
                     all(_truth(environment, c, context) for c in conditions), inputs_set
                 )
             copy = _args(task, "copy")
-            self.assertEqual((copy["owner"], copy["group"], copy["mode"]), ("root", "root", "0644"))
-        self.assertIs(
-            tasks["Write the demo lifecycle worker's environment file from its three inputs"][
-                "diff"
-            ],
-            False,
-        )
+            self.assertEqual((copy["owner"], copy["group"], copy["mode"]), ("root", "root", mode))
+        env_task = tasks["Write the demo lifecycle worker's environment file from its three inputs"]
+        self.assertIs(env_task["diff"], False)
+        # It holds the owner's private address, so the result of the task is not logged either.
+        self.assertIs(env_task["no_log"], True)
 
     def test_the_estate_is_written_as_sorted_json_that_reads_back_equal(self) -> None:
-        task = _named(_tasks(_text(WORKER_TASKS)))[
-            "Write the demo lifecycle worker's estate file from its input"
-        ]
+        task = _named(_tasks(_text(WORKER_TASKS)))[ESTATE_TASK]
+        estate = _derived_estate()
         content = (
             _environment()
             .from_string(str(_args(task, "copy")["content"]))
-            .render(demo_lifecycle_estate=ESTATE)
+            .render(control_plane_lifecycle_estate=estate)
         )
         self.assertTrue(content.endswith("}\n"))
-        self.assertEqual(json.loads(content), ESTATE)
-        shuffled = dict(reversed(list(ESTATE.items())))
+        self.assertEqual(json.loads(content), estate)
+        shuffled = dict(reversed(list(estate.items())))
         again = (
             _environment()
             .from_string(str(_args(task, "copy")["content"]))
-            .render(demo_lifecycle_estate=shuffled)
+            .render(control_plane_lifecycle_estate=shuffled)
         )
         self.assertEqual(content, again)
+
+
+class EstateDerivationTests(unittest.TestCase):
+    """The estate is read from where the repository holds each field, never typed for the host.
+
+    Each control is shown to hold on the files as shipped and to fail, naming what broke, on a copy
+    with one change. A change that finds nothing to replace would pass for the wrong reason, so each
+    first asserts that it landed.
+    """
+
+    def setUp(self) -> None:
+        self.vars_text = _text(VARS)
+        self.env_text = BROKER_ENV_TEMPLATE.read_text(encoding="utf-8")
+        self.slot_text = SLOT_PROGRAM.read_text(encoding="utf-8")
+        self.router_text = ROUTER_PROGRAM.read_text(encoding="utf-8")
+        self.main = _named(_tasks(_text(WORKER_TASKS)))
+
+    @staticmethod
+    def _assignments(text: str) -> dict[str, str]:
+        """Return the NAME=value lines or NAME = value lines of a file, read apart from the role."""
+        found: dict[str, str] = {}
+        for line in text.splitlines():
+            match = re.match(r"^([A-Z_]+) ?= ?(.+)$", line)
+            if match:
+                found[match.group(1)] = match.group(2).strip().strip('"')
+        return found
+
+    def _sources_give_in_full(self, estate: Mapping[str, object]) -> bool:
+        """Whether the role's own refusal lets this estate through."""
+        context: dict[str, object] = {
+            "control_plane_lifecycle_estate": estate,
+            "control_plane_lifecycle_estate_image_pattern": _resolved_vars(self.vars_text)[
+                "control_plane_lifecycle_estate_image_pattern"
+            ],
+        }
+        environment = _environment()
+        return all(_truth(environment, c, context) for c in _conditions(self.main[REFUSE_ESTATE]))
+
+    def test_the_estate_is_what_the_sources_say(self) -> None:
+        env = self._assignments(self.env_text)
+        slot = self._assignments(self.slot_text)
+        router = self._assignments(self.router_text)
+        estate = _derived_estate()
+        self.assertEqual(
+            estate["zones"],
+            {
+                "demoZone": env["BROKER_DEMO_ZONE"],
+                "platformZone": env["BROKER_PLATFORM_ZONE"],
+                "ownedDomains": env["BROKER_OWNED_DOMAINS"].split(","),
+                "demoMailDomain": env["BROKER_DEMO_MAIL_DOMAIN"],
+            },
+        )
+        self.assertEqual(estate["image"], f"{slot['SLOT_IMAGE_NAME']}@{DIGEST}")
+        self.assertEqual(estate["appHostIp"], DEMO_HOST["app_host_ip"])
+        self.assertEqual(estate["uidBase"], int(slot["UID_BASE"]))
+        self.assertEqual(estate["appPortBase"], int(router["APP_PORT_BASE"]))
+        self.assertEqual(estate["healthPortBase"], int(router["HEALTH_PORT_BASE"]))
+        self.assertTrue(self._sources_give_in_full(estate))
+
+    def test_each_field_with_a_source_follows_it(self) -> None:
+        base = _derived_estate()
+        for name, source, old, new, field in (
+            (
+                "the demo zone",
+                BROKER_ENV_TEMPLATE,
+                "BROKER_DEMO_ZONE=demo.",
+                "BROKER_DEMO_ZONE=x.",
+                "zones",
+            ),
+            (
+                "the platform zone",
+                BROKER_ENV_TEMPLATE,
+                "BROKER_PLATFORM_ZONE=sites.",
+                "BROKER_PLATFORM_ZONE=y.",
+                "zones",
+            ),
+            (
+                "the owned domains",
+                BROKER_ENV_TEMPLATE,
+                "BROKER_OWNED_DOMAINS=demo.",
+                "BROKER_OWNED_DOMAINS=z.",
+                "zones",
+            ),
+            (
+                "the mail domain",
+                BROKER_ENV_TEMPLATE,
+                "BROKER_DEMO_MAIL_DOMAIN=demo.",
+                "BROKER_DEMO_MAIL_DOMAIN=w.",
+                "zones",
+            ),
+            ("the user id base", SLOT_PROGRAM, "UID_BASE = 30001", "UID_BASE = 41001", "uidBase"),
+            (
+                "the app port base",
+                ROUTER_PROGRAM,
+                "APP_PORT_BASE = 9300",
+                "APP_PORT_BASE = 9500",
+                "appPortBase",
+            ),
+            (
+                "the health port base",
+                ROUTER_PROGRAM,
+                "HEALTH_PORT_BASE = 10100",
+                "HEALTH_PORT_BASE = 10300",
+                "healthPortBase",
+            ),
+            (
+                "the image name",
+                SLOT_PROGRAM,
+                'SLOT_IMAGE_NAME = "ghcr.io/',
+                'SLOT_IMAGE_NAME = "reg.example/',
+                "image",
+            ),
+        ):
+            with self.subTest(source=name):
+                text = source.read_text(encoding="utf-8")
+                changed = _changed(text, old, new)
+                moved = _derived_estate(files={source: changed})
+                self.assertNotEqual(moved[field], base[field])
+                self.assertEqual(
+                    {k: v for k, v in moved.items() if k != field},
+                    {k: v for k, v in base.items() if k != field},
+                )
+        moved = _derived_estate(hosts=[{**DEMO_HOST, "app_host_ip": "10.20.7.7"}])
+        self.assertEqual(moved["appHostIp"], "10.20.7.7")
+
+    def test_the_demo_host_is_the_one_of_kind_demo(self) -> None:
+        tenant = {"slug": "app1", "kind": "tenant", "app_host_ip": "10.20.1.100"}
+        environment = _environment()
+        expression = str(_written("control_plane_lifecycle_demo_hosts", self.vars_text))
+        for listed, wanted in (
+            ([tenant, DEMO_HOST], [DEMO_HOST]),
+            ([tenant], []),
+            ([], []),
+            ([DEMO_HOST, DEMO_HOST], [DEMO_HOST, DEMO_HOST]),
+        ):
+            with self.subTest(listed=listed):
+                text = environment.from_string(expression).render(mail_collector_hosts=listed)
+                self.assertEqual(_native(text), wanted)
+        # The play may not define the list at all.
+        self.assertEqual(
+            _native(environment.from_string(expression).render(mail_collector_hosts=None)), []
+        )
+
+    def test_a_source_that_gives_nothing_stops_the_run(self) -> None:
+        for name, source, line in (
+            ("the demo zone", BROKER_ENV_TEMPLATE, "BROKER_DEMO_ZONE="),
+            ("the owned domains", BROKER_ENV_TEMPLATE, "BROKER_OWNED_DOMAINS="),
+            ("the user id base", SLOT_PROGRAM, "UID_BASE = "),
+            ("the app port base", ROUTER_PROGRAM, "APP_PORT_BASE = "),
+            ("the health port base", ROUTER_PROGRAM, "HEALTH_PORT_BASE = "),
+            ("the image name", SLOT_PROGRAM, "SLOT_IMAGE_NAME = "),
+        ):
+            with self.subTest(source=name):
+                text = source.read_text(encoding="utf-8")
+                cut = _changed(text, line, "# gone ")
+                self.assertFalse(
+                    self._sources_give_in_full(_derived_estate(files={source: cut})), name
+                )
+        self.assertTrue(self._sources_give_in_full(_derived_estate()))
+        self.assertFalse(
+            self._sources_give_in_full(_derived_estate(hosts=[{**DEMO_HOST, "app_host_ip": ""}]))
+        )
+
+    def test_sabotage_a_typed_value_where_a_source_exists_is_caught(self) -> None:
+        written = _mapping(_written("control_plane_lifecycle_estate", self.vars_text))
+        for field in READ_FIELDS:
+            with self.subTest(field=field):
+                self.assertIn("lookup", self.vars_text)
+                self.assertTrue(self._reads(written[field]), field)
+        typed = _changed(
+            self.vars_text,
+            "  appHostIp: '{{ (control_plane_lifecycle_demo_hosts | first).app_host_ip }}'\n",
+            "  appHostIp: 10.20.1.60\n",
+        )
+        red = _mapping(_written("control_plane_lifecycle_estate", typed))
+        self.assertFalse(self._reads(red["appHostIp"]))
+
+    @staticmethod
+    def _reads(value: object) -> bool:
+        """Whether a field's expression is a read of another value, with no literal of its own."""
+        if isinstance(value, Mapping):
+            return all(EstateDerivationTests._reads(item) for item in value.values())
+        return isinstance(value, str) and "{{" in value and "control_plane_lifecycle_" in value
+
+    def test_the_bases_equal_the_pinned_brokers_own_defaults(self) -> None:
+        """The demo host's programs and the broker release it runs allocate slots the same way."""
+        version = str(
+            _mapping(_yaml(BROKER_DEFAULTS.read_text(encoding="utf-8")))[
+                "broker_deploy_release_version"
+            ]
+        )
+        release = (BROKER_RELEASES / version / "broker.mjs").read_text(encoding="utf-8")
+        defaults = {
+            name: int(match.group(1))
+            for name in ("UID_BASE", "APP_PORT_BASE", "HEALTH_PORT_BASE")
+            if (match := re.search(rf"^var DEFAULT_{name} = ([0-9]+);$", release, re.MULTILINE))
+        }
+        self.assertEqual(len(defaults), 3, defaults)
+        estate = _derived_estate()
+        self.assertEqual(defaults["UID_BASE"], estate["uidBase"])
+        self.assertEqual(defaults["APP_PORT_BASE"], estate["appPortBase"])
+        self.assertEqual(defaults["HEALTH_PORT_BASE"], estate["healthPortBase"])
+        # The broker's own environment file does not set a base, so the release default is the one.
+        self.assertNotIn("BROKER_UID_BASE", self.env_text)
+        self.assertNotIn("BROKER_APP_PORT_BASE", self.env_text)
+        self.assertNotIn("BROKER_HEALTH_PORT_BASE", self.env_text)
+
+    def test_the_constants_are_the_posture_the_first_demo_was_started_with(self) -> None:
+        estate = _derived_estate()
+        self.assertEqual(
+            {key: estate[key] for key in ("dataRoot", "spoolRoot", "mail", "limits", "caps")},
+            {
+                "dataRoot": "/data",
+                "spoolRoot": "/var/spool",
+                "mail": {"ceiling": 20, "estateCeiling": 100},
+                "limits": {"membersCap": 50, "staffCap": 1},
+                "caps": {"cpus": "1.0", "cpuShares": 512, "pidsLimit": 256, "nofile": 4096},
+            },
+        )
+        # A mail ceiling of a slot may not pass the estate's: the descriptor's own rule.
+        mail = _mapping(estate["mail"])
+        self.assertLessEqual(int(str(mail["ceiling"])), int(str(mail["estateCeiling"])))
+
+    def test_the_owners_address_is_never_a_value_in_the_repository(self) -> None:
+        """It is a host input, as the demo host's broker address is: private, and typed once."""
+        owner_vars = (ROLE.parents[1] / "owner_vars" / "ops1.yml").read_text(encoding="utf-8")
+        self.assertNotIn("demo_lifecycle_owner_email", owner_vars)
+        defaults = _mapping(_yaml(_text(DEFAULTS)))
+        self.assertNotIn("demo_lifecycle_owner_email", defaults)
+        inputs = (ROLE.parents[1] / "roles" / "host_inputs" / "vars" / "main.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertGreaterEqual(inputs.count("demo_lifecycle_owner_email"), 2)
 
 
 def _render(value: object, values: Mapping[str, object]) -> str:
@@ -1100,7 +1422,8 @@ class WorkerOrderTests(unittest.TestCase):
         order = [
             "Create the worker's account at its fixed id",
             "Make the demo lifecycle worker's configuration directory",
-            "Write the demo lifecycle worker's estate file from its input",
+            REFUSE_ESTATE,
+            ESTATE_TASK,
             COPY_TASK,
             "Look at each file and directory the demo lifecycle worker's pass reads",
             "Install the demo lifecycle worker's timer",
@@ -1138,11 +1461,15 @@ class WorkerOrderTests(unittest.TestCase):
             file = task.get("ansible.builtin.file")
             if isinstance(file, Mapping):
                 self.assertNotEqual(file.get("state"), "absent", task["name"])
-        # The one task that handles a secret says so, and no other task does.
+        # The task that handles a secret says so, and so does the one that writes the owner's
+        # private address; no other task does.
         no_log = [
             str(task["name"]) for task in _tasks(_text(WORKER_TASKS)) if task.get("no_log") is True
         ]
-        self.assertEqual(no_log, [COPY_TASK])
+        self.assertEqual(
+            no_log,
+            ["Write the demo lifecycle worker's environment file from its three inputs", COPY_TASK],
+        )
 
 
 if __name__ == "__main__":

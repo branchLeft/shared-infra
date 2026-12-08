@@ -248,22 +248,37 @@
 - name: Refuse an owner address that is set and is not one plain address
   ansible.builtin.assert:
     that:
-      - demo_lifecycle_owner_email is string
-      - demo_lifecycle_owner_email | length == 0 or demo_lifecycle_owner_email is match(control_plane_lifecycle_owner_email_pattern)
+      - (demo_lifecycle_owner_email | default('')) is string
+      - >-
+        (demo_lifecycle_owner_email | default('')) | length == 0
+        or (demo_lifecycle_owner_email | default('')) is match(control_plane_lifecycle_owner_email_pattern)
     quiet: true
     fail_msg: >-
       control_plane[demo-lifecycle-owner-email]: demo_lifecycle_owner_email must be empty or one plain address
       (letters, digits and . _ + - before the at sign, a dotted host after it), with no space, quote,
       backslash, dollar sign or hash. Nothing was written.
 
-- name: Refuse an estate that is not a mapping
+- name: Refuse an image digest that is set and is not sha256 and 64 lower-case hex digits
   ansible.builtin.assert:
     that:
-      - demo_lifecycle_estate is mapping
+      - demo_lifecycle_image_digest is string
+      - demo_lifecycle_image_digest | length == 0 or demo_lifecycle_image_digest is match(control_plane_lifecycle_image_digest_pattern)
     quiet: true
     fail_msg: >-
-      control_plane[demo-lifecycle-estate]: demo_lifecycle_estate must be a mapping, empty when not set.
-      Nothing was written.
+      control_plane[demo-lifecycle-image-digest]: demo_lifecycle_image_digest must be empty or sha256: and
+      64 lower-case hex digits. Nothing was written.
+
+# The demo host's address is not an input. It is the one the collector dials to drain the demo host
+# (mail_collector_hosts), so the worker's descriptors and the collector can never name two. More than
+# one demo host is refused: the estate has one, and a second would need a design, not a pick.
+- name: Refuse a drain list that names more than one demo host
+  ansible.builtin.assert:
+    that:
+      - control_plane_lifecycle_demo_hosts | length <= 1
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-demo-host]: mail_collector_hosts names more than one host of kind
+      demo, and the demo lifecycle worker's estate has one. Nothing was written.
 
 - name: Create the host configuration directories of the control plane
   ansible.builtin.file:

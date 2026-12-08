@@ -87,23 +87,51 @@
     mode: '{{ control_plane_lifecycle_state_dir_mode }}'
   when: control_plane_lifecycle_account_present | ansible.builtin.bool
 
+# The estate is read from files of this repository (vars/main.yml, "The demo estate"). A read that
+# finds nothing gives an empty text or a zero, never an error, so this stops the run before either
+# file is written rather than hand the worker an estate with a hole in it. The message names the
+# sources, never a value.
+- name: Refuse an estate that its sources did not give in full
+  ansible.builtin.assert:
+    that:
+      - control_plane_lifecycle_estate.zones.demoZone | length > 0
+      - control_plane_lifecycle_estate.zones.platformZone | length > 0
+      - control_plane_lifecycle_estate.zones.demoMailDomain | length > 0
+      - control_plane_lifecycle_estate.zones.ownedDomains | length > 0
+      - control_plane_lifecycle_estate.zones.ownedDomains | select | list | length == control_plane_lifecycle_estate.zones.ownedDomains | length
+      - control_plane_lifecycle_estate.image is match(control_plane_lifecycle_estate_image_pattern)
+      - control_plane_lifecycle_estate.appHostIp | length > 0
+      - control_plane_lifecycle_estate.uidBase | int > 0
+      - control_plane_lifecycle_estate.appPortBase | int > 0
+      - control_plane_lifecycle_estate.healthPortBase | int > 0
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-estate-source]: the demo estate is missing a field its source
+      should give: the zones (the broker's environment file template), the image's name, the user id
+      base and the port bases (the demo host's slot and health programs), or the demo host's address
+      (mail_collector_hosts). Nothing was written.
+  when: control_plane_lifecycle_inputs_set | ansible.builtin.bool
+
 # Written only when all three inputs are set, from them and from constants. The diff is not shown:
 # one line names the mounted mail login file in a form the plan's secret scan reads as an assignment,
 # and the name is the worker's own, which this role cannot reword (ANS-16, owner ruling: choice A).
-# The file holds public values only; the owner's values are in the change that set them.
+# The file holds no secret, but it holds the owner's own address, which is private (it comes from the
+# host's inputs file, never from the repository), so only root reads it, and the task's result is not
+# logged. Docker reads the file as root.
 - name: Write the demo lifecycle worker's environment file from its three inputs
   ansible.builtin.copy:
     content: '{{ control_plane_lifecycle_env_text }}'
     dest: '{{ control_plane_lifecycle_env_file }}'
     owner: root
     group: root
-    mode: '0644'
+    mode: '0600'
   diff: false
+  no_log: true
   when: control_plane_lifecycle_inputs_set | ansible.builtin.bool
 
-- name: Write the demo lifecycle worker's estate file from its input
+- name: Write the demo lifecycle worker's estate file from where the repository holds it
   ansible.builtin.copy:
-    content: "{{ demo_lifecycle_estate | ansible.builtin.to_nice_json }}\n"
+    content: "{{ control_plane_lifecycle_estate | ansible.builtin.to_nice_json }}\n"
     dest: '{{ control_plane_lifecycle_estate_file }}'
     owner: root
     group: root

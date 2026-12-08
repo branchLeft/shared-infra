@@ -369,12 +369,15 @@ control_plane_lifecycle_required_paths:
   - '{{ control_plane_lifecycle_estate_file }}'
   - '{{ control_plane_sink_dir }}'
 
-# The three inputs are set together or the worker stays off. An empty string, an empty mapping or an
-# absent variable is not set.
+# The three inputs are set together, and the demo host is named in the drain list, or the worker
+# stays off. An empty string or an absent variable is not set. The demo host is read from
+# mail_collector_hosts and is not an input of this role: with none named there is no address to put
+# in a descriptor, and the worker has nothing to start a demo on.
 control_plane_lifecycle_inputs_set: >-
   {{ (demo_lifecycle_broker_url | default('', true) | string | length) > 0
      and (demo_lifecycle_owner_email | default('', true) | string | length) > 0
-     and (demo_lifecycle_estate | default({}, true) | length) > 0 }}
+     and (demo_lifecycle_image_digest | default('', true) | string | length) > 0
+     and (control_plane_lifecycle_demo_hosts | length) == 1 }}
 # The one condition the timer is held to. The stat results are those of
 # control_plane_lifecycle_required_paths, in order, taken after this role wrote what it writes.
 control_plane_lifecycle_ready: >-
@@ -392,9 +395,85 @@ control_plane_lifecycle_ready: >-
 control_plane_lifecycle_broker_url_pattern: >-
   \Ahttp://(10\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|192\.168\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|172\.(1[6-9]|2[0-9]|3[01])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]))(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?\Z
 control_plane_lifecycle_owner_email_pattern: '\A[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\Z'
+control_plane_lifecycle_image_digest_pattern: '\Asha256:[0-9a-f]{64}\Z'
+# The image reference the estate carries: the host's name for the slot image, then the digest.
+control_plane_lifecycle_estate_image_pattern: '\A[A-Za-z0-9./-]+@sha256:[0-9a-f]{64}\Z'
 
-# The environment file. Public values only: the paths are where the unit mounts each file inside the
-# container, and the three values are the inputs.
+# ----- The demo estate: what is the same for every demo -----
+# The estate file is built here, and none of its fields is typed for this host. Each one is read
+# from the place this repository already holds it, so a change there reaches the worker at the next
+# apply and the two cannot disagree. The reads are lookups of files in this repository, evaluated
+# only when the worker's files are written. A field that has no such place is a constant below,
+# named with where its value is written, and tests/unit/test_demo_lifecycle_worker.py holds it
+# equal to that place.
+#
+# The zones are the broker's own, from the environment file template the demo host's broker is
+# installed from. The uid and port bases are the demo host's own slot allocation, from the programs
+# the host runs, which the broker refuses a descriptor to disagree with. The image's name is the one
+# the host tags a loaded slot image under. The demo host's address is the one the mail collector
+# dials to drain it. The digest is the one input: the image changes with each release, so it is a
+# pin, like the control plane's own.
+control_plane_lifecycle_broker_env_text: >-
+  {{ lookup('ansible.builtin.file', role_path ~ '/../broker_deploy/templates/broker.env.j2') }}
+control_plane_lifecycle_slot_program_text: >-
+  {{ lookup('ansible.builtin.file', role_path ~ '/../demo1_build/files/ghost-platform/demo-host/provision/branchleft_slot.py') }}
+control_plane_lifecycle_router_program_text: >-
+  {{ lookup('ansible.builtin.file', role_path ~ '/../demo1_build/files/ghost-platform/demo-host/provision/health_router.py') }}
+
+# The hosts of kind demo in the collector's drain list. Absent or empty is none.
+control_plane_lifecycle_demo_hosts: >-
+  {{ mail_collector_hosts | default([], true) | selectattr('kind', 'eq', 'demo') | list }}
+
+# The estate, as the worker reads it (DemoEstate in the broker's source). The mail ceilings are the
+# collector's own defaults for a demo, per slot and for the estate, per class and per day
+# (services/mail-collector/README.md, the COLLECTOR_DEMO_* rows, in the platform repository). The
+# data and spool roots, the limits and the caps are the posture of the demo that was started by hand
+# first (services/broker/src/slot0Descriptor.ts, in the platform repository): a members cap of 50, one
+# staff user, one CPU, a share weight of 512, 256 processes and 4096 open files.
+control_plane_lifecycle_estate:
+  zones:
+    demoZone: >-
+      {{ control_plane_lifecycle_broker_env_text
+      | ansible.builtin.regex_search('(?m)(?<=^BROKER_DEMO_ZONE=)[A-Za-z0-9.-]+') }}
+    platformZone: >-
+      {{ control_plane_lifecycle_broker_env_text
+      | ansible.builtin.regex_search('(?m)(?<=^BROKER_PLATFORM_ZONE=)[A-Za-z0-9.-]+') }}
+    ownedDomains: >-
+      {{ (control_plane_lifecycle_broker_env_text
+      | ansible.builtin.regex_search('(?m)(?<=^BROKER_OWNED_DOMAINS=)[A-Za-z0-9.,-]+')).split(',') | list }}
+    demoMailDomain: >-
+      {{ control_plane_lifecycle_broker_env_text
+      | ansible.builtin.regex_search('(?m)(?<=^BROKER_DEMO_MAIL_DOMAIN=)[A-Za-z0-9.-]+') }}
+  image: >-
+    {{ (control_plane_lifecycle_slot_program_text
+    | ansible.builtin.regex_search('(?m)(?<=^SLOT_IMAGE_NAME = ")[A-Za-z0-9./-]+'))
+    ~ '@' ~ demo_lifecycle_image_digest }}
+  appHostIp: '{{ (control_plane_lifecycle_demo_hosts | first).app_host_ip }}'
+  uidBase: >-
+    {{ control_plane_lifecycle_slot_program_text
+    | ansible.builtin.regex_search('(?m)(?<=^UID_BASE = )[0-9]+') | int }}
+  appPortBase: >-
+    {{ control_plane_lifecycle_router_program_text
+    | ansible.builtin.regex_search('(?m)(?<=^APP_PORT_BASE = )[0-9]+') | int }}
+  healthPortBase: >-
+    {{ control_plane_lifecycle_router_program_text
+    | ansible.builtin.regex_search('(?m)(?<=^HEALTH_PORT_BASE = )[0-9]+') | int }}
+  dataRoot: /data
+  spoolRoot: /var/spool
+  mail:
+    ceiling: 20
+    estateCeiling: 100
+  limits:
+    membersCap: 50
+    staffCap: 1
+  caps:
+    cpus: '1.0'
+    cpuShares: 512
+    pidsLimit: 256
+    nofile: 4096
+
+# The environment file. No secret: the paths are where the unit mounts each file inside the container,
+# and the values are the inputs. One of them is the owner's own address, so the file is root's alone.
 control_plane_lifecycle_env_text: |
   # Written by the control_plane role. Public values only; nothing here is a secret.
   LIFECYCLE_DATABASE_URL_FILE=/run/lifecycle/database-url

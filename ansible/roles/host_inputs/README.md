@@ -189,6 +189,10 @@ A value
 is set exactly as the file gave it: a string stays a string, a list stays a list, and
 braces or `{%` in a string are not evaluated a second time.
 
+ops1's file may also hold a key `demo_lifecycle_owner_email`, the owner's address for the demo lifecycle worker
+(the one demo1 holds as `broker_deploy_owner_due_diligence_email`). It is optional, never in the repository or a log,
+and the worker's timer stays off without it.
+
 ops1's file may also hold three optional keys, `provisioning_controller_host_edge1_jump_user`,
 `provisioning_controller_host_edget_jump_user` (the names of the two jump accounts the provisioning
 controller logs in as) and `provisioning_controller_host_demo_tenant_owner_email` (the address of the
