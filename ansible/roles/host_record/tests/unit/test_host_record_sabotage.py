@@ -104,8 +104,7 @@ def probe_links_in_a_parent_path_are_refused(program: ModuleType) -> bool:
 
 
 def probe_a_linked_directory_is_listed_and_never_entered(program: ModuleType) -> bool:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp).resolve()
+    with sandbox(program) as (_config, root):
         (root / "managed").mkdir()
         (root / "outside").mkdir()
         (root / "outside" / "secret").write_text("x", encoding="utf-8")
@@ -257,8 +256,7 @@ def probe_a_directory_that_is_not_the_listed_one_is_refused(program: ModuleType)
 
 
 def probe_a_forbidden_root_below_a_walked_directory_is_skipped(program: ModuleType) -> bool:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp).resolve()
+    with sandbox(program) as (_config, root):
         (root / "managed" / "store").mkdir(parents=True)
         (root / "managed" / "store" / "record").write_text("x", encoding="utf-8")
         (root / "managed" / "plain").write_text("x", encoding="utf-8")
@@ -290,8 +288,7 @@ def probe_the_entry_limit_comes_before_the_sort(program: ModuleType) -> bool:
 
 
 def probe_a_file_over_the_size_bound_is_refused_by_name(program: ModuleType) -> bool:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp).resolve()
+    with sandbox(program) as (_config, root):
         (root / "managed").mkdir()
         (root / "managed" / "big").write_bytes(b"x" * 100)
         with mock.patch.object(program, "MAX_FILE_BYTES", 10):
@@ -304,8 +301,7 @@ def probe_a_file_over_the_size_bound_is_refused_by_name(program: ModuleType) -> 
 
 def probe_a_file_that_takes_too_long_is_refused_by_name(program: ModuleType) -> bool:
     ticks = iter(range(0, 10_000, 30))
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp).resolve()
+    with sandbox(program) as (_config, root):
         (root / "managed").mkdir()
         (root / "managed" / "slow").write_bytes(b"x" * 100)
         with (
