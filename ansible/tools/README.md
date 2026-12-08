@@ -686,3 +686,69 @@ hold the default window to 7 and a wider window to be a parameter, not a constan
 Checks `ansible/service_register.yml` and prints each host's computed protection. It reads the
 inventory, the playbooks and the workflows and changes nothing. The fields, the rules and the way a
 service goes live are in `docs/service-register.md`.
+
+## host_roundtrip.py: is a commit pair returnable on one host?
+
+Applies one host's whole playbook in a container three times and compares the result with a
+second container that only ever had the older commit. It decides nothing by itself: it prints
+`clean`, or each difference by name, and what a container cannot prove.
+
+    host_roundtrip.py --host micros1 --older OLDER --newer NEWER [--out DIR]
+
+Exit 0 clean, 1 a leftover (named), 2 refused, 3 could not run (the failing task is printed).
+Both commits are checked out as detached worktrees of `--repo`; nothing in the checkout changes.
+It runs on this machine's Docker only (a `DOCKER_HOST` that is not a local socket is refused) and
+refuses to start while another round-trip container exists, so one container runs at a time.
+
+Per run: container A is made from the image the role tests pin (read from
+`roles/host_baseline/molecule/default/molecule.yml`), given the host's stand-in play, then gets the
+playbook at the older commit, at the newer, and at the older again, with the state captured after
+each. Container B gets the stand-in play and the older commit only. The result is A after the
+return against B. Both sit on one Docker network in the estate's private prefix with one fixed
+address, so a role that binds the private address writes the same text in both.
+
+The playbook is the host's real one at each commit. A role the container cannot run is left out of
+a copy of it, by name, and printed as "not proven"; no role is edited and no task is faked.
+
+A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars` and
+`excludes`, each with its reason (an item without one is refused), and optionally `HOST.prepare.yml`,
+the stand-in play that makes the container look like the provisioned host (packages first boot
+installs, accounts it makes, placeholders for the Docker daemon). The result names that file.
+
+State is captured by `host_roundtrip_probe.py`, run inside the container, behind one function
+(`capture`). It records systemd units with their enabled and active states, packages, users and
+groups, and the name, mode, owner, size and sha256 of every file under `/etc`, `/opt`,
+`/usr/local`, `/usr/lib/systemd/system`, `/var/lib/branchleft`, `/root` and `/home`. No time is
+recorded. Per-container throwaways are removed by the listed rules `DEFAULT_EXCLUDES` plus the
+scenario's own; a test holds that no default rule can hide a path a role writes.
+
+What a container cannot prove, printed with every result: firewall rules as the host's kernel
+holds them (the container only has its own network namespace), kernel settings, mounts and disks,
+the Docker daemon with its images and compose stacks, data, and a package install against a mirror
+that has changed since.
+
+### Which host first, and what blocks the others
+
+`micros1` is first: ten roles, none of them takes `host_inputs` (no private inputs to invent), none
+needs the Docker daemon (`storage_gateway` holds its unit off until the owner places its files),
+and its one firewall role loads its rule into the container's own namespace. Run, not read: it
+converges and a second apply changes at most one task. The table for the other nine is read from
+the playbooks and role tasks and has not been run.
+
+Every host also carries `ansible_runtime`, `pull_trigger`, `host_look`, `deploy_verifier` and
+`node_exporter`, which converge here (they download from the package mirrors, PyPI and GitHub
+releases), and `host_baseline`, which needs the Docker packages and unit stood in (see
+`micros1.prepare.yml`). Seven hosts also carry `egress_nat`, which sets `ip_forward` with sysctl
+and cannot run: it is a skipped, listed role.
+
+| Host  | Roles that would block it, and why                                                                                                                                                                                                                                                                                                    |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| dbt1  | `host_inputs` (a seeded root-only inputs file with the tenant entry key and an address: values to invent), `egress_nat`, `db_t1` (starts a database image through the deploy program: Docker daemon, data directory, DOCKER-USER rules), `db_t1_tenant_entry` (stand-in play of 149 lines for its own test)                           |
+| appt1 | `host_inputs`, `seed_host_inputs_tool`, `egress_nat`, `tenant_onboarding` (volume program drives Docker), `tenant_entry` (node runtime download, secrets program), `deploy_tooling` as class app (loads DOCKER-USER chains that Docker itself makes)                                                                                  |
+| edget | `host_inputs`, `egress_nat`, `ci_jump` (sshd and account arrangements; the role's own stand-in play is 283 lines), `edge_stack` (compose project and CrowdSec; may be held by the owner switch, which would let it run), `tenant_scrape_tunnel`, `deploy_tooling` class app                                                           |
+| app1  | `host_inputs` (needs at least one deploy slot and SMTP values), `breakglass_grant_host` (pulls an image by digest: Docker daemon), `website_app1` and `publicpress_website_app1` (compose files; with no image they deploy nothing, so likely run), `deploy_tooling` class app, `tenant_onboarding`, `promote_host`, `export_bundler` |
+| mx1   | `host_inputs` (optional there), `mx1_stack` (apt resolver and unbound on port 53, resolvconf mask, Stalwart compose project: Docker daemon, DNS), `mail_reconcilers` (mints mailbox credentials against a running Stalwart). An agent never touches mx1                                                                               |
+| db1   | `host_inputs`, `egress_nat`, `db1_stack` (MySQL packages from a vendor repository, data directory, compose project), `db1_grants` (needs a running MySQL), `deploy_tooling` class app                                                                                                                                                 |
+| demo1 | `host_inputs`, `demo1_build` (compose, router and broker accounts, uid register), `demo1_egress_spool` (DOCKER-USER rules, image carried by file), `broker_deploy`, `spool_path_account`, `node_exporter_public` (client-certificate web config)                                                                                      |
+| edge1 | twenty roles: `edge_firewall` (nftables, sysctl, masks `nftables.service`), `egress_nat`, `edge_stack`, `monitoring_stack` and `sweego_receiver` (compose, DOCKER-USER), `ci_jump`, `ntfy_pager`, `host_inputs` and more                                                                                                              |
+| ops1  | twenty-seven roles: compose stacks (`control_plane`, `nextcloud_stack`, `status_page`), databases that must be running (`control_plane_db`, `backup_worker`, `backup_restore`), `spool_paths` (a dummy network interface), `host_inputs`, `egress_nat`                                                                                |

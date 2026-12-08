@@ -1,0 +1,11 @@
+---
+host: micros1
+skip_roles:
+  egress_nat: its reconciler sets a kernel switch with sysctl, and /proc/sys is read-only in a container; the role's own test uses a stand-in, which proves nothing
+capabilities:
+  NET_ADMIN: the firewall roles' own tests add it; rules load into the container's own network namespace only
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+excludes:
+  'file:/usr/local/share/roundtrip-placeholder/*': the stand-in packages were built in the container and carry their build time
+  'file:/var/lib/branchleft/backup-worker-exporter/*.prom': metric files the role's probe timer writes, each with the time of its run
