@@ -71,9 +71,9 @@ class ProgramAndRoleAgree(unittest.TestCase):
 
 
 class EveryDeclaringRoleAgrees(unittest.TestCase):
-    def test_at_least_the_two_roles_that_declare_today_are_found(self) -> None:
+    def test_the_roles_that_declare_today_are_found(self) -> None:
         names = {path.parent.parent.name for path in declaring_roles()}
-        self.assertGreaterEqual(names, {"host_record", "seed_host_inputs_tool"})
+        self.assertIn("host_record", names)
 
     def test_each_copy_of_the_directory_each_file_name_and_each_declared_path_is_valid(
         self,

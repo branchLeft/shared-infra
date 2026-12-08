@@ -74,3 +74,15 @@
       ansible.builtin.apt:
         deb: /usr/local/share/host_record_test/pkg.deb
         state: present
+
+    # The program is compared with itself a few seconds later, so the host must have finished
+    # starting: `degraded` is a finished start with a failed unit, which a container often has.
+    - name: Wait for systemd to finish starting
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-system-running
+          - --wait
+      register: host_record_prepare_state
+      changed_when: false
+      failed_when: host_record_prepare_state.stdout not in ['running', 'degraded']

@@ -36,6 +36,16 @@
             == lookup('ansible.builtin.file', host_record_verify_source, rstrip=False)
         success_msg: The installed program is the checkout's file.
 
+    - name: Wait for systemd to finish starting
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-system-running
+          - --wait
+      register: host_record_verify_state
+      changed_when: false
+      failed_when: host_record_verify_state.stdout not in ['running', 'degraded']
+
     - name: Record the host
       ansible.builtin.command:
         argv:
@@ -93,6 +103,24 @@
         host_record_verify_case_lines: '{{ host_record_verify_clean_lines }}'
         host_record_verify_case_stderr: ''
 
+    # Determinism: twenty single compares of the untouched host, each its own command with no retry,
+    # must all print `clean`. One flip fails the scenario.
+    - name: Compare the untouched host with its record twenty times
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - compare
+          - '{{ host_record_verify_commit }}'
+      register: host_record_verify_repeat
+      changed_when: false
+      failed_when: >-
+        host_record_verify_repeat.rc != 0
+        or host_record_verify_repeat.stdout != 'clean'
+        or host_record_verify_repeat.stderr != ''
+      loop: '{{ range(20) | list }}'
+      loop_control:
+        label: compare {{ item + 1 }}
+
     - name: List the records
       ansible.builtin.command:
         argv:
@@ -104,6 +132,51 @@
       ansible.builtin.assert:
         that:
           - host_record_verify_listed.stdout_lines == [host_record_verify_commit]
+
+    # A second record of the commit must not replace the first, so a host left dirty by a failed
+    # return cannot overwrite its own last good record.
+    - name: Record the same commit again, without --replace
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - record
+          - '{{ host_record_verify_commit }}'
+      register: host_record_verify_again
+      changed_when: false
+      failed_when: false
+    - name: Assert it was refused
+      ansible.builtin.assert:
+        that:
+          - host_record_verify_again.rc == 2
+          - host_record_verify_again.stdout == ''
+          - "'--replace' in host_record_verify_again.stderr"
+        quiet: true
+    - name: Pin the record
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - pin
+          - '{{ host_record_verify_commit }}'
+      changed_when: false
+    - name: List the records after the pin
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - list
+      register: host_record_verify_pinned
+      changed_when: false
+    - name: Assert the pin is listed
+      ansible.builtin.assert:
+        that:
+          - host_record_verify_pinned.stdout_lines == [host_record_verify_commit ~ ' pinned']
+        quiet: true
+    - name: Unpin the record
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - unpin
+          - '{{ host_record_verify_commit }}'
+      changed_when: false
 
     # Sabotage 1: an added unit is named and the exit is 1. The unit is taken away again and the
     # host must read clean, so the next case starts from the record.
@@ -247,6 +320,33 @@
         host_record_verify_case_rc: 0
         host_record_verify_case_lines: '{{ host_record_verify_clean_lines }}'
         host_record_verify_case_stderr: ''
+
+    # A record made with no files covers none, so its compare says so and is never clean.
+    - name: Record another commit with no files
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - record
+          - --no-files
+          - '{{ host_record_verify_unknown_commit }}'
+      register: host_record_verify_nofiles
+      changed_when: false
+      failed_when: host_record_verify_nofiles.rc != 0
+    - name: Compare that record
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/host-record
+          - compare
+          - '{{ host_record_verify_unknown_commit }}'
+      register: host_record_verify_nofiles_compare
+      changed_when: false
+      failed_when: false
+    - name: Assert files were not compared and the exit was 2
+      ansible.builtin.assert:
+        that:
+          - host_record_verify_nofiles_compare.rc == 2
+          - host_record_verify_nofiles_compare.stdout_lines == ['files not compared: the record was made with --no-files']
+        quiet: true
 
     - name: Read the declaration the role itself made
       ansible.builtin.slurp:

@@ -6,9 +6,8 @@
   ansible.builtin.set_fact:
     host_record_verify_result: {}
 
-# A clean host is retried a few times, because a unit can change state in the second after the
-# record was taken. A case that expects a difference is not retried into passing: it asks again
-# only until it sees the exit status it expects.
+# One compare, no retry. A compare that needs a second try to come out clean is a program that is
+# not deterministic, and the scenario must show that, not hide it.
 - name: Compare the host with the record, case
   ansible.builtin.command:
     argv:
@@ -18,9 +17,6 @@
   register: host_record_verify_result
   changed_when: false
   failed_when: false
-  until: host_record_verify_result.rc == host_record_verify_case_rc
-  retries: 3
-  delay: 2
 
 - name: Assert the exit status, the lines and a clean error stream, case
   ansible.builtin.assert:
