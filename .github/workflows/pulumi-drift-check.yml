@@ -1,0 +1,753 @@
+name: Pulumi drift check
+
+# The nightly check that each Pulumi stack still matches the default branch: it asks, for
+# every stack the CI plan jobs cover except release-records, what `pulumi preview --refresh`
+# of main's head would change. The refresh reads the running resources from the cloud
+# provider, so a change made by hand or by another tool shows up as a change here. It applies
+# nothing and cannot: it has no apply environment and no credential its stack's plan job in
+# ci.yml does not already hold, and it writes no state (the state is fingerprinted before and
+# after, and a difference is a red run). A stack that is not clean, or cannot be read, makes
+# its job red, and the `overview` job then makes the run red: a red scheduled run is the
+# signal, as for the Ansible drift check. This workflow files no issue and holds no write
+# permission.
+#
+# One job per stack, each a copy of that stack's plan job in ci.yml (its steps up to the
+# preview, unchanged): the same plan environment (no reviewer, deployments from `main` only,
+# so a scheduled run on the default branch reads its secrets and a run from any other branch
+# cannot), the same credentials, the same working directory. scripts/test_pulumi_drift_check_workflow.py
+# pins the environment, the credentials and the concurrency group of each job equal to ci.yml's.
+# The concurrency group of each job is the group of that stack's apply job, so a check never
+# runs while an apply for the stack does, and it never cancels one.
+#
+# A stack that has merged a change still waiting for its apply approval shows as DRIFT until
+# the apply lands: its code and its running state differ, which is what the check says. The
+# verdicts and what each means are in scripts/pulumi_drift_verdict.md; the section "Drift
+# check of the Pulumi stacks" of .github/workflows/ci.md says how to read a red run.
+#
+# The release-records stack is not checked: its plan job writes five values into the stack's
+# configuration and can initialise the stack, and it holds the bucket administrator's key.
+# That is more than a read-only check should hold or repeat.
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  mail:
+    name: Drift (mail, pulumi preview --refresh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A manual run from any other ref stops here, and so does a fork. The environment's own
+    # branch policy (main only) is the control; this keeps the run from asking it.
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+
+    # The environment of mail-plan in ci.yml: no reviewer, deployments from `main` only.
+    environment: mail-plan
+
+    # The group of the mail apply. A check waits for an apply in progress and an apply waits
+    # for a check in progress; neither cancels the other.
+    concurrency:
+      group: pulumi-mail-deploy
+      cancel-in-progress: false
+
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      counts: ${{ steps.verdict.outputs.counts }}
+
+    permissions:
+      contents: read
+      packages: read
+
+    defaults:
+      run:
+        working-directory: mail
+
+    env:
+      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+      PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
+      AWS_REGION: hel1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mail/.nvmrc
+          cache: pnpm
+          cache-dependency-path: mail/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      - name: Verify the deploy secrets are present
+        run: |
+          fail=0
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_MAIL is empty or unset" ; fail=1; }
+          [ -n "$HCLOUD_TOKEN" ] || { echo "::error::HCLOUD_TOKEN_MAIL is empty or unset" ; fail=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::MAIL_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::MAIL_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          case "$PULUMI_SALT_MAIL" in
+            v1:*) ;;
+            *) echo "::error::PULUMI_SALT_MAIL is empty or does not start with 'v1:'" ; fail=1;;
+          esac
+          exit "$fail"
+
+      - name: Restore the stack's encryption salt
+        run: |
+          printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_MAIL" >> Pulumi.production.yaml
+
+      # A fingerprint of the stack's state, taken with a read-only export before the
+      # previews and again after them. Only the hash is kept, never the export. The
+      # manifest is left out: it records plugin versions and a time, not resources.
+      - name: Fingerprint the state before the previews
+        id: before
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      # `preview --refresh` reads each resource from the provider and shows what an update
+      # would change from what it found. A preview writes no state: it takes no lock and
+      # makes no update record. The fingerprints above and below are the check on that.
+      - name: Preview the plan against the running resources
+        id: preview
+        continue-on-error: true
+        run: pulumi preview --stack production --refresh --json > preview.json
+
+      # The update plan is saved by a second preview, as the plan job does, for the
+      # no-change check. If this version of the CLI refuses a plan saved with a refresh, the
+      # plan is saved without one: the check then compares a refreshed preview with a plan
+      # from the stored state, and any difference reads as a change, never as clean.
+      - name: Save the update plan for the no-change check
+        continue-on-error: true
+        run: |
+          pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
+            || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+
+      - name: Fingerprint the state after the previews
+        id: after
+        if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      # The same action as the plan job's, which fails closed: only a plan that parsed
+      # and is wholly unchanged is `false`.
+      - name: Decide whether the plan changes anything
+        id: noop
+        if: always()
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        with:
+          preview-json: preview.json
+          plan-file: preview-plan.json
+          working-directory: mail
+
+      - name: Judge the stack
+        id: verdict
+        if: always()
+        env:
+          PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          STATE_BEFORE: ${{ steps.before.outputs.sha }}
+          STATE_AFTER: ${{ steps.after.outputs.sha }}
+        run: |
+          python3 -I ../scripts/pulumi_drift_verdict.py check --stack mail --preview preview.json \
+            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+
+  network:
+    name: Drift (hetzner network, pulumi preview --refresh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # See mail.
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+
+    # The environment of hetzner-network-plan in ci.yml. Never `production-free` or
+    # `production`, which are the apply's.
+    environment: network-plan
+
+    # The group of the network apply. See mail.
+    concurrency:
+      group: pulumi-hetzner-network-deploy
+      cancel-in-progress: false
+
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      counts: ${{ steps.verdict.outputs.counts }}
+
+    permissions:
+      contents: read
+      packages: read
+
+    defaults:
+      run:
+        working-directory: hetzner
+
+    env:
+      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+      PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+      AWS_REGION: hel1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+          cache: pnpm
+          cache-dependency-path: hetzner/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      - name: Verify the deploy secrets are present
+        run: |
+          fail=0
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_NETWORK is empty or unset" ; fail=1; }
+          [ -n "$HCLOUD_TOKEN" ] || { echo "::error::HCLOUD_TOKEN_ESTATE is empty or unset" ; fail=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          case "$PULUMI_SALT_HETZNER_NETWORK" in
+            v1:*) ;;
+            *) echo "::error::PULUMI_SALT_HETZNER_NETWORK is empty or does not start with 'v1:'" ; fail=1;;
+          esac
+          exit "$fail"
+
+      - name: Restore the stack's encryption salt
+        run: |
+          printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_NETWORK" >> Pulumi.production.yaml
+
+      # See mail.
+      - name: Fingerprint the state before the previews
+        id: before
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Preview the plan against the running resources
+        id: preview
+        continue-on-error: true
+        run: pulumi preview --stack production --refresh --json > preview.json
+
+      # See mail.
+      - name: Save the update plan for the no-change check
+        continue-on-error: true
+        run: |
+          pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
+            || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+
+      - name: Fingerprint the state after the previews
+        id: after
+        if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether the plan changes anything
+        id: noop
+        if: always()
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        with:
+          preview-json: preview.json
+          plan-file: preview-plan.json
+          working-directory: hetzner
+
+      - name: Judge the stack
+        id: verdict
+        if: always()
+        env:
+          PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          STATE_BEFORE: ${{ steps.before.outputs.sha }}
+          STATE_AFTER: ${{ steps.after.outputs.sha }}
+        run: |
+          python3 -I ../scripts/pulumi_drift_verdict.py check --stack network --preview preview.json \
+            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+
+  estate:
+    name: Drift (hetzner estate, pulumi preview --refresh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # See mail.
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+
+    # The environment of hetzner-estate-plan in ci.yml. Never an apply environment.
+    environment: estate-plan
+
+    # The group of the estate apply. See mail.
+    concurrency:
+      group: pulumi-hetzner-estate-deploy
+      cancel-in-progress: false
+
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      counts: ${{ steps.verdict.outputs.counts }}
+
+    permissions:
+      contents: read
+      packages: read
+
+    defaults:
+      run:
+        working-directory: hetzner/estate
+
+    env:
+      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+      PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+      AWS_REGION: hel1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+          cache: pnpm
+          cache-dependency-path: hetzner/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      # The estate project shares hetzner/'s node_modules by design, as in its plan job.
+      - name: Install dependencies
+        working-directory: hetzner
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      - name: Verify the deploy secrets are present
+        run: |
+          fail=0
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_ESTATE is empty or unset" ; fail=1; }
+          [ -n "$HCLOUD_TOKEN" ] || { echo "::error::HCLOUD_TOKEN_ESTATE is empty or unset" ; fail=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          case "$PULUMI_SALT_HETZNER_ESTATE" in
+            v1:*) ;;
+            *) echo "::error::PULUMI_SALT_HETZNER_ESTATE is empty or does not start with 'v1:'" ; fail=1;;
+          esac
+          exit "$fail"
+
+      - name: Restore the stack's encryption salt
+        run: |
+          printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_ESTATE" >> Pulumi.production.yaml
+
+      # See mail.
+      - name: Fingerprint the state before the previews
+        id: before
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Preview the plan against the running resources
+        id: preview
+        continue-on-error: true
+        run: pulumi preview --stack production --refresh --json > preview.json
+
+      # See mail.
+      - name: Save the update plan for the no-change check
+        continue-on-error: true
+        run: |
+          pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
+            || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+
+      - name: Fingerprint the state after the previews
+        id: after
+        if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether the plan changes anything
+        id: noop
+        if: always()
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        with:
+          preview-json: preview.json
+          plan-file: preview-plan.json
+          working-directory: hetzner/estate
+
+      - name: Judge the stack
+        id: verdict
+        if: always()
+        env:
+          PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          STATE_BEFORE: ${{ steps.before.outputs.sha }}
+          STATE_AFTER: ${{ steps.after.outputs.sha }}
+        run: |
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack estate --preview preview.json \
+            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+
+  dns:
+    name: Drift (hetzner dns, pulumi preview --refresh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # See mail.
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+
+    # The environment of hetzner-dns-plan in ci.yml, which holds the three DNS secrets with
+    # the main-only policy. Never `production-dns`, the apply's.
+    environment: dns-plan
+
+    # The group of the dns apply. See mail.
+    concurrency:
+      group: pulumi-hetzner-dns-deploy
+      cancel-in-progress: false
+
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      counts: ${{ steps.verdict.outputs.counts }}
+
+    permissions:
+      contents: read
+      packages: read
+
+    defaults:
+      run:
+        working-directory: hetzner/dns
+
+    env:
+      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+      PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+      AWS_REGION: hel1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+          cache: pnpm
+          cache-dependency-path: hetzner/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      # The dns project shares hetzner/'s node_modules by design, as in its plan job.
+      - name: Install dependencies
+        working-directory: hetzner
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      - name: Verify the deploy secrets are present
+        run: |
+          fail=0
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_DNS is empty or unset" ; fail=1; }
+          [ -n "$HCLOUD_TOKEN" ] || { echo "::error::HCLOUD_TOKEN_DNS is empty or unset" ; fail=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          case "$PULUMI_SALT_HETZNER_DNS" in
+            v1:*) ;;
+            *) echo "::error::PULUMI_SALT_HETZNER_DNS is empty or does not start with 'v1:'" ; fail=1;;
+          esac
+          exit "$fail"
+
+      - name: Restore the stack's encryption salt
+        run: |
+          printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_DNS" >> Pulumi.production.yaml
+
+      # See mail.
+      - name: Fingerprint the state before the previews
+        id: before
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Preview the plan against the running resources
+        id: preview
+        continue-on-error: true
+        run: pulumi preview --stack production --refresh --json > preview.json
+
+      # See mail.
+      - name: Save the update plan for the no-change check
+        continue-on-error: true
+        run: |
+          pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
+            || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+
+      - name: Fingerprint the state after the previews
+        id: after
+        if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether the plan changes anything
+        id: noop
+        if: always()
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        with:
+          preview-json: preview.json
+          plan-file: preview-plan.json
+          working-directory: hetzner/dns
+
+      - name: Judge the stack
+        id: verdict
+        if: always()
+        env:
+          PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          STATE_BEFORE: ${{ steps.before.outputs.sha }}
+          STATE_AFTER: ${{ steps.after.outputs.sha }}
+        run: |
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack dns --preview preview.json \
+            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+
+  tenants:
+    name: Drift (hetzner tenants, pulumi preview --refresh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # See mail.
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+
+    # The environment of hetzner-tenants-plan in ci.yml. Never `production`, the apply's.
+    environment: tenants-plan
+
+    # The group of the tenants apply. See mail.
+    concurrency:
+      group: pulumi-hetzner-tenants-deploy
+      cancel-in-progress: false
+
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      counts: ${{ steps.verdict.outputs.counts }}
+
+    permissions:
+      contents: read
+      packages: read
+
+    defaults:
+      run:
+        working-directory: hetzner/tenants
+
+    env:
+      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+      AWS_REGION: hel1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+          cache: pnpm
+          cache-dependency-path: hetzner/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      # The tenants project shares hetzner/'s node_modules by design, as in its plan job.
+      - name: Install dependencies
+        working-directory: hetzner
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      - name: Verify the deploy secrets are present
+        run: |
+          fail=0
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_TENANTS is empty or unset" ; fail=1; }
+          [ -n "$HCLOUD_TOKEN" ] || { echo "::error::HCLOUD_TOKEN_TENANTS is empty or unset" ; fail=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          exit "$fail"
+
+      # The salt is not a secret of ours: it is read from the stack's own state, as in the
+      # tenants plan job.
+      - name: Restore the stack's encryption salt
+        run: |
+          set -euo pipefail
+          salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
+          case "$salt" in
+            v1:*) ;;
+            *) echo "::error::the tenants stack's state holds no encryption salt starting with 'v1:'" ; exit 1;;
+          esac
+          echo "::add-mask::${salt}"
+          printf '\nencryptionsalt: %s\n' "$salt" >> Pulumi.production.yaml
+
+      # See mail.
+      - name: Fingerprint the state before the previews
+        id: before
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Preview the plan against the running resources
+        id: preview
+        continue-on-error: true
+        run: pulumi preview --stack production --refresh --json > preview.json
+
+      # See mail.
+      - name: Save the update plan for the no-change check
+        continue-on-error: true
+        run: |
+          pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
+            || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+
+      - name: Fingerprint the state after the previews
+        id: after
+        if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether the plan changes anything
+        id: noop
+        if: always()
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        with:
+          preview-json: preview.json
+          plan-file: preview-plan.json
+          working-directory: hetzner/tenants
+
+      - name: Judge the stack
+        id: verdict
+        if: always()
+        env:
+          PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          STATE_BEFORE: ${{ steps.before.outputs.sha }}
+          STATE_AFTER: ${{ steps.after.outputs.sha }}
+        run: |
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack tenants --preview preview.json \
+            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+
+  # One table over every stack, and the run's red signal. It runs whatever the stack jobs
+  # did, and reads a job that was skipped, cancelled or failed before it gave a verdict as
+  # UNREADABLE, never as clean. It has no environment, no secret and no write permission,
+  # and files no issue.
+  overview:
+    name: Drift overview
+    needs: [mail, network, estate, dns, tenants]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      MAIL_VERDICT: ${{ needs.mail.outputs.verdict }}
+      MAIL_COUNTS: ${{ needs.mail.outputs.counts }}
+      MAIL_RESULT: ${{ needs.mail.result }}
+      NETWORK_VERDICT: ${{ needs.network.outputs.verdict }}
+      NETWORK_COUNTS: ${{ needs.network.outputs.counts }}
+      NETWORK_RESULT: ${{ needs.network.result }}
+      ESTATE_VERDICT: ${{ needs.estate.outputs.verdict }}
+      ESTATE_COUNTS: ${{ needs.estate.outputs.counts }}
+      ESTATE_RESULT: ${{ needs.estate.result }}
+      DNS_VERDICT: ${{ needs.dns.outputs.verdict }}
+      DNS_COUNTS: ${{ needs.dns.outputs.counts }}
+      DNS_RESULT: ${{ needs.dns.result }}
+      TENANTS_VERDICT: ${{ needs.tenants.outputs.verdict }}
+      TENANTS_COUNTS: ${{ needs.tenants.outputs.counts }}
+      TENANTS_RESULT: ${{ needs.tenants.result }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write the table, red unless every stack is clean
+        run: |
+          python3 -I scripts/pulumi_drift_verdict.py overview \
+            --stack mail --stack network --stack estate --stack dns --stack tenants \
+            --github-summary "$GITHUB_STEP_SUMMARY"

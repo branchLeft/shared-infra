@@ -202,3 +202,45 @@ refuses an `||` or a missing push operand in them, so a manual trigger cannot jo
 them. A dispatch starts none of `ci.yml`'s jobs. Both jobs run on `main` only, the apply
 waits in `production` for the owner, and a no-change plan skips it. Each step is the
 step `ci.yml`'s tenants jobs run, pinned equal by `scripts/test_tenants_preview_workflow.py`.
+
+### Drift check of the Pulumi stacks
+
+`pulumi-drift-check.yml` runs nightly (04:23 UTC) and on a manual run from `main`. It asks, for
+the mail, network, estate, dns and tenants stacks, what `pulumi preview --refresh` of the head of
+`main` would change, so a running system that differs from its code is noticed without anyone
+looking. The refresh reads each resource from the provider, so a change made by hand or by another
+tool shows up as a change. It applies nothing and has no apply environment; guardrail 1 is widened
+to this one scheduled read, on the default branch only.
+
+Each stack has a job of its own, a copy of that stack's plan job up to its preview: the same plan
+environment (`mail-plan`, `network-plan`, `estate-plan`, `dns-plan`, `tenants-plan`, each with no
+reviewer and deployments from `main` only), the same credentials and working directory, and no
+other. Its concurrency group is that of the stack's apply job, never cancelling, so a check does not
+run while an apply for the stack does. `scripts/test_pulumi_drift_check_workflow.py` pins all of
+this to `ci.yml`. The release-records stack is left out: its plan job sets configuration, can
+initialise the stack and holds the bucket administrator's key.
+
+The state is fingerprinted (a hash of a read-only export, never kept) before and after the
+previews, and a difference makes the stack unreadable, so a preview that wrote state would be
+seen. The verdict of a stack, by `scripts/pulumi_drift_verdict.py`:
+
+- `CLEAN`: the preview succeeded, the state did not change, the shared `plan-has-changes` action
+  says the plan changes nothing, and no step is a change.
+- `DRIFT`: a create, update, replace or delete is listed, or `plan-has-changes` says there is a
+  change (an output-only difference, or a plan shape it does not understand; its line in the job
+  summary says which).
+- `UNREADABLE`: the preview failed or is not a preview, the state could not be fingerprinted or
+  changed during the check, or the job ended before it gave a verdict. This is red, never clean.
+
+The `overview` job prints one table (stack, verdict, changes by operation) and is red unless every
+stack is `CLEAN`. A red scheduled run is the signal: the workflow files no issue and holds no write
+permission, as for the Ansible drift check. The tables hold operation names and counts only. The
+one other line a job summary can hold is the shared action's reason line, which names key names,
+operation names and resource type tokens; no resource name, address or value is printed.
+
+Reading a red run: open the stack's own job summary. A stack with a change merged and waiting for
+its apply approval is `DRIFT` until the apply lands, which is what the check says: the code and
+the running state differ. A `DRIFT` with no change listed by operation is an output or a plan shape
+the action does not understand. A check queued behind an apply in its concurrency group waits for
+it, and GitHub replaces a pending run in a group with a newer one, so a night's check can be
+cancelled by the next night's while an apply still holds the group.
