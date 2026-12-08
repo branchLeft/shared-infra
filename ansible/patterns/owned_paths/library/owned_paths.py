@@ -36,8 +36,15 @@ description:
     declared ones. A path whose sha256 still matches the manifest is removed. A changed path is
     moved to a quarantine directory and never deleted. In check mode it reports and changes
     nothing.
-  - V(state=record) writes the manifest as exactly the declared entries, with their sha256, as
-    the last step of a run. In check mode it does nothing.
+  - V(state=record) writes the manifest as the declared entries, with their sha256, as the last
+    step of a run, plus the retained entries below. In check mode it does nothing.
+  - A listed path that the sweep refuses to touch, and that still exists, is kept in the manifest
+    marked retained with its reason, so every later run tries it again and names it. It leaves the
+    manifest when it is removed or gone, or when a release declares it again. A path that is
+    the role's own root, or that another owner lists, is not retained.
+  - A path the manifest lists as declared but not yet delivered (a run died between the first
+    write and the record) is pending. The sweep never touches it and names it in
+    RV(undelivered).
   - A missing manifest is the first run only when the module has never written one for this
     owner, which the marker file C(OWNER.adopted) beside it says. A missing manifest with the
     marker present, a malformed, symlinked or wrong-owner manifest, and a format other than 1 stop
@@ -169,6 +176,18 @@ refused:
   returned: when state is plan or apply
   type: list
   elements: dict
+retained:
+  description:
+    - Refused paths that still exist, which stay in the manifest, each with the reason.
+    - With state record, the retained entries the manifest already held.
+  returned: always
+  type: list
+  elements: dict
+undelivered:
+  description: Listed paths the manifest recorded as declared but never as delivered, left alone.
+  returned: when state is plan or apply
+  type: list
+  elements: str
 quarantine_dir:
   description: Where this run's quarantined paths went.
   returned: when apply moved a path
@@ -181,7 +200,9 @@ Kind = Literal["file", "directory", "link", "unit"]
 KINDS: tuple[Kind, ...] = ("file", "directory", "link", "unit")
 Protect = Literal["secret", "state"]
 PROTECTS: tuple[Protect, ...] = ("secret", "state")
-Action = Literal["remove", "quarantine", "gone", "exempt", "refused"]
+Status = Literal["pending", "retained"]
+STATUSES: tuple[Status, ...] = ("pending", "retained")
+Action = Literal["remove", "quarantine", "gone", "exempt", "refused", "undelivered"]
 
 FORMAT = 1
 OWNER_NAME = re.compile(r"[a-z][a-z0-9_]{0,62}")
@@ -194,6 +215,26 @@ MAX_ROOTS = 16
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 CHUNK = 1024 * 1024
 QUARANTINE = "quarantine"
+# A quarantine name is the path with its slashes changed. Past this many bytes it is shortened,
+# leaving room under the filesystem's 255 for the number _free_name may add.
+QUARANTINE_NAME_MAX = 200
+QUARANTINE_DIGEST_CHARS = 16
+# A refused path that still exists stays in the manifest, marked retained, so that a later run
+# tries it again. These two reasons are the exceptions: a root is the role's own and is never
+# removed, and a path another owner lists is that owner's to remove.
+NOT_RETAINED = frozenset(("is_a_root", "claimed_by_another_owner"))
+RETAINED_REASONS = (
+    "outside_roots",
+    "name_not_allowed",
+    "link_in_path",
+    "not_a_regular_file",
+    "not_a_link",
+    "not_a_directory",
+    "not_empty",
+    "mount_point",
+    "unit_not_stopped",
+    "changed_during_run",
+)
 
 # A root that is exactly one of these, or lies inside one of the trees, is refused.
 FORBIDDEN_ROOTS = frozenset(
@@ -342,20 +383,29 @@ class Declared:
 
 @dataclasses.dataclass(frozen=True)
 class Entry:
-    """One path the manifest lists. A protected path carries no hash and no target."""
+    """One path the manifest lists. A protected path carries no hash and no target.
+
+    ``status`` is ``pending`` for a path a release declared and the module has not yet recorded as
+    delivered, and ``retained`` for a path no release declares that a sweep refused to remove while
+    it still exists; ``reason`` then says why. Every other entry has neither.
+    """
 
     path: str
     kind: Kind
     protect: Protect | None = None
     sha256: str | None = None
     target: str | None = None
+    status: Status | None = None
+    reason: str | None = None
 
     def as_json(self) -> dict[str, str]:
         """Return the entry as the manifest holds it; a key with no value is left out."""
         document = {"kind": self.kind, "path": self.path}
         for key, value in (
             ("protect", self.protect),
+            ("reason", self.reason),
             ("sha256", self.sha256),
+            ("status", self.status),
             ("target", self.target),
         ):
             if value is not None:
@@ -386,10 +436,19 @@ class Sweep:
 
     first_run: bool
     verdicts: tuple[Verdict, ...] = ()
+    kept: frozenset[str] = frozenset()
 
     def paths(self, action: Action) -> list[str]:
         """Return the paths with this action, in the order the sweep acted."""
         return [item.entry.path for item in self.verdicts if item.action == action]
+
+    def retained(self) -> list[dict[str, str]]:
+        """Return each refused path that stays in the manifest, with its reason."""
+        return [
+            {"path": item.entry.path, "reason": item.reason}
+            for item in self.verdicts
+            if item.entry.path in self.kept
+        ]
 
     def units_to_stop(self) -> list[str]:
         """Return the names of the non-template units to be removed or quarantined."""
@@ -684,10 +743,11 @@ def _entry_from(raw: Mapping[str, object], path: Path) -> Entry:
         ManifestMalformedError: when a key is unknown, a value has the wrong type or form, or a
             protected path carries a hash or a target.
     """
-    unknown = set(raw) - {"kind", "path", "protect", "sha256", "target"}
+    keys = ("kind", "path", "protect", "reason", "sha256", "status", "target")
+    unknown = set(raw) - set(keys)
     if unknown:
         raise ManifestMalformedError(path, f"an entry has the unknown key {sorted(unknown)[0]!r}")
-    text = {key: raw.get(key) for key in ("kind", "path", "protect", "sha256", "target")}
+    text = {key: raw.get(key) for key in keys}
     entry_path, kind, protect = text["path"], text["kind"], text["protect"]
     if not isinstance(entry_path, str) or not is_clean(entry_path):
         raise ManifestMalformedError(path, "an entry has a path that is not absolute and normal")
@@ -704,13 +764,54 @@ def _entry_from(raw: Mapping[str, object], path: Path) -> Entry:
         raise ManifestMalformedError(
             path, f"{entry_path} is protected and carries a hash or target"
         )
+    status, reason = text["status"], text["reason"]
+    _check_marks(entry_path, status, reason, (protect, digest, target), path)
     return Entry(
         path=entry_path,
         kind=kind_of(kind, entry_path),
         protect=protect_of(protect if isinstance(protect, str) else None, entry_path),
         sha256=digest if isinstance(digest, str) else None,
         target=target if isinstance(target, str) else None,
+        status=_status_of(status),
+        reason=reason if isinstance(reason, str) else None,
     )
+
+
+def _status_of(value: object) -> Status | None:
+    """Return ``value`` as a status; it was checked by ``_check_marks``."""
+    for status in STATUSES:
+        if status == value:
+            return status
+    return None
+
+
+def _check_marks(
+    entry_path: str,
+    status: object,
+    reason: object,
+    others: tuple[object, object, object],
+    path: Path,
+) -> None:
+    """Refuse an entry whose status and reason do not fit each other and its other keys.
+
+    A pending entry carries no hash or target and no reason. A retained entry carries one of the
+    reasons a refused path is retained for. A protected entry carries neither.
+
+    Raises:
+        ManifestMalformedError: when they do not fit.
+    """
+    protect, digest, target = others
+    if status is not None and status not in STATUSES:
+        raise ManifestMalformedError(path, f"{entry_path} has an unknown status")
+    if status == "retained":
+        if reason not in RETAINED_REASONS:
+            raise ManifestMalformedError(path, f"{entry_path} is retained for an unknown reason")
+    elif reason is not None:
+        raise ManifestMalformedError(path, f"{entry_path} has a reason but is not retained")
+    if status is not None and protect is not None:
+        raise ManifestMalformedError(path, f"{entry_path} is protected and has a status")
+    if status == "pending" and (digest is not None or target is not None):
+        raise ManifestMalformedError(path, f"{entry_path} is pending and carries a hash or target")
 
 
 def decode(owner: str, raw: bytes, path: Path) -> Manifest:
@@ -724,8 +825,10 @@ def decode(owner: str, raw: bytes, path: Path) -> Manifest:
         document = _object(json.loads(raw.decode("utf-8")), path, "the document")
     except (UnicodeDecodeError, ValueError) as error:
         raise ManifestMalformedError(path, "it is not JSON") from error
-    if document.get("format") != FORMAT:
-        raise ManifestFormatError(path, document.get("format"))
+    found = document.get("format")
+    # Python reads true as 1 and 1.0 as 1, so the type is checked as well as the value.
+    if type(found) is not int or found != FORMAT:
+        raise ManifestFormatError(path, found)
     if set(document) != {"format", "owner", "entries"} or document.get("owner") != owner:
         raise ManifestMalformedError(
             path, "its keys are not format, owner and entries, or the owner differs"
@@ -896,22 +999,52 @@ def write_manifest(settings: Settings, owner: str, entries: Sequence[Entry]) -> 
         write_atomically(settings.manifest_dir, marker.name, b"", settings)
 
 
-def intent_entries(old: Manifest | None, declared: Sequence[Declared]) -> tuple[Entry, ...]:
+def after_sweep(verdict: Verdict, kept: frozenset[str]) -> Entry:
+    """Return the entry as the intent manifest holds it once the sweep has judged it.
+
+    A refused path that still exists is marked retained with its reason. Any other path the
+    sweep judged loses an earlier retained mark: it was removed, quarantined or is gone, so the
+    record drops it.
+    """
+    entry = verdict.entry
+    if entry.path in kept:
+        return dataclasses.replace(entry, status="retained", reason=verdict.reason)
+    if entry.status == "retained":
+        return dataclasses.replace(entry, status=None, reason=None)
+    return entry
+
+
+def intent_entries(
+    old: Manifest | None, declared: Sequence[Declared], result: Sweep
+) -> tuple[Entry, ...]:
     """Return the old entries plus the declared ones, written before the release delivers.
 
     A crash while the release delivers then leaves the manifest listing everything that may have
     been placed. A declared path keeps its recorded hash while its kind and mark are unchanged.
+    A declared path the manifest did not list as delivered is written as pending: no hash, and a
+    later sweep never touches it, because the module cannot tell that it put what is there.
     """
-    by_path = {item.path: item for item in (old.entries if old else ())}
+    judged = {verdict.entry.path: verdict for verdict in result.verdicts}
+    by_path = {
+        item.path: after_sweep(judged[item.path], result.kept) if item.path in judged else item
+        for item in (old.entries if old else ())
+    }
     for item in declared:
         before = by_path.get(item.path)
-        keep = before is not None and before.kind == item.kind and item.protect is None
+        delivered = (
+            before is not None
+            and before.kind == item.kind
+            and before.protect is None
+            and before.status != "pending"
+        )
+        keep = delivered and item.protect is None
         by_path[item.path] = Entry(
             path=item.path,
             kind=item.kind,
             protect=item.protect,
             sha256=before.sha256 if before is not None and keep else None,
             target=before.target if before is not None and keep else None,
+            status="pending" if item.protect is None and not delivered else None,
         )
     return tuple(sorted(by_path.values(), key=lambda item: item.path))
 
@@ -974,6 +1107,39 @@ def open_parent(root: str, parts: Sequence[str]) -> int:
     return descriptor
 
 
+def is_absent(path: str) -> bool:
+    """Return whether ``path`` is certainly not there, walking from ``/`` and following no link.
+
+    A path that exists, or that cannot be told apart from one that does (a link on the way, an
+    error), is not absent. A part that is not a directory cannot hold the rest, so the rest is.
+    """
+    parts = PurePosixPath(path).parts[1:]
+    descriptor = os.open("/", OPEN_DIRECTORY)
+    try:
+        for index, part in enumerate(parts):
+            try:
+                info = os.stat(part, dir_fd=descriptor, follow_symlinks=False)
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+            if index == len(parts) - 1 or stat.S_ISLNK(info.st_mode):
+                return False
+            if not stat.S_ISDIR(info.st_mode):
+                return True
+            try:
+                child = os.open(part, OPEN_DIRECTORY, dir_fd=descriptor)
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+            os.close(descriptor)
+            descriptor = child
+        return False
+    finally:
+        os.close(descriptor)
+
+
 def same_device(parent: os.stat_result, child: os.stat_result) -> bool:
     """Return whether a directory is on its parent's filesystem, so is not a mount point."""
     return parent.st_dev == child.st_dev
@@ -1028,6 +1194,21 @@ def _quarantine_directory(run: Run) -> Path:
     return run.quarantine_path
 
 
+def quarantine_name(path: str) -> str:
+    """Return the name a path is kept under in quarantine: its slashes changed to two underscores.
+
+    A name longer than ``QUARANTINE_NAME_MAX`` bytes would fail every run at that path, since the
+    filesystem allows 255. It is cut and ends with a digest of the whole path, so the same path
+    always gets the same name and two long paths with one start do not share one.
+    """
+    raw = os.fsencode(path.lstrip("/").replace("/", "__"))
+    if len(raw) <= QUARANTINE_NAME_MAX:
+        return os.fsdecode(raw)
+    digest = hashlib.sha256(raw).hexdigest()[:QUARANTINE_DIGEST_CHARS]
+    head = raw[: QUARANTINE_NAME_MAX - QUARANTINE_DIGEST_CHARS - 1]
+    return os.fsdecode(head + b"~" + digest.encode("ascii"))
+
+
 def _free_name(directory: int, wanted: str) -> str:
     """Return a name in the quarantine directory that is not taken."""
     candidate, number = wanted, 0
@@ -1067,7 +1248,7 @@ def _quarantine(run: Run, entry: Entry, parent: int, name: str, info: os.stat_re
     destination = _quarantine_directory(run)
     directory = os.open(destination, OPEN_DIRECTORY)
     try:
-        target = _free_name(directory, entry.path.lstrip("/").replace("/", "__"))
+        target = _free_name(directory, quarantine_name(entry.path))
         try:
             os.rename(name, target, src_dir_fd=parent, dst_dir_fd=directory)
         except OSError as error:
@@ -1138,6 +1319,8 @@ def judge_entry(entry: Entry, roots: Sequence[Root], run: Run) -> Verdict:
     """Return the verdict on one listed path the release no longer declares."""
     if entry.protect is not None:
         return Verdict(entry, "exempt", entry.protect)
+    if entry.status == "pending":
+        return Verdict(entry, "undelivered")
     root = root_for(entry.path, roots)
     if isinstance(root, str):
         return Verdict(entry, "refused", root)
@@ -1161,7 +1344,15 @@ def sweep(
     kept = {item.path for item in declared}
     stale = [entry for entry in manifest.entries if entry.path not in kept]
     stale.sort(key=lambda entry: (-depth(entry.path), entry.path))
-    return Sweep(first_run=False, verdicts=tuple(judge_entry(item, roots, run) for item in stale))
+    verdicts = tuple(judge_entry(item, roots, run) for item in stale)
+    retained = frozenset(
+        item.entry.path
+        for item in verdicts
+        if item.action == "refused"
+        and item.reason not in NOT_RETAINED
+        and not is_absent(item.entry.path)
+    )
+    return Sweep(first_run=False, verdicts=verdicts, kept=retained)
 
 
 def observe(item: Declared, roots: Sequence[Root]) -> Entry:
@@ -1214,6 +1405,8 @@ def report(result: Sweep) -> dict[str, object]:
         "reload_needed": result.reload_needed(),
         "gone": result.paths("gone"),
         "exempt": result.paths("exempt"),
+        "undelivered": result.paths("undelivered"),
+        "retained": result.retained(),
         "refused": [
             {"path": item.entry.path, "reason": item.reason}
             for item in result.verdicts
@@ -1251,7 +1444,7 @@ def apply_step(
     manifest = read_manifest(settings, owner)
     run = make_run(settings, owner, act=not check_mode, stopped=stopped)
     result = sweep(manifest, declared, roots, run)
-    wanted = intent_entries(manifest, declared)
+    wanted = intent_entries(manifest, declared, result)
     would_write = manifest is None or wanted != manifest.entries
     if would_write and not check_mode:
         write_manifest(settings, owner, wanted)
@@ -1270,21 +1463,29 @@ def record_step(
     *,
     check_mode: bool,
 ) -> dict[str, object]:
-    """Write the manifest as exactly the declared entries, with the hashes the host holds now.
+    """Write the manifest as the declared entries, with the hashes the host holds now.
 
+    The retained entries no release declares stay, until they are gone or declared again.
     Check mode does nothing: no action ran.
     """
-    read_manifest(settings, owner)
+    manifest = read_manifest(settings, owner)
+    named = {item.path for item in declared}
+    keep = tuple(
+        entry
+        for entry in (manifest.entries if manifest else ())
+        if entry.status == "retained" and entry.path not in named
+    )
+    retained = [{"path": entry.path, "reason": entry.reason or ""} for entry in keep]
     if check_mode:
-        return {"changed": False}
-    entries = tuple(observe(item, roots) for item in declared)
+        return {"changed": False, "retained": retained}
+    entries = (*(observe(item, roots) for item in declared), *keep)
     path = manifest_path(settings, owner)
     wanted = encode(owner, entries)
     current = _read_trusted(path, settings) if os.path.lexists(path) else None
     if current == wanted and os.path.lexists(marker_path(settings, owner)):
-        return {"changed": False}
+        return {"changed": False, "retained": retained}
     write_manifest(settings, owner, entries)
-    return {"changed": current != wanted}
+    return {"changed": current != wanted, "retained": retained}
 
 
 def diff_of(answer: Mapping[str, object]) -> dict[str, str]:
@@ -1319,10 +1520,15 @@ def main() -> None:
             answer["changed"] = False
     except (OwnedPathsError, ParamTypeError, OSError) as error:
         module.fail_json(msg=str(error))
-    refused = answer.get("refused")
-    if isinstance(refused, list):
-        for item in refused:
-            module.warn(f"owned_paths refused {item}")
+    for key, wording in (
+        ("refused", "refused"),
+        ("retained", "keeps in the manifest"),
+        ("undelivered", "found no record of delivering"),
+    ):
+        listed = answer.get(key)
+        if isinstance(listed, list):
+            for item in listed:
+                module.warn(f"owned_paths {wording} {item}")
     if module._diff and answer.get("changed"):  # noqa: SLF001 - Ansible's own flag for diff mode
         answer["diff"] = diff_of(answer)
     module.exit_json(**answer)
