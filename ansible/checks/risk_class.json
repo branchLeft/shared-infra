@@ -1,5 +1,5 @@
 {
-  "schema": 3,
+  "schema": 4,
   "lock_out_roles": [
     "breakglass_mint_host",
     "ci_jump",
@@ -11,6 +11,12 @@
     "tunnel_account"
   ],
   "data_roles": ["control_plane_db", "db1_grants", "backup_restore", "backup_worker"],
+  "container_unexercisable_roles": [
+    "edge_firewall",
+    "status_page",
+    "sweego_receiver",
+    "tenant_compose"
+  ],
   "content_role_dirs": ["templates", "files", "defaults", "vars"],
   "proof_role_dirs": ["tasks", "handlers", "meta", "library"],
   "installed_tools": [
@@ -21,24 +27,16 @@
   ],
   "unprovable_prefixes": [
     {
-      "prefix": "ansible/playbooks/",
-      "rule": "playbooks"
-    },
-    {
-      "prefix": "ansible/inventories/",
-      "rule": "host inventory structure"
-    },
-    {
-      "prefix": "ansible/patterns/",
-      "rule": "patterns, which apply roles to hosts"
-    },
-    {
-      "prefix": "ansible/owner_vars/",
-      "rule": "host owner values"
-    },
-    {
       "prefix": "ansible/trust/",
       "rule": "signers and trust"
+    },
+    {
+      "prefix": "ansible/playbooks/includes/require_signers.yml",
+      "rule": "the signer include"
+    },
+    {
+      "prefix": "ansible/roles/pull_trigger/files/pull_trigger.py",
+      "rule": "the trigger program"
     },
     {
       "prefix": "ansible/checks/risk_class",
@@ -47,6 +45,24 @@
     {
       "prefix": ".github/",
       "rule": "the delivery and release workflows"
+    }
+  ],
+  "proof_prefixes": [
+    {
+      "prefix": "ansible/playbooks/",
+      "rule": "playbook"
+    },
+    {
+      "prefix": "ansible/inventories/",
+      "rule": "host inventory"
+    },
+    {
+      "prefix": "ansible/patterns/",
+      "rule": "pattern"
+    },
+    {
+      "prefix": "ansible/owner_vars/",
+      "rule": "host owner values"
     }
   ],
   "not_host_reaching": {
