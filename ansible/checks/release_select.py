@@ -15,6 +15,7 @@ import re
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 import ci_select
@@ -62,6 +63,10 @@ CLIMB_TEMPLATED = re.compile(r"\{\{\s*(?:role_path|playbook_dir)\s*\}\}(?:/\.\.)
 # What git for-each-ref prints for a tag: the object and, for an annotated tag, what it peels to.
 GIT_FORMAT = "%(objectname) %(objecttype) %(*objectname) %(*objecttype) %(refname)"
 TAG_REF = "refs/tags/"
+# The one form of a host release tag, matched whole (``fullmatch``), never by a ``<host>/`` prefix:
+# a ruleset pattern ``*/*`` does not cover a deeper name such as ``edge1/x/y``, so a reader that
+# listed every ref under ``<host>/`` would read a forged one. ASCII, so ``\d`` is 0 to 9 only.
+HOST_TAG = re.compile(r"[a-z0-9]+/\d{4}\.\d{2}\.\d{2}\.\d+", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -575,6 +580,24 @@ def _playbook_host(relative: str, hosts: frozenset[str]) -> str | None:
     return None
 
 
+def host_tag_parts(name: str) -> tuple[str, date, int] | None:
+    """Return the host, the day and the number of a host release tag, or None for any other name.
+
+    The form is HOST_TAG, held whole. On top of it the day must exist and the number must be
+    written from 1 with no leading zero, so one release has one name. This is the one reading of
+    a host tag: the readers here and the program that cuts tags both use it.
+    """
+    if HOST_TAG.fullmatch(name) is None:
+        return None
+    host, _, version = name.partition("/")
+    year, month, day, number = version.split(".")
+    try:
+        parts = (host, date(int(year), int(month), int(day)), int(number))
+    except ValueError:
+        return None
+    return parts if number == str(parts[2]) and parts[2] >= 1 else None
+
+
 def warn(message: str) -> None:
     """Print a warning to standard error; it does not change the answer."""
     print(f"release_select: warning: {message}", file=sys.stderr)
@@ -638,7 +661,9 @@ def history_of(root: Path, tip: str) -> list[str]:
 
 
 def tag_commits(root: Path, host: str) -> dict[str, str]:
-    """Return each tag ``<host>/*`` with the commit it names; a tag of no commit is left out.
+    """Return each tag ``<host>/YYYY.MM.DD.N`` with its commit; any other name is left out.
+
+    A tag of no commit is left out too. Both are warned about.
 
     Raises:
         SelectionError: git cannot list the tags, or a tag name is not UTF-8.
@@ -656,12 +681,15 @@ def tag_commits(root: Path, host: str) -> dict[str, str]:
     found: dict[str, str] = {}
     for line in lines:
         direct, direct_type, peeled, peeled_type, ref = line.split(" ", 4)
-        if direct_type == "commit":
-            found[ref.removeprefix(TAG_REF)] = direct
+        name = ref.removeprefix(TAG_REF)
+        if not name.startswith(f"{host}/") or host_tag_parts(name) is None:
+            warn(f"ignoring tag {name}: it is not of the form {host}/YYYY.MM.DD.N")
+        elif direct_type == "commit":
+            found[name] = direct
         elif peeled_type == "commit":
-            found[ref.removeprefix(TAG_REF)] = peeled
+            found[name] = peeled
         else:
-            warn(f"ignoring tag {ref.removeprefix(TAG_REF)}: it does not name a commit")
+            warn(f"ignoring tag {name}: it does not name a commit")
     return found
 
 
