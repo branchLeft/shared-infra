@@ -14,13 +14,13 @@ import unittest
 from pathlib import Path
 
 from ruamel.yaml import YAML
-from shard_results import ADVISORY_PREFIX, BLOCKING_PREFIX
+from shard_results import BLOCKING_PREFIX
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 # The jobs that restore the tool environment and so carry the same install steps.
-TOOL_JOBS = ("quick-lint", "lint", "shard", "shard-advisory")
+TOOL_JOBS = ("quick-lint", "lint", "shard")
 
 # The steps that build or restore the tool environment. The quick gate copies these from the
 # full lint, so a test holds the copy equal to the original and the two cannot drift.
@@ -283,7 +283,6 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
                 "quick-lint",
                 "lint",
                 "shard",
-                "shard-advisory",
                 "roles",
                 "report",
                 "daily-summary",
@@ -387,51 +386,37 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
         self.assertGreater(limit, 10, "the ruling rerun-si771 needs headroom over a ten-minute leg")
         self.assertLessEqual(limit, 15, "the ruling rerun-si771 forbids raising the limit above 15")
 
-    def test_each_shard_job_runs_only_when_discover_chose_some_of_its_kind(self) -> None:
-        for name, output in (("shard", "blocking"), ("shard-advisory", "advisory")):
-            condition = str(get(self.job(name), "if"))
-            with self.subTest(job=name):
-                self.assertIn(f"needs.discover.outputs.{output} == 'true'", condition)
-                self.assertIn("needs.discover.outputs.ansible == 'true'", condition)
-                self.assertEqual(
-                    f"${{{{ fromJSON(needs.discover.outputs.{output}_matrix) }}}}",
-                    get(self.job(name), "strategy", "matrix"),
-                )
+    def test_the_shard_job_runs_only_when_discover_chose_some_shards(self) -> None:
+        condition = str(get(self.job("shard"), "if"))
+        self.assertIn("needs.discover.outputs.blocking == 'true'", condition)
+        self.assertIn("needs.discover.outputs.ansible == 'true'", condition)
+        self.assertEqual(
+            "${{ fromJSON(needs.discover.outputs.blocking_matrix) }}",
+            get(self.job("shard"), "strategy", "matrix"),
+        )
 
     def test_discover_publishes_the_choice(self) -> None:
         outputs = keys(get(self.job("discover"), "outputs"))
-        self.assertLessEqual(
-            {"ansible", "matrix", "shards", "blocking", "blocking_matrix"}
-            | {"advisory", "advisory_matrix"},
-            outputs,
+        self.assertEqual(
+            {"ansible", "matrix", "shards", "blocking", "blocking_matrix"}, set(outputs)
         )
 
     def test_the_entry_that_stands_for_no_shard_is_refused(self) -> None:
-        for name in ("shard", "shard-advisory"):
-            refusal = get(self.job(name), "steps", 0)
-            with self.subTest(job=name):
-                self.assertIn("matrix.kind != 'role'", str(get(refusal, "if")))
-                self.assertIn("exit 1", str(get(refusal, "run")))
+        refusal = get(self.job("shard"), "steps", 0)
+        self.assertIn("matrix.kind != 'role'", str(get(refusal, "if")))
+        self.assertIn("exit 1", str(get(refusal, "run")))
 
-    def test_the_advisory_job_runs_the_same_steps_as_the_blocking_job(self) -> None:
-        # The copy is held equal step for step, so a fix to one cannot miss the other.
-        shard, advisory = self.job("shard"), self.job("shard-advisory")
-        self.assertEqual(get(shard, "steps"), get(advisory, "steps"))
-        for key in ("runs-on", "timeout-minutes", "needs"):
-            self.assertEqual(get(shard, key), get(advisory, key), key)
-        self.assertEqual(False, get(advisory, "strategy", "fail-fast"))
-        self.assertIsNone(get(advisory, "continue-on-error"))
-        self.assertIsNone(get(shard, "continue-on-error"))
+    def test_no_container_job_may_fail_without_failing_the_gate(self) -> None:
+        # There is one kind of container job, and it is not allowed to continue on error.
+        self.assertEqual(False, get(self.job("shard"), "strategy", "fail-fast"))
+        self.assertIsNone(get(self.job("shard"), "continue-on-error"))
 
     def test_the_shard_jobs_are_named_the_way_the_readers_of_the_results_expect(self) -> None:
         # shard_results.py reads the shard id from the job name; a rename here silently
         # empties the report, the daily issue and the pass counter.
         self.assertEqual(f"{BLOCKING_PREFIX}${{{{ matrix.name }}}}", get(self.job("shard"), "name"))
-        self.assertEqual(
-            f"{ADVISORY_PREFIX}${{{{ matrix.name }}}}", get(self.job("shard-advisory"), "name")
-        )
 
-    def test_the_gate_needs_every_job_but_the_advisory_shards_and_the_reports(self) -> None:
+    def test_the_gate_needs_every_job_but_the_reports(self) -> None:
         gate = self.job("roles")
         self.assertEqual({"discover", "quick-lint", "lint", "shard"}, needs(gate))
         self.assertEqual("always()", str(get(gate, "if")).strip())
@@ -486,9 +471,7 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
             for name, job in (jobs.items() if isinstance(jobs, dict) else [])
             if "run_harness.py" in script(job)
         ]
-        self.assertEqual(
-            ["shard", "shard-advisory"], shard_jobs, "a control: the harness runs in two jobs"
-        )
+        self.assertEqual(["shard"], shard_jobs, "a control: the harness runs in one job")
         for name in shard_jobs:
             condition = str(get(self.job(name), "if"))
             with self.subTest(job=name):
@@ -705,7 +688,7 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
     def test_the_report_job_only_reads_and_never_fails_the_run_for_a_red_shard(self) -> None:
         report = self.job("report")
         self.assertEqual({"contents": "read", "actions": "read"}, get(report, "permissions"))
-        self.assertEqual({"discover", "shard", "shard-advisory"}, needs(report))
+        self.assertEqual({"discover", "shard"}, needs(report))
         self.assertIn("github.event_name != 'merge_group'", str(get(report, "if")))
         self.assertIn("always()", str(get(report, "if")))
         self.assertIn(

@@ -48,15 +48,7 @@ Standard library only, because the discover job installs nothing.
         ListError: The output has no ``matrix=`` line.
 ```
 
-## Block 5 (in `main`)
-
-```text
-    The workflow still reads the ``advisory`` outputs, and still passes --summary-file, until
-    its advisory job is removed; they are printed empty and accepted unused. They go with that
-    job.
-```
-
-## Block 6 (source lines 105-110)
+## Block 5 (source lines 105-110)
 
 ```text
     Return the listed shards a selected role or pattern leaves out of the selection.
