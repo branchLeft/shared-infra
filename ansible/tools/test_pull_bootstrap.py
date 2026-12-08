@@ -632,6 +632,14 @@ class ConfigRefusalTest(unittest.TestCase):
         self.assertNotEqual(tasks, ConfigTexts.tasks)
         self.refuses("is not the expression this tool reads", tasks=tasks)
 
+    def test_a_role_default_that_turns_returns_on_is_refused_not_rendered(self) -> None:
+        defaults = ConfigTexts.defaults.replace(
+            "pull_trigger_return_enabled: false", "pull_trigger_return_enabled: true"
+        )
+        self.assertNotEqual(defaults, ConfigTexts.defaults)
+        self.refuses("is not false", defaults=defaults)
+        self.assertNotIn("return_enabled", json.loads(render()))
+
     def test_a_bundle_list_that_is_not_a_list_of_names_is_refused(self) -> None:
         variables = ConfigTexts.variables.replace("  - demo1\n", "  - 1\n")
         self.assertNotEqual(variables, ConfigTexts.variables)

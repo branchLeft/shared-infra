@@ -1269,7 +1269,7 @@
             replace: '\1if False:'
 
     - name: Without that block the commit a return left is applied again, and fails as it did
-      ansible.builtin.include_tasks: request.yml
+      ansible.builtin.include_tasks: tasks/request.yml
       vars:
         request_name: an apply of the commit a return left, with the block cut out
         request_text: '{{ pull_trigger_commits.broken }}'
