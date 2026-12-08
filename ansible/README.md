@@ -215,23 +215,19 @@ checks enumerate the checkout); when none did, the other jobs are skipped and th
 
 What runs, by event:
 
-| Event          | Lint | Shards                                                                                                                                                                                                                                                                              |
-| -------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| pull request   | yes  | the roles and patterns it changed, those that name them, and those that read a changed file outside `ansible/`; every shard if a file that `EVERY_SHARD` in `ci_select.py` names changed: the harness, the lock, the lint config, the workflow and the checks files the shards read |
-| merge queue    | yes  | none: the pull request ran them on its own head, so the queue runs the lint and the unit tests only                                                                                                                                                                                 |
-| push to `main` | yes  | none: the delivery workflow runs the harness before it applies anything, over the roles `delivery_select.py` names (every role unless the diff since the last tested delivery says fewer)                                                                                           |
-| schedule       | yes  | every shard, each blocking for the run's own result, once a day and on a manual run; a red scheduled run opens one issue                                                                                                                                                            |
+| Event          | Lint | Shards                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pull request   | yes  | the roles and patterns it changed, those that name them, and those that read a changed file outside `ansible/`, and no others: a file that `EVERY_SHARD` in `ci_select.py` names (the harness, the lock, the lint config, the workflow and the checks files the shards read) runs the lint and the unit tests and no shard on a pull request, and the schedule covers it; a file under `ansible/` that nothing names runs every shard |
+| merge queue    | yes  | none: the pull request ran them on its own head, so the queue runs the lint and the unit tests only                                                                                                                                                                                                                                                                                                                                   |
+| push to `main` | yes  | none: the delivery workflow runs the harness before it applies anything, over the roles `delivery_select.py` names (every role unless the diff since the last tested delivery says fewer)                                                                                                                                                                                                                                             |
+| schedule       | yes  | every shard, each blocking for the run's own result, once a day and on a manual run; a red scheduled run opens one issue                                                                                                                                                                                                                                                                                                              |
 
-Every container test (shard) the table names runs on every pull request, except that when
-a pull request changed a file that makes every shard run, only the blocking shards and the
-shards its own role or pattern files select run, and the step summary names the advisory
-shards left to the daily run. Each shard is either blocking or advisory. The one list of blocking shards is
-`ansible/checks/blocking_shards.json`; every shard not on it is advisory. A blocking shard
-fails the required check. An advisory shard runs, shows red on its own check line when it
-fails, and the required check neither waits for it nor reads it. The `report` job writes the
-counts and one table of every red shard to the run's step summary, and the approver records
-each red advisory shard on the pull request. Rules for moving a shard on or off the list are
-in `ansible/checks/blocking_shards.md`.
+Every container test (shard) a pull request runs is blocking: it fails the required check
+when it fails. There is no advisory kind. A pull request runs only the shards its own files
+select, so a fault in a role it did not touch is found by the daily run, which runs every shard
+on `main`. `ansible/checks/blocking_shards.json` is the register of the lock-out shards, and
+`ansible/checks/blocking_shards.md` says what it guards. The `report` job writes the counts and
+one table of every red shard to the run's step summary.
 
 The workflow has these kinds of job:
 
