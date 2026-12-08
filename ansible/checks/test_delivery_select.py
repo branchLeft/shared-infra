@@ -430,6 +430,7 @@ class SelectDeliveryTest(unittest.TestCase):
             return history if history is not None else [before, OLDER]
 
         with (
+            mock.patch.object(delivery_select, "DELIVERY_RUNS_SHARDS", True),
             mock.patch.object(delivery_select, "changed_since", fake_diff),
             mock.patch.object(delivery_select, "history_of", fake_history),
         ):
@@ -519,10 +520,13 @@ class SelectDeliveryTest(unittest.TestCase):
         self.assert_full(selection)
 
     def test_a_missing_or_null_previous_tip_runs_every_shard(self) -> None:
-        for before in ("", "0" * 40, "main", "Z" * 40):
-            with self.subTest(before=before):
-                selection = delivery_select.select_delivery(ROOT, before, SHA, FakeGitHub({}, {}))
-                self.assert_full(selection)
+        with mock.patch.object(delivery_select, "DELIVERY_RUNS_SHARDS", True):
+            for before in ("", "0" * 40, "main", "Z" * 40):
+                with self.subTest(before=before):
+                    selection = delivery_select.select_delivery(
+                        ROOT, before, SHA, FakeGitHub({}, {})
+                    )
+                    self.assert_full(selection)
 
     def test_a_shard_list_that_cannot_be_made_runs_every_shard(self) -> None:
         def broken(_root: Path) -> list[dict[str, str]]:
@@ -548,7 +552,10 @@ class SelectDeliveryTest(unittest.TestCase):
             ["--before", BEFORE],
             ["--before", "x", "--sha", "y", "--root", "/nowhere"],
         ):
-            with self.subTest(argv=argv):
+            with (
+                self.subTest(argv=argv),
+                mock.patch.object(delivery_select, "DELIVERY_RUNS_SHARDS", True),
+            ):
                 out = io.StringIO()
                 with redirect_stdout(out), redirect_stderr(io.StringIO()):
                     code = delivery_select.main(argv)
@@ -753,6 +760,35 @@ class GitTest(unittest.TestCase):
             delivery_select.changed_since(self.root, "e" * 40, self.shas[2])
 
 
+class NoShardTest(unittest.TestCase):
+    """A delivery on main runs no shard, whatever the push changed.
+
+    The sabotage: with DELIVERY_RUNS_SHARDS set back to True, a role change reads the git diff and
+    selects that role, and these tests go red.
+    """
+
+    def test_the_switch_is_off(self) -> None:
+        self.assertFalse(delivery_select.DELIVERY_RUNS_SHARDS)
+
+    def test_a_role_merge_after_a_tested_delivery_runs_no_shard(self) -> None:
+        role_file = f"{real_shards()[0]['path']}/tasks/main.yml"
+        reads: list[str] = []
+
+        def fake_diff(_root: Path, _base: str, _sha: str) -> list[str]:
+            reads.append(role_file)
+            return [role_file]
+
+        github = FakeGitHub({BEFORE: [run_entry(1, BEFORE)]}, {1: green_run()})
+        with (
+            mock.patch.object(delivery_select, "changed_since", fake_diff),
+            mock.patch.object(delivery_select, "history_of", lambda _r, _b: [BEFORE, OLDER]),
+        ):
+            selection = delivery_select.select_delivery(ROOT, BEFORE, SHA, github)
+        self.assertFalse(selection.run_shards)
+        self.assertEqual(delivery_select.FULL_DIRECTORIES, selection.directories)
+        self.assertEqual([], reads, "the delivery must not read the diff at all")
+
+
 class ProgramTest(unittest.TestCase):
     """The committed program, run as the workflow runs it (delivery_prepare.py wraps it)."""
 
@@ -785,7 +821,7 @@ class ProgramTest(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual({"shards": "true", "directories": FULL}, outputs_of(done.stdout))
+        self.assertEqual({"shards": "false", "directories": FULL}, outputs_of(done.stdout))
 
 
 if __name__ == "__main__":

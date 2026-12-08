@@ -59,23 +59,47 @@ services:
     declared_by: owner
     route: ansible-delivery.yml:ansible-hosts
 
-  # ---- Not declared live ----
   - id: dns
     purpose: The branchleft.co.uk zone as code for Hetzner DNS; it has no host of its own.
     hosts: []
     data: [public]
-    live: false
+    live: true
+    live_since: 2026-12-08
+    declared_by: owner
     route: ci.yml:production-dns
-
-  - id: monitoring
-    purpose: Prometheus, Alertmanager, Grafana, Karma and the blackbox probes, with the tenant scrape tunnel.
-    hosts: [edge1]
-    data: [credentials, operational]
-    live: false
-    route: ansible-delivery.yml:ansible-hosts
 
   - id: pager
     purpose: The owner's ntfy pager, the channel monitoring alerts reach the owner by.
+    hosts: [edge1]
+    data: [credentials, operational]
+    live: true
+    live_since: 2026-12-08
+    declared_by: owner
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: blog
+    purpose: The tenant-zero Ghost blog on app1, with the host's tenant deploy and promotion tooling.
+    hosts: [app1]
+    data: [public, personal-identifiers, credentials, operational]
+    live: true
+    live_since: 2026-12-08
+    declared_by: owner
+    route: ansible-delivery.yml:ansible-hosts
+
+  - id: shared-database
+    purpose: The MySQL host for the Ghost tenants served from app1.
+    hosts: [db1]
+    data: [personal-content, personal-identifiers, credentials, operational]
+    live: true
+    live_since: 2026-12-08
+    declared_by: owner
+    route: ansible-delivery.yml:ansible-hosts
+    content_paths:
+      - /var/lib/docker/volumes/db_mysql-data
+
+  # ---- Not declared live ----
+  - id: monitoring
+    purpose: Prometheus, Alertmanager, Grafana, Karma and the blackbox probes, with the tenant scrape tunnel.
     hosts: [edge1]
     data: [credentials, operational]
     live: false
@@ -88,6 +112,7 @@ services:
     live: false
     route: ansible-delivery.yml:ansible-hosts
 
+  # Deployed and functioning; becomes live when the PublicPress platform goes live.
   - id: control-plane
     purpose: The platform's control plane (sign-in service, tenant portal, owner console, provisioning API, ring and provisioning controllers).
     hosts: [ops1]
@@ -95,6 +120,7 @@ services:
     live: false
     route: ansible-delivery.yml:ansible-hosts
 
+  # Deployed and functioning; becomes live when the PublicPress platform goes live.
   - id: status-page
     purpose: The public status page (Gatus), probing every hostname the edge serves.
     hosts: [ops1]
@@ -102,6 +128,7 @@ services:
     live: false
     route: ansible-delivery.yml:ansible-hosts
 
+  # Deployed and functioning; becomes live when the PublicPress platform goes live.
   - id: backups
     purpose: Nightly dumps, the tenant backup worker, and the state copy and restore drill.
     hosts: [ops1, db1]
@@ -131,22 +158,6 @@ services:
     data: [operational]
     live: false
     route: ansible-delivery.yml:ansible-hosts
-
-  - id: blog
-    purpose: The tenant-zero Ghost blog on app1, with the host's tenant deploy and promotion tooling.
-    hosts: [app1]
-    data: [public, personal-identifiers, credentials, operational]
-    live: false
-    route: ansible-delivery.yml:ansible-hosts
-
-  - id: shared-database
-    purpose: The MySQL host for the Ghost tenants served from app1.
-    hosts: [db1]
-    data: [personal-content, personal-identifiers, credentials, operational]
-    live: false
-    route: ansible-delivery.yml:ansible-hosts
-    content_paths:
-      - /var/lib/docker/volumes/db_mysql-data
 
   - id: demo-ring
     purpose: The demo host's broker, demo slots and mail spool; demo data only.

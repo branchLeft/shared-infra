@@ -21,6 +21,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = ".github/workflows/ansible-delivery.yml"
 BRANCH = "main"
 EVENT = "push"
+# Whether a delivery on main runs any Molecule shard. It does not: the delivery goes from its
+# checks to the plan, and the nightly sweep of ansible.yml runs every shard. With this
+# off, select_delivery answers shards=false, and the reusable workflow then skips lint and the
+# shards only when the merge queue passed this commit; a commit it did not pass still runs them.
+DELIVERY_RUNS_SHARDS = False
+NO_SHARD_REASON = "the delivery runs no Molecule shard; the nightly sweep runs every shard"
 # What the delivery tests when it tests everything: the globs ansible-delivery.yml passed before
 # it chose. check_delivery.ROLE_DIRECTORIES is the other home of the same two lines, and
 # test_delivery_select.py holds them equal.
@@ -421,6 +427,8 @@ def listed_shards(root: Path) -> list[dict[str, str]]:
 
 def select_delivery(root: Path, before: str, sha: str, api: Api) -> Selection:
     """Return the selection for a push of ``sha`` over ``before``; any failure runs everything."""
+    if not DELIVERY_RUNS_SHARDS:
+        return Selection(run_shards=False, directories=FULL_DIRECTORIES, reason=NO_SHARD_REASON)
     try:
         if not is_commit(sha):
             return full("the pushed commit is not a commit id")

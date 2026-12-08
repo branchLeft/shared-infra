@@ -8,8 +8,13 @@ server alone: it makes the login's password, keeps it in a root-only connection 
 shape the migration login's credential has), and stages a copy of the password for the program to
 read as a file.
 
-A login the server already has is never touched: its password is not read, set, rotated or
-replaced, no file is made for it, and a credential file that exists is left as it is. A login
+A login the server already has is not touched: its password is not read, set, rotated or
+replaced, no file is made for it, and a credential file that exists is left as it is. One case
+is the exception, and only when the caller asks for it (``reissue_without_file``): the login
+exists and its credential file is absent, so no one holds its password (an older image made the
+login with a password it was never given). The module then gives the login a new random password,
+sent to the server as a SCRAM-SHA-256 verifier, and writes the credential file with it. The
+password is not staged: the program does not set the password of a login that exists. A login
 that is absent and has a well-formed credential file of its own (a run that stopped before the
 program created it) keeps that file's password, so a retry never makes a second one.
 
@@ -21,6 +26,9 @@ this module returns holds a password.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -42,7 +50,10 @@ description:
   - When the login is absent, makes its password (or keeps the one in its own credential file),
       writes the credential as a connection URL file (0600, root) and stages the password for the
       program at another path.
-  - When the login exists, changes nothing, makes no file and reads no password.
+  - When the login exists, changes nothing, makes no file and reads no password, unless
+      O(reissue_without_file) is true and the credential file is absent. Then it gives the login a
+      new random password (as a SCRAM-SHA-256 verifier, so no password is in a statement), writes
+      the credential file and stages nothing. A credential file that exists is never touched.
   - Reports what was done by name and never returns a password.
 version_added: "1.0.0"
 author:
@@ -84,6 +95,13 @@ options:
     description: The staged file's mode.
     type: str
     required: true
+  reissue_without_file:
+    description:
+      - Give a login that exists, and has no credential file, a new password and that file.
+      - Only for a login nothing else holds the password of: one the server has from an older image
+        that was never given a password, and no deployed program or the owner connects as.
+    type: bool
+    default: false
   docker:
     description: The Docker program. Only a test changes it.
     type: path
@@ -109,6 +127,7 @@ EXAMPLES = r"""
     staged_owner: root
     staged_group: '1000'
     staged_mode: '0640'
+    reissue_without_file: false
   register: result
   no_log: true
 """
@@ -116,6 +135,10 @@ EXAMPLES = r"""
 RETURN = r"""
 absent:
   description: True when the server does not have the login, so its password is staged.
+  returned: always
+  type: bool
+reissued:
+  description: True when the login existed with no credential file and was given a new password.
   returned: always
   type: bool
 actions:
@@ -132,6 +155,8 @@ HOST_NAME: Final = re.compile(
 # The password's shape: one URL component, at least 24 long (the rule the role holds for the
 # passwords the owner places), so a URL built from it needs no escaping.
 PASSWORD: Final = re.compile(r"[A-Za-z0-9._~-]{24,}\Z")
+VERIFIER_ITERATIONS: Final = 4096
+SALT_BYTES: Final = 16
 PORT: Final = 5432
 # Bytes of randomness in a new password. token_urlsafe gives 4 characters for every 3 bytes,
 # from the letters, digits, hyphen and underscore, all of which PASSWORD allows.
@@ -149,6 +174,10 @@ CONTAINER_SHELL: Final = (
     "--set=ON_ERROR_STOP=1 --tuples-only --no-align "
     '--set=login="$1"'
 )
+# The new password goes in as a SCRAM-SHA-256 verifier, in one statement on standard input: it is
+# in no argument, and the server never sees or logs the password. The login is psql's own variable,
+# quoted by psql as an identifier.
+VERIFIER_SQL: Final = "alter role :\"login\" with password '{verifier}';\n"
 EXISTS_SQL: Final = "select count(*) from pg_catalog.pg_roles where rolname = :'login';\n"
 
 Run = Callable[[Sequence[str], str], "subprocess.CompletedProcess[str]"]
@@ -203,6 +232,34 @@ def login_exists(docker: str, container: str, login: str, run: Run) -> bool:
     return answer == "1"
 
 
+def scram_verifier(password: str, salt: bytes, iterations: int = VERIFIER_ITERATIONS) -> str:
+    """The SCRAM-SHA-256 verifier PostgreSQL stores for a password (RFC 7677, as PostgreSQL's)."""
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
+    stored_key = hashlib.sha256(client_key).digest()
+    server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+    encode = base64.b64encode
+    return (
+        f"SCRAM-SHA-256${iterations}:{encode(salt).decode('ascii')}"
+        f"${encode(stored_key).decode('ascii')}:{encode(server_key).decode('ascii')}"
+    )
+
+
+def set_password(docker: str, container: str, login: str, verifier: str, run: Run) -> None:
+    """Give the login the password the verifier stands for, as the administrator.
+
+    Raises:
+        NewLoginError: The database refused the statement or could not be reached. The text
+            holds no verifier, and the login's name is removed from it.
+    """
+    argv = [docker, "exec", "-i", container, "sh", "-c", CONTAINER_SHELL, "sh", login]
+    done = run(argv, VERIFIER_SQL.format(verifier=verifier))
+    if done.returncode != 0:
+        reason = " ".join((done.stderr or "").split()).replace(verifier, "<hidden>")
+        reason = reason.replace(login, "<login>")[:SHOWN]
+        raise NewLoginError("database", f"refused or could not be reached: {reason}")
+
+
 def kept_password(path: Path, login: str, host: str, database: str) -> str | None:
     """The password the login's own credential file holds, or None when it is absent or not its."""
     try:
@@ -233,6 +290,7 @@ class Outcome:
 
     absent: bool
     actions: list[str]
+    reissued: bool = False
 
 
 def prepare(  # noqa: PLR0913
@@ -243,14 +301,17 @@ def prepare(  # noqa: PLR0913
     check_mode: bool,
     credential: Path,
     staged: Path,
+    reissue: bool = False,
 ) -> Outcome:
     """Decide from the server and the files, and, unless it is a plan, write.
 
     Raises:
-        NewLoginError: The server could not be asked.
+        NewLoginError: The server could not be asked, or a new password could not be set or kept.
     """
     if login_exists(docker, params["container"], params["login"], run):
-        return Outcome(absent=False, actions=[])
+        if not reissue or os.path.lexists(credential):
+            return Outcome(absent=False, actions=[])
+        return reissue_password(params, docker, run, check_mode=check_mode, credential=credential)
     actions: list[str] = []
     password = kept_password(credential, params["login"], params["host"], params["database"])
     if password is None:
@@ -265,6 +326,43 @@ def prepare(  # noqa: PLR0913
     if not check_mode:
         write_private(staged, password + "\n")
     return Outcome(absent=True, actions=actions)
+
+
+def reissue_password(
+    params: dict[str, str],
+    docker: str,
+    run: Run,
+    *,
+    check_mode: bool,
+    credential: Path,
+) -> Outcome:
+    """Give a login that exists, and has no credential file, a new password and that file.
+
+    The server is changed first and the file written after it. A failure between the two leaves
+    the login as it was, with a password no one holds and no file, which the next run finds and
+    repairs. The other order would leave a file whose password the server does not hold, which
+    no later run looks at.
+
+    Raises:
+        NewLoginError: The server refused the password, or the file could not be written. The
+            text holds no password.
+    """
+    login = params["login"]
+    actions = [f"re-issued the password of {login}, which had no credential file"]
+    if check_mode:
+        return Outcome(absent=False, actions=actions, reissued=True)
+    password = secrets.token_urlsafe(PASSWORD_BYTES)
+    verifier = scram_verifier(password, secrets.token_bytes(SALT_BYTES))
+    set_password(docker, params["container"], login, verifier, run)
+    try:
+        write_private(
+            credential, credential_url(login, password, params["host"], params["database"])
+        )
+    except OSError as error:
+        reason = os.strerror(error.errno) if error.errno else "the file was refused"
+        message = f"the password was set and its file could not be written ({reason})"
+        raise NewLoginError("file", message) from None
+    return Outcome(absent=False, actions=actions, reissued=True)
 
 
 def check_params(params: dict[str, str]) -> None:
@@ -285,6 +383,27 @@ def check_params(params: dict[str, str]) -> None:
         raise NewLoginError("parameter", "the credential and the staged password must be two files")
 
 
+def set_attributes(module: AnsibleModule, outcome: Outcome, params: dict[str, str]) -> bool:
+    """Set the owner, group and mode of the files a run wrote, and say whether anything changed.
+
+    The credential is written by a run that made the login's password or re-issued it; the staged
+    password only by a run that made it. Both count as a change. A plan sets nothing.
+    """
+    changed = bool(outcome.actions)
+    if module.check_mode:
+        return changed
+    p = module.params
+    if outcome.absent or outcome.reissued:
+        credential_args = module.load_file_common_arguments(p, path=params["credential_file"])
+        changed = module.set_fs_attributes_if_different(credential_args, changed)
+    if outcome.absent:
+        staged = params["staged_file"]
+        changed = module.set_owner_if_different(staged, str(p["staged_owner"]), changed)
+        changed = module.set_group_if_different(staged, str(p["staged_group"]), changed)
+        changed = module.set_mode_if_different(staged, str(p["staged_mode"]), changed)
+    return changed
+
+
 def main() -> None:
     """The module's entry point."""
     module = AnsibleModule(
@@ -298,6 +417,7 @@ def main() -> None:
             "staged_owner": {"type": "str", "required": True},
             "staged_group": {"type": "str", "required": True},
             "staged_mode": {"type": "str", "required": True},
+            "reissue_without_file": {"type": "bool", "default": False},
             "docker": {"type": "path", "default": "docker"},
         },
         add_file_common_args=True,
@@ -315,26 +435,14 @@ def main() -> None:
             check_mode=module.check_mode,
             credential=Path(params["credential_file"]),
             staged=Path(params["staged_file"]),
+            reissue=bool(p["reissue_without_file"]),
         )
     except NewLoginError as error:
         module.fail_json(msg=f"control_plane_db_new_login: {error}")
-    changed = bool(outcome.actions)
-    # The files' owners, groups and modes are set after any write, and count as a change.
-    if not module.check_mode and outcome.absent:
-        credential_args = module.load_file_common_arguments(
-            module.params, path=params["credential_file"]
-        )
-        changed = module.set_fs_attributes_if_different(credential_args, changed)
-        changed = module.set_owner_if_different(
-            params["staged_file"], str(p["staged_owner"]), changed
-        )
-        changed = module.set_group_if_different(
-            params["staged_file"], str(p["staged_group"]), changed
-        )
-        changed = module.set_mode_if_different(
-            params["staged_file"], str(p["staged_mode"]), changed
-        )
-    module.exit_json(changed=changed, absent=outcome.absent, actions=outcome.actions)
+    changed = set_attributes(module, outcome, params)
+    module.exit_json(
+        changed=changed, absent=outcome.absent, reissued=outcome.reissued, actions=outcome.actions
+    )
 
 
 if __name__ == "__main__":

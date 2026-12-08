@@ -107,7 +107,7 @@ def lockout_gaps(
 ) -> list[str]:
     """Return the listed shards a selected role or pattern leaves out of the selection.
 
-    See blocking_shards.comments.md, block 5.
+    See blocking_shards.comments.md, block 6.
     """
     path_of = {shard["name"]: shard.get("path", "") for shard in every}
     chosen = {shard["name"] for shard in selected}
@@ -123,6 +123,8 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--list-file", type=Path, default=LIST_FILE)
     parser.add_argument("--event", default="")
     parser.add_argument("--selection-file", type=Path, default=None)
+    # Accepted and ignored: the workflow passes it until its advisory job is removed.
+    parser.add_argument("--summary-file", type=Path, default=None)
     args = parser.parse_args(argv)
     try:
         every = parse_matrix(args.all_file.read_text(encoding="utf-8"))
@@ -154,7 +156,9 @@ def main(argv: Sequence[str]) -> int:
             )
         return 1
     print(f"{args.event}: {len(selected)} blocking shard(s).", file=sys.stderr)
-    for line in matrix_lines("blocking", selected):
+    # The workflow still reads the `advisory` outputs until its advisory job is removed, so they
+    # are printed, empty. See blocking_shards.comments.md, block 5.
+    for line in [*matrix_lines("blocking", selected), *matrix_lines("advisory", [])]:
         print(line)
     return 0
 

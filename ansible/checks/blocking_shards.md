@@ -38,3 +38,7 @@ it blocks. The delivery workflow (`ansible-delivery.yml`) runs the harness befor
 anything over the roles `delivery_select.py` names, which is every role unless the diff says
 fewer (`delivery_select.md`); this list does not change that run, and neither does the
 selection of a pull request, because the delivery reads `select()`, not `gate_shards()`.
+
+The split step still prints the `advisory` and `advisory_matrix` outputs, always empty, and
+accepts `--summary-file`, only because the workflow still names them; the change that
+removes the advisory job from the workflow removes both.
