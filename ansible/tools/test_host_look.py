@@ -4544,7 +4544,10 @@ class SshFailureTests(unittest.TestCase):
             "JUMP_KEY": "JUMPKEYBODY",
         }
         for raw, hop, reason in self.CASES:
-            code, text = client.look_at(env, lambda argv, timeout, raw=raw: (255, raw))
+            def runner(argv: Sequence[str], timeout: int, raw: str = raw) -> tuple[int, str]:
+                return 255, raw
+
+            code, text = client.look_at(env, runner)
             self.assertEqual(code, 1)
             self.assertIn(f"look_ssh_fail_hop={hop} look_ssh_fail_reason={reason}\n", text)
             for address in ("198.51.100.8", "203.0.113.1", "ansible-look", "Permission", "Connection"):
