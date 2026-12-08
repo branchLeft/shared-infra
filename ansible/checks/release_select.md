@@ -87,8 +87,10 @@ Tried in this order, for each changed path. The first rule that matches decides 
    `{{ ... tools ... }}` variable whose definition is not in the unit's `vars/` or whose value
    names a tools path. A variable with `tools` in its name defined in the unit's `vars/` with a
    value naming no tools path reaches nothing; a default can be overridden, so does not count.
-   Limits: a path assembled from variables whose names do not contain `tools` is not seen; a
-   tools file that another tools file runs is not followed; a file that CI runs, rather than a
+   A tools file that an applied tools file imports (`import x`, `from x import y`) or names by a
+   `tools/` path counts as that file does, however many steps down. Limits: a path assembled from
+   variables whose names do not contain `tools` is not seen; a program one tool runs by its bare
+   name, with no import and no `tools/` path, is not followed; a file that CI runs, rather than a
    host (`.github/workflows/host-look.yml` runs `host_look_client.py` on a runner), is not a
    host's reference, so such a file affects no host; a full-line comment (a line starting with
    `#`, but not a `#!` line) is prose and does not count, while an inline comment does; molecule

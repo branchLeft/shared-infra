@@ -51,6 +51,8 @@ TOOL_WHOLE = re.compile(r"(?<=[/'\"])tools(?:/(?![\w@.+-])|(?![\w@.+/-]))|\bcd\s
 TOOL_VARIABLE = re.compile(r"\{\{([^}]*)\}\}")
 TOOL_WORD = re.compile(r"(?<![A-Za-z0-9])tools(?![A-Za-z0-9])")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+# The module a Python line imports from (``import x``, ``from x import y``, ``from x.y import z``).
+IMPORT = re.compile(r"^\s*(?:from|import)\s+(\w+)", re.MULTILINE)
 # A role or pattern named by a path whose unit name is templated or partial ("../{{ x }}/tasks",
 # "roles/pre_{{ x }}"): any role could be the one reached.
 TEMPLATED_UNIT = re.compile(r"(?:\.\./|\broles/|\bpatterns/|branchleft\.)[\w.-]*(?:\{\{|\{%)")
@@ -85,6 +87,9 @@ class RoleGraph:
     # units that name the directory as a whole, or by a variable, so every file under it counts.
     tool_refs: dict[str, frozenset[str]] = field(default_factory=dict)
     tool_whole: frozenset[str] = frozenset()
+    # ``tool_uses`` maps a file under ansible/tools/ to the other files there that its text names
+    # (an import, or a file name), so a file one applied tool runs from another counts too.
+    tool_uses: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -196,12 +201,21 @@ def _tool_hosts(path: str, graph: RoleGraph) -> frozenset[str]:
     """Return the hosts that run a unit naming this file under ansible/tools/, or none.
 
     A unit names it when one of its paths is the file or a directory holding it, or when it
-    names the directory as a whole (``tool_whole``). A file nothing names affects no host.
+    names the directory as a whole (``tool_whole``), or names a tools file that uses this one
+    (``tool_uses``, followed transitively). A file nothing names affects no host.
     """
     name = path[len(TOOLS) + 1 :]
+    files = {name}
+    pending = [name]
+    while pending:
+        used = pending.pop()
+        for user, names in graph.tool_uses.items():
+            if used in names and user not in files:
+                files.add(user)
+                pending.append(user)
     users = set(graph.tool_whole)
-    for unit, names in graph.tool_refs.items():
-        if any(name == ref or name.startswith(ref + "/") for ref in names):
+    for unit, refs in graph.tool_refs.items():
+        if any(file == ref or file.startswith(ref + "/") for file in files for ref in refs):
             users.add(unit)
     found: set[str] = set()
     for unit in users:
@@ -379,6 +393,7 @@ def build_graph(root: Path) -> RoleGraph:
         unsure=frozenset(unsure),
         tool_refs=tool_refs,
         tool_whole=frozenset(tool_whole),
+        tool_uses=tool_uses(root),
     )
 
 
@@ -461,6 +476,41 @@ def code_of(text: str) -> str:
         for line in text.splitlines()
         if not line.lstrip().startswith("#") or line.lstrip().startswith("#!")
     )
+
+
+def tool_uses(root: Path) -> dict[str, frozenset[str]]:
+    """Map each file under ansible/tools/ to the other files there that its text names.
+
+    A file is named by a ``tools/`` path to it or to a directory holding it, or, for a Python
+    file, by an ``import`` or ``from`` of its module. A program run by its bare name is not
+    followed (a documented limit). Documents and ``test_*`` files are left out: no unit
+    applies them. A program one applied tool runs from another is then reached from that other.
+    """
+    base = root / TOOLS
+    found: dict[str, str] = {}
+    for file in sorted(base.rglob("*")):
+        relative = file.relative_to(base).as_posix()
+        if not file.is_file() or file.is_symlink() or file.suffix == ".md":
+            continue
+        if file.name.startswith("test_") or "fixtures" in relative.split("/"):
+            continue
+        found[relative] = code_of(file.read_text(encoding="utf-8", errors="ignore"))
+    uses: dict[str, frozenset[str]] = {}
+    for user, text in found.items():
+        imported = set(IMPORT.findall(text))
+        pathed = {match.group(1).rstrip(".") for match in TOOL_NAME.finditer(text)}
+        named = {
+            other
+            for other in found
+            if other != user
+            and (
+                (other.endswith(".py") and other[: -len(".py")] in imported)
+                or any(other == ref or other.startswith(ref + "/") for ref in pathed)
+            )
+        }
+        if named:
+            uses[user] = frozenset(named)
+    return uses
 
 
 def unit_tool_refs(files: Sequence[tuple[str, str]]) -> tuple[frozenset[str], bool]:

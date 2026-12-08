@@ -447,6 +447,9 @@ BORROWING = [
     ),
 ]
 PROGRAM = "ansible/tools/zz_prog.py"
+COPY_PROGRAM = (
+    "- ansible.builtin.copy:\n    src: '{{ role_path }}/../../tools/zz_prog.py'\n    dest: /opt/p\n"
+)
 
 
 def tools_case(mechanism: str, host: str, body: str, **files: str) -> Case:
@@ -504,6 +507,29 @@ TOOLS = [
         "db1",
         "- ansible.builtin.copy:\n    src: run.sh\n    dest: /opt/run.sh\n",
         **{R + "user/files/run.sh": "#!/bin/sh\nexec python3 /srv/ansible/tools/zz_$NAME.py\n"},
+    ),
+    Case(
+        "a tools file a tools program the role copies imports",
+        "demo1",
+        {
+            R + "user/tasks/main.yml": COPY_PROGRAM,
+            PROGRAM: "import zz_lib\n",
+            "ansible/tools/zz_lib.py": "VALUE = 1\n",
+        },
+        "ansible/tools/zz_lib.py",
+        uses=("user",),
+    ),
+    Case(
+        "a tools file a tools program the role copies runs by its tools path, two steps down",
+        "app1",
+        {
+            R + "user/tasks/main.yml": COPY_PROGRAM,
+            PROGRAM: "from zz_mid import run\n",
+            "ansible/tools/zz_mid.py": "import subprocess\nrun = ['ansible/tools/zz_deep.sh']\n",
+            "ansible/tools/zz_deep.sh": "echo 1\n",
+        },
+        "ansible/tools/zz_deep.sh",
+        uses=("user",),
     ),
 ]
 OUTSIDE = [
@@ -591,6 +617,10 @@ MECHANISMS: dict[str, tuple[list[Case], Callable[[], AbstractContextManager[obje
     "a tools name that is templated, globbed or a shell variable": (
         [TOOLS[0], TOOLS[4], TOOLS[6]],
         lambda: mock.patch.multiple(rs, TOOL_PARTIAL=NEVER, TOOL_WHOLE=NEVER),
+    ),
+    "a tools file another tools file imports or names by its path": (
+        TOOLS[8:],
+        lambda: mock.patch.object(rs, "tool_uses", return_value={}),
     ),
     "paths a role reads outside ansible/ from its runtime files": (
         OUTSIDE,
