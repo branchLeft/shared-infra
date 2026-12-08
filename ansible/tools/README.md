@@ -821,6 +821,25 @@ still show, and so would a boot-time unit one side has run and the other has not
 The runs recorded with the first version of the harness predate the whole-filesystem capture and
 the shared snapshot and are to be run again.
 
+### Nightly and on demand: `.github/workflows/host-roundtrip.yml`
+
+The workflow runs the tool on a GitHub-hosted x86-64 runner (`ubuntu-24.04`, the image the other
+Ansible workflows hold; see "The CI runner image pin" in `ansible/README.md`) at 01:27 UTC each day
+and on `workflow_dispatch`. It has no `pull_request` or `push` trigger, is not a required check and
+gates nothing. It has a read-only token, no secret and no environment, one job with a 45 minute
+limit, and one concurrency group that never cancels, so two runs never overlap. Dispatch inputs are
+`host` (default `micros1`, the only scenario today), `older` and `newer`; with no commits given the
+pair is the commit before the latest change under `ansible/` -> the tip of the branch the run is on.
+
+The job fails when the tool exits non-zero: a leftover, `not proven`, or a refusal. The tool step
+always writes `result.json` first, and the last step prints the job summary from it with
+`host_roundtrip_summary.py`: the verdict, the pair of commits, and each name left behind as a path,
+a unit, a package or an account, in plain words. It never prints a value, a host name or an address,
+because the repository is public. The full tool output is in the job log.
+
+`workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
+workflow cannot be run from a branch before it merges.
+
 ### Which playbook first, and what blocks the others
 
 `micros1` is first, and it is a playbook with no delivered host behind it today (it is not an
