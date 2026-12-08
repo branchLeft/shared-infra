@@ -50,6 +50,8 @@ RECORD_NAME: Final = re.compile(r"\A[0-9a-f]{40}\.json\Z")
 DECLARATION_NAME: Final = re.compile(r"\A[a-z0-9][a-z0-9_.-]*\.dirs\Z")
 # At least two components, so a whole top-level tree such as /etc cannot be declared.
 DIRECTORY: Final = re.compile(r"\A(?:/[A-Za-z0-9._@+-]+){2,}\Z")
+# What `readlink` of a descriptor says for a socket, with the socket's inode in the brackets.
+SOCKET_LINK: Final = re.compile(r"socket:\[([0-9]+)\]")
 TEMP_PREFIX: Final = ".tmp-"
 INDEX_NAME: Final = "index.json"
 
@@ -455,11 +457,9 @@ def socket_owners(proc: str, inodes: set[int]) -> dict[int, list[str]]:
         try:
             with os.scandir(f"{proc}/{pid}/fd") as descriptors:
                 for descriptor in descriptors:
-                    target = os.readlink(descriptor.path)
-                    if target.startswith("socket:[") and target.endswith("]"):
-                        number = int(target[len("socket:[") : -1])
-                        if number in inodes:
-                            held.add(number)
+                    link = SOCKET_LINK.fullmatch(os.readlink(descriptor.path))
+                    if link and int(link.group(1)) in inodes:
+                        held.add(int(link.group(1)))
             if not held:
                 continue
             group = _control_group(Path(proc, pid, "cgroup").read_text(encoding="utf-8"))
