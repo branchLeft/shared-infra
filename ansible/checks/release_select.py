@@ -1,14 +1,16 @@
 """Name the hosts a range of commits affects, from the Ansible role graph.
 
 The rules, and why each errs towards naming more hosts, are in ansible/checks/release_select.md.
-The role graph is ci_select.RoleScan read over the working tree, with every top-level playbook
-(and each bootstrap playbook) added as a caller. The classification itself is a pure function
+The role graph is ci_select.RoleScan read over the working tree (which must be the newer commit,
+clean), with every top-level playbook (and each bootstrap playbook) added as a caller, and the
+text edges ci_select.references holds added to it. The classification itself is a pure function
 over the changed paths and a RoleGraph, so it is tested without git.
 """
 
 from __future__ import annotations
 
 import argparse
+import posixpath
 import re
 import sys
 from collections.abc import Iterable, Sequence
@@ -30,19 +32,34 @@ NO_HOST_PREFIXES = (".github/", "ansible/checks/", "ansible/tests/")
 NO_HOST_INNER = ("molecule", "tests")
 # A key of RoleGraph.unsure meaning that a reference could not be attributed to any file.
 UNSURE_ALL = "*"
+# A key of RoleGraph.reads meaning that a unit reads a path outside ansible/ it cannot name.
+WHOLE_REPOSITORY = ""
 # How many paths are printed for each host.
 SHOWN = 3
 TOOLS = "ansible/tools"
 # A path under ansible/tools/ named in a file: a literal, or one built from a role's path
 # (such as '{{ role_path }}/../../tools/host_look.py'). The name is the part after "tools/".
 TOOL_NAME = re.compile(r"(?<![\w.-])(?:ansible/)?tools/([\w@.+-]+(?:/[\w@.+-]+)*)")
-# The directory named as a whole: "tools" or "tools/" closing a quoted string, or ending a line
-# (prose such as "ansible/tools/ of the checkout" does not close one, so it is not a reference).
-TOOL_WHOLE = re.compile(r"(?<=[/'\"])tools/?(?=['\"]|$)", re.MULTILINE)
+# A name below tools/ that is templated or partial ("tools/{{ item }}", "tools/prog_{{ x }}.py",
+# "tools/$f", "tools/*.py"): the part left out could be any file, so the directory is whole.
+TOOL_PARTIAL = re.compile(r"(?<![\w.-])(?:ansible/)?tools/(?:[\w@.+-]+/)*[\w@.+-]*[{$*?%\[]")
+# The directory named as a whole: "tools" or "tools/" after a slash or a quote, not followed by a
+# name (so a closing quote, a space, "&&", ";", "|", a brace or the end of the line all name it),
+# or reached by "cd tools".
+TOOL_WHOLE = re.compile(r"(?<=[/'\"])tools(?:/(?![\w@.+-])|(?![\w@.+/-]))|\bcd\s+(?:\./)?tools\b")
 # A variable in braces whose name has "tools" as a word, such as {{ tools_dir }}.
 TOOL_VARIABLE = re.compile(r"\{\{([^}]*)\}\}")
 TOOL_WORD = re.compile(r"(?<![A-Za-z0-9])tools(?![A-Za-z0-9])")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+# A role or pattern named by a path whose unit name is templated or partial ("../{{ x }}/tasks",
+# "roles/pre_{{ x }}"): any role could be the one reached.
+TEMPLATED_UNIT = re.compile(r"(?:\.\./|\broles/|\bpatterns/|branchleft\.)[\w.-]*(?:\{\{|\{%)")
+# A path built from the role's or the play's directory: the climb out of it, then what follows.
+CLIMB = re.compile(r"\{\{\s*(role_path|playbook_dir)\s*\}\}((?:/\.\.)+)(?:/([\w@.+-][\w@.+/-]*))?")
+CLIMB_TEMPLATED = re.compile(r"\{\{\s*(?:role_path|playbook_dir)\s*\}\}(?:/\.\.)+/[\w.-]*\{\{")
+# What git for-each-ref prints for a tag: the object and, for an annotated tag, what it peels to.
+GIT_FORMAT = "%(objectname) %(objecttype) %(*objectname) %(*objecttype) %(refname)"
+TAG_REF = "refs/tags/"
 
 
 @dataclass(frozen=True)
@@ -50,10 +67,10 @@ class RoleGraph:
     """What the rules need to know about the repository, and nothing else.
 
     ``runs_of`` maps a unit (a role, a pattern, or a playbook) to the units that call it
-    directly. ``host_of`` maps a playbook that belongs to one host to that host. A unit in
-    ``shared`` is a playbook or task file no host owns: a role it calls runs on every host.
-    ``reads`` maps a path outside ``ansible/`` to the units that read it. ``unsure`` lists the
-    units holding a reference the scan cannot resolve.
+    directly, or whose files name it. ``host_of`` maps a playbook that belongs to one host to
+    that host. A unit in ``shared`` is a playbook or task file no host owns: a role it calls runs
+    on every host. ``reads`` maps a path outside ``ansible/`` to the units that read it. ``unsure``
+    lists the units holding a reference the scan cannot resolve.
     """
 
     hosts: frozenset[str]
@@ -82,6 +99,23 @@ class Row:
 
 class SelectionError(Exception):
     """A range or a graph cannot be read, so no answer is given."""
+
+
+class ReleaseScan(ci_select.RoleScan):
+    """The role scan, with a role name given by a variable counted as unresolved.
+
+    ci_select.RoleScan follows ``name: '{{ chosen }}'`` to the value ``chosen`` has in the unit
+    that makes the call. That is right for choosing which shards to test, but a delivery answer
+    cannot rest on it: a role default, a vars file, an owner_vars file, an inventory or a play can
+    each give the variable another value on the host, and the role that value names would then run
+    there with nothing in the graph to say so. So a name that is a variable alone is unresolved.
+    """
+
+    def resolve(self, file: str, unit: str, value: str, depth: int = 0) -> set[str] | None:
+        """Return the units ``value`` names, or None for a variable or any template."""
+        if ci_select.WHOLE_VARIABLE.fullmatch(ci_select.unquote(value)) is not None:
+            return None
+        return super().resolve(file, unit, value, depth)
 
 
 def hosts_running(graph: RoleGraph, unit: str) -> frozenset[str]:
@@ -113,10 +147,26 @@ def unsure_hosts(graph: RoleGraph) -> frozenset[str]:
     return frozenset(found)
 
 
+def applies(path: str, graph: RoleGraph) -> bool:
+    """Return whether some unit a host runs could use this path.
+
+    False for the paths no host applies (documents, CI, checks, tests, molecule) and for a path
+    outside ``ansible/`` that no role reads. True for every other path, whether or not the graph
+    can say which host reaches it: an unresolved reference could be reaching it.
+    """
+    if path.endswith(".md") or path.startswith(NO_HOST_PREFIXES):
+        return False
+    parts = path.split("/")
+    if parts[0] != "ansible":
+        return bool(readers_of(path, graph))
+    return not (len(parts) >= 4 and parts[1] in ("roles", "patterns") and parts[3] in NO_HOST_INNER)
+
+
 def hosts_for(path: str, graph: RoleGraph) -> frozenset[str]:
     """Return the hosts one changed path affects; an empty set means none.
 
-    See release_select.md for each rule, in the order they are tried.
+    See release_select.md for each rule, in the order they are tried. The unsure hosts are not
+    in the answer: ``decide`` adds them for every path that ``applies``.
     """
     if path.endswith(".md") or path.startswith(NO_HOST_PREFIXES):
         return frozenset()
@@ -164,44 +214,118 @@ def _owned_by(host: str, graph: RoleGraph) -> frozenset[str]:
     return frozenset({host}) if host in graph.hosts else graph.hosts
 
 
+def readers_of(path: str, graph: RoleGraph) -> set[str]:
+    """Return the units that read a path outside ansible/ (the key "" is the whole repository)."""
+    found: set[str] = set()
+    for read, readers in graph.reads.items():
+        if read == WHOLE_REPOSITORY or path == read or path.startswith(read + "/"):
+            found |= readers
+    return found
+
+
 def _readers_hosts(path: str, graph: RoleGraph) -> frozenset[str]:
     """Return the hosts that run a unit reading a path outside ansible/, or none."""
     found: set[str] = set()
-    for read, readers in graph.reads.items():
-        if path == read or path.startswith(read + "/"):
-            for unit in readers:
-                found |= hosts_running(graph, unit)
+    for unit in readers_of(path, graph):
+        found |= hosts_running(graph, unit)
     return frozenset(found)
 
 
 def decide(changed: Iterable[str], graph: RoleGraph) -> dict[str, list[str]]:
     """Return, for every host, the changed paths that affect it, in the order given.
 
-    A host with an empty list is not affected. A path that affects any host also affects the
-    hosts that run an unresolved reference: the scan cannot say what that reference reads.
+    A host with an empty list is not affected. A path that some unit could use also affects the
+    hosts that run an unresolved reference, whether or not the graph says any host reaches it:
+    the scan cannot say what that reference runs.
     """
     deciding: dict[str, list[str]] = {host: [] for host in sorted(graph.hosts)}
     unsure = unsure_hosts(graph)
     for path in dict.fromkeys(changed):
-        hosts = hosts_for(path, graph)
-        if not hosts:
+        if not applies(path, graph):
             continue
-        for host in hosts | unsure:
+        for host in hosts_for(path, graph) | unsure:
             deciding[host].append(path)
     return deciding
+
+
+def text_edges(root: Path) -> dict[str, set[str]]:
+    """Return ci_select's text edges: each unit, with the other units whose files name it.
+
+    This is the part of ci_select.references the structured scan lacks (``../other``,
+    ``roles/other``, ``branchleft.other`` in any file). The function behind the cache is called,
+    so a tree that changes between two calls is read again.
+    """
+    return ci_select.text_references.__wrapped__(root)
+
+
+def _climbs(unit: str, text: str) -> tuple[set[str], bool]:
+    """Return the paths outside ansible/ that role_path or playbook_dir climbs to, and doubt.
+
+    The second value is true when a climb leaves ``ansible/`` and names nothing the scan can
+    read (a variable below it, or no name at all).
+    """
+    found: set[str] = set()
+    doubt = False
+    base_roles = unit.split("/")
+    for match in CLIMB.finditer(text):
+        ups = match.group(2).count("..")
+        tail = match.group(3) or ""
+        if match.group(1) == "role_path":
+            bases = [base_roles]
+        elif unit.endswith(".yml"):
+            bases = [posixpath.dirname(unit).split("/")]
+        else:
+            bases = [PLAYBOOKS.split("/"), BOOTSTRAP.split("/")]
+        for base in bases:
+            reached = posixpath.normpath("/".join([*base[: max(len(base) - ups, 0)], tail]))
+            if ups > len(base) or reached.startswith(("ansible/", "..")) or reached == "ansible":
+                continue
+            if not tail or reached == ".":
+                doubt = True
+            else:
+                found.add(reached.rstrip("/."))
+    if CLIMB_TEMPLATED.search(text) is not None:
+        doubt = True
+    return found, doubt
+
+
+def runtime_reads(
+    units: dict[str, list[tuple[str, str]]],
+) -> tuple[dict[str, set[str]], set[str]]:
+    """Return the paths outside ansible/ that the files a host applies read, and the doubtful units.
+
+    A path is read when a unit's runtime file (not its docs, molecule or tests) names it as a
+    literal (``hetzner/x``, ``mail/y``), joins it, or builds it from ``role_path`` or
+    ``playbook_dir``. A unit whose runtime text climbs out of ``ansible/`` to something it does
+    not name is doubtful, and build_graph treats it as reading everything outside ``ansible/``.
+    """
+    reads: dict[str, set[str]] = {}
+    doubtful: set[str] = set()
+    for unit, files in units.items():
+        for _inner, text in files:
+            code = ci_select.without_comments(text)
+            tokens = ci_select.outside_reads(code)
+            climbed, doubt = _climbs(unit, code)
+            for token in tokens | climbed:
+                reads.setdefault(token, set()).add(unit)
+            if doubt:
+                doubtful.add(unit)
+    return reads, doubtful
 
 
 def build_graph(root: Path) -> RoleGraph:
     """Read the role graph of the working tree at ``root``.
 
-    The scan is a fresh ci_select.RoleScan, so the shared cache ci_select keeps is not changed.
-    Each playbook is a caller: its roles and includes of roles make edges like a role's own.
+    The scan is a fresh ReleaseScan, so the shared cache ci_select keeps is not changed. Each
+    playbook is a caller: its roles and includes of roles make edges like a role's own. The text
+    edges of ci_select.references are added to every unit, and the same text form to every
+    playbook.
     """
-    scan = ci_select.RoleScan(root)
+    scan = ReleaseScan(root)
     files = sorted((root / PLAYBOOKS).glob("*.yml"))
     files += sorted((root / PLAYBOOKS).rglob("*.yml"))
     files += sorted((root / "ansible").glob("*.yml"))
-    scanned: dict[str, None] = {}
+    scanned: dict[str, str] = {}
     for file in dict.fromkeys(files):
         relative = file.relative_to(root).as_posix()
         if not file.is_file() or relative in scanned:
@@ -212,7 +336,7 @@ def build_graph(root: Path) -> RoleGraph:
         scan.handlers[relative] = set()
         for number, line in enumerate(lines):
             scan.scan_line(relative, relative, lines, number, line)
-        scanned[relative] = None
+        scanned[relative] = text
     hosts = frozenset(Path(relative).stem for relative in scanned if _top_level_playbook(relative))
     host_of: dict[str, str] = {}
     for relative in scanned:
@@ -220,24 +344,26 @@ def build_graph(root: Path) -> RoleGraph:
         if host is not None:
             host_of[relative] = host
     shared = frozenset(relative for relative in scanned if relative not in host_of)
-    unsure: set[str] = set()
-    for where, _text in scan.unresolved:
-        source = where.rsplit(":", 1)[0]
-        owner = scan.owner(source)
-        if owner is not None:
-            unsure.add(owner)
-        elif source in scanned:
-            unsure.add(source)
-        else:
-            unsure.add(UNSURE_ALL)
-    runs_of = {callee: frozenset(callers) for callee, callers in scan.edges.items() if callers}
+    runtime: dict[str, list[tuple[str, str]]] = {
+        unit: unit_texts(root, unit) for unit in scan.paths
+    }
+    for relative, text in scanned.items():
+        runtime[relative] = [("", text)]
+    unsure = unresolved_units(scan, scanned)
+    for unit, texts in runtime.items():
+        if any(TEMPLATED_UNIT.search(ci_select.without_comments(text)) for _, text in texts):
+            unsure.add(unit)
+    outside, doubtful = runtime_reads(runtime)
+    unsure |= doubtful
+    for unit in doubtful:
+        outside.setdefault(WHOLE_REPOSITORY, set()).add(unit)
+    tested_reads = ci_select.reads_by_path.__wrapped__(root)
+    reads: dict[str, set[str]] = {read: set(units) for read, units in tested_reads.items()}
+    for read, units in outside.items():
+        reads.setdefault(read, set()).update(units)
     tool_refs: dict[str, frozenset[str]] = {}
     tool_whole: set[str] = set()
-    sources: dict[str, list[Path]] = {unit: unit_files(root, unit) for unit in scan.paths}
-    for relative in scanned:
-        sources[relative] = [root / relative]
-    for unit, files in sources.items():
-        texts = [code_of(file.read_text(encoding="utf-8", errors="ignore")) for file in files]
+    for unit, texts in runtime.items():
         names, whole = unit_tool_refs(texts)
         if names:
             tool_refs[unit] = names
@@ -248,53 +374,116 @@ def build_graph(root: Path) -> RoleGraph:
         units=frozenset(scan.paths),
         host_of=host_of,
         shared=shared,
-        runs_of=runs_of,
-        reads={read: frozenset(units) for read, units in ci_select.reads_by_path(root).items()},
+        runs_of=call_edges(scan, root, scanned),
+        reads={read: frozenset(units) for read, units in reads.items()},
         unsure=frozenset(unsure),
         tool_refs=tool_refs,
         tool_whole=frozenset(tool_whole),
     )
 
 
-def unit_files(root: Path, unit: str) -> list[Path]:
-    """Return the files of a role or pattern a host can apply: not its docs, molecule or tests."""
+def call_edges(scan: ReleaseScan, root: Path, scanned: dict[str, str]) -> dict[str, frozenset[str]]:
+    """Return each unit with the units and playbooks that call it or name it in a file.
+
+    These are the scan's edges, the text edges ci_select.references adds (the same rule the shard
+    picker uses, so the two selections agree), and the same text form read in each playbook.
+    """
+    joined: dict[str, set[str]] = {callee: set(callers) for callee, callers in scan.edges.items()}
+    for callee, callers in text_edges(root).items():
+        joined.setdefault(callee, set()).update(callers)
+    for relative, text in scanned.items():
+        code = ci_select.without_comments(text)
+        for name, targets in scan.by_name.items():
+            if named_in_text(name, code):
+                for target in targets:
+                    joined.setdefault(target, set()).add(relative)
+    return {callee: frozenset(callers) for callee, callers in joined.items() if callers}
+
+
+def named_in_text(name: str, text: str) -> bool:
+    """Return whether ``text`` names the unit ``name`` in the form ci_select.text_references reads.
+
+    ``branchleft.name``, ``../name``, ``roles/name`` and ``patterns/name``, not followed by more
+    of a name. The form is ci_select's; a test holds the two to the same answer.
+    """
+    pattern = r"(?:branchleft\.|\.\./|roles/|patterns/)" + re.escape(name) + r"(?![A-Za-z0-9_])"
+    return re.search(pattern, text) is not None
+
+
+def unresolved_units(scan: ReleaseScan, scanned: dict[str, str]) -> set[str]:
+    """Return the units (or playbook files) that hold a reference the scan cannot resolve.
+
+    A reference in a unit's molecule or tests is left out: no host applies those files. A
+    reference that no unit or playbook holds makes every host unsure.
+    """
+    unsure: set[str] = set()
+    for where, _text in scan.unresolved:
+        source = where.rsplit(":", 1)[0]
+        parts = source.split("/")
+        if len(parts) >= 4 and parts[1] in ("roles", "patterns") and parts[3] in NO_HOST_INNER:
+            continue
+        owner = scan.owner(source)
+        if owner is not None:
+            unsure.add(owner)
+        elif source in scanned:
+            unsure.add(source)
+        else:
+            unsure.add(UNSURE_ALL)
+    return unsure
+
+
+def unit_texts(root: Path, unit: str) -> list[tuple[str, str]]:
+    """Return each file of a role or pattern a host can apply, as its path in the unit and text.
+
+    Not its docs, molecule or tests, and not a symlink (the scan reads those).
+    """
     base = root / unit
-    found: list[Path] = []
+    found: list[tuple[str, str]] = []
     for file in sorted(base.rglob("*")):
         if not file.is_file() or file.is_symlink() or file.suffix == ".md":
             continue
-        inner = file.relative_to(base).parts
-        if inner and inner[0] in NO_HOST_INNER:
+        inner = file.relative_to(base).as_posix()
+        if inner.split("/")[0] in NO_HOST_INNER:
             continue
-        found.append(file)
+        found.append((inner, file.read_text(encoding="utf-8", errors="ignore")))
     return found
 
 
 def code_of(text: str) -> str:
     """Return a file's text without its full-line comments (a line that starts with ``#``).
 
-    A path named only in such a comment is prose, not a reference a host applies. An inline
-    comment is kept: a path in one is treated as a reference, which errs towards naming more.
+    A path named only in such a comment is prose, not a reference a host applies. A ``#!`` line
+    is kept, as it names a program. An inline comment is kept: a path in one is treated as a
+    reference, which errs towards naming more.
     """
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    return "\n".join(
+        line
+        for line in text.splitlines()
+        if not line.lstrip().startswith("#") or line.lstrip().startswith("#!")
+    )
 
 
-def unit_tool_refs(texts: Sequence[str]) -> tuple[frozenset[str], bool]:
+def unit_tool_refs(files: Sequence[tuple[str, str]]) -> tuple[frozenset[str], bool]:
     """Return the paths under ansible/tools/ a unit names, and whether it names the whole directory.
 
-    The directory counts as named as a whole by a bare ``tools`` string, or by a variable with
-    ``tools`` as a word in its name, unless that variable is defined in the unit with a value that
-    names no tools path (static, so it reaches none). A variable defined nowhere in the unit counts.
+    ``files`` holds each file's path in the unit and its text. The directory counts as named as a
+    whole by a bare ``tools`` (a closing quote, a space, ``&&``, ``;``, ``cd tools``), by a name
+    below ``tools/`` that is templated or partial, or by a variable with ``tools`` as a word in
+    its name, unless that variable is defined in the unit's ``vars/`` with a value that names no
+    tools path (a default or any other place can be overridden, so does not count).
     """
     names: set[str] = set()
     whole = False
-    for text in texts:
+    texts = [(inner, code_of(text)) for inner, text in files]
+    for _inner, text in texts:
         names |= {match.group(1).rstrip(".") for match in TOOL_NAME.finditer(text)}
         whole = whole or TOOL_WHOLE.search(text) is not None
-    joined = "\n".join(texts)
+        whole = whole or TOOL_PARTIAL.search(text) is not None
+    fixed = "\n".join(text for inner, text in texts if inner.startswith("vars/"))
+    joined = "\n".join(text for _inner, text in texts)
     for braces in TOOL_VARIABLE.finditer(joined):
         for ident in IDENTIFIER.findall(braces.group(1)):
-            if TOOL_WORD.search(ident) and not _static_value(ident, joined):
+            if TOOL_WORD.search(ident) and not _static_value(ident, fixed):
                 whole = True
     return frozenset(names), whole
 
@@ -314,7 +503,12 @@ def _static_value(name: str, text: str) -> bool:
             break
         value.append(line)
     body = "\n".join(value)
-    return not (TOOL_NAME.search(body) or TOOL_WHOLE.search(body) or TOOL_WORD.search(body))
+    return not (
+        TOOL_NAME.search(body)
+        or TOOL_WHOLE.search(body)
+        or TOOL_PARTIAL.search(body)
+        or TOOL_WORD.search(body)
+    )
 
 
 def _top_level_playbook(relative: str) -> bool:
@@ -331,11 +525,41 @@ def _playbook_host(relative: str, hosts: frozenset[str]) -> str | None:
     return None
 
 
+def warn(message: str) -> None:
+    """Print a warning to standard error; it does not change the answer."""
+    print(f"release_select: warning: {message}", file=sys.stderr)
+
+
+def require_tree_at(root: Path, newer: str) -> None:
+    """Refuse unless the working tree the graph is read from is ``newer`` and has no changes.
+
+    Raises:
+        SelectionError: HEAD is another commit, or the tree differs from it.
+    """
+    try:
+        head = delivery_select.git(root, "rev-parse", "HEAD").decode("ascii").strip()
+        status = delivery_select.git(root, "status", "--porcelain", "--untracked-files=all")
+    except delivery_select.SelectionError as error:
+        raise SelectionError(str(error)) from error
+    if head != newer:
+        message = (
+            f"the working tree is at {head[:12]}, not at {newer[:12]}: the role graph is read "
+            "from the tree, so check out the newer commit first"
+        )
+        raise SelectionError(message)
+    if status.strip():
+        message = (
+            f"the working tree at {newer[:12]} has changes or untracked files: the role graph "
+            "is read from the tree, so use a clean checkout of the newer commit"
+        )
+        raise SelectionError(message)
+
+
 def git_answer(root: Path, older: str, newer: str) -> list[str]:
     """Return the files that differ between two commits of ``root``.
 
     Raises:
-        SelectionError: either id is not a commit, or git cannot diff them.
+        SelectionError: either id is not a commit, a file name is not UTF-8, or git cannot diff.
     """
     for sha in (older, newer):
         if not delivery_select.is_commit(sha):
@@ -343,48 +567,138 @@ def git_answer(root: Path, older: str, newer: str) -> list[str]:
             raise SelectionError(message)
     try:
         return delivery_select.changed_since(root, older, newer)
+    except UnicodeDecodeError as error:
+        message = f"a file name changed between {older[:12]} and {newer[:12]} is not UTF-8"
+        raise SelectionError(message) from error
     except delivery_select.SelectionError as error:
         raise SelectionError(str(error)) from error
 
 
-def newest_tag(root: Path, host: str) -> str | None:
-    """Return the commit of the newest tag ``<host>/*``, or None when the host has none.
+def history_of(root: Path, tip: str) -> list[str]:
+    """Return ``tip`` and every commit it contains, each before the commits it contains.
 
     Raises:
-        SelectionError: git cannot list the tags or resolve the newest one.
+        SelectionError: git cannot list the history.
     """
     try:
-        listed = delivery_select.git(root, "tag", "--list", f"{host}/*", "--sort=-creatordate")
-        names = listed.decode("utf-8").split()
-        if not names:
-            return None
-        return delivery_select.git(root, "rev-list", "-n", "1", names[0]).decode("ascii").strip()
+        listed = delivery_select.git(root, "rev-list", "--topo-order", tip)
     except delivery_select.SelectionError as error:
         raise SelectionError(str(error)) from error
+    return listed.decode("ascii").split()
+
+
+def tag_commits(root: Path, host: str) -> dict[str, str]:
+    """Return each tag ``<host>/*`` with the commit it names; a tag of no commit is left out.
+
+    Raises:
+        SelectionError: git cannot list the tags, or a tag name is not UTF-8.
+    """
+    try:
+        raw = delivery_select.git(
+            root, "for-each-ref", f"--format={GIT_FORMAT}", f"{TAG_REF}{host}/"
+        )
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError as error:
+        message = f"a tag name under {host}/ is not UTF-8"
+        raise SelectionError(message) from error
+    except delivery_select.SelectionError as error:
+        raise SelectionError(str(error)) from error
+    found: dict[str, str] = {}
+    for line in lines:
+        direct, direct_type, peeled, peeled_type, ref = line.split(" ", 4)
+        if direct_type == "commit":
+            found[ref.removeprefix(TAG_REF)] = direct
+        elif peeled_type == "commit":
+            found[ref.removeprefix(TAG_REF)] = peeled
+        else:
+            warn(f"ignoring tag {ref.removeprefix(TAG_REF)}: it does not name a commit")
+    return found
+
+
+def newest_tag(root: Path, host: str, history: Sequence[str]) -> tuple[str | None, str]:
+    """Return the commit of the host's newest usable tag, or None with the reason there is none.
+
+    ``history`` is the commits the newer commit contains, each before the ones it contains. A
+    tag whose commit is not among them is ignored, with a warning. The newest tag is the one
+    whose commit contains all the others; tags on two commits neither of which contains the other
+    give no answer. So does a newest-by-name tag (``--sort=version:refname``) that does not name
+    that commit, as a rollback tag cut later on an older commit would not.
+
+    Raises:
+        SelectionError: git cannot list the tags or the history.
+    """
+    tags = tag_commits(root, host)
+    if not tags:
+        return None, f"no tag {host}/*"
+    order = {commit: position for position, commit in enumerate(history)}
+    usable: dict[str, str] = {}
+    for name, commit in tags.items():
+        if commit in order:
+            usable[name] = commit
+        else:
+            warn(f"ignoring tag {name}: its commit {commit[:12]} is not an ancestor of the newer")
+    if not usable:
+        return None, f"no usable tag {host}/*"
+    newest = min(usable.values(), key=lambda commit: order[commit])
+    try:
+        below = set(history_of(root, newest))
+    except SelectionError:
+        return None, f"cannot read the history below the newest tag of {host}/*"
+    if any(commit not in below for commit in usable.values()):
+        return None, f"tags {host}/* name commits that do not follow one another"
+    try:
+        by_name = (
+            delivery_select.git(root, "tag", "--list", f"{host}/*", "--sort=version:refname")
+            .decode("utf-8")
+            .split()
+        )
+    except (UnicodeDecodeError, delivery_select.SelectionError) as error:
+        message = f"cannot sort the tags {host}/*"
+        raise SelectionError(message) from error
+    last = [name for name in by_name if name in usable][-1]
+    if usable[last] != newest:
+        message = (
+            f"tag {last} is the newest by name but names an older commit than another tag "
+            f"of {host}/* (a rollback or a re-cut)"
+        )
+        return None, message
+    return newest, ""
 
 
 def affected_rows(root: Path, older: str, newer: str) -> list[Row]:
-    """Return one row per host for the range ``older..newer``."""
+    """Return one row per host for the range ``older..newer``.
+
+    Raises:
+        SelectionError: an id is not a commit, the working tree is not the newer commit, or git
+            or a file cannot be read.
+    """
+    paths = git_answer(root, older, newer)
+    require_tree_at(root, newer)
     graph = build_graph(root)
-    deciding = decide(git_answer(root, older, newer), graph)
+    deciding = decide(paths, graph)
     return [_row(host, deciding[host]) for host in sorted(graph.hosts)]
 
 
 def since_tag_rows(root: Path, newer: str) -> list[Row]:
     """Return one row per host, each from that host's newest tag to ``newer``.
 
+    A host with no usable tag is affected, with the reason as its note.
+
     Raises:
-        SelectionError: ``newer`` is not a commit id, or git cannot read the range.
+        SelectionError: ``newer`` is not a commit id or the working tree is not that commit, or
+            git cannot read the range.
     """
-    graph = build_graph(root)
     if not delivery_select.is_commit(newer):
         message = f"{newer} is not a commit id"
         raise SelectionError(message)
+    require_tree_at(root, newer)
+    graph = build_graph(root)
+    history = history_of(root, newer)
     rows: list[Row] = []
     for host in sorted(graph.hosts):
-        base = newest_tag(root, host)
+        base, reason = newest_tag(root, host, history)
         if base is None:
-            rows.append(Row(host, affected=True, paths=(), note=f"no tag {host}/*"))
+            rows.append(Row(host, affected=True, paths=(), note=reason))
             continue
         deciding = decide(git_answer(root, base, newer), graph)
         rows.append(_row(host, deciding[host]))
