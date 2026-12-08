@@ -1,0 +1,97 @@
+{
+  "schema": 5,
+  "lock_out_roles": [
+    "breakglass_mint_host",
+    "ci_jump",
+    "deploy_tooling",
+    "edge_firewall",
+    "egress_nat",
+    "host_baseline",
+    "pull_trigger",
+    "tunnel_account"
+  ],
+  "data_roles": ["control_plane_db", "db1_grants", "backup_restore", "backup_worker"],
+  "container_unexercisable_roles": [
+    "edge_firewall",
+    "status_page",
+    "sweego_receiver",
+    "tenant_compose"
+  ],
+  "proof_role_dirs": [
+    "templates",
+    "files",
+    "defaults",
+    "vars",
+    "tasks",
+    "handlers",
+    "meta",
+    "library"
+  ],
+  "installed_tools": [
+    "ansible/tools/host_look.py",
+    "ansible/tools/look_known_hosts",
+    "ansible/tools/look/facts.json",
+    "ansible/tools/seed_host_inputs.py"
+  ],
+  "unprovable_prefixes": [
+    {
+      "prefix": "ansible/trust/",
+      "rule": "signers and trust"
+    },
+    {
+      "prefix": "ansible/playbooks/includes/require_signers.yml",
+      "rule": "the signer include"
+    },
+    {
+      "prefix": "ansible/roles/pull_trigger/files/pull_trigger.py",
+      "rule": "the trigger program"
+    },
+    {
+      "prefix": "ansible/checks/risk_class",
+      "rule": "the list and its check"
+    },
+    {
+      "prefix": ".github/",
+      "rule": "the delivery and release workflows"
+    }
+  ],
+  "proof_prefixes": [
+    {
+      "prefix": "ansible/playbooks/",
+      "rule": "playbook"
+    },
+    {
+      "prefix": "ansible/inventories/",
+      "rule": "host inventory"
+    },
+    {
+      "prefix": "ansible/patterns/",
+      "rule": "pattern"
+    },
+    {
+      "prefix": "ansible/owner_vars/",
+      "rule": "host owner values"
+    }
+  ],
+  "not_host_reaching": {
+    "prefixes": [
+      "docs/",
+      "ansible/checks/",
+      "ansible/tools/",
+      ".github/",
+      "ansible/harness/",
+      "ansible/role_skeleton/"
+    ],
+    "suffixes": [".md"],
+    "directory_names": ["molecule", "tests"],
+    "name_prefixes": ["test_"],
+    "keep": [
+      "ansible/checks/risk_class.json",
+      "ansible/checks/risk_class.py",
+      ".github/workflows/ansible-delivery.yml",
+      ".github/workflows/ci.yml",
+      ".github/workflows/publish-edge-caddy.yml",
+      ".github/workflows/publish-hetzner-host.yml"
+    ]
+  }
+}
