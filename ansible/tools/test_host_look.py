@@ -3346,9 +3346,9 @@ class JournalHealthTests(unittest.TestCase):
         messages = (
             *COLLECTOR_MESSAGES,
             "health: health_versions tenants=1 version_match_true=1 "
-            "version_match_false=0 versions=6.50.0",
+            "version_match_false=0 unrecognised=0 versions=6.50.0",
             "health: health_versions tenants=3 version_match_true=2 "
-            "version_match_false=1 versions=6.54.0,6.55.0",
+            "version_match_false=1 unrecognised=0 versions=6.54.0,6.55.0",
             "health: run done: recorded=3 unknown=0 left_out=0 failed=0",
         )  # fmt: skip
         got = _fields("journal-health", runner=_collector_runner(messages))
@@ -3364,10 +3364,19 @@ class JournalHealthTests(unittest.TestCase):
         got = _fields("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
         self.assertFalse([name for name in got if name.startswith("journal_health_version")])
 
+    def test_a_label_that_is_not_a_version_shape_is_dropped_and_never_printed(self) -> None:
+        messages = (
+            "health: health_versions tenants=0 version_match_true=0 version_match_false=0 "
+            "unrecognised=1 versions=demo-tenant",
+        )
+        text = look.run_check("journal-health", _collector_runner(messages))
+        self.assertNotIn("demo-tenant", text)
+        self.assertNotIn("journal_health_versions_tenants", text)
+
     def test_an_empty_version_list_prints_counts_and_no_version_name(self) -> None:
         messages = (
             "health: health_versions tenants=0 version_match_true=0 "
-            "version_match_false=0 versions=",
+            "version_match_false=0 unrecognised=0 versions=",
         )
         got = _fields("journal-health", runner=_collector_runner(messages))
         self.assertEqual(got["journal_health_versions_tenants"], "0")
@@ -3376,7 +3385,7 @@ class JournalHealthTests(unittest.TestCase):
     def test_a_versions_line_with_a_tenant_name_is_dropped_not_printed(self) -> None:
         messages = (
             "health: health_versions tenants=1 version_match_true=1 "
-            "version_match_false=0 versions=6.55.0 acme-site",
+            "version_match_false=0 unrecognised=0 versions=6.55.0 acme-site",
         )
         text = look.run_check("journal-health", _collector_runner(messages))
         self.assertNotIn("acme", text)
