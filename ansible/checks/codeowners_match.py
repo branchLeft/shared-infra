@@ -96,6 +96,11 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("mail/package.json", "never: a non-Markdown file under mail", True),
     Sample("ansible/playbooks/mx1.yml", "never: the mx1 playbook", True),
     Sample("ansible/owner_vars/mx1.yml", "never: the mx1 variables, should the file be made", True),
+    # The lock-out and data roles: a host or a database the owner could be locked out of or lose.
+    Sample("ansible/roles/ci_jump/tasks/main.yml", "lockout: ssh key options", True),
+    Sample("ansible/roles/host_baseline/tasks/_ssh.yml", "lockout: sshd", True),
+    Sample("ansible/roles/pull_trigger/tasks/main.yml", "lockout: a pull role", True),
+    Sample("ansible/roles/backup_worker/defaults/main.yml", "data: backup settings", True),
     # Human-facing documents and the owner's words.
     Sample("README.md", "doc: the readme", True),
     Sample("LICENSE", "doc: the licence", True),
@@ -138,10 +143,7 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("ovh/copy2/stack.ts", "released: object storage", False),
     Sample("ansible/inventories/production/hosts.yml", "released: the host inventory", False),
     Sample("ansible/owner_vars/edge1.yml", "released: host values", False),
-    Sample("ansible/roles/ci_jump/tasks/main.yml", "released: ssh key options", False),
     Sample("ansible/roles/ci_login/tasks/_sudoers.yml", "released: sudoers", False),
-    Sample("ansible/roles/host_baseline/tasks/_ssh.yml", "released: sshd", False),
-    Sample("ansible/roles/pull_trigger/tasks/main.yml", "released: a pull role", False),
     Sample("hetzner/provision/branchleft_deploy.py", "released: the deploy account command", False),
     Sample("hetzner/control-plane/stack/postgres/pg_hba.conf", "released: database access", False),
     Sample("ansible/playbooks/edge1.yml", "released: a host playbook", False),

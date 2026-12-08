@@ -1,7 +1,7 @@
 # The owner reviews only what is truly the owner's (owner ruling, 2 Dec 2026): a path whose silent
 # change could do real harm that cannot be undone and that nothing else prevents. Every other path
 # merges on the reviewer App's approval and green CI, and a host change that merges still reaches a
-# host only through the gated apply. Seven kinds of path are listed:
+# host only through the gated apply. Eight kinds of path are listed:
 #   (a) GitHub workflows, actions and scripts: the lines are unchanged by this trim, a directory
 #       line each and the workflow lines beside them (interim, until repo-level secrets move
 #       into environments). There is no /.github/ blanket: the Dependabot settings and every
@@ -16,6 +16,8 @@
 #   (e) Human-facing documents: README, the licences, and the launch page copy.
 #   (f) This file, in the shared set below.
 #   (g) The service register and its checker: its `live` flag is the owner's declaration.
+#   (h) The roles that can lock the owner out of a host or lose data: the eight lock-out roles and
+#       the four data roles.
 # Lint, format, type and test configuration, the floors, the gate scripts and their tests, the
 # guard tests, the apply-gate allowlists and all application and infrastructure source are not
 # listed: CI checks them. The last matching line wins and there is no catch-all, and the only
@@ -50,7 +52,19 @@
 /ansible/owner_vars/mx1.yml                                  @branchLeft/branchleft-admin
 /ansible/playbooks/includes/require_signers.yml              @branchLeft/branchleft-admin
 /ansible/playbooks/mx1.yml                                   @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/                               @branchLeft/branchleft-admin
+/ansible/roles/backup_worker/                                @branchLeft/branchleft-admin
+/ansible/roles/breakglass_mint_host/                         @branchLeft/branchleft-admin
+/ansible/roles/ci_jump/                                      @branchLeft/branchleft-admin
+/ansible/roles/control_plane_db/                             @branchLeft/branchleft-admin
+/ansible/roles/db1_grants/                                   @branchLeft/branchleft-admin
+/ansible/roles/deploy_tooling/                               @branchLeft/branchleft-admin
 /ansible/roles/deploy_verifier/files/trusted_root.jsonl      @branchLeft/branchleft-admin
+/ansible/roles/edge_firewall/                                @branchLeft/branchleft-admin
+/ansible/roles/egress_nat/                                   @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/                                @branchLeft/branchleft-admin
+/ansible/roles/pull_trigger/                                 @branchLeft/branchleft-admin
+/ansible/roles/tunnel_account/                               @branchLeft/branchleft-admin
 /ansible/service_register.yml                                @branchLeft/branchleft-admin
 /ansible/tools/service_register.py                           @branchLeft/branchleft-admin
 /ansible/trust/                                              @branchLeft/branchleft-admin
@@ -66,6 +80,18 @@ branchleft-verify-image*                                     @branchLeft/branchl
 # document, the trust README). Owning a directory must not add a gate to what was agent-mergeable.
 # Non-Markdown files under /mail/ are the owner's.
 /.github/**/*.md
+/ansible/roles/backup_restore/**/*.md
+/ansible/roles/backup_worker/**/*.md
+/ansible/roles/breakglass_mint_host/**/*.md
+/ansible/roles/ci_jump/**/*.md
+/ansible/roles/control_plane_db/**/*.md
+/ansible/roles/db1_grants/**/*.md
+/ansible/roles/deploy_tooling/**/*.md
+/ansible/roles/edge_firewall/**/*.md
+/ansible/roles/egress_nat/**/*.md
+/ansible/roles/host_baseline/**/*.md
+/ansible/roles/pull_trigger/**/*.md
+/ansible/roles/tunnel_account/**/*.md
 /ansible/trust/**/*.md
 /hetzner/dns/**/*.md
 /mail/**/*.md
