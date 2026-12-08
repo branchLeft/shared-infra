@@ -10,7 +10,6 @@ must be red, and the red names the mechanism."""
 
 from __future__ import annotations
 
-import faulthandler
 import fnmatch
 import io
 import json
@@ -25,7 +24,6 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-faulthandler.dump_traceback_later(300, exit=True)
 import host_roundtrip as rt
 import host_roundtrip_probe as probe
 
@@ -596,7 +594,10 @@ class ProbeTest(unittest.TestCase):
     def test_main_prints_the_reason_and_no_state_when_the_capture_fails(self) -> None:
         err = io.StringIO()
         out = io.StringIO()
+        # The file walk is stood in for: unpatched it hashes every file of the machine the test
+        # runs on, which on a CI runner takes minutes and has nothing to do with the failure.
         with (
+            mock.patch.object(probe, "walk", lambda roots, policy=None: {"file:/x": "file"}),
             mock.patch.object(subprocess, "run", commands(files=(1, ""))),
             mock.patch.object(sys, "stderr", err),
             mock.patch.object(sys, "stdout", out),
