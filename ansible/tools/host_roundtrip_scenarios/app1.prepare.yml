@@ -1,0 +1,53 @@
+---
+# app1 as it is provisioned: the base provisioning, then the private inputs file the owner places by
+# hand, as FIXTURES. Every value is an invented placeholder with no meaning outside this file
+# (the mail server name is under the reserved .invalid domain, the key is a throwaway public key made
+# for this file and its private half was discarded). They stand in for the owner's private inputs,
+# which no round trip may hold. Both containers of a run get the same file.
+- name: Provision the container as a host would be
+  ansible.builtin.import_playbook: base.prepare.yml
+
+- name: Place the fixture inputs
+  hosts: all
+  gather_facts: false
+  vars:
+    prepare_fixture_inputs:
+      website_app1_smtp_host: smtp.fixture.invalid
+      website_app1_smtp_port: '587'
+      website_app1_smtp_user: fixture-smtp-user
+      website_app1_smtp_password: fixture-not-a-password
+      deploy_slot_keys_slots:
+        - stack: fixture-stack
+          public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPa14ufstQhrQzfP5miibya1MR9ZVH2kMBMpdN/H2Yph roundtrip-fixture
+          adopt_existing: false
+  tasks:
+    - name: Make the directory of the inputs file, root's
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Place the fixture inputs file, root-only
+      ansible.builtin.copy:
+        content: '{{ prepare_fixture_inputs | to_json }}'
+        dest: /etc/branchleft/host-inputs.json
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Give the CI deploy account the home directory the app host's first boot gives it
+      ansible.builtin.user:
+        name: deploy
+        shell: /usr/sbin/nologin
+        create_home: true
+
+    - name: Make the deploy account's key directory, as the app host's first boot does
+      ansible.builtin.file:
+        path: /home/deploy/.ssh
+        state: directory
+        owner: deploy
+        group: deploy
+        mode: '0700'

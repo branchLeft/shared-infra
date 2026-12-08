@@ -1,0 +1,14 @@
+---
+# What the host holds from the deliveries that came before this playbook's first run here, made
+# after the pre-roll has put Docker on the container. Stand-ins.
+- name: Make what the host's earlier deliveries left
+  hosts: all
+  gather_facts: false
+  tasks:
+    # The website's counter volume is made by the first deploy of the stack, which the deploy
+    # program does from CI and no role does. The role reads the volume and gives it to the app's user.
+    - name: Make the volume the first deploy of the website makes
+      ansible.builtin.command:
+        argv: [docker, volume, create, website_contact-metrics]
+      register: prepare_volume
+      changed_when: prepare_volume.rc == 0

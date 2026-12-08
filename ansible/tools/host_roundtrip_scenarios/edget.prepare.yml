@@ -1,0 +1,41 @@
+---
+# edget as it is provisioned: the base provisioning, then the two things the owner places by hand,
+# as FIXTURES. The two account names below are invented words with no meaning outside this file;
+# they stand in for the owner's private inputs, which no round trip may hold. Both containers of a
+# run get the same file, so the roles see the same inputs on each side.
+- name: Provision the container as a host would be
+  ansible.builtin.import_playbook: base.prepare.yml
+
+- name: Stand in for Docker
+  ansible.builtin.import_playbook: docker_standin.prepare.yml
+
+- name: Place the fixture inputs and the accounts they name
+  hosts: all
+  gather_facts: false
+  vars:
+    prepare_fixture_inputs:
+      ci_jump_user: fixturejump
+      ci_jump_spool_user: fixturespool
+  tasks:
+    - name: Make the directory of the inputs file, root's
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Place the fixture inputs file, root-only
+      ansible.builtin.copy:
+        content: '{{ prepare_fixture_inputs | to_json }}'
+        dest: /etc/branchleft/host-inputs.json
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Make the accounts the owner makes by hand for the jump route
+      ansible.builtin.user:
+        name: '{{ item }}'
+        shell: /usr/sbin/nologin
+        create_home: true
+      loop: '{{ prepare_fixture_inputs.values() | list }}'

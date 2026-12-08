@@ -1,0 +1,5 @@
+---
+# ops1 as far as this partial scenario needs it: the base provisioning, with a real Docker daemon
+# (the host baseline installs it), so no stand-in for Docker.
+- name: Provision the container as a host would be
+  ansible.builtin.import_playbook: base.prepare.yml

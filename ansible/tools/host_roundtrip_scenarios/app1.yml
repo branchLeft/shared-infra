@@ -1,0 +1,26 @@
+---
+host: app1
+address: 10.20.1.100
+skip_roles: {}
+nested_docker: >-
+  the roles need a running daemon and its socket; the container runs its own dockerd, and the
+  host baseline installs the real Docker packages from Docker's public apt source
+capabilities:
+  NET_ADMIN: >-
+    the firewall roles' own tests add it; rules load into the container's own network
+    namespace only
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+excludes:
+  'file:/usr/local/share/roundtrip-placeholder/*': >-
+    the stand-in packages were built in the container and carry their build time
+  'file:/var/lib/branchleft/backup-worker-exporter/*.prom': >-
+    metric files a role's probe timer writes, each with the time of its run
+preroll:
+  deploy_tooling: >-
+    website_app1 enables the compose template unit that deploy_tooling installs, and the host's
+    history applied deploy_tooling in an earlier delivery than the websites; the playbook lists
+    it later
+  host_baseline: >-
+    deploy_tooling's policy unit needs the Docker daemon the baseline installs, which the
+    playbook also lists before it

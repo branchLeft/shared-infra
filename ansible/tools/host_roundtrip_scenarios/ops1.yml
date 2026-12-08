@@ -1,0 +1,18 @@
+---
+# A PARTIAL scenario: three of ops1's 27 roles. It proves that a compose-stack role can be applied
+# and returned on a nested Docker daemon; it says nothing about ops1.
+host: ops1
+address: 10.20.1.50
+nested_docker: >-
+  status_page brings a compose stack up and reads it back, and the Docker baseline and the
+  DOCKER-USER policy it waits for need a running daemon; the container runs its own dockerd
+only_roles:
+  host_baseline: installs the real Docker packages the stack role runs on
+  deploy_tooling: installs the compose template unit and the DOCKER-USER policy program
+  status_page: the compose-stack role this partial scenario exists to exercise
+capabilities:
+  NET_ADMIN: >-
+    the firewall roles' own tests add it; rules load into the container's own network
+    namespace only
+extra_vars:
+  status_page_listen_address: 127.0.0.1
