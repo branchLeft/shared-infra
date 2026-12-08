@@ -345,7 +345,7 @@
       ansible.builtin.assert:
         that:
           - host_record_verify_nofiles_compare.rc == 2
-          - host_record_verify_nofiles_compare.stdout_lines == ['files not compared: the record was made with --no-files']
+          - "host_record_verify_nofiles_compare.stdout_lines == ['files not compared: the record was made with --no-files']"
         quiet: true
 
     - name: Read the declaration the role itself made
