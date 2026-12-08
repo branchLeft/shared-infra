@@ -9,9 +9,10 @@ over the changed paths and a RoleGraph, so it is tested without git.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import ci_select
@@ -31,6 +32,17 @@ NO_HOST_INNER = ("molecule", "tests")
 UNSURE_ALL = "*"
 # How many paths are printed for each host.
 SHOWN = 3
+TOOLS = "ansible/tools"
+# A path under ansible/tools/ named in a file: a literal, or one built from a role's path
+# (such as '{{ role_path }}/../../tools/host_look.py'). The name is the part after "tools/".
+TOOL_NAME = re.compile(r"(?<![\w.-])(?:ansible/)?tools/([\w@.+-]+(?:/[\w@.+-]+)*)")
+# The directory named as a whole: "tools" or "tools/" closing a quoted string, or ending a line
+# (prose such as "ansible/tools/ of the checkout" does not close one, so it is not a reference).
+TOOL_WHOLE = re.compile(r"(?<=[/'\"])tools/?(?=['\"]|$)", re.MULTILINE)
+# A variable in braces whose name has "tools" as a word, such as {{ tools_dir }}.
+TOOL_VARIABLE = re.compile(r"\{\{([^}]*)\}\}")
+TOOL_WORD = re.compile(r"(?<![A-Za-z0-9])tools(?![A-Za-z0-9])")
+IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 @dataclass(frozen=True)
@@ -51,6 +63,11 @@ class RoleGraph:
     runs_of: dict[str, frozenset[str]]
     reads: dict[str, frozenset[str]]
     unsure: frozenset[str]
+    # ``tool_refs`` maps a unit to the paths under ansible/tools/ it names (relative to that
+    # directory; a name that is a directory covers every file under it). ``tool_whole`` lists the
+    # units that name the directory as a whole, or by a variable, so every file under it counts.
+    tool_refs: dict[str, frozenset[str]] = field(default_factory=dict)
+    tool_whole: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -113,6 +130,8 @@ def hosts_for(path: str, graph: RoleGraph) -> frozenset[str]:
         return graph.hosts
     if parts[0] != "ansible":
         return _readers_hosts(path, graph)
+    if path.startswith(TOOLS + "/"):
+        return _tool_hosts(path, graph)
     if len(parts) == 3 and parts[1] == "playbooks" and parts[2].endswith(".yml"):
         return _owned_by(parts[2][: -len(".yml")], graph)
     if len(parts) == 4 and "/".join(parts[1:3]) == "playbooks/bootstrap":
@@ -121,6 +140,23 @@ def hosts_for(path: str, graph: RoleGraph) -> frozenset[str]:
     if len(parts) == 3 and parts[2].endswith(".yml") and "/".join(parts[:2]) in HOST_FILES:
         return _owned_by(parts[2][: -len(".yml")], graph)
     return graph.hosts
+
+
+def _tool_hosts(path: str, graph: RoleGraph) -> frozenset[str]:
+    """Return the hosts that run a unit naming this file under ansible/tools/, or none.
+
+    A unit names it when one of its paths is the file or a directory holding it, or when it
+    names the directory as a whole (``tool_whole``). A file nothing names affects no host.
+    """
+    name = path[len(TOOLS) + 1 :]
+    users = set(graph.tool_whole)
+    for unit, names in graph.tool_refs.items():
+        if any(name == ref or name.startswith(ref + "/") for ref in names):
+            users.add(unit)
+    found: set[str] = set()
+    for unit in users:
+        found |= hosts_running(graph, unit)
+    return frozenset(found)
 
 
 def _owned_by(host: str, graph: RoleGraph) -> frozenset[str]:
@@ -195,6 +231,18 @@ def build_graph(root: Path) -> RoleGraph:
         else:
             unsure.add(UNSURE_ALL)
     runs_of = {callee: frozenset(callers) for callee, callers in scan.edges.items() if callers}
+    tool_refs: dict[str, frozenset[str]] = {}
+    tool_whole: set[str] = set()
+    sources: dict[str, list[Path]] = {unit: unit_files(root, unit) for unit in scan.paths}
+    for relative in scanned:
+        sources[relative] = [root / relative]
+    for unit, files in sources.items():
+        texts = [file.read_text(encoding="utf-8", errors="ignore") for file in files]
+        names, whole = unit_tool_refs(texts)
+        if names:
+            tool_refs[unit] = names
+        if whole:
+            tool_whole.add(unit)
     return RoleGraph(
         hosts=hosts,
         units=frozenset(scan.paths),
@@ -203,7 +251,61 @@ def build_graph(root: Path) -> RoleGraph:
         runs_of=runs_of,
         reads={read: frozenset(units) for read, units in ci_select.reads_by_path(root).items()},
         unsure=frozenset(unsure),
+        tool_refs=tool_refs,
+        tool_whole=frozenset(tool_whole),
     )
+
+
+def unit_files(root: Path, unit: str) -> list[Path]:
+    """Return the files of a role or pattern a host can apply: not its docs, molecule or tests."""
+    base = root / unit
+    found: list[Path] = []
+    for file in sorted(base.rglob("*")):
+        if not file.is_file() or file.is_symlink() or file.suffix == ".md":
+            continue
+        inner = file.relative_to(base).parts
+        if inner and inner[0] in NO_HOST_INNER:
+            continue
+        found.append(file)
+    return found
+
+
+def unit_tool_refs(texts: Sequence[str]) -> tuple[frozenset[str], bool]:
+    """Return the paths under ansible/tools/ a unit names, and whether it names the whole directory.
+
+    The directory counts as named as a whole by a bare ``tools`` string, or by a variable with
+    ``tools`` as a word in its name, unless that variable is defined in the unit with a value that
+    names no tools path (static, so it reaches none). A variable defined nowhere in the unit counts.
+    """
+    names: set[str] = set()
+    whole = False
+    for text in texts:
+        names |= {match.group(1).rstrip(".") for match in TOOL_NAME.finditer(text)}
+        whole = whole or TOOL_WHOLE.search(text) is not None
+    joined = "\n".join(texts)
+    for braces in TOOL_VARIABLE.finditer(joined):
+        for ident in IDENTIFIER.findall(braces.group(1)):
+            if TOOL_WORD.search(ident) and not _static_value(ident, joined):
+                whole = True
+    return frozenset(names), whole
+
+
+def _static_value(name: str, text: str) -> bool:
+    """Return whether ``name`` is defined in ``text`` with a value that names no tools path.
+
+    The value is the rest of the defining line and the more indented lines under it.
+    """
+    found = re.search(rf"^( *){re.escape(name)}\s*:(.*)$", text, re.MULTILINE)
+    if found is None:
+        return False
+    indent = len(found.group(1))
+    value = [found.group(2)]
+    for line in text[found.end() :].splitlines()[1:]:
+        if line.strip() and len(line) - len(line.lstrip(" ")) <= indent:
+            break
+        value.append(line)
+    body = "\n".join(value)
+    return not (TOOL_NAME.search(body) or TOOL_WHOLE.search(body) or TOOL_WORD.search(body))
 
 
 def _top_level_playbook(relative: str) -> bool:

@@ -179,6 +179,76 @@ class Fixture(unittest.TestCase):
                 )
 
 
+TOOL = "ansible/tools/shared_tool.py"
+REFERENCE = "    src: '{{ role_path }}/../../tools/shared_tool.py'\n"
+
+
+class ToolClassification(unittest.TestCase):
+    """The tools rule over hand-built graphs: which unit names a file, or the whole directory."""
+
+    def test_a_file_named_by_one_unit_affects_only_that_units_hosts(self) -> None:
+        named = graph(tool_refs={"ansible/roles/alpha": frozenset({"look_known_hosts"})})
+        self.assertEqual(rs.hosts_for("ansible/tools/look_known_hosts", named), {"app1"})
+        self.assertEqual(rs.hosts_for("ansible/tools/look_known_hosts_old", named), set())
+
+    def test_a_directory_named_by_a_unit_covers_the_files_under_it(self) -> None:
+        named = graph(tool_refs={"ansible/roles/alpha": frozenset({"look"})})
+        self.assertEqual(rs.hosts_for("ansible/tools/look/facts.json", named), {"app1"})
+
+    def test_a_file_nothing_names_affects_no_host(self) -> None:
+        named = graph(tool_refs={"ansible/roles/alpha": frozenset({"look_known_hosts"})})
+        self.assertEqual(rs.hosts_for("ansible/tools/other.py", named), set())
+
+    def test_a_unit_naming_the_whole_directory_affects_every_file_for_its_hosts(self) -> None:
+        whole = graph(tool_whole=frozenset({"ansible/roles/beta"}))
+        self.assertEqual(rs.hosts_for("ansible/tools/other.py", whole), {"db1"})
+        self.assertEqual(rs.hosts_for("ansible/tools/readme.txt", whole), {"db1"})
+
+
+class ToolFixture(unittest.TestCase):
+    """Three hosts, each with its own role; that role is the one that names the tools file."""
+
+    def answer(self, bodies: dict[str, str]) -> dict[str, list[str]]:
+        includes = {host: [f"user_{host}"] for host in HOSTS}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root, includes)
+            for host, body in bodies.items():
+                write(root / "ansible" / "roles" / f"user_{host}" / "tasks" / "main.yml", body)
+            return rs.decide([TOOL], rs.build_graph(root))
+
+    def test_a_tools_file_one_role_names_affects_only_that_roles_host(self) -> None:
+        for host in HOSTS:
+            deciding = self.answer({host: TASK + REFERENCE})
+            for other in HOSTS:
+                self.assertEqual(
+                    bool(deciding[other]),
+                    other == host,
+                    f"host {other} affected={bool(deciding[other])}: "
+                    f"{TOOL} is named by the role of host {host}",
+                )
+
+    def test_a_tools_file_no_applied_unit_names_affects_no_host(self) -> None:
+        deciding = self.answer({host: TASK for host in HOSTS})
+        for host in HOSTS:
+            self.assertEqual(deciding[host], [], host)
+
+    def test_an_unresolvable_variable_naming_the_directory_affects_that_roles_host(self) -> None:
+        body = TASK + "    src: '{{ tools_root }}/shared_tool.py'\n"
+        for host in HOSTS:
+            deciding = self.answer({host: body})
+            for other in HOSTS:
+                self.assertEqual(bool(deciding[other]), other == host, f"{other} for {host}")
+
+    def test_a_variable_defined_in_the_role_with_a_static_value_reaches_nothing(self) -> None:
+        body = (
+            TASK + "  vars:\n    tools_label: '/etc/ghost'\n" + "    src: '{{ tools_label }}/x'\n"
+        )
+        deciding = self.answer({"app1": body})
+        for host in HOSTS:
+            self.assertEqual(deciding[host], [], host)
+
+
 class PlaybookRoles(unittest.TestCase):
     def test_every_playbook_role_resolves_to_a_directory(self) -> None:
         missing: list[str] = []

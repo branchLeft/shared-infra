@@ -41,11 +41,27 @@ Tried in this order, for each changed path. The first rule that matches decides 
 6. **Host-owned files.** `ansible/playbooks/<host>.yml`, `ansible/playbooks/bootstrap/<host>.yml`,
    `ansible/owner_vars/<host>.yml` and `ansible/trust/<host>.yml` affect only `<host>`. The same
    files under a name that is no host affect every host.
-7. **Any other `ansible/` path** affects every host: shared variables (`ansible/owner_vars/` and
+7. **Tools (`ansible/tools/`).** A file under `ansible/tools/` affects the hosts that run a unit
+   which names it, and no other host. A unit names a file when one of its files (not its docs,
+   molecule or tests) holds a path string that resolves to it: a literal `ansible/tools/x`, a
+   path built from the role's path such as `{{ role_path }}/../../tools/x`, or a bare `tools/x`
+   string. A name that is a directory (`tools/look/`) covers every file under it. The unit
+   reaches hosts through the role graph as any other unit does, so a tools file a shared playbook
+   file names affects every host. A tools file that no applied unit names affects no host.
+   The rule is fail-closed for the directory as a whole: a unit that names `ansible/tools` with
+   no file (`... /tools'`, or `tools/` closing a string or line) has every file under it count
+   for that unit's hosts, and so does a unit with a `{{ ... tools ... }}` variable whose
+   definition is not in the unit, or whose definition names a tools path. A variable with
+   `tools` in its name that is defined in the unit with a value naming no tools path is static
+   and reaches nothing. Limits: a path assembled from variables whose names do not contain
+   `tools` is not seen; a tools file that another tools file runs is not followed; comments
+   count as references (a reference in a comment is conservative, not wrong); molecule and
+   test files do not count, as they run on no host.
+8. **Any other `ansible/` path** affects every host: shared variables (`ansible/owner_vars/` and
    `ansible/trust/` files that are not a host's), `ansible/playbooks/includes/`, requirements,
-   lock and config files, `ansible/inventories/`, `ansible/harness/`, `ansible/tools/`,
+   lock and config files, `ansible/inventories/`, `ansible/harness/`,
    `ansible/role_skeleton/`, and anything else not named above.
-8. **Outside `ansible/`.** A path that a role reads (the scan's `reads_by_path`, for example
+9. **Outside `ansible/`.** A path that a role reads (the scan's `reads_by_path`, for example
    `mail/provision/` read by `mx1`) affects the hosts that reach the roles that read it. An outside
    path that no role reads affects no host.
 
