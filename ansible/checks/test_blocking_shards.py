@@ -16,7 +16,7 @@ from pathlib import Path
 
 import blocking_shards
 from ci_select import NO_SHARD
-from test_ci_gate_order import ANSIBLE_WORKFLOW, get, run_gate, script
+from test_ci_gate_order import ANSIBLE_WORKFLOW, get, items, keys, run_gate, script
 
 ROOT = Path(__file__).resolve().parents[2]
 LIST_SHARDS = ROOT / "ansible" / "harness" / "list_shards.py"
@@ -326,7 +326,7 @@ class TruthTableTest(unittest.TestCase):
 
 class TheWorkflowHasNoAdvisoryTierTest(unittest.TestCase):
     def test_no_job_of_the_workflow_is_an_advisory_job(self) -> None:
-        for name in get(ANSIBLE_WORKFLOW, "jobs"):
+        for name in sorted(keys(get(ANSIBLE_WORKFLOW, "jobs"))):
             with self.subTest(job=name):
                 self.assertNotIn("advisory", str(name).lower())
                 self.assertNotIn(
@@ -335,11 +335,15 @@ class TheWorkflowHasNoAdvisoryTierTest(unittest.TestCase):
 
     def test_discover_passes_on_no_advisory_output(self) -> None:
         outputs = get(ANSIBLE_WORKFLOW, "jobs", "discover", "outputs")
-        self.assertEqual([], [key for key in outputs if "advisory" in key])
+        self.assertEqual([], [key for key in keys(outputs) if "advisory" in key])
 
     def test_the_split_step_runs_the_register_check_on_the_selection(self) -> None:
-        steps = get(ANSIBLE_WORKFLOW, "jobs", "discover", "steps")
-        run = next(str(step["run"]) for step in steps if step.get("id") == "split")
+        step = next(
+            step
+            for step in items(get(ANSIBLE_WORKFLOW, "jobs", "discover", "steps"))
+            if get(step, "id") == "split"
+        )
+        run = str(get(step, "run"))
         self.assertIn("blocking_shards.py split", run)
         self.assertIn('--selection-file "$RUNNER_TEMP/selection.txt"', run)
         self.assertNotIn("summary", run)
