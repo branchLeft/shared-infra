@@ -36,12 +36,13 @@ DATA_KINDS: Final = (
 )
 REQUIRED_FIELDS: Final = frozenset({"id", "purpose", "hosts", "data", "live", "route"})
 LIVE_FIELDS: Final = frozenset({"live_since", "declared_by"})
-OPTIONAL_FIELDS: Final = frozenset({"content_paths"}) | LIVE_FIELDS
+PATH_FIELDS: Final = frozenset({"content_paths", "content_paths_verified"})
+OPTIONAL_FIELDS: Final = PATH_FIELDS | LIVE_FIELDS
 FIELDS: Final = REQUIRED_FIELDS | OPTIONAL_FIELDS
+DECLARERS: Final = ("owner",)
 
 ID_PATTERN: Final = re.compile(r"[a-z][a-z0-9-]{0,39}\Z")
 ROUTE_PATTERN: Final = re.compile(r"([A-Za-z0-9_.-]+\.ya?ml):([a-z][a-z0-9-]*)\Z")
-URL_PATTERN: Final = re.compile(r"https://[^\s@]{1,300}\Z")
 PATH_PATTERN: Final = re.compile(r"/[A-Za-z0-9_.@+=,:-]+(/[A-Za-z0-9_.@+=,:-]+)*\Z")
 ADDRESS_CANDIDATE: Final = re.compile(r"[0-9A-Fa-f:.]{3,}")
 MAX_PURPOSE: Final = 160
@@ -63,6 +64,7 @@ class Service:
     declared_by: str | None
     route: str
     content_paths: tuple[str, ...]
+    paths_verified: bool = True
 
     @property
     def holds_content(self) -> bool:
@@ -257,22 +259,25 @@ def _live(
     if present != LIVE_FIELDS:
         problem("a live service needs live_since and declared_by")
         return None
-    since, url = row["live_since"], row["declared_by"]
+    since, declarer = row["live_since"], row["declared_by"]
     if not isinstance(since, date) or isinstance(since, datetime):
         problem("live_since must be a date, as YYYY-MM-DD")
         return None
     if since > env.today:
         problem("live_since is in the future")
         return None
-    if not isinstance(url, str) or URL_PATTERN.match(url) is None:
-        problem("declared_by must be an https URL with no credentials")
+    if declarer not in DECLARERS:
+        problem(f"declared_by must be one of: {', '.join(DECLARERS)}")
         return None
-    return True, since, url
+    return True, since, str(declarer)
 
 
 def _content_paths(
-    row: Mapping[str, object], data: tuple[str, ...] | None, problem: Problem
-) -> tuple[str, ...] | None:
+    row: Mapping[str, object],
+    data: tuple[str, ...] | None,
+    hosts: tuple[str, ...] | None,
+    problem: Problem,
+) -> tuple[tuple[str, ...], bool] | None:
     paths = _strings(row.get("content_paths", []))
     if paths is None:
         problem("content_paths must be a list of paths")
@@ -284,7 +289,15 @@ def _content_paths(
     if paths and data is not None and PERSONAL_CONTENT not in data:
         problem(f"content_paths is set on a service that does not hold {PERSONAL_CONTENT}")
         return None
-    return tuple(paths)
+    if paths and hosts == ():
+        problem("content_paths is set on a service with no host")
+        return None
+    if "content_paths_verified" not in row:
+        return tuple(paths), True
+    if row["content_paths_verified"] is not False or not paths:
+        problem("content_paths_verified may only be false, beside a non-empty content_paths")
+        return None
+    return tuple(paths), False
 
 
 def _service(raw: object, position: int, env: Environment, findings: list[str]) -> Service | None:
@@ -310,7 +323,7 @@ def _service(raw: object, position: int, env: Environment, findings: list[str]) 
     identifier, purpose = _identifier(row, problem), _purpose(row, problem)
     hosts, data = _hosts(row, env, problem), _data(row, problem)
     live, route = _live(row, env, problem), _route(row, env, problem)
-    paths = _content_paths(row, data, problem)
+    paths = _content_paths(row, data, hosts, problem)
     if (
         identifier is None
         or purpose is None
@@ -321,7 +334,7 @@ def _service(raw: object, position: int, env: Environment, findings: list[str]) 
         or paths is None
     ):
         return None
-    return Service(identifier, purpose, hosts, data, live[0], live[1], live[2], route, paths)
+    return Service(identifier, purpose, hosts, data, *live, route, *paths)
 
 
 def parse_register(document: object, env: Environment) -> tuple[tuple[Service, ...], list[str]]:
@@ -373,9 +386,18 @@ def check_register(path: Path, root: Path, today: date) -> tuple[tuple[Service, 
     return parse_register(_load_yaml(path), load_environment(root, today))
 
 
-def unlisted_content(services: Sequence[Service]) -> list[str]:
-    """The services that hold personal content and list no path a look must refuse."""
-    return [s.id for s in services if s.holds_content and not s.content_paths]
+def content_path_gaps(services: Sequence[Service]) -> list[str]:
+    """One line for each service with hosts that holds personal content and has no path a look
+    must refuse, or has a list not yet seen on a host. A service with no host has no path."""
+    gaps: list[str] = []
+    for service in services:
+        if not service.holds_content or not service.hosts:
+            continue
+        if not service.content_paths:
+            gaps.append(f"{service.id} holds personal content and lists no content path")
+        elif not service.paths_verified:
+            gaps.append(f"{service.id} holds personal content and its content paths are unverified")
+    return gaps
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -406,8 +428,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     live = sum(service.live for service in services)
     print(f"ok: {len(services)} services, {live} live")
-    for service_id in unlisted_content(services):
-        print(f"note: {service_id} holds personal content and lists no content path")
+    for gap in content_path_gaps(services):
+        print(f"note: {gap}")
     return 0
 
 

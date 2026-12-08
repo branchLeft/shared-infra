@@ -13,17 +13,18 @@ A live service still receives deploys and iterative delivery. Live means more ca
 
 ## The fields of a service
 
-| Field           | Meaning                                                                                                                                                 |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`            | Lower-case words joined by hyphens. Unique.                                                                                                             |
-| `purpose`       | One line, at most 160 characters.                                                                                                                       |
-| `hosts`         | Logical host names, each one in the inventory or with a playbook. May be empty for a service that has no host.                                          |
-| `data`          | The kinds of data the service holds, from the list below. At least one.                                                                                 |
-| `live`          | `true` or `false`.                                                                                                                                      |
-| `live_since`    | The date of the declaration. Present when `live` is true, absent when it is false.                                                                      |
-| `declared_by`   | The `https` URL of the owner's words. Present when `live` is true, absent when it is false.                                                             |
-| `route`         | `WORKFLOW-FILE:ENVIRONMENT`, the workflow and environment that deliver the service. The checker confirms the workflow exists and names the environment. |
-| `content_paths` | Optional. Absolute paths, each a directory or file, that a read-only look must never open. Only for a service that holds `personal-content`.            |
+| Field                    | Meaning                                                                                                                                                     |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                     | Lower-case words joined by hyphens. Unique.                                                                                                                 |
+| `purpose`                | One line, at most 160 characters.                                                                                                                           |
+| `hosts`                  | Logical host names, each one in the inventory or with a playbook. May be empty for a service that has no host.                                              |
+| `data`                   | The kinds of data the service holds, from the list below. At least one.                                                                                     |
+| `live`                   | `true` or `false`.                                                                                                                                          |
+| `live_since`             | The date of the declaration. Present when `live` is true, absent when it is false.                                                                          |
+| `declared_by`            | Who declared it: the one word `owner`. Present when `live` is true, absent when it is false.                                                                |
+| `route`                  | `WORKFLOW-FILE:ENVIRONMENT`, the workflow and environment that deliver the service. The checker confirms the workflow exists and names the environment.     |
+| `content_paths`          | Optional. Absolute paths, each a directory or file, that a read-only look must never open. Only for a service that holds `personal-content` and has a host. |
+| `content_paths_verified` | Optional. Only `false`, beside a non-empty `content_paths`: the list is derived from the code and no look has seen it on its host yet.                      |
 
 The data kinds are a closed list:
 
@@ -36,12 +37,23 @@ The data kinds are a closed list:
 | `public`               | Content that is published on purpose.                                 |
 
 `content_paths` is filled only where the code names the data's location (a Compose volume, a
-role's data directory). A service that holds personal content and lists no path is reported by
-`service_register.py check` as a note. Leaving the list empty says that the location is not yet
-read from the code; it does not say the service has no content.
+role's data directory). `service_register.py check` prints a note for each service with a host
+that holds personal content and lists no path, or lists paths marked unverified. Leaving the list
+empty says that the location is not yet read from the code; it does not say the service has no
+content.
+
+A service may have no host: it then adds no host protection and carries no path. The object
+storage buckets are such a service. They hold tenant media, which is readable by public URL by
+design, and signed release records.
 
 The file holds no secret, no address and no tenant name. The checker refuses any value that holds
 an IP address.
+
+## What the register does not list
+
+The mail host's only backup is the hosting provider's server backup, switched on in the mail
+stack. It belongs to no service of the estate's own, so it has no entry. A restore from it is the
+restore that going live asks for.
 
 ## What is computed, not stored
 

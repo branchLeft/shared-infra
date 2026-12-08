@@ -2,7 +2,8 @@
 # The service register: each service the estate runs, where, what data it holds, and whether
 # the owner has declared it live. Fields, rules and the way a service goes live:
 # docs/service-register.md. Checked by ansible/tools/service_register.py.
-# Only the owner changes `live`: the owner's merge of that change is the declaration.
+# Only the owner changes `live`: the owner's merge of that change is the declaration, and
+# `declared_by: owner` records it. `content_paths_verified: false` marks a path list not yet seen on its host.
 # No address, secret or tenant name appears here.
 services:
   # ---- Declared live ----
@@ -12,8 +13,9 @@ services:
     data: [personal-content, personal-identifiers, credentials, operational]
     live: true
     live_since: 2026-12-07
-    declared_by: https://github.com/branchLeft/workspace/issues/4877
+    declared_by: owner
     route: ansible-delivery.yml:ansible-hosts
+    content_paths_verified: false
     content_paths:
       - /var/lib/docker/volumes/stalwart_stalwart-data
       - /var/lib/docker/containers
@@ -24,7 +26,7 @@ services:
     data: [personal-content, personal-identifiers, credentials, operational]
     live: true
     live_since: 2026-12-07
-    declared_by: https://github.com/branchLeft/workspace/issues/4877
+    declared_by: owner
     route: ansible-delivery.yml:ansible-hosts
     content_paths:
       - /var/lib/docker/volumes/nextcloud1_nextcloud-app
@@ -33,19 +35,19 @@ services:
   - id: website
     purpose: The public branchLeft website.
     hosts: [app1]
-    data: [public, credentials, operational]
+    data: [public, personal-identifiers, credentials, operational]
     live: true
     live_since: 2026-12-07
-    declared_by: https://github.com/branchLeft/workspace/issues/4877
+    declared_by: owner
     route: ansible-delivery.yml:ansible-hosts
 
   - id: publicpress-website
     purpose: The public PublicPress website (promotional content for now).
     hosts: [app1]
-    data: [public, credentials, operational]
+    data: [public, personal-identifiers, credentials, operational]
     live: true
     live_since: 2026-12-07
-    declared_by: https://github.com/branchLeft/workspace/issues/4877
+    declared_by: owner
     route: ansible-delivery.yml:ansible-hosts
 
   - id: edge
@@ -54,12 +56,12 @@ services:
     data: [personal-identifiers, credentials, operational]
     live: true
     live_since: 2026-12-07
-    declared_by: https://github.com/branchLeft/workspace/issues/4877
+    declared_by: owner
     route: ansible-delivery.yml:ansible-hosts
 
   # ---- Not declared live ----
   - id: dns
-    purpose: The branchleft.co.uk zone as code, served by Hetzner DNS; it has no host of its own.
+    purpose: The branchleft.co.uk zone as code for Hetzner DNS; it has no host of its own.
     hosts: []
     data: [public]
     live: false
@@ -101,7 +103,7 @@ services:
     route: ansible-delivery.yml:ansible-hosts
 
   - id: backups
-    purpose: Nightly dumps, the tenant backup worker, the state copy and restore drill, and the media backup.
+    purpose: Nightly dumps, the tenant backup worker, and the state copy and restore drill.
     hosts: [ops1, db1]
     data: [personal-content, personal-identifiers, credentials]
     live: false
@@ -186,3 +188,10 @@ services:
     data: [personal-identifiers, credentials, operational]
     live: false
     route: ansible-delivery.yml:ansible-hosts
+
+  - id: object-storage
+    purpose: Hetzner object storage, with no host (the shared tenant media buckets with public reads, and the release-records bucket).
+    hosts: []
+    data: [personal-content, public, operational]
+    live: false
+    route: ci.yml:production
