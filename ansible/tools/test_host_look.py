@@ -4514,7 +4514,7 @@ class ReadableApprovalsTests(unittest.TestCase):
 
 
 class SshFailureTests(unittest.TestCase):
-    """An ssh exit 255 names its hop and reason from a closed list; the raw text is never printed."""
+    """An ssh exit 255 names its hop and reason from closed lists; the raw text is not printed."""
 
     CASES = (
         ("open failed: administratively prohibited: open failed\n", "jump", "refused"),
@@ -4550,7 +4550,8 @@ class SshFailureTests(unittest.TestCase):
             code, text = client.look_at(env, runner)
             self.assertEqual(code, 1)
             self.assertIn(f"look_ssh_fail_hop={hop} look_ssh_fail_reason={reason}\n", text)
-            for address in ("198.51.100.8", "203.0.113.1", "ansible-look", "Permission", "Connection"):
+            leaks = ("198.51.100.8", "203.0.113.1", "ansible-look", "Permission", "Connection")
+            for address in leaks:
                 self.assertNotIn(address, text, (raw, address))
 
     def test_a_clean_exit_carries_no_failure_field(self) -> None:
