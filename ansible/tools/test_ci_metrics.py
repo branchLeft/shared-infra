@@ -8,7 +8,8 @@ import os
 import tempfile
 import unittest
 import urllib.parse
-from datetime import UTC, date, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import ci_metrics
@@ -36,15 +37,33 @@ def as_rows_by_key(value: object) -> dict[str, list[dict[str, object]]]:
     return rows
 
 
+class Api:
+    """The recorded day as plain lists a test can add to before a source serves it."""
+
+    def __init__(self) -> None:
+        document = json.loads((FIXTURES / "recorded_api.json").read_text(encoding="utf-8"))
+        document = as_dict(document)
+        self.workflows = [as_dict(item) for item in _list(document["workflows"])]
+        self.runs = as_rows_by_key(document["runs_by_workflow"])
+        self.jobs = as_rows_by_key(document["jobs_by_run"])
+        self.total_counts: dict[str, int] = {}
+
+    def add_run(self, workflow_id: str, run: dict[str, object]) -> None:
+        self.runs.setdefault(workflow_id, []).append(run)
+
+    def find_run(self, run_id: str) -> dict[str, object] | None:
+        for rows in self.runs.values():
+            for run in rows:
+                if str(run["id"]) == run_id:
+                    return run
+        return None
+
+
 class RecordedSource:
     """Serves the recorded day. Each call answers with the given remaining count."""
 
-    def __init__(self, remaining: int | None = 4000) -> None:
-        document = json.loads((FIXTURES / "recorded_api.json").read_text(encoding="utf-8"))
-        document = as_dict(document)
-        self._workflows = [as_dict(item) for item in _list(document["workflows"])]
-        self._runs = as_rows_by_key(document["runs_by_workflow"])
-        self._jobs = as_rows_by_key(document["jobs_by_run"])
+    def __init__(self, remaining: int | None = 4000, api: Api | None = None) -> None:
+        self._api = api if api is not None else Api()
         self._remaining = remaining
         self.paths: list[str] = []
 
@@ -55,15 +74,25 @@ class RecordedSource:
         page = int(params.get("page", "1"))
         size = int(params.get("per_page", "100"))
         start = (page - 1) * size
+        api = self._api
+        body: dict[str, object]
         if base.endswith("/jobs"):
-            items = self._jobs.get(base.split("/")[-2], [])
-            body: dict[str, object] = {"jobs": items[start : start + size]}
+            items = api.jobs.get(base.split("/")[-2], [])
+            body = {"jobs": items[start : start + size]}
         elif "/actions/workflows/" in base:
             workflow_id = base.split("/")[-2]
-            items = self._runs.get(workflow_id, [])
+            items = api.runs.get(workflow_id, [])
             body = {"workflow_runs": items[start : start + size]}
+            if workflow_id in api.total_counts:
+                body["total_count"] = api.total_counts[workflow_id]
+        elif "/actions/runs/" in base:
+            found = api.find_run(base.split("/")[-1])
+            if found is None:
+                message = "GitHub answered 404"
+                raise ci_metrics.ApiError(message, status=404)
+            body = found
         else:
-            body = {"workflows": self._workflows[start : start + size]}
+            body = {"workflows": api.workflows[start : start + size]}
         return ci_metrics.Reply(body, self._remaining)
 
 
@@ -328,6 +357,538 @@ class ReportTest(unittest.TestCase):
             "Merged changes not yet on a host. This needs the workspace's state.py.", text
         )
         self.assertIn("Last restore drill: none stored in the last 30 days.", text)
+
+
+def at(minute: int, hour: int = 12) -> datetime:
+    return datetime(2026, 12, 7, hour, 0, tzinfo=UTC) + timedelta(minutes=minute)
+
+
+def job(
+    name: str,
+    attempt: int,
+    conclusion: str | None,
+    created: int,
+    started: int,
+    completed: int,
+) -> ci_metrics.Job:
+    """A job whose three times are minutes after 12:00 on the recorded day."""
+    return ci_metrics.Job(
+        run_id=1,
+        name=name,
+        attempt=attempt,
+        conclusion=conclusion,
+        created=at(created),
+        started=at(started),
+        completed=at(completed),
+    )
+
+
+def run(workflow: str, event: str, created: int = 0) -> ci_metrics.Run:
+    return ci_metrics.Run(
+        run_id=1,
+        workflow=workflow,
+        name=workflow,
+        event=event,
+        status="completed",
+        conclusion="success",
+        created=at(created),
+    )
+
+
+def run_doc(
+    run_id: int, event: str, status: str, conclusion: str | None, created: str
+) -> dict[str, object]:
+    return {
+        "id": run_id,
+        "name": "run",
+        "event": event,
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": created,
+    }
+
+
+def job_doc(
+    run_id: int, name: str, conclusion: str, created: str, started: str, completed: str
+) -> dict[str, object]:
+    return {
+        "id": run_id * 10,
+        "run_id": run_id,
+        "run_attempt": 1,
+        "name": name,
+        "status": "completed",
+        "conclusion": conclusion,
+        "created_at": created,
+        "started_at": started,
+        "completed_at": completed,
+    }
+
+
+APPLY = "delivery / Apply the planned commit (after approval)"
+
+
+class LatestAttemptTest(unittest.TestCase):
+    def test_a_job_carried_over_to_a_re_run_counts_once(self) -> None:
+        # Both attempts list "lint" with the same times: only the newest entry is kept.
+        jobs = [job("lint", 1, "success", 0, 1, 11), job("lint", 2, "success", 0, 1, 11)]
+        kept = ci_metrics.latest_attempt(jobs)
+        self.assertEqual([entry.attempt for entry in kept], [2])
+        queued, worked, counted = ci_metrics.waited_totals({1: jobs})
+        self.assertEqual((queued, worked, counted), (1.0, 10.0, 1))
+
+    def test_a_job_the_re_run_did_not_list_keeps_its_own_latest_attempt(self) -> None:
+        jobs = [
+            job("lint", 1, "success", 0, 2, 12),
+            job("test", 1, "failure", 0, 1, 5),
+            job("test", 2, "success", 20, 23, 30),
+        ]
+        kept = ci_metrics.latest_attempt(jobs)
+        self.assertEqual(
+            sorted((entry.name, entry.attempt) for entry in kept),
+            [
+                ("lint", 1),
+                ("test", 2),
+            ],
+        )
+        # lint: waited 2, ran 10. test attempt 2: waited 3, ran 7. The failed attempt 1 is gone.
+        self.assertEqual(ci_metrics.waited_totals({1: jobs}), (5.0, 17.0, 2))
+
+    def test_three_attempts_keep_only_the_third(self) -> None:
+        jobs = [job("a", n, "failure", 0, n, 10 * n) for n in (1, 2, 3)]
+        self.assertEqual([entry.attempt for entry in ci_metrics.latest_attempt(jobs)], [3])
+        self.assertEqual(ci_metrics.latest_attempt([]), [])
+
+    def test_two_jobs_with_one_name_in_one_attempt_both_stay(self) -> None:
+        jobs = [job("shard", 1, "success", 0, 1, 5), job("shard", 1, "success", 0, 2, 9)]
+        self.assertEqual(len(ci_metrics.latest_attempt(jobs)), 2)
+
+    def test_the_gate_and_the_release_read_the_latest_attempt(self) -> None:
+        pr = run("ansible.yml", "pull_request")
+        delivery = run("ansible-delivery.yml", "push")
+        gate_jobs = [
+            job(ci_metrics.GATE_JOB, 1, "success", 0, 1, 10),
+            job(ci_metrics.GATE_JOB, 2, "failure", 0, 1, 40),
+        ]
+        # The first attempt went green, the re-run did not: the gate is not green.
+        self.assertEqual(ci_metrics.day_gate([pr], {1: gate_jobs}), [])
+        gate_jobs.append(job(ci_metrics.GATE_JOB, 3, "success", 0, 1, 25))
+        self.assertEqual(ci_metrics.day_gate([pr], {1: gate_jobs}), [25.0])
+        apply_jobs = [job(APPLY, 1, "failure", 0, 1, 30), job(APPLY, 2, "success", 0, 1, 60)]
+        self.assertEqual(ci_metrics.day_release([delivery], {1: apply_jobs}), [60.0])
+        self.assertEqual(ci_metrics.day_release([delivery], {1: apply_jobs}, "failure"), [])
+
+
+class WaitedRatioRulesTest(unittest.TestCase):
+    def test_cancelled_and_skipped_jobs_are_not_counted(self) -> None:
+        jobs = [
+            job("ran", 1, "success", 0, 2, 12),
+            job("broke", 1, "failure", 0, 1, 4),
+            job("cancelled", 1, "cancelled", 0, 90, 99),
+            job("skipped", 1, "skipped", 0, 50, 51),
+            job("unfinished", 1, None, 0, 40, 41),
+        ]
+        # ran: waited 2, ran 10. broke: waited 1, ran 3. The other three would add 130 and more.
+        self.assertEqual(ci_metrics.waited_totals({1: jobs}), (3.0, 13.0, 2))
+
+    def test_a_job_with_a_missing_time_is_not_counted_and_a_negative_wait_is_zero(self) -> None:
+        early = ci_metrics.Job(1, "early", 1, "success", at(10), at(5), at(15))
+        no_start = ci_metrics.Job(1, "never", 1, "failure", at(0), None, at(3))
+        self.assertEqual(ci_metrics.waited_totals({1: [early, no_start]}), (0.0, 10.0, 1))
+
+
+class DeliverySplitTest(unittest.TestCase):
+    def test_successes_failures_and_cancellations_are_kept_apart(self) -> None:
+        delivery = run("ansible-delivery.yml", "push", created=0)
+        jobs = [
+            job(APPLY, 1, "success", 0, 5, 50),
+            job("delivery / Apply the second thing", 1, "failure", 0, 5, 70),
+            job("delivery / Apply the third thing", 1, "cancelled", 0, 5, 90),
+            job("delivery / Plan the apply", 1, "failure", 0, 5, 20),
+        ]
+        part = ci_metrics.contribution([delivery], {1: jobs})
+        self.assertEqual(part.release, (50.0,))
+        self.assertEqual(part.release_failed, (70.0,))
+
+    def test_a_run_that_is_not_a_delivery_is_not_a_release(self) -> None:
+        other = run("ansible-offline.yml", "push")
+        jobs = [job(APPLY, 1, "success", 0, 5, 50)]
+        self.assertEqual(ci_metrics.contribution([other], {1: jobs}).release, ())
+
+
+class SummariseTest(unittest.TestCase):
+    def test_p90_is_the_nearest_rank(self) -> None:
+        ten = [float(number) for number in range(1, 11)]
+        self.assertEqual(ci_metrics.summarise(ten).p90, 9.0)
+        twenty = [float(number) for number in range(1, 21)]
+        self.assertEqual(ci_metrics.summarise(twenty).p90, 18.0)
+        eleven = [float(number) for number in range(1, 12)]
+        self.assertEqual(ci_metrics.summarise(eleven).p90, 10.0)
+        forty_five = [float(number) for number in range(1, 46)]
+        self.assertEqual(ci_metrics.summarise(forty_five).p90, 41.0)
+
+    def test_one_value_and_no_values(self) -> None:
+        self.assertEqual(ci_metrics.summarise([7.0]), ci_metrics.Summary(1, 7.0, 7.0))
+        self.assertEqual(ci_metrics.summarise([]), ci_metrics.Summary(0, None, None))
+
+
+class DrillTest(unittest.TestCase):
+    def test_a_drill_is_a_run_of_a_drill_workflow_file(self) -> None:
+        api = Api()
+        # A run whose name says drill, in a workflow that is not a drill file, is not a drill.
+        api.add_run("3", run_doc(602, "push", "completed", "success", "2026-12-07T13:00:00Z"))
+        api.runs["3"][-1]["name"] = "Restore drill rehearsal"
+        api.jobs["602"] = []
+        budget = ci_metrics.Budget(600, 50)
+        record = ci_metrics.collect_day(
+            ci_metrics.Metered(RecordedSource(api=api), budget), REPO, DAY, budget
+        )
+        self.assertEqual(record.drills, ("2026-12-07T06:00:00+00:00",))
+
+    def test_a_failed_drill_is_not_a_drill_run(self) -> None:
+        api = Api()
+        api.runs["4"][0]["conclusion"] = "failure"
+        budget = ci_metrics.Budget(600, 50)
+        record = ci_metrics.collect_day(
+            ci_metrics.Metered(RecordedSource(api=api), budget), REPO, DAY, budget
+        )
+        self.assertEqual(record.drills, ())
+
+
+def collect_with(api: Api, limit: int = 600) -> tuple[ci_metrics.DayRecord, RecordedSource]:
+    source = RecordedSource(api=api)
+    budget = ci_metrics.Budget(limit, 50)
+    return ci_metrics.collect_day(ci_metrics.Metered(source, budget), REPO, DAY, budget), source
+
+
+def late_delivery(api: Api, run_id: int, status: str, conclusion: str | None) -> None:
+    api.add_run("2", run_doc(run_id, "push", status, conclusion, "2026-12-07T23:00:00Z"))
+    api.jobs[str(run_id)] = [
+        job_doc(
+            run_id,
+            APPLY,
+            "success",
+            "2026-12-07T23:00:00Z",
+            "2026-12-07T23:10:00Z",
+            "2026-12-07T23:50:00Z",
+        )
+    ]
+
+
+class LateRunTest(unittest.TestCase):
+    def test_a_run_still_open_is_recorded_and_not_counted(self) -> None:
+        api = Api()
+        late_delivery(api, 701, "in_progress", None)
+        record, _ = collect_with(api)
+        self.assertTrue(record.complete)
+        self.assertEqual([entry.run_id for entry in record.open_runs], [701])
+        self.assertEqual(record.open_runs[0].workflow, "ansible-delivery.yml")
+        self.assertEqual(record.release, (40.0,))
+        self.assertEqual(record.calls_used, 10)
+
+    def test_a_run_that_finished_since_is_added_to_its_day(self) -> None:
+        api = Api()
+        late_delivery(api, 701, "in_progress", None)
+        record, _ = collect_with(api)
+        api.runs["2"][-1].update({"status": "completed", "conclusion": "success"})
+        days = {DAY: record}
+        budget = ci_metrics.Budget(600, 50)
+        source = ci_metrics.Metered(RecordedSource(api=api), budget)
+        self.assertIsNone(ci_metrics.refresh_open_runs(source, REPO, days, DAY, budget))
+        added = days[DAY]
+        self.assertEqual(added.release, (40.0, 50.0))
+        self.assertEqual(added.open_runs, ())
+        self.assertEqual(added.refreshed_runs, 1)
+        # Queue 20 + 10 over work 77.5 + 40, and one more job.
+        self.assertEqual((added.queued, added.worked, added.jobs), (30.0, 117.5, 7))
+        # One call for the run, one for its jobs.
+        self.assertEqual(budget.used, 2)
+        self.assertEqual(added.calls_used, record.calls_used + 2)
+
+    def test_a_run_still_open_costs_one_call_and_stays_open(self) -> None:
+        api = Api()
+        late_delivery(api, 701, "waiting", None)
+        record, _ = collect_with(api)
+        days = {DAY: record}
+        budget = ci_metrics.Budget(600, 50)
+        source = ci_metrics.Metered(RecordedSource(api=api), budget)
+        self.assertIsNone(ci_metrics.refresh_open_runs(source, REPO, days, DAY, budget))
+        self.assertEqual(days[DAY].open_runs, record.open_runs)
+        self.assertEqual(days[DAY].release, (40.0,))
+        self.assertEqual(budget.used, 1)
+
+    def test_a_late_failed_scheduled_run_turns_its_night_red(self) -> None:
+        api = Api()
+        api.runs["1"][1].update({"status": "in_progress", "conclusion": None})
+        record, _ = collect_with(api)
+        self.assertFalse(record.night_red)
+        self.assertEqual([entry.run_id for entry in record.open_runs], [202])
+        api.runs["1"][1].update({"status": "completed", "conclusion": "failure"})
+        days = {DAY: record}
+        budget = ci_metrics.Budget(600, 50)
+        source = ci_metrics.Metered(RecordedSource(api=api), budget)
+        ci_metrics.refresh_open_runs(source, REPO, days, DAY, budget)
+        self.assertTrue(days[DAY].night_red)
+        self.assertTrue(days[DAY].night_present)
+
+    def test_the_refresh_spends_no_more_than_its_cap(self) -> None:
+        api = Api()
+        for run_id in range(800, 840):
+            late_delivery(api, run_id, "in_progress", None)
+        record, _ = collect_with(api)
+        self.assertEqual(len(record.open_runs), 40)
+        for row in api.runs["2"][1:]:
+            row.update({"status": "completed", "conclusion": "success"})
+        days = {DAY: record}
+        budget = ci_metrics.Budget(600, 50)
+        source = ci_metrics.Metered(RecordedSource(api=api), budget)
+        self.assertIsNone(ci_metrics.refresh_open_runs(source, REPO, days, DAY, budget))
+        self.assertLessEqual(budget.used, ci_metrics.REFRESH_CALLS)
+        added = days[DAY]
+        self.assertGreater(len(added.open_runs), 0)
+        self.assertEqual(len(added.open_runs) + added.refreshed_runs, 40)
+
+    def test_a_day_older_than_the_window_is_not_re_read(self) -> None:
+        api = Api()
+        late_delivery(api, 701, "in_progress", None)
+        record, _ = collect_with(api)
+        old = replace(record, day=DAY - timedelta(days=ci_metrics.REFRESH_DAYS + 1))
+        days = {old.day: old}
+        budget = ci_metrics.Budget(600, 50)
+        source = ci_metrics.Metered(RecordedSource(api=api), budget)
+        ci_metrics.refresh_open_runs(source, REPO, days, DAY, budget)
+        self.assertEqual(budget.used, 0)
+        self.assertEqual(days[old.day], old)
+
+    def test_a_partial_day_is_left_for_a_whole_re_read(self) -> None:
+        api = Api()
+        late_delivery(api, 701, "in_progress", None)
+        record, _ = collect_with(api)
+        partial = replace(record, complete=False, stopped_reason="stopped")
+        days = {DAY: partial}
+        budget = ci_metrics.Budget(600, 50)
+        source = ci_metrics.Metered(RecordedSource(api=api), budget)
+        ci_metrics.refresh_open_runs(source, REPO, days, DAY, budget)
+        self.assertEqual(budget.used, 0)
+
+    def test_a_run_github_no_longer_has_is_dropped(self) -> None:
+        api = Api()
+        late_delivery(api, 701, "in_progress", None)
+        record, _ = collect_with(api)
+        api.runs["2"].pop()
+        days = {DAY: record}
+        budget = ci_metrics.Budget(600, 50)
+        source = ci_metrics.Metered(RecordedSource(api=api), budget)
+        ci_metrics.refresh_open_runs(source, REPO, days, DAY, budget)
+        self.assertEqual(days[DAY].open_runs, ())
+        self.assertEqual(days[DAY].refreshed_runs, 0)
+        self.assertEqual(days[DAY].release, (40.0,))
+
+    def test_a_stop_during_the_refresh_is_reported_and_keeps_the_run_open(self) -> None:
+        api = Api()
+        late_delivery(api, 701, "in_progress", None)
+        record, _ = collect_with(api)
+        api.runs["2"][-1].update({"status": "completed", "conclusion": "success"})
+        days = {DAY: record}
+        budget = ci_metrics.Budget(1, 50)
+        source = ci_metrics.Metered(RecordedSource(api=api), budget)
+        stopped = ci_metrics.refresh_open_runs(source, REPO, days, DAY, budget)
+        self.assertIn("budget", stopped or "")
+        self.assertEqual(len(days[DAY].open_runs), 1)
+
+    def test_open_runs_and_the_new_fields_survive_the_day_file(self) -> None:
+        api = Api()
+        late_delivery(api, 701, "in_progress", None)
+        record, _ = collect_with(api)
+        full = replace(record, release_failed=(12.5,), refreshed_runs=2)
+        self.assertEqual(ci_metrics.day_from_json(ci_metrics.day_to_json(full)), full)
+
+    def test_a_day_file_written_before_these_fields_still_loads(self) -> None:
+        record, _ = collect_with(Api())
+        document = ci_metrics.day_to_json(record)
+        for key in ("release_failed_minutes", "open_runs", "refreshed_runs", "capped_workflows"):
+            del document[key]
+        waited = as_dict(document["waited"])
+        del waited["other_runs"]
+        document["waited"] = waited
+        loaded = ci_metrics.day_from_json(document)
+        self.assertEqual(loaded.open_runs, ())
+        self.assertEqual(loaded.release_failed, ())
+        self.assertEqual(loaded.other_runs, 0)
+
+    def test_the_copy_with_fewer_open_runs_wins_in_history(self) -> None:
+        api = Api()
+        late_delivery(api, 701, "in_progress", None)
+        before, _ = collect_with(api)
+        after = replace(before, open_runs=(), refreshed_runs=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, record in (("a", after), ("b", before)):
+                directory = Path(tmp) / name
+                directory.mkdir()
+                ci_metrics.write_day(directory, record)
+            loaded = ci_metrics.load_history([Path(tmp) / "a", Path(tmp) / "b"])
+        self.assertEqual(loaded[DAY].open_runs, ())
+
+
+class RunsQueryCapTest(unittest.TestCase):
+    def test_a_full_thousand_runs_makes_the_day_partial_and_names_the_workflow(self) -> None:
+        api = Api()
+        for run_id in range(1000, 1998):
+            api.add_run(
+                "3", run_doc(run_id, "push", "completed", "success", "2026-12-07T01:00:00Z")
+            )
+        self.assertEqual(len(api.runs["3"]), 999)
+        api.add_run("3", run_doc(2000, "push", "completed", "success", "2026-12-07T01:00:00Z"))
+        record, source = collect_with(api)
+        self.assertFalse(record.complete)
+        self.assertEqual(record.capped_workflows, ("ansible-offline.yml",))
+        self.assertIn("ansible-offline.yml", record.stopped_reason or "")
+        self.assertIn("1000", record.stopped_reason or "")
+        self.assertFalse(any("/jobs" in path for path in source.paths))
+
+    def test_a_total_count_over_a_thousand_makes_the_day_partial(self) -> None:
+        api = Api()
+        api.total_counts["1"] = 1500
+        record, _ = collect_with(api)
+        self.assertFalse(record.complete)
+        self.assertEqual(record.capped_workflows, ("ansible.yml",))
+
+    def test_just_under_the_cap_is_a_complete_day(self) -> None:
+        api = Api()
+        for run_id in range(1000, 1997):
+            api.add_run(
+                "3", run_doc(run_id, "push", "completed", "success", "2026-12-07T01:00:00Z")
+            )
+            api.jobs[str(run_id)] = []
+        self.assertEqual(len(api.runs["3"]), 998)
+        api.total_counts["3"] = 998
+        record, _ = collect_with(api)
+        self.assertTrue(record.complete)
+        self.assertEqual(record.capped_workflows, ())
+
+    def test_a_capped_day_is_kept_and_is_not_read_again(self) -> None:
+        api = Api()
+        api.total_counts["1"] = 1500
+        record, _ = collect_with(api)
+        loaded = ci_metrics.day_from_json(ci_metrics.day_to_json(record))
+        self.assertEqual(loaded.capped_workflows, ("ansible.yml",))
+        self.assertFalse(loaded.complete)
+
+
+class SampledRunTest(unittest.TestCase):
+    def test_a_sampled_run_whose_jobs_cannot_be_listed_does_not_spoil_the_day(self) -> None:
+        class SampleBroken:
+            def __init__(self) -> None:
+                self._inner = RecordedSource()
+
+            def get(self, path: str) -> ci_metrics.Reply:
+                if "/runs/601/jobs" in path:
+                    message = "GitHub answered 502"
+                    raise ci_metrics.ApiError(message, status=502)
+                return self._inner.get(path)
+
+        budget = ci_metrics.Budget(600, 50)
+        record = ci_metrics.collect_day(
+            ci_metrics.Metered(SampleBroken(), budget), REPO, DAY, budget
+        )
+        self.assertTrue(record.complete)
+        self.assertEqual(record.unreadable_runs, (601,))
+        self.assertEqual(record.sampled_runs, 1)
+        self.assertEqual(record.other_runs, 2)
+
+
+class DataQualityTest(unittest.TestCase):
+    def markdown(self, days: dict[date, ci_metrics.DayRecord]) -> str:
+        return ci_metrics.build_report(REPO, DAY, NOW, days).to_markdown()
+
+    def test_a_trend_with_fewer_than_four_complete_days_says_not_enough_days(self) -> None:
+        text = self.markdown({DAY: make_day(DAY, 10.0)})
+        self.assertIn("| not enough days |", text)
+        self.assertNotIn("| No |", text)
+        document = ci_metrics.build_report(REPO, DAY, NOW, {DAY: make_day(DAY, 10.0)}).to_json()
+        gate = as_dict(as_dict(document["numbers"])["pr_gate_green_minutes"])
+        trend = as_dict(gate["trend"])
+        self.assertEqual(trend["enough_days"], False)
+        self.assertEqual(trend["complete_days"], 1)
+
+    def test_with_four_complete_days_the_trend_says_no_or_yes(self) -> None:
+        days = {
+            date(2026, 12, number): make_day(date(2026, 12, number), 5.0) for number in range(4, 8)
+        }
+        text = self.markdown(days)
+        self.assertNotIn("| not enough days |", text)
+        self.assertIn("| No |", text)
+
+    def test_the_summary_says_what_was_unreadable_partial_and_cut_short(self) -> None:
+        good = make_day(DAY, 10.0)
+        bad = replace(
+            make_day(date(2026, 12, 6), 10.0),
+            unreadable_runs=(11, 12, 13),
+            sample_state="cut short",
+            sample_every=3,
+            sampled_runs=4,
+            other_runs=12,
+            open_runs=(ci_metrics.OpenRun(5, "ansible-delivery.yml", "push", at(0)),),
+        )
+        partial = make_day(date(2026, 12, 5), 1.0, complete=False)
+        starved = replace(
+            make_day(date(2026, 12, 4), 10.0), sample_state="no budget left", other_runs=9
+        )
+        capped = replace(
+            make_day(date(2026, 12, 3), 1.0, complete=False),
+            capped_workflows=("ansible.yml",),
+            stopped_reason="cap",
+        )
+        days = {record.day: record for record in (good, bad, partial, starved, capped)}
+        text = self.markdown(days)
+        self.assertIn("3 run(s) could not be read", text)
+        self.assertIn("2026-12-06", text)
+        self.assertIn("2026-12-05 (stopped)", text)
+        self.assertIn("1 in 3", text)
+        self.assertIn("4 of 21 other completed runs", text)
+        self.assertIn("cut short", text)
+        self.assertIn("No budget was left to sample on 2026-12-04", text)
+        self.assertIn("reached on 2026-12-03 (ansible.yml)", text)
+        self.assertIn("1 are being re-read", text)
+
+    def test_an_older_day_without_the_other_run_count_is_said_plainly(self) -> None:
+        old = replace(make_day(DAY, 10.0), sampled_runs=420, sample_every=2, other_runs=0)
+        text = self.markdown({DAY: old})
+        self.assertIn("420 other completed runs were read (1 in 2)", text)
+        self.assertIn("not recorded for the older days", text)
+
+    def test_a_clean_run_says_so(self) -> None:
+        text = self.markdown({DAY: make_day(DAY, 10.0)})
+        self.assertIn("None is partial.", text)
+        self.assertIn("No day reached GitHub's 1000-runs-per-query cap.", text)
+        self.assertIn("Every run that was tried could be read.", text)
+
+    def test_every_label_states_what_it_is_counted_over(self) -> None:
+        report = ci_metrics.build_report(REPO, DAY, NOW, {DAY: make_day(DAY, 10.0)})
+        numbers = as_dict(report.to_json()["numbers"])
+        for key in (
+            "pr_gate_green_minutes",
+            "release_apply_finished_minutes",
+            "release_apply_failed_minutes",
+            "waited_per_run_minute",
+            "nights_sweep_red",
+        ):
+            self.assertIn(" n is ", str(as_dict(numbers[key])["label"]), key)
+        release = str(as_dict(numbers["release_apply_finished_minutes"])["label"])
+        self.assertIn("not merge-to-host", release)
+        self.assertIn("successful apply jobs only", release)
+        self.assertIn(
+            "failed apply jobs only", str(as_dict(numbers["release_apply_failed_minutes"])["label"])
+        )
+        self.assertIsNone(as_dict(numbers["apply_seconds_per_host"])["value"])
+        text = report.to_markdown()
+        self.assertIn("not merge-to-host", text)
+        self.assertIn("Apply seconds for each host", text)
+
+    def test_the_failed_delivery_row_has_no_trend(self) -> None:
+        record = replace(make_day(DAY, 10.0), release_failed=(30.0, 50.0, 70.0))
+        text = self.markdown({DAY: record})
+        self.assertIn("Delivery time to apply failed, median", text)
+        self.assertIn("50.0 min (n=3 apply jobs)", text)
 
 
 class MainTest(unittest.TestCase):

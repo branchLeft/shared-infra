@@ -4,8 +4,9 @@ usage: ci_metrics.py <org/repo> --out-dir DIR [--history-dir DIR ...] [--day YYY
        [--backfill-days N] [--budget CALLS] [--rate-floor CALLS]
 
 Reads GH_TOKEN from the environment only. Writes one ci-metrics-day-<date>.json per day and a
-ci-metrics-<date>.json and .md summary. The definitions and the budget are in
-ci_metrics.comments.md beside this file.
+ci-metrics-<date>.json and .md summary. A day's runs that were still open when it was read are
+re-read on the next runs for a few days. The definitions, the budget and the cost of that
+re-read are in ci_metrics.comments.md beside this file.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import statistics
 import sys
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -30,12 +31,18 @@ GATE_JOB = "Lint and test the Ansible roles"
 PR_WORKFLOW = "ansible.yml"
 DELIVERY_WORKFLOW = "ansible-delivery.yml"
 DYNAMIC_EVENT = "dynamic"
+DRILL_WORKFLOWS = ("return-drill.yml", "restore-drill.yml")
 DEFAULT_BUDGET = 600
 DEFAULT_RATE_FLOOR = 50
 SHORT_WINDOW = 7
 LONG_WINDOW = 14
 DRILL_LOOKBACK_DAYS = 30
 TREND_DAYS = 3
+TREND_POINTS = 4
+REFRESH_DAYS = 3
+REFRESH_CALLS = 60
+REFRESH_RUN_CALLS = 4
+RUNS_QUERY_CAP = 1000
 SCHEMA = 1
 PAGE_SIZE = 100
 SERVER_ERROR_ATTEMPTS = 2
@@ -125,7 +132,7 @@ class Metered:
 
 
 class GitHub:
-    """The one network client. It makes one request per call and never retries."""
+    """The one network client. It makes one request per call; Metered owns the one retry."""
 
     def __init__(self, token: str) -> None:
         self._token = token
@@ -182,6 +189,28 @@ class Job:
 
 
 @dataclass(frozen=True)
+class OpenRun:
+    """A run the program needs that had not finished when its day was read."""
+
+    run_id: int
+    workflow: str
+    event: str
+    created: datetime
+
+
+@dataclass(frozen=True)
+class Contribution:
+    """What a set of runs adds to a day: each job is counted once, from its latest attempt."""
+
+    gate: tuple[float, ...] = ()
+    release: tuple[float, ...] = ()
+    release_failed: tuple[float, ...] = ()
+    queued: float = 0.0
+    worked: float = 0.0
+    jobs: int = 0
+
+
+@dataclass(frozen=True)
 class DayRecord:
     """What one day's run measured. Every window figure is derived from these, nothing else."""
 
@@ -202,6 +231,11 @@ class DayRecord:
     night_red: bool
     drills: tuple[str, ...]
     unreadable_runs: tuple[int, ...] = ()
+    release_failed: tuple[float, ...] = ()
+    open_runs: tuple[OpenRun, ...] = ()
+    refreshed_runs: int = 0
+    other_runs: int = 0
+    capped_workflows: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -216,6 +250,7 @@ class Ratio:
     jobs: int
     value: float | None
     sampled_runs: int
+    other_runs: int
 
 
 @dataclass(frozen=True)
@@ -229,6 +264,7 @@ class Figures:
     days: int
     gate: Summary
     release: Summary
+    release_failed: Summary
     waited: Ratio
     nights: Nights
 
@@ -239,6 +275,7 @@ class Trend:
     flagged: bool
     series: tuple[float | None, ...]
     note: str
+    complete_days: int = TREND_POINTS
 
 
 def _as_dict(value: object, what: str) -> dict[str, object]:
@@ -308,35 +345,52 @@ def parse_job(raw: dict[str, object], run_id: int) -> Job:
     )
 
 
-def _paged(source: Source, path: str, key: str) -> list[dict[str, object]]:
+@dataclass(frozen=True)
+class Page:
+    items: list[dict[str, object]]
+    total: int | None
+
+
+def _paged(source: Source, path: str, key: str) -> Page:
     items: list[dict[str, object]] = []
+    total: int | None = None
     page = 1
     separator = "&" if "?" in path else "?"
     while True:
         reply = source.get(f"{path}{separator}per_page={PAGE_SIZE}&page={page}")
         body = _as_dict(reply.body, key)
         batch = _dicts(body.get(key, []), key)
+        count = body.get("total_count")
+        if isinstance(count, int) and not isinstance(count, bool):
+            total = count
         items.extend(batch)
         if len(batch) < PAGE_SIZE:
-            return items
+            return Page(items, total)
         page += 1
 
 
 def list_workflows(source: Source, repo: str) -> list[tuple[int, str]]:
-    items = _paged(source, f"repos/{repo}/actions/workflows", "workflows")
+    items = _paged(source, f"repos/{repo}/actions/workflows", "workflows").items
     return [(_number(item, "id"), _text(item, "path").rsplit("/", 1)[-1]) for item in items]
 
 
 def list_day_runs(
     source: Source, repo: str, workflow_id: int, workflow: str, day: date
-) -> list[Run]:
+) -> tuple[list[Run], bool]:
+    """The runs created on a day for one workflow, and whether GitHub's query cap cut them.
+
+    GitHub answers at most 1,000 runs for one query. Its own count is read when it gives one,
+    and a full thousand is treated as cut either way.
+    """
     path = f"repos/{repo}/actions/workflows/{workflow_id}/runs?created={day.isoformat()}"
-    return [parse_run(raw, workflow) for raw in _paged(source, path, "workflow_runs")]
+    page = _paged(source, path, "workflow_runs")
+    capped = len(page.items) >= RUNS_QUERY_CAP or (page.total or 0) > RUNS_QUERY_CAP
+    return [parse_run(raw, workflow) for raw in page.items], capped
 
 
 def list_jobs(source: Source, repo: str, run_id: int) -> list[Job]:
     path = f"repos/{repo}/actions/runs/{run_id}/jobs?filter=all"
-    return [parse_job(raw, run_id) for raw in _paged(source, path, "jobs")]
+    return [parse_job(raw, run_id) for raw in _paged(source, path, "jobs").items]
 
 
 def minutes_between(start: datetime | None, end: datetime | None) -> float | None:
@@ -346,10 +400,16 @@ def minutes_between(start: datetime | None, end: datetime | None) -> float | Non
 
 
 def latest_attempt(jobs: list[Job]) -> list[Job]:
-    if not jobs:
-        return []
-    newest = max(job.attempt for job in jobs)
-    return [job for job in jobs if job.attempt == newest]
+    """Each job once: for every job name, the entries of its highest attempt.
+
+    A listing with filter=all repeats a job carried over to a re-run, with its original times,
+    and a listing may also leave a carried-over job out of the newest attempt. Taking the highest
+    attempt per name counts a carried-over job once either way.
+    """
+    newest: dict[str, int] = {}
+    for job in jobs:
+        newest[job.name] = max(newest.get(job.name, job.attempt), job.attempt)
+    return [job for job in jobs if job.attempt == newest[job.name]]
 
 
 def is_apply_job(name: str) -> bool:
@@ -376,17 +436,59 @@ def day_gate(runs: list[Run], jobs: dict[int, list[Job]]) -> list[float]:
     return values
 
 
-def day_release(runs: list[Run], jobs: dict[int, list[Job]]) -> list[float]:
+def day_release(
+    runs: list[Run], jobs: dict[int, list[Job]], outcome: str = "success"
+) -> list[float]:
+    """Run created to apply job finished, for the apply jobs that ended with the given outcome.
+
+    Only a push run of the delivery workflow is a delivery. A cancelled apply job is neither a
+    success nor a failure and is counted in neither list.
+    """
     values: list[float] = []
     for run in runs:
         if run.workflow != DELIVERY_WORKFLOW:
             continue
         for job in latest_attempt(jobs.get(run.run_id, [])):
-            if is_apply_job(job.name) and job.conclusion == "success":
+            if is_apply_job(job.name) and job.conclusion == outcome:
                 value = minutes_between(run.created, job.completed)
                 if value is not None:
                     values.append(value)
     return values
+
+
+def waited_totals(jobs: dict[int, list[Job]]) -> tuple[float, float, int]:
+    """Queue minutes, work minutes and the jobs behind them.
+
+    Each job counts once, from its latest attempt. Only jobs that succeeded or failed count:
+    a cancelled or skipped job did not run to a result, so its wait is not counted.
+    """
+    queued = 0.0
+    worked = 0.0
+    counted = 0
+    for found in jobs.values():
+        for job in latest_attempt(found):
+            if job.conclusion not in ("success", "failure"):
+                continue
+            waited = minutes_between(job.created, job.started)
+            ran = minutes_between(job.started, job.completed)
+            if waited is None or ran is None:
+                continue
+            queued += max(waited, 0.0)
+            worked += ran
+            counted += 1
+    return queued, worked, counted
+
+
+def contribution(runs: list[Run], jobs: dict[int, list[Job]]) -> Contribution:
+    queued, worked, counted = waited_totals(jobs)
+    return Contribution(
+        gate=tuple(day_gate(runs, jobs)),
+        release=tuple(day_release(runs, jobs, "success")),
+        release_failed=tuple(day_release(runs, jobs, "failure")),
+        queued=queued,
+        worked=worked,
+        jobs=counted,
+    )
 
 
 def read_run_jobs(source: Source, repo: str, run_id: int) -> list[Job] | None:
@@ -404,85 +506,169 @@ def read_run_jobs(source: Source, repo: str, run_id: int) -> list[Job] | None:
 
 
 def collect_day(source: Source, repo: str, day: date, budget: Budget) -> DayRecord:
-    """Read one day. A stop or an API error leaves a partial record that says why."""
+    """Read one day. A stop or an API error leaves a partial record that says why.
+
+    A needed run that is not finished yet is recorded as open, so a later read can add it.
+    A workflow whose run list hit GitHub's per-query cap makes the day partial, with its name.
+    """
     used_at_start = budget.used
     runs: list[Run] = []
     jobs: dict[int, list[Job]] = {}
     unreadable: list[int] = []
+    capped: list[str] = []
     reason: str | None = None
     sample_every: int | None = None
     sampled = 0
+    other_count = 0
     sample_state = "none"
     try:
         for workflow_id, workflow in list_workflows(source, repo):
-            runs.extend(list_day_runs(source, repo, workflow_id, workflow, day))
-        completed = sorted(
-            (run for run in runs if run.status == "completed"), key=lambda run: run.run_id
-        )
-        for run in completed:
-            if is_needed(run):
-                found = read_run_jobs(source, repo, run.run_id)
-                if found is None:
-                    unreadable.append(run.run_id)
-                else:
-                    jobs[run.run_id] = found
-        others = [run for run in completed if not is_needed(run) and run.event != DYNAMIC_EVENT]
-        if others:
-            sample_state = "no budget left"
-            if budget.left() > 0:
-                sample_every = max(1, math.ceil(len(others) / budget.left()))
-                sample_state = "taken"
-                for index, run in enumerate(others):
-                    if index % sample_every:
-                        continue
-                    try:
-                        jobs[run.run_id] = list_jobs(source, repo, run.run_id)
-                    except RunStopError:
-                        sample_state = "cut short"
-                        break
-                    sampled += 1
+            listed, cut = list_day_runs(source, repo, workflow_id, workflow, day)
+            runs.extend(listed)
+            if cut:
+                capped.append(workflow)
+        if capped:
+            reason = (
+                f"{', '.join(capped)}: GitHub lists at most {RUNS_QUERY_CAP} runs for one "
+                "query and this day reached it, so runs are missing"
+            )
+        else:
+            completed = sorted(
+                (run for run in runs if run.status == "completed"), key=lambda run: run.run_id
+            )
+            for run in completed:
+                if is_needed(run):
+                    found = read_run_jobs(source, repo, run.run_id)
+                    if found is None:
+                        unreadable.append(run.run_id)
+                    else:
+                        jobs[run.run_id] = found
+            others = [run for run in completed if not is_needed(run) and run.event != DYNAMIC_EVENT]
+            other_count = len(others)
+            if others:
+                sample_state = "no budget left"
+                if budget.left() > 0:
+                    sample_every = max(1, math.ceil(len(others) / budget.left()))
+                    sample_state = "taken"
+                    for index, run in enumerate(others):
+                        if index % sample_every:
+                            continue
+                        try:
+                            found = read_run_jobs(source, repo, run.run_id)
+                        except RunStopError:
+                            sample_state = "cut short"
+                            break
+                        if found is None:
+                            unreadable.append(run.run_id)
+                        else:
+                            jobs[run.run_id] = found
+                            sampled += 1
     except (RunStopError, ApiError) as stop:
         reason = str(stop)
-    finished = [job for found in jobs.values() for job in found]
-    queued = 0.0
-    worked = 0.0
-    counted = 0
-    for job in finished:
-        if job.conclusion not in ("success", "failure"):
-            continue
-        waited = minutes_between(job.created, job.started)
-        ran = minutes_between(job.started, job.completed)
-        if waited is None or ran is None:
-            continue
-        queued += max(waited, 0.0)
-        worked += ran
-        counted += 1
+    part = contribution(runs, jobs)
     pr_nights = [run for run in runs if run.workflow == PR_WORKFLOW and run.event == "schedule"]
+    open_runs = tuple(
+        OpenRun(run.run_id, run.workflow, run.event, run.created)
+        for run in sorted(runs, key=lambda run: run.run_id)
+        if is_needed(run) and run.status != "completed"
+    )
     return DayRecord(
         day=day,
         complete=reason is None,
         stopped_reason=reason,
         calls_used=budget.used - used_at_start,
         call_budget=budget.limit,
-        gate=tuple(day_gate(runs, jobs)),
-        release=tuple(day_release(runs, jobs)),
-        queued=round(queued, 4),
-        worked=round(worked, 4),
-        jobs=counted,
+        gate=part.gate,
+        release=part.release,
+        release_failed=part.release_failed,
+        queued=round(part.queued, 4),
+        worked=round(part.worked, 4),
+        jobs=part.jobs,
         sampled_runs=sampled,
         sample_every=sample_every,
         sample_state=sample_state,
+        other_runs=other_count,
         unreadable_runs=tuple(unreadable),
+        open_runs=open_runs,
+        capped_workflows=tuple(capped),
         night_present=bool(pr_nights),
         night_red=any(run.conclusion == "failure" for run in pr_nights),
         drills=tuple(
             sorted(
                 run.created.isoformat()
                 for run in runs
-                if run.conclusion == "success" and "drill" in f"{run.name} {run.workflow}".lower()
+                if run.conclusion == "success" and run.workflow in DRILL_WORKFLOWS
             )
         ),
     )
+
+
+def add_late_run(record: DayRecord, run: Run, found: list[Job]) -> DayRecord:
+    """Add a run that was open when its day was read and has finished since."""
+    part = contribution([run], {run.run_id: found})
+    red = run.workflow == PR_WORKFLOW and run.event == "schedule" and run.conclusion == "failure"
+    return replace(
+        record,
+        gate=record.gate + part.gate,
+        release=record.release + part.release,
+        release_failed=record.release_failed + part.release_failed,
+        queued=round(record.queued + part.queued, 4),
+        worked=round(record.worked + part.worked, 4),
+        jobs=record.jobs + part.jobs,
+        night_red=record.night_red or red,
+        refreshed_runs=record.refreshed_runs + 1,
+        open_runs=tuple(entry for entry in record.open_runs if entry.run_id != run.run_id),
+    )
+
+
+def refresh_open_runs(
+    source: Source, repo: str, days: dict[date, DayRecord], target: date, budget: Budget
+) -> str | None:
+    """Re-read the runs that were still open when a recent day was stored.
+
+    Only days from REFRESH_DAYS before the target up to the target are looked at, and the whole
+    refresh spends at most REFRESH_CALLS requests: one for each run still open, and one or more
+    for the jobs of each run that has finished since. The oldest day goes first, because it is
+    the nearest to being given up. A run that is still open stays on its day. A run GitHub no
+    longer has is dropped. The return value is the reason a stop ended the refresh early, if one
+    did, and the result so far stays in `days`.
+    """
+    start = budget.used
+    stopped: str | None = None
+    first = target - timedelta(days=REFRESH_DAYS)
+    for day in sorted(days):
+        record = days[day]
+        if not first <= day <= target or not record.complete or not record.open_runs:
+            continue
+        for entry in record.open_runs:
+            if stopped is not None or budget.used - start + REFRESH_RUN_CALLS > REFRESH_CALLS:
+                break
+            before = budget.used
+            try:
+                reply = source.get(f"repos/{repo}/actions/runs/{entry.run_id}")
+                run = parse_run(_as_dict(reply.body, "run"), entry.workflow)
+                if run.status != "completed":
+                    continue
+                found = read_run_jobs(source, repo, run.run_id)
+            except RunStopError as stop:
+                stopped = str(stop)
+                break
+            except ApiError as error:
+                if error.status == 404:
+                    record = replace(
+                        record,
+                        open_runs=tuple(
+                            item for item in record.open_runs if item.run_id != entry.run_id
+                        ),
+                    )
+                continue
+            finally:
+                if budget.used > before:
+                    record = replace(record, calls_used=record.calls_used + budget.used - before)
+            if found is not None:
+                record = add_late_run(record, run, found)
+        days[day] = record
+    return stopped
 
 
 def day_to_json(record: DayRecord) -> dict[str, object]:
@@ -495,6 +681,7 @@ def day_to_json(record: DayRecord) -> dict[str, object]:
         "call_budget": record.call_budget,
         "gate_minutes": list(record.gate),
         "release_minutes": list(record.release),
+        "release_failed_minutes": list(record.release_failed),
         "waited": {
             "queued_minutes": record.queued,
             "worked_minutes": record.worked,
@@ -502,11 +689,36 @@ def day_to_json(record: DayRecord) -> dict[str, object]:
             "sampled_runs": record.sampled_runs,
             "sample_every": record.sample_every,
             "sample_state": record.sample_state,
+            "other_runs": record.other_runs,
         },
         "night": {"present": record.night_present, "red": record.night_red},
         "drills": list(record.drills),
         "unreadable_runs": list(record.unreadable_runs),
+        "capped_workflows": list(record.capped_workflows),
+        "refreshed_runs": record.refreshed_runs,
+        "open_runs": [
+            {
+                "run_id": entry.run_id,
+                "workflow": entry.workflow,
+                "event": entry.event,
+                "created": entry.created.isoformat(),
+            }
+            for entry in record.open_runs
+        ],
     }
+
+
+def _open_runs(value: object) -> tuple[OpenRun, ...]:
+    entries: list[OpenRun] = []
+    for item in _dicts(value, "open_runs"):
+        created = parse_time(item.get("created"))
+        if created is None:
+            message = "an open run has no created time"
+            raise ApiError(message)
+        entries.append(
+            OpenRun(_number(item, "run_id"), _text(item, "workflow"), _text(item, "event"), created)
+        )
+    return tuple(entries)
 
 
 def _float_list(value: object, what: str) -> tuple[float, ...]:
@@ -532,6 +744,8 @@ def day_from_json(document: dict[str, object]) -> DayRecord:
     worked = waited.get("worked_minutes")
     sample_every = waited.get("sample_every")
     reason = document.get("stopped_reason")
+    other = waited.get("other_runs")
+    refreshed = document.get("refreshed_runs")
     if not isinstance(queued, int | float) or not isinstance(worked, int | float):
         message = "a day file has no waited minutes"
         raise ApiError(message)
@@ -553,6 +767,11 @@ def day_from_json(document: dict[str, object]) -> DayRecord:
         night_red=night.get("red") is True,
         drills=_strings(document.get("drills"), "drills"),
         unreadable_runs=_ints(document.get("unreadable_runs", []), "unreadable_runs"),
+        release_failed=_float_list(document.get("release_failed_minutes", []), "release_failed"),
+        open_runs=_open_runs(document.get("open_runs", [])),
+        refreshed_runs=refreshed if isinstance(refreshed, int) else 0,
+        other_runs=other if isinstance(other, int) else 0,
+        capped_workflows=_strings(document.get("capped_workflows", []), "capped_workflows"),
     )
 
 
@@ -571,16 +790,25 @@ def _strings(value: object, what: str) -> tuple[str, ...]:
 
 
 def load_history(directories: list[Path]) -> dict[date, DayRecord]:
-    """Every stored day. When a day is stored twice, a complete copy wins."""
+    """Every stored day. When a day is stored twice, a complete copy wins.
+
+    Between two complete copies, the one with fewer open runs wins: it was read later.
+    """
     found: dict[date, DayRecord] = {}
     for directory in directories:
         for path in sorted(directory.rglob("ci-metrics-day-*.json")):
             loaded = json.loads(path.read_text(encoding="utf-8"))
             record = day_from_json(_as_dict(loaded, str(path)))
             existing = found.get(record.day)
-            if existing is None or record.complete or not existing.complete:
+            if existing is None or _fresher(record, existing):
                 found[record.day] = record
     return found
+
+
+def _fresher(record: DayRecord, existing: DayRecord) -> bool:
+    if record.complete != existing.complete:
+        return record.complete
+    return len(record.open_runs) <= len(existing.open_runs)
 
 
 def window_figures(days: dict[date, DayRecord], as_of: date, length: int) -> Figures:
@@ -591,15 +819,18 @@ def window_figures(days: dict[date, DayRecord], as_of: date, length: int) -> Fig
     ]
     gate = [value for record in members for value in record.gate]
     release = [value for record in members for value in record.release]
+    failed = [value for record in members for value in record.release_failed]
     queued = sum(record.queued for record in members)
     worked = sum(record.worked for record in members)
     jobs = sum(record.jobs for record in members)
     sampled = sum(record.sampled_runs for record in members)
+    other = sum(record.other_runs for record in members)
     return Figures(
         days=len(members),
         gate=summarise(gate),
         release=summarise(release),
-        waited=Ratio(jobs, round(queued / worked, 2) if worked > 0 else None, sampled),
+        release_failed=summarise(failed),
+        waited=Ratio(jobs, round(queued / worked, 2) if worked > 0 else None, sampled, other),
         nights=Nights(
             nights=sum(1 for record in members if record.night_present),
             red=sum(1 for record in members if record.night_red),
@@ -608,10 +839,11 @@ def window_figures(days: dict[date, DayRecord], as_of: date, length: int) -> Fig
 
 
 def summarise(values: list[float]) -> Summary:
+    """Median, and p90 by nearest rank: the smallest value with 90% of the values at or below it."""
     if not values:
         return Summary(0, None, None)
     ordered = sorted(values)
-    p90 = ordered[min(len(ordered) - 1, int(len(ordered) * 0.9))]
+    p90 = ordered[(len(ordered) * 9 + 9) // 10 - 1]
     return Summary(len(ordered), round(statistics.median(ordered), 1), round(p90, 1))
 
 
@@ -656,14 +888,187 @@ def trend_for(key: str, as_of: date, days: dict[date, DayRecord]) -> Trend:
         headline_for(key, as_of - timedelta(days=offset), days) for offset in (3, 2, 1, 0)
     )
     headline = series[-1]
+    present = sum(
+        1
+        for offset in (3, 2, 1, 0)
+        if (day := as_of - timedelta(days=offset)) in days and days[day].complete
+    )
     values = [value for value in series if value is not None]
+    if present < TREND_POINTS:
+        note = f"Not enough days: {present} of {TREND_POINTS} needed are complete."
+        return Trend(headline, False, series, note, present)
     if len(values) < len(series):
-        return Trend(
-            headline, False, series, "Needs a complete day for each of the last four days."
-        )
+        note = "A day had nothing to measure, so there is no trend."
+        return Trend(headline, False, series, note, present)
     flagged = all(later > before for before, later in zip(values[:-1], values[1:], strict=True))
     note = "Moved the wrong way three days running." if flagged else "Not moving the wrong way."
-    return Trend(headline, flagged, series, note)
+    return Trend(headline, flagged, series, note, present)
+
+
+@dataclass(frozen=True)
+class Quality:
+    """How much of the last LONG_WINDOW days the figures actually rest on."""
+
+    days_stored: int
+    partial: tuple[tuple[str, str], ...]
+    unreadable_runs: int
+    unreadable_days: tuple[str, ...]
+    open_rereading: int
+    open_given_up: int
+    late_runs_added: int
+    sampled_runs: int
+    other_runs: int
+    sample_every: tuple[int, ...]
+    cut_short_days: tuple[str, ...]
+    no_budget_days: tuple[str, ...]
+    capped: tuple[tuple[str, tuple[str, ...]], ...]
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "window_days": LONG_WINDOW,
+            "days_stored": self.days_stored,
+            "partial_days": [{"day": day, "reason": reason} for day, reason in self.partial],
+            "unreadable_runs": self.unreadable_runs,
+            "unreadable_days": list(self.unreadable_days),
+            "open_runs_being_reread": self.open_rereading,
+            "open_runs_given_up": self.open_given_up,
+            "late_runs_added": self.late_runs_added,
+            "sampled_runs": self.sampled_runs,
+            "other_completed_runs": self.other_runs,
+            "sample_every": list(self.sample_every),
+            "sample_cut_short_days": list(self.cut_short_days),
+            "sample_skipped_days": list(self.no_budget_days),
+            "runs_query_cap_hit": [
+                {"day": day, "workflows": list(workflows)} for day, workflows in self.capped
+            ],
+        }
+
+    def to_lines(self) -> list[str]:
+        lines = [
+            f"- Days stored in the last {LONG_WINDOW}: {self.days_stored}."
+            + (
+                " Partial, so left out of every figure: "
+                + "; ".join(f"{day} ({reason})" for day, reason in self.partial)
+                + "."
+                if self.partial
+                else " None is partial."
+            )
+        ]
+        if self.capped:
+            lines.append(
+                f"- GitHub lists at most {RUNS_QUERY_CAP} runs for one query, and this was "
+                "reached on "
+                + "; ".join(f"{day} ({', '.join(workflows)})" for day, workflows in self.capped)
+                + ". Those days are partial."
+            )
+        else:
+            lines.append(f"- No day reached GitHub's {RUNS_QUERY_CAP}-runs-per-query cap.")
+        if self.unreadable_runs:
+            lines.append(
+                f"- {self.unreadable_runs} run(s) could not be read (GitHub could not list their "
+                f"jobs after a retry), on {', '.join(self.unreadable_days)}. Their jobs are "
+                "missing from every figure above; a pull request whose run was unreadable is not "
+                "in the gate time."
+            )
+        else:
+            lines.append("- Every run that was tried could be read.")
+        lines.append(
+            f"- Runs still open when their day was read: {self.open_rereading} are being "
+            f"re-read for {REFRESH_DAYS} days and are not in the figures until they finish; "
+            f"{self.open_given_up} stayed open past that and are left out for good. "
+            f"{self.late_runs_added} late runs have been added by a re-read."
+        )
+        rate = ", ".join(f"1 in {every}" for every in self.sample_every) or "none taken"
+        if self.other_runs >= self.sampled_runs and self.other_runs > 0:
+            lines.append(
+                f"- Waited ratio sample: {self.sampled_runs} of {self.other_runs} other "
+                f"completed runs were read ({rate}); the rest of the day's jobs are not in the "
+                "ratio."
+            )
+        elif self.sampled_runs > 0:
+            lines.append(
+                f"- Waited ratio sample: {self.sampled_runs} other completed runs were read "
+                f"({rate}). How many other runs there were was not recorded for the older days."
+            )
+        else:
+            lines.append("- Waited ratio sample: there were no other completed runs to sample.")
+        if self.cut_short_days:
+            lines.append(
+                "- The sample was cut short (budget or rate limit) on "
+                f"{', '.join(self.cut_short_days)}: those days' ratios rest on fewer runs than "
+                "the rate says."
+            )
+        if self.no_budget_days:
+            lines.append(
+                "- No budget was left to sample on "
+                f"{', '.join(self.no_budget_days)}: those days have only the needed runs in the "
+                "ratio."
+            )
+        return lines
+
+
+def quality_for(days: dict[date, DayRecord], as_of: date) -> Quality:
+    first = as_of - timedelta(days=LONG_WINDOW - 1)
+    inside = {day: record for day, record in sorted(days.items()) if first <= day <= as_of}
+    kept = [record for record in inside.values() if record.complete]
+    edge = as_of - timedelta(days=REFRESH_DAYS)
+    open_runs = [(record.day, len(record.open_runs)) for record in kept]
+    return Quality(
+        days_stored=len(inside),
+        partial=tuple(
+            (day.isoformat(), record.stopped_reason or "stopped")
+            for day, record in inside.items()
+            if not record.complete
+        ),
+        unreadable_runs=sum(len(record.unreadable_runs) for record in kept),
+        unreadable_days=tuple(record.day.isoformat() for record in kept if record.unreadable_runs),
+        open_rereading=sum(count for day, count in open_runs if day >= edge),
+        open_given_up=sum(count for day, count in open_runs if day < edge),
+        late_runs_added=sum(record.refreshed_runs for record in kept),
+        sampled_runs=sum(record.sampled_runs for record in kept),
+        other_runs=sum(record.other_runs for record in kept),
+        sample_every=tuple(
+            sorted({record.sample_every for record in kept if record.sample_every is not None})
+        ),
+        cut_short_days=tuple(
+            record.day.isoformat() for record in kept if record.sample_state == "cut short"
+        ),
+        no_budget_days=tuple(
+            record.day.isoformat() for record in kept if record.sample_state == "no budget left"
+        ),
+        capped=tuple(
+            (day.isoformat(), record.capped_workflows)
+            for day, record in inside.items()
+            if record.capped_workflows
+        ),
+    )
+
+
+GATE_LABEL = (
+    f"Median time to green for the Ansible gate (job '{GATE_JOB}') on pull request runs whose "
+    "gate went green: minutes from the run being created to the gate job finishing, latest "
+    "attempt. A run whose gate failed or never finished is not counted. n is runs."
+)
+RELEASE_LABEL = (
+    "Median minutes from a delivery run being created to its apply job finishing, successful "
+    "apply jobs only. It is not merge-to-host time: the clock starts when the run is created, "
+    "after the merge, and stops when the apply job ends, not when a host last changed. n is "
+    "apply jobs."
+)
+RELEASE_FAILED_LABEL = (
+    "Median minutes from a delivery run being created to its apply job failing, failed apply "
+    "jobs only. Cancelled apply jobs are in neither delivery number. n is apply jobs."
+)
+WAITED_LABEL = (
+    "Queue minutes per minute of work, over jobs that succeeded or failed (latest attempt; "
+    "cancelled and skipped jobs are not counted), from every pull request, delivery and "
+    "scheduled run read in full plus a 1-in-N sample of the other completed runs. It is a "
+    "trend, not a measure of the whole pool. n is jobs."
+)
+NIGHTS_LABEL = (
+    "Nights the scheduled run of ansible.yml was red, out of the nights that had a scheduled "
+    "run. n is nights."
+)
 
 
 @dataclass(frozen=True)
@@ -676,6 +1081,7 @@ class Report:
     long: Figures
     drill: str | None
     trends: dict[str, Trend]
+    quality: Quality
 
     def flagged_labels(self) -> list[str]:
         return [key for key in KEYS if self.trends[key].flagged]
@@ -683,7 +1089,7 @@ class Report:
     def to_json(self) -> dict[str, object]:
         numbers: dict[str, object] = {
             "pr_gate_green_minutes": _timed_json(
-                "Pull request checks green, minutes from the run starting",
+                GATE_LABEL,
                 self.short.gate,
                 self.long.gate,
                 self.short.days,
@@ -691,15 +1097,23 @@ class Report:
                 self.trends["pr_gate_green_minutes"],
             ),
             "release_apply_finished_minutes": _timed_json(
-                "Release, minutes from start to apply finished",
+                RELEASE_LABEL,
                 self.short.release,
                 self.long.release,
                 self.short.days,
                 self.long.days,
                 self.trends["release_apply_finished_minutes"],
             ),
+            "release_apply_failed_minutes": _timed_json(
+                RELEASE_FAILED_LABEL,
+                self.short.release_failed,
+                self.long.release_failed,
+                self.short.days,
+                self.long.days,
+                None,
+            ),
             "waited_per_run_minute": {
-                "label": "Minutes waited per minute of work, over sampled jobs",
+                "label": WAITED_LABEL,
                 "unit": "ratio",
                 "better": "lower",
                 "7d": _waited_json(self.short),
@@ -708,7 +1122,7 @@ class Report:
                 "trend": _trend_json(self.trends["waited_per_run_minute"]),
             },
             "nights_sweep_red": {
-                "label": "Nights the scheduled run of ansible.yml was red",
+                "label": NIGHTS_LABEL,
                 "unit": "nights",
                 "better": "lower",
                 "7d": {
@@ -729,10 +1143,17 @@ class Report:
                 "value": None,
                 "note": "Not computed. It needs the workspace's state.py, which this run lacks.",
             },
+            "apply_seconds_per_host": {
+                "label": "Apply seconds for each host",
+                "value": None,
+                "note": "Not measured. One apply job applies every host, and the job data "
+                "does not split it by host.",
+            },
             "last_return_drill": {
                 "label": "Last restore drill",
                 "value": self.drill,
-                "note": f"The latest successful drill in the stored days, within "
+                "note": f"The latest successful run of a drill workflow file "
+                f"({', '.join(DRILL_WORKFLOWS)}) in the stored days, within "
                 f"{DRILL_LOOKBACK_DAYS} days. Null means none is stored.",
             },
         }
@@ -744,46 +1165,65 @@ class Report:
             "windows_days": [SHORT_WINDOW, LONG_WINDOW],
             "days_stored": self.days_stored,
             "numbers": numbers,
+            "data_quality": self.quality.to_json(),
             "flags": self.flagged_labels(),
         }
 
     def to_markdown(self) -> str:
         s, lo = self.short, self.long
+        gate_what = "pull requests whose gate went green, run created to gate finished"
+        release_what = (
+            "successful apply jobs only, delivery run created to apply finished; not merge-to-host"
+        )
+        failed_what = "failed apply jobs only, delivery run created to apply failed"
         rows = [
             _row(
-                "Pull request checks green, median",
-                _mins(s.gate.median, s.gate.n),
-                _mins(lo.gate.median, lo.gate.n),
+                f"Ansible gate time to green, median ({gate_what})",
+                _mins(s.gate.median, s.gate.n, "runs"),
+                _mins(lo.gate.median, lo.gate.n, "runs"),
                 self.trends["pr_gate_green_minutes"],
             ),
             _row(
-                "Pull request checks green, slowest tenth (p90)",
-                _mins(s.gate.p90, s.gate.n),
-                _mins(lo.gate.p90, lo.gate.n),
+                f"Ansible gate time to green, p90 ({gate_what})",
+                _mins(s.gate.p90, s.gate.n, "runs"),
+                _mins(lo.gate.p90, lo.gate.n, "runs"),
                 None,
             ),
             _row(
-                "Release, start to apply finished, median",
-                _mins(s.release.median, s.release.n),
-                _mins(lo.release.median, lo.release.n),
+                f"Delivery time to apply finished, median ({release_what})",
+                _mins(s.release.median, s.release.n, "apply jobs"),
+                _mins(lo.release.median, lo.release.n, "apply jobs"),
                 self.trends["release_apply_finished_minutes"],
             ),
             _row(
-                "Release, start to apply finished, p90",
-                _mins(s.release.p90, s.release.n),
-                _mins(lo.release.p90, lo.release.n),
+                f"Delivery time to apply finished, p90 ({release_what})",
+                _mins(s.release.p90, s.release.n, "apply jobs"),
+                _mins(lo.release.p90, lo.release.n, "apply jobs"),
                 None,
             ),
             _row(
-                "Minutes waited per minute of work",
+                f"Delivery time to apply failed, median ({failed_what})",
+                _mins(s.release_failed.median, s.release_failed.n, "apply jobs"),
+                _mins(lo.release_failed.median, lo.release_failed.n, "apply jobs"),
+                None,
+            ),
+            _row(
+                f"Delivery time to apply failed, p90 ({failed_what})",
+                _mins(s.release_failed.p90, s.release_failed.n, "apply jobs"),
+                _mins(lo.release_failed.p90, lo.release_failed.n, "apply jobs"),
+                None,
+            ),
+            _row(
+                "Queue minutes per work minute (jobs that succeeded or failed, latest attempt; "
+                "every needed run plus a sample of other runs)",
                 _ratio(s.waited),
                 _ratio(lo.waited),
                 self.trends["waited_per_run_minute"],
             ),
             _row(
-                "Nights the scheduled run was red",
-                f"{s.nights.red} of {s.nights.nights}",
-                f"{lo.nights.red} of {lo.nights.nights}",
+                "Nights the scheduled run of ansible.yml was red (of nights with a scheduled run)",
+                f"{s.nights.red} of {s.nights.nights} nights",
+                f"{lo.nights.red} of {lo.nights.nights} nights",
                 self.trends["nights_sweep_red"],
             ),
             _row("Merged changes not yet on a host", "not computed", "not computed", None),
@@ -796,20 +1236,36 @@ class Report:
             f"Days with data so far: {s.days} of {SHORT_WINDOW} for the 7-day figures, "
             f"{lo.days} of {LONG_WINDOW} for the 14-day figures. The windows fill as days accrue.",
             "",
-            "| Number | Last 7 days | Last 14 days | Moving the wrong way three days running? |",
+            "| Number (and what it is counted over) | Last 7 days | Last 14 days "
+            "| Moving the wrong way three days running? |",
             "|---|---|---|---|",
             *rows,
             "",
             "## What the numbers mean",
             "",
-            "- Pull request checks green: how long a pull request's Ansible check takes to pass. "
-            "The clock starts when the run starts. Lower is better.",
-            "- Release, start to apply finished: how long a release takes from its start to the "
-            "apply step finishing. Lower is better.",
-            "- Minutes waited per minute of work: how long jobs sit in a queue for each minute "
-            "they run. It uses the jobs of the pull request, release and scheduled runs, plus a "
-            "fixed sample of the other runs: every Nth run, stated in each day's file.",
-            "- Nights red: how many nights the scheduled run of the Ansible workflow failed.",
+            f"- Ansible gate time to green: for a pull request run of ansible.yml whose job "
+            f"`{GATE_JOB}` succeeded, minutes from the run being created to that job finishing "
+            "(latest attempt). Pull requests whose gate failed, or never finished, are not in it. "
+            "Lower is better.",
+            "- Delivery time to apply finished or failed: for a push run of ansible-delivery.yml, "
+            "minutes from the run being created to its apply job ending, split by how the apply "
+            "job ended. It is not merge-to-host time: the clock starts at the run, after the "
+            "merge, and stops when the apply job ends, not when a host last changed. Cancelled "
+            "apply jobs are in neither row. Lower is better.",
+            "- Queue minutes per work minute: how long jobs wait for a runner for each minute "
+            "they run. Each job counts once, from its latest attempt, and only if it succeeded "
+            "or failed. It uses every pull request, delivery and scheduled run in full, plus a "
+            "fixed sample of the other completed runs (every Nth, stated below). The mix moves "
+            "with N, so read it as a trend.",
+            "- Nights red: how many nights the scheduled run of ansible.yml failed, out of the "
+            "nights that had a scheduled run.",
+            "- Trend column: the number rose on each of the last three days. It needs a complete "
+            f"day for each of the last {TREND_POINTS} days, and says `not enough days` until "
+            "then.",
+            "",
+            "## Data quality",
+            "",
+            *self.quality.to_lines(),
             "",
             "## Moving the wrong way",
             "",
@@ -827,6 +1283,8 @@ class Report:
             "## Not measured",
             "",
             "- Merged changes not yet on a host. This needs the workspace's state.py.",
+            "- Apply seconds for each host. One apply job applies every host and the job data "
+            "does not split it by host.",
             f"- Last restore drill: {drill}.",
             "",
         ]
@@ -834,9 +1292,9 @@ class Report:
 
 
 LABELS = {
-    "pr_gate_green_minutes": "Pull request checks green",
-    "release_apply_finished_minutes": "Release, start to apply finished",
-    "waited_per_run_minute": "Minutes waited per minute of work",
+    "pr_gate_green_minutes": "Ansible gate time to green",
+    "release_apply_finished_minutes": "Delivery time to apply finished",
+    "waited_per_run_minute": "Queue minutes per work minute",
     "nights_sweep_red": "Nights the scheduled run was red",
 }
 
@@ -847,17 +1305,19 @@ def _timed_json(
     long: Summary,
     short_days: int,
     long_days: int,
-    trend: Trend,
+    trend: Trend | None,
 ) -> dict[str, object]:
-    return {
+    document: dict[str, object] = {
         "label": label,
         "unit": "minutes",
         "better": "lower",
         "7d": {"days": short_days, "n": short.n, "median": short.median, "p90": short.p90},
         "14d": {"days": long_days, "n": long.n, "median": long.median, "p90": long.p90},
-        "headline_basis": "7-day median",
-        "trend": _trend_json(trend),
     }
+    if trend is not None:
+        document["headline_basis"] = "7-day median"
+        document["trend"] = _trend_json(trend)
+    return document
 
 
 def _waited_json(figures: Figures) -> dict[str, object]:
@@ -865,6 +1325,7 @@ def _waited_json(figures: Figures) -> dict[str, object]:
         "days": figures.days,
         "jobs": figures.waited.jobs,
         "sampled_runs": figures.waited.sampled_runs,
+        "other_completed_runs": figures.waited.other_runs,
         "value": figures.waited.value,
     }
 
@@ -874,21 +1335,34 @@ def _trend_json(trend: Trend) -> dict[str, object]:
         "headline": trend.headline,
         "flagged": trend.flagged,
         "series": list(trend.series),
+        "complete_days": trend.complete_days,
+        "enough_days": trend.complete_days >= TREND_POINTS,
         "note": trend.note,
     }
 
 
-def _mins(value: float | None, n: int) -> str:
-    return "no data" if value is None else f"{value:.1f} min ({n} runs)"
+def _mins(value: float | None, n: int, unit: str) -> str:
+    return "no data" if value is None else f"{value:.1f} min (n={n} {unit})"
 
 
 def _ratio(ratio: Ratio) -> str:
-    return "no data" if ratio.value is None else f"{ratio.value:.2f} ({ratio.jobs} jobs)"
+    return "no data" if ratio.value is None else f"{ratio.value:.2f} (n={ratio.jobs} jobs)"
+
+
+def _flag(trend: Trend | None) -> str:
+    if trend is None:
+        return "-"
+    if trend.flagged:
+        return "Yes"
+    if trend.complete_days < TREND_POINTS:
+        return "not enough days"
+    if any(value is None for value in trend.series):
+        return "no value on a day"
+    return "No"
 
 
 def _row(label: str, seven: str, fourteen: str, trend: Trend | None) -> str:
-    flag = "-" if trend is None else ("Yes" if trend.flagged else "No")
-    return f"| {label} | {seven} | {fourteen} | {flag} |"
+    return f"| {label} | {seven} | {fourteen} | {_flag(trend)} |"
 
 
 def build_report(repo: str, as_of: date, now: datetime, days: dict[date, DayRecord]) -> Report:
@@ -901,6 +1375,7 @@ def build_report(repo: str, as_of: date, now: datetime, days: dict[date, DayReco
         long=window_figures(days, as_of, LONG_WINDOW),
         drill=last_drill(days, as_of),
         trends={key: trend_for(key, as_of, days) for key in KEYS},
+        quality=quality_for(days, as_of),
     )
 
 
@@ -939,14 +1414,19 @@ def main(argv: list[str] | None = None) -> int:
     source = Metered(GitHub(token), budget)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     stopped: str | None = None
+    refresh_stop = refresh_open_runs(source, args.repo, days, target, budget)
+    if refresh_stop is not None:
+        stopped = f"re-reading open runs: {refresh_stop}"
     for offset in range(args.backfill_days):
+        if stopped is not None:
+            break
         day = target - timedelta(days=offset)
         existing = days.get(day)
-        if existing is not None and existing.complete:
+        if existing is not None and (existing.complete or existing.capped_workflows):
             continue
         record = collect_day(source, args.repo, day, budget)
         days[day] = record
-        if not record.complete:
+        if not record.complete and not record.capped_workflows:
             stopped = f"{day.isoformat()}: {record.stopped_reason}"
             break
     for record in days.values():
