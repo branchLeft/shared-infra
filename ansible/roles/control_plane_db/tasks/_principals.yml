@@ -42,6 +42,10 @@
     # A login the database lacks is created with a password the delivery keeps, so no login this step makes is
     # one no one holds. The module asks the server first: a login that exists is not touched, no file is made
     # for it and nothing of it is mounted, so a password the program was never going to set is never staged.
+    # One case is the exception: an entry that says reissue_without_file (vars/main.yml) and whose login exists
+    # with no credential file. An older image made that login with a password no one holds, so the module gives
+    # it a new one and keeps the file; nothing is staged, as the program does not set the password of a login
+    # that exists. A credential file that exists is never touched, and an entry without the key is never reissued.
     - name: Keep the credential of each login the database lacks and stage its password for the program
       control_plane_db_new_login:
         container: '{{ control_plane_db_hba_container }}'
@@ -56,6 +60,7 @@
         staged_owner: '{{ control_plane_db_input_owner }}'
         staged_group: '{{ control_plane_db_input_gid }}'
         staged_mode: '{{ control_plane_db_input_mode }}'
+        reissue_without_file: '{{ item.reissue_without_file | default(false) }}'
       loop: '{{ control_plane_db_new_logins }}'
       loop_control:
         label: '{{ item.login }}'
