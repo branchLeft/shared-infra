@@ -237,7 +237,7 @@ def build_graph(root: Path) -> RoleGraph:
     for relative in scanned:
         sources[relative] = [root / relative]
     for unit, files in sources.items():
-        texts = [file.read_text(encoding="utf-8", errors="ignore") for file in files]
+        texts = [code_of(file.read_text(encoding="utf-8", errors="ignore")) for file in files]
         names, whole = unit_tool_refs(texts)
         if names:
             tool_refs[unit] = names
@@ -268,6 +268,15 @@ def unit_files(root: Path, unit: str) -> list[Path]:
             continue
         found.append(file)
     return found
+
+
+def code_of(text: str) -> str:
+    """Return a file's text without its full-line comments (a line that starts with ``#``).
+
+    A path named only in such a comment is prose, not a reference a host applies. An inline
+    comment is kept: a path in one is treated as a reference, which errs towards naming more.
+    """
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
 def unit_tool_refs(texts: Sequence[str]) -> tuple[frozenset[str], bool]:

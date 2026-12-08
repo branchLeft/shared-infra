@@ -54,9 +54,11 @@ Tried in this order, for each changed path. The first rule that matches decides 
    definition is not in the unit, or whose definition names a tools path. A variable with
    `tools` in its name that is defined in the unit with a value naming no tools path is static
    and reaches nothing. Limits: a path assembled from variables whose names do not contain
-   `tools` is not seen; a tools file that another tools file runs is not followed; comments
-   count as references (a reference in a comment is conservative, not wrong); molecule and
-   test files do not count, as they run on no host.
+   `tools` is not seen; a tools file that another tools file runs is not followed; a file that
+   CI runs, rather than a host (`.github/workflows/host-look.yml` runs `host_look_client.py` on
+   a runner), is not a host's reference, so such a file affects no host; a full-line comment
+   (a line starting with `#`) is prose and does not count, while an inline comment does; molecule
+   and test files do not count, as they run on no host.
 8. **Any other `ansible/` path** affects every host: shared variables (`ansible/owner_vars/` and
    `ansible/trust/` files that are not a host's), `ansible/playbooks/includes/`, requirements,
    lock and config files, `ansible/inventories/`, `ansible/harness/`,
