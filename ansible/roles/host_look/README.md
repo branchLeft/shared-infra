@@ -41,9 +41,13 @@ reads the host's own `/etc/ssh/ssh_host_ed25519_key.pub` and, for the host the p
 - A line that is not the host's key, or a second line for the host, stops the run at "Refuse a
   committed line that is not this host's key" and prints the host's key line. The plan fails before
   any apply. A committed line for a host with no readable key file stops it too.
-- A host with no line is not stopped: the plan prints `host_look_hostkey: no committed line for this
-host; add this line to ansible/tools/look_known_hosts: NAME ssh-ed25519 KEY`. The delivery reached
-  the host under strict host-key checking, so that line came from the host. Copy it into the file.
+- A host with no line is not stopped. The role's task prints `host_look_hostkey: no committed line
+for this host; add this line to ansible/tools/look_known_hosts: NAME ssh-ed25519 KEY`, but the plan
+  log relays task output only for a host that changes, so a clean plan does not show it. The line
+  that always reaches the plan log is the look fact `NAME-ssh-host-key` (`ansible/tools/look/facts.json`,
+  kind `ssh_public_key`, path `/etc/ssh/ssh_host_ed25519_key.pub`), printed as `look ...
+name=NAME-ssh-host-key kind=ssh_public_key result=ssh-ed25519 KEY`. The delivery reached the host
+  under strict host-key checking, so that key came from the host. Copy `NAME ssh-ed25519 KEY` into the file.
 - A play that sets no `enrolled_host` (a role test) does nothing here.
 
 The tasks only read: they change nothing on the host, in check mode or not. The key is public and the
@@ -137,7 +141,7 @@ row of `AUTHORISATIONS.md`.
   a different key, or by deleting the account's file in a reviewed change to this role.
 - **A key body is checked for shape, not for being the right key.**
 - **A host is held to the committed file only from the run after a line is committed for it.** Until
-  then the plan only prints the line to add.
+  then the plan only shows the line to add (the look fact above).
 
 ## How to change it safely
 

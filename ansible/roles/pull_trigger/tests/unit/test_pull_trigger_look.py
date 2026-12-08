@@ -897,7 +897,7 @@ class LookerTests(unittest.TestCase):
         with mock.patch.object(looker, "result", return_value="free text with spaces"):
             self.assertEqual(
                 "look-refused entry=0 reason=line-shape",
-                looker._line(fact),  # noqa: SLF001
+                looker._line(fact),
             )
 
 
@@ -1210,7 +1210,7 @@ class SshPublicKeyTests(unittest.TestCase):
     def test_the_key_line_is_printed_without_its_comment(self) -> None:
         key = self.root / "ssh.pub"
         key.write_text(f"ssh-ed25519 {KEY_BLOB} ci-comment-private-note\n", encoding="utf-8")
-        with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATH", str(key)):
+        with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(key)})):
             parsed = trigger.parse_look(declaration(with_fact(SSH_FACT, path=str(key))), self.roots)
             lines = self.looker().lines(parsed, PLAY)
         self.assertEqual(
@@ -1238,7 +1238,7 @@ class SshPublicKeyTests(unittest.TestCase):
                 key = self.root / f"ssh-{label}.pub"
                 key.write_bytes(content.encode("latin-1"))
                 fact = with_fact(SSH_FACT, path=str(key))
-                with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATH", str(key)):
+                with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(key)})):
                     parsed = trigger.parse_look(declaration(fact), self.roots)
                     lines = self.looker().lines(parsed, PLAY)
                 self.assertEqual(
@@ -1258,11 +1258,92 @@ class SshPublicKeyTests(unittest.TestCase):
             ("link", link, "unreadable"),
         ):
             with self.subTest(case=label):
-                with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATH", str(path)):
+                with mock.patch.object(
+                    trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(path)})
+                ):
                     fact = with_fact(SSH_FACT, path=str(path))
                     parsed = trigger.parse_look(declaration(fact), self.roots)
                     lines = self.looker().lines(parsed, PLAY)
                 self.assertIn(f"result={word}", lines[0])
+
+    def test_the_list_of_readable_key_files_is_closed_to_two_public_keys(self) -> None:
+        """The controller's key and the host's own ed25519 host key, each a `.pub`, nothing else."""
+        self.assertEqual(
+            frozenset(
+                {
+                    "/etc/branchleft/provisioning-controller/ssh.pub",
+                    "/etc/ssh/ssh_host_ed25519_key.pub",
+                }
+            ),
+            trigger.LOOK_SSH_PUBLIC_KEY_PATHS,
+        )
+        for path in trigger.LOOK_SSH_PUBLIC_KEY_PATHS:
+            self.assertTrue(path.endswith(".pub"), path)
+
+    def test_the_host_key_path_is_accepted_and_no_private_key_path_is(self) -> None:
+        host_key = "/etc/ssh/ssh_host_ed25519_key.pub"
+        self.assertEqual([], refusals_of(declaration(with_fact(SSH_FACT, path=host_key))))
+        hostile = [
+            "/etc/ssh/ssh_host_ed25519_key",
+            "/etc/ssh/ssh_host_rsa_key",
+            "/etc/ssh/ssh_host_rsa_key.pub",
+            "/etc/ssh/ssh_host_ecdsa_key.pub",
+            "/etc/ssh/ssh_host_ed25519_key.pub.bak",
+            "/etc/ssh/ssh_host_ed25519_key.pub\n",
+            "/etc/ssh/*.pub",
+            "/etc/ssh/",
+            "/etc/ssh/../ssh/ssh_host_ed25519_key.pub",
+            "/etc/ssh/sshd_config",
+        ]
+        for path in hostile:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    ["path-not-allowed"], refusals_of(declaration(with_fact(SSH_FACT, path=path)))
+                )
+
+    def test_a_private_key_path_is_never_read_even_if_a_fact_is_built_for_it(self) -> None:
+        private = self.root / "ssh_host_ed25519_key"
+        private.write_text(
+            "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nSECRET-BODY\n", encoding="utf-8"
+        )
+        result = self.looker()._ssh_public_key(str(private))
+        self.assertEqual("path-not-allowed", result)
+
+    def test_the_host_key_is_printed_from_the_path_a_fact_names(self) -> None:
+        key = self.root / "ssh_host_ed25519_key.pub"
+        key.write_text(f"ssh-ed25519 {KEY_BLOB} root@app1\n", encoding="utf-8")
+        fact = with_fact(SSH_FACT, name="app1-ssh-host-key", path=str(key))
+        with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(key)})):
+            parsed = trigger.parse_look(declaration(fact), self.roots)
+            lines = self.looker().lines(parsed, PLAY)
+        self.assertEqual(
+            f"look issue=4169 name=app1-ssh-host-key kind=ssh_public_key "
+            f"result=ssh-ed25519 {KEY_BLOB}",
+            lines[0],
+        )
+        self.assertNotIn("root@app1", "".join(lines))
+        self.assertIsNone(SCAN_ASSIGNMENT.search(lines[0]))
+
+    def test_every_look_host_declares_its_own_host_key_in_the_repository_file(self) -> None:
+        """Each of the eight plan hosts prints its own host key line, so the file can be filled.
+
+        The delivery's plan relays only a fact line, so this fact is the one route by which a
+        host's key reaches the log over the strictly checked connection. The name carries the host,
+        so a reader forms `NAME ssh-ed25519 KEY` for ansible/tools/look_known_hosts from it.
+        """
+        facts = trigger.parse_look(
+            (ANSIBLE / "tools" / "look" / "facts.json").read_text(encoding="utf-8")
+        ).facts
+        hosts = ("app1", "appt1", "db1", "dbt1", "demo1", "edge1", "edget", "ops1")
+        for host in hosts:
+            with self.subTest(host=host):
+                declared = [f for f in facts if f.name == f"{host}-ssh-host-key"]
+                self.assertEqual(1, len(declared))
+                self.assertIs(trigger.LookKind.SSH_PUBLIC_KEY, declared[0].kind)
+                self.assertEqual(f"ansible/playbooks/{host}.yml", declared[0].playbook)
+                self.assertEqual("/etc/ssh/ssh_host_ed25519_key.pub", declared[0].path)
+        keyed = [f for f in facts if f.kind is trigger.LookKind.SSH_PUBLIC_KEY]
+        self.assertEqual(len(hosts) + 1, len(keyed))
 
 
 UPTIME_FACT = {
