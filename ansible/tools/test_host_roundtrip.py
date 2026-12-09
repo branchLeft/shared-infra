@@ -138,6 +138,7 @@ def complete_state(extra: Mapping[str, str] | None = None) -> rt.State:
     state |= {f"user:u{i}": "1:1" for i in range(5)}
     state |= {f"group:g{i}": "1" for i in range(5)}
     state |= {name: "x" for name in rt.ANCHORS}
+    state[probe.LAYER_KEY] = probe.LAYER_ABSENT
     return {**state, **(extra or {})}
 
 
@@ -685,7 +686,7 @@ class FakeEngine(rt.Engine):
     def settle(self, name: str) -> None:
         self.events.append("settle")
 
-    def probe(self, name: str, policy: Mapping[str, Sequence[str]]) -> rt.State:
+    def probe(self, name: str, policy: Mapping[str, object]) -> rt.State:
         self.events.append("capture")
         return self.states.pop(0)
 
@@ -896,13 +897,14 @@ class RunTest(unittest.TestCase):
     def test_sabotage_a_run_that_accepts_any_capture_is_red(self) -> None:
         with (
             mock.patch.object(rt, "check_complete", lambda state: state),
+            mock.patch.object(rt, "check_docker_layer", lambda state, expected: state),
             self.assertRaisesRegex(AssertionError, "an empty capture read as clean"),
         ):
             self.check_bad_captures_are_not_clean()
 
     def test_a_failed_capture_stops_the_run_and_names_why(self) -> None:
         class Failing(FakeEngine):
-            def probe(self, name: str, policy: Mapping[str, Sequence[str]]) -> rt.State:
+            def probe(self, name: str, policy: Mapping[str, object]) -> rt.State:
                 raise rt.CaptureError(
                     "the probe in x exited 3: capture failed: dpkg-query exited 2"
                 )
@@ -954,7 +956,7 @@ class RunTest(unittest.TestCase):
 
     def test_sabotage_a_probe_that_trusts_its_output_is_red(self) -> None:
         class Trusting(FakeEngine):
-            def probe(self, name: str, policy: Mapping[str, Sequence[str]]) -> rt.State:
+            def probe(self, name: str, policy: Mapping[str, object]) -> rt.State:
                 done = subprocess.run(["docker"], capture_output=True, check=False)
                 try:
                     loaded = json.loads(done.stdout)
@@ -966,6 +968,7 @@ class RunTest(unittest.TestCase):
 
         with (
             mock.patch.object(rt, "check_complete", lambda state: state),
+            mock.patch.object(rt, "check_docker_layer", lambda state, expected: state),
             self.assertRaisesRegex(AssertionError, "fail-open: probe output"),
         ):
             self.check_probe_outputs_are_refused(Trusting([]))

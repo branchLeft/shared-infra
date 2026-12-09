@@ -73,6 +73,8 @@ CLEAN: Final = "clean"
 CLEAN_NOTHING_CHANGED: Final = "clean (newer release changed nothing on this host)"
 LEFTOVER: Final = "leftover"
 NOT_PROVEN: Final = "not proven"
+# What a Docker object prints in place of its value: a result names an object, never what it holds.
+WITHHELD: Final = "(value withheld)"
 # `clean` is printed only when this many complete captures were compared: the older and the newer
 # and the older again of the container that was returned, and the control.
 CAPTURES_REQUIRED: Final = 4
@@ -86,8 +88,9 @@ CANNOT_PROVE: Final = (
     "firewall rules (no network admin in the container; a stand-in or a skip, never the kernel)",
     "kernel settings (sysctl)",
     "mounts and disks (the container's own mounts)",
-    "the Docker daemon, images, running containers and compose stacks",
-    "data in volumes and databases (only names, modes and owners where a tree is listed so)",
+    "what a Docker object does (containers, images, volumes, networks and compose projects are "
+    "compared by name, reference, state and a volume's listing, not by running behaviour)",
+    "data in databases, and the bytes of a volume's files over 64 KiB (named by size alone)",
     "package installation against a changed mirror (the mirror is today's)",
 )
 # Per-container throwaway state, never role state: a state-name pattern and the reason it is
@@ -134,6 +137,19 @@ class Scenario:
     excludes: tuple[tuple[str, str], ...]
     excluded_trees: tuple[tuple[str, str], ...] = ()
     names_only_trees: tuple[tuple[str, str], ...] = ()
+    # The reason the scenario gives for expecting a Docker daemon in the container, or empty. With
+    # one, a capture that finds no daemon, or one that does not answer, is not proven.
+    docker_expected: str = ""
+    # The reason the scenario gives for a Docker client that is a stand-in with no daemon behind
+    # it, or empty. With one, the layer reads absent and a daemon that answers is not proven.
+    docker_stand_in: str = ""
+
+    @property
+    def docker_mode(self) -> str:
+        """How the probe reads the Docker layer for this scenario."""
+        if self.docker_expected:
+            return scope.MODE_EXPECTED
+        return scope.MODE_STAND_IN if self.docker_stand_in else scope.MODE_AUTO
 
 
 @dataclass
@@ -159,13 +175,43 @@ class Difference:
     returned: str | None
     control: str | None
 
+    def docker_line(self) -> str:
+        """Render a Docker object: its name and how it differs, never what it holds."""
+        if self.control is None:
+            return f"left behind: {self.name} = {WITHHELD}"
+        if self.returned is None:
+            return f"missing after return: {self.name} (control has {WITHHELD})"
+        return (
+            f"differs: {self.name}: returned {WITHHELD} / control {WITHHELD}; "
+            f"fields that differ: {', '.join(differing_fields(self.returned, self.control))}"
+        )
+
     def line(self) -> str:
         """Render for the result."""
+        if is_docker_name(self.name):
+            return self.docker_line()
         if self.control is None:
             return f"left behind: {self.name} = {self.returned}"
         if self.returned is None:
             return f"missing after return: {self.name} (control has {self.control})"
         return f"differs: {self.name}: returned {self.returned} / control {self.control}"
+
+
+def is_docker_name(name: str) -> bool:
+    """Return True for a name of the Docker layer, which a result names and never describes."""
+    return name.startswith(scope.DOCKER_KINDS)
+
+
+def field_values(value: str) -> dict[str, str]:
+    """Return the `key=value` words of a Docker layer value."""
+    return dict(word.split("=", maxsplit=1) for word in value.split() if "=" in word)
+
+
+def differing_fields(returned: str, control: str) -> list[str]:
+    """Return the names of the fields on which two Docker layer values differ, not their values."""
+    one, other = field_values(returned), field_values(control)
+    found = sorted(key for key in {*one, *other} if one.get(key) != other.get(key))
+    return found or ["value"]
 
 
 def mapping(node: object, what: str) -> Mapping[str, object]:
@@ -201,6 +247,8 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         "excludes",
         "excluded_trees",
         "names_only_trees",
+        "docker_expected",
+        "docker_stand_in",
     }
     unknown = set(doc) - allowed
     if unknown or doc.get("host") != host:
@@ -215,6 +263,14 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
     for tree in (*excluded_trees, *names_only_trees):
         if not scope.valid_tree(tree):
             raise RoundTripError(f"{tree!r} is not an absolute normalised tree path")
+    docker_reasons: dict[str, str] = {}
+    for key in ("docker_expected", "docker_stand_in"):
+        value = doc.get(key, "")
+        if not isinstance(value, str) or (key in doc and not value.strip()):
+            raise RoundTripError(f"{key}: the reason is missing")
+        docker_reasons[key] = value
+    if all(docker_reasons.values()):
+        raise RoundTripError("docker_expected and docker_stand_in cannot both be given")
     prepare = directory / f"{host}.prepare.yml"
     return Scenario(
         host=host,
@@ -225,6 +281,8 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         excludes=tuple(excludes.items()),
         excluded_trees=tuple(excluded_trees.items()),
         names_only_trees=tuple(names_only_trees.items()),
+        docker_expected=docker_reasons["docker_expected"],
+        docker_stand_in=docker_reasons["docker_stand_in"],
     )
 
 
@@ -479,7 +537,7 @@ class Engine:
         """Remove the run's network."""
         self.docker("network", "rm", self.network)
 
-    def probe(self, name: str, policy: Mapping[str, Sequence[str]]) -> State:
+    def probe(self, name: str, policy: Mapping[str, object]) -> State:
         """Run the probe inside the container and return its state, or raise CaptureError."""
         try:
             with PROBE.open("rb") as handle:
@@ -526,12 +584,50 @@ def check_complete(state: State) -> State:
     return state
 
 
-def probe_policy(scenario: Scenario) -> dict[str, list[str]]:
-    """The trees the scenario adds to the probe's own lists."""
+def probe_policy(scenario: Scenario) -> dict[str, object]:
+    """The trees the scenario adds to the probe's own lists, and how it reads Docker."""
     return {
         "excluded_trees": [path for path, _ in scenario.excluded_trees],
         "names_only_trees": [path for path, _ in scenario.names_only_trees],
+        "docker_layer": scenario.docker_mode,
     }
+
+
+def check_docker_layer(state: State, mode: str) -> State:
+    """Return the state if its Docker layer was read, else refuse.
+
+    A capture with no layer marker never looked at Docker; a scenario that expects a daemon and
+    reads `absent` found none, and one that says there is none and reads `present` found one; a
+    present layer with no network read nothing (every daemon has
+    its default networks); an absent layer that holds Docker names is a capture that disagrees
+    with itself. Each is `not proven`, never a host with nothing to leave behind.
+    """
+    layer = state.get(scope.LAYER_KEY)
+    if layer not in (scope.LAYER_ABSENT, scope.LAYER_PRESENT):
+        raise CaptureError(f"the capture has no Docker layer ({scope.LAYER_KEY} is {layer!r})")
+    held = [name for name in state if is_docker_name(name) and name != scope.LAYER_KEY]
+    if mode == scope.MODE_STAND_IN and layer != scope.LAYER_ABSENT:
+        raise CaptureError("the scenario says no Docker daemon runs here and the capture read one")
+    if layer == scope.LAYER_ABSENT:
+        if mode == scope.MODE_EXPECTED:
+            raise CaptureError("the scenario expects a Docker daemon and the capture found none")
+        if held:
+            raise CaptureError("the capture reads the Docker layer absent and holds Docker names")
+    elif not any(name.startswith("network:") for name in held):
+        raise CaptureError("the Docker layer is present and holds no network, so it was not read")
+    return state
+
+
+def describe_layer(returned: State, control: State) -> str:
+    """Say what the Docker layer was on the two compared sides, for the result."""
+    sides = {side.get(scope.LAYER_KEY, "unread") for side in (returned, control)}
+    if sides == {scope.LAYER_ABSENT}:
+        return "absent on both sides (no Docker daemon in the container)"
+    if sides != {scope.LAYER_PRESENT}:
+        return "present on one side only"
+    counts = Counter(name.split(":", maxsplit=1)[0] for name in returned if is_docker_name(name))
+    kinds = ("container", "image", "volume", "network", "compose")
+    return "present, compared by name: " + ", ".join(f"{counts[kind]} {kind}" for kind in kinds)
 
 
 def scope_report(scenario: Scenario) -> list[tuple[str, str, str]]:
@@ -542,6 +638,9 @@ def scope_report(scenario: Scenario) -> list[tuple[str, str, str]]:
     lines += [("names, modes and owners only", p, why) for p, why in scenario.names_only_trees]
     lines += [("directories only", path, why) for path, why in scope.DIRS_ONLY_TREES]
     lines += [("nothing under a directory named", n, why) for n, why in scope.EXCLUDED_DIR_NAMES]
+    lines += [
+        ("docker layer, compared by name and state only,", n, why) for n, why in scope.DOCKER_SCOPE
+    ]
     return lines
 
 
@@ -552,7 +651,8 @@ def capture(engine: Engine, container: str, scenario: Scenario) -> State:
     container has finished booting and has no job queued before anything is read.
     """
     engine.settle(container)
-    return check_complete(engine.probe(container, probe_policy(scenario)))
+    state = check_complete(engine.probe(container, probe_policy(scenario)))
+    return check_docker_layer(state, scenario.docker_mode)
 
 
 @dataclass
@@ -642,6 +742,7 @@ class Result:
     newer_changed_state: int = 0
     differences: list[Difference] = field(default_factory=list)
     captures_compared: int = 0
+    docker_layer: str = ""
     scope: list[tuple[str, str, str]] = field(default_factory=list)
     exclusion_rules: list[tuple[str, str]] = field(default_factory=list)
     not_proven: str = ""
@@ -827,6 +928,7 @@ class Runner:
             ]
             (control,) = self.container(name, [("control older", self.older)], snapshot)
             self.result.differences = compare(third, control, rules)
+            self.result.docker_layer = describe_layer(third, control)
         except RoundTripError as error:
             self.result.not_proven = str(error)
         except Exception as error:  # noqa: BLE001 - whatever stopped the run, nothing is proven
@@ -857,6 +959,7 @@ def render(result: Result) -> str:
             f"changed={apply.changed} failed={apply.failed}"
         )
     lines.append(f"captures compared: {result.captures_compared} of {CAPTURES_REQUIRED}")
+    lines.append(f"docker layer: {result.docker_layer or 'not read'}")
     lines.append(f"state names the newer release changed: {result.newer_changed_state}")
     lines.append(f"tasks the newer release changed: {len(result.newer_changed_tasks)}")
     lines += [f"  changed by the newer release: {task}" for task in result.newer_changed_tasks]
@@ -886,6 +989,7 @@ def result_json(result: Result) -> str:
             "reason": result.reason,
             "differences": [d.line() for d in result.differences],
             "captures_compared": result.captures_compared,
+            "docker_layer": result.docker_layer or "not read",
             "stand_in_play": result.stand_in_play,
             "roles_applied": result.roles_applied,
             "roles_skipped": result.roles_skipped,

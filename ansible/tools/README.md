@@ -784,12 +784,16 @@ container look like the provisioned host (packages first boot installs, accounts
 placeholders for the Docker daemon). Docker writes `/etc/hosts`, `/etc/hostname` and
 `/etc/resolv.conf` per container, so a scenario lists them under `excludes` (micros1 does, because
 no micros1 role manages them); a host whose role does manage one lists the rest and not that one.
+A scenario may also carry `docker_expected: REASON` (the host runs a Docker daemon in the
+container, so a capture that finds none or cannot query it is `not proven`) or `docker_stand_in:
+REASON` (its Docker client is a stand-in with no daemon behind it, so the layer reads `absent`, and
+a daemon that answers is `not proven`), never both; see "The Docker layer".
 
 `result.json` and the text carry: the verdict and the reason, the differences, how many captures
 were compared, the stand-in play, the roles applied, the roles skipped with their reasons, the
 names of the tasks the newer apply changed, how many captured names the newer release changed,
-every tree the capture leaves out or reads in part, every exclusion rule, and what a container
-cannot prove.
+every tree the capture leaves out or reads in part, every exclusion rule, what the Docker layer
+was (`docker layer:` in the text, `docker_layer` in the JSON), and what a container cannot prove.
 
 ### What is captured
 
@@ -812,6 +816,74 @@ printed in every result). No time is recorded.
 - Directories only: `/var/log` (log files are written by time; a role's log directory, with its
   mode and owner, is compared).
 
+#### The Docker layer
+
+The probe also asks the Docker daemon in the container what it holds, and the result compares it
+like any other state. Each object is one name in the state: `container:NAME`, `image:TAG` (or
+`image:ID` for an untagged image), `volume:NAME`, `network:NAME`, `compose:PROJECT`, and one marker,
+`docker:layer`, that is `absent` or `present` and is always there: a capture without it never looked
+at Docker and is `not proven`.
+
+- container: its name, image reference and image id, state, health, restart policy, and the compose
+  project and service labels.
+- image: each tag, the image id and the repository digests.
+- volume: its name, driver, compose project, and a fingerprint of the listing under it: every path
+  with type, mode, owner and size, and the bytes of each regular file up to 64 KiB.
+- network: its name, driver, scope, internal flag and compose project (the three defaults are
+  compared like any other).
+- compose project: each project a `com.docker.compose.project` label names on a container, volume
+  or network, with its services and the number of each. A project whose containers went but whose
+  volume or network stayed is still named.
+
+A leftover or a difference makes the result `leftover`, and the result names the object and, for a
+difference, the fields that differ (`state`, `image-id`, `listing`); it never prints a value, so an
+image reference, a label or a command never reaches a public log. `host_roundtrip.py` prints `left
+behind: container:NAME = (value withheld)`. An object the newer release adds and the return does
+not remove is a leftover: there is no allowance for an additive one, an extra image included.
+
+When it is read:
+
+- Docker is expected when the container has a Docker client, or when the scenario says
+  `docker_expected`. Where it is expected, the daemon must answer every question: a daemon that does
+  not answer within 30 seconds, a command that fails, a listing that does not parse, an inspect that
+  returns fewer records than objects listed, or no network at all (every daemon has three) makes the
+  capture `not proven`. It is never read as a host with no Docker.
+- A scenario whose Docker client is a stand-in says so with `docker_stand_in` (`micros1`: its
+  prepare play puts a client that does nothing at `/usr/bin/docker` beside a placeholder unit). The
+  probe then asks the client once and refuses if a server version comes back, so the claim cannot
+  hide a daemon; otherwise the layer reads `absent`.
+- A container with a health check that is still `starting`, or one that is `restarting`, is waited
+  for up to two minutes, then `not proven` naming it.
+- Where there is no Docker client and the scenario does not expect Docker, or the scenario says
+  its client is a stand-in, the layer is `absent` on both sides, printed as `absent on both sides`,
+  and is not an error. A capture that reads `absent` while holding Docker names, or reads `present`
+  with no network, a scenario that expects Docker and reads `absent`, or one that says there is no
+  daemon and reads `present`, is `not proven`.
+- A container Docker named itself (two lower-case words joined by `_`, with no compose project) is
+  compared as a group by image reference and a fingerprint of its entrypoint and command, with a
+  count and the states: two runs of one thing under two generated names are equal, one more of them
+  is a difference. A command is hashed, never printed.
+- A name used twice (two networks of one name) keeps both, the second as `NAME#2`.
+
+Limits, stated because a clean read does not cover them:
+
+- A volume's bytes over 64 KiB in one file are compared by size, so a same-size edit of a large file
+  does not show; a file up to 64 KiB is read, so a change there does. A volume with more than 50,000
+  entries is `not proven`. A volume whose driver is not `local` is named and its contents are not
+  read.
+- What a container does is not compared: its processes, logs, environment, mounts, published ports
+  and addresses, or the layers of an image. A container is its name, image, state, health, restart
+  policy and compose labels.
+- The generated-name rule is a shape (`word_word`), not a list of Docker's names: a container a
+  person named in that shape is compared by image and command, so it is counted and its rename is
+  not seen.
+- The file walk still reads `/var/lib/docker` as files where the container has a daemon, with the
+  noise that brings; a scenario lists what it excludes there. The layer is read by object, so
+  excluding that tree does not hide an object.
+- A daemon that runs only after the capture, a container that is not yet created, and anything
+  another host's daemon holds are not seen. The layer is the daemon in the container the playbook
+  was applied to.
+
 Per-container throwaways in what remains are removed by `DEFAULT_EXCLUDES` plus the scenario's
 `excludes`. A rule is an exact path or one path segment with a wildcard: `*` stays inside one
 segment (`file:/etc/*-` does not hide `/etc/sudoers.d/x-`) and `**` crosses directories only where
@@ -825,8 +897,9 @@ excluded tree, not by being on the list.
 
 What a container cannot prove, printed with every result: firewall rules as the host's kernel
 holds them (the container only has its own network namespace), kernel settings, mounts and disks,
-the Docker daemon with its images and compose stacks, the content of data in databases and volumes,
-and a package install against a mirror that has changed since.
+what a Docker object does (only the names, references, states and a volume's listing are compared),
+the content of data in databases and the bytes of large files in volumes, and a package install
+against a mirror that has changed since.
 
 Runs with this version, each a playbook applied in containers on an arm64 Mac (the playbook of
 `micros1`, which has no delivered host), one at a time, with `ansible-core` 2.21 and the pinned
