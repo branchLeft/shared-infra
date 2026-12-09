@@ -26,5 +26,6 @@ excludes:
   'file:/var/lib/docker/engine-id': the test daemon's own bookkeeping; its objects are compared through the Docker layer
   'file:/var/lib/docker/image/identity-cache.db': the test daemon's own bookkeeping; its objects are compared through the Docker layer
   'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own bookkeeping; its objects are compared through the Docker layer
+  'file:/var/lib/docker/volumes/metadata.db': the test daemon's own volume bookkeeping; volumes are compared through the Docker layer
 names_only_trees:
   /var/lib/branchleft/backup-worker-exporter: metric files the role's probe timer writes carry the time of their run; names, modes and owners are still compared
