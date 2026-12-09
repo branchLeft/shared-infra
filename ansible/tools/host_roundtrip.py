@@ -44,6 +44,17 @@ CAPABILITY: Final = re.compile(r"[A-Z][A-Z_]+\Z")
 # its gateway (.1) or its broadcast address.
 ADDRESS: Final = re.compile(r"10\.20\.1\.(?:[2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])\Z")
 HOST_NAME: Final = re.compile(r"[a-z][a-z0-9]*\Z")
+# How a role gives a container its name: `--name X` in a command line, `container_name: X` in a
+# compose file. A literal one is a name the probe must compare by name; any other way the role
+# could name one (a variable, an argument list, the docker_container module) is not read, and then
+# no name is taken as generated.
+SHELL_NAME: Final = re.compile(r"""--name[ =]["']?([A-Za-z0-9][A-Za-z0-9_.-]*)["']?(?:\s|\Z)""")
+COMPOSE_NAME: Final = re.compile(
+    r"""container_name:[ \t]*["']?([A-Za-z0-9][A-Za-z0-9_.-]*)["']?[ \t]*$""", re.MULTILINE
+)
+NAMING_MARKS: Final = ("--name", "container_name:", "docker_container")
+NAME_SCAN_SKIP: Final = ("molecule", "tests", "node_modules", ".git", "__pycache__")
+NAME_SCAN_LARGEST: Final = 2_000_000
 COMMIT_NAME: Final = re.compile(r"[0-9a-f]{7,40}\Z")
 LABEL: Final = "branchleft.host-roundtrip"
 # The network the containers sit on: the estate's private prefix, so a role that binds it
@@ -92,8 +103,9 @@ CANNOT_PROVE: Final = (
     "kernel settings (sysctl)",
     "mounts and disks (the container's own mounts)",
     "what a Docker object does (containers, images, volumes, networks and compose projects are "
-    "compared by name, reference, state and a volume's listing, not by running behaviour)",
-    "data in databases, and the bytes of a volume's files over 64 KiB (named by size alone)",
+    "compared by name, reference, state, a `config` hash and a volume's files, not by running "
+    "behaviour), and Docker plugins, the build cache and swarm objects (not captured)",
+    "data in databases (only names, modes and owners where a tree is listed so)",
     "package installation against a changed mirror (the mirror is today's)",
 )
 # Per-container throwaway state, never role state: a state-name pattern and the reason it is
@@ -712,12 +724,16 @@ def check_complete(state: State) -> State:
     return state
 
 
-def probe_policy(scenario: Scenario) -> dict[str, object]:
-    """The trees the scenario adds to the probe's own lists, and how it reads Docker."""
+def probe_policy(scenario: Scenario, names: ContainerNames | None = None) -> dict[str, object]:
+    """The trees the scenario adds to the probe's own lists, how it reads Docker, and which
+    container names the applied roles give (so the probe does not take one for a generated name)."""
+    names = ContainerNames() if names is None else names
     return {
         "excluded_trees": [path for path, _ in scenario.excluded_trees],
         "names_only_trees": [path for path, _ in scenario.names_only_trees],
         "docker_layer": scenario.docker_mode,
+        "docker_named": sorted(names.named),
+        "docker_group_generated": names.group_generated,
     }
 
 
@@ -772,14 +788,16 @@ def scope_report(scenario: Scenario) -> list[tuple[str, str, str]]:
     return lines
 
 
-def capture(engine: Engine, container: str, scenario: Scenario) -> State:
+def capture(
+    engine: Engine, container: str, scenario: Scenario, names: ContainerNames | None = None
+) -> State:
     """Capture the container's state, or raise. The one function the host record program replaces.
 
     What it returns has been checked complete; `scope_report` names what it leaves out. The
     container has finished booting and has no job queued before anything is read.
     """
     engine.settle(container)
-    state = check_complete(engine.probe(container, probe_policy(scenario)))
+    state = check_complete(engine.probe(container, probe_policy(scenario, names)))
     return check_docker_layer(state, scenario.docker_mode)
 
 
@@ -794,6 +812,54 @@ class Tree:
     def ansible(self) -> Path:
         """The ansible directory of this checkout."""
         return self.path / "ansible"
+
+
+@dataclass(frozen=True)
+class ContainerNames:
+    """The container names the applied roles give, and whether that is known.
+
+    A name in `named` is compared by name, whatever its shape. When some role names a container in
+    a way that is not read (`group_generated` False), no name is taken as one Docker generated:
+    every container is compared by name.
+    """
+
+    named: frozenset[str] = frozenset()
+    group_generated: bool = True
+
+
+def scan_names(text: str) -> tuple[set[str], bool]:
+    """Return the literal container names a file gives and whether it names any other way."""
+    literal = [*SHELL_NAME.findall(text), *COMPOSE_NAME.findall(text)]
+    marks = sum(text.count(mark) for mark in NAMING_MARKS)
+    return set(literal), marks > len(literal)
+
+
+def container_names(directories: Sequence[Path], files: Sequence[Path] = ()) -> ContainerNames:
+    """Read the container names the given role and pattern directories and files give.
+
+    Every text file under a directory is read (not documentation, tests or Molecule scenarios, and
+    not a file over two megabytes, which counts as a way of naming that is not read).
+    """
+    named: set[str] = set()
+    dynamic = False
+    paths = list(files)
+    for directory in directories:
+        for current, dirs, found in os.walk(directory, followlinks=True):
+            dirs[:] = [d for d in dirs if d not in NAME_SCAN_SKIP]
+            paths += [Path(current) / name for name in found if not name.endswith(".md")]
+    for path in paths:
+        try:
+            if path.stat().st_size > NAME_SCAN_LARGEST:
+                dynamic = True
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            dynamic = True
+            continue
+        literal, other = scan_names(text)
+        named |= literal
+        dynamic = dynamic or other
+    return ContainerNames(frozenset(named), not dynamic)
 
 
 def add_tree(repo: Path, commit: str, where: Path, env: Mapping[str, str]) -> Tree:
@@ -954,6 +1020,7 @@ class Runner:
         self.extra = work / "extra-vars.json"
         self.extra.write_text(json.dumps(dict(scenario.extra_vars)), encoding="utf-8")
         self.result = Result(scenario.host, older.commit, newer.commit)
+        self.names = ContainerNames()
         self.logs = 0
 
     def playbook(self, tree: Tree) -> Path:
@@ -1042,6 +1109,17 @@ class Runner:
         finally:
             self.engine.remove(name)
 
+    def read_container_names(self) -> ContainerNames:
+        """The names the applied roles of both commits give to containers."""
+        directories: list[Path] = []
+        for tree in (self.older, self.newer):
+            source = tree.ansible / "playbooks" / f"{self.scenario.host}.yml"
+            kept = [r for r in host_roles(source) if r not in self.scenario.skip_roles]
+            directories += [tree.ansible / "roles" / role for role in kept]
+            directories.append(tree.ansible / "patterns")
+        prepare = [self.scenario.prepare] if self.scenario.prepare is not None else []
+        return container_names(directories, prepare)
+
     def container(self, name: str, steps: Sequence[tuple[str, Tree]], image: str) -> list[State]:
         """Start a container from the prepared snapshot, apply each step, capture after each,
         remove it. Both sides start this way, so both go through the same boot. With a nested
@@ -1056,7 +1134,7 @@ class Runner:
                 self.prepare()
             for step, tree in steps:
                 self.apply(step, tree)
-                states.append(capture(self.engine, name, self.scenario))
+                states.append(capture(self.engine, name, self.scenario, self.names))
                 self.result.captures_compared += 1
         finally:
             self.engine.remove(name)
@@ -1079,6 +1157,7 @@ class Runner:
                     f"release changes skipped role {c}" for c in changed
                 )
                 return self.finish(started)
+            self.names = self.read_container_names()
             self.engine.create_network()
             self.prepared(name, snapshot)
             first, second, third = self.container(

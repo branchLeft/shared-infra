@@ -29,7 +29,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -43,10 +43,20 @@ COMPOSE_PROJECT: Final = "com.docker.compose.project"
 COMPOSE_SERVICE: Final = "com.docker.compose.service"
 # The name Docker gives a container made without one: two lower-case words joined by `_`.
 GENERATED_NAME: Final = re.compile(r"[a-z]+_[a-z]+\Z")
-# A volume is read as a listing: every path with its type, mode, owner and size, and the bytes of
-# a regular file up to this size. A larger file is named by size alone.
-VOLUME_HASHED_BYTES: Final = 64 * 1024
+# A volume is read as a listing: every path with its type, mode, owner and size, and the sha256 of
+# each regular file, streamed. A volume with more entries or more bytes than these is refused
+# (`not proven`), never read by size alone.
 VOLUME_MAX_ENTRIES: Final = 50_000
+VOLUME_MAX_BYTES: Final = 256 * 1024 * 1024
+# What a stand-in Docker client may not sit beside: a socket, a daemon process, a data directory
+# with anything in it.
+DOCKER_SOCKETS: Final = ("/run/docker.sock", "/var/run/docker.sock")
+DOCKER_DATA_DIR: Final = "/var/lib/docker"
+DOCKER_PROCESS_NAMES: Final = ("dockerd", "containerd")
+PROC_DIR: Final = "/proc"
+CONFIG_HASH_LENGTH: Final = 12
+# A volume Docker named itself: 64 hex digits.
+ANONYMOUS_VOLUME: Final = re.compile(r"[0-9a-f]{64}\Z")
 DOCKER_CLIENT_PATHS: Final = ("/usr/bin/docker", "/usr/local/bin/docker", "/bin/docker")
 # Every layer key is one of these kinds. The layer marker is always present, so a capture that
 # lacks it is a capture that never looked.
@@ -67,7 +77,9 @@ DOCKER_SCOPE: Final = (
         "containers",
         "name (or, for a name Docker generated, image reference and command fingerprint with a "
         "count), image reference and id, state, health, restart policy, compose project and "
-        "service; not logs, environment, mounts or processes",
+        "service, and one `config` hash of command, entrypoint, environment, user, working "
+        "directory, mounts, ports, network mode, privilege and capabilities; no value is kept "
+        "but the hash; not logs or processes",
     ),
     (
         "images",
@@ -76,11 +88,15 @@ DOCKER_SCOPE: Final = (
     ),
     (
         "volumes",
-        "name, driver, compose project and a fingerprint of the listing under the volume (paths, "
-        "types, modes, owners, sizes, and the bytes of files up to 64 KiB); larger files by size "
-        "alone",
+        "name, driver, compose project, a fingerprint of everything under the volume (paths, "
+        "types, modes, owners, sizes and the sha256 of every file; a volume over 256 MiB or "
+        "50,000 entries is refused) and a `config` hash of its driver options",
     ),
-    ("networks", "name, driver, scope, internal flag and compose project; not addresses"),
+    (
+        "networks",
+        "name, driver, scope, internal flag, compose project and a `config` hash of address "
+        "ranges, options, flags and the names attached",
+    ),
     ("compose projects", "each project named by a label, with its services and object counts"),
 )
 
@@ -134,11 +150,22 @@ EXCLUDED_DIR_NAMES: Final = (
 )
 # Units that exist only while something runs, so they say nothing about a role.
 TRANSIENT_UNIT_SUFFIXES: Final = (".scope", ".mount", ".device", ".swap", ".slice", ".automount")
-POLICY_KEYS: Final = ("excluded_trees", "names_only_trees", "dirs_only_trees", "docker_layer")
+POLICY_KEYS: Final = (
+    "excluded_trees",
+    "names_only_trees",
+    "dirs_only_trees",
+    "docker_layer",
+    "docker_named",
+    "docker_group_generated",
+)
 
 
 class CaptureError(Exception):
     """The state could not be captured completely; the message says why."""
+
+
+class CommandTimeoutError(CaptureError):
+    """A command did not finish in time."""
 
 
 @dataclass(frozen=True)
@@ -150,6 +177,8 @@ class Policy:
     dirs_only: tuple[str, ...]
     excluded_names: tuple[str, ...]
     docker_layer: str = MODE_AUTO
+    docker_named: tuple[str, ...] = ()
+    docker_group_generated: bool = True
 
 
 def valid_tree(path: str) -> bool:
@@ -178,6 +207,12 @@ def make_policy(extra: Mapping[str, object] | None = None) -> Policy:
     mode = extra.get("docker_layer", MODE_AUTO)
     if mode not in DOCKER_MODES:
         raise CaptureError(f"docker_layer: not one of {', '.join(DOCKER_MODES)}")
+    named = extra.get("docker_named", [])
+    if not isinstance(named, list) or not all(isinstance(n, str) for n in named):
+        raise CaptureError("docker_named: not a list of names")
+    group = extra.get("docker_group_generated", True)
+    if not isinstance(group, bool):
+        raise CaptureError("docker_group_generated: not true or false")
     return Policy(
         excluded=(
             *(p for p, _ in EXCLUDED_TREES),
@@ -193,6 +228,8 @@ def make_policy(extra: Mapping[str, object] | None = None) -> Policy:
         ),
         excluded_names=tuple(n for n, _ in EXCLUDED_DIR_NAMES),
         docker_layer=str(mode),
+        docker_named=tuple(named),
+        docker_group_generated=group,
     )
 
 
@@ -237,7 +274,7 @@ def run(argv: list[str]) -> str:
     except OSError as error:
         raise CaptureError(f"{argv[0]} cannot run: {error}") from error
     except subprocess.TimeoutExpired as error:
-        raise CaptureError(f"{argv[0]} timed out after {COMMAND_SECONDS}s") from error
+        raise CommandTimeoutError(f"{argv[0]} timed out after {COMMAND_SECONDS}s") from error
     if done.returncode != 0:
         raise CaptureError(f"{' '.join(argv)} exited {done.returncode}: {done.stderr[-200:]}")
     return done.stdout
@@ -416,6 +453,14 @@ def must(node: object, what: str, *path: str) -> str:
     return found
 
 
+def must_flag(node: object, what: str, *path: str) -> str:
+    """Return a true or false a Docker record must have; a record without it is not understood."""
+    found = dig(node, *path)
+    if not isinstance(found, bool):
+        raise CaptureError(f"docker {what}: a record has no {'.'.join(path)}")
+    return token(found)
+
+
 def label(labels: object, key: str) -> str:
     """Return one label's value as a word, or `none`."""
     return token(labels.get(key)) if isinstance(labels, dict) else "none"
@@ -424,6 +469,88 @@ def label(labels: object, key: str) -> str:
 def strings(value: object) -> list[str]:
     """Return the strings of a JSON list, or an empty list for anything else."""
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def config_hash(*parts: object) -> str:
+    """Return a short hash of what an object is configured to do. It is only ever compared and
+    printed as the word `config`: a value in it (an environment variable, a command) may be a
+    secret, so nothing of it is kept but the hash of the whole."""
+    text = json.dumps(parts, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:CONFIG_HASH_LENGTH]
+
+
+def records_of(value: object) -> list[dict[str, object]]:
+    """Return the objects of a JSON list, or an empty list for anything else."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def mount_form(mount: dict[str, object]) -> list[str]:
+    """One mount as the words that decide what it does: its kind, where it is and how it is
+    mounted, and what is mounted (a bind's source, a volume's name unless Docker named it)."""
+    kind = token(mount.get("Type"))
+    name = token(mount.get("Name"), "")
+    what = token(mount.get("Source"), "") if kind == "bind" else name
+    if ANONYMOUS_VOLUME.fullmatch(name):
+        what = "anonymous"
+    return [kind, token(mount.get("Destination")), token(mount.get("RW")), what]
+
+
+def port_bindings(node: object) -> Sequence[object]:
+    """Published ports in an order that does not depend on how Docker listed them."""
+    if not isinstance(node, dict):
+        return []
+    return sorted(
+        [
+            str(port),
+            sorted([str(dig(b, "HostIp")), str(dig(b, "HostPort"))] for b in records_of(bindings)),
+        ]
+        for port, bindings in node.items()
+    )
+
+
+def container_config(record: object) -> str:
+    """Hash what a container is configured to do: its command, entrypoint, environment, user,
+    working directory, mounts, published and exposed ports, network, privilege and capabilities."""
+    exposed = dig(record, "Config", "ExposedPorts")
+    return config_hash(
+        dig(record, "Config", "Cmd"),
+        dig(record, "Config", "Entrypoint"),
+        sorted(strings(dig(record, "Config", "Env"))),
+        dig(record, "Config", "User"),
+        dig(record, "Config", "WorkingDir"),
+        sorted(exposed) if isinstance(exposed, dict) else [],
+        sorted(strings(dig(record, "HostConfig", "Binds"))),
+        sorted(mount_form(m) for m in records_of(dig(record, "Mounts"))),
+        port_bindings(dig(record, "HostConfig", "PortBindings")),
+        dig(record, "HostConfig", "NetworkMode"),
+        dig(record, "HostConfig", "Privileged"),
+        sorted(strings(dig(record, "HostConfig", "CapAdd"))),
+        sorted(strings(dig(record, "HostConfig", "CapDrop"))),
+    )
+
+
+def network_config(record: object) -> str:
+    """Hash what a network is configured to do: its address ranges, options and flags, and what
+    is attached to it."""
+    attached = dig(record, "Containers")
+    return config_hash(
+        dig(record, "IPAM", "Driver"),
+        sorted(
+            sorted((k, str(v)) for k, v in item.items())
+            for item in records_of(dig(record, "IPAM", "Config"))
+        ),
+        dig(record, "IPAM", "Options"),
+        dig(record, "Options"),
+        [dig(record, flag) for flag in ("EnableIPv6", "Internal", "Attachable", "Ingress")],
+        sorted(str(dig(c, "Name")) for c in attached.values())
+        if isinstance(attached, dict)
+        else [],
+    )
+
+
+def volume_config(record: object) -> str:
+    """Hash what a volume is configured to do: its driver and the options it was made with."""
+    return config_hash(dig(record, "Driver"), dig(record, "Options"), dig(record, "Scope"))
 
 
 def listed(argv: list[str]) -> list[str]:
@@ -475,15 +602,60 @@ def wait_for_daemon() -> None:
         pause(DOCKER_POLL_SECONDS)
 
 
+def daemon_process_runs() -> bool:
+    """Return True when a Docker or containerd daemon process runs in this container."""
+    try:
+        entries = os.listdir(PROC_DIR)
+    except OSError as error:
+        raise CaptureError(f"cannot list {PROC_DIR}: {error.strerror}") from error
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(os.path.join(PROC_DIR, entry, "comm"), encoding="utf-8") as handle:
+                name = handle.read().strip()
+        except OSError:
+            continue
+        if name in DOCKER_PROCESS_NAMES or name.startswith("containerd-shim"):
+            return True
+    return False
+
+
+def daemon_signs() -> list[str]:
+    """Return what in this container says a Docker daemon is, or has been, here: a socket, a
+    daemon process, a data directory with anything in it."""
+    signs = [f"{path} exists" for path in DOCKER_SOCKETS if os.path.exists(path)]
+    if daemon_process_runs():
+        signs.append("a dockerd or containerd process runs")
+    try:
+        with os.scandir(DOCKER_DATA_DIR) as entries:
+            if any(True for _ in entries):
+                signs.append(f"{DOCKER_DATA_DIR} is not empty")
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise CaptureError(f"cannot read {DOCKER_DATA_DIR}: {error.strerror}") from error
+    return signs
+
+
 def refuse_a_daemon_that_answers() -> None:
-    """Refuse when a Docker daemon answers: the scenario said none runs and its stand-in client
-    is all there is. A host that hides a real daemon behind that claim must not read as absent."""
+    """Refuse when a Docker daemon answers or shows signs of being here: the scenario said none
+    runs and its stand-in client is all there is. A host that hides a real daemon behind that
+    claim must not read as absent, so a client that fails, hangs or prints nothing is not enough
+    to read it so."""
     try:
         answer = run(["docker", "info", "--format", "{{.ServerVersion}}"])
+    except CommandTimeoutError as error:
+        raise CaptureError(
+            "the scenario says no Docker daemon runs here and docker info hangs"
+        ) from error
     except CaptureError:
-        return
+        answer = ""
     if answer.strip():
         raise CaptureError("the scenario says no Docker daemon runs here and one answers")
+    signs = daemon_signs()
+    if signs:
+        raise CaptureError(f"the scenario says no Docker daemon runs here and {'; '.join(signs)}")
 
 
 def container_name(record: object) -> str:
@@ -523,37 +695,53 @@ def command_fingerprint(record: object) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
-def container_entries(records: Sequence[object]) -> dict[str, str]:
+def container_entries(
+    records: Sequence[object], named: Collection[str] = (), group_generated: bool = True
+) -> dict[str, str]:
     """Return `container:NAME` for each container; a name Docker generated is a group by image
-    and command, since the name differs between two runs of the same thing."""
+    and command, since the name differs between two runs of the same thing.
+
+    A name is read as generated only when it has the shape Docker gives, the container has no
+    compose project, and no applied role gives a container that name (`named`, which the
+    harness reads from the roles); with `group_generated` false, no name is. Every other
+    container is compared by name.
+    """
     pairs: list[tuple[str, str]] = []
-    generated: defaultdict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+    generated: defaultdict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
     for record in records:
         name = container_name(record)
-        reference = token(dig(record, "Config", "Image"))
-        image_id = token(dig(record, "Image"))
-        state = token(dig(record, "State", "Status"))
+        reference = token(must(record, "container", "Config", "Image"))
+        image_id = token(must(record, "container", "Image"))
+        state = token(must(record, "container", "State", "Status"))
         labels = dig(record, "Config", "Labels")
         project = label(labels, COMPOSE_PROJECT)
-        if project == "none" and GENERATED_NAME.fullmatch(name):
-            generated[(reference, command_fingerprint(record))].append((state, image_id))
+        config = container_config(record)
+        restart = token(must(record, "container", "HostConfig", "RestartPolicy", "Name"))
+        if (
+            group_generated
+            and project == "none"
+            and name not in named
+            and GENERATED_NAME.fullmatch(name)
+        ):
+            generated[(reference, command_fingerprint(record))].append((state, image_id, config))
             continue
         pairs.append(
             (
                 f"container:{name}",
                 f"image={reference} image-id={image_id} state={state} "
                 f"health={token(dig(record, 'State', 'Health', 'Status'))} "
-                f"restart={token(dig(record, 'HostConfig', 'RestartPolicy', 'Name'))} "
-                f"project={project} service={label(labels, COMPOSE_SERVICE)}",
+                f"restart={restart} "
+                f"project={project} service={label(labels, COMPOSE_SERVICE)} config={config}",
             )
         )
     for (reference, command), members in generated.items():
-        states = ",".join(sorted(state for state, _ in members))
-        ids = ",".join(sorted({image_id for _, image_id in members}))
+        states = ",".join(sorted(state for state, _, _ in members))
+        ids = ",".join(sorted({image_id for _, image_id, _ in members}))
+        configs = config_hash(sorted(config for _, _, config in members))
         pairs.append(
             (
                 f"container:unnamed image={reference} command={command}",
-                f"count={len(members)} states={states} image-ids={ids}",
+                f"count={len(members)} states={states} image-ids={ids} config={configs}",
             )
         )
     return numbered(pairs)
@@ -571,15 +759,13 @@ def image_entries(records: Sequence[object]) -> dict[str, str]:
     return numbered(pairs)
 
 
-def volume_line(path: str) -> str | None:
-    """Describe one path under a volume, or None when it goes while it is read."""
+def volume_line(path: str) -> tuple[str, int] | None:
+    """Describe one path under a volume and give the bytes it will read, or None when it goes
+    while it is read. A regular file's bytes are hashed in blocks, never held."""
     try:
         info = os.lstat(path)
-        if stat.S_ISREG(info.st_mode) and info.st_size > VOLUME_HASHED_BYTES:
-            return (
-                f"file {stat.S_IMODE(info.st_mode):04o} {info.st_uid}:{info.st_gid} {info.st_size}"
-            )
-        return describe_now(path, content=True)
+        size = info.st_size if stat.S_ISREG(info.st_mode) else 0
+        return describe_now(path, content=True), size
     except (FileNotFoundError, VanishedError):
         return None
     except OSError as error:
@@ -587,50 +773,69 @@ def volume_line(path: str) -> str | None:
 
 
 def volume_listing(root: str) -> str:
-    """Return a fingerprint of the listing under a volume: a hash and the number of entries."""
+    """Return a fingerprint of everything under a volume: a hash of every path with its type, mode,
+    owner and size and the sha256 of each regular file, and the number of entries. A volume with
+    more than VOLUME_MAX_ENTRIES entries or VOLUME_MAX_BYTES of files is refused, not sized."""
     sha = hashlib.sha256()
     count = 0
+    total = 0
     for current, dirs, files in os.walk(root, followlinks=False, onerror=unreadable):
         dirs.sort()
         for name in sorted([*dirs, *files]):
             path = os.path.join(current, name)
-            line = volume_line(path)
-            if line is None:
+            described = volume_line(path)
+            if described is None:
                 continue
+            line, size = described
             count += 1
+            total += size
             if count > VOLUME_MAX_ENTRIES:
                 raise CaptureError(f"a volume holds more than {VOLUME_MAX_ENTRIES} entries")
+            if total > VOLUME_MAX_BYTES:
+                raise CaptureError(
+                    f"a volume holds more than {VOLUME_MAX_BYTES // (1 << 20)} MiB to read"
+                )
             relative = os.path.relpath(path, root)
             sha.update(f"{relative}\0{line}\n".encode("utf-8", "surrogateescape"))
     return f"{sha.hexdigest()[:16]} entries={count}"
 
 
 def volume_entries(records: Sequence[object]) -> dict[str, str]:
-    """Return `volume:NAME` with its driver, compose project and a fingerprint of its listing."""
+    """Return `volume:NAME` with its driver, compose project, a fingerprint of its files and a
+    hash of its driver options."""
     pairs: list[tuple[str, str]] = []
     for record in records:
         name = must(record, "volume", "Name")
-        driver = token(dig(record, "Driver"))
+        driver = token(must(record, "volume", "Driver"))
         listing = (
             volume_listing(must(record, "volume", "Mountpoint"))
             if driver == "local"
             else "not-read"
         )
         project = label(dig(record, "Labels"), COMPOSE_PROJECT)
-        pairs.append((f"volume:{name}", f"driver={driver} project={project} listing={listing}"))
+        config = volume_config(record)
+        pairs.append(
+            (
+                f"volume:{name}",
+                f"driver={driver} project={project} listing={listing} config={config}",
+            )
+        )
     return numbered(pairs)
 
 
 def network_entries(records: Sequence[object]) -> dict[str, str]:
-    """Return `network:NAME` with its driver, scope, internal flag and compose project."""
+    """Return `network:NAME` with its driver, scope, internal flag, compose project and a hash of
+    what it is configured to do."""
     pairs: list[tuple[str, str]] = []
     for record in records:
         pairs.append(
             (
                 f"network:{must(record, 'network', 'Name')}",
-                f"driver={token(dig(record, 'Driver'))} scope={token(dig(record, 'Scope'))} "
-                f"internal={token(dig(record, 'Internal'))} "
-                f"project={label(dig(record, 'Labels'), COMPOSE_PROJECT)}",
+                f"driver={token(must(record, 'network', 'Driver'))} "
+                f"scope={token(must(record, 'network', 'Scope'))} "
+                f"internal={must_flag(record, 'network', 'Internal')} "
+                f"project={label(dig(record, 'Labels'), COMPOSE_PROJECT)} "
+                f"config={network_config(record)}",
             )
         )
     return numbered(pairs)
@@ -665,14 +870,17 @@ def compose_entries(
     }
 
 
-def docker_layer(mode: str) -> dict[str, str]:
+def docker_layer(
+    mode: str, named: Collection[str] = (), group_generated: bool = True
+) -> dict[str, str]:
     """Return the Docker layer: `docker:layer` and, where there is a daemon, one entry for each
     container, image, volume, network and compose project.
 
     A host with no Docker client and no scenario that expects Docker reads as `absent`, the same
     on both sides of a comparison, and so does a host whose scenario says its client is a stand-in
-    (and no daemon answers). Where Docker is expected (a client is there, or the scenario says so)
-    the daemon must answer every question; one that does not is a capture that cannot be complete.
+    (and no daemon, socket, process or data directory shows). Where Docker is expected (a client
+    is there, or the scenario says so) the daemon must answer every question; one that does not
+    is a capture that cannot be complete.
     """
     if mode == MODE_STAND_IN:
         refuse_a_daemon_that_answers()
@@ -695,7 +903,7 @@ def docker_layer(mode: str) -> dict[str, str]:
     networks = inspected(["docker", "network", "inspect"], network_ids, "networks")
     return {
         LAYER_KEY: LAYER_PRESENT,
-        **container_entries(containers),
+        **container_entries(containers, named, group_generated),
         **image_entries(images),
         **volume_entries(volumes),
         **network_entries(networks),
@@ -711,7 +919,7 @@ def capture(policy: Policy) -> dict[str, str]:
         **packages(),
         **accounts("/etc/passwd", "user"),
         **accounts("/etc/group", "group"),
-        **docker_layer(policy.docker_layer),
+        **docker_layer(policy.docker_layer, policy.docker_named, policy.docker_group_generated),
     }
 
 
