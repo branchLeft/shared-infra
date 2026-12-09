@@ -73,7 +73,7 @@ class OutHost(SimHost):
             and isinstance(plan, OutPlan)
             and command[-1] in plan.calendar
         ):
-            return 0, "TimersMonotonic=\nTimersCalendar={ OnCalendar=daily ; next_elapse=0 }\n"
+            return 0, f"Id={command[-1]}\nTimersCalendar={{ OnCalendar=daily ; next_elapse=0 }}\n"
         if command[:2] == ("systemctl", "start") and command[2].endswith(".service"):
             self.events.append(f"run {command[2]}")
             if isinstance(plan, OutPlan) and command[2] == plan.hangs:

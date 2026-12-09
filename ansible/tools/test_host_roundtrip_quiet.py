@@ -170,7 +170,11 @@ class SimHost(FakeEngine):
             )
         if command[:2] == ("systemctl", "show") and "--property=TimersCalendar" in command:
             # What systemd parsed of a timer: set by time elapsed, not by the wall clock.
-            return 0, "TimersMonotonic={ OnUnitActiveUSec=5min ; next_elapse=0 }\nTimersCalendar=\n"
+            # An empty list is not printed, as systemd does.
+            return (
+                0,
+                f"Id={command[-1]}\nTimersMonotonic={{ OnUnitActiveUSec=5min ; next_elapse=0 }}\n",
+            )
         if command[:3] == ("systemctl", "show", "--property=Unit"):
             return 0, command[-1].removesuffix(".timer") + ".service\n"
         if command[:2] == ("systemctl", "start") and command[2].endswith(".service"):
