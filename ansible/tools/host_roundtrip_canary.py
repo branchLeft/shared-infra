@@ -86,8 +86,10 @@ RETAG_IMAGE: Final = f"{MARK}:retag"
 OPTION_NETWORK: Final = f"{MARK}-option"
 INTERNAL_NETWORK: Final = f"{MARK}-internal"
 LABEL_VOLUME: Final = f"{MARK}-label"
-OPTION_BEFORE: Final = "com.docker.network.bridge.enable_icc=true"
-OPTION_AFTER: Final = "com.docker.network.bridge.enable_icc=false"
+# A network option the daemon takes in a container without the bridge netfilter module: the
+# addresses of a bridge, not what inter-container rules would need.
+OPTION_BEFORE: Final = "com.docker.network.driver.mtu=1400"
+OPTION_AFTER: Final = "com.docker.network.driver.mtu=1300"
 LABEL_BEFORE: Final = f"{scope.COMPOSE_PROJECT}={MARK}-before"
 LABEL_AFTER: Final = f"{scope.COMPOSE_PROJECT}={MARK}-after"
 ENV_BEFORE: Final = "HOSTRT_CANARY=before"
