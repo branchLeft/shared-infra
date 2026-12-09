@@ -21,6 +21,15 @@
 # return. It does NOT prove anything about the content of those four files: a return that left a
 # different key, or a release that replaced one, would not show. The roles' units, directories and
 # other files are compared in full.
+#
+# The collector's files. The SNDS collector's timer runs the collector, and the collector writes a
+# health metric file and a link-state file that carry the time of the run. They are listed as a
+# tree under names_only_trees with the same limit: their names, modes and owners are compared, not
+# their content.
+#
+# The test daemon's own bookkeeping. Five files of the nested Docker daemon differ between two
+# equal hosts; each was measured (a hosted run with none excluded named exactly these five) and
+# is excluded as a file, with its objects compared through the Docker layer.
 host: edge1
 skip_roles:
   egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
@@ -57,3 +66,23 @@ excludes:
   'file:/etc/hostname': Docker writes it per container; no edge1 role manages the host name
   'file:/etc/hosts': Docker writes it per container; no edge1 role manages it
   'file:/etc/resolv.conf': Docker writes it per container; no edge1 role manages the resolver
+  # The test daemon's own bookkeeping. Each of the five was measured to differ between two equal hosts with none of them excluded.
+  'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own random id, measured to differ between two equal hosts
+  'file:/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db': the test daemon's own metadata database, measured to differ between two equal hosts
+  'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own random worker id, measured to differ between two equal hosts
+  'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
+  'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts
+# Files whose content differs between two equal hosts but whose presence, mode and owner are
+# compared. Each was measured to differ between two containers that ran the same older commit.
+names_only_trees:
+  /etc/branchleft/tenant-scrape/id_ed25519: >-
+    the key tenant_scrape_tunnel makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/tenant-scrape/id_ed25519.pub: >-
+    the public half of the random key of tenant_scrape_tunnel; the content differs between two equal hosts
+  /etc/branchleft/demo1-metrics-tls/client.key: >-
+    the client key host_tls_identity makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/demo1-metrics-tls/client.crt: >-
+    the certificate host_tls_identity makes for that random key; the content differs between two equal hosts
+  /var/lib/branchleft/snds-exporter: >-
+    the metric file and the link-state file the SNDS collector's timer writes carry the time of their run; names,
+    modes and owners are still compared
