@@ -1,0 +1,126 @@
+---
+# A first build of the demo host, as the playbook does it: broker_deploy first, then this role.
+# No other scenario of this role runs broker_deploy; they stand in for what it leaves. The broker's own
+# start makes the empty drain-flag directory, state directory and lease directory, which is the state
+# every first apply of the playbook meets, and which the role must seed and not refuse.
+#
+# 1. The real broker_deploy role starts the broker.
+# 2. On that host, one case each: the empty directory with a sign that a colour may have been built is
+#    refused with the role's own message, and nothing is created. They are skipped by Molecule's
+#    idempotence step (the tag), because each plants and removes state.
+# 3. The role is applied, and the directory is seeded. verify.yml reads the result; the idempotence step
+#    then applies both roles again and must change nothing.
+- name: Start the broker as the playbook does
+  hosts: all
+  # Facts are gathered for the architecture only, as broker_deploy's own scenario does.
+  gather_facts: true
+  gather_subset: [min]
+  vars:
+    broker_deploy_node_arch: "{{ 'arm64' if ansible_facts.architecture == 'aarch64' else 'x64' }}"
+    # A stand-in address for the owner's, which the broker needs and the role refuses without. A
+    # reserved .invalid name: not the owner's.
+    broker_deploy_owner_due_diligence_email: owner-review@example.invalid
+  tasks:
+    - name: Apply broker_deploy
+      ansible.builtin.include_role:
+        name: branchleft.broker_deploy
+
+- name: Refuse the broker's empty directory when the broker has been used
+  ansible.builtin.import_playbook: refused_sign.yml
+  vars:
+    converge_case:
+      kind: state_file
+      name: a slot state file in the broker's state directory
+
+- name: Refuse the broker's empty directory when a lease has been written
+  ansible.builtin.import_playbook: refused_sign.yml
+  vars:
+    converge_case:
+      kind: lease_file
+      name: a lease record in the broker's lease directory
+
+- name: Refuse the broker's empty directory when a colour unit is active
+  ansible.builtin.import_playbook: refused_sign.yml
+  vars:
+    converge_case:
+      kind: active_unit
+      name: an active colour instance, which leaves no broker state
+
+- name: Refuse the broker's empty directory when a slot directory exists
+  ansible.builtin.import_playbook: refused_sign.yml
+  vars:
+    converge_case:
+      kind: slot_dir
+      name: a slot directory
+
+- name: Refuse the broker's empty directory when a colour drop-in directory exists
+  ansible.builtin.import_playbook: refused_sign.yml
+  vars:
+    converge_case:
+      kind: dropin_dir
+      name: a colour drop-in directory
+
+- name: Refuse the broker's empty directory when a release of another pin is staged
+  ansible.builtin.import_playbook: refused_sign.yml
+  vars:
+    converge_case:
+      kind: other_release
+      name: a release directory of another pin
+
+- name: Build the host
+  hosts: all
+  gather_facts: false
+  tasks:
+    # The premise of the whole scenario: on the first run the host is the one a first apply meets. The
+    # idempotence step applies everything again on a host that now has the marker and the flags, where
+    # the premise and the result below do not apply, so both are read only while there is no marker.
+    - name: Look for the marker before the role runs
+      ansible.builtin.stat:
+        path: /etc/branchleft/demo1-drain-flags-preseeded
+        follow: false
+      register: demo1_build_fresh_marker_before
+      when: not ansible_check_mode
+
+    - name: Look at the drain-flag directory the broker made
+      ansible.builtin.find:
+        paths: /var/lib/branchleft-broker/drain-flags
+        file_type: any
+        hidden: true
+      register: demo1_build_fresh_before
+      when: not ansible_check_mode
+
+    - name: Assert the host is the one a first apply meets, an empty directory the broker made
+      ansible.builtin.assert:
+        that:
+          - demo1_build_fresh_before.matched == 0
+        quiet: true
+        fail_msg: >-
+          The scenario's host is not the one a first apply meets: the broker did not make an empty flag
+          directory, so the run below would not test the fresh-host path.
+      when:
+        - not ansible_check_mode
+        - not demo1_build_fresh_marker_before.stat.exists
+
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.demo1_build
+
+    - name: Look at the drain flags the role seeded
+      ansible.builtin.find:
+        paths: /var/lib/branchleft-broker/drain-flags
+        patterns: '*.drain'
+        file_type: file
+      register: demo1_build_fresh_after
+      when: not ansible_check_mode
+
+    - name: Assert the fresh host's flags were seeded
+      ansible.builtin.assert:
+        that:
+          - demo1_build_fresh_after.matched == 14
+        quiet: true
+        fail_msg: >-
+          The fresh host's drain flags were not seeded: {{ demo1_build_fresh_after.matched }} of 14 flags are
+          in the directory the broker made. The role refused or skipped the one host it must seed.
+      when:
+        - not ansible_check_mode
+        - not demo1_build_fresh_marker_before.stat.exists
