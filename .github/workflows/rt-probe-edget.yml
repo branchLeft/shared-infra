@@ -72,9 +72,9 @@ jobs:
       - name: Choose the pair
         id: pair
         env:
-          # PROBE ONLY: the pair is pinned for the push trigger (the newer adds a second key line, with its own destinations, to the jump role key file on edget).
-          OLDER: ${{ inputs.older || '6cf7a287' }}
-          NEWER: ${{ inputs.newer || '67f60327' }}
+          # PROBE ONLY: the pair is pinned for the push trigger (the newer wires the jump role onto edget, which had none).
+          OLDER: ${{ inputs.older || '16738df7' }}
+          NEWER: ${{ inputs.newer || 'b44f86b6' }}
         run: |
           set -euo pipefail
           id='^[0-9a-f]{7,40}$'
