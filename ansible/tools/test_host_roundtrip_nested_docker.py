@@ -6,6 +6,7 @@ No test starts a container: a scripted engine answers every docker command and r
 
 from __future__ import annotations
 
+import dataclasses
 import tempfile
 import time
 import unittest
@@ -113,6 +114,17 @@ class StartArgumentsTest(unittest.TestCase):
         self.assertNotIn("--network=host", command)
         self.assertEqual(command[command.index("--network") + 1], "hostrt-fake")
 
+    def test_the_container_sits_on_the_scenarios_address_and_by_default_on_the_estates(
+        self,
+    ) -> None:
+        # Sabotage target: pass CONTAINER_ADDRESS to `--ip` again and the first assertion fails.
+        engine = Recording()
+        engine.address = "10.20.1.100"
+        command = engine.run_arguments()
+        self.assertEqual(command[command.index("--ip") + 1], "10.20.1.100")
+        default = Recording().run_arguments()
+        self.assertEqual(default[default.index("--ip") + 1], rt.CONTAINER_ADDRESS)
+
 
 class ScenarioKeyTest(unittest.TestCase):
     def load(self, body: str) -> rt.Scenario:
@@ -153,6 +165,13 @@ class ScenarioKeyTest(unittest.TestCase):
         self.assertEqual(nested.names_only_trees, plain.names_only_trees)
         self.assertEqual(nested.docker_mode, plain.docker_mode)
         self.assertEqual(nested.skip_roles, plain.skip_roles)
+
+    def test_the_address_key_is_read_and_a_bad_one_refused(self) -> None:
+        self.assertEqual(self.load("address: 10.20.1.100\n").address, "10.20.1.100")
+        self.assertEqual(self.load("").address, rt.CONTAINER_ADDRESS)
+        for bad in ("10.20.2.5", "10.20.1.1", "10.20.1.0", "10.20.1.255", "not-an-address"):
+            with self.assertRaisesRegex(rt.RoundTripError, "is not an address of"):
+                self.load(f"address: {bad}\n")
 
     def test_micros1_is_unaffected(self) -> None:
         scenario = rt.load_scenario("micros1")
@@ -352,6 +371,13 @@ class WiringTest(unittest.TestCase):
         (plain,) = self.run_round_trip(self.scenario(""), "- ansible.builtin.ping:\n")
         self.assertTrue(nested.nested_docker)
         self.assertFalse(plain.nested_docker)
+
+    def test_the_scenarios_address_reaches_the_engine(self) -> None:
+        # Sabotage target: drop `address=` from the Engine call in round_trip.
+        scenario = self.scenario("its own")
+        scenario = dataclasses.replace(scenario, address="10.20.1.100")
+        (engine,) = self.run_round_trip(scenario, "- ansible.builtin.ping:\n")
+        self.assertEqual(engine.address, "10.20.1.100")
 
     def test_a_nested_run_refuses_a_role_that_writes_a_kernel_setting(self) -> None:
         with self.assertRaisesRegex(rt.RoundTripError, "role beta"):
