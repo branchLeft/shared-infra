@@ -22,10 +22,21 @@
 # different key, or a release that replaced one, would not show. The roles' units, directories and
 # other files are compared in full.
 #
-# The collector's files. The SNDS collector's timer runs the collector, and the collector writes a
-# health metric file and a link-state file that carry the time of the run. They are listed as a
-# tree under names_only_trees with the same limit: their names, modes and owners are compared, not
-# their content.
+# The collector's files. The harness fires the SNDS collector's timer once, and the collector writes
+# a health metric file and a link-state file that carry the time of the run. They are listed as two
+# exact files under names_only_trees with the same limit: their names, modes and owners are
+# compared, not their content. Every other file in that directory, the pager gauge the monitoring
+# stack delivers included, is compared in full.
+#
+# The collector fails by design here. Its URL is the invented fixture address under the reserved
+# .invalid domain, so its one fetch ends in a failed name lookup (the one thing that leaves the
+# container is that single DNS query), it exits 1 and writes its health file. The unit is failed
+# alike on every side, and a failed unit is captured by name.
+#
+# What the Sweego receiver does not do here. It ends early in a container: the owner's secret files
+# are absent, so it ends after its host checks and its rule, stack and readback tasks never run. A
+# change to those tasks is not exercised by this scenario, and a pair that changes only them can
+# read clean. The risk list calls the role unexercisable by a container for the same reason.
 #
 # The test daemon's own bookkeeping. Five files of the nested Docker daemon differ between two
 # equal hosts; each was measured (a hosted run with none excluded named exactly these five) and
@@ -83,6 +94,7 @@ names_only_trees:
     the client key host_tls_identity makes at random on first run; the content differs between two equal hosts
   /etc/branchleft/demo1-metrics-tls/client.crt: >-
     the certificate host_tls_identity makes for that random key; the content differs between two equal hosts
-  /var/lib/branchleft/snds-exporter: >-
-    the metric file and the link-state file the SNDS collector's timer writes carry the time of their run; names,
-    modes and owners are still compared
+  /var/lib/branchleft/snds-exporter/snds-link-state.json: >-
+    the link-state file the SNDS collector writes carries the time of its run; the content differs between two equal hosts
+  /var/lib/branchleft/snds-exporter/snds_collector_health.prom: >-
+    the health metric file the SNDS collector writes carries the time of its run; the content differs between two equal hosts
