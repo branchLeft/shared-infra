@@ -1027,7 +1027,13 @@ class Runner:
         booted from the raw image runs systemd's first-boot units (they run when `/etc` or `/usr`
         is newer than their stamp) and a container booted from a snapshot does not, which would
         show as a difference between two equal hosts.
+
+        A nested Docker daemon keeps what it makes (volumes, images) in volumes of the container,
+        which a snapshot does not carry, so there each container prepares itself: both sides then
+        boot the same way, from the raw image, and the stand-in play runs in each.
         """
+        if self.scenario.nested_docker:
+            return
         self.engine.start(name)
         write_inventory(self.inventory, self.scenario.host, name)
         try:
@@ -1038,11 +1044,16 @@ class Runner:
 
     def container(self, name: str, steps: Sequence[tuple[str, Tree]], image: str) -> list[State]:
         """Start a container from the prepared snapshot, apply each step, capture after each,
-        remove it. Both sides start this way, so both go through the same boot."""
-        self.engine.start(name, image)
+        remove it. Both sides start this way, so both go through the same boot. With a nested
+        Docker daemon there is no snapshot: the container boots the raw image and prepares
+        itself."""
+        nested = bool(self.scenario.nested_docker)
+        self.engine.start(name, None if nested else image)
         write_inventory(self.inventory, self.scenario.host, name)
         states: list[State] = []
         try:
+            if nested:
+                self.prepare()
             for step, tree in steps:
                 self.apply(step, tree)
                 states.append(capture(self.engine, name, self.scenario))
