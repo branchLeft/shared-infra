@@ -6,8 +6,8 @@
 host: db1
 skip_roles:
   egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
-  db1_stack: it prepares and holds the database host's stack, which carries data (a data role the risk list does not yet class); the plan keeps it skipped until that class has merged
-  db1_grants: it holds the host's database accounts and grants (a data role) and works only through a running database over its socket, which this container never starts
+  db1_stack: it holds the database host's stack, which carries data (a data role the risk list does not yet class); the plan keeps it skipped
+  db1_grants: it holds the host's accounts and grants (a data role) and works only through a running database, which this container never starts
 # A test address inside the estate's private range that no host of the address plan holds. No
 # role of this playbook reads the container's own address: the node exporter binds the first
 # address it finds in the range, so any address of it serves.
@@ -29,3 +29,8 @@ excludes:
   'file:/etc/hostname': Docker writes it per container; no db1 role manages the host name
   'file:/etc/hosts': Docker writes it per container; no db1 role manages it
   'file:/etc/resolv.conf': Docker writes it per container; no db1 role manages the resolver
+  'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own random id, measured to differ between two equal hosts
+  'file:/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db': the test daemon's own metadata database, measured to differ between two equal hosts
+  'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own random worker id, measured to differ between two equal hosts
+  'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
+  'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts
