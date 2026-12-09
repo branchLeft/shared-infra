@@ -8,9 +8,10 @@
 # The host baseline is not applied: demo1's playbook does not apply it (the host's baseline is its
 # own step), so this container has no Docker, and the Docker layer reads absent.
 #
-# The broker's unit and the health routers' unit ask systemd for mount namespaces and a cgroup
-# filter, which a container without more capabilities does not have, so each would fail to start
-# before any of its code ran. The drop-ins below set those sandbox directives back to their defaults
+# The broker's unit and the health routers' unit ask systemd for mount namespaces, a cgroup filter
+# and (the routers) system call filters, which a container without more capabilities cannot give a
+# service that runs as its own user, so each would fail to start before any of its code ran (the
+# routers with status 217, "Failed to keep CAP_SYS_ADMIN"). The drop-ins below set those sandbox directives back to their defaults
 # and change nothing else about the units, as the broker role's own container test does. The
 # sandboxed start of the broker and of the routers is therefore not proven here.
 - name: Provision the container as a host would be
@@ -109,8 +110,11 @@
           IPAddressDeny=
           IPAddressAllow=
           InaccessiblePaths=
-          CapabilityBoundingSet=
-          CapabilityBoundingSet=~
+          MemoryDenyWriteExecute=no
+          LockPersonality=no
+          RestrictRealtime=no
+          RestrictAddressFamilies=
+          SystemCallFilter=
 
     # PROBE ONLY, never in the pull request: the owner's marker that says the drain flags were
     # preseeded, to see what else a run of this pair shows past demo1_build's refusal of a fresh host.
