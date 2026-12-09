@@ -225,14 +225,16 @@ class ScenarioTest(unittest.TestCase):
             for pattern, _ in rt.load_scenario(path.stem).excludes:
                 self.assertEqual(single_segment_problem(pattern), "", f"{path.name}: {pattern}")
 
-    def test_only_the_app1_scenario_carries_nested_docker(self) -> None:
+    def test_only_the_app1_and_appt1_scenarios_carry_nested_docker(self) -> None:
+        # nested_docker grants the test container SYS_ADMIN and unconfined seccomp and apparmor on
+        # whatever machine runs the tool, so each carrier is named here by hand.
         # Sabotage: give micros1 a nested_docker key and this goes red naming it.
         carriers = sorted(
             path.stem
             for path in rt.SCENARIO_DIR.glob("*.yml")
             if not path.name.endswith(".prepare.yml") and rt.load_scenario(path.stem).nested_docker
         )
-        self.assertEqual(carriers, ["app1"])
+        self.assertEqual(carriers, ["app1", "appt1"])
 
 
 class PlaybookTest(unittest.TestCase):
