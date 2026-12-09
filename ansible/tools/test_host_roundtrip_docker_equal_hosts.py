@@ -241,7 +241,7 @@ class ConfigNoiseTest(unittest.TestCase):
 
     def test_sabotage_a_bind_read_with_the_random_name_is_red(self) -> None:
         with (
-            mock.patch.object(probe, "bind_form", lambda bind: bind),
+            mock.patch.object(probe, "bind_form", lambda bind, kinds=None: bind),
             self.assertRaisesRegex(FailOpenError, "another anonymous bind"),
         ):
             check_a_bind_of_an_anonymous_volume_reads_clean()

@@ -828,14 +828,18 @@ at Docker and is `not proven`.
   project and service labels, and one `config` hash of its command, entrypoint, environment, user,
   working directory, mounts, exposed and published ports, network mode, privilege and capabilities.
   A volume Docker named itself, in a mount or a bind, counts as `anonymous`, and a network mode
-  `container:ID` counts as the name or group key of the container it joins (one that is not listed
-  is `not proven`).
+  `container:X` counts as the name or group key of the container it joins. X is a full id, an exact
+  name, or the first 12 or more hexadecimal digits of one id (never of a name); anything else, a
+  prefix of more than one id, or a container that is not listed is `not proven`.
 - image: each tag, the image id and the repository digests.
 - volume: its name, driver, compose project, a `config` hash of its driver and options, and a
   fingerprint of everything under it: every path with type, mode, owner and size, and the sha256 of
-  every regular file, streamed. A volume Docker named itself (64 hexadecimal digits) is
-  `volume:anonymous#N`, numbered in the order of where it is mounted (the image and destination of
-  each container that mounts it, those nothing mounts last), its options and its files, with a
+  every regular file, streamed. A volume Docker named itself is `volume:anonymous#N`: the daemon's
+  label `com.docker.volume.anonymous` says so, and only a record with no labels (an older daemon)
+  is told by a name of 64 hexadecimal digits, so a compose volume with such a name is a named
+  volume. It is numbered in the order of where it is mounted (the image, destination and name of
+  each container that mounts it, or the group key of a generated name; those nothing mounts last),
+  its options and its files, with a
   `mounted` hash: equal hosts with other random names pair up, and an extra or a changed one is
   named.
 - network: its name, driver, scope, internal flag, compose project and a `config` hash of its

@@ -57,8 +57,10 @@ PROC_DIR: Final = "/proc"
 CONFIG_HASH_LENGTH: Final = 12
 # A volume Docker named itself: 64 hex digits.
 ANONYMOUS_VOLUME: Final = re.compile(r"[0-9a-f]{64}\Z")
+ANONYMOUS_LABEL: Final = "com.docker.volume.anonymous"
 JOINED_CONTAINER: Final = "container:"
-JOINED_PREFIX_LENGTH: Final = 12
+JOINED_ID_PREFIX: Final = re.compile(r"[0-9a-f]{12,}\Z")
+NAME_KEY: Final = "name:"
 DOCKER_CLIENT_PATHS: Final = ("/usr/bin/docker", "/usr/local/bin/docker", "/bin/docker")
 # Every layer key is one of these kinds. The layer marker is always present, so a capture that
 # lacks it is a capture that never looked.
@@ -486,21 +488,43 @@ def records_of(value: object) -> list[dict[str, object]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def mount_form(mount: dict[str, object]) -> list[str]:
+def is_anonymous(record: object) -> bool:
+    """Return True for a volume Docker named itself. A daemon that gives volumes labels marks
+    these with `com.docker.volume.anonymous`, and then a label decides: a volume with the shape
+    of a made-up name and a compose label is a named volume. Only a record with no labels field
+    (an older daemon) is told by the shape of its name, 64 hexadecimal digits."""
+    labels = dig(record, "Labels")
+    if isinstance(labels, dict):
+        return ANONYMOUS_LABEL in labels
+    return ANONYMOUS_VOLUME.fullmatch(token(dig(record, "Name"), "")) is not None
+
+
+def volume_kinds(volumes: Sequence[object]) -> dict[str, bool]:
+    """Return, for each listed volume, whether Docker named it itself."""
+    return {token(dig(v, "Name"), ""): is_anonymous(v) for v in volumes}
+
+
+def anonymous_name(name: str, kinds: Mapping[str, bool]) -> bool:
+    """Return True when a volume named so is one Docker named itself: as its record says, or by
+    the shape of its name when it is not among the listed volumes."""
+    return kinds.get(name, ANONYMOUS_VOLUME.fullmatch(name) is not None)
+
+
+def mount_form(mount: dict[str, object], kinds: Mapping[str, bool] | None = None) -> list[str]:
     """One mount as the words that decide what it does: its kind, where it is and how it is
     mounted, and what is mounted (a bind's source, a volume's name unless Docker named it)."""
     kind = token(mount.get("Type"))
     name = token(mount.get("Name"), "")
     what = token(mount.get("Source"), "") if kind == "bind" else name
-    if ANONYMOUS_VOLUME.fullmatch(name):
+    if kind == "volume" and anonymous_name(name, kinds or {}):
         what = "anonymous"
     return [kind, token(mount.get("Destination")), token(mount.get("RW")), what]
 
 
-def bind_form(bind: str) -> str:
+def bind_form(bind: str, kinds: Mapping[str, bool] | None = None) -> str:
     """A bind as written, with the name of a volume Docker named itself replaced by a word."""
     source, colon, rest = bind.partition(":")
-    return f"anonymous{colon}{rest}" if ANONYMOUS_VOLUME.fullmatch(source) else bind
+    return f"anonymous{colon}{rest}" if anonymous_name(source, kinds or {}) else bind
 
 
 def port_bindings(node: object) -> Sequence[object]:
@@ -518,29 +542,31 @@ def port_bindings(node: object) -> Sequence[object]:
 
 def network_mode(record: object, targets: Mapping[str, str]) -> str:
     """Return a container's network mode; `container:X` is read as the container it joins, by the
-    name or group key the compared state gives it, so a re-created target does not differ. A
-    target that is not among the listed containers is a capture that cannot be understood."""
+    name or group key the compared state gives it, so a re-created target does not differ. X is
+    a full id, an exact name, or the first 12 or more hexadecimal digits of one id (never of a
+    name). Anything else, or a prefix of more than one id, is a capture that cannot be
+    understood."""
     mode = dig(record, "HostConfig", "NetworkMode")
     if not isinstance(mode, str) or not mode.startswith(JOINED_CONTAINER):
         return str(mode)
     wanted = mode[len(JOINED_CONTAINER) :]
-    found = targets.get(wanted) or next(
-        (
-            what
-            for ref, what in targets.items()
-            if len(wanted) >= JOINED_PREFIX_LENGTH and ref.startswith(wanted)
-        ),
-        None,
-    )
+    found = targets.get(wanted) or targets.get(f"{NAME_KEY}{wanted}")
+    if found is None and JOINED_ID_PREFIX.fullmatch(wanted):
+        ids = [ref for ref in targets if not ref.startswith(NAME_KEY) and ref.startswith(wanted)]
+        found = targets[ids[0]] if len(ids) == 1 else None
     if found is None:
         raise CaptureError(
             f"docker containers: {container_name(record)} joins the network of a container "
-            "that is not listed"
+            "that is not listed, or by an id that is not one"
         )
     return f"{JOINED_CONTAINER}{found}"
 
 
-def container_config(record: object, targets: Mapping[str, str] | None = None) -> str:
+def container_config(
+    record: object,
+    targets: Mapping[str, str] | None = None,
+    kinds: Mapping[str, bool] | None = None,
+) -> str:
     """Hash what a container is configured to do: its command, entrypoint, environment, user,
     working directory, mounts, published and exposed ports, network, privilege and capabilities."""
     exposed = dig(record, "Config", "ExposedPorts")
@@ -551,8 +577,8 @@ def container_config(record: object, targets: Mapping[str, str] | None = None) -
         dig(record, "Config", "User"),
         dig(record, "Config", "WorkingDir"),
         sorted(exposed) if isinstance(exposed, dict) else [],
-        sorted(bind_form(b) for b in strings(dig(record, "HostConfig", "Binds"))),
-        sorted(mount_form(m) for m in records_of(dig(record, "Mounts"))),
+        sorted(bind_form(b, kinds) for b in strings(dig(record, "HostConfig", "Binds"))),
+        sorted(mount_form(m, kinds) for m in records_of(dig(record, "Mounts"))),
         port_bindings(dig(record, "HostConfig", "PortBindings")),
         network_mode(record, targets or {}),
         dig(record, "HostConfig", "Privileged"),
@@ -576,7 +602,10 @@ def network_config(record: object, targets: Mapping[str, str] | None = None) -> 
         dig(record, "IPAM", "Options"),
         dig(record, "Options"),
         [dig(record, flag) for flag in ("EnableIPv6", "Internal", "Attachable", "Ingress")],
-        sorted(known.get(str(ident), str(dig(c, "Name"))) for ident, c in attached.items())
+        sorted(
+            known.get(str(ident)) or known.get(f"{NAME_KEY}{dig(c, 'Name')}") or str(dig(c, "Name"))
+            for ident, c in attached.items()
+        )
         if isinstance(attached, dict)
         else [],
     )
@@ -748,14 +777,15 @@ def group_key(record: object, named: Collection[str], group_generated: bool) -> 
 def container_targets(
     records: Sequence[object], named: Collection[str] = (), group_generated: bool = True
 ) -> dict[str, str]:
-    """Return what the compared state calls each container, by its id and by its name: its name,
-    or the key of its group when Docker named it. A network lists its containers by id, and a
-    container joins another's network by id or name; neither may carry a generated name."""
+    """Return what the compared state calls each container, by its id and by its name (the name
+    after `name:`, so an id is never mistaken for one): its name, or the key of its group when
+    Docker named it. A network lists its containers by id, and a container joins another's
+    network by id or name; neither may carry a generated name."""
     targets: dict[str, str] = {}
     for record in records:
         name = container_name(record)
         what = group_key(record, named, group_generated) or name
-        targets[name] = what
+        targets[f"{NAME_KEY}{name}"] = what
         ident = dig(record, "Id")
         if isinstance(ident, str) and ident:
             targets[ident] = what
@@ -763,7 +793,10 @@ def container_targets(
 
 
 def container_entries(
-    records: Sequence[object], named: Collection[str] = (), group_generated: bool = True
+    records: Sequence[object],
+    named: Collection[str] = (),
+    group_generated: bool = True,
+    kinds: Mapping[str, bool] | None = None,
 ) -> dict[str, str]:
     """Return `container:NAME` for each container; a name Docker generated is a group by image
     and command, since the name differs between two runs of the same thing.
@@ -783,7 +816,7 @@ def container_entries(
         state = token(must(record, "container", "State", "Status"))
         labels = dig(record, "Config", "Labels")
         project = label(labels, COMPOSE_PROJECT)
-        config = container_config(record, targets)
+        config = container_config(record, targets, kinds)
         restart = token(must(record, "container", "HostConfig", "RestartPolicy", "Name"))
         key = group_key(record, named, group_generated)
         if key is not None:
@@ -861,27 +894,37 @@ def volume_listing(root: str) -> str:
     return f"{sha.hexdigest()[:16]} entries={count}"
 
 
-def mounted_by(containers: Sequence[object]) -> dict[str, list[str]]:
+def mounted_by(
+    containers: Sequence[object], targets: Mapping[str, str] | None = None
+) -> dict[str, list[str]]:
     """Return, for each volume a container mounts, the image and destination of each mounting
-    container: what says which volume an unnamed one is, since its name is random."""
+    container and the container itself (its name, or its group key when Docker named it): what
+    says which volume an unnamed one is, since its name is random. Two containers of one image
+    that mount one path are told apart, so their volumes swapped between them are seen."""
     found: defaultdict[str, list[str]] = defaultdict(list)
+    known = targets or {}
     for record in containers:
         image = token(dig(record, "Config", "Image"))
+        who = known.get(f"{NAME_KEY}{container_name(record)}") or container_name(record)
         for mount in records_of(dig(record, "Mounts")):
             name = mount.get("Name")
             if mount.get("Type") == "volume" and isinstance(name, str):
-                found[name].append(f"{image}@{token(mount.get('Destination'))}")
+                found[name].append(f"{image}@{token(mount.get('Destination'))}@{token(who)}")
     return {name: sorted(places) for name, places in found.items()}
 
 
-def volume_entries(records: Sequence[object], containers: Sequence[object] = ()) -> dict[str, str]:
+def volume_entries(
+    records: Sequence[object],
+    containers: Sequence[object] = (),
+    targets: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     """Return `volume:NAME` with its driver, compose project, a fingerprint of its files and a
     hash of its driver options. A volume Docker named itself is `volume:anonymous#N`, numbered in
     the order of what it is (where it is mounted, its options, its files), so two equal hosts
     pair them whatever the random names, and an extra or a changed one is still named."""
     pairs: list[tuple[str, str]] = []
     unnamed: list[tuple[tuple[bool, str, str, str], str]] = []
-    places = mounted_by(containers)
+    places = mounted_by(containers, targets)
     for record in records:
         name = must(record, "volume", "Name")
         driver = token(must(record, "volume", "Driver"))
@@ -893,7 +936,7 @@ def volume_entries(records: Sequence[object], containers: Sequence[object] = ())
         project = label(dig(record, "Labels"), COMPOSE_PROJECT)
         config = volume_config(record)
         value = f"driver={driver} project={project} listing={listing} config={config}"
-        if ANONYMOUS_VOLUME.fullmatch(name):
+        if is_anonymous(record):
             mounts = places.get(name, [])
             order = (not mounts, ",".join(mounts), config, listing)
             unnamed.append((order, f"{value} mounted={config_hash(mounts)}"))
@@ -984,12 +1027,13 @@ def docker_layer(
     if not network_ids:
         raise CaptureError("docker networks: none listed, and every daemon has its default ones")
     networks = inspected(["docker", "network", "inspect"], network_ids, "networks")
+    targets = container_targets(containers, named, group_generated)
     return {
         LAYER_KEY: LAYER_PRESENT,
-        **container_entries(containers, named, group_generated),
+        **container_entries(containers, named, group_generated, volume_kinds(volumes)),
         **image_entries(images),
-        **volume_entries(volumes, containers),
-        **network_entries(networks, container_targets(containers, named, group_generated)),
+        **volume_entries(volumes, containers, targets),
+        **network_entries(networks, targets),
         **compose_entries(containers, volumes, networks),
     }
 
