@@ -87,6 +87,15 @@ name.
   A use (`name | bool`) or a comparison (`name == x`) gives no value and is not a setting.
 - A file that mentions the name and cannot be parsed (a syntax error, a duplicate key) is reported
   as on: it is not known to leave returns off.
+- A name written with escapes (`"pull_trigger_return_\x65nabled"`, `\u0065`, `\U00000065`, a
+  line continuation) is the name once decoded, so a YAML or JSON file is parsed when the name is
+  in it as written or once its escapes are decoded (or when it loads a file, below), and the
+  parsed keys are compared. A text that cannot spell the name in either way is not parsed, which
+  keeps the scan under a second on this tree where parsing every YAML file takes about seven. A
+  file with a UTF-16 byte order mark is read as UTF-16, as YAML reads it.
+- A symbolic link is read as a file at the link's own path, whatever its target: a link in
+  `group_vars/` to a file in a `molecule/` directory is a vars file, and a link to a directory is
+  walked at the link's path. A directory already on the way down is not entered again.
 
 What it does not count, and why that is safe:
 
@@ -100,10 +109,21 @@ What it does not count, and why that is safe:
   or pattern, and any `test_*.py`. `release_select.md` rules 2 and 3 say no host applies those
   paths, and no workflow or role loads them, so a setting there cannot reach a host. A test of
   the scan itself plants its files in a temporary tree and plants none in this one.
-- A symbolic link is not followed (the file it points to is read where it is).
+- Those exclusions assume no host loads the files. That is checked for the cheap case: a read file
+  that names an excluded file or a document through `include_vars` (`file`, `dir`, or a bare
+  name), `vars_files`, `lookup('file', ...)` or `-e @file` has that file read too, and so on
+  through the files it loads. A written reference loads every excluded file whose path ends with
+  it. A templated one (`{{ role_path }}/tests/x.yml`) that names a `tests` or `molecule`
+  directory or a document loads every excluded file of the role or pattern it sits in, since what
+  the template fills in is not known; one that names no such place is not followed.
 
-The scan cannot see an `-e` passed by a workflow in another repository, or one built from pieces
-in a script. The return mode of the cut program, which cuts a new tag on the commit gone back to,
+Known limits. The scan cannot see an `-e` passed by a workflow in another repository, or one
+built from pieces in a script, nor a name built or concatenated in a template. It does not read
+`{'return_enabled': true}` merged unconditionally into the pull route's configuration in the
+`pull_trigger` role's tasks, which does not use the name at all. That change is guarded by the
+role's own tests, which pin the expression, and by the owner owning the role's path in CODEOWNERS.
+
+The return mode of the cut program, which cuts a new tag on the commit gone back to,
 does not exist yet and every older commit is refused (rule 9), so no host can be returned under a
 stale tag.
 

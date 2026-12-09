@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -49,6 +48,30 @@ PRUNED_DIRECTORIES = frozenset({".git", "node_modules", "__pycache__"})
 # Directories inside a role or pattern that no host applies (the rule release_select.md gives).
 UNREAD_INNER = frozenset({"tests", "molecule"})
 SPEC_NAMES = ("argument_specs.yml", "argument_specs.yaml")
+# The keys that load a file as variables, and the keys of their options that name it.
+INCLUDE_KEYS = frozenset(
+    {
+        "include_vars",
+        "ansible.builtin.include_vars",
+        "ansible.legacy.include_vars",
+        "vars_files",
+    }
+)
+INCLUDE_OPTIONS = frozenset({"file", "dir", "_raw_params"})
+# A file is parsed when it could hold the name in a form the text does not show (an escape), or
+# loads another file. Anything else cannot spell the name, so it is not parsed.
+PARSE_WORDS = ("include_vars", "vars_files")
+# Escapes a quoted YAML or JSON string decodes, and a line continuation.
+ESCAPE = re.compile(r"\\x([0-9A-Fa-f]{2})|\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})|\\\r?\n[ \t]*")
+# Where a file is named in text: lookup('file', ...) and -e @file.
+LOOKUP_FILE = re.compile(
+    r"""lookup\(\s*['"](?:ansible\.builtin\.)?(?:file|template)['"]\s*,([^)]*)\)"""
+)
+EXTRA_FILE = re.compile(r"""(?:-e|--extra-vars)[\s=]+['"]?@([^\s'"]+)""")
+# Text a template or the shell fills in: the part of a path it names is not known.
+TEMPLATE_PART = re.compile(
+    r"\$\{\{.*?\}\}|\{\{.*?\}\}|\{%.*?%\}|\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_]\w*"
+)
 # What an argument spec says about an option in words. It sets nothing.
 PROSE_KEYS = frozenset({"description", "short_description"})
 
@@ -281,13 +304,93 @@ def _position(node: object, key: object, default: int, *, of_key: bool = False) 
     return default
 
 
+def _unescaped(text: str) -> str:
+    """Return the text with the escapes of a quoted YAML or JSON string decoded."""
+
+    def decode(match: re.Match[str]) -> str:
+        digits = match.group(1) or match.group(2) or match.group(3)
+        if digits is None:
+            return ""
+        try:
+            return chr(int(digits, 16))
+        except ValueError:
+            return match.group(0)
+
+    return ESCAPE.sub(decode, text)
+
+
+def _mentions(text: str) -> bool:
+    """Whether the name is in the text, as written or once its escapes are decoded."""
+    return RETURN_VARIABLE in _unescaped(text)
+
+
+def _mention_line(text: str) -> int:
+    for number, row in enumerate(_unescaped(text).splitlines(), start=1):
+        if RETURN_VARIABLE in row and not row.lstrip().startswith("#"):
+            return number
+    return 1
+
+
+def _needs_parse(text: str) -> bool:
+    """Whether a YAML or JSON text might hold the name or load a file, so it must be parsed.
+
+    The name can be spelled only with the characters it is made of, or with an escape that a
+    quoted string decodes, so a text that does not show it even once decoded is not parsed.
+    """
+    return _mentions(text) or any(word in text for word in PARSE_WORDS)
+
+
+def _decode(data: bytes) -> str:
+    """Return the text of a file, reading a byte order mark as YAML does."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return data.decode("utf-16")
+        except UnicodeError:
+            pass
+    return data.decode("utf-8", errors="replace")
+
+
+def _included(value: object) -> Iterator[str]:
+    """Return the file names an include key gives: a string, a list of them, or file/dir options."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _included(item)
+    elif isinstance(value, dict):
+        for option, item in value.items():
+            if option in INCLUDE_OPTIONS:
+                yield from _included(item)
+
+
+def _lookup_references(arguments: str) -> str:
+    """Return the file a lookup names, or a templated stand-in when it is built from pieces."""
+    literal = re.fullmatch(r"""\s*['"]([^'"]+)['"]\s*(?:,.*)?""", arguments, re.DOTALL)
+    if literal is not None:
+        return literal.group(1)
+    pieces = re.findall(r"""['"]([^'"]*)['"]""", arguments)
+    return "{{}}" + "{{}}".join(pieces) + "{{}}"
+
+
+def _text_references(text: str) -> list[tuple[int, str]]:
+    """Return (line, reference) for each file a text loads by lookup('file', ...) or -e @."""
+    found: list[tuple[int, str]] = []
+    for number, row in enumerate(text.splitlines(), start=1):
+        if row.lstrip().startswith("#"):
+            continue
+        found.extend((number, _lookup_references(m.group(1))) for m in LOOKUP_FILE.finditer(row))
+        found.extend((number, m.group(1)) for m in EXTRA_FILE.finditer(row))
+    return found
+
+
 @dataclass
 class _Reading:
-    """What one parsed document has shown: the declared options, and each on-setting found."""
+    """What one parsed document has shown: the declared options, settings and loaded files."""
 
     declared: set[int]
     spec_file: bool
     found: list[tuple[int, str]] = field(default_factory=list)
+    loads: list[tuple[int, str]] = field(default_factory=list)
 
 
 def _walk(node: object, line: int, reading: _Reading) -> None:
@@ -305,6 +408,8 @@ def _walk(node: object, line: int, reading: _Reading) -> None:
             at = _position(node, key, line)
             if isinstance(key, str):
                 reading.found.extend(_text_settings(key, at))
+            if key in INCLUDE_KEYS:
+                reading.loads.extend((at, name) for name in _included(value))
             if not (reading.spec_file and key in PROSE_KEYS):
                 _walk(value, at, reading)
     elif isinstance(node, list):
@@ -314,32 +419,26 @@ def _walk(node: object, line: int, reading: _Reading) -> None:
         reading.found.extend(_text_settings(node, line))
 
 
-def _mention_line(text: str) -> int:
-    for number, row in enumerate(text.splitlines(), start=1):
-        if RETURN_VARIABLE in row and not row.lstrip().startswith("#"):
-            return number
-    return 1
+def _yaml_reading(text: str, *, spec_file: bool) -> _Reading:
+    """Read a YAML or JSON text as a tree: its on-settings and the files it loads.
 
-
-def _yaml_settings(text: str, *, spec_file: bool) -> list[tuple[int, str]]:
-    """Return (line, why) for each on-setting of the variable in a YAML text, read as a tree.
-
-    A text that cannot be parsed is one setting on its first mention: it is not known to be off.
+    A text that cannot be parsed and mentions the name, in any spelling, is one setting on its
+    first mention: it is not known to be off.
     """
     from ruamel.yaml import YAML  # noqa: PLC0415 - only the scan needs it
 
+    reading = _Reading(set(), spec_file)
     try:
         documents = list(YAML().load_all(text))
     except Exception as error:  # noqa: BLE001 - whatever stops the parse, the file is not known off
-        return [
-            (_mention_line(text), f"the file cannot be parsed as YAML ({type(error).__name__})")
-        ]
-    found: list[tuple[int, str]] = []
+        if _mentions(text):
+            why = f"the file cannot be parsed as YAML ({type(error).__name__})"
+            reading.found.append((_mention_line(text), why))
+        return reading
     for document in documents:
-        reading = _Reading(_declared_options(document) if spec_file else set(), spec_file)
+        reading.declared = _declared_options(document) if spec_file else set()
         _walk(document, 1, reading)
-        found.extend(reading.found)
-    return found
+    return reading
 
 
 def _is_read(relative: Path) -> bool:
@@ -347,7 +446,7 @@ def _is_read(relative: Path) -> bool:
     parts = relative.parts
     if relative.suffix == ".md":
         return False
-    if parts[0] != "ansible":
+    if parts[0] != "ansible" or len(parts) < 2:
         return True
     if relative.suffix == ".py" and relative.name.startswith("test_"):
         return False
@@ -356,21 +455,104 @@ def _is_read(relative: Path) -> bool:
     return not (parts[1] in ("roles", "patterns") and len(parts) >= 5 and parts[3] in UNREAD_INNER)
 
 
-def _scanned_files(root: Path) -> Iterator[Path]:
-    for directory, names, files in os.walk(root):
-        names[:] = sorted(name for name in names if name not in PRUNED_DIRECTORIES)
-        for name in sorted(files):
-            path = Path(directory) / name
-            if not path.is_symlink() and _is_read(path.relative_to(root)):
-                yield path
+def _scanned_files(root: Path) -> Iterator[tuple[Path, Path]]:
+    """Return (path in the repository, file to read) for every file, following symbolic links.
+
+    A link is judged by its own path, as the host would load it there; a link to a directory is
+    walked at the link's path, and a directory already on the way down is not entered again.
+    """
+    yield from _files_below(root, root, frozenset())
 
 
-def _file_settings(relative: Path, text: str) -> list[tuple[int, str]]:
+def _files_below(
+    root: Path, directory: Path, above: frozenset[Path]
+) -> Iterator[tuple[Path, Path]]:
+    try:
+        here = directory.resolve()
+        entries = sorted(directory.iterdir())
+    except (OSError, RuntimeError):
+        return
+    if here in above:
+        return
+    for entry in entries:
+        if entry.name in PRUNED_DIRECTORIES:
+            continue
+        if entry.is_dir():
+            yield from _files_below(root, entry, above | {here})
+        elif entry.is_file():
+            yield entry.relative_to(root), entry
+
+
+def _is_templated(reference: str) -> bool:
+    return TEMPLATE_PART.search(reference) is not None
+
+
+def _names_excluded_place(reference: str) -> bool:
+    """Whether the written parts of a templated reference name an excluded place."""
+    for piece in TEMPLATE_PART.split(reference):
+        for component in piece.split("/"):
+            if component in UNREAD_INNER or component.endswith(".md"):
+                return True
+    return False
+
+
+def _unit_of(relative: Path) -> str:
+    """Return the role or pattern a file belongs to, else ansible, else the whole repository."""
+    parts = relative.parts
+    if len(parts) >= 3 and parts[0] == "ansible" and parts[1] in ("roles", "patterns"):
+        return "/".join(parts[:3])
+    return "ansible" if parts[0] == "ansible" else ""
+
+
+def _loaded_files(referrer: Path, reference: str, excluded: Iterable[str]) -> list[str]:
+    """Return the excluded files a reference may load.
+
+    A written reference loads each excluded file whose path ends with it (or has it as a
+    directory). A templated one that names an excluded directory or a document loads every
+    excluded file of the role or pattern the referrer is in, since what it fills in is not known.
+    """
+    if _is_templated(reference):
+        if not _names_excluded_place(reference):
+            return []
+        unit = _unit_of(referrer)
+        return [path for path in excluded if unit == "" or path.startswith(unit + "/")]
+    tail = "/".join(part for part in reference.strip().split("/") if part not in ("", ".", ".."))
+    if tail == "":
+        return []
+    return [
+        path
+        for path in excluded
+        if ("/" + path).endswith("/" + tail) or ("/" + tail + "/") in ("/" + path)
+    ]
+
+
+@dataclass
+class _Inspection:
+    """What one file shows: the on-settings it holds and the files it loads."""
+
+    found: list[tuple[int, str]]
+    loads: list[tuple[int, str]]
+
+
+def _inspect(relative: Path, text: str) -> _Inspection:
     in_vars = any(part in VARS_DIRECTORIES for part in relative.parts[:-1])
+    loads = _text_references(text)
     if relative.suffix in YAML_SUFFIXES or in_vars:
+        if not _needs_parse(text):
+            return _Inspection([], loads)
         spec = relative.name in SPEC_NAMES and relative.parent.name == "meta"
-        return _yaml_settings(text, spec_file=spec)
-    return _text_settings(text, 1)
+        reading = _yaml_reading(text, spec_file=spec)
+        return _Inspection(reading.found, loads + reading.loads)
+    found = _text_settings(text, 1) if RETURN_VARIABLE in text else []
+    return _Inspection(found, loads)
+
+
+def _problem(relative: Path, line: int, why: str, loaded_by: str | None) -> str:
+    by = f"; loaded by {loaded_by}" if loaded_by is not None else ""
+    return (
+        f"{relative}:{line} switches {RETURN_VARIABLE} on ({why}{by}) while the host-hold "
+        "reader is still the empty stand-in"
+    )
 
 
 def return_switch_problems(root: Path, reader: HoldReader | None = None) -> list[str]:
@@ -381,29 +563,48 @@ def return_switch_problems(root: Path, reader: HoldReader | None = None) -> list
     is on unless its value is false, no, off or 0, and a value not understood is on. Any text
     that gives the name a value is read the same way, and a file that mentions the name and cannot
     be parsed counts as on. An argument spec's entry for the option sets nothing but its default.
+    A symbolic link is read as a file at the link's own path. An excluded file that a read file
+    loads (include_vars, vars_files, lookup('file', ...), -e @) is read too.
     """
     held = reader if reader is not None else hold_reader
     if held is not empty_hold:
         return []
     problems: list[str] = []
-    for path in _scanned_files(root):
-        relative = path.relative_to(root)
-        try:
-            data = path.read_bytes()
-        except OSError:
-            problems.append(
-                f"{relative}:1 cannot be read, so it is not known to leave {RETURN_VARIABLE} off"
-            )
+    excluded: dict[str, Path] = {}
+    pending: list[tuple[Path, int, str]] = []
+    for relative, real in _scanned_files(root):
+        if not _is_read(relative):
+            excluded[relative.as_posix()] = real
             continue
-        if RETURN_VARIABLE.encode() not in data:
-            continue
-        text = data.decode("utf-8", errors="replace")
-        for line, why in _file_settings(relative, text):
-            problems.append(
-                f"{relative}:{line} switches {RETURN_VARIABLE} on ({why}) while the host-hold "
-                "reader is still the empty stand-in"
-            )
+        shown = _read_file(relative, real, None, problems)
+        pending.extend((relative, line, name) for line, name in shown)
+    loaded: set[str] = set()
+    while pending:
+        referrer, at, reference = pending.pop()
+        for name in sorted(_loaded_files(referrer, reference, excluded)):
+            if name in loaded:
+                continue
+            loaded.add(name)
+            by = f"{referrer}:{at}"
+            shown = _read_file(Path(name), excluded[name], by, problems)
+            pending.extend((Path(name), line, ref) for line, ref in shown)
     return problems
+
+
+def _read_file(
+    relative: Path, real: Path, loaded_by: str | None, problems: list[str]
+) -> list[tuple[int, str]]:
+    """Read one file: add its on-settings to the problems and return the files it loads."""
+    try:
+        data = real.read_bytes()
+    except OSError:
+        problems.append(
+            f"{relative}:1 cannot be read, so it is not known to leave {RETURN_VARIABLE} off"
+        )
+        return []
+    seen = _inspect(relative, _decode(data))
+    problems.extend(_problem(relative, line, why, loaded_by) for line, why in seen.found)
+    return seen.loads
 
 
 def _check_name(request: CutRequest) -> TagName:
