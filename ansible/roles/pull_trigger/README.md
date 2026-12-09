@@ -575,8 +575,11 @@ refusal is not expected on a merged file.
 
 ### Return requests
 
-A return puts a host back on the release that was on it before the present one, when the
-present one turns out to be bad. It is the only way a commit older than the rollback floor is
+A return puts a host back on its last good release, when the present one turns out to be
+bad. The last good release is the most recent earlier release that proved itself (an apply
+of it was followed by a clean second pass): usually the release before the present one,
+but a release in between that never proved itself is passed over (see limit (n)). It is
+the only way a commit older than the rollback floor is
 ever accepted, so it is narrow: off on every host unless that host's variable
 `pull_trigger_return_enabled` is true (default `false`, and no host's inventory sets it
 today), and, on a host that enables it, it takes one commit only, the one the host recorded as
@@ -607,11 +610,16 @@ enables returns.
 **What counts as last good.** At the start of an ordinary apply of a new commit, if the
 release now on the host proved itself (an apply of it was followed by a second pass that
 reported nothing to change) and is not already last good, its commit is written to `last-good`.
-A release that never proved itself does not replace the older last good. A step removes
-`last-good` (a step changes data that a return does not undo). A return never writes
-`last-good`; the record of the present last good is always kept. If the write fails, the apply
-goes on as if nothing had happened, and `last-good` is removed, so that a later return is
-refused `no-last-good` instead of going two releases back. That is reported only in the journal
+A release that never proved itself does not replace the older last good, so a return may go
+back past it. A step removes
+`last-good` (a step changes data that a return does not undo), and a step that cannot remove
+it does not start: it is refused as exit 40 `io-error` before the floor moves. A return never
+writes `last-good`; the record of the present last good is always kept. If the write fails,
+the apply goes on as if nothing had happened, and `last-good` is removed, so that a later
+return is refused `no-last-good` instead of going back to a release older than the one that
+should be last good. If that removal fails too, the apply still goes on, and it writes its own
+release as not returnable, so that every later return is refused `not-returnable` until a
+later apply can remove the record. That is reported only in the journal
 line (`last-good=not-recorded`) and on standard error, not in the summary line on standard
 output, which the apply workflow reads with an anchored pattern and which is unchanged.
 
@@ -662,6 +670,17 @@ older release knows about, stays. Data changed by a step is not returned (a step
 `last-good` for that reason). This program makes no check of the host after a return and
 reports none.
 
+**A return is judged against the floor.** A return is accepted only if the `present` record
+names the same commit as the floor (`last-applied`). The floor is the one record that every
+apply and every step writes, whether or not the host enables returns, and it is raised before
+the playbook runs, so a `present` record that does not name it was written before some later
+release was started and is not the release now on the host. (The `current` checkout is not
+used for this: a return that failed has already moved it, and it may be asked for again.) So
+a host that has had returns switched off, applied releases, and been switched on again
+refuses a return as `not-returnable`; the records it kept are never trusted, and the first
+ordinary apply after the switch removes the stale `last-good`. An apply with returns off
+writes and removes no record.
+
 **Rolling it out.** Turning it on for a host only makes it keep records from that point.
 The first delivery after that writes `present`; the second is the first to capture a last good
 (the release before it, which proved itself). A host has nothing to return to until it has had
@@ -703,7 +722,8 @@ On a host that enables returns (see "Return requests") there are five more reaso
 `return-not-enabled` (a return on a host that does not take them), `no-last-good` (a return
 and no record of a last good release), `return-not-last-good` (the commit is anything but that
 record, older or newer), `not-returnable` (the release now on the host was not applied as
-returnable, or a return has already been made from it) and `returned-from` (an apply or a step
+returnable, a return has already been made from it, or its record is not of the release the
+floor names) and `returned-from` (an apply or a step
 of the commit a return left, until another commit has been applied). A return's summary line
 has the fields of an apply's line and no more. A damaged record of the return route is exit
 40 `state-unsafe`.
@@ -916,7 +936,15 @@ The eight limits found at review of the first version, each with its state:
 - **(m) The first deliveries after turning it on.** With no `present` record there is no known
   release to capture, so the first delivery logs `last-good=not-recorded` and the second is the
   first that can capture a last good (see "Return requests").
-- **(n) The return account and key are not made by this role.** A return needs a separate key,
+- **(n) A return can go back past a release that never proved itself.** Only a release whose
+  apply was followed by a clean second pass becomes last good. If C was applied and no clean
+  second pass followed (it failed, or the delivery stopped after the first pass), and D was
+  applied after it, a return from D goes to the last release that did prove itself, B, and not
+  to C. A repeat of a commit that ends with changes also resets its proof. A caller that wants
+  C must ask for it by an ordinary apply of a newer commit; there is no return to C. Between
+  an apply returning "applied" and its clean second pass, last good is likewise still the
+  earlier release.
+- **(o) The return account and key are not made by this role.** A return needs a separate key,
   forced command and sudo entry on the host (modelled on the step key's), made by a separate
   role that is reviewed and not yet written. The sudoers argument list for it will name exactly
   `--mode return` and no other. Nothing in this role enables a return on any host.
@@ -1144,22 +1172,26 @@ requires the scenario to go red with a message that names the mechanism; the sam
 real program is green (`SabotageTests`). The default scenario also runs a copy with the
 returned-from block cut out (`no-returned-from`).
 
-| Control                                                                          | Broken by                                                                                        | Fails in (sabotage row)                                                                                                       |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| G1 a return must equal the recorded last good, on each source                    | the call removed at the pull route, at the bundle route                                          | G1a, G1b; G1c the comparison itself                                                                                           |
-| G3 a return is still signature-verified                                          | the authority check skipped                                                                      | G3a                                                                                                                           |
-| G4 a return is still an ancestor of `main`                                       | the ancestor check skipped                                                                       | G4                                                                                                                            |
-| G5 a return does not lower the floor                                             | the return mode's row given the floor write                                                      | G5                                                                                                                            |
-| G7 a return cannot be chained                                                    | the return leaving its release returnable                                                        | G7                                                                                                                            |
-| G8 the commit a return left is not applied again                                 | the returned-from test removed                                                                   | G8; Molecule `no-returned-from`                                                                                               |
-| G9 only a release that proved itself becomes last good                           | the proven test removed                                                                          | G9                                                                                                                            |
-| G10 no record is a refusal of its own, never an acceptance                       | the absent-record refusal removed                                                                | G10                                                                                                                           |
-| G11 a release not applied as returnable is not returned from                     | the flag test removed                                                                            | G11                                                                                                                           |
-| G12 a repeat of a commit can lower the returnable flag and never raise it        | the flag combined by "or"                                                                        | G12                                                                                                                           |
-| G13 the exception to the floor is the mode's, never the commit's, on each source | the exemption keyed on the record at each floor check                                            | G13a, G13b                                                                                                                    |
-| G15 a failed write of last good removes last good                                | the removal deleted                                                                              | G15                                                                                                                           |
-| G16 a step puts last good out of reach                                           | the step branch disabled                                                                         | G16                                                                                                                           |
-| R1 to R7 each check of the record reader, one at a time                          | the not-a-file, owner, mode, link-count, size, link-following and content checks cut out in turn | `test_each_check_of_the_record_reader_is_its_own_mechanism`, `test_the_content_check_of_a_commit_record_is_its_own_mechanism` |
+| Control                                                                          | Broken by                                                                                           | Fails in (sabotage row)                                                                                                       |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| G1 a return must equal the recorded last good, on each source                    | the call removed at the pull route, at the bundle route                                             | G1a, G1b; G1c the comparison itself                                                                                           |
+| G2 a host that does not enable returns refuses them                              | the not-enabled refusal removed                                                                     | G2                                                                                                                            |
+| G3 a return is still signature-verified                                          | the authority check skipped                                                                         | G3a                                                                                                                           |
+| G4 a return is still an ancestor of `main`                                       | the ancestor check skipped                                                                          | G4                                                                                                                            |
+| G5 a return does not lower the floor                                             | the return mode's row given the floor write                                                         | G5                                                                                                                            |
+| G7 a return cannot be chained                                                    | the return leaving its release returnable, and the floor check cut too (G17 holds that check alone) | G7                                                                                                                            |
+| G8 the commit a return left is not applied again                                 | the returned-from test removed                                                                      | G8; Molecule `no-returned-from`                                                                                               |
+| G9 only a release that proved itself becomes last good                           | the proven test removed                                                                             | G9                                                                                                                            |
+| G10 no record is a refusal of its own, never an acceptance                       | the absent-record refusal removed                                                                   | G10                                                                                                                           |
+| G11 a release not applied as returnable is not returned from                     | the flag test removed                                                                               | G11                                                                                                                           |
+| G12 a repeat of a commit can lower the returnable flag and never raise it        | the flag combined by "or"                                                                           | G12                                                                                                                           |
+| G13 the exception to the floor is the mode's, never the commit's, on each source | the exemption keyed on the record at each floor check                                               | G13a, G13b                                                                                                                    |
+| G15 a failed write of last good removes last good                                | the removal deleted                                                                                 | G15                                                                                                                           |
+| G16 a step puts last good out of reach                                           | the step branch disabled                                                                            | G16                                                                                                                           |
+| G17 a return needs the present record to be of the release the floor names       | the comparison with the floor removed                                                               | G17                                                                                                                           |
+| G18 a step does not start when last good cannot be removed                       | the failed removal ignored                                                                          | G18                                                                                                                           |
+| G19 a last good that cannot be removed holds every return off                    | the not-returnable write for that run removed                                                       | G19                                                                                                                           |
+| R1 to R7 each check of the record reader, one at a time                          | the not-a-file, owner, mode, link-count, size, link-following and content checks cut out in turn    | `test_each_check_of_the_record_reader_is_its_own_mechanism`, `test_the_content_check_of_a_commit_record_is_its_own_mechanism` |
 
 ### The release-tag route
 

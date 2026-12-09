@@ -118,6 +118,7 @@ class Harness:
             return_enabled=True,
         )
         data.update(config)
+        self.config_data = data
         self.config_path = etc / "config.json"
         self.write_config(data)
 
@@ -127,6 +128,10 @@ class Harness:
 
         self.config_path.write_text(json.dumps(dict(data)), encoding="utf-8")
         self.config_path.chmod(0o644)
+
+    def set_returns(self, enabled: bool) -> None:
+        """Rewrite the configuration with returns on or off, as a change of the variable does."""
+        self.write_config({**self.config_data, "return_enabled": enabled})
 
     def playbook_says(self, changed: int, code: int = 0) -> None:
         """Set what the stand-in ansible-playbook reports."""
@@ -769,12 +774,10 @@ class ReturnFlowTests(ReturnTestCase):
         self.assertEqual(f"{host.commit('c4')} returnable=yes proven=yes\n", host.read("present"))
         host.deliver("c5")
         self.assertEqual(f"{host.commit('c4')}\n", host.read("last-good"))
-        self.assertEqual(
-            f"{host.commit('c4')} returnable=yes proven=yes\n",
-            None if False else f"{host.commit('c4')} returnable=yes proven=yes\n",
-        )
+        self.assertEqual(f"{host.commit('c5')} returnable=yes proven=yes\n", host.read("present"))
 
     def test_a_release_that_never_proved_itself_does_not_become_last_good(self) -> None:
+        # So a return can go back past an unproven release, to the last one that proved itself.
         host = self.host()
         host.deliver("c1")
         host.deliver("c2")
@@ -808,6 +811,77 @@ class ReturnFlowTests(ReturnTestCase):
         self.assertEqual(f"{host.commit('c3')} returnable=no proven=no\n", host.read("present"))
         with self.untouched(host):
             self.assert_refused(host.send_return("c2"), "no-last-good")
+
+    def test_a_return_after_returns_were_switched_off_and_on_again_is_refused(self) -> None:
+        host = self.host()
+        for name in ("c1", "c2", "c3"):
+            host.deliver(name)
+        self.assertEqual(f"{host.commit('c2')}\n", host.read("last-good"))
+        host.set_returns(False)
+        records = {name: host.read(name) for name in ("last-good", "present", "returned-from")}
+        host.deliver("c4")
+        host.deliver("c5")
+        self.assertEqual(
+            records,
+            {name: host.read(name) for name in ("last-good", "present", "returned-from")},
+            "an apply with returns off wrote or removed a record",
+        )
+        host.set_returns(True)
+        with self.untouched(host):
+            self.assert_refused(host.send_return("c2"), "not-returnable")
+
+    def test_the_first_delivery_after_switching_returns_on_again_drops_the_stale_record(
+        self,
+    ) -> None:
+        host = self.host()
+        for name in ("c1", "c2", "c3"):
+            host.deliver(name)
+        host.set_returns(False)
+        host.deliver("c4")
+        host.set_returns(True)
+        host.deliver("c5")
+        self.assertIsNone(host.read("last-good"))
+        self.assertEqual(f"{host.commit('c5')} returnable=yes proven=yes\n", host.read("present"))
+        with self.untouched(host):
+            self.assert_refused(host.send_return("c2"), "no-last-good")
+
+    def test_a_step_that_cannot_remove_last_good_does_not_start(self) -> None:
+        host = self.host(steps=STEPS)
+        host.good_flow()
+        host.playbook_says(changed=1)
+        broken = OSError(30, "Read-only file system")
+        with (
+            self.untouched(host),
+            mock.patch.object(trigger.Workspace, "drop_last_good", side_effect=broken),
+        ):
+            stepped = host.request(f"{host.commit('c3')} migrate {STEP_WORD}", "step")
+            self.assertEqual(40, stepped.code, stepped.summary + stepped.errors)
+            self.assertTrue(stepped.has("reason=io-error"), stepped.summary)
+        self.assertEqual(f"{host.commit('c2')}\n", host.read("last-good"))
+
+    def test_a_last_good_that_cannot_be_removed_holds_every_return_off(self) -> None:
+        host = self.host()
+        host.deliver("c1")
+        host.deliver("c2")
+        real = trigger.write_state_record
+
+        def failing(path: Path, text: str) -> None:
+            if path.name == "last-good":
+                raise OSError(30, "Read-only file system")
+            real(path, text)
+
+        broken = OSError(30, "Read-only file system")
+        host.playbook_says(changed=1)
+        with (
+            mock.patch.object(trigger.Workspace, "drop_last_good", side_effect=broken),
+            mock.patch.object(trigger, "write_state_record", failing),
+        ):
+            result = host.apply("c3")
+        self.assertEqual(10, result.code, result.summary + result.errors)
+        self.assertEqual(f"{host.commit('c1')}\n", host.read("last-good"), "the stale one stays")
+        self.assertEqual(f"{host.commit('c3')} returnable=no proven=no\n", host.read("present"))
+        with self.untouched(host):
+            self.assert_refused(host.send_return("c1"), "not-returnable")
 
     def test_the_lines_of_apply_and_check_are_what_the_apply_workflow_reads(self) -> None:
         host = self.host()
@@ -1301,6 +1375,66 @@ def scenario_step_puts_last_good_out_of_reach(h: Harness) -> str | None:
     return "last good survived a step"
 
 
+def scenario_return_refused_on_a_host_that_does_not_enable_it(h: Harness) -> str | None:
+    """A host whose configuration no longer enables returns must refuse one."""
+    h.good_flow()
+    h.set_returns(False)
+    result = h.send_return("c2")
+    if result.has("reason=return-not-enabled"):
+        return None
+    return f"a return was accepted on a host that does not enable returns: {result.summary}"
+
+
+def scenario_present_must_be_the_floors_release(h: Harness) -> str | None:
+    """A return must be refused when releases were started after the records were written."""
+    for name in ("c1", "c2", "c3"):
+        h.deliver(name)
+    h.set_returns(False)
+    h.deliver("c4")
+    h.deliver("c5")
+    h.set_returns(True)
+    result = h.send_return("c2")
+    if result.has("reason=not-returnable"):
+        return None
+    return f"a return was accepted from a stale present record: {result.summary}"
+
+
+def scenario_step_needs_last_good_removed(h: Harness) -> str | None:
+    """A step must not start when last good cannot be removed."""
+    h.good_flow()
+    h.playbook_says(changed=1)
+    broken = OSError(30, "Read-only file system")
+    with mock.patch.object(h.module.Workspace, "drop_last_good", side_effect=broken):
+        result = h.request(f"{h.commit('c3')} migrate {STEP_WORD}", "step")
+    if result.code == 40:
+        return None
+    return f"a step started although last good could not be removed: {result.summary}"
+
+
+def scenario_stuck_last_good_holds_returns_off(h: Harness) -> str | None:
+    """A last good that cannot be removed must make every later return refuse."""
+    h.deliver("c1")
+    h.deliver("c2")
+    real = h.module.write_state_record
+
+    def failing(target: Path, text: str) -> None:
+        if target.name == "last-good":
+            raise OSError(30, "Read-only file system")
+        real(target, text)
+
+    broken = OSError(30, "Read-only file system")
+    h.playbook_says(changed=1)
+    with (
+        mock.patch.object(h.module.Workspace, "drop_last_good", side_effect=broken),
+        mock.patch.object(h.module, "write_state_record", failing),
+    ):
+        h.apply("c3")
+    result = h.send_return("c1")
+    if result.has("reason=not-returnable"):
+        return None
+    return f"a return went past a last good that could not be removed: {result.summary}"
+
+
 SABOTAGES = (
     Sabotage(
         "G1a the pull route checks the return against the record",
@@ -1372,7 +1506,16 @@ SABOTAGES = (
     ),
     Sabotage(
         "G7 a return cannot be chained",
-        (("Present(commit, False, True).text()", "Present(commit, True, True).text()", None),),
+        (
+            ("Present(commit, False, True).text()", "Present(commit, True, True).text()", None),
+            # The floor check refuses a second return on its own (a return never lowers the
+            # floor), so the flag is cut together with it; G17 holds the floor check alone.
+            (
+                "        if self._workspace.last_applied() != present.commit:\n",
+                "        if False:\n",
+                None,
+            ),
+        ),
         scenario_chain,
         "could be chained",
     ),
@@ -1420,7 +1563,19 @@ SABOTAGES = (
     ),
     Sabotage(
         "G15 a fault in the capture removes last good",
-        (("            workspace.drop_last_good()\n", "", None),),
+        (
+            (
+                "            self._remove_last_good_or_hold()\n            if known:\n",
+                "            if known:\n",
+                None,
+            ),
+            (
+                "        except (OSError, StateError):\n"
+                "            self._remove_last_good_or_hold()\n",
+                "        except (OSError, StateError):\n            pass\n",
+                None,
+            ),
+        ),
         scenario_stale_last_good,
         "stale last good",
     ),
@@ -1429,6 +1584,52 @@ SABOTAGES = (
         (("        elif mode is Mode.STEP:\n", "        elif False:\n", None),),
         scenario_step_puts_last_good_out_of_reach,
         "survived a step",
+    ),
+    Sabotage(
+        "G2 a host that does not enable returns refuses them",
+        (
+            (
+                "        if not self._config.return_enabled:\n"
+                "            raise ReturnNotEnabledError(Why.RETURN_NOT_ENABLED)\n",
+                "        if False:\n"
+                "            raise ReturnNotEnabledError(Why.RETURN_NOT_ENABLED)\n",
+                None,
+            ),
+        ),
+        scenario_return_refused_on_a_host_that_does_not_enable_it,
+        "accepted on a host that does not enable returns",
+    ),
+    Sabotage(
+        "G17 the present record must be of the release the floor names",
+        (
+            (
+                "        if self._workspace.last_applied() != present.commit:\n",
+                "        if False:\n",
+                None,
+            ),
+        ),
+        scenario_present_must_be_the_floors_release,
+        "accepted from a stale present record",
+    ),
+    Sabotage(
+        "G18 a step does not start when last good cannot be removed",
+        (
+            (
+                "        elif mode is Mode.STEP:\n            self._workspace.drop_last_good()\n",
+                "        elif mode is Mode.STEP:\n"
+                "            with contextlib.suppress(OSError):\n"
+                "                self._workspace.drop_last_good()\n",
+                None,
+            ),
+        ),
+        scenario_step_needs_last_good_removed,
+        "step started although last good could not be removed",
+    ),
+    Sabotage(
+        "G19 a last good that cannot be removed holds returns off",
+        (("returnable is True and not self._last_good_stuck", "returnable is True", None),),
+        scenario_stuck_last_good_holds_returns_off,
+        "went past a last good that could not be removed",
     ),
 )
 

@@ -3162,6 +3162,8 @@ class Trigger:
         self._journal = Journal(config.log_dir, config.keep_runs)
         self._step_label = "-"
         self._note = ""
+        # Set when this run could not remove a last-good record it had to remove.
+        self._last_good_stuck = False
 
     @property
     def playbook_label(self) -> str:
@@ -3421,7 +3423,9 @@ class Trigger:
             ReturnNotEnabledError: this host's configuration does not enable returns.
             NoLastGoodError: there is no last-good record (never "no floor", never accept).
             ReturnNotLastGoodError: the commit is anything but the record, older or newer.
-            NotReturnableError: there is no present-release record, or it says not returnable.
+            NotReturnableError: there is no present-release record, it says not returnable, or
+                it is not the release the floor names (a release was started since it was
+                written, for example while this host did not enable returns).
             StateError: a record exists and is damaged.
         """
         if not self._config.return_enabled:
@@ -3433,6 +3437,13 @@ class Trigger:
             raise ReturnNotLastGoodError(Why.RETURN_NOT_LAST_GOOD)
         present = read_present(self._workspace.present)
         if present is None or not present.returnable:
+            raise NotReturnableError(Why.NOT_RETURNABLE)
+        # The floor is the one record every apply and step writes, with returns on or off, and
+        # it is raised before the playbook runs. A record of the present release that does not
+        # name the floor's commit was written before some later release was started, so it is
+        # not the release now on the host. (``current`` cannot be the test: a return that
+        # failed has already moved it, and that return may be asked for again.)
+        if self._workspace.last_applied() != present.commit:
             raise NotReturnableError(Why.NOT_RETURNABLE)
         return present
 
@@ -3614,7 +3625,8 @@ class Trigger:
         still keeps that commit from being applied again.
 
         Raises:
-            OSError: a return cannot record the commit it leaves, so it does not start.
+            OSError: a return cannot record the commit it leaves, or a step cannot remove last
+                good, so it does not start (before the floor moves).
         """
         if not self._config.return_enabled:
             return
@@ -3625,19 +3637,20 @@ class Trigger:
             with contextlib.suppress(OSError):
                 self._workspace.returned_from.unlink(missing_ok=True)
         elif mode is Mode.STEP:
-            with contextlib.suppress(OSError):
-                self._workspace.drop_last_good()
+            self._workspace.drop_last_good()
 
     def _after_promotion(self, mode: Mode, commit: str, returnable: bool | None) -> None:
         """Write the present-release record of a release that has just become ``current``.
 
         A fault here never stops the run: with no record the release is not returnable and is not
         proven, which only makes a later return refuse. A step is never returnable, and a repeat
-        of the commit already present can lower its returnable flag and never raise it.
+        of the commit already present can lower its returnable flag and never raise it. A run
+        that could not remove a stale last good writes its release as not returnable, so that
+        no return can reach that stale record.
         """
         if not self._config.return_enabled or mode not in (Mode.APPLY, Mode.STEP):
             return
-        flag = mode is Mode.APPLY and returnable is True
+        flag = mode is Mode.APPLY and returnable is True and not self._last_good_stuck
         try:
             before = read_present(self._workspace.present)
             if mode is Mode.APPLY and before is not None and before.commit == commit:
@@ -3686,14 +3699,26 @@ class Trigger:
             known = present is not None and present.commit == current
             if known and present is not None and not present.proven:
                 return ""
-            workspace.drop_last_good()
+            self._remove_last_good_or_hold()
             if known:
                 write_state_record(workspace.last_good, f"{current}\n")
                 return LAST_GOOD_RECORDED
         except (OSError, StateError):
-            pass
+            self._remove_last_good_or_hold()
         say(f"pull-trigger: {LAST_GOOD_NOT_RECORDED}\n")
         return LAST_GOOD_NOT_RECORDED
+
+    def _remove_last_good_or_hold(self) -> None:
+        """Remove the last-good record; if that fails, hold every later return off.
+
+        A record that cannot be removed stays, and could send a return two releases back. So
+        this run writes its own release as not returnable (see ``_after_promotion``), which
+        refuses a return until a later apply can remove the record.
+        """
+        try:
+            self._workspace.drop_last_good()
+        except OSError:
+            self._last_good_stuck = True
 
     def _mark_proven(self, commit: str) -> None:
         """Mark the present release proven, if it is this commit and the floor still reads it."""
