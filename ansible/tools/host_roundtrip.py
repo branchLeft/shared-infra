@@ -322,7 +322,7 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         if not isinstance(value, str) or (key in doc and not value.strip()):
             raise RoundTripError(f"{key}: the reason is missing")
         docker_reasons[key] = value
-    if all(docker_reasons.values()):
+    if docker_reasons["docker_expected"] and docker_reasons["docker_stand_in"]:
         raise RoundTripError("docker_expected and docker_stand_in cannot both be given")
     if docker_reasons["nested_docker"] and not docker_reasons["docker_expected"]:
         raise RoundTripError("nested_docker is allowed only together with docker_expected")
