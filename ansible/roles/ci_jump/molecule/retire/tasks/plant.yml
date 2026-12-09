@@ -1,0 +1,18 @@
+---
+# Test scaffolding. Files that no release of the role delivers and that another role, or nobody,
+# owns: one in the sshd drop-in directory that sorts before the role's (another role's, as
+# host_baseline's is), and one under a name that starts with the role's own prefix and was never
+# recorded. A removal must leave both exactly as they are.
+- name: Put in place the drop-ins that are not the role's
+  ansible.builtin.copy:
+    content: '{{ item.content }}'
+    dest: '{{ item.path }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {
+        path: /etc/ssh/sshd_config.d/01-case-other-role.conf,
+        content: "# another role's drop-in\n",
+      }
+    - { path: /etc/ssh/sshd_config.d/40-branchleft-jump-note.conf, content: "# never recorded\n" }

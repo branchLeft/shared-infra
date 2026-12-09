@@ -1,0 +1,71 @@
+---
+# What the removal cases must leave behind: the host as the prepare made it, and a log in which
+# the failed removal of the validation case shows neither the account's name nor a key. The
+# expected values are written out here, not read from the role.
+- name: Verify the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read the public keys the scenario made
+      ansible.builtin.slurp:
+        src: '{{ scenario_key_dir }}/{{ item }}.pub'
+      loop:
+        - jump
+        - second
+      register: ci_jump_scenario_verify_pubs
+      no_log: true
+
+    - name: Look at what the cases must have taken away
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      loop:
+        - /etc/ssh/authorized_keys.d
+        - /etc/ssh/sshd_config.d/40-branchleft-jump.conf
+        - /etc/ssh/sshd_config.d/40-branchleft-jump-note.conf
+        - /etc/ssh/sshd_config.d/01-case-other-role.conf
+        - /etc/ssh/sshd_config.d/99-case-broken.conf
+        - /run/branchleft-jump-reload-owed
+      register: ci_jump_scenario_verify_stat
+
+    - name: Check the whole sshd configuration
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -t]
+      changed_when: false
+
+    - name: Assert the host holds none of the role's files and none of the cases'
+      ansible.builtin.assert:
+        that:
+          - not ci_jump_scenario_verify_stat.results[0].stat.exists
+          - not ci_jump_scenario_verify_stat.results[1].stat.exists
+          - not ci_jump_scenario_verify_stat.results[2].stat.exists
+          - not ci_jump_scenario_verify_stat.results[3].stat.exists
+          - not ci_jump_scenario_verify_stat.results[4].stat.exists
+          - not ci_jump_scenario_verify_stat.results[5].stat.exists
+        quiet: true
+        fail_msg: A case left a file of the role's, a file of its own, or the note that a reload is owed.
+
+    # The failed removal of the validation case is printed by the role's rescue, so the part of the
+    # log that covers that case must hold no account name and no key body. The control: the case's
+    # rescue ran, which its assertion names.
+    - name: Read the log of every run
+      ansible.builtin.slurp:
+        src: '{{ scenario_log_path }}'
+      delegate_to: localhost
+      register: ci_jump_scenario_verify_log
+      no_log: true
+
+    - name: Assert the log of the validation case shows no account name and no key body
+      ansible.builtin.assert:
+        that:
+          - "'PLAY [Run the validation failure case]' in ci_jump_scenario_verify_text"
+          - case_log is search('Assert the run stopped at the check and said the files were restored')
+          - scenario_jump_user not in case_log
+          - (ci_jump_scenario_verify_pubs.results | map(attribute='content') | map('b64decode')
+            | map('split', ' ') | map('[]', 1) | select('in', case_log) | list | length) == 0
+        quiet: true
+        fail_msg: The log of the validation case shows the account or a key body (neither is shown).
+      vars:
+        ci_jump_scenario_verify_text: '{{ ci_jump_scenario_verify_log.content | b64decode }}'
+        case_from: "{{ ci_jump_scenario_verify_text.split('PLAY [Run the validation failure case]') | last }}"
+        case_log: "{{ case_from.split('PLAY [Run the cases that leave files in place]') | first }}"
