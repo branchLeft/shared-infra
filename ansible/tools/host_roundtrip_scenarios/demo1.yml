@@ -5,6 +5,15 @@
 # fetches: a bundle of the release is pushed to it through edge1) and nothing about a return on the
 # real host, which has no route for one.
 #
+# The sandbox is not proven. The prepare play puts test-only drop-ins beside the broker's unit and
+# the health routers' unit that set their sandbox directives back to their defaults, because a
+# container without more capabilities cannot give a service that runs as its own user a sandbox. They
+# lift the system call filter, the file-system confinement (ProtectSystem, ReadWritePaths,
+# ReadOnlyPaths, InaccessiblePaths) and the network confinement (IPAddressDeny, IPAddressAllow). So
+# the sandboxed start of the broker and of the routers is not proven, and a release in which one of
+# them writes outside its allowed paths or reaches an address its unit forbids reads clean here and
+# fails on the host. The units' files are still compared in full.
+#
 # The files whose content differs. host_tls_identity makes the host's own TLS key and self-signed
 # certificate at random the first time it runs, so two equal hosts hold different ones, and Docker
 # writes /etc/hostname and /etc/hosts per container. Those four are listed under names_only_trees,
