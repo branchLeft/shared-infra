@@ -686,6 +686,15 @@ class FakeEngine(rt.Engine):
     def settle(self, name: str) -> None:
         self.events.append("settle")
 
+    def quiesce(self, name: str, docker_mode: str = probe.MODE_AUTO) -> rt.Quiet:
+        return rt.Quiet()
+
+    def still_quiet(self, name: str, docker_mode: str) -> None:
+        return None
+
+    def resume(self, name: str, quiet: rt.Quiet) -> None:
+        return None
+
     def probe(self, name: str, policy: Mapping[str, object]) -> rt.State:
         self.events.append("capture")
         return self.states.pop(0)
