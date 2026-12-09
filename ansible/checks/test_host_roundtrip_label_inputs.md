@@ -11,28 +11,47 @@ can make the reply a rule reads. This test fails the day something can.
   `ansible/tools/host_roundtrip_callbacks/`. A plugin of that name beside a playbook is searched
   before the tool's own and can write a record of its own.
 - In the shipped tree (`roles`, `patterns`, `playbooks`, `inventories`, `owner_vars`; not
-  `molecule/`, `tests/` or markdown, which no apply reads), a line that sets a proxy (`Acquire::...::Proxy`,
-  `http_proxy` and its kin, a `proxies` key, `proxy: scheme://`), an apt mirror or source (a
-  `Types: deb` or `URIs:` file, a `deb` line, `apt_repository`, `deb822_repository`, a path in
-  `sources.list`), or a Docker registry mirror or insecure registry. Comment lines do not count.
-- A `get_url` or `uri` task whose URL names a loopback, private, link-local or carrier-grade
-  literal address, either in the task or in a variable the URL names (resolved up to three
-  levels through the variable files of the tree).
+  `molecule/`, `tests/` or markdown, which no apply reads), a line that sets a proxy
+  (`Acquire::...::Proxy`, `http_proxy` and its kin, a `proxies` key, `proxy: scheme://`), an apt
+  mirror or source (a `Types: deb` or `URIs:` file, a `deb` line, `apt_repository`,
+  `deb822_repository`, a path in `sources.list`), or a Docker registry mirror or insecure registry
+  (`registry-mirrors`, `registry_mirrors`, `registryMirrors`, containerd's `registry.mirrors`,
+  `insecure-registries` and their spellings). Comment lines do not count.
+- A `get_url` or `uri` task (also written `action: get_url ...` or `local_action:`) whose URL names a
+  loopback, private, link-local or carrier-grade literal address, either in the task or in a
+  variable the URL names (resolved up to three levels).
+- An `apt` task whose `deb:` names a URL, directly or through a variable.
+
+Variables are read from every YAML mapping file of the scanned tree, wherever it lives (a file a
+play loads by `vars_files` or `include_vars` is seen), and from `vars:` and `set_fact` of plays and
+tasks. The arguments of a module are not variables.
 
 ## The allow-list
 
-`ALLOWED` in the test is the whole list, one row per file and rule, each with its reason. It was
-found by running the scan on the tree: the three apt source files (Docker's own repository, MySQL's
-own repository, and a pattern whose URI is a required input that nothing sets), the four files that
+`ALLOWED` in the test is the whole list. A row is exact: it names one file, one rule and each
+finding it excuses, as the matched line (or `module host` for an address), once per finding. A
+finding no row names, or one more of the same, fails; a named finding the tree no longer has fails
+too (stale), so the list cannot outlive what it excuses. Each row has its reason. It was found by
+running the scan on the tree: the three apt source files (Docker's own repository, MySQL's own
+repository, and a pattern whose URI is a required input that nothing sets), the four files that
 name the apt source directory, and three `uri` checks of a role's own service on loopback (not in
-the rule table at all). A source row names its vendors, and the test fails when the file or a
-variable it names reaches another host. A row that no longer matches anything fails too, so the
-list cannot outlive what it excuses.
+the rule table at all; a `get_url` there is a new finding). A source row also names its vendors, and
+the test fails when the file or a variable it names, set anywhere in the tree, reaches another host.
 
 A new finding is a prompt to read the rules in `ansible/tools/host_roundtrip_guard.py`: add a row
 with a reason only once the table is still true for it, or change the table.
 
 ## What it does not see
 
-A URL built wholly from a variable it cannot resolve, a mirror set through a package module's own
-argument, and a proxy set outside the tree (the runner's own environment) are not read.
+Plainly, these are not read, and a role that does one of them is not caught here:
+
+- A URL built wholly from a variable it cannot resolve, and a chain of variables longer than three.
+- A variable set outside the scanned tree (the runner's own extra vars, the environment), and a
+  variable file that is not YAML.
+- A loopback or private host given by name (`broker.internal`) or as an integer (`2130706433`), and
+  a hosts entry that maps a public name to one (a `lineinfile` on `/etc/hosts`).
+- An `image:` of a private registry, and a registry set through `config_path` or `hosts.toml`.
+- A proxy set by a shell flag (`curl --proxy ...`, `npm config set proxy ...`), and one written
+  over several lines (`Acquire { http { Proxy ... } }`).
+- A mirror set through a package module's own argument, and a proxy set outside the tree.
+- Anything under `molecule/` or `tests/`, which no apply reads, and a file over 2 MB.

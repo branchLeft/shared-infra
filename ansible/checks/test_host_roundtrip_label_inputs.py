@@ -13,6 +13,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -46,7 +47,7 @@ LINE_RULES = (
     Line("proxy url", re.compile(r"\bproxy(?:_\w+)?\s*[=:]\s*[\"']?(?:https?|socks5h?)://", re.I)),
     Line(
         "registry mirror",
-        re.compile(r"registry[-_]mirrors?\b|insecure[-_]registr(?:y|ies)\b", re.IGNORECASE),
+        re.compile(r"registry[-_.]?mirrors?\b|insecure[-_]?registr(?:y|ies)\b", re.IGNORECASE),
     ),
     Line(
         "apt source",
@@ -58,6 +59,10 @@ LINE_RULES = (
     ),
 )
 ADDRESS_RULE = "loopback or private address"
+APT_DEB_RULE = "apt deb url"
+ACTIONS = frozenset({"action", "local_action"})
+DEB_ARGUMENT = re.compile(r"\bdeb=(\S+)")
+DETAIL_LIMIT = 200
 URL_HOST = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://(?:[^/@\s]*@)?(\[[^\]]+\]|[^/:\s'\"]+)")
 JINJA = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -67,11 +72,17 @@ CARRIER_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"),)
 
 @dataclass(frozen=True)
 class Allowed:
-    """One thing the tree has today, with why it does not forge the class. A stale row fails."""
+    """The exact findings a file may have, each with the reason it forges nothing.
+
+    `details` lists the matched line (or `module host`) of each finding the row excuses, once per
+    finding: a finding not listed, or one more of the same, is not allowed, and a listed one that
+    is gone makes the row stale. `vendors`, when set, are the only hosts the file may reach.
+    """
 
     path: str
     rule: str
     reason: str
+    details: tuple[str, ...] = ()
     vendors: frozenset[str] | None = None
 
 
@@ -133,9 +144,14 @@ def is_comment(line: str) -> bool:
 
 
 def line_findings(path: str, text: str) -> list[Finding]:
-    """Return each line rule a file's text trips; comment lines are prose and do not count."""
-    code = "\n".join("" if is_comment(line) else line for line in text.splitlines())
-    return [Finding(path, rule.name) for rule in LINE_RULES if rule.pattern.search(code)]
+    """Return a finding for each line that trips a line rule; comment lines are prose."""
+    return [
+        Finding(path, rule.name, line.strip()[:DETAIL_LIMIT])
+        for line in text.splitlines()
+        if not is_comment(line)
+        for rule in LINE_RULES
+        if rule.pattern.search(line)
+    ]
 
 
 def load(text: str) -> object:
@@ -160,24 +176,68 @@ def module_of(key: str) -> str:
     return key
 
 
-def urls_of(document: object) -> list[str]:
-    """Return the URL argument of every get_url and uri task of a loaded document."""
-    found: list[str] = []
+def calls(document: object) -> Iterator[tuple[str, object]]:
+    """Yield (module, arguments) of every task of a loaded document, the `action:` form too.
+
+    The arguments are a mapping, or the free-form string of the module.
+    """
     for key, value in nodes(document):
-        if module_of(key) not in MODULES:
+        if key in ACTIONS:
+            if isinstance(value, str):
+                name, _, rest = value.strip().partition(" ")
+                yield module_of(name), rest
+            elif isinstance(value, dict) and isinstance(value.get("module"), str):
+                yield module_of(value["module"]), value
+        else:
+            yield module_of(key), value
+
+
+def urls_of(document: object) -> list[tuple[str, str]]:
+    """Return (module, URL) of the URL argument of every get_url and uri task."""
+    found: list[tuple[str, str]] = []
+    for module, value in calls(document):
+        if module not in MODULES:
             continue
         if isinstance(value, dict) and isinstance(value.get("url"), str):
-            found.append(value["url"])
+            found.append((module, value["url"]))
         elif isinstance(value, str):
-            found.extend(URL_ARGUMENT.findall(value))
+            found.extend((module, url) for url in URL_ARGUMENT.findall(value))
     return found
 
 
+def debs_of(document: object) -> list[str]:
+    """Return the `deb:` argument of every apt task."""
+    found: list[str] = []
+    for module, value in calls(document):
+        if module != "apt":
+            continue
+        if isinstance(value, dict) and isinstance(value.get("deb"), str):
+            found.append(value["deb"])
+        elif isinstance(value, str):
+            found.extend(DEB_ARGUMENT.findall(value))
+    return found
+
+
+def variable_nodes(document: object) -> Iterator[tuple[str, object]]:
+    """Yield the (name, value) pairs of a document that can set a variable.
+
+    A document that is a mapping is a variable file (`vars_files`, `include_vars`, defaults,
+    group_vars...), wherever it lives; one that is a list of plays or tasks sets variables only
+    under `vars` and `set_fact`, never in a module's arguments (a task's `url:` is no variable).
+    """
+    if isinstance(document, dict):
+        yield from nodes(document)
+        return
+    for key, value in nodes(document):
+        if key in ("vars", "set_fact"):
+            yield from nodes(value)
+
+
 def variables(documents: Iterable[object]) -> dict[str, list[str]]:
-    """Map each variable name set to a string anywhere in the variable files to its values."""
+    """Map each variable name set to a string anywhere in the tree to its values."""
     values: dict[str, list[str]] = {}
     for document in documents:
-        for key, value in nodes(document):
+        for key, value in variable_nodes(document):
             if isinstance(value, str):
                 values.setdefault(key, []).append(value)
     return values
@@ -207,12 +267,20 @@ def literal_hosts(text: str, known: dict[str, list[str]], depth: int = 3) -> set
 
 
 def address_findings(path: str, document: object, known: dict[str, list[str]]) -> list[Finding]:
-    return [
-        Finding(path, ADDRESS_RULE, host)
-        for url in urls_of(document)
+    """Return a finding `module host` for each private host a get_url or uri reaches, and one
+    `apt deb: ...` for each apt task that installs a package from a URL."""
+    found = [
+        Finding(path, ADDRESS_RULE, f"{module} {host}")
+        for module, url in urls_of(document)
         for host in sorted(literal_hosts(url, known))
         if private_host(host)
     ]
+    found.extend(
+        Finding(path, APT_DEB_RULE, f"apt {host}")
+        for deb in debs_of(document)
+        for host in sorted(literal_hosts(deb, known))
+    )
+    return found
 
 
 def parsed(text: str) -> object | None:
@@ -222,19 +290,27 @@ def parsed(text: str) -> object | None:
         return None
 
 
-def scan(root: Path) -> list[Finding]:
-    """Return every finding of the line rules and the address rule across the shipped tree."""
+def load_tree(
+    root: Path,
+) -> tuple[dict[str, str | None], dict[str, object | None], dict[str, list[str]]]:
+    """Return the text and loaded document of each scanned file, and every string variable.
+
+    Variables are read from every YAML mapping of the scanned tree, whatever the file is called
+    or where it is, so a value set in a file a play loads by `vars_files` or `include_vars` is
+    seen. A variable set outside the tree (the runner's own extra vars) is not.
+    """
     paths = [path for path in files(root) if scanned(path)]
     texts = {path: read(root, path) for path in paths}
     documents = {
         path: parsed(text) if text is not None and path.endswith((".yml", ".yaml")) else None
         for path, text in texts.items()
     }
-    known = variables(
-        document
-        for path, document in documents.items()
-        if document is not None and VARIABLE_FILES & set(PurePosixPath(path).parts)
-    )
+    return texts, documents, variables(d for d in documents.values() if d is not None)
+
+
+def scan(root: Path) -> list[Finding]:
+    """Return every finding of the line rules and the address rule across the shipped tree."""
+    texts, documents, known = load_tree(root)
     found: list[Finding] = []
     for path, text in texts.items():
         if text is None:
@@ -261,77 +337,110 @@ def vendor_findings(root: Path, allowed: Allowed, known: dict[str, list[str]]) -
     ]
 
 
-# What the tree has today. Each row says why it cannot make a failure read as the runner's. The
-# apt sources are the vendors' own; the loopback `uri` checks are not in the table at all.
+# What the tree has today, finding by finding. Each row says why the finding forges nothing the
+# failure class reads. The apt sources are the vendors' own, and the loopback `uri` checks are of
+# a role's own service: `uri` is not in the rule table, so a refusal there is the playbook's.
+SOURCES = "/etc/apt/sources.list.d"
 ALLOWED = (
     Allowed(
         "ansible/roles/host_baseline/templates/docker.list.j2",
         "apt source",
         "the one apt source of the Docker vendor's own repository, a literal URL",
+        (
+            "deb [arch={{ host_baseline_docker_arch }} signed-by=/etc/apt/keyrings/docker.asc] "
+            "https://download.docker.com/linux/debian {{ ansible_facts['distribution_release'] }}"
+            " stable",
+        ),
         frozenset({"download.docker.com"}),
     ),
     Allowed(
         "ansible/roles/db1_stack/templates/mysql-community.sources.j2",
         "apt source",
         "the MySQL vendor's own repository; the URI is a role variable set to the vendor's URL",
+        ("Types: deb", "URIs: {{ db1_stack_mysql_repository_uri }}"),
         frozenset({"repo.mysql.com"}),
     ),
     Allowed(
         "ansible/patterns/packages_and_downloads/templates/packages-and-downloads.sources.j2",
         "apt source",
         "a pattern whose repository URI is a required input; the tree sets none outside molecule",
+        ("Types: deb", "URIs: {{ packages_and_downloads_repository_uri }}"),
         frozenset(),
     ),
     Allowed(
         "ansible/patterns/packages_and_downloads/tasks/main.yml",
         "apt source",
         "installs the pattern's source file above and names its path; no URL of its own",
+        (f"dest: {SOURCES}/packages-and-downloads.sources",),
     ),
     Allowed(
         "ansible/roles/host_baseline/tasks/_docker.yml",
         "apt source",
         "installs the Docker vendor's source file above and names its path; no URL of its own",
+        (f"dest: {SOURCES}/docker.list",),
     ),
     Allowed(
         "ansible/roles/db1_stack/vars/main.yml",
         "apt source",
         "names the MySQL source's paths and sets its URI to the vendor's URL",
+        (
+            f"- {SOURCES}/mysql-community.list",
+            f"- {SOURCES}/mysql.list",
+            f"db1_stack_mysql_source_path: {SOURCES}/mysql-community.sources",
+        ),
         frozenset({"repo.mysql.com"}),
     ),
     Allowed(
         "ansible/roles/db1_stack/tasks/main.yml",
         "apt source",
         "reads the source directory to refuse an unmanaged source (a find); it writes none",
+        (f"paths: {SOURCES}",),
     ),
     Allowed(
         "ansible/roles/broker_deploy/tasks/_run.yml",
         ADDRESS_RULE,
         "a `uri` read of the role's own broker on loopback; uri is not in the rule table, so a "
         "refusal there reads as the playbook's",
+        ("uri 127.0.0.1",),
     ),
     Allowed(
         "ansible/roles/demo1_egress_spool/tasks/_readback_spool.yml",
         ADDRESS_RULE,
         "a `uri` call of the role's own drain endpoint on loopback; uri is not in the rule table, "
         "so a refusal there reads as the playbook's",
+        ("uri 127.0.0.1",),
     ),
     Allowed(
         "ansible/roles/mx1_stack/tasks/_shim.yml",
         ADDRESS_RULE,
         "a `uri` check of the role's own shim on loopback (a role variable); uri is not in the "
         "rule table, so a refusal there reads as the playbook's",
+        ("uri 127.0.0.1",),
     ),
 )
 
 
+def excused(allowed: Iterable[Allowed]) -> Counter[Finding]:
+    """Count the exact findings the rows excuse."""
+    return Counter(Finding(row.path, row.rule, detail) for row in allowed for detail in row.details)
+
+
 def unallowed(found: Iterable[Finding], allowed: Iterable[Allowed]) -> list[Finding]:
-    rows = {(row.path, row.rule) for row in allowed}
-    return [finding for finding in found if (finding.path, finding.rule) not in rows]
+    """Return each finding no row excuses: one not named, or one more than a row names."""
+    room = excused(allowed)
+    left: list[Finding] = []
+    for finding in found:
+        if room[finding] > 0:
+            room[finding] -= 1
+        else:
+            left.append(finding)
+    return left
 
 
-def stale(found: Iterable[Finding], allowed: Iterable[Allowed]) -> list[Allowed]:
-    seen = {(finding.path, finding.rule) for finding in found}
-    return [row for row in allowed if (row.path, row.rule) not in seen]
+def stale(found: Iterable[Finding], allowed: Iterable[Allowed]) -> list[Finding]:
+    """Return each excused finding that the tree no longer has, and each row naming none."""
+    gone = excused(allowed) - Counter(found)
+    return [*gone.elements(), *(Finding(r.path, r.rule) for r in allowed if not r.details)]
 
 
 class TreeTest(unittest.TestCase):
@@ -350,12 +459,7 @@ class TreeTest(unittest.TestCase):
         self.assertEqual([], stale(scan(ROOT), ALLOWED))
 
     def test_allowed_apt_sources_reach_only_their_vendors(self) -> None:
-        paths = [path for path in files(ROOT) if scanned(path)]
-        known = variables(
-            parsed(read(ROOT, path) or "")
-            for path in paths
-            if path.endswith(".yml") and VARIABLE_FILES & set(PurePosixPath(path).parts)
-        )
+        known = load_tree(ROOT)[2]
         found = [f for row in ALLOWED for f in vendor_findings(ROOT, row, known)]
         self.assertEqual([], found)
 
@@ -453,21 +557,101 @@ class ScanTest(unittest.TestCase):
     def test_a_row_that_matches_nothing_is_stale_and_an_unlisted_finding_is_not_allowed(
         self,
     ) -> None:
-        row = Allowed("ansible/roles/r/gone.j2", "apt source", "a reason long enough")
-        self.assertEqual([row], stale([], [row]))
-        finding = Finding("ansible/roles/r/new.j2", "apt source")
+        row = Allowed("ansible/roles/r/gone.j2", "apt source", "a reason", ("deb http://a",))
+        own = Finding(row.path, row.rule, "deb http://a")
+        self.assertEqual([own], stale([], [row]))
+        self.assertEqual([], stale([own], [row]))
+        finding = Finding("ansible/roles/r/new.j2", "apt source", "deb http://a")
         self.assertEqual([finding], unallowed([finding], [row]))
-        self.assertEqual([], unallowed([Finding(row.path, row.rule)], [row]))
+        self.assertEqual([], unallowed([own], [row]))
+
+    def test_a_row_excuses_exact_findings_not_a_file(self) -> None:
+        row = Allowed("f.yml", "apt source", "a reason", ("dest: /etc/apt/sources.list.d/x",))
+        known = Finding("f.yml", "apt source", "dest: /etc/apt/sources.list.d/x")
+        other_line = Finding("f.yml", "apt source", "ansible.builtin.apt_repository:")
+        other_rule = Finding("f.yml", "apt proxy", "dest: /etc/apt/sources.list.d/x")
+        again = Finding("f.yml", "apt source", "dest: /etc/apt/sources.list.d/x")
+        self.assertEqual([other_line], unallowed([known, other_line], [row]))
+        self.assertEqual([other_rule], unallowed([known, other_rule], [row]))
+        self.assertEqual([again], unallowed([known, again], [row]), "one more of the same is new")
 
     def test_an_apt_source_that_reaches_another_host_than_its_vendor_is_found(self) -> None:
         root = self.tree(
             {"s.j2": "deb https://download.docker.com/x y z\ndeb http://evil.example/\n"}
         )
-        row = Allowed(
-            "s.j2", "apt source", "a reason long enough", frozenset({"download.docker.com"})
-        )
+        row = Allowed("s.j2", "apt source", "a reason", (), frozenset({"download.docker.com"}))
         found = vendor_findings(root, row, {})
         self.assertEqual(["evil.example is not a vendor of this source"], [f.detail for f in found])
+
+    def test_a_variable_a_source_names_is_read_from_any_variable_file_of_the_tree(self) -> None:
+        # `vars_files` and `include_vars` can load a file from any directory.
+        root = self.tree(
+            {
+                "ansible/roles/r/templates/s.j2": "URIs: {{ r_uri }}\n",
+                "ansible/roles/r/files/loaded.yml": "r_uri: http://evil.example/apt\n",
+                "ansible/roles/r/defaults/main.yml": "r_uri: http://repo.vendor.example/apt\n",
+            }
+        )
+        row = Allowed("ansible/roles/r/templates/s.j2", "apt source", "r", (), frozenset({"v"}))
+        known = load_tree(root)[2]
+        hosts = {f.detail for f in vendor_findings(root, row, known)}
+        self.assertEqual(
+            {
+                f"{h} is not a vendor of this source"
+                for h in ("evil.example", "repo.vendor.example")
+            },
+            hosts,
+        )
+
+    def test_a_module_argument_named_like_a_variable_is_not_a_variable(self) -> None:
+        tasks = "- ansible.builtin.uri:\n    url: http://127.0.0.1/x\n"
+        known = load_tree(self.tree(self.role(tasks)))[2]
+        self.assertNotIn("url", known)
+        play = "- hosts: all\n  vars:\n    r_base: http://127.0.0.1/x\n  tasks: []\n"
+        self.assertIn("r_base", load_tree(self.tree(self.role(play, "tasks/play.yml")))[2])
+
+    def test_the_action_form_of_get_url_is_read(self) -> None:
+        forms = (
+            "- action: get_url url=http://127.0.0.1/x dest=/tmp/x\n",
+            "- local_action: ansible.builtin.get_url url=http://127.0.0.1/x dest=/tmp/x\n",
+            "- action:\n    module: get_url\n    url: http://127.0.0.1/x\n",
+        )
+        for text in forms:
+            with self.subTest(text=text):
+                found = scan(self.tree(self.role(text)))
+                self.assertEqual([("get_url 127.0.0.1")], [f.detail for f in found])
+
+    def test_an_apt_package_from_a_url_is_found_and_a_local_file_is_not(self) -> None:
+        for text in (
+            "- ansible.builtin.apt:\n    deb: http://evil.example/x.deb\n",
+            "- ansible.builtin.apt: deb=http://evil.example/x.deb\n",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(APT_DEB_RULE, self.rules(self.role(text)))
+        local = "- ansible.builtin.apt:\n    deb: '{{ item }}'\n  loop: ['/var/x.deb']\n"
+        self.assertEqual(set(), self.rules(self.role(local)))
+
+    def test_the_other_spellings_of_a_registry_mirror_are_found(self) -> None:
+        for text in (
+            '"registryMirrors": ["x"]\n',
+            '[plugins."cri".registry.mirrors]\n',
+            "insecureRegistries: [a]\n",
+        ):
+            with self.subTest(text=text):
+                self.assertIn("registry mirror", self.rules(self.role(text)))
+
+    def test_the_finding_names_the_matched_line_and_the_module_and_host(self) -> None:
+        text = "- ansible.builtin.uri:\n    url: http://10.9.8.7/x\n"
+        found = scan(
+            self.tree({**self.role(text), **self.role("insecure-registries: [a]\n", "f.json")})
+        )
+        self.assertEqual(
+            {
+                ("loopback or private address", "uri 10.9.8.7"),
+                ("registry mirror", "insecure-registries: [a]"),
+            },
+            {(f.rule, f.detail) for f in found},
+        )
 
     def test_callback_plugins_directories_and_ansible_cfg_are_found_anywhere_under_ansible(
         self,
