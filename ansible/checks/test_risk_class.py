@@ -127,35 +127,49 @@ class RealList(unittest.TestCase):
 # a host (the edge proxy every site is reached through, the CI and step accounts, a break-glass
 # route, an sshd drop-in): a release touching one is never put back automatically.
 DATA_HOLDING_ROLES = (
+    "binlog_pull",
     "control_plane",
+    "control_plane_backup",
     "db1_backup_timers",
     "db1_stack",
     "db_t1",
     "db_t1_tenant_entry",
     "demo1_egress_spool",
+    "host_tls_identity",
+    "mail_collector",
+    "media_backup",
     "monitoring_stack",
     "mx1_stack",
     "nextcloud_stack",
+    "provisioning_controller_host",
+    "ring_controller_host",
     "safety_channel_key",
     "storage_gateway",
+    "tenant_onboarding",
 )
 LOCK_OUT_HOLDING_ROLES = (
+    "ansible_runtime",
     "breakglass_grant_host",
     "ci_login",
     "ci_step_login",
     "demo1_build",
+    "deploy_slot_keys",
     "edge_stack",
     "export_bundler",
+    "host_look",
     "spool_path_account",
     "tenant_scrape_tunnel",
 )
-# Roles read and left returnable on purpose: each holds no store and no route in.
+# Roles read and left returnable on purpose: each holds no store and no route in, or only
+# removes what another listed role makes (the two departure entries, off by default).
 LEFT_RETURNABLE_ROLES = (
-    "deploy_slot_keys",
-    "host_look",
+    "activitypub_db_t1",
+    "db_t1_tenant_depart_entry",
     "ntfy_pager",
     "publicpress_website_app1",
+    "tenant_depart_entry",
     "tenant_entry",
+    "warmup_controller",
     "website_app1",
 )
 PAYLOAD_PATHS = (
