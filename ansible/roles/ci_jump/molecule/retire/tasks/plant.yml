@@ -3,16 +3,18 @@
 # owns: one in the sshd drop-in directory that sorts before the role's (another role's, as
 # host_baseline's is), and one under a name that starts with the role's own prefix and was never
 # recorded. A removal must leave both exactly as they are.
-- name: Put in place the drop-ins that are not the role's
+- name: Put in place a drop-in that another role owns
   ansible.builtin.copy:
-    content: '{{ item.content }}'
-    dest: '{{ item.path }}'
+    content: "# another role's drop-in\n"
+    dest: /etc/ssh/sshd_config.d/01-case-other-role.conf
     owner: root
     group: root
     mode: '0644'
-  loop:
-    - {
-        path: /etc/ssh/sshd_config.d/01-case-other-role.conf,
-        content: "# another role's drop-in\n",
-      }
-    - { path: /etc/ssh/sshd_config.d/40-branchleft-jump-note.conf, content: "# never recorded\n" }
+
+- name: Put in place a drop-in under the role's prefix that no record lists
+  ansible.builtin.copy:
+    content: "# never recorded\n"
+    dest: /etc/ssh/sshd_config.d/40-branchleft-jump-note.conf
+    owner: root
+    group: root
+    mode: '0644'
