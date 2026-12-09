@@ -1052,7 +1052,12 @@ class RunTest(unittest.TestCase):
             self.assertEqual(engine.events[index - 1], "settle", "a capture was read unsettled")
 
     def test_sabotage_a_capture_that_does_not_settle_first_is_red(self) -> None:
-        def unsettled(engine: rt.Engine, container: str, scenario: rt.Scenario) -> rt.State:
+        def unsettled(
+            engine: rt.Engine,
+            container: str,
+            scenario: rt.Scenario,
+            names: rt.ContainerNames | None = None,
+        ) -> rt.State:
             return rt.check_complete(engine.probe(container, rt.probe_policy(scenario)))
 
         with (

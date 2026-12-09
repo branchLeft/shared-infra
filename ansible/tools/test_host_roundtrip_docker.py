@@ -16,7 +16,8 @@ import re
 import subprocess
 import tempfile
 import unittest
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest import mock
@@ -40,6 +41,13 @@ def container(
     restart: str = "no",
     command: Sequence[str] = ("serve",),
     image_id: str = "sha256:aaaa",
+    entrypoint: Sequence[str] | None = None,
+    env: Sequence[str] = ("A=1", "B=2"),
+    mounts: Sequence[Record] = (),
+    ports: Mapping[str, object] | None = None,
+    cap_add: Sequence[str] = (),
+    privileged: bool = False,
+    network_mode: str = "default",
 ) -> Record:
     """A container as `docker inspect` prints it, with the fields the probe reads."""
     labels = {"unrelated": "secret value"}
@@ -54,9 +62,22 @@ def container(
         "Id": f"id-{name}",
         "Name": f"/{name}",
         "Image": image_id,
-        "Config": {"Image": image, "Cmd": list(command), "Entrypoint": None, "Labels": labels},
+        "Config": {
+            "Image": image,
+            "Cmd": list(command),
+            "Entrypoint": list(entrypoint) if entrypoint is not None else None,
+            "Env": list(env),
+            "Labels": labels,
+        },
         "State": status,
-        "HostConfig": {"RestartPolicy": {"Name": restart}},
+        "Mounts": list(mounts),
+        "HostConfig": {
+            "RestartPolicy": {"Name": restart},
+            "PortBindings": ports or {},
+            "NetworkMode": network_mode,
+            "Privileged": privileged,
+            "CapAdd": list(cap_add) or None,
+        },
     }
 
 
@@ -69,7 +90,14 @@ def image(tag: str | None, image_id: str = "sha256:aaaa", digest: str | None = N
     }
 
 
-def network(name: str, project: str | None = None, driver: str = "bridge") -> Record:
+def network(
+    name: str,
+    project: str | None = None,
+    driver: str = "bridge",
+    subnet: str = "172.20.0.0/16",
+    options: Record | None = None,
+    attached: Sequence[str] = (),
+) -> Record:
     """A network as `docker network inspect` prints it."""
     labels = {"com.docker.compose.project": project} if project else {}
     return {
@@ -79,6 +107,9 @@ def network(name: str, project: str | None = None, driver: str = "bridge") -> Re
         "Scope": "local",
         "Internal": False,
         "Labels": labels,
+        "Options": options or {},
+        "IPAM": {"Driver": "default", "Config": [{"Subnet": subnet}]},
+        "Containers": {f"id-{c}": {"Name": c} for c in attached},
     }
 
 
@@ -99,7 +130,13 @@ class Daemon:
     has_client: bool = True
     asked: list[list[str]] = field(default_factory=list)
 
-    def volume(self, name: str, files: Mapping[str, str], project: str | None = None) -> None:
+    def volume(
+        self,
+        name: str,
+        files: Mapping[str, str],
+        project: str | None = None,
+        options: Record | None = None,
+    ) -> None:
         """Add a local volume whose directory holds the files."""
         root = Path(tempfile.mkdtemp())
         for relative, text in files.items():
@@ -107,7 +144,13 @@ class Daemon:
             (root / relative).write_text(text, encoding="utf-8")
         labels = {"com.docker.compose.project": project} if project else {}
         self.volumes.append(
-            {"Name": name, "Driver": "local", "Mountpoint": str(root), "Labels": labels}
+            {
+                "Name": name,
+                "Driver": "local",
+                "Mountpoint": str(root),
+                "Labels": labels,
+                "Options": options or {},
+            }
         )
 
     def pick(self, records: list[Record], key: str, wanted: Sequence[str]) -> str:
@@ -148,7 +191,23 @@ class Daemon:
         return subprocess.CompletedProcess(argv, code, out if code == 0 else "", out)
 
 
-def layer(daemon: Daemon, mode: str = probe.MODE_AUTO) -> dict[str, str]:
+def quiet_container() -> AbstractContextManager[object]:
+    """A container with no socket, no daemon process and no data directory: where the test is."""
+    root = Path(tempfile.mkdtemp())
+    return mock.patch.multiple(
+        probe,
+        DOCKER_SOCKETS=(),
+        PROC_DIR=str(root),
+        DOCKER_DATA_DIR=str(root / "no-such-directory"),
+    )
+
+
+def layer(
+    daemon: Daemon,
+    mode: str = probe.MODE_AUTO,
+    named: Collection[str] = (),
+    group_generated: bool = True,
+) -> dict[str, str]:
     """Capture the Docker layer of a fake daemon with the real probe code."""
     now = [0.0]
 
@@ -160,8 +219,9 @@ def layer(daemon: Daemon, mode: str = probe.MODE_AUTO) -> dict[str, str]:
         mock.patch.object(probe, "docker_installed", lambda: daemon.has_client),
         mock.patch.object(probe, "pause", pause),
         mock.patch.object(probe, "clock", lambda: now[0]),
+        quiet_container(),
     ):
-        return probe.docker_layer(mode)
+        return probe.docker_layer(mode, named, group_generated)
 
 
 def differences(returned: Daemon, control: Daemon) -> list[rt.Difference]:
@@ -306,17 +366,32 @@ class CaptureTest(unittest.TestCase):
         daemon = Daemon(volumes=[{"Name": "far", "Driver": "nfs", "Labels": {}}])
         self.assertIn("listing=not-read", layer(daemon)["volume:far"])
 
-    def test_a_volume_listing_names_every_path_and_reads_small_files(self) -> None:
+    def test_a_volume_listing_names_every_path_and_reads_every_file(self) -> None:
         one, two = Daemon(), Daemon()
         one.volume("v", {"a/b": "x" * 10, "c": "y"})
         two.volume("v", {"a/b": "x" * 10, "c": "y"})
         self.assertEqual(names(one, two), [])
-        big = "z" * (probe.VOLUME_HASHED_BYTES + 1)
-        other = Daemon()
-        other.volume("v", {"a/b": "x" * 10, "c": "y", "big": big})
-        same_size = Daemon()
-        same_size.volume("v", {"a/b": "x" * 10, "c": "y", "big": big.replace("z", "q")})
-        self.assertEqual(names(other, same_size), [], "a file over the limit is named by size")
+        self.assertEqual(names(*self.large_files("z", "q")), ["volume:v"])
+        self.assertEqual(names(*self.large_files("z", "z")), [])
+
+    def large_files(self, first: str, second: str) -> tuple[Daemon, Daemon]:
+        """Two daemons whose volume holds one file of 70,000 bytes, of one letter each."""
+        pair = []
+        for letter in (first, second):
+            daemon = Daemon()
+            daemon.volume("v", {"small": "s", "big": letter * 70_000})
+            pair.append(daemon)
+        return pair[0], pair[1]
+
+    def test_a_volume_over_the_byte_budget_is_refused_not_sized(self) -> None:
+        daemon, _ = self.large_files("z", "z")
+        with (
+            mock.patch.object(probe, "VOLUME_MAX_BYTES", 1000),
+            self.assertRaisesRegex(probe.CaptureError, "more than 0 MiB"),
+        ):
+            layer(daemon)
+        self.assertIn("volume:v", layer(daemon))
+        self.assertEqual(probe.VOLUME_MAX_BYTES, 256 * 1024 * 1024)
 
     def test_a_volume_with_too_many_entries_is_refused(self) -> None:
         daemon = Daemon()
@@ -364,7 +439,7 @@ class ContainerNameTest(unittest.TestCase):
         self.assertEqual(found[0].name.split(" ")[0], "container:unnamed")
         self.assertEqual(
             rt.differing_fields(found[0].returned or "", found[0].control or ""),
-            ["count", "states"],
+            ["config", "count", "states"],
         )
 
     def test_a_generated_name_container_of_another_image_or_command_is_a_difference(self) -> None:
@@ -504,7 +579,7 @@ class PlantedTest(unittest.TestCase):
         self.red(
             self.check_containers,
             "container_entries",
-            lambda records: {},
+            lambda records, named=(), group=True: {},
             "a container left behind read as clean",
         )
 
@@ -621,9 +696,11 @@ class DaemonTest(unittest.TestCase):
     def test_sabotage_a_layer_that_reads_an_unreachable_daemon_as_absent_is_red(self) -> None:
         real = probe.docker_layer
 
-        def swallowing(mode: str) -> dict[str, str]:
+        def swallowing(
+            mode: str, named: Collection[str] = (), group: bool = True
+        ) -> dict[str, str]:
             try:
-                return real(mode)
+                return real(mode, named, group)
             except probe.CaptureError:
                 return {probe.LAYER_KEY: probe.LAYER_ABSENT}
 
