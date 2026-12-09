@@ -1,0 +1,102 @@
+name: rt-probe-cijump-red
+
+# Nightly and on demand: applies one host playbook in containers at an older commit, at a newer
+# and at the older again, and compares the result with a second container that only ever had the
+# older. A leftover turns the run red and the job summary names the paths. What the tool does,
+# what it cannot prove and how to read a result are in ansible/tools/README.md
+# ("host_roundtrip.py"). A result describes a playbook applied in a container, not a machine.
+#
+# It gates nothing: there is no pull_request or push trigger, it is not a required check, and
+# no other job waits on it. It reads this repository and reaches no host: no secret, no
+# environment, a read-only token, and the playbook runs only in containers on the runner. The
+# runner is GitHub-hosted x86-64, so the pool of 20 concurrent jobs the organisation shares is
+# the one it uses, for one job of about 10 to 20 minutes a night.
+#
+# Without inputs the pair is the commit before the latest change under ansible/ -> the tip of the
+# branch the run is on (main, for the nightly run). Inputs name any two commits of this repository.
+
+on:
+  push:
+    branches: [rt-probe-cijump-red-4908]
+  workflow_dispatch:
+    inputs:
+      host:
+        description: The host playbook to round trip (a name in ansible/tools/host_roundtrip_scenarios/).
+        required: false
+        default: edget
+        type: string
+      older:
+        description: The commit the host is returned to. Empty for the commit before the latest change under ansible/.
+        required: false
+        default: ''
+        type: string
+      newer:
+        description: The commit the release applies. Empty for the tip of the branch the run is on.
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  round-trip:
+    name: Round trip of a host playbook in containers
+    # Pinned until the harness is verified on the next Ubuntu LTS image (ansible/README.md, "The
+    # CI runner image pin"). The tool's environment is built from the hash-locked requirements on
+    # this image's Python, and the nested container test was run on this image.
+    runs-on: ubuntu-24.04
+    # The first playbook takes 7 minutes on a laptop; a hosted runner has fewer cores. The limit
+    # stops a hung container from holding a runner of the shared pool.
+    timeout-minutes: 45
+    # One round trip at a time: a second would double the containers on the runner pool, and the
+    # tool itself refuses to start while another round-trip container exists. A job-level group,
+    # because a shared top-level group is refused by scripts/test_workflow_concurrency.py.
+    concurrency:
+      group: rt-probe-cijump-red-4908
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Both commits of the pair are checked out from history by the tool.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create the tool environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible-venv"
+          "$RUNNER_TEMP/ansible-venv/bin/pip" install --require-virtualenv --require-hashes --only-binary=:all: -r ansible/checks/pip-requirements.txt
+          "$RUNNER_TEMP/ansible-venv/bin/pip" install --require-virtualenv --require-hashes --only-binary=:all: -r ansible/requirements.txt
+
+      - name: Choose the pair
+        id: pair
+        env:
+          # PROBE ONLY, SYNTHETIC PAIR: pinned for the push trigger. The older is main, which has no removal, with the flag false on edget, the newer is the same with the flag true: the red control. Neither is a release.
+          OLDER: ${{ inputs.older || '1541dabbf173ed2efbca4f2fadb7672495637731' }}
+          NEWER: ${{ inputs.newer || 'c67492792b6546505106fc052ed0da5433d77e7e' }}
+        run: |
+          set -euo pipefail
+          id='^[0-9a-f]{7,40}$'
+          newer="${NEWER:-$(git rev-parse HEAD)}"
+          if [ -n "$OLDER" ]; then
+            older="$OLDER"
+          else
+            [[ "$newer" =~ $id ]] || { echo "::error::the newer commit is not a commit id"; exit 2; }
+            latest="$(git log -n 1 --format=%H "$newer" -- ansible)"
+            older="$(git rev-parse "${latest}^")"
+          fi
+          for commit in "$older" "$newer"; do
+            [[ "$commit" =~ $id ]] || { echo "::error::a commit of the pair is not a commit id"; exit 2; }
+          done
+          echo "older=$older" >> "$GITHUB_OUTPUT"
+          echo "newer=$newer" >> "$GITHUB_OUTPUT"
+
+      - name: Round trip
+        env:
+          HOST: ${{ inputs.host || 'edget' }}
+          OLDER: ${{ steps.pair.outputs.older }}
+          NEWER: ${{ steps.pair.outputs.newer }}
+        run: >-
+          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py
+          --host "$HOST" --older "$OLDER" --newer "$NEWER" --out "$RUNNER_TEMP/roundtrip-out"
