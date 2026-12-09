@@ -74,6 +74,10 @@ QUIET_SECONDS: Final = 180
 QUIET_POLL_SECONDS: Final = 2
 QUIET_POLLS: Final = 2
 SIGNS_SECONDS: Final = 30
+# How long one timer's unit gets to finish when it is run for a capture, and the status `sh`
+# returns for a command that ran out of time.
+FIRE_SECONDS: Final = 300
+TIMED_OUT: Final = 124
 # The states a unit is passing through; a capture taken in one reads a phase, not a state.
 TRANSITION_STATES: Final = frozenset({"activating", "deactivating", "reloading", "refreshing"})
 # A timer in one of these is armed, and is stopped for the capture and started again after it.
@@ -851,19 +855,64 @@ class Engine:
                 raise CaptureError(f"timers in {name} would not stop: {out.strip()[:200]}")
         return quiet
 
+    def timer_target(self, name: str, timer: str) -> str:
+        """Return the unit a timer starts, or refuse when systemd does not name one."""
+        code, out = self.docker(
+            "exec", name, "systemctl", "show", "--property=Unit", "--value", timer, limit=30
+        )
+        target = out.strip()
+        if code != 0 or UNIT_NAME.fullmatch(target) is None:
+            raise CaptureError(f"{name} cannot say which unit {timer} starts")
+        return target
+
+    def runs_by_calendar(self, name: str, timer: str) -> bool:
+        """Return True when a timer is set by the wall clock (`OnCalendar=`), or refuse when its
+        definition cannot be read."""
+        code, out = self.docker("exec", name, "systemctl", "cat", timer, limit=30)
+        if code != 0:
+            raise CaptureError(f"{name} cannot read the definition of {timer}")
+        return any(line.strip().startswith("OnCalendar=") for line in out.splitlines())
+
+    def fire_timers(self, name: str, quiet: Quiet) -> None:
+        """Run, to completion, the unit of every stopped timer that is set by the time elapsed.
+
+        A timer that fires after the first capture but had not fired before it would show its
+        output on a container that has been applied three times and not on the control that was
+        applied once, though the two are equal hosts. Every capture on every side therefore
+        starts from the same condition: each timer set by time elapsed since it was started or
+        its unit last ran (`OnActiveSec=`, `OnBootSec=`, `OnUnitActiveSec=` and the like) has had
+        its unit run since it was stopped. A timer set by the wall clock (`OnCalendar=`) is not
+        run: it does not depend on how long the container has run, and its unit (the package
+        index refresh, unattended upgrades) would change the container itself. A unit that exits
+        non-zero is state (a failed unit is captured by name), not an error here; one that does
+        not finish in FIRE_SECONDS is not proven.
+        """
+        for timer, _ in quiet.timers:
+            if self.runs_by_calendar(name, timer):
+                continue
+            target = self.timer_target(name, timer)
+            code, out = self.docker("exec", name, "systemctl", "start", target, limit=FIRE_SECONDS)
+            if code == TIMED_OUT:
+                raise CaptureError(
+                    f"{target} did not finish in {FIRE_SECONDS}s: {out.strip()[:200]}"
+                )
+
     def quiesce(self, name: str, docker_mode: str = scope.MODE_AUTO) -> Quiet:
         """Bring the container to a defined quiet state before a capture, or refuse.
 
-        Timers are stopped so nothing new starts (and recorded, so what ran is still named); then
-        it waits, up to QUIET_SECONDS, until no unit is activating, deactivating or reloading, no
-        job is queued and no container is restarting, going away or still starting, on QUIET_POLLS
-        polls in a row. It never stops a service or a container and never removes anything. A
-        container that cannot be brought quiet in time is not proven, never read as it is.
+        Timers are stopped so nothing new starts (and recorded, so what ran is still named); the
+        unit of each timer set by time elapsed is run once (`fire_timers`), so no side is captured
+        before a timer's first run while another is captured after it; then it waits, up to
+        QUIET_SECONDS, until no unit is activating, deactivating or reloading, no job is queued
+        and no container is restarting, going away or still starting, on QUIET_POLLS polls in a
+        row. It never stops a service or a container and never removes anything. A container that
+        cannot be brought quiet in time is not proven, never read as it is.
         """
         quiet = self.stop_timers(name)
         deadline = time.monotonic() + QUIET_SECONDS
         quiet_polls = 0
         try:
+            self.fire_timers(name, quiet)
             while True:
                 reasons, marks = self.poll(name, docker_mode)
                 quiet_polls = 0 if reasons else quiet_polls + 1

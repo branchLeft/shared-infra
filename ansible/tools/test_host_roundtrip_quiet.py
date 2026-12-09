@@ -100,11 +100,13 @@ class SimHost(FakeEngine):
         self.boxes: dict[str, Box] = {}
         self.asked: list[tuple[str, ...]] = []
         self.stopped: list[str] = []
+        self.fired: list[str] = []
 
     def start(self, name: str, image: str | None = None) -> None:
         super().start(name, image)
         self.plan = self.plans[min(self.starts, len(self.plans) - 1)]
         self.starts += 1
+        self.fired = []
         self.tick = 0
         self.job_left = 0
         self.table = {**base_units(), **self.plan.extra_units}
@@ -166,6 +168,14 @@ class SimHost(FakeEngine):
             return 0, "".join(
                 f"{u} loaded {v.active} {v.sub} description\n" for u, v in self.table.items()
             )
+        if command[:2] == ("systemctl", "cat"):
+            return 0, f"# /etc/systemd/system/{command[2]}\n[Timer]\nOnUnitActiveSec=5min\n"
+        if command[:3] == ("systemctl", "show", "--property=Unit"):
+            return 0, command[-1].removesuffix(".timer") + ".service\n"
+        if command[:2] == ("systemctl", "start") and command[2].endswith(".service"):
+            # A one-shot service run by hand: it finishes and is dead again.
+            self.fired.append(command[2])
+            return 0, ""
         if command[:2] in (("systemctl", "stop"), ("systemctl", "start")):
             stopping = command[1] == "stop"
             if (stopping and self.plan.refuse_stop) or (not stopping and self.plan.refuse_start):
@@ -198,10 +208,17 @@ class SimHost(FakeEngine):
 
     def docker(self, *argv: str, limit: int = 120) -> tuple[int, str]:
         self.asked.append(argv)
-        self.step()
+        command = tuple(argv[2:])
+        # Reading a timer and its unit, and running the unit by hand, do not move the model's own
+        # clock, so the ticks the other plans fire on stay where they were set.
+        by_hand = command[:2] in {("systemctl", "show"), ("systemctl", "cat")} or (
+            command[:2] == ("systemctl", "start") and command[2].endswith(".service")
+        )
+        if not by_hand:
+            self.step()
         if argv[0] != "exec":
             return 0, ""
-        return self.answer(tuple(argv[2:]))
+        return self.answer(command)
 
     def probe(self, name: str, policy: Mapping[str, object]) -> rt.State:
         self.step()
