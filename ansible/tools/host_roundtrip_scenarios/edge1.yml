@@ -22,11 +22,14 @@
 # different key, or a release that replaced one, would not show. The roles' units, directories and
 # other files are compared in full.
 #
-# The collector's files. The harness fires the SNDS collector's timer once, and the collector writes
-# a health metric file and a link-state file that carry the time of the run. They are listed as two
-# exact files under names_only_trees with the same limit: their names, modes and owners are
-# compared, not their content. Every other file in that directory, the pager gauge the monitoring
-# stack delivers included, is compared in full.
+# The collector's files. The harness fires the SNDS collector's timer before every capture, and the
+# collector writes a health metric file and a link-state file that carry the time of the run. The
+# link-state file is listed under names_only_trees with the same limit as the keys: its name, mode
+# and owner are compared, not its content. The health file is an exact file exclude, because the
+# collector rewrites it with a fixed mode on each firing, after anything a comparison could plant,
+# so nothing about it can be observed. What is therefore NOT proven: that a return removes that file
+# when a release stops delivering the collector. Every other file in that directory, the pager
+# gauge the monitoring stack delivers included, is compared in full.
 #
 # The collector fails by design here. Its URL is the invented fixture address under the reserved
 # .invalid domain, so its one fetch ends in a failed name lookup (the one thing that leaves the
@@ -77,6 +80,10 @@ excludes:
   'file:/etc/hostname': Docker writes it per container; no edge1 role manages the host name
   'file:/etc/hosts': Docker writes it per container; no edge1 role manages it
   'file:/etc/resolv.conf': Docker writes it per container; no edge1 role manages the resolver
+  'file:/var/lib/branchleft/snds-exporter/snds_collector_health.prom': >-
+    the harness fires the SNDS collector before every capture and the collector rewrites this file with a fixed mode each time,
+    so nothing about it can be observed by a comparison (a names-only entry fails its mode canary for the same reason); what is
+    therefore not proven is that a return removes this file when a release stops delivering the collector
   # The test daemon's own bookkeeping. Each of the five was measured to differ between two equal hosts with none of them excluded.
   'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own random id, measured to differ between two equal hosts
   'file:/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db': the test daemon's own metadata database, measured to differ between two equal hosts
@@ -96,5 +103,3 @@ names_only_trees:
     the certificate host_tls_identity makes for that random key; the content differs between two equal hosts
   /var/lib/branchleft/snds-exporter/snds-link-state.json: >-
     the link-state file the SNDS collector writes carries the time of its run; the content differs between two equal hosts
-  /var/lib/branchleft/snds-exporter/snds_collector_health.prom: >-
-    the health metric file the SNDS collector writes carries the time of its run; the content differs between two equal hosts
