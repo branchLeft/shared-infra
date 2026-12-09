@@ -53,7 +53,7 @@ jobs:
     # tool itself refuses to start while another round-trip container exists. A job-level group,
     # because a shared top-level group is refused by scripts/test_workflow_concurrency.py.
     concurrency:
-      group: host-roundtrip
+      group: host-roundtrip-dbt1-probe
       cancel-in-progress: false
     steps:
       - name: Checkout
