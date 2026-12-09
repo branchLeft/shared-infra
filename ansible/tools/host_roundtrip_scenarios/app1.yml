@@ -21,3 +21,6 @@ excludes:
 names_only_trees:
   /var/lib/branchleft/backup-worker-exporter: metric files the role's probe timer writes carry the time of their run; names, modes and owners are still compared
 address: 10.20.1.100
+excluded_trees:
+  /var/lib/docker: the nested daemon's own state (ids, databases, layers); the Docker layer compares what it holds by name
+  /var/lib/containerd: the nested daemon's own state (ids, databases); the Docker layer compares what it holds by name
