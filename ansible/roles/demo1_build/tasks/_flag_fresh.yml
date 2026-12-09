@@ -16,9 +16,11 @@
 #      environment names, so a file that names others would make the next two reads read
 #      a directory the broker does not use.
 #   2. The broker's slot state directory and lease directory are plain directories with
-#      nothing in them. The broker writes a slot's state before it can start a colour and a
-#      lease when a colour goes live, and removes neither file on its own, so a slot that
-#      was ever used leaves one. A missing or linked directory is unread, not empty.
+#      nothing in them. The broker writes a slot's state file before it can start a colour and
+#      does not remove it, so a slot that was ever used leaves one: that file is the sign that
+#      holds. A lease file is written when a colour goes live and the broker removes it when
+#      the colour is released, so an empty lease directory proves nothing by itself, though a
+#      lease file present is still a sign. A missing or linked directory is unread, not empty.
 #   3. No colour instance unit is anything but inactive. A colour the pinned programs or an
 #      operator started without the broker leaves no broker state, but its unit is active
 #      (or failed, or activating).
