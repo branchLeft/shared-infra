@@ -230,8 +230,7 @@ class ScenarioTest(unittest.TestCase):
         carriers = sorted(
             path.stem
             for path in rt.SCENARIO_DIR.glob("*.yml")
-            if not path.name.endswith(".prepare.yml")
-            and rt.load_scenario(path.stem).nested_docker
+            if not path.name.endswith(".prepare.yml") and rt.load_scenario(path.stem).nested_docker
         )
         self.assertEqual(carriers, ["app1"])
 
