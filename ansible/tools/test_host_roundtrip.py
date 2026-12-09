@@ -225,6 +225,16 @@ class ScenarioTest(unittest.TestCase):
             for pattern, _ in rt.load_scenario(path.stem).excludes:
                 self.assertEqual(single_segment_problem(pattern), "", f"{path.name}: {pattern}")
 
+    def test_only_the_app1_scenario_carries_nested_docker(self) -> None:
+        # Sabotage: give micros1 a nested_docker key and this goes red naming it.
+        carriers = sorted(
+            path.stem
+            for path in rt.SCENARIO_DIR.glob("*.yml")
+            if not path.name.endswith(".prepare.yml")
+            and rt.load_scenario(path.stem).nested_docker
+        )
+        self.assertEqual(carriers, ["app1"])
+
 
 class PlaybookTest(unittest.TestCase):
     def test_skipped_roles_are_left_out_and_the_rest_kept_in_order(self) -> None:
