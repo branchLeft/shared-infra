@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import host_roundtrip as rt
-from test_host_roundtrip import PLAYBOOK
+from test_host_roundtrip import PLAYBOOK, FakeEngine, FakeRunner, complete_state, make_runner
 
 IMAGE = "image@sha256:" + "0" * 64
 COMMON_HEAD = (
@@ -387,6 +387,45 @@ class WiringTest(unittest.TestCase):
         text = "- ansible.posix.sysctl:\n"
         self.run_round_trip(self.scenario("its own", {"beta": "skipped"}), text)
         self.run_round_trip(self.scenario(""), text)
+
+
+class PrepareTest(unittest.TestCase):
+    """What a nested daemon makes lives in volumes a snapshot does not carry."""
+
+    def run_pair(self, nested: str) -> tuple[FakeEngine, FakeRunner]:
+        base = complete_state(
+            {rt.scope.LAYER_KEY: rt.scope.LAYER_PRESENT, "network:bridge": "bridge local"}
+        )
+        engine = FakeEngine([base, base, base, base])
+        scenario = rt.Scenario(
+            "demo",
+            {},
+            {},
+            Path("demo.prepare.yml"),
+            {},
+            (),
+            docker_expected="a",
+            nested_docker=nested,
+        )
+        runner = make_runner(engine, scenario=scenario)
+        runner.run()
+        return engine, runner
+
+    def test_a_plain_scenario_prepares_once_and_starts_both_sides_from_the_snapshot(self) -> None:
+        engine, runner = self.run_pair("")
+        self.assertEqual(runner.steps.count("prepare"), 1)
+        self.assertEqual(len(engine.committed), 1)
+        self.assertEqual([image for _, image in engine.started[1:]], [engine.committed[0]] * 2)
+
+    def test_a_nested_scenario_prepares_each_container_and_takes_no_snapshot(self) -> None:
+        # Sabotage target: drop the `nested` branch from Runner.container and Runner.prepared
+        # and this goes red: the volume the stand-in play makes would be gone from both sides.
+        engine, runner = self.run_pair("its own")
+        self.assertEqual(engine.committed, [])
+        self.assertEqual([image for _, image in engine.started], [None, None])
+        self.assertEqual(runner.steps[0], "prepare")
+        self.assertEqual(runner.steps.count("prepare"), 2)
+        self.assertEqual(runner.steps.index("control older") - 1, runner.steps.index("prepare", 1))
 
 
 if __name__ == "__main__":
