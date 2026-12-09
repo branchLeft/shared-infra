@@ -869,26 +869,35 @@ class Engine:
 
     def timer_kinds(self, name: str, timer: str) -> tuple[bool, bool]:
         """Return (set by the wall clock, set by time elapsed) for a timer, as systemd parsed it
-        (`TimersCalendar`, `TimersMonotonic`: drop-ins and resets included), or refuse when
-        either cannot be read."""
+        (`TimersCalendar`, `TimersMonotonic`: drop-ins and resets included).
+
+        systemd need not print a property whose list is empty (a hosted run refused a timer with
+        only a calendar for want of a `TimersMonotonic` line), so a kind that is not printed is not
+        set. The read is proven by the `Id` systemd prints for the timer itself: without it, or on
+        a non-zero exit, the timer was not read and the capture is refused.
+        """
         code, out = self.docker(
             "exec",
             name,
             "systemctl",
             "show",
             "--all",
+            "--property=Id",
             *(f"--property={p}" for p in TIMER_PROPERTIES),
             timer,
             limit=30,
         )
-        found: dict[str, bool] = {}
+        kinds = dict.fromkeys(TIMER_PROPERTIES, False)
+        read = False
         for line in out.splitlines():
             key, sign, value = line.partition("=")
-            if sign and key in TIMER_PROPERTIES:
-                found[key] = bool(value.strip())
-        if code != 0 or set(found) != set(TIMER_PROPERTIES):
+            if sign and key == "Id":
+                read = value.strip() == timer
+            elif sign and key in kinds:
+                kinds[key] = bool(value.strip())
+        if code != 0 or not read:
             raise CaptureError(f"{name} cannot read what sets {timer}")
-        return found["TimersCalendar"], found["TimersMonotonic"]
+        return kinds["TimersCalendar"], kinds["TimersMonotonic"]
 
     def fire_timers(self, name: str, quiet: Quiet) -> None:
         """Run, to completion, the unit of every stopped timer that is set by the time elapsed.

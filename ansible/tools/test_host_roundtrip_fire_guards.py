@@ -39,6 +39,8 @@ class GuardPlan(OutPlan):
     both: tuple[str, ...] = ()
     kinds_unreadable: tuple[str, ...] = ()
     kinds_partial: tuple[str, ...] = ()
+    # The timers whose empty kind is printed as an empty value, as a systemd may print it.
+    empty_printed: tuple[str, ...] = ()
     # How many seconds of the model's clock one unit run by hand takes.
     run_seconds: int = 0
 
@@ -63,12 +65,20 @@ class GuardHost(OutHost):
                 if timer in plan.kinds_unreadable:
                     return 1, "Failed to get properties: Access denied"
                 if timer in plan.kinds_partial:
-                    return 0, "TimersCalendar=\n"
+                    # Properties and no `Id`: nothing says which timer was read.
+                    return 0, "TimersCalendar=\nTimersMonotonic=\n"
                 if timer in plan.both:
                     return (
                         0,
+                        f"Id={timer}\n"
                         "TimersMonotonic={ OnBootUSec=1min ; next_elapse=0 }\n"
                         "TimersCalendar={ OnCalendar=daily ; next_elapse=0 }\n",
+                    )
+                if timer in plan.empty_printed:
+                    return (
+                        0,
+                        f"Id={timer}\nTimersMonotonic={{ OnBootUSec=1min ; next_elapse=0 }}\n"
+                        "TimersCalendar=\n",
                     )
             if command[:2] == ("systemctl", "start") and command[2].endswith(".service"):
                 self.now += plan.run_seconds
@@ -161,6 +171,18 @@ def check_an_unreadable_definition_is_refused(
         test.fail("fail-open: a refusal left the timers stopped")
 
 
+def check_an_empty_kind_printed_empty_is_not_set(
+    test: unittest.TestCase, engine_class: type[SimHost]
+) -> None:
+    """A kind printed with an empty value is not a kind the timer has: the timer is set by time
+    elapsed only, and its unit is run."""
+    engine, error = refused(
+        engine_class, GuardPlan(extra_units={ODD: WAITING}, empty_printed=(ODD,))
+    )
+    if error is not None or "odd.service" not in runs(engine):
+        test.fail(f"fail-noisy: an empty kind read as a kind: {error} {runs(engine)}")
+
+
 def check_a_timer_set_by_both_is_not_proven_and_named(
     test: unittest.TestCase, engine_class: type[SimHost]
 ) -> None:
@@ -237,6 +259,17 @@ class TreatsUnreadableAsElapsed(GuardHost):
             return False, True
 
 
+class ReadsAPrintedNameAsAKind(GuardHost):
+    """Sabotage: a kind is set when its line is printed, whatever value it has."""
+
+    def timer_kinds(self, name: str, timer: str) -> tuple[bool, bool]:
+        _, out = self.docker(
+            "exec", name, "systemctl", "show", "--all", "--property=Id",
+            "--property=TimersCalendar", "--property=TimersMonotonic", timer,
+        )  # fmt: skip
+        return "TimersCalendar=" in out, "TimersMonotonic=" in out
+
+
 class RunsTimersSetByBoth(GuardHost):
     """Sabotage: a timer set by both kinds is run like one set by time elapsed."""
 
@@ -306,6 +339,13 @@ class GuardTest(unittest.TestCase):
             check_an_unreadable_definition_is_refused(
                 self, TreatsUnreadableAsElapsed, kinds_unreadable=(ODD,)
             )
+
+    def test_an_empty_kind_printed_empty_is_not_set(self) -> None:
+        check_an_empty_kind_printed_empty_is_not_set(self, GuardHost)
+
+    def test_sabotage_a_printed_empty_kind_is_taken_as_set(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "fail-noisy: an empty kind read as a kind"):
+            check_an_empty_kind_printed_empty_is_not_set(self, ReadsAPrintedNameAsAKind)
 
     def test_a_timer_set_by_both_is_not_proven_and_named(self) -> None:
         check_a_timer_set_by_both_is_not_proven_and_named(self, GuardHost)
