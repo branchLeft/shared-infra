@@ -1452,6 +1452,22 @@ class Runner:
                 self.apply(step, tree)
                 states.append(capture(self.engine, name, self.scenario, self.names))
                 self.result.captures_compared += 1
+                # PROBE DIAGNOSTIC ONLY
+                last = states[-1]
+                keys = sorted(k for k in last if "slot-image" in k or "slot_image" in k or k.startswith(QUIET_RECORD))
+                print(f"DIAG {name} step={step}: " + "; ".join(f"{k}={last[k][:60]}" for k in keys), flush=True)
+                _, shown = self.engine.docker(
+                    "exec", name, "systemctl", "show", "branchleft-slot-image-textfile.service",
+                    "-p", "ExecMainStartTimestamp,ExecMainExitTimestamp,Result,ActiveState",
+                )
+                print(f"DIAG {name} step={step} service: " + " | ".join(shown.split()), flush=True)
+                _, shown = self.engine.docker(
+                    "exec", name, "systemctl", "show", "branchleft-slot-image-textfile.timer",
+                    "-p", "ActiveEnterTimestamp,LastTriggerUSec,ActiveState",
+                )
+                print(f"DIAG {name} step={step} timer: " + " | ".join(shown.split()), flush=True)
+                _, shown = self.engine.docker("exec", name, "date", "-u", "+%T")
+                print(f"DIAG {name} step={step} now: {shown.strip()}", flush=True)
         finally:
             self.engine.remove(name)
         return states
