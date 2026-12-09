@@ -123,9 +123,15 @@ the unresolved reference could be running the role that path changes, one nothin
 
 ## Tags
 
-For `since-tags`, a host's tags are the refs `<host>/*`, and its newest tag is chosen by history,
-never by the tag's or the commit's date:
+For `since-tags`, a host's tags are the refs named exactly `<host>/YYYY.MM.DD.N`, and its newest tag
+is chosen by history, never by the tag's or the commit's date:
 
+- A name is read only when it matches `[a-z0-9]+/\d{4}\.\d{2}\.\d{2}\.\d+` whole, never by the
+  `<host>/` prefix. The tag ruleset's pattern `*/*` does not cover a deeper name (`edge1/x/y`), so
+  anyone with write access can create one; it is ignored here, with a warning on standard error,
+  as is any other name under `<host>/` that is not of that form. The day must exist and the number
+  must be written from 1 with no leading zero (`release_select.host_tag_parts`, the one reading that
+  `release_cut.py` also uses), so `edge1/2026.13.45.1` and `edge1/2026.12.08.01` are ignored too.
 - A tag whose commit is not an ancestor of `<newer-commit>` is ignored, with a warning on
   standard error. A host left with no tag that way has no usable tag, and is affected.
 - The newest tag is the one whose commit contains every other usable tag's commit. Tags on two

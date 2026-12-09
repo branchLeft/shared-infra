@@ -1,19 +1,25 @@
 name: host-roundtrip
 
-# Nightly and on demand: applies one host playbook in containers at an older commit, at a newer
+# Nightly and on demand: applies a host playbook in containers at an older commit, at a newer
 # and at the older again, and compares the result with a second container that only ever had the
 # older. A leftover turns the run red and the job summary names the paths. What the tool does,
 # what it cannot prove and how to read a result are in ansible/tools/README.md
 # ("host_roundtrip.py"). A result describes a playbook applied in a container, not a machine.
 #
+# The nightly run covers every scenario file under ansible/tools/host_roundtrip_scenarios/, found
+# when the run starts (the first job), one matrix leg each, each on its own runner with its own
+# job summary. A leg that is not clean turns the run red; fail-fast is off so one leg's leftover
+# does not hide the others. A dispatch covers the one host it names.
+#
 # It gates nothing: there is no pull_request or push trigger, it is not a required check, and
 # no other job waits on it. It reads this repository and reaches no host: no secret, no
 # environment, a read-only token, and the playbook runs only in containers on the runner. The
 # runner is GitHub-hosted x86-64, so the pool of 20 concurrent jobs the organisation shares is
-# the one it uses, for one job of about 10 to 20 minutes a night.
+# the one it uses, for one short job and one leg of about 10 to 20 minutes per scenario a night.
 #
 # Without inputs the pair is the commit before the latest change under ansible/ -> the tip of the
 # branch the run is on (main, for the nightly run). Inputs name any two commits of this repository.
+# A pair that changes nothing on a host is said so in that leg's summary: nothing was proven.
 
 on:
   schedule:
@@ -24,9 +30,8 @@ on:
   workflow_dispatch:
     inputs:
       host:
-        description: The host playbook to round trip (a name in ansible/tools/host_roundtrip_scenarios/).
-        required: false
-        default: micros1
+        description: The one host playbook to round trip (a name in ansible/tools/host_roundtrip_scenarios/). The nightly run covers every one.
+        required: true
         type: string
       older:
         description: The commit the host is returned to. Empty for the commit before the latest change under ansible/.
@@ -42,9 +47,48 @@ on:
 permissions:
   contents: read
 
+# Every run is its own group, the repository's convention for a scheduled workflow, and nothing
+# is cancelled. GitHub keeps one running and one pending run per group and drops an older pending
+# run when a newer one queues, so a shared group would let a dispatch silently replace the nightly
+# run (shown as cancelled, not red). A group per run cannot. Each leg is a separate hosted
+# runner, so runs share no machine, and the tool only refuses another round-trip container on
+# its own machine. scripts/test_workflow_concurrency.py refuses an expression in a job's group
+# and a shared top-level one, so a group naming the event would not pass it either.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
 jobs:
+  scenarios:
+    name: Find the scenarios to round trip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      hosts: ${{ steps.find.outputs.hosts }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The nightly run: every scenario file present. A dispatch: the one it names, refused if it
+      # is not a scenario. Found here, at run time, so a new scenario file is covered the next
+      # night with no list to keep.
+      - name: Find the scenarios
+        id: find
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HOST: ${{ inputs.host }}
+        run: python3 ansible/tools/host_roundtrip_matrix.py
+
   round-trip:
-    name: Round trip of a host playbook in containers
+    name: Round trip of ${{ matrix.host }} in containers
+    needs: scenarios
+    strategy:
+      # One leg's leftover does not stop the others; the run is red if any leg is.
+      fail-fast: false
+      matrix:
+        host: ${{ fromJSON(needs.scenarios.outputs.hosts) }}
     # Pinned until the harness is verified on the next Ubuntu LTS image (ansible/README.md, "The
     # CI runner image pin"). The tool's environment is built from the hash-locked requirements on
     # this image's Python, and the nested container test was run on this image.
@@ -52,12 +96,6 @@ jobs:
     # The first playbook takes 7 minutes on a laptop; a hosted runner has fewer cores. The limit
     # stops a hung container from holding a runner of the shared pool.
     timeout-minutes: 45
-    # One round trip at a time: a second would double the containers on the runner pool, and the
-    # tool itself refuses to start while another round-trip container exists. A job-level group,
-    # because a shared top-level group is refused by scripts/test_workflow_concurrency.py.
-    concurrency:
-      group: host-roundtrip
-      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,7 +134,7 @@ jobs:
 
       - name: Round trip
         env:
-          HOST: ${{ inputs.host || 'micros1' }}
+          HOST: ${{ matrix.host }}
           OLDER: ${{ steps.pair.outputs.older }}
           NEWER: ${{ steps.pair.outputs.newer }}
         run: >-

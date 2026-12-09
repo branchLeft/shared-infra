@@ -14,3 +14,4 @@ excludes:
   'file:/etc/resolv.conf': Docker writes it per container; no micros1 role manages the resolver
 names_only_trees:
   /var/lib/branchleft/backup-worker-exporter: metric files the role's probe timer writes carry the time of their run; names, modes and owners are still compared
+docker_stand_in: the prepare play puts a client that does nothing at /usr/bin/docker and a placeholder docker.service; no daemon runs

@@ -1024,23 +1024,23 @@ class Tags(unittest.TestCase):
 
     def test_the_newest_tag_is_the_one_whose_commit_contains_the_others(self) -> None:
         first, second = self.two_commits("2026-12-01T10:00:00+00:00", "2026-12-02T10:00:00+00:00")
-        self.repo.tag("app1/2026-12-01.1", first)
-        self.repo.tag("app1/2026-12-02.1", second)
+        self.repo.tag("app1/2026.12.01.1", first)
+        self.repo.tag("app1/2026.12.02.1", second)
         self.assertEqual(self.newest("app1", second), (second, ""))
         self.assertEqual(self.newest("app1", first), (first, ""))
 
     def test_the_order_is_ancestry_not_the_commit_date_or_the_tag_date(self) -> None:
         # The newer commit carries the older date, and the older tag is cut last.
         first, second = self.two_commits("2026-12-05T10:00:00+00:00", "2026-12-01T10:00:00+00:00")
-        self.repo.tag("app1/2026-12-01.1", first, annotated=True, when="2026-12-09T10:00:00+00:00")
-        self.repo.tag("app1/2026-12-02.1", second, annotated=True, when="2026-12-03T10:00:00+00:00")
+        self.repo.tag("app1/2026.12.01.1", first, annotated=True, when="2026-12-09T10:00:00+00:00")
+        self.repo.tag("app1/2026.12.02.1", second, annotated=True, when="2026-12-03T10:00:00+00:00")
         self.assertEqual(self.newest("app1", second), (second, ""))
 
     def test_nine_and_ten_on_one_second_follow_the_history(self) -> None:
         same = "2026-12-08T10:00:00+00:00"
         first, second = self.two_commits(same, same)
-        self.repo.tag("app1/2026-12-08.9", first)
-        self.repo.tag("app1/2026-12-08.10", second)
+        self.repo.tag("app1/2026.12.08.9", first)
+        self.repo.tag("app1/2026.12.08.10", second)
         self.assertEqual(self.newest("app1", second), (second, ""))
 
     def test_a_tag_on_a_commit_the_newer_does_not_contain_is_ignored_with_a_warning(self) -> None:
@@ -1049,10 +1049,10 @@ class Tags(unittest.TestCase):
         side = self.repo.commit({"g.txt": "side\n"}, "2026-12-05T10:00:00+00:00")
         self.repo.git("checkout", "-q", "main")
         tip = self.repo.commit({"f.txt": "2\n"}, "2026-12-02T10:00:00+00:00")
-        self.repo.tag("app1/2026-12-01.1", base)
-        self.repo.tag("app1/2026-12-05.1", side)
+        self.repo.tag("app1/2026.12.01.1", base)
+        self.repo.tag("app1/2026.12.05.1", side)
         self.assertEqual(self.newest("app1", tip), (base, ""))
-        self.assertIn("app1/2026-12-05.1", self.stderr.getvalue())
+        self.assertIn("app1/2026.12.05.1", self.stderr.getvalue())
         self.assertIn("not an ancestor", self.stderr.getvalue())
 
     def test_a_host_whose_only_tag_is_off_the_history_has_no_usable_tag(self) -> None:
@@ -1061,7 +1061,7 @@ class Tags(unittest.TestCase):
         side = self.repo.commit({"g.txt": "side\n"}, "2026-12-05T10:00:00+00:00")
         self.repo.git("checkout", "-q", "main")
         tip = self.repo.commit({"f.txt": "2\n"}, "2026-12-02T10:00:00+00:00")
-        self.repo.tag("app1/2026-12-05.1", side)
+        self.repo.tag("app1/2026.12.05.1", side)
         self.assertEqual(self.newest("app1", tip), (None, "no usable tag app1/*"))
         self.assertIn("warning", self.stderr.getvalue())
 
@@ -1072,8 +1072,8 @@ class Tags(unittest.TestCase):
                 first, second = self.two_commits(
                     "2026-12-01T10:00:00+00:00", "2026-12-02T10:00:00+00:00"
                 )
-                self.repo.tag("app1/2026-12-02.1", second, annotated=annotated)
-                self.repo.tag("app1/2026-12-03.1", first, annotated=annotated)
+                self.repo.tag("app1/2026.12.02.1", second, annotated=annotated)
+                self.repo.tag("app1/2026.12.03.1", first, annotated=annotated)
                 commit, reason = self.newest("app1", second)
                 self.assertIsNone(commit)
                 self.assertIn("rollback", reason)
@@ -1086,8 +1086,8 @@ class Tags(unittest.TestCase):
         main = self.repo.commit({"f.txt": "2\n"}, "2026-12-03T10:00:00+00:00")
         self.repo.git("merge", "-q", "--no-ff", "-m", "m", "side", when="2026-12-04T10:00:00+00:00")
         tip = self.repo.git("rev-parse", "HEAD")
-        self.repo.tag("app1/2026-12-02.1", side)
-        self.repo.tag("app1/2026-12-03.1", main)
+        self.repo.tag("app1/2026.12.02.1", side)
+        self.repo.tag("app1/2026.12.03.1", main)
         self.assertNotEqual(base, tip)
         commit, reason = self.newest("app1", tip)
         self.assertIsNone(commit)
@@ -1095,10 +1095,56 @@ class Tags(unittest.TestCase):
 
     def test_another_hosts_tags_and_a_shared_prefix_are_not_this_hosts(self) -> None:
         first, second = self.two_commits("2026-12-01T10:00:00+00:00", "2026-12-02T10:00:00+00:00")
-        self.repo.tag("app1x/2026-12-02.1", second)
-        self.repo.tag("app/2026-12-02.1", second)
-        self.repo.tag("app1/2026-12-01.1", first)
+        self.repo.tag("app1x/2026.12.02.1", second)
+        self.repo.tag("app/2026.12.02.1", second)
+        self.repo.tag("app1/2026.12.01.1", first)
         self.assertEqual(self.newest("app1", second), (first, ""))
+
+    def test_a_name_that_is_not_the_whole_form_is_never_read_as_a_tag(self) -> None:
+        first, second = self.two_commits("2026-12-01T10:00:00+00:00", "2026-12-02T10:00:00+00:00")
+        self.repo.tag("app1/2026.12.01.1", first)
+        forged = (
+            "app1/x/y",
+            "app1/2026.12.03.1/extra",
+            "app1/2026.12.03.1-rc1",
+            "app1/2026.12.03",
+            "app1/2026-12-03.1",
+            "app1/latest",
+            "app1/2026.13.45.1",
+            "app1/2026.02.30.1",
+            "app1/2026.12.03.01",
+            "app1/2026.12.03.0",
+        )
+        for name in forged:
+            self.repo.tag(name, second)
+        self.assertEqual(self.newest("app1", second), (first, ""))
+        for name in forged:
+            self.assertIn(f"ignoring tag {name}", self.stderr.getvalue())
+
+    def test_the_reader_checks_the_day_and_the_number_as_the_cutter_does(self) -> None:
+        names = ("a/2026.13.45.1", "a/2026.12.03.01", "a/2026.12.03.0", "a/2026.12.03.10")
+        self.assertEqual([rs.host_tag_parts(n) is not None for n in names], [False] * 3 + [True])
+
+    def test_a_host_that_is_a_prefix_of_another_reads_none_of_its_tags(self) -> None:
+        _, second = self.two_commits("2026-12-01T10:00:00+00:00", "2026-12-02T10:00:00+00:00")
+        self.repo.tag("app1/2026.12.02.1", second)
+        self.assertEqual(self.newest("app", second), (None, "no tag app/*"))
+        self.assertEqual(self.newest("app1", second), (second, ""))
+
+    def test_only_the_whole_form_matches(self) -> None:
+        for name in ("edge1/2026.12.08.1", "demo1/2026.01.31.12", "a/0000.00.00.0"):
+            self.assertIsNotNone(rs.HOST_TAG.fullmatch(name), name)
+        for name in (
+            "edge1/x/y",
+            "edge1/2026.12.08.1\n",
+            "edge1/2026.12.08.1/x",
+            "edge1/２０２６.12.08.1",
+            "Edge1/2026.12.08.1",
+            "edge1/2026.12.08.",
+            "/2026.12.08.1",
+            "edge-1/2026.12.08.1",
+        ):
+            self.assertIsNone(rs.HOST_TAG.fullmatch(name), name)
 
     def test_since_tags_reads_each_host_from_its_own_tag(self) -> None:
         first = self.repo.commit(host_tree(), "2026-12-01T10:00:00+00:00")
@@ -1106,9 +1152,9 @@ class Tags(unittest.TestCase):
             {"ansible/roles/own_app1/tasks/main.yml": TASK + "# edit\n"},
             "2026-12-02T10:00:00+00:00",
         )
-        self.repo.tag("app1/2026-12-01.1", first)
-        self.repo.tag("db1/2026-12-01.1", first)
-        self.repo.tag("db1/2026-12-02.1", second)
+        self.repo.tag("app1/2026.12.01.1", first)
+        self.repo.tag("db1/2026.12.01.1", first)
+        self.repo.tag("db1/2026.12.02.1", second)
         rows = {row.host: row for row in rs.since_tag_rows(self.repo.root, second)}
         self.assertTrue(rows["app1"].affected)
         self.assertEqual(rows["app1"].paths, ("ansible/roles/own_app1/tasks/main.yml",))

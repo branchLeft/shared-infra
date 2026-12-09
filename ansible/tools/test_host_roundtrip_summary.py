@@ -14,6 +14,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import host_roundtrip as rt
+import host_roundtrip_probe as probe
 import host_roundtrip_summary as summary
 
 SHA = "dc4ff14d1d5e9ad044b4ee65357904a5de049eda4b33af386d87ebc53aa5f24f"
@@ -177,6 +179,229 @@ class RenderTest(unittest.TestCase):
         text = summary.render({"verdict": f"leak {SHA} {ADDRESS}", "older": OLDER})
         self.assertNotIn(SHA, text)
         self.assertNotIn(ADDRESS, text)
+
+
+WITHHELD = "(value withheld)"
+LAYER = "present, compared by name: 2 container, 1 image, 1 volume, 1 network, 0 compose"
+
+
+def canaries(planted: int = 12, seen: int = 12, **more: object) -> dict[str, object]:
+    return {"required": True, "planted": planted, "seen": seen, "blind": [], "notes": [], **more}
+
+
+def docker_leftover(extra: list[str] | None = None) -> dict[str, object]:
+    return {
+        "host": HOST,
+        "verdict": "leftover",
+        "reason": "",
+        "older": OLDER,
+        "newer": NEWER,
+        "captures_compared": 4,
+        "docker_layer": LAYER,
+        "canaries": canaries(),
+        "differences": [
+            f"left behind: container:web = {WITHHELD}",
+            f"left behind: image:registry.example/app:1 = {WITHHELD}",
+            f"missing after return: volume:data (control has {WITHHELD})",
+            f"differs: network:appnet: returned {WITHHELD} / control {WITHHELD}; "
+            "fields that differ: config, scope",
+            f"left behind: compose:shop = {WITHHELD}",
+            *(extra or []),
+        ],
+    }
+
+
+class DockerRenderTest(unittest.TestCase):
+    def test_each_docker_kind_is_named_in_plain_words_with_no_value(self) -> None:
+        text = summary.render(docker_leftover())
+        for line in (
+            "- Docker container `web`",
+            "- Docker image `registry.example/app:1`",
+            "- Docker volume `data`",
+            "- Docker network `appnet` (differs in: config, scope)",
+            "- Docker compose project `shop`",
+        ):
+            self.assertIn(line, text)
+        self.assertNotIn("withheld", text)
+        self.assertNotIn("CAUTION", text)
+        self.assertIn(f"Docker layer: {LAYER}", text)
+
+    def test_the_docker_layer_state_name_is_known(self) -> None:
+        line = (
+            f"differs: docker:layer: returned {WITHHELD} / control {WITHHELD}; "
+            "fields that differ: value"
+        )
+        text = summary.render(docker_leftover([line]))
+        self.assertIn("- Docker layer `layer` (differs in: value)", text)
+        self.assertNotIn("CAUTION", text)
+
+    def test_a_kind_it_does_not_know_is_listed_and_says_so_in_red(self) -> None:
+        lines = [f"left behind: cgroup:secret-name = {WITHHELD}", "something else entirely"]
+        text = summary.render(docker_leftover(lines))
+        self.assertIn("> [!CAUTION]", text)
+        self.assertIn("2 of 7 entries are of a kind this summary does not know", text)
+        self.assertEqual(text.count(f"- {summary.UNREADABLE}"), 2)
+        self.assertNotIn("secret-name", text)
+        self.assertNotIn("something else", text)
+
+    def test_sabotage_a_summary_that_drops_an_unknown_kind_is_red(self) -> None:
+        def check() -> None:
+            text = summary.render(docker_leftover([f"left behind: cgroup:x = {WITHHELD}"]))
+            if "CAUTION" not in text or summary.UNREADABLE not in text:
+                self.fail("fail-open: an entry of an unknown kind was dropped")
+
+        check()
+        with (
+            mock.patch.object(summary, "named", lambda line: ("differs", "", True)),
+            self.assertRaisesRegex(AssertionError, "fail-open: an entry"),
+        ):
+            check()
+
+    def test_a_docker_name_cannot_carry_a_value_into_the_summary(self) -> None:
+        line = f"left behind: container:web = env=PASSWORD=hunter2 {ADDRESS}"
+        text = summary.render(docker_leftover([line]))
+        self.assertNotIn("hunter2", text)
+        self.assertNotIn(ADDRESS, text)
+
+    def test_field_names_are_only_ever_plain_words(self) -> None:
+        start = f"differs: volume:v: returned {WITHHELD} / control {WITHHELD}"
+        shown = summary.named(f"{start}; fields that differ: config, listing")[1]
+        self.assertEqual(shown, "Docker volume `v` (differs in: config, listing)")
+        # A word that is not a lower-case field name is dropped, so no value rides in on one.
+        odd = summary.named(f"{start}; fields that differ: config, a b, secret_x")[1]
+        self.assertEqual(odd, "Docker volume `v` (differs in: config, secret_x)")
+        self.assertEqual(
+            summary.named(f"{start}; fields that differ: 9, X")[1], "Docker volume `v`"
+        )
+
+    def test_an_unknown_docker_layer_text_is_not_echoed(self) -> None:
+        result = {**docker_leftover(), "docker_layer": f"present at {ADDRESS}"}
+        text = summary.render(result)
+        self.assertIn("Docker layer: not understood", text)
+        self.assertNotIn(ADDRESS, text)
+
+    def test_a_leftover_that_lists_no_name_says_so_in_red(self) -> None:
+        text = summary.render({**docker_leftover(), "differences": []})
+        self.assertIn("> [!CAUTION]", text)
+        self.assertIn("lists no name", text)
+
+
+class ToolFormatTest(unittest.TestCase):
+    """The summary reads what the tool itself writes: built with the tool's own result code."""
+
+    def test_the_tools_own_docker_result_is_read_with_no_value(self) -> None:
+        held = "config=deadbeefcafe image=sha256:feedface"
+        result = rt.Result(
+            "demo",
+            OLDER,
+            NEWER,
+            captures_compared=4,
+            docker_layer=LAYER,
+            differences=[
+                rt.Difference("container:web", held, None),
+                rt.Difference("volume:data", None, held),
+                rt.Difference("network:appnet", held, "config=other image=x"),
+                rt.Difference("file:/etc/x", "file 0644 0:0 1 sha256=a", None),
+            ],
+        )
+        self.assertEqual(result.verdict, "leftover")
+        text = summary.render(json.loads(rt.result_json(result)))
+        for line in (
+            "- Docker container `web`",
+            "- Docker volume `data`",
+            "- Docker network `appnet` (differs in: config, image)",
+            "- path `/etc/x`",
+        ):
+            self.assertIn(line, text)
+        for value in ("deadbeefcafe", "feedface", "sha256"):
+            self.assertNotIn(value, text)
+        self.assertNotIn("CAUTION", text)
+
+    def test_every_kind_the_tool_names_as_docker_is_a_kind_the_summary_knows(self) -> None:
+        for prefix in probe.DOCKER_KINDS:
+            with self.subTest(prefix):
+                self.assertIn(prefix.rstrip(":"), summary.KINDS)
+
+    def test_every_rule_kind_the_tool_accepts_is_a_kind_the_summary_knows(self) -> None:
+        known = {*summary.KINDS, "file"}
+        for prefix in rt.RULE_KINDS:
+            with self.subTest(prefix):
+                self.assertIn(prefix.rstrip(":/"), known)
+
+
+class CanaryRenderTest(unittest.TestCase):
+    def clean_result(self, **more: object) -> dict[str, object]:
+        base: dict[str, object] = {
+            "verdict": "clean",
+            "older": OLDER,
+            "newer": NEWER,
+            "captures_compared": 4,
+            "differences": [],
+            "docker_layer": LAYER,
+            "canaries": canaries(),
+        }
+        return {**base, **more}
+
+    def test_the_canary_counts_are_printed(self) -> None:
+        text = summary.render(self.clean_result())
+        self.assertIn("Canaries planted: 12, seen: 12.", text)
+        self.assertIn("matched the control", text)
+
+    def test_a_clean_with_a_canary_not_seen_is_not_understood(self) -> None:
+        blind = [{"boundary": "a file in a compared tree", "name": "/etc/hostrt-canary-file"}]
+        result = self.clean_result(canaries=canaries(12, 11, blind=blind))
+        self.assertFalse(summary.understood(result))
+        text = summary.render(result)
+        self.assertIn(summary.NOT_UNDERSTOOD, text)
+        self.assertNotIn("matched", text)
+
+    def test_a_clean_that_lists_a_difference_is_not_understood(self) -> None:
+        result = self.clean_result(differences=[f"left behind: container:web = {WITHHELD}"])
+        self.assertFalse(summary.understood(result))
+        self.assertNotIn("matched", summary.render(result))
+
+    def test_a_not_proven_blind_to_a_boundary_names_it_in_plain_words(self) -> None:
+        reason = "blind to a unit: hostrt-canary.service was planted and not named"
+        blind = [{"boundary": "a unit", "name": "hostrt-canary.service"}]
+        result = {
+            **self.clean_result(canaries=canaries(12, 11, blind=blind)),
+            "verdict": "not proven",
+            "reason": reason,
+        }
+        text = summary.render(result)
+        self.assertIn("The comparison was blind to a canary it was shown", text)
+        self.assertIn("- a unit: `hostrt-canary.service`", text)
+        self.assertIn("Canaries planted: 12, seen: 11.", text)
+        self.assertTrue(summary.understood(result))
+
+    def test_a_failed_canary_pass_is_said(self) -> None:
+        result = {
+            **self.clean_result(canaries=canaries(0, 0, failure="planting in x timed out")),
+            "verdict": "not proven",
+            "reason": "the canary pass failed: planting in x timed out",
+        }
+        text = summary.render(result)
+        self.assertIn("The canary pass could not be done", text)
+        self.assertIn("The canary pass failed", text)
+        self.assertNotIn("timed out after", text.split("The first line")[0])
+
+    def test_quiet_and_settle_reasons_are_plain(self) -> None:
+        quiet = "hostrt-1 was not quiet after 60s: timer x.timer is armed"
+        settle = "systemd in hostrt-1 had not settled in 120s"
+        for reason, words in ((quiet, "did not go quiet"), (settle, "had not finished starting")):
+            with self.subTest(reason):
+                result = {"verdict": "not proven", "reason": reason, "older": OLDER}
+                self.assertIn(words, summary.render(result))
+
+    def test_a_result_with_no_canary_object_prints_none(self) -> None:
+        text = summary.render(self.clean_result(canaries=None))
+        self.assertNotIn("Canaries", text)
+
+    def test_the_changed_nothing_case_says_nothing_was_proven_tonight(self) -> None:
+        result = self.clean_result(verdict=summary.CLEAN_NOTHING_CHANGED)
+        text = summary.render(result)
+        self.assertIn("nothing was proven tonight", text)
+        self.assertNotIn("matched", text)
 
 
 class MainTest(unittest.TestCase):

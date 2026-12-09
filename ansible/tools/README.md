@@ -738,11 +738,60 @@ in the estate's private prefix with one fixed address, so a role that binds the 
 writes the same text in both. The snapshot holds the filesystem, not running processes: a service
 that was started but not enabled before the snapshot is stopped in both.
 
+Before every capture, on every side, the container is also brought quiet: each armed timer is
+stopped (and named in the capture as it was), the unit of each timer set by time elapsed
+(`OnActiveSec=`, `OnUnitActiveSec=` and the like) is run once to completion, and the capture waits
+until no unit or nested container is on its way from one state to another (its time starts after
+the units have run). The units run in the order of their timers' names. Which kind a timer is comes
+from systemd's own reading (`TimersCalendar`, `TimersMonotonic`), and a timer that cannot be read is
+`not proven`. Without the run, a timer that fired after the first capture had written its file on
+the container applied three times and not on the control applied once, though the two are equal
+hosts. A timer set by the wall clock only (`OnCalendar=`, such as the package index refresh) is not
+run: its time does not depend on how long the container ran, and its unit would change the
+container. A timer set by both is `not proven` and named, because its unit cannot be run on every
+side without knowing it leaves the container as it was, and leaving it would let its elapsed part
+fire on one side only. A file a newer release's own unit
+writes is still named when the return left that unit behind and the control has none. A unit that
+exits non-zero is captured as failed; one that does not finish in five minutes is `not proven`.
+
 The playbook is the host's real one at each commit. A role the container cannot run is left out of
 a copy of it, by name, and printed as "not proven"; no role is edited and no task is faked. The
-run first diffs the two commits over each skipped role's directory: a skipped role is applied on
-neither side, so a change to it cannot show, and the pair is `not proven: release changes skipped
-role NAME` before any container starts.
+run first reads what reaches each skipped role (`skipped_reach.py`): a skipped role is applied on
+neither side, so a change to it cannot show, and a pair that changes any path in its reach is `not
+proven: release changes skipped role NAME via PATH` before any container starts. The reach, read
+at both commits, is:
+
+- the role's directory;
+- the target of every tracked symlink held in it (a role's `files/stack` leads out of the role),
+  and of every link held in a directory reached that way (links to links);
+- each path its payload files (`files`, `templates`, `defaults`, `vars`, `tasks`, `handlers`,
+  `meta`, `library`) name, including `ansible/patterns/...`, read as written, relative to the file,
+  to the role and to `ansible/`; a line that starts with `#` is not read;
+- the directory of each role it pulls in by bare name (`include_role`, `import_role`, a `meta`
+  `dependencies` entry, with or without a collection prefix), and of each role those pull in, and
+  of each role that pulls it in; a reference that is a template or a file that does not parse
+  stands for every role;
+- the shared module and plugin directories (`ansible/library`, `ansible/filter_plugins` and the
+  other `*_plugins` directories, here and beside the playbooks) and `ansible/ansible.cfg`;
+- its entry in the host playbook with that entry's `vars:`, the order of the roles before and
+  after it, and every play-level key but `roles` (`vars`, `vars_files`, `environment`, `become` and
+  the rest);
+- a changed top-level key of a file the play loads as `vars_files`, when one of the role's files or
+  its entry names it or it starts with the role's own name; a file that cannot be compared key by
+  key counts as reaching.
+
+An applied role that no skipped role pulls in or is pulled in by, and a vars-file key no skipped
+role names, are not refused by it.
+
+What it does not follow, and what guards each: a value a skipped role takes from a variable another
+role sets (the guard is the rule that a role's name is the prefix of every variable it reads, in
+ansible/README.md: a key that starts with the role's name, or that its files name, is followed
+here, and a variable read from another role's prefix is not); a fact another role sets on the host; the reach of a role it pulls in (that role's own
+links and path names are not read: only its directory is); a link, or a path named, inside a
+directory a link leads to (a file in a linked directory that names another path); a path built
+from a template variable or a string join; a `#` line that is content of a file the role renders
+(a comment in a template is skipped though the rendered file may keep it as a line that names a
+path); and files named in a dynamic `vars_files` entry, which is refused outright.
 
 A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
 `excludes` (state-name patterns), `excluded_trees` and `names_only_trees`, each with its reason (an
@@ -751,12 +800,27 @@ container look like the provisioned host (packages first boot installs, accounts
 placeholders for the Docker daemon). Docker writes `/etc/hosts`, `/etc/hostname` and
 `/etc/resolv.conf` per container, so a scenario lists them under `excludes` (micros1 does, because
 no micros1 role manages them); a host whose role does manage one lists the rest and not that one.
+A scenario may also carry `docker_expected: REASON` (the host runs a Docker daemon in the
+container, so a capture that finds none or cannot query it is `not proven`) or `docker_stand_in:
+REASON` (its Docker client is a stand-in with no daemon behind it, so the layer reads `absent`, and
+a daemon, or a sign of one, is `not proven`), never both; see "The Docker layer". `nested_docker: REASON`,
+allowed only together with `docker_expected`, starts the container with what a dockerd of its own
+needs (five capabilities, seccomp, apparmor and system paths unconfined, one sysctl, volumes for
+`/var/lib/docker` and `/var/lib/containerd`, four units that write the machine's kernel settings
+masked) and never `--privileged`; it relaxes no comparison or exclusion, refuses a role that writes
+a kernel setting, and a scenario without it starts exactly as before. With it there is no prepared
+snapshot (a nested daemon's volumes and images are in volumes a snapshot does not carry): each
+container boots the raw image and runs the stand-in play itself. `address: 10.20.1.N` gives
+both containers the host's own address instead of the estate gateway's, for a role that refuses the
+gateway's (app1's deploy policy does). When systemd does not settle,
+the `not proven` line names the container's state and exit code, and the units with a job pending
+or failed.
 
 `result.json` and the text carry: the verdict and the reason, the differences, how many captures
 were compared, the stand-in play, the roles applied, the roles skipped with their reasons, the
 names of the tasks the newer apply changed, how many captured names the newer release changed,
-every tree the capture leaves out or reads in part, every exclusion rule, and what a container
-cannot prove.
+every tree the capture leaves out or reads in part, every exclusion rule, what the Docker layer
+was (`docker layer:` in the text, `docker_layer` in the JSON), and what a container cannot prove.
 
 ### What is captured
 
@@ -779,6 +843,107 @@ printed in every result). No time is recorded.
 - Directories only: `/var/log` (log files are written by time; a role's log directory, with its
   mode and owner, is compared).
 
+#### The Docker layer
+
+The probe also asks the Docker daemon in the container what it holds, and the result compares it
+like any other state. Each object is one name in the state: `container:NAME`, `image:TAG` (or
+`image:ID` for an untagged image), `volume:NAME`, `network:NAME`, `compose:PROJECT`, and one marker,
+`docker:layer`, that is `absent` or `present` and is always there: a capture without it never looked
+at Docker and is `not proven`.
+
+- container: its name, image reference and image id, state, health, restart policy, the compose
+  project and service labels, and one `config` hash of its command, entrypoint, environment, user,
+  working directory, mounts, exposed and published ports, network mode, privilege and capabilities.
+  A volume Docker named itself, in a mount or a bind, counts as `anonymous`, and a network mode
+  `container:X` counts as the name or group key of the container it joins. X is a full id, an exact
+  name, or the first 12 or more hexadecimal digits of one id (never of a name); anything else, a
+  prefix of more than one id, or a container that is not listed is `not proven`.
+- image: each tag, the image id and the repository digests.
+- volume: its name, driver, compose project, a `config` hash of its driver and options, and a
+  fingerprint of everything under it: every path with type, mode, owner and size, and the sha256 of
+  every regular file, streamed. A volume Docker named itself is `volume:anonymous#N`: the daemon's
+  label `com.docker.volume.anonymous` says so, and only a record with no labels (an older daemon)
+  is told by a name of 64 hexadecimal digits, so a compose volume with such a name is a named
+  volume. It is numbered in the order of where it is mounted (the image, destination and name of
+  each container that mounts it, or the group key of a generated name; those nothing mounts last),
+  its options and its files, with a
+  `mounted` hash: equal hosts with other random names pair up, and an extra or a changed one is
+  named.
+- network: its name, driver, scope, internal flag, compose project and a `config` hash of its
+  address ranges, options, flags and what is attached, each container by its name or, for one
+  Docker named itself, its group key (the three defaults are compared like any other).
+- compose project: each project a `com.docker.compose.project` label names on a container, volume
+  or network, with its services and the number of each. A project whose containers went but whose
+  volume or network stayed is still named.
+
+A leftover or a difference makes the result `leftover`, and the result names the object and, for a
+difference, the fields that differ (`state`, `image-id`, `listing`, `config`); it never prints a
+value. `host_roundtrip.py` prints `left behind: container:NAME = (value withheld)`. What is printed
+is names: the key of an object is its name, and a name can carry a reference (`image:TAG`, the
+`image=REF` in the key of a generated-name group) or a project, volume or network name. The values
+(labels, commands, environment, mounts, ports, digests) are hashed or withheld. A `config` hash is
+only compared and is never printed. An object the newer release adds and the return does not remove
+is a leftover: there is no allowance for an additive one, an extra image included.
+
+When it is read:
+
+- Docker is expected when the container has a Docker client, or when the scenario says
+  `docker_expected`. Where it is expected, the daemon must answer every question: a daemon that does
+  not answer within 30 seconds, a command that fails, a listing that does not parse, an inspect that
+  returns fewer records than objects listed, a record without a field every daemon prints (a
+  container's `Image`, `Config.Image`, `State.Status` and restart policy; a network's `Driver`,
+  `Scope` and `Internal`; a volume's `Driver`), or no network at all (every daemon has three) makes
+  the capture `not proven`. It is never read as a host with no Docker.
+- A scenario whose Docker client is a stand-in says so with `docker_stand_in`. Only `micros1`
+  carries it (its prepare play puts a client that does nothing at `/usr/bin/docker` beside a
+  placeholder unit), and a test fails when any other shipped scenario does. Under it the probe
+  refuses (`not proven`) when `docker info` prints a server version or hangs, when `/run/docker.sock`
+  or `/var/run/docker.sock` exists, when a `dockerd`, `containerd` or `containerd-shim` process
+  runs, or when `/var/lib/docker` holds anything. A client that fails or prints nothing is not
+  enough to read `absent`. Otherwise the layer reads `absent`.
+- A container with a health check that is still `starting`, or one that is `restarting`, is waited
+  for up to two minutes, then `not proven` naming it.
+- Where there is no Docker client and the scenario does not expect Docker, or the scenario says
+  its client is a stand-in, the layer is `absent` on both sides, printed as `absent on both sides`,
+  and is not an error. A capture that reads `absent` while holding Docker names, or reads `present`
+  with no network, a scenario that expects Docker and reads `absent`, or one that says there is no
+  daemon and reads `present`, is `not proven`.
+- A container is read as one Docker named itself only when all three hold: its name has the shape
+  Docker gives (two lower-case words joined by `_`), it has no compose project, and no applied role
+  gives a container that name. The harness reads the names the applied roles of both commits give
+  (a literal `--name X` or `container_name: X`, in every file of an applied role, symlinks followed and each directory read once, and of the
+  patterns, and in the scenario's prepare play; not documentation, tests or Molecule). When any
+  role names a container in a way it cannot read (a variable, an argument list, the
+  `docker_container` module, a file over two megabytes), no name is taken as generated and every
+  container is compared by name. A generated one is compared as a group by image reference and a
+  fingerprint of its entrypoint and command, with a count, the states and a `config` hash: two runs
+  of one thing under two generated names are equal, one more of them is a difference.
+- A name used twice (two networks of one name) keeps both, the second as `NAME#2`.
+- A volume holding more than 50,000 entries or 256 MiB of files is `not proven`, never read by size
+  alone. A volume whose driver is not `local` is named and its contents are not read.
+
+Limits, stated because a clean read does not cover them:
+
+- The `config` hashes are new and have met no real daemon: a field a daemon rewrites between two
+  runs would show as `config` on two equal hosts (a red, never a false clean), and the first runs
+  with a daemon say which fields are noisy.
+- Known sources of a red on two equal hosts, left as they are because a clean read of them would
+  hide a change: a compose network whose subnet Docker assigns (it follows the order networks were
+  created in), and an environment value a role templates per run (a timestamp, a generated token).
+  Each reads as `config`, never as clean.
+- What a container does is not compared: its processes, logs and addresses, or the layers of an
+  image. Plugins, the build cache and swarm objects (services, secrets, configs, nodes) are not
+  captured as objects; where the file walk reads `/var/lib/docker` the files show, and where a
+  scenario excludes that tree they do not.
+- The generated-name rule cannot see a name a role builds at run time, so such a role turns the
+  grouping off for the run; it never hides a name a role writes literally.
+- The file walk still reads `/var/lib/docker` as files where the container has a daemon, with the
+  noise that brings; a scenario lists what it excludes there. The layer is read by object, so
+  excluding that tree does not hide an object.
+- A daemon that runs only after the capture, a container that is not yet created, and anything
+  another host's daemon holds are not seen. The layer is the daemon in the container the playbook
+  was applied to.
+
 Per-container throwaways in what remains are removed by `DEFAULT_EXCLUDES` plus the scenario's
 `excludes`. A rule is an exact path or one path segment with a wildcard: `*` stays inside one
 segment (`file:/etc/*-` does not hide `/etc/sudoers.d/x-`) and `**` crosses directories only where
@@ -792,8 +957,9 @@ excluded tree, not by being on the list.
 
 What a container cannot prove, printed with every result: firewall rules as the host's kernel
 holds them (the container only has its own network namespace), kernel settings, mounts and disks,
-the Docker daemon with its images and compose stacks, the content of data in databases and volumes,
-and a package install against a mirror that has changed since.
+what a Docker object does (names, references, states, a `config` hash and a volume's files are
+compared, not behaviour), the content of data in databases, and a package install against a mirror
+that has changed since.
 
 Runs with this version, each a playbook applied in containers on an arm64 Mac (the playbook of
 `micros1`, which has no delivered host), one at a time, with `ansible-core` 2.21 and the pinned
@@ -821,24 +987,94 @@ still show, and so would a boot-time unit one side has run and the other has not
 The runs recorded with the first version of the harness predate the whole-filesystem capture and
 the shared snapshot and are to be run again.
 
+### Canaries: would the comparison have seen a leftover?
+
+A `clean` is worth something only if the comparison could have seen a leftover. So in every real
+run, after the last real capture (the return) and before its container is removed, the tool plants
+one known canary for each boundary the comparison claims to read, captures the container again and
+compares it with the capture before, with the same function and the same exclusion rules as the
+real comparison. Every canary must be named; one that is not makes the result `not proven: blind
+to BOUNDARY: NAME was planted and not named`, and the result and `result.json` say how many were
+planted and how many were seen (`canaries planted: N, seen: M`, and a `canaries` object).
+
+- A file in a compared tree: `/etc/hostrt-canary-file`. A directory: `/opt/hostrt-canary-dir`.
+- A directory named like one the capture prunes (`__pycache__`):
+  `/opt/hostrt-canary-dirname-N/__pycache__`, which must keep its own entry.
+- Beside each exclusion rule, the default ones and the scenario's: in the rule's directory, a name
+  the rule does not match. For an exact rule that is its name plus `.hostrt-canary`; for a wildcard
+  rule, its fixed start cut by one letter, plus `-hostrt-canary`.
+- Beside each excluded tree: a directory named like the tree plus `-hostrt-canary`, with one entry
+  in it, so a walk that drops whatever starts with the tree's name is seen.
+- In each names-only tree: a new file. A names-only tree that is itself one file has its mode
+  flipped, because a name cannot be added to it. In each directories-only tree (`/var/log`): a new
+  directory.
+- A systemd unit (`hostrt-canary.service`) and an armed timer (`hostrt-canary-armed.timer`),
+  started, so the quiet capture stops it and records it.
+- An account and a group, `hostrt-canary`, made with `useradd` and `groupadd`.
+- A package, `hostrt-canary`, built with `dpkg-deb` and installed with `dpkg`; nothing is
+  downloaded.
+- Where a Docker layer is read: an imported one-file image `hostrt-canary:canary` (nothing is
+  pulled); a container made from it, in a compose project; a container with a name Docker would
+  generate (`hostrt_canary`), compared as a group by image and command, or by name when a role
+  names containers in a way the tool does not read; a volume and a network, each
+  `hostrt-canary`. The file in the volume is written in a second pass, and the volume must then
+  read as changed in its `listing` field.
+
+How the real comparison is kept as it is. The canaries are made only after the real comparison's
+last capture of the returned container, which is compared with the control as before; they never
+exist on the control, and the returned container is removed (with the volumes of its Docker
+daemon) as soon as the pass ends, so a canary cannot be in the real comparison and cannot be a
+reported leftover. The pass changes the verdict in one way only, by design: a canary not named, a
+pass that cannot be done (a planting error, a capture error), a canary name already in the capture,
+or a scenario rule that no neighbour can be told from, reads `not proven`. The real differences
+are still computed and printed. The planting runs inside the container
+(`host_roundtrip_plant.py`, standard library only, fed on stdin like the probe), and never
+overwrites what exists. A scenario cannot exclude a canary: a rule that hides one makes that
+boundary blind. A rule of a kind other than `file:` (a unit, a package) has no neighbour that can
+be planted, so a scenario that adds one is `not proven` until the kind is given one.
+
+Where a Docker layer is not read (a host with no daemon, or a stand-in client) no Docker canary is
+planted and the result says so (`canary note:`). A neighbour that falls inside another excluded
+tree is left out and the result says which.
+
+What a canary does not prove: that no leftover hides in a tree whose canary was named (a canary is
+one name in a tree, not every name), and that what a Docker object does is read (only its name,
+reference and fingerprint are).
+
 ### Nightly and on demand: `.github/workflows/host-roundtrip.yml`
 
-The workflow runs the tool on a GitHub-hosted x86-64 runner (`ubuntu-24.04`, the image the other
+The workflow runs the tool on GitHub-hosted x86-64 runners (`ubuntu-24.04`, the image the other
 Ansible workflows hold; see "The CI runner image pin" in `ansible/README.md`) at 01:27 UTC each day
 and on `workflow_dispatch`. It has no `pull_request` or `push` trigger, is not a required check and
-gates nothing. It has a read-only token, no secret and no environment, one job with a 45 minute
-limit, and one concurrency group that never cancels, so two runs never overlap. Dispatch inputs are
-`host` (default `micros1`, the only scenario today), `older` and `newer`; with no commits given the
-pair is the commit before the latest change under `ansible/` -> the tip of the branch the run is on.
+gates nothing. It has a read-only token, no secret and no environment.
 
-The job fails when the tool exits non-zero: a leftover, `not proven`, or a refusal. The tool step
-always writes `result.json` first, and the last step prints the job summary from it with
-`host_roundtrip_summary.py`: the verdict, the pair of commits, and each name left behind as a path,
-a unit, a package or an account, in plain words. It never prints a value, a host name or an address,
-because the repository is public. The full tool output is in the job log.
-A verdict it does not know prints "result not understood", never "matched", and the summary step
-exits non-zero, as it does for a missing or unreadable result file. A pair whose newer release
-changed nothing on the host prints that nothing was proven tonight.
+The nightly run covers every scenario. A first job (`host_roundtrip_matrix.py`, standard library
+only) lists the `NAME.yml` files under `host_roundtrip_scenarios/` when the run starts, never a
+`NAME.prepare.yml`, so a scenario added to the repository is covered the next night with no list to
+keep. The round trip is then a matrix of one leg per scenario, each on its own runner with a 45
+minute limit and its own job summary; `fail-fast` is off, so one leg's leftover does not hide the
+others, and the run is red if any leg is. A dispatch covers the one `host` it names (required, no
+default, and refused if it is not a scenario), with `older` and `newer`; with no commits given the
+pair is the commit before the latest change under `ansible/` -> the tip of the branch the run is on,
+chosen in each leg.
+
+Every run is its own concurrency group (`github.workflow` and the run id), and nothing is
+cancelled. A group shared by runs would let a newer pending run replace an older pending one,
+silently dropping the nightly run (shown as cancelled, not red) when dispatches queue, and a group
+shared by the legs would do the same to a leg. Each leg is a separate hosted runner, so no two
+share a machine; `scripts/test_workflow_concurrency.py` also refuses an expression in a job's group.
+
+The leg fails when the tool exits non-zero: a leftover, `not proven`, or a refusal. The tool step
+always writes `result.json` first, and the last step prints the leg's job summary from it with
+`host_roundtrip_summary.py`: the verdict, the pair of commits, the Docker layer (counts only), the
+canaries planted and seen, and each name left behind as a path, a unit, a package, an account or a
+Docker container, image, volume, network or compose project, in plain words. It never prints a
+value (a Docker object is named, never described), a host name or an address, because the
+repository is public. The full tool output is in the job log. A line of a kind it does not know is
+listed as unreadable under a red alert and never dropped. A verdict it does not know, or a clean
+verdict that lists a difference or a canary not seen, prints "result not understood", never
+"matched", and the summary step exits non-zero, as it does for a missing or unreadable result file.
+A pair whose newer release changed nothing on the host prints that nothing was proven tonight.
 
 `workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
 workflow cannot be run from a branch before it merges.

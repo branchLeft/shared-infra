@@ -2,8 +2,10 @@
 
 The workflow runs a host playbook in containers on a hosted runner, nightly and on demand, and
 gates nothing. Its shape is the control: two triggers and no other, a read-only token, no secret,
-no environment, one job on a hosted runner with a time limit, one run at a time, every action
-pinned by a full commit id, no input interpolated into a script, and a red job for a leftover.
+no environment, hosted runners with a time limit, a group of its own for every run so none is
+replaced, one matrix leg for each scenario file found at run time by a typed script (never a list
+kept here), fail-fast off, every action pinned by a full commit id, no input interpolated into a
+script, and a red leg for a leftover.
 Each loosening has a test that makes it and expects it found.
 """
 
@@ -22,6 +24,11 @@ TOOL = ROOT / "ansible" / "tools" / "host_roundtrip.py"
 SUMMARY = ROOT / "ansible" / "tools" / "host_roundtrip_summary.py"
 
 JOB = "round-trip"
+FIND_JOB = "scenarios"
+GROUP = "${{ github.workflow }}-${{ github.run_id }}"
+MATRIX_HOSTS = "${{ fromJSON(needs.scenarios.outputs.hosts) }}"
+FIND_RUN = "python3 ansible/tools/host_roundtrip_matrix.py"
+SCENARIOS = ROOT / "ansible" / "tools" / "host_roundtrip_scenarios"
 INPUTS = {"host", "older", "newer"}
 # What can mask a tool's exit status in a script: a pipe, a list, a background job, `set +e`.
 MASKING = re.compile(r"\|\||\||;|&|\bset\s+\+e\b|\bexit\s+0\b|\btrue\b")
@@ -33,6 +40,7 @@ PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 CRON = re.compile(r"^(\d{1,2}) (\d{1,2}) \* \* \*$")
 MAX_MINUTES = 60
 HOSTED_PIN = "ubuntu-24.04"
+LEG_MINUTES = 45
 
 
 def text() -> str:
@@ -88,29 +96,35 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
         found.append("the dispatch inputs are not host, older and newer")
     if data.get("permissions") != {"contents": "read"}:
         found.append("the token is not read-only contents")
+    host_input = dispatch["inputs"].get("host") if isinstance(given, dict) else None
+    if not isinstance(host_input, dict) or "default" in host_input:
+        found.append("the dispatch host has a default, which is a host kept by hand")
     jobs = data.get("jobs", {})
-    if list(jobs) != [JOB]:
+    if list(jobs) != [FIND_JOB, JOB]:
         found.append(f"jobs are {list(jobs)}")
         return found
     job = jobs[JOB]
-    if job.get("concurrency") != {
-        "group": "host-roundtrip",
-        "cancel-in-progress": False,
-    }:
-        found.append("the concurrency is not one group that never cancels")
-    if "concurrency" in data:
-        found.append("a top-level group would be shared across runs")
-    if "permissions" in job:
-        found.append("the job sets its own permissions")
-    if "environment" in job or "environment" in data:
-        found.append("it holds an environment")
-    if job.get("runs-on") != HOSTED_PIN:
+    if data.get("concurrency") != {"group": GROUP, "cancel-in-progress": False}:
+        found.append("the concurrency is not one group for each run that never cancels")
+    if any("concurrency" in jobs[name] for name in jobs):
         found.append(
-            f"it does not run on the hosted {HOSTED_PIN}: {job.get('runs-on')!r}"
+            "a job group would be shared by the legs or by runs of the workflow"
         )
-    minutes = job.get("timeout-minutes")
-    if not isinstance(minutes, int) or not 0 < minutes <= MAX_MINUTES:
-        found.append("no timeout of at most an hour")
+    found += matrix_problems(jobs[FIND_JOB], job, source)
+    for name, each in jobs.items():
+        if "permissions" in each:
+            found.append(f"the job {name} sets its own permissions")
+        if "environment" in each or "environment" in data:
+            found.append("it holds an environment")
+        if each.get("runs-on") != HOSTED_PIN:
+            found.append(
+                f"it does not run on the hosted {HOSTED_PIN}: {each.get('runs-on')!r}"
+            )
+        minutes = each.get("timeout-minutes")
+        if not isinstance(minutes, int) or not 0 < minutes <= MAX_MINUTES:
+            found.append(f"no timeout of at most an hour on {name}")
+    if job.get("timeout-minutes") != LEG_MINUTES:
+        found.append(f"a leg is not bounded to {LEG_MINUTES} minutes")
     if "continue-on-error" in source or "if: failure()" in source:
         found.append("a failure could be hidden from the job")
     for pattern, why in (
@@ -123,7 +137,8 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
         if re.search(pattern, source):
             found.append(why)
     steps = job.get("steps", [])
-    for step in steps:
+    every_step = [*jobs[FIND_JOB].get("steps", []), *steps]
+    for step in every_step:
         uses = step.get("uses")
         if uses is not None and PIN.match(str(uses)) is None:
             found.append(f"{uses} is not pinned by a full commit id")
@@ -133,7 +148,7 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
             )
     runs = [str(step.get("run", "")) for step in steps]
     found += exit_problems(job, data, steps)
-    found += script_problems(steps)
+    found += script_problems(every_step)
     if not any("host_roundtrip.py" in run and "--out" in run for run in runs):
         found.append("it does not run the round-trip tool with --out")
     summary = [
@@ -145,6 +160,35 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
         found.append("the summary step is not one step that always runs")
     if "GITHUB_STEP_SUMMARY" not in "".join(runs):
         found.append("nothing writes the job summary")
+    return found
+
+
+def matrix_problems(find: dict, leg: dict, source: str) -> list[str]:
+    """The legs are every scenario file found at run time, by the script, never a list kept here."""
+    found: list[str] = []
+    if leg.get("needs") != FIND_JOB:
+        found.append("the legs do not wait for the job that finds the scenarios")
+    if leg.get("strategy") != {"fail-fast": False, "matrix": {"host": MATRIX_HOSTS}}:
+        found.append(
+            "the legs are not one matrix over the found scenarios, with fail-fast off"
+        )
+    if find.get("outputs") != {"hosts": "${{ steps.find.outputs.hosts }}"}:
+        found.append("the found scenarios are not the output of the find step")
+    finders = [step for step in find.get("steps", []) if step.get("id") == "find"]
+    if len(finders) != 1 or str(finders[0].get("run", "")).strip() != FIND_RUN:
+        found.append("the scenarios are not found by the typed script alone")
+    elif finders[0].get("env") != {
+        "EVENT_NAME": "${{ github.event_name }}",
+        "HOST": "${{ inputs.host }}",
+    }:
+        found.append(
+            "the find step is not given the event and the host input, and nothing else"
+        )
+    for scenario in sorted(SCENARIOS.glob("*.yml")):
+        if re.search(rf"\b{re.escape(scenario.stem.split('.')[0])}\b", source):
+            found.append(f"the scenario {scenario.stem} is named in the workflow")
+    if "HOST: ${{ matrix.host }}" not in source:
+        found.append("the tool is not run for the leg's host")
     return found
 
 
@@ -176,7 +220,7 @@ def script_problems(steps: list[dict]) -> list[str]:
     found: list[str] = []
     for step in steps:
         if str(step.get("uses", "")).startswith("actions/checkout@") and (
-            step.get("with", {}).get("persist-credentials") is not False
+            (step.get("with") or {}).get("persist-credentials") is not False
         ):
             found.append("checkout keeps its credentials in the clone")
     pair = [step for step in steps if step.get("id") == "pair"]
@@ -297,6 +341,44 @@ class WorkflowShapeTest(unittest.TestCase):
             "a git commit": (
                 '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n',
                 '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n          git commit -am y\n',
+            ),
+            "a shared group on the legs": (
+                "    timeout-minutes: 45\n",
+                (
+                    "    timeout-minutes: 45\n    concurrency:\n      group: host-roundtrip\n"
+                    "      cancel-in-progress: false\n"
+                ),
+            ),
+            "a shared top-level group": (
+                "group: ${{ github.workflow }}-${{ github.run_id }}",
+                "group: host-roundtrip",
+            ),
+            "fail-fast on": ("fail-fast: false", "fail-fast: true"),
+            "a host list kept by hand": (
+                "host: ${{ fromJSON(needs.scenarios.outputs.hosts) }}",
+                "host: [micros1]",
+            ),
+            "legs that do not wait for the finder": ("    needs: scenarios\n", ""),
+            "scenarios found by anything but the script": (
+                FIND_RUN,
+                'echo \'hosts=["micros1"]\' >> "$GITHUB_OUTPUT"',
+            ),
+            "a default host on dispatch": (
+                "        required: true\n        type: string\n",
+                "        required: false\n        default: micros1\n        type: string\n",
+            ),
+            "a leg that runs one fixed host": (
+                "HOST: ${{ matrix.host }}",
+                "HOST: other",
+            ),
+            "a self-hosted runner on a leg": (
+                "runs-on: ubuntu-24.04\n    # The first playbook",
+                "runs-on: self-hosted\n    # The first playbook",
+            ),
+            "a leg over its bound": ("timeout-minutes: 45", "timeout-minutes: 50"),
+            "a scenario named in a comment": (
+                "# The nightly run covers every scenario",
+                "# The nightly run covers app1 and every scenario",
             ),
             "a write through gh": (
                 '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n',

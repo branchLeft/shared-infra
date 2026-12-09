@@ -2,8 +2,9 @@
 """Print the job summary of a round trip, in plain words, from its result.json.
 
 The repository is public, so the summary names what was left behind by name only: a path, a unit,
-a package, an account. It never prints a value (a mode, an owner, a size, a digest, a link target),
-a host name or an address. Anything it cannot read it says it could not read, and does not echo.
+a package, an account, a Docker container, image, volume or network. It never prints a value (a
+mode, an owner, a size, a digest, a link target, what a Docker object holds), a host name or an
+address. Anything it cannot read it says it could not read, in a red alert, and does not echo.
 Standard library only. Usage: host_roundtrip_summary.py RESULT_JSON
 """
 
@@ -19,15 +20,25 @@ from typing import Final
 MAX_NAMES: Final = 50
 MAX_NAME_LENGTH: Final = 200
 MAX_REASON_LENGTH: Final = 200
+MAX_FIELDS: Final = 8
 LEFT_BEHIND: Final = re.compile(r"^left behind: (?P<name>.+?) = ", re.DOTALL)
 MISSING: Final = re.compile(r"^missing after return: (?P<name>.+?) \(control has ", re.DOTALL)
 DIFFERS: Final = re.compile(r"^differs: (?P<name>.+?): returned ", re.DOTALL)
+# The field names the tool appends to a Docker difference: names of fields, never their values.
+FIELDS: Final = re.compile(r"; fields that differ: (?P<fields>[a-z_, ]+)$")
+FIELD: Final = re.compile(r"[a-z][a-z_]{0,29}\Z")
 KINDS: Final = {
     "file": "path",
     "unit": "systemd unit",
     "package": "package",
     "user": "account",
     "group": "group",
+    "container": "Docker container",
+    "image": "Docker image",
+    "volume": "Docker volume",
+    "network": "Docker network",
+    "compose": "Docker compose project",
+    "docker": "Docker layer",
 }
 WORDS: Final = {
     "left behind": "Left behind by the newer release, and not removed by the return",
@@ -42,6 +53,15 @@ LEFTOVER: Final = "leftover"
 NOT_PROVEN: Final = "not proven"
 VERDICTS: Final = (CLEAN, CLEAN_NOTHING_CHANGED, LEFTOVER, NOT_PROVEN)
 NOT_UNDERSTOOD: Final = "result not understood"
+# What the tool says of the Docker layer: counts and a fixed phrase, no name and no value.
+LAYER: Final = re.compile(
+    r"present, compared by name: (\d+ (container|image|volume|network|compose)(, )?)+"
+    r"|absent on both sides \(no Docker daemon in the container\)"
+    r"|present on one side only"
+    r"|not read"
+)
+BLIND: Final = re.compile(r"^blind to (?P<boundary>.+?): (?P<name>.+?) was planted and not named")
+HEADING: Final = "## Round trip of a host playbook, in containers"
 
 
 def clean(text: str, limit: int) -> str:
@@ -50,8 +70,17 @@ def clean(text: str, limit: int) -> str:
     return one_line if len(one_line) <= limit else one_line[: limit - 3] + "..."
 
 
-def named(line: str) -> tuple[str, str]:
-    """Return (how it differs, the name) for one difference line, or (how, UNREADABLE)."""
+def fields_of(line: str) -> str:
+    """Return ` (differs in: a, b)` for the field names the tool appended, or an empty string."""
+    found = FIELDS.search(line)
+    if found is None:
+        return ""
+    names = [word for word in found.group("fields").split(", ") if FIELD.fullmatch(word)]
+    return f" (differs in: {', '.join(names[:MAX_FIELDS])})" if names else ""
+
+
+def named(line: str) -> tuple[str, str, bool]:
+    """Return (how it differs, the name, whether it could be read) for one difference line."""
     for how, pattern in (
         ("left behind", LEFT_BEHIND),
         ("missing after return", MISSING),
@@ -59,16 +88,19 @@ def named(line: str) -> tuple[str, str]:
     ):
         found = pattern.match(line)
         if found:
-            return how, describe(found.group("name"))
-    return "differs", UNREADABLE
+            what = describe(found.group("name"))
+            if what is None:
+                return how, UNREADABLE, False
+            return how, what + (fields_of(line) if how == "differs" else ""), True
+    return "differs", UNREADABLE, False
 
 
-def describe(name: str) -> str:
-    """Return `kind NAME` for a state name such as `file:/etc/x` or `unit:x.service`."""
+def describe(name: str) -> str | None:
+    """Return `kind NAME` for a state name such as `file:/etc/x`, or None for a kind not known."""
     kind, _, rest = name.partition(":")
     label = KINDS.get(kind)
     if label is None or not rest:
-        return UNREADABLE
+        return None
     return f"{label} `{clean(rest, MAX_NAME_LENGTH)}`"
 
 
@@ -77,13 +109,37 @@ def strings(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
+def count(value: object) -> int | None:
+    """Return a JSON number that is a whole number, or None for anything else."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def red(*sentences: str) -> list[str]:
+    """A red alert (GitHub renders a CAUTION block red) saying what the summary could not read."""
+    return ["> [!CAUTION]", *(f"> {sentence}" for sentence in sentences), ""]
+
+
 def difference_lines(result: Mapping[str, object]) -> list[str]:
-    """The leftover section, grouped by how each name differs, never longer than MAX_NAMES."""
+    """The leftover section, grouped by how each name differs, never longer than MAX_NAMES.
+
+    An entry of a kind this summary does not know is never dropped: it is listed as unreadable
+    and the section opens with a red alert counting them.
+    """
     groups: dict[str, list[str]] = {how: [] for how in WORDS}
-    for line in strings(result.get("differences")):
-        how, what = named(line)
+    unread = 0
+    entries = strings(result.get("differences"))
+    for line in entries:
+        how, what, readable = named(line)
         groups[how].append(what)
+        unread += 0 if readable else 1
     lines: list[str] = []
+    if not entries:
+        lines += red("The verdict is leftover but the result lists no name. The job log has it.")
+    if unread:
+        lines += red(
+            f"{unread} of {len(entries)} entries are of a kind this summary does not know,"
+            " so it cannot say what they are. The job log has each of them."
+        )
     shown = 0
     for how, items in groups.items():
         if not items:
@@ -102,9 +158,96 @@ def difference_lines(result: Mapping[str, object]) -> list[str]:
     return lines
 
 
+def canary_object(result: Mapping[str, object]) -> Mapping[str, object] | None:
+    """Return the `canaries` object of the result when the run planted canaries, else None."""
+    canaries = result.get("canaries")
+    if isinstance(canaries, dict) and canaries.get("required") is True:
+        return canaries
+    return None
+
+
+def canary_trouble(result: Mapping[str, object]) -> bool:
+    """Return True when the comparison was shown blind: a canary not seen, or a pass that failed."""
+    canaries = canary_object(result)
+    if canaries is None:
+        return False
+    planted, seen = count(canaries.get("planted")), count(canaries.get("seen"))
+    return bool(
+        canaries.get("blind") or canaries.get("failure") or planted is None or planted != seen
+    )
+
+
+def canary_lines(result: Mapping[str, object]) -> list[str]:
+    """What the canaries showed: how many were planted and seen, and which boundaries were blind."""
+    canaries = canary_object(result)
+    if canaries is None:
+        return []
+    planted, seen = count(canaries.get("planted")), count(canaries.get("seen"))
+    lines = [
+        "Canaries are known leftovers planted after the return, to show a comparison can see one.",
+        f"Canaries planted: {planted if planted is not None else 'unknown'}, "
+        f"seen: {seen if seen is not None else 'unknown'}.",
+    ]
+    blind = canaries.get("blind")
+    if isinstance(blind, list) and blind:
+        lines.append("The comparison was blind to these, so a clean there would mean nothing:")
+        for entry in blind[:MAX_NAMES]:
+            if isinstance(entry, dict):
+                boundary, name = (
+                    clean(str(entry.get("boundary")), 80),
+                    clean(str(entry.get("name")), 80),
+                )
+                lines.append(f"- {boundary}: `{name}`")
+    if canaries.get("failure"):
+        lines.append("The canary pass failed, so the comparison was not shown able to see one.")
+    notes = strings(canaries.get("notes"))
+    if notes:
+        lines.append(f"The tool made {len(notes)} canary note(s); the job log has them.")
+    return [*lines, ""]
+
+
+def layer_line(result: Mapping[str, object]) -> str:
+    """The Docker layer in the tool's own fixed words, or a statement that it was not read."""
+    layer = result.get("docker_layer", "not read")
+    if isinstance(layer, str) and LAYER.fullmatch(layer):
+        return f"Docker layer: {layer}"
+    return "Docker layer: not understood (the job log has it)"
+
+
+def explain(reason: str) -> str | None:
+    """Say in plain words what a not-proven reason means, or None for one that is not known."""
+    blind = BLIND.match(reason)
+    if blind:
+        return (
+            "The comparison was blind to a canary it was shown "
+            f"(`{clean(blind.group('boundary'), 80)}`: `{clean(blind.group('name'), 80)}`), "
+            "so a clean answer would have meant nothing."
+        )
+    if "was not quiet" in reason:
+        return "A container did not go quiet before it was captured, so it was not read as it was."
+    if "had not settled" in reason:
+        return "systemd in a container had not finished starting, so nothing was captured."
+    if "canary" in reason or "planting" in reason:
+        return (
+            "The canary pass could not be done, so the comparison was not shown able to see "
+            "a leftover."
+        )
+    if "skipped role" in reason:
+        return "The newer release changes a role the container cannot run."
+    return None
+
+
 def understood(result: Mapping[str, object]) -> bool:
-    """Return True when the result carries one of the four verdicts the tool prints."""
-    return result.get("verdict") in VERDICTS
+    """Return True when the verdict is one the tool prints and the result agrees with it.
+
+    A clean verdict that lists a difference, or that has a canary not seen, contradicts itself.
+    """
+    verdict = result.get("verdict")
+    if verdict not in VERDICTS:
+        return False
+    if verdict in (CLEAN, CLEAN_NOTHING_CHANGED):
+        return not strings(result.get("differences")) and not canary_trouble(result)
+    return True
 
 
 def verdict_lines(verdict: str, result: Mapping[str, object]) -> list[str]:
@@ -118,8 +261,10 @@ def verdict_lines(verdict: str, result: Mapping[str, object]) -> list[str]:
     if verdict == NOT_PROVEN:
         reason = str(result.get("reason") or "no reason was recorded")
         first = reason.splitlines()[0] if reason.splitlines() else reason
+        plain = explain(first)
         return [
-            "Nothing was proven. The first line of the reason:",
+            "Nothing was proven." + (f" {plain}" if plain else ""),
+            "The first line of the reason:",
             "",
             f"> {clean(first, MAX_REASON_LENGTH)}",
             "",
@@ -137,15 +282,17 @@ def verdict_lines(verdict: str, result: Mapping[str, object]) -> list[str]:
 
 def render(result: Mapping[str, object]) -> str:
     """The summary, as Markdown, for a result read from result.json."""
-    lines = ["## Round trip of a host playbook, in containers", ""]
+    lines = [HEADING, ""]
     verdict = result.get("verdict")
-    if not isinstance(verdict, str) or verdict not in VERDICTS:
+    if not isinstance(verdict, str) or not understood(result):
         lines += [
             f"Result: **{NOT_UNDERSTOOD}**",
             "",
-            "The result file has a verdict this summary does not know, so it says nothing about",
-            "the host playbook. The job log has the tool's own output.",
-            "",
+            *red(
+                "The result file has a verdict this summary does not know, or one that its own",
+                "lists contradict, so it says nothing about the host playbook.",
+                "The job log has the tool's own output.",
+            ),
         ]
         return "\n".join(lines) + "\n"
     older, newer = result.get("older"), result.get("newer")
@@ -153,8 +300,10 @@ def render(result: Mapping[str, object]) -> str:
     lines.append(f"Result: **{verdict}**")
     lines.append(f"Commits: older -> newer -> older again: `{clean(pair, 60)}`")
     lines.append(f"Complete captures compared: {result.get('captures_compared', 0)} of 4")
+    lines.append(layer_line(result))
     lines.append("")
     lines += verdict_lines(verdict, result)
+    lines += canary_lines(result)
     roles = result.get("roles_skipped")
     skipped = [clean(name, 80) for name in roles] if isinstance(roles, dict) else []
     if skipped:
@@ -171,7 +320,7 @@ def render(result: Mapping[str, object]) -> str:
 def missing(why: str) -> str:
     """The summary when there is no result to read: the run stopped before it wrote one."""
     return (
-        "## Round trip of a host playbook, in containers\n\n"
+        f"{HEADING}\n\n"
         f"Result: **no result** ({why}).\n\n"
         "The tool refused or stopped before it wrote its result. The job log says why.\n"
     )
