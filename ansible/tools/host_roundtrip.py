@@ -710,13 +710,21 @@ def container_names(directories: Sequence[Path], files: Sequence[Path] = ()) -> 
     """Read the container names the given role and pattern directories and files give.
 
     Every text file under a directory is read (not documentation, tests or Molecule scenarios, and
-    not a file over two megabytes, which counts as a way of naming that is not read).
+    not a file over two megabytes, which counts as a way of naming that is not read). Symlinks are
+    followed, and a directory already read under its real path is not read again, so a link that
+    points at a parent ends the walk instead of repeating it.
     """
     named: set[str] = set()
     dynamic = False
     paths = list(files)
+    visited: set[str] = set()
     for directory in directories:
         for current, dirs, found in os.walk(directory, followlinks=True):
+            real = os.path.realpath(current)
+            if real in visited:
+                dirs[:] = []
+                continue
+            visited.add(real)
             dirs[:] = [d for d in dirs if d not in NAME_SCAN_SKIP]
             paths += [Path(current) / name for name in found if not name.endswith(".md")]
     for path in paths:

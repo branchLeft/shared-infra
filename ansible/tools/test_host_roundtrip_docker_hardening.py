@@ -162,7 +162,7 @@ class ConfigTest(unittest.TestCase):
 
     def red(self, check: Callable[[], None], mechanism: str, regex: str) -> None:
         with (
-            mock.patch.object(probe, mechanism, lambda record: "same"),
+            mock.patch.object(probe, mechanism, lambda record, *rest: "same"),
             self.assertRaisesRegex(FailOpenError, regex),
         ):
             check()
