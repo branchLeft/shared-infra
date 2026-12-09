@@ -821,6 +821,86 @@ were compared, the stand-in play, the roles applied, the roles skipped with thei
 names of the tasks the newer apply changed, how many captured names the newer release changed,
 every tree the capture leaves out or reads in part, every exclusion rule, what the Docker layer
 was (`docker layer:` in the text, `docker_layer` in the JSON), and what a container cannot prove.
+Schema 2 of `result.json` (`"schema": 2`) only adds keys, each described in the next section; no
+key of schema 1 changed its name or its meaning, so a reader of the earlier file reads this one.
+
+### The runner guard: room, the pull, and whose fault a failure is
+
+`host_roundtrip_guard.py` (standard library only) holds what keeps a hosted runner's trouble from
+reading as a verdict. It changes no comparison, no verdict and no exit code; it only says more about
+a result that is `not proven` already, and never excuses a `leftover`, a clean result or a result
+whose captures were all compared.
+
+- **Samples.** The runner's free disk (the lowest of the work directory and Docker's own data
+  directory where this machine has one) and available memory, in MiB, are printed
+  (`runner before older: disk free N MiB, memory available N MiB`) and written under `resources`
+  at the start, before and after each apply (the stand-in play too), after a failed one and at the
+  end. They are numbers about the runner, never anything read from a container.
+- **The floor.** Before the pull and before each apply the disk must hold `DEFAULT_FLOOR_MIB` (3072
+  MiB) free, else the run stops as `not proven: disk: N MiB is free before X, below the floor of
+F MiB; the step was not begun`, before an apply can fail for want of space. `--min-free-mib` can
+  raise the floor and never lower it (a lower value is refused, exit 2). A disk that cannot be read
+  is a plain `not proven`, never an excuse. The canary pass is not held to the floor, so the real
+  verdict and its ordering before the pass are unchanged.
+- **The pull.** Before a container is made the pinned image is pulled once, by its digest
+  (`docker pull`, no retry), and the seconds, the image's size on disk and whether it was already
+  there are printed (`image pull: 14s, 412 MiB (fetched)`) and written under `image_pull`. A nested
+  pull inside a container is not measured. There is no retry: a pull that fails is classed below and
+  the workflow retries the whole job once.
+- **The class.** `failure_class` is `none` (clean), `leftover`, `not proven` or `infrastructure`,
+  with `infrastructure` naming one of the kinds below. `infrastructure` is given only to a
+  `not proven` result that stopped before the comparison was complete, by the table below, and
+  where there is any doubt the class is `not proven`. A job that retries on `infrastructure` retries
+  a failed night, never one with a difference in it. `schema`, `harness_hash` and `scenario_hash`
+  (sha256 of the harness files, the callback included, and of the host's scenario and stand-in
+  play) say which tool and which scenario made the result, so a count of nights can restart when
+  either changes. `return_changed_tasks` lists the tasks the return's own apply changed.
+
+What reads as the runner's, and why the playbook under test cannot cause it:
+
+- The tool's own Docker commands, before any container exists: the pull and the network create. The
+  daemon cannot be reached (`docker daemon`, both); no space left on device (`disk`, pull only);
+  a registry rate limit, a 502, 503 or 504, a reset, a timeout, no such host or an EOF
+  (`image pull`, pull only).
+- `get_url`, rule `get_url answered try-later`: the status code is 429, 502, 503 or 504.
+  Kind: `download refused by the server`.
+- `apt` and `apt_repository`, rule `apt mirror not serving`: 502, 503 or 504 from the mirror, or its
+  "sync in progress" notice. Kind: `package mirror`.
+- The `community.docker` image, container and compose modules, rule
+  `docker module told to wait by the registry`: `toomanyrequests`, "pull rate limit", 429, or an
+  HTTP 502, 503 or 504 status, in the message or stderr. Kind: `registry reply`.
+- `command` and `shell`, rule `role's own docker pull told to wait by the registry`: the same
+  words, read from stderr only. Kind: `registry reply`.
+
+The pull and the network create are read before any playbook has run, from the image the tool's own
+checkout pins, so nothing the pair does can make them. For a task of a playbook, each row needs the
+module named (read from the task by `roundtrip_failures.py`, a notification callback loaded from the
+tool's own checkout through `ANSIBLE_CALLBACK_PLUGINS`; a `callback_plugins` directory beside the
+tree's playbook can still shadow it, which is no boundary, since the tree's code runs on the runner
+anyway, but it leaves no record, and no record reads as the playbook's) and the text in the named
+field, because a server's reply to a request that reached
+it cannot be caused by what the role wrote locally. Left out on purpose, and so the playbook's:
+`uri`, `wait_for`, `fail`, `assert` and `debug` (they speak for the role: a service that refuses
+a connection is the role's defect); connection refused, a timeout and a failure of name resolution
+in a task (a role that manages the resolver, a proxy, the apt sources or a route causes each); 404,
+401, 403 and 500; "manifest unknown", "denied", "unauthorized" and "not found" from a pull (a wrong
+name, tag or login is the role's mistake); and no space left on device in an apply (the role's own
+writes land on the same disk, so a full disk is only the runner's when the floor says so before
+the step, and the samples after a failed step show which). A task with `no_log` leaves no text to
+read, so it is the playbook's.
+
+A failed apply is read as the runner's only if all of these hold: the run's recap was read, no host
+was unreachable and no failure was rescued (a rescued failure's record could hide that the fatal
+one left none), there is exactly one record for each failed task, and every one satisfies a row; a
+loop needs every failed item to. One task the table does not know makes the whole apply the
+playbook's. The failure file lives in the run's work directory with the logs of the run, is never
+copied to `--out` and is deleted with the directory.
+
+A role that runs `docker pull` itself and fails is therefore read by its stderr: the registry's
+rate-limit or gateway reply is the runner's (the registry is speaking, whatever asked it), and every
+other thing a pull can print is the role's. The remaining risk is a role that makes so many pulls
+that it causes the rate limit itself; it would be re-run once and, if it is not clean twice, is a
+red night either way.
 
 ### What is captured
 
