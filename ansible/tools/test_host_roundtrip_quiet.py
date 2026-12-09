@@ -168,8 +168,9 @@ class SimHost(FakeEngine):
             return 0, "".join(
                 f"{u} loaded {v.active} {v.sub} description\n" for u, v in self.table.items()
             )
-        if command[:2] == ("systemctl", "cat"):
-            return 0, f"# /etc/systemd/system/{command[2]}\n[Timer]\nOnUnitActiveSec=5min\n"
+        if command[:2] == ("systemctl", "show") and "--property=TimersCalendar" in command:
+            # What systemd parsed of a timer: set by time elapsed, not by the wall clock.
+            return 0, "TimersMonotonic={ OnUnitActiveUSec=5min ; next_elapse=0 }\nTimersCalendar=\n"
         if command[:3] == ("systemctl", "show", "--property=Unit"):
             return 0, command[-1].removesuffix(".timer") + ".service\n"
         if command[:2] == ("systemctl", "start") and command[2].endswith(".service"):
@@ -211,7 +212,7 @@ class SimHost(FakeEngine):
         command = tuple(argv[2:])
         # Reading a timer and its unit, and running the unit by hand, do not move the model's own
         # clock, so the ticks the other plans fire on stay where they were set.
-        by_hand = command[:2] in {("systemctl", "show"), ("systemctl", "cat")} or (
+        by_hand = command[:2] == ("systemctl", "show") or (
             command[:2] == ("systemctl", "start") and command[2].endswith(".service")
         )
         if not by_hand:
