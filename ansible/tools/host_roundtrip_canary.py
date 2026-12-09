@@ -80,12 +80,16 @@ RETAG_IMAGE: Final = f"{MARK}:retag"
 OPTION_NETWORK: Final = f"{MARK}-option"
 INTERNAL_NETWORK: Final = f"{MARK}-internal"
 LABEL_VOLUME: Final = f"{MARK}-label"
+OTHER_LABEL_VOLUME: Final = f"{MARK}-other-label"
 # A network option the daemon takes in a container without the bridge netfilter module: the
 # addresses of a bridge, not what inter-container rules would need.
 OPTION_BEFORE: Final = "com.docker.network.driver.mtu=1400"
 OPTION_AFTER: Final = "com.docker.network.driver.mtu=1300"
 LABEL_BEFORE: Final = f"{scope.COMPOSE_PROJECT}={MARK}-before"
 LABEL_AFTER: Final = f"{scope.COMPOSE_PROJECT}={MARK}-after"
+# A label that is not the compose project's: what a role that labels a volume of its own would set.
+OTHER_LABEL_BEFORE: Final = f"{MARK}.owner={MARK}-before"
+OTHER_LABEL_AFTER: Final = f"{MARK}.owner={MARK}-after"
 ENV_BEFORE: Final = "HOSTRT_CANARY=before"
 ENV_AFTER: Final = "HOSTRT_CANARY=after"
 COMMAND_BEFORE: Final = (plant.DOCKER_COMMAND, "before")
@@ -372,7 +376,8 @@ def with_supports(rows: Sequence[tuple[Canary, Canary | None]]) -> list[Canary]:
 def changes_in_docker() -> tuple[list[Operation], list[Operation], list[Canary]]:
     """Plan the Docker objects to be changed, the changes, and what each must read as: a
     container's configuration (its environment, its command), the id of an image under the same
-    tag, a network's options and its internal flag, and a volume's label. An object of Docker
+    tag, a network's options and its internal flag, and a volume's label (the compose project's and
+    another). An object of Docker
     cannot be edited, so each change makes it again under the same name."""
     base = {"image": IMAGE_TAG, "labels": []}
     planted = [
@@ -382,6 +387,7 @@ def changes_in_docker() -> tuple[list[Operation], list[Operation], list[Canary]]
         operation("docker_network", name=OPTION_NETWORK, options=[OPTION_BEFORE]),
         operation("docker_network", name=INTERNAL_NETWORK),
         operation("docker_volume", name=LABEL_VOLUME, labels=[LABEL_BEFORE]),
+        operation("docker_volume", name=OTHER_LABEL_VOLUME, labels=[OTHER_LABEL_BEFORE]),
     ]
     changes = [
         operation("docker_image", tag=RETAG_IMAGE, content=IMAGE_AFTER),
@@ -396,6 +402,9 @@ def changes_in_docker() -> tuple[list[Operation], list[Operation], list[Canary]]
         operation("docker_network", name=OPTION_NETWORK, options=[OPTION_AFTER], replace=True),
         operation("docker_network", name=INTERNAL_NETWORK, internal=True, replace=True),
         operation("docker_volume", name=LABEL_VOLUME, labels=[LABEL_AFTER], replace=True),
+        operation(
+            "docker_volume", name=OTHER_LABEL_VOLUME, labels=[OTHER_LABEL_AFTER], replace=True
+        ),
     ]
     rows = [
         changing("image id under one tag", f"image:{RETAG_IMAGE}", "id", "docker image"),
@@ -410,6 +419,12 @@ def changes_in_docker() -> tuple[list[Operation], list[Operation], list[Canary]]
             "network internal flag", f"network:{INTERNAL_NETWORK}", "internal", "docker network"
         ),
         changing("volume label", f"volume:{LABEL_VOLUME}", "project", "docker volume"),
+        changing(
+            "volume label other than the compose project",
+            f"volume:{OTHER_LABEL_VOLUME}",
+            "label_hash",
+            "docker volume",
+        ),
     ]
     return planted, changes, with_supports(rows)
 

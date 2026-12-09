@@ -137,23 +137,27 @@ class Daemon:
         project: str | None = None,
         options: Record | None = None,
         label_provided: bool = True,
+        labels: Mapping[str, str] | None = None,
     ) -> None:
         """Add a local volume whose directory holds the files. A volume with a name of the kind
         Docker makes up carries the label a daemon puts on it, or, with `label_provided` false,
-        no labels at all, as an older daemon prints."""
+        no labels at all, as an older daemon prints. `labels` are any others a role gave it."""
         root = Path(tempfile.mkdtemp())
         for relative, text in files.items():
             (root / relative).parent.mkdir(parents=True, exist_ok=True)
             (root / relative).write_text(text, encoding="utf-8")
-        labels: Record | None = {"com.docker.compose.project": project} if project else {}
+        made_labels: Record | None = {"com.docker.compose.project": project} if project else {}
+        made: Record | None = made_labels
         if probe.ANONYMOUS_VOLUME.fullmatch(name) and project is None:
-            labels = {probe.ANONYMOUS_LABEL: ""} if label_provided else None
+            made = {probe.ANONYMOUS_LABEL: ""} if label_provided else None
+        if labels:
+            made = {**(made or {}), **labels}
         self.volumes.append(
             {
                 "Name": name,
                 "Driver": "local",
                 "Mountpoint": str(root),
-                "Labels": labels,
+                "Labels": made,
                 "Options": options or {},
             }
         )

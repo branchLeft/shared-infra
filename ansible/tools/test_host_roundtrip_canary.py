@@ -698,10 +698,12 @@ class ModelEngine(FakeEngine):
         elif kind == "docker_container":
             self.container(operation)
         elif kind == "docker_volume":
-            labels = listed(operation, "labels")
-            project = labels[0].split("=", 1)[1] if labels else "none"
+            labels = dict(item.split("=", 1) for item in listed(operation, "labels"))
+            project = labels.get(scope.COMPOSE_PROJECT, "none")
+            names = ",".join(sorted(labels)) or "none"
+            changed = hash(tuple(sorted(labels.items())))
             self.world[f"volume:{name}"] = LISTING_EMPTY.replace(
-                "project=none", f"project={project}"
+                "project=none", f"project={project} labels={names} label_hash={changed}"
             )
         else:
             options = hash(tuple(listed(operation, "options")))
@@ -1127,6 +1129,12 @@ CHANGES: tuple[tuple[str, Callable[[str, str], str], str, bool], ...] = (
         "volume:hostrt-canary-label",
         True,
     ),
+    (
+        "change of volume label other than the compose project",
+        without("volume:hostrt-canary-other-label", r"label_hash=\S+", "label_hash=x"),
+        "volume:hostrt-canary-other-label",
+        True,
+    ),
 )
 
 
@@ -1308,7 +1316,8 @@ class FailureTest(unittest.TestCase):
 
         result = run_model(Broken(states(leftover=True)))
         self.assertEqual(result.verdict, "leftover")
-        self.assertIn("canary pass: planting in x exited 3", result.reason)
+        self.assertEqual(result.reason, "")
+        self.assertIn("canary pass: planting in x exited 3", result.canary_reason)
         self.assertEqual(result.captures_compared, 4)
         self.assertEqual([d.name for d in result.differences], ["file:/etc/left"])
         text = rt.render(result)

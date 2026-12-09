@@ -362,5 +362,95 @@ class RoleWalkTest(unittest.TestCase):
             check_a_link_to_a_parent_is_read_once()
 
 
+MARKER = "VOLUME-LABEL-SECRET-VALUE"
+
+
+def labels_of(volume: Record) -> Record:
+    """The labels a fake volume prints, to be given one more."""
+    labels = volume["Labels"]
+    if not isinstance(labels, dict):
+        raise TypeError("this volume prints no labels")
+    return labels
+
+
+def labelled(
+    name: str, labels: Mapping[str, str], project: str | None = None, files: str = "1"
+) -> Daemon:
+    """A daemon with one volume a role gave labels."""
+    daemon = Daemon()
+    daemon.volume(name, {"f": files}, project=project, labels=labels)
+    return daemon
+
+
+def check_a_label_that_is_not_the_compose_project_is_seen() -> None:
+    """Two hosts with a volume alike but for one label a role set must differ, in the label."""
+    returned = labelled("data", {"owner": "one"})
+    control = labelled("data", {"owner": "two"})
+    found = field_names(returned, control)
+    if found != [("volume:data", ["label_hash"])]:
+        raise FailOpenError(f"fail-open: a changed label of a volume read as {found}")
+
+
+class VolumeLabelTest(unittest.TestCase):
+    """Every label of a volume is compared, by name and by a hash of its value."""
+
+    def test_a_changed_value_of_a_label_the_project_is_not_is_named_in_its_hash(self) -> None:
+        check_a_label_that_is_not_the_compose_project_is_seen()
+
+    def test_a_label_a_role_added_is_named_in_its_names_and_its_hash(self) -> None:
+        returned = labelled("data", {"owner": "one"})
+        control = labelled("data", {})
+        self.assertEqual(
+            field_names(returned, control), [("volume:data", ["label_hash", "labels"])]
+        )
+        self.assertEqual(
+            field_names(control, returned), [("volume:data", ["label_hash", "labels"])]
+        )
+
+    def test_the_compose_project_still_reads_as_the_project_and_in_the_hash(self) -> None:
+        found = field_names(labelled("data", {}, project="a"), labelled("data", {}, project="b"))
+        self.assertIn(("volume:data", ["label_hash", "project"]), found)
+
+    def test_equal_labels_read_clean_in_any_order(self) -> None:
+        one = labelled("data", {"a": "1", "b": "2"})
+        two = labelled("data", {"b": "2", "a": "1"})
+        self.assertEqual(names(one, two), [])
+
+    def test_no_value_of_a_label_is_in_the_capture_or_in_a_line_of_the_result(self) -> None:
+        returned = labelled("data", {"owner": MARKER})
+        control = labelled("data", {"owner": "other"})
+        self.assertNotIn(MARKER, "\n".join(layer(returned).values()), "a value is in the capture")
+        lines = [d.line() for d in differences(returned, control)]
+        self.assertTrue(lines)
+        self.assertNotIn(MARKER, "\n".join(lines))
+
+    def test_equal_hosts_with_anonymous_volumes_that_carry_a_label_read_clean(self) -> None:
+        one = host({random_name("a"): {"f": "1"}, random_name("c"): {"g": "2"}})
+        two = host({random_name("d"): {"f": "1"}, random_name("b"): {"g": "2"}})
+        for volume in [*one.volumes, *two.volumes]:
+            labels_of(volume)["role.label"] = "same"
+        self.assertEqual(names(one, two), [])
+
+    def test_an_anonymous_volume_with_another_label_than_its_pair_is_named(self) -> None:
+        one = host({random_name("a"): {"f": "1"}})
+        two = host({random_name("b"): {"f": "1"}})
+        labels_of(two.volumes[0])["role.label"] = "x"
+        self.assertEqual(field_names(one, two), [("volume:anonymous#1", ["label_hash", "labels"])])
+
+    def test_a_record_with_no_labels_reads_as_one_with_none(self) -> None:
+        old = Daemon()
+        old.volume(random_name("a"), {"f": "1"}, label_provided=False)
+        old_names, old_hash = probe.volume_labels(old.volumes[0])
+        self.assertEqual(old_names, "none")
+        self.assertEqual(old_hash, probe.volume_labels({"Labels": {}})[1])
+
+    def test_sabotage_a_capture_that_reads_only_the_project_label_is_red(self) -> None:
+        with (
+            mock.patch.object(probe, "volume_labels", lambda record: ("none", "0")),
+            self.assertRaisesRegex(FailOpenError, "a changed label of a volume read as"),
+        ):
+            check_a_label_that_is_not_the_compose_project_is_seen()
+
+
 if __name__ == "__main__":
     unittest.main()
