@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Final
 
 import host_roundtrip_probe as scope
+import skipped_reach
 from ruamel.yaml import YAML
 
 TOOLS_DIR: Final = Path(__file__).resolve().parent
@@ -678,38 +679,6 @@ class Result:
         }.get(self.verdict, EXIT_NOT_PROVEN)
 
 
-def roles_changed(
-    where: Path, older: str, newer: str, roles: Collection[str], env: Mapping[str, str]
-) -> list[str]:
-    """Return the roles, of those named, whose directory differs between two commits.
-
-    A role the run skips is applied on neither side, so a change to it cannot show; refuse to
-    call the pair proven when the pair changes one. A git failure is an error, never "no change".
-    """
-    changed: list[str] = []
-    for role in sorted(roles):
-        code, out = sh(
-            [
-                "git",
-                "-C",
-                str(where),
-                "diff",
-                "--name-only",
-                older,
-                newer,
-                "--",
-                f"ansible/roles/{role}",
-            ],
-            where,
-            env,
-        )
-        if code != 0:
-            raise RoundTripError(f"cannot compare {role} between the commits: {out.strip()[:200]}")
-        if out.strip():
-            changed.append(role)
-    return changed
-
-
 class Runner:
     """Drives the containers for one host and one commit pair."""
 
@@ -740,14 +709,21 @@ class Runner:
         return dest
 
     def skipped_role_changes(self) -> list[str]:
-        """The skipped roles that the commit range changes."""
-        return roles_changed(
-            self.newer.path,
-            self.older.commit,
-            self.newer.commit,
-            self.scenario.skip_roles,
-            self.env,
-        )
+        """The skipped roles the commit range reaches, each as `NAME via PATH`."""
+        try:
+            found = skipped_reach.skipped_reach(
+                self.newer.path,
+                self.scenario.host,
+                self.scenario.skip_roles,
+                self.older.commit,
+                self.newer.commit,
+                self.env,
+            )
+        except skipped_reach.ReachError as error:
+            raise RoundTripError(
+                f"cannot tell what the skipped roles are reached by: {error}"
+            ) from error
+        return [reached.line() for reached in found]
 
     def play(self, step: str, tree: Tree, playbook: Path) -> Apply:
         """Run one playbook in the container and keep its log."""
@@ -831,7 +807,9 @@ class Runner:
             self.playbook(self.older)
             changed = self.skipped_role_changes()
             if changed:
-                self.result.not_proven = f"release changes skipped role {', '.join(changed)}"
+                self.result.not_proven = "; ".join(
+                    f"release changes skipped role {c}" for c in changed
+                )
                 return self.finish(started)
             self.engine.create_network()
             self.prepared(name, snapshot)

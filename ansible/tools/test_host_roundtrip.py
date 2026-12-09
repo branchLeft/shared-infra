@@ -26,6 +26,7 @@ from unittest import mock
 
 import host_roundtrip as rt
 import host_roundtrip_probe as probe
+import skipped_reach
 
 PLAYBOOK = "\n".join(
     [
@@ -991,15 +992,18 @@ class RunTest(unittest.TestCase):
             def skipped_role_changes(self) -> list[str]:
                 return rt.Runner.skipped_role_changes(self)
 
-        with mock.patch.object(rt, "roles_changed", return_value=["beta"]):
+        reached = [skipped_reach.Reached("beta", "hetzner/x/stack/f", "a link")]
+        with mock.patch.object(skipped_reach, "skipped_reach", return_value=reached):
             result = make_runner(engine, Real).run()
         self.assertEqual(result.verdict, "not proven", "a skipped role's change read as clean")
-        self.assertEqual(result.reason, "release changes skipped role beta")
+        self.assertEqual(result.reason, "release changes skipped role beta via hetzner/x/stack/f")
         self.assertEqual(result.exit_code, 3)
         self.assertEqual(
             engine.started, [], "containers were started for a pair that cannot be proven"
         )
-        self.assertIn("not proven: release changes skipped role beta", rt.render(result))
+        self.assertIn(
+            "not proven: release changes skipped role beta via hetzner/x/stack/f", rt.render(result)
+        )
 
     def test_a_pair_that_changes_a_skipped_role_is_not_proven(self) -> None:
         self.check_skipped_role_change_is_not_proven()
@@ -1071,55 +1075,6 @@ class RunTest(unittest.TestCase):
         with mock.patch.object(subprocess, "run", side_effect=OSError("gone")):
             make_runner(engine).run()
         self.assertEqual(engine.removed_images, ["hostrt-fake-prepared"])
-
-
-class RolesChangedTest(unittest.TestCase):
-    def git(self, repo: Path, *argv: str) -> str:
-        done = subprocess.run(
-            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-             "-c", "commit.gpgsign=false", *argv],
-            capture_output=True, text=True, check=True,
-        )  # fmt: skip
-        return done.stdout.strip()
-
-    def repo_with_two_commits(self) -> tuple[Path, str, str]:
-        repo = Path(tempfile.mkdtemp())
-        self.git(repo, "init", "-q")
-        for role in ("skipme", "other"):
-            (repo / "ansible" / "roles" / role / "tasks").mkdir(parents=True)
-            (repo / "ansible" / "roles" / role / "tasks" / "main.yml").write_text(
-                "a\n", encoding="utf-8"
-            )
-        self.git(repo, "add", "-A")
-        self.git(repo, "commit", "-q", "-m", "one")
-        older = self.git(repo, "rev-parse", "HEAD")
-        (repo / "ansible" / "roles" / "skipme" / "tasks" / "main.yml").write_text(
-            "b\n", encoding="utf-8"
-        )
-        self.git(repo, "commit", "-q", "-am", "two")
-        return repo, older, self.git(repo, "rev-parse", "HEAD")
-
-    def check_sees_the_change(self) -> None:
-        repo, older, newer = self.repo_with_two_commits()
-        found = rt.roles_changed(repo, older, newer, {"skipme", "other"}, os.environ)
-        if found != ["skipme"]:
-            self.fail(f"fail-open: a changed skipped role was not seen ({found})")
-        self.assertEqual(rt.roles_changed(repo, newer, newer, {"skipme"}, os.environ), [])
-
-    def test_a_changed_role_is_named_and_an_unchanged_one_is_not(self) -> None:
-        self.check_sees_the_change()
-
-    def test_sabotage_a_comparison_that_sees_nothing_is_red(self) -> None:
-        with (
-            mock.patch.object(rt, "sh", lambda *a, **k: (0, "")),
-            self.assertRaisesRegex(AssertionError, "fail-open: a changed skipped role"),
-        ):
-            self.check_sees_the_change()
-
-    def test_a_git_failure_is_an_error_not_no_change(self) -> None:
-        repo, older, _ = self.repo_with_two_commits()
-        with self.assertRaisesRegex(rt.RoundTripError, "cannot compare skipme"):
-            rt.roles_changed(repo, older, "0" * 40, {"skipme"}, os.environ)
 
 
 class MainTest(unittest.TestCase):
