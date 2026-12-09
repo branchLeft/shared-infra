@@ -10,9 +10,9 @@ The tasks are run for real, with this interpreter's ansible-playbook: the role's
 look at the flag directory to the decision to seed, over a scratch tree, the paths given as extra
 variables (which outrank the role's). Each case plants one sign. A sabotage test then breaks the
 one check that reads that sign, in a copy of the tasks file, and requires the same case to be
-accepted: a case that stayed refused with its check removed would not be testing it. The one sign the
-scratch tree cannot plant, an active colour unit, needs systemd and is held by the fresh_host
-Molecule scenario.
+accepted: a case that stayed refused with its check removed would not be testing it. The one
+sign the scratch tree cannot plant, an active colour unit, needs systemd and is held by the
+fresh_host Molecule scenario.
 """
 
 from __future__ import annotations
