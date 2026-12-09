@@ -76,6 +76,8 @@ PLANT_SECONDS: Final = 600
 # canary failure like any other: it runs after the real result, so a hung daemon in it must
 # not hold the job until its own limit cancels it.
 CANARY_PASS_SECONDS: Final = 600
+# The mode of result.json, as a plain write leaves it under the usual umask.
+RESULT_FILE_MODE: Final = 0o644
 # How long a container gets to go quiet before a capture, and how often it is asked. It is quiet
 # after this many polls in a row find nothing on its way from one state to another.
 QUIET_SECONDS: Final = 180
@@ -1479,8 +1481,13 @@ class Result:
         }.get(self.verdict, EXIT_NOT_PROVEN)
 
 
-class PassDeadlineError(RoundTripError):
-    """The canary pass ran out of its time."""
+class PassDeadlineError(Exception):
+    """The canary pass ran out of its time.
+
+    Not a `RoundTripError`, on purpose: the cleanup sites suppress that class, and a one-shot
+    alarm that one of them swallowed would never fire again. `canary_pass` names it a canary
+    failure like the round trip's own errors.
+    """
 
 
 @contextlib.contextmanager
@@ -1492,6 +1499,10 @@ def pass_deadline(seconds: float) -> Iterator[None]:
     def expired(signum: int, frame: object) -> None:
         raise PassDeadlineError(f"ran past its deadline of {seconds:g}s")
 
+    if signal.getitimer(signal.ITIMER_REAL)[0] > 0:
+        # One timer serves the process, and replacing a running one would silently cancel it.
+        message = "the canary pass deadline will not start: an alarm timer is already running"
+        raise RoundTripError(message)
     previous = signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
@@ -1721,7 +1732,7 @@ class Runner:
             text = str(error)
             self.result.canary_failure = (
                 text
-                if isinstance(error, RoundTripError | canary.CanaryError)
+                if isinstance(error, RoundTripError | PassDeadlineError | canary.CanaryError)
                 else f"unexpected {type(error).__name__}: {text}"
             )
         finally:
@@ -1855,7 +1866,19 @@ def write_result(result: Result, out: Path | None) -> None:
     """Write result.json in `out`, if one was asked for."""
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
-        (out / "result.json").write_text(result_json(result), encoding="utf-8")
+        # The text goes to a file of its own in the same directory and replaces the old file in
+        # one step, so a job cancelled while writing leaves the earlier file or this one, whole.
+        handle, temporary = tempfile.mkstemp(dir=out, prefix=".result-", suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                stream.write(result_json(result))
+            # mkstemp makes the file private; result.json is read by the job that uploads it.
+            Path(temporary).chmod(RESULT_FILE_MODE)
+            os.replace(temporary, out / "result.json")
+        except BaseException:
+            with contextlib.suppress(OSError):
+                Path(temporary).unlink()
+            raise
 
 
 def result_json(result: Result) -> str:
