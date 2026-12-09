@@ -1,0 +1,68 @@
+name: Round trip start probe
+
+# A one-off probe on a branch that is never merged: how does the round trip's systemd container
+# start on a GitHub-hosted runner with and without the capabilities a scenario names? It reads
+# nothing secret and reaches no host.
+on:
+  push:
+    branches: [rt-probe-start-4908]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: geerlingguy/docker-debian13-ansible:latest@sha256:979c0d5e12b0035fff1c46bd4dfd00d67cd82fa48035194f14f32e01c8c02372
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: The runner
+        run: |
+          uname -r
+          docker version --format '{{.Server.Version}}'
+          stat -fc %T /sys/fs/cgroup
+          docker pull "$IMAGE" | tail -1
+
+      - name: Start with the capabilities of the app1 scenario
+        if: always()
+        run: |
+          docker network create --subnet 10.20.1.0/24 probenet
+          docker run -d --name caps --network probenet --ip 10.20.1.10 --cgroupns=host \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
+            --cap-add=NET_ADMIN --cap-add=SYS_ADMIN --cap-add=NET_RAW --cap-add=MKNOD --cap-add=SYS_RESOURCE \
+            "$IMAGE" /lib/systemd/systemd
+          sleep 20
+          docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}' caps
+          docker logs --tail 40 caps || true
+          docker exec caps systemctl is-system-running || true
+          docker exec caps systemctl list-jobs --no-pager || true
+          docker exec caps systemctl --failed --no-pager --plain || true
+          docker rm -f -v caps
+
+      - name: Start with no capabilities, as micros1 does
+        if: always()
+        run: |
+          docker run -d --name plain --network probenet --ip 10.20.1.10 --cgroupns=host \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
+            "$IMAGE" /lib/systemd/systemd
+          sleep 20
+          docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}' plain
+          docker logs --tail 40 plain || true
+          docker exec plain systemctl is-system-running || true
+          docker exec plain systemctl list-jobs --no-pager || true
+          docker exec plain systemctl --failed --no-pager --plain || true
+          docker rm -f -v plain
+
+      - name: Start with the capabilities and the packages of an installed Docker
+        if: always()
+        run: |
+          docker run -d --name tools --network probenet --ip 10.20.1.10 --cgroupns=host \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
+            --cap-add=NET_ADMIN \
+            "$IMAGE" /lib/systemd/systemd
+          sleep 20
+          docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}}' tools
+          docker exec tools systemctl is-system-running || true
+          docker rm -f -v tools
