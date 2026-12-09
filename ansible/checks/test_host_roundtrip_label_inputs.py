@@ -65,7 +65,8 @@ DEB_ARGUMENT = re.compile(r"\bdeb=(\S+)")
 DETAIL_LIMIT = 200
 URL_HOST = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://(?:[^/@\s]*@)?(\[[^\]]+\]|[^/:\s'\"]+)")
 JINJA = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
-NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+NAME = re.compile(r"([.|]\s*)?\b([A-Za-z_][A-Za-z0-9_]*)")
+QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 URL_ARGUMENT = re.compile(r"\burl=(\S+)")
 CARRIER_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"),)
 
@@ -229,18 +230,44 @@ def variable_nodes(document: object) -> Iterator[tuple[str, object]]:
         yield from nodes(document)
         return
     for key, value in nodes(document):
-        if key in ("vars", "set_fact"):
+        if key == "vars" or module_of(key) == "set_fact":
             yield from nodes(value)
 
 
-def variables(documents: Iterable[object]) -> dict[str, list[str]]:
-    """Map each variable name set to a string anywhere in the tree to its values."""
-    values: dict[str, list[str]] = {}
-    for document in documents:
+Known = dict[str, dict[str, list[str]]]
+GLOBAL = ""
+
+
+def scope_of(path: str) -> str:
+    """Return the role or pattern directory a file belongs to, or GLOBAL for the playbook, group,
+    host and owner variable files, which every role sees."""
+    parts = PurePosixPath(path).parts
+    if len(parts) > 2 and parts[:2] in (("ansible", "roles"), ("ansible", "patterns")):
+        return "/".join(parts[:3])
+    return GLOBAL
+
+
+def variables(documents: Iterable[tuple[str, object]]) -> Known:
+    """Map scope, then each variable name set to a string in it, to the values."""
+    values: Known = {}
+    for path, document in documents:
+        found = values.setdefault(scope_of(path), {})
         for key, value in variable_nodes(document):
             if isinstance(value, str):
-                values.setdefault(key, []).append(value)
+                found.setdefault(key, []).append(value)
     return values
+
+
+def visible(known: Known, scope: str, name: str) -> list[str]:
+    """Return the values of `name` the files of `scope` see: its own and the global ones."""
+    return [*known.get(scope, {}).get(name, ()), *known.get(GLOBAL, {}).get(name, ())]
+
+
+def names_of(expression: str) -> list[str]:
+    """Return the variables an expression names: not an attribute (`item.url`), not a filter, not
+    a quoted key (`item['url']`)."""
+    bare = QUOTED.sub("''", expression)
+    return [name for before, name in NAME.findall(bare) if not before]
 
 
 def private_host(host: str) -> bool:
@@ -255,30 +282,32 @@ def private_host(host: str) -> bool:
     return address.is_loopback or address.is_private or address.is_link_local or carrier
 
 
-def literal_hosts(text: str, known: dict[str, list[str]], depth: int = 3) -> set[str]:
-    """Return the host of each URL in `text`, and of each URL a variable it names holds."""
+def literal_hosts(text: str, known: Known, scope: str, depth: int = 3) -> set[str]:
+    """Return the host of each URL in `text`, and of each URL a variable it names holds, looked up
+    in the role of `scope` and in the global variable files, never in another role."""
     hosts = set(URL_HOST.findall(text))
     if depth:
         for expression in JINJA.findall(text):
-            for name in NAME.findall(expression):
-                for value in known.get(name, ()):
-                    hosts |= literal_hosts(value, known, depth - 1)
+            for name in names_of(expression):
+                for value in visible(known, scope, name):
+                    hosts |= literal_hosts(value, known, scope, depth - 1)
     return hosts
 
 
-def address_findings(path: str, document: object, known: dict[str, list[str]]) -> list[Finding]:
+def address_findings(path: str, document: object, known: Known) -> list[Finding]:
     """Return a finding `module host` for each private host a get_url or uri reaches, and one
     `apt deb: ...` for each apt task that installs a package from a URL."""
+    scope = scope_of(path)
     found = [
         Finding(path, ADDRESS_RULE, f"{module} {host}")
         for module, url in urls_of(document)
-        for host in sorted(literal_hosts(url, known))
+        for host in sorted(literal_hosts(url, known, scope))
         if private_host(host)
     ]
     found.extend(
         Finding(path, APT_DEB_RULE, f"apt {host}")
         for deb in debs_of(document)
-        for host in sorted(literal_hosts(deb, known))
+        for host in sorted(literal_hosts(deb, known, scope))
     )
     return found
 
@@ -292,12 +321,14 @@ def parsed(text: str) -> object | None:
 
 def load_tree(
     root: Path,
-) -> tuple[dict[str, str | None], dict[str, object | None], dict[str, list[str]]]:
-    """Return the text and loaded document of each scanned file, and every string variable.
+) -> tuple[dict[str, str | None], dict[str, object | None], Known]:
+    """Return the text and loaded document of each scanned file, and the string variables.
 
     Variables are read from every YAML mapping of the scanned tree, whatever the file is called
     or where it is, so a value set in a file a play loads by `vars_files` or `include_vars` is
-    seen. A variable set outside the tree (the runner's own extra vars) is not.
+    seen, and are kept by role: a name is looked up in the role of the file that uses it and in the
+    playbook, group, host and owner variable files. A variable set outside the tree (the runner's
+    own extra vars) is not seen.
     """
     paths = [path for path in files(root) if scanned(path)]
     texts = {path: read(root, path) for path in paths}
@@ -305,7 +336,8 @@ def load_tree(
         path: parsed(text) if text is not None and path.endswith((".yml", ".yaml")) else None
         for path, text in texts.items()
     }
-    return texts, documents, variables(d for d in documents.values() if d is not None)
+    loaded = ((path, doc) for path, doc in documents.items() if doc is not None)
+    return texts, documents, variables(loaded)
 
 
 def scan(root: Path) -> list[Finding]:
@@ -322,7 +354,7 @@ def scan(root: Path) -> list[Finding]:
     return found
 
 
-def vendor_findings(root: Path, allowed: Allowed, known: dict[str, list[str]]) -> list[Finding]:
+def vendor_findings(root: Path, allowed: Allowed, known: Known) -> list[Finding]:
     """Return a finding for each host an allowed apt source reaches that is not its vendor's.
 
     A row with no vendors set is not a source file and is not read for hosts.
@@ -330,7 +362,7 @@ def vendor_findings(root: Path, allowed: Allowed, known: dict[str, list[str]]) -
     if allowed.vendors is None:
         return []
     text = read(root, allowed.path) or ""
-    hosts = {host for host in literal_hosts(text, known) if host}
+    hosts = {host for host in literal_hosts(text, known, scope_of(allowed.path)) if host}
     return [
         Finding(allowed.path, "apt source", f"{host} is not a vendor of this source")
         for host in sorted(hosts - allowed.vendors)
@@ -605,10 +637,57 @@ class ScanTest(unittest.TestCase):
 
     def test_a_module_argument_named_like_a_variable_is_not_a_variable(self) -> None:
         tasks = "- ansible.builtin.uri:\n    url: http://127.0.0.1/x\n"
+        scope = "ansible/roles/r"
         known = load_tree(self.tree(self.role(tasks)))[2]
-        self.assertNotIn("url", known)
+        self.assertEqual([], visible(known, scope, "url"))
         play = "- hosts: all\n  vars:\n    r_base: http://127.0.0.1/x\n  tasks: []\n"
-        self.assertIn("r_base", load_tree(self.tree(self.role(play, "tasks/play.yml")))[2])
+        known = load_tree(self.tree(self.role(play, "tasks/play.yml")))[2]
+        self.assertEqual(["http://127.0.0.1/x"], visible(known, scope, "r_base"))
+
+    def test_set_fact_is_read_in_every_spelling_the_tree_uses(self) -> None:
+        for module in ("set_fact", "ansible.builtin.set_fact", "ansible.legacy.set_fact"):
+            facts = f"- {module}:\n    r_uri: http://evil.example/apt\n"
+            root = self.tree(
+                {**self.role(facts), "ansible/roles/r/templates/s.j2": "URIs: {{ r_uri }}\n"}
+            )
+            row = Allowed("ansible/roles/r/templates/s.j2", "apt source", "r", (), frozenset())
+            with self.subTest(module=module):
+                found = vendor_findings(root, row, load_tree(root)[2])
+                self.assertEqual(
+                    ["evil.example is not a vendor of this source"], [f.detail for f in found]
+                )
+
+    def get_url_of(self, expression: str, files_: dict[str, str]) -> list[str]:
+        task = f'- ansible.builtin.get_url:\n    url: "{expression}"\n    dest: /tmp/x\n'
+        found = scan(self.tree({**self.role(task), **files_}))
+        return [f.detail for f in found if f.rule == ADDRESS_RULE]
+
+    def test_a_name_set_in_another_role_is_not_this_roles_variable(self) -> None:
+        # The two false reds: a `url` key or a generic `base` in another role's files.
+        others = {
+            "ansible/roles/other/defaults/main.yml": "url: http://127.0.0.1:9100/m\n"
+            "base: http://localhost:3000\n",
+            "ansible/roles/other/files/targets.yml": "targets:\n  - url: http://127.0.0.1:1/x\n",
+        }
+        self.assertEqual([], self.get_url_of("{{ item.url }}", others))
+        self.assertEqual([], self.get_url_of("{{ base }}/x", others))
+
+    def test_a_name_set_in_the_same_role_or_a_global_variable_file_is_read(self) -> None:
+        same = {"ansible/roles/r/defaults/main.yml": "base: http://localhost:3000\n"}
+        self.assertEqual(["get_url localhost"], self.get_url_of("{{ base }}/x", same))
+        group = {"ansible/inventories/group_vars/all.yml": "base: http://10.0.0.5:3000\n"}
+        self.assertEqual(["get_url 10.0.0.5"], self.get_url_of("{{ base }}/x", group))
+        facts = {
+            "ansible/roles/r/tasks/f.yml": "- ansible.builtin.set_fact:\n    base: http://[::1]:1\n"
+        }
+        self.assertEqual(["get_url [::1]"], self.get_url_of("{{ base }}/x", facts))
+
+    def test_an_attribute_a_filter_and_a_quoted_key_are_not_variables(self) -> None:
+        self.assertEqual(["item"], names_of("item.url"))
+        self.assertEqual(["item"], names_of("item['url']"))
+        self.assertEqual(["x"], names_of("x | default(1)"))
+        self.assertEqual(["a", "b"], names_of("a ~ '/p/' ~ b"))
+        self.assertEqual(["base", "port"], names_of("base ~ ':' ~ port"))
 
     def test_the_action_form_of_get_url_is_read(self) -> None:
         forms = (
