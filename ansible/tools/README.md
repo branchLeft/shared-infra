@@ -740,9 +740,18 @@ that was started but not enabled before the snapshot is stopped in both.
 
 The playbook is the host's real one at each commit. A role the container cannot run is left out of
 a copy of it, by name, and printed as "not proven"; no role is edited and no task is faked. The
-run first diffs the two commits over each skipped role's directory: a skipped role is applied on
-neither side, so a change to it cannot show, and the pair is `not proven: release changes skipped
-role NAME` before any container starts.
+run first reads what reaches each skipped role (`skipped_reach.py`): a skipped role is applied on
+neither side, so a change to it cannot show, and a pair that changes any path in its reach is `not
+proven: release changes skipped role NAME via PATH` before any container starts. The reach, read
+at both commits, is the role's directory; the target of every tracked symlink held in it (a
+role's `files/stack` leads out of the role), and of every link held in a reached directory; every
+path its payload files (`files`, `templates`, `defaults`, `vars`, `tasks`, `handlers`, `meta`,
+`library`) name, including `ansible/patterns/...`; its entry in the host playbook with that entry's
+`vars:`; a changed play-level var, or a changed top-level key of a file the play loads as
+`vars_files`, that one of those files names (or that starts with the role's own name); and a change
+to the `vars_files` list. A change to an applied role, or to a key no skipped role names, is not
+refused by it. What it does not see: a value a skipped role takes from a fact another role sets on
+the host, and a path named only through a template variable.
 
 A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
 `excludes` (state-name patterns), `excluded_trees` and `names_only_trees`, each with its reason (an
