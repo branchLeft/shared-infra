@@ -73,8 +73,8 @@ jobs:
         id: pair
         env:
           # PROBE ONLY: the pair is pinned for the push trigger (the newer changes demo1_build).
-          OLDER: ${{ inputs.older || 'd13fa24ff6f9da9739acdbac93aecca889ea5b3f' }}
-          NEWER: ${{ inputs.newer || '7f75edc64e8bb1cb5d77d9308366a2d03499f4be' }}
+          OLDER: ${{ inputs.older || '408fb3b6797cdcfb1e131d49bd50cbfd0305f289' }}
+          NEWER: ${{ inputs.newer || '1bf16b11ad3214638880e7752d1c689a859b776b' }}
         run: |
           set -euo pipefail
           id='^[0-9a-f]{7,40}$'
