@@ -44,9 +44,9 @@
 
 - name: Read why the router stops
   ansible.builtin.shell: |
-    journalctl -u 'branchleft-health-router@0.service' --no-pager -n 25 2>&1
+    journalctl -u 'branchleft-health-router@0.service' --no-pager -n 4 2>&1
     systemctl show 'branchleft-health-router@0.service' -p Result,ExecMainStatus,ExecMainCode,NRestarts 2>&1
-    systemctl cat 'branchleft-health-router@0.service' 2>&1 | tail -30
+    systemctl show 'branchleft-health-router@0.service' 2>&1 | grep -E '^(Protect|Private|Restrict|MemoryDeny|LockPers|SystemCall|Capability|NoNew|IPAddress|Inaccessible|ReadOnly|ReadWrite|MountAPI|Dynamic|Remove|Mount|Bind|Temporary|Ambient|User|ProcSubset|KeyringMode|DevicePolicy|NotifyAccess)' | tr '\n' ' '
     id demo-router 2>&1
     ls -ld /var/lib/branchleft/demo-router /var/lib/branchleft/demo-router/* 2>&1 | head -5
   register: probe_router_why
@@ -58,4 +58,3 @@
   ansible.builtin.fail:
     msg: "ROUTER-DIAG {{ probe_router_why.stdout | default('') }}"
   when: not ansible_check_mode
-# probe second commit
