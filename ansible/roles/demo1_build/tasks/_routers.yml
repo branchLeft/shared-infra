@@ -35,32 +35,3 @@
   loop_control:
     label: '{{ item }}'
   when: not ansible_check_mode or demo1_build_router_unit_stat.stat.exists
-
-# PROBE ONLY, never merged: say which sandbox directive makes the router unit fail in a container.
-- name: Try each directive alone as demo-router
-  ansible.builtin.shell: |
-    try() {
-      if systemd-run --wait --collect -q -p User=demo-router "$@" /usr/bin/true >/dev/null 2>&1; then echo "OK   $*"; else echo "FAIL $*"; fi
-    }
-    try
-    try -p NoNewPrivileges=yes
-    try -p NoNewPrivileges=yes -p SystemCallFilter=@system-service
-    try -p NoNewPrivileges=yes -p RestrictAddressFamilies=AF_INET -p RestrictAddressFamilies=AF_UNIX
-    try -p NoNewPrivileges=yes -p MemoryDenyWriteExecute=yes
-    try -p NoNewPrivileges=yes -p LockPersonality=yes
-    try -p NoNewPrivileges=yes -p RestrictRealtime=yes
-    try -p NoNewPrivileges=yes -p KeyringMode=inherit
-    try -p NoNewPrivileges=yes -p CapabilityBoundingSet=
-    try -p NoNewPrivileges=yes -p CapabilityBoundingSet=~
-    try -p Group=demo-router
-    try -p PrivateTmp=yes
-  register: probe_router_why
-  changed_when: false
-  failed_when: false
-  when: not ansible_check_mode
-
-- name: Stop here and show it
-  ansible.builtin.fail:
-    msg: "ROUTER-DIAG {{ probe_router_why.stdout | default('') }}"
-  when: not ansible_check_mode
-# probe second commit
