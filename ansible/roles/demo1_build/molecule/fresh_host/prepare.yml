@@ -1,0 +1,83 @@
+---
+# Test scaffolding, not role tasks. The host as it is before the playbook runs: the packages the
+# host's first boot and its build leave, and nothing else. Unlike the other scenarios of this role,
+# it does not stand in for broker_deploy: the converge applies that role for real, as the playbook
+# does, so the broker is started by the role and makes the directories the role finds.
+#
+# The broker's unit and the health routers' unit ask systemd for mount namespaces, a cgroup filter and
+# (the routers) system call filters, which an unprivileged test container cannot give a service that
+# runs as its own user. The drop-ins below set those sandbox directives back to their defaults, as the
+# broker role's own container test does, and change nothing else. The sandboxed start of the broker and
+# of the routers is not proven here.
+- name: Prepare the host as a first build finds it
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install xz, which unpacks the Node tarball, and sudo, which holds visudo
+      ansible.builtin.apt:
+        name:
+          - xz-utils
+          - sudo
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Make the directory of the test-only drop-in for the broker unit
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-broker.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Lift the broker unit's sandbox in the container
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/branchleft-broker.service.d/10-test-container.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Service]
+          ProtectSystem=no
+          ProtectHome=no
+          PrivateTmp=no
+          ProtectControlGroups=no
+          ProtectProc=default
+          PrivateIPC=no
+          RemoveIPC=no
+          ReadWritePaths=
+          ReadOnlyPaths=
+          IPAddressDeny=
+          IPAddressAllow=
+
+    - name: Make the directory of the test-only drop-in for the health router units
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-health-router@.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Lift the health router units' sandbox in the container
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/branchleft-health-router@.service.d/10-test-container.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Service]
+          ProtectSystem=no
+          ProtectHome=no
+          PrivateTmp=no
+          PrivateDevices=no
+          ProtectKernelTunables=no
+          ProtectKernelModules=no
+          ProtectControlGroups=no
+          IPAddressDeny=
+          IPAddressAllow=
+          InaccessiblePaths=
+          MemoryDenyWriteExecute=no
+          LockPersonality=no
+          RestrictRealtime=no
+          RestrictAddressFamilies=
+          SystemCallFilter=
