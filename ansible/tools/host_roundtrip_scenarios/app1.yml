@@ -1,0 +1,21 @@
+host: app1
+# app1 is a host playbook with every role applied: no role is skipped.
+skip_roles: {}
+# The container runs the Docker daemon the host baseline installs, so it is given the
+# capabilities that daemon needs to run its own storage and network namespaces, without
+# --privileged. Rules load into the container's own network namespace only.
+capabilities:
+  NET_ADMIN: the firewall roles' own tests add it; rules load into the container's own network namespace only
+  SYS_ADMIN: the Docker daemon mounts its own storage and namespaces inside the container
+  NET_RAW: the Docker daemon opens raw sockets for its bridge network inside the container
+  MKNOD: the Docker daemon creates device nodes its storage driver needs, inside the container
+  SYS_RESOURCE: the Docker daemon raises its own limits, inside the container
+docker_expected: the host runs a Docker daemon (installed by host_baseline); the daemon must answer, or the capture is not proven
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+excludes:
+  'file:/etc/hostname': Docker writes it per container; no app1 role manages the host name
+  'file:/etc/hosts': Docker writes it per container; no app1 role manages it
+  'file:/etc/resolv.conf': Docker writes it per container; no app1 role manages the resolver
+names_only_trees:
+  /var/lib/branchleft/backup-worker-exporter: metric files the role's probe timer writes carry the time of their run; names, modes and owners are still compared
