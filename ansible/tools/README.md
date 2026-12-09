@@ -827,13 +827,20 @@ at Docker and is `not proven`.
 - container: its name, image reference and image id, state, health, restart policy, the compose
   project and service labels, and one `config` hash of its command, entrypoint, environment, user,
   working directory, mounts, exposed and published ports, network mode, privilege and capabilities.
+  A volume Docker named itself, in a mount or a bind, counts as `anonymous`, and a network mode
+  `container:ID` counts as the name or group key of the container it joins (one that is not listed
+  is `not proven`).
 - image: each tag, the image id and the repository digests.
 - volume: its name, driver, compose project, a `config` hash of its driver and options, and a
   fingerprint of everything under it: every path with type, mode, owner and size, and the sha256 of
-  every regular file, streamed.
+  every regular file, streamed. A volume Docker named itself (64 hexadecimal digits) is
+  `volume:anonymous#N`, numbered in the order of where it is mounted (the image and destination of
+  each container that mounts it, those nothing mounts last), its options and its files, with a
+  `mounted` hash: equal hosts with other random names pair up, and an extra or a changed one is
+  named.
 - network: its name, driver, scope, internal flag, compose project and a `config` hash of its
-  address ranges, options, flags and the names of what is attached (the three defaults are compared
-  like any other).
+  address ranges, options, flags and what is attached, each container by its name or, for one
+  Docker named itself, its group key (the three defaults are compared like any other).
 - compose project: each project a `com.docker.compose.project` label names on a container, volume
   or network, with its services and the number of each. A project whose containers went but whose
   volume or network stayed is still named.
@@ -873,7 +880,7 @@ When it is read:
 - A container is read as one Docker named itself only when all three hold: its name has the shape
   Docker gives (two lower-case words joined by `_`), it has no compose project, and no applied role
   gives a container that name. The harness reads the names the applied roles of both commits give
-  (a literal `--name X` or `container_name: X`, in every file of an applied role and of the
+  (a literal `--name X` or `container_name: X`, in every file of an applied role, symlinks followed and each directory read once, and of the
   patterns, and in the scenario's prepare play; not documentation, tests or Molecule). When any
   role names a container in a way it cannot read (a variable, an argument list, the
   `docker_container` module, a file over two megabytes), no name is taken as generated and every
@@ -888,8 +895,11 @@ Limits, stated because a clean read does not cover them:
 
 - The `config` hashes are new and have met no real daemon: a field a daemon rewrites between two
   runs would show as `config` on two equal hosts (a red, never a false clean), and the first runs
-  with a daemon say which fields are noisy. A volume Docker named itself and a mount of one count as
-  `anonymous`, so their random names are not compared.
+  with a daemon say which fields are noisy.
+- Known sources of a red on two equal hosts, left as they are because a clean read of them would
+  hide a change: a compose network whose subnet Docker assigns (it follows the order networks were
+  created in), and an environment value a role templates per run (a timestamp, a generated token).
+  Each reads as `config`, never as clean.
 - What a container does is not compared: its processes, logs and addresses, or the layers of an
   image. Plugins, the build cache and swarm objects (services, secrets, configs, nodes) are not
   captured as objects; where the file walk reads `/var/lib/docker` the files show, and where a

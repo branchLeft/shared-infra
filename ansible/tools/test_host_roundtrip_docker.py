@@ -587,7 +587,7 @@ class PlantedTest(unittest.TestCase):
         self.red(
             self.check_images,
             "image_entries",
-            lambda records: {},
+            lambda records, *rest: {},
             "an image left behind read as clean",
         )
 
@@ -595,7 +595,7 @@ class PlantedTest(unittest.TestCase):
         self.red(
             self.check_volumes,
             "volume_entries",
-            lambda records: {},
+            lambda records, *rest: {},
             "a volume left behind read as clean",
         )
 
@@ -611,7 +611,7 @@ class PlantedTest(unittest.TestCase):
         self.red(
             self.check_networks,
             "network_entries",
-            lambda records: {},
+            lambda records, *rest: {},
             "a network left behind read as clean",
         )
 
