@@ -114,6 +114,55 @@ DEFAULT_EXCLUDES: Final = (
     ("file:/etc/subgid-", "backup the account tools write"),
 )
 
+# What a container needs to run its own dockerd under systemd, given only to a scenario that
+# carries `nested_docker`, and never `--privileged`. MEASURED on a GitHub-hosted runner and on a
+# laptop: a container without these cannot start dockerd, so systemd never settles. Each flag:
+# SYS_ADMIN for the daemon's mounts and namespaces; NET_ADMIN and NET_RAW for its bridge, its
+# address translation and its raw sockets; MKNOD for the device nodes its storage driver makes;
+# SYS_RESOURCE for the limits it raises; seccomp and apparmor unconfined because the runtime's
+# default profiles refuse the mount and namespace calls above; systempaths unconfined and one
+# sysctl because dockerd writes a network setting under /proc/sys for every container it starts;
+# a volume each for /var/lib/docker and /var/lib/containerd, because the daemon's overlay
+# snapshots cannot sit on the container's own overlay layer. `rm -v` takes the volumes with the
+# container. `--privileged` is not used: on a laptop a privileged container's systemd wrote the
+# Docker VM's own binfmt table on stop, which stopped every x86-64 image on the machine.
+NESTED_DOCKER_CAPABILITIES: Final = ("SYS_ADMIN", "NET_ADMIN", "NET_RAW", "MKNOD", "SYS_RESOURCE")
+NESTED_DOCKER_FLAGS: Final = (
+    *(f"--cap-add={c}" for c in NESTED_DOCKER_CAPABILITIES),
+    "--security-opt",
+    "seccomp=unconfined",
+    "--security-opt",
+    "apparmor=unconfined",
+    "--security-opt",
+    "systempaths=unconfined",
+    "--sysctl",
+    "net.ipv4.ip_forward=1",
+    "-v",
+    "/var/lib/docker",
+    "-v",
+    "/var/lib/containerd",
+)
+# These units are masked in a nested container: a unit that is a link to /dev/null does not start,
+# so systemd there never writes the machine's table of interpreters or its kernel settings, which
+# the writable /proc/sys above would otherwise reach.
+GLOBAL_SETTING_UNITS: Final = (
+    "proc-sys-fs-binfmt_misc.automount",
+    "proc-sys-fs-binfmt_misc.mount",
+    "systemd-binfmt.service",
+    "systemd-sysctl.service",
+)
+GLOBAL_SETTING_MASKS: Final = tuple(
+    arg for unit in GLOBAL_SETTING_UNITS for arg in ("-v", f"/dev/null:/etc/systemd/system/{unit}")
+)
+# A role that writes a kernel setting is refused in a nested run: the container shares the
+# machine's kernel and /proc/sys is writable there.
+GLOBAL_SETTING_WORDS: Final = re.compile(r"\bsysctl\b|/proc/sys/|binfmt", re.IGNORECASE)
+# A systemd unit name, as `systemctl` prints it: all a settle failure prints about a unit.
+UNIT_KINDS: Final = "service|socket|target|mount|automount|timer|path|swap|slice|scope|device"
+UNIT_NAME: Final = re.compile(rf"[A-Za-z0-9:_.@\\-]{{1,200}}\.(?:{UNIT_KINDS})\Z")
+SYSTEM_STATE: Final = re.compile(r"[a-z-]{1,20}\Z")
+UNITS_NAMED: Final = 8
+
 State = dict[str, str]
 
 
@@ -143,6 +192,9 @@ class Scenario:
     # The reason the scenario gives for a Docker client that is a stand-in with no daemon behind
     # it, or empty. With one, the layer reads absent and a daemon that answers is not proven.
     docker_stand_in: str = ""
+    # The reason the scenario gives for the container running its own dockerd, or empty. With one,
+    # the container starts with NESTED_DOCKER_FLAGS; without, it starts exactly as every other.
+    nested_docker: str = ""
 
     @property
     def docker_mode(self) -> str:
@@ -249,6 +301,7 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         "names_only_trees",
         "docker_expected",
         "docker_stand_in",
+        "nested_docker",
     }
     unknown = set(doc) - allowed
     if unknown or doc.get("host") != host:
@@ -264,13 +317,15 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         if not scope.valid_tree(tree):
             raise RoundTripError(f"{tree!r} is not an absolute normalised tree path")
     docker_reasons: dict[str, str] = {}
-    for key in ("docker_expected", "docker_stand_in"):
+    for key in ("docker_expected", "docker_stand_in", "nested_docker"):
         value = doc.get(key, "")
         if not isinstance(value, str) or (key in doc and not value.strip()):
             raise RoundTripError(f"{key}: the reason is missing")
         docker_reasons[key] = value
     if all(docker_reasons.values()):
         raise RoundTripError("docker_expected and docker_stand_in cannot both be given")
+    if docker_reasons["nested_docker"] and not docker_reasons["docker_expected"]:
+        raise RoundTripError("nested_docker is allowed only together with docker_expected")
     prepare = directory / f"{host}.prepare.yml"
     return Scenario(
         host=host,
@@ -283,6 +338,7 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         names_only_trees=tuple(names_only_trees.items()),
         docker_expected=docker_reasons["docker_expected"],
         docker_stand_in=docker_reasons["docker_stand_in"],
+        nested_docker=docker_reasons["nested_docker"],
     )
 
 
@@ -430,10 +486,16 @@ class Engine:
     """The few docker commands the round trip needs, against the local engine only."""
 
     def __init__(
-        self, env: Mapping[str, str], image: str, run_id: str, capabilities: Sequence[str] = ()
+        self,
+        env: Mapping[str, str],
+        image: str,
+        run_id: str,
+        capabilities: Sequence[str] = (),
+        nested_docker: bool = False,
     ) -> None:
         self.env = env
         self.capabilities = [f"--cap-add={c}" for c in capabilities if CAPABILITY.fullmatch(c)]
+        self.nested_docker = nested_docker
         self.image = image
         self.run_id = run_id
         self.network = f"hostrt-{run_id}"
@@ -464,10 +526,19 @@ class Engine:
         if code != 0:
             raise RoundTripError(f"network create failed: {out.strip()[:300]}")
 
+    def privilege(self) -> list[str]:
+        """The arguments after the common ones: the scenario's capabilities, and for a nested
+        Docker daemon what NESTED_DOCKER_FLAGS and GLOBAL_SETTING_MASKS add."""
+        if not self.nested_docker:
+            return list(self.capabilities)
+        extra = [flag for flag in self.capabilities if flag not in NESTED_DOCKER_FLAGS]
+        return [*NESTED_DOCKER_FLAGS, *GLOBAL_SETTING_MASKS, *extra]
+
     def start(self, name: str, image: str | None = None) -> None:
         """Start a systemd container as the role tests do: no privilege, host cgroup namespace.
 
-        `image` is a snapshot of an earlier container; by default it is the pinned image.
+        `image` is a snapshot of an earlier container; by default it is the pinned image. A
+        container for a nested Docker daemon also gets what `privilege` says.
         """
         code, out = self.docker(
             "run",
@@ -487,7 +558,7 @@ class Engine:
             "/run",
             "--tmpfs",
             "/run/lock",
-            *self.capabilities,
+            *self.privilege(),
             image or self.image,
             "/lib/systemd/systemd",
         )
@@ -509,15 +580,50 @@ class Engine:
         job an apply queued, cannot make two equal containers differ.
         """
         deadline = time.monotonic() + READY_SECONDS
+        state = ""
         while time.monotonic() < deadline:
             _, out = self.docker(
                 "exec", name, "systemctl", "is-system-running", "--wait", limit=READY_SECONDS
             )
             lines = out.strip().splitlines()
-            if lines and lines[-1] in SETTLED_STATES and not self.pending_jobs(name):
+            state = lines[-1] if lines else ""
+            if state in SETTLED_STATES and not self.pending_jobs(name):
                 return
             time.sleep(2)
-        raise RoundTripError(f"systemd in {name} had not settled in {READY_SECONDS}s")
+        raise RoundTripError(
+            f"systemd in {name} had not settled in {READY_SECONDS}s{self.unsettled(name, state)}"
+        )
+
+    def unit_listing(self, name: str, *command: str, column: int) -> str:
+        """Name the units one systemctl listing prints, at most UNITS_NAMED of them.
+
+        Only a string that is a unit name is printed, never the rest of a line; a listing that
+        cannot be read says so.
+        """
+        code, out = self.docker("exec", name, "systemctl", *command, limit=30)
+        if code != 0:
+            return "unreadable"
+        found: list[str] = []
+        for line in out.splitlines():
+            words = line.split()
+            if len(words) > column and UNIT_NAME.fullmatch(words[column]):
+                found.append(words[column])
+        if not found:
+            return "none"
+        shown = ", ".join(found[:UNITS_NAMED])
+        return (
+            f"{shown} (and {len(found) - UNITS_NAMED} more)" if len(found) > UNITS_NAMED else shown
+        )
+
+    def unsettled(self, name: str, state: str) -> str:
+        """Say why systemd had not settled: its state, the units with a job queued and the failed
+        ones, by name, so the reader of a `not proven` knows what to look at."""
+        shown = state if SYSTEM_STATE.fullmatch(state) else "unreadable"
+        jobs = self.unit_listing(name, "list-jobs", "--no-pager", "--no-legend", column=1)
+        failed = self.unit_listing(
+            name, "--failed", "--no-pager", "--no-legend", "--plain", column=0
+        )
+        return f" (state: {shown}; pending: {jobs}; failed: {failed})"
 
     def remove(self, name: str) -> None:
         """Remove a container and its volumes; absent is fine."""
@@ -681,6 +787,34 @@ def add_tree(repo: Path, commit: str, where: Path, env: Mapping[str, str]) -> Tr
 def drop_tree(repo: Path, tree: Tree, env: Mapping[str, str]) -> None:
     """Remove the worktree; ignore a failure to."""
     sh(["git", "-C", str(repo), "worktree", "remove", "--force", str(tree.path)], repo, env)
+
+
+def playbook_of(tree: Tree, host: str) -> Path:
+    """The host's playbook in a checkout."""
+    return tree.ansible / "playbooks" / f"{host}.yml"
+
+
+def refuse_global_settings(tree: Tree, roles: Sequence[str]) -> None:
+    """Refuse a nested Docker run of a role that writes a kernel setting or a binfmt entry.
+
+    The container's /proc/sys is writable (dockerd needs it) and the container shares the
+    machine's kernel, so a setting that is not per network namespace would change the machine, not
+    the container. A role that writes one is skipped in the scenario, never run in a nested one.
+    """
+    for role in roles:
+        base = tree.ansible / "roles" / role
+        for part in ("tasks", "handlers", "vars", "defaults", "files", "templates"):
+            if not (base / part).is_dir():
+                continue
+            for path in sorted((base / part).rglob("*")):
+                if path.is_file() and not path.is_symlink():
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                    if GLOBAL_SETTING_WORDS.search(text):
+                        raise RoundTripError(
+                            f"role {role} ({path.relative_to(base)}) writes a kernel setting; a "
+                            "nested Docker run shares the machine's kernel and refuses it: skip "
+                            "the role in the scenario"
+                        )
 
 
 def link_roles(tree: Tree, work: Path) -> Path:
@@ -1041,7 +1175,13 @@ def round_trip(
     scenario = load_scenario(args.host)
     repo = args.repo.resolve()
     older_id, newer_id = resolve(repo, args.older, env), resolve(repo, args.newer, env)
-    engine = Engine(env, pinned_image(), uuid.uuid4().hex[:10], list(scenario.capabilities))
+    engine = Engine(
+        env,
+        pinned_image(),
+        uuid.uuid4().hex[:10],
+        list(scenario.capabilities),
+        nested_docker=bool(scenario.nested_docker),
+    )
     engine.refuse_if_busy()
     run_env = ansible_env(env, work, tools if tools is not None else Path(sys.executable).parent)
     trees: list[Tree] = []
@@ -1050,6 +1190,14 @@ def round_trip(
             add_tree(repo, older_id, work / "older", env),
             add_tree(repo, newer_id, work / "newer", env),
         ]
+        if scenario.nested_docker:
+            for tree in trees:
+                kept = [
+                    r
+                    for r in host_roles(playbook_of(tree, scenario.host))
+                    if r not in scenario.skip_roles
+                ]
+                refuse_global_settings(tree, kept)
         return runner(engine, scenario, trees[0], trees[1], work, run_env).run()
     finally:
         for tree in trees:

@@ -787,7 +787,13 @@ no micros1 role manages them); a host whose role does manage one lists the rest 
 A scenario may also carry `docker_expected: REASON` (the host runs a Docker daemon in the
 container, so a capture that finds none or cannot query it is `not proven`) or `docker_stand_in:
 REASON` (its Docker client is a stand-in with no daemon behind it, so the layer reads `absent`, and
-a daemon that answers is `not proven`), never both; see "The Docker layer".
+a daemon that answers is `not proven`), never both; see "The Docker layer". `nested_docker: REASON`,
+allowed only together with `docker_expected`, starts the container with what a dockerd of its own
+needs (five capabilities, seccomp, apparmor and system paths unconfined, one sysctl, volumes for
+`/var/lib/docker` and `/var/lib/containerd`, four units that write the machine's kernel settings
+masked) and never `--privileged`; it relaxes no comparison or exclusion, refuses a role that writes
+a kernel setting, and a scenario without it starts exactly as before. When systemd does not settle,
+the `not proven` line names the units with a job pending and the units that failed.
 
 `result.json` and the text carry: the verdict and the reason, the differences, how many captures
 were compared, the stand-in play, the roles applied, the roles skipped with their reasons, the
