@@ -1,0 +1,35 @@
+---
+# appt1 is a tenant application host. The scenario applies thirteen of its fourteen roles in a
+# container; the one it skips is named below with its reason. A round trip of it describes the
+# playbook applied in a container, not the machine.
+host: appt1
+skip_roles:
+  egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
+# A test address, so the tenant entry's private bind address (given by the prepare play) is one the
+# container really holds.
+address: 10.20.1.101
+# The container runs the Docker daemon the host baseline installs, so it is given the
+# capabilities that daemon needs to run its own storage and network namespaces, without
+# --privileged. Rules load into the container's own network namespace only.
+capabilities:
+  NET_ADMIN: the firewall roles' own tests add it; rules load into the container's own network namespace only
+  SYS_ADMIN: the Docker daemon mounts its own storage and namespaces inside the container
+  NET_RAW: the Docker daemon opens raw sockets for its bridge network inside the container
+  MKNOD: the Docker daemon creates device nodes its storage driver needs, inside the container
+  SYS_RESOURCE: the Docker daemon raises its own limits, inside the container
+docker_expected: the host runs a Docker daemon (installed by host_baseline); the daemon must answer, or the capture is not proven
+nested_docker: the container runs its own dockerd; the host baseline installs Docker and the roles need a daemon that answers
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+excludes:
+  'file:/etc/hostname': Docker writes it per container; no appt1 role manages the host name
+  'file:/etc/hosts': Docker writes it per container; no appt1 role manages it
+  'file:/etc/resolv.conf': Docker writes it per container; no appt1 role manages the resolver
+  'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own bookkeeping; its objects are compared through the Docker layer
+  'file:/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db': the test daemon's own bookkeeping; its objects are compared through the Docker layer
+  'file:/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/metadata.db': the test daemon's own bookkeeping, compared through the Docker layer
+  'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own bookkeeping; its objects are compared through the Docker layer
+  'file:/var/lib/docker/engine-id': the test daemon's own bookkeeping; its objects are compared through the Docker layer
+  'file:/var/lib/docker/image/identity-cache.db': the test daemon's own bookkeeping; its objects are compared through the Docker layer
+  'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own bookkeeping; its objects are compared through the Docker layer
+  'file:/var/lib/docker/volumes/metadata.db': the test daemon's own volume bookkeeping; volumes are compared through the Docker layer
