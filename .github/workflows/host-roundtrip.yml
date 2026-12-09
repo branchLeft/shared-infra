@@ -53,7 +53,7 @@ jobs:
     # tool itself refuses to start while another round-trip container exists. A job-level group,
     # because a shared top-level group is refused by scripts/test_workflow_concurrency.py.
     concurrency:
-      group: host-roundtrip-probe-canary2-4908
+      group: host-roundtrip-probe-canary2-4908-micros1
       cancel-in-progress: false
     steps:
       - name: Checkout
@@ -72,9 +72,9 @@ jobs:
       - name: Choose the pair
         id: pair
         env:
-          # PROBE ONLY: the pair is pinned for the push trigger (bb0b7da8 changes website_app1).
-          OLDER: ${{ inputs.older || 'c933a38851faaf0861d8eb3c7bfd22b92e9660c9' }}
-          NEWER: ${{ inputs.newer || 'bb0b7da8fe368ae4d9923308c48d5d640bf05a34' }}
+          # PROBE ONLY: micros1 on its default pair (the commit before the latest change under ansible/ -> this tip).
+          OLDER: ${{ inputs.older || '' }}
+          NEWER: ${{ inputs.newer || '' }}
         run: |
           set -euo pipefail
           id='^[0-9a-f]{7,40}$'
@@ -94,7 +94,7 @@ jobs:
 
       - name: Round trip
         env:
-          HOST: ${{ inputs.host || 'app1' }}
+          HOST: ${{ inputs.host || 'micros1' }}
           OLDER: ${{ steps.pair.outputs.older }}
           NEWER: ${{ steps.pair.outputs.newer }}
         run: >-
