@@ -5,7 +5,8 @@ The repository is public, so the summary names what was left behind by name only
 a package, an account, a Docker container, image, volume or network. It never prints a value (a
 mode, an owner, a size, a digest, a link target, what a Docker object holds), a host name or an
 address. Anything it cannot read it says it could not read, in a red alert, and does not echo.
-Standard library only. Usage: host_roundtrip_summary.py RESULT_JSON
+Standard library only. Usage: host_roundtrip_summary.py RESULT_JSON [--older ID --newer ID]
+(the pair the leg ran, named when the result does not carry it).
 """
 
 from __future__ import annotations
@@ -21,6 +22,9 @@ MAX_NAMES: Final = 50
 MAX_NAME_LENGTH: Final = 200
 MAX_REASON_LENGTH: Final = 200
 MAX_FIELDS: Final = 8
+MAX_CANARY_REASON_LENGTH: Final = 400
+COMMIT: Final = re.compile(r"[0-9a-f]{7,40}\Z")
+UNKNOWN_PAIR: Final = "not known"
 LEFT_BEHIND: Final = re.compile(r"^left behind: (?P<name>.+?) = ", re.DOTALL)
 MISSING: Final = re.compile(r"^missing after return: (?P<name>.+?) \(control has ", re.DOTALL)
 DIFFERS: Final = re.compile(r"^differs: (?P<name>.+?): returned ", re.DOTALL)
@@ -188,6 +192,10 @@ def canary_lines(result: Mapping[str, object]) -> list[str]:
         f"Canaries planted: {planted if planted is not None else 'unknown'}, "
         f"seen: {seen if seen is not None else 'unknown'}.",
     ]
+    reason = canaries.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        lines.append("Why the canaries do not show the comparison can see a leftover:")
+        lines.append(f"> {clean(reason, MAX_CANARY_REASON_LENGTH)}")
     blind = canaries.get("blind")
     if isinstance(blind, list) and blind:
         lines.append("The comparison was blind to these, so a clean there would mean nothing:")
@@ -280,13 +288,43 @@ def verdict_lines(verdict: str, result: Mapping[str, object]) -> list[str]:
     return ["The returned container matched the control on every captured name.", ""]
 
 
-def render(result: Mapping[str, object]) -> str:
+def ran(result: Mapping[str, object], pair: tuple[str, str] | None) -> str:
+    """The pair this leg ran: from the result, else the one the workflow chose, else unknown."""
+    text = pair_text(result.get("older"), result.get("newer"))
+    if text == UNKNOWN_PAIR and pair is not None:
+        return pair_text(*pair)
+    return text
+
+
+def pair_text(older: object, newer: object) -> str:
+    """The pair as `older -> newer -> older` from commit ids only; anything else is unknown."""
+    if (
+        isinstance(older, str)
+        and isinstance(newer, str)
+        and COMMIT.fullmatch(older)
+        and COMMIT.fullmatch(newer)
+    ):
+        return f"{older[:8]} -> {newer[:8]} -> {older[:8]}"
+    return UNKNOWN_PAIR
+
+
+def proved(verdict: str) -> str:
+    """One plain line: what the leg proved that night."""
+    return {
+        CLEAN: "the return matched the control.",
+        LEFTOVER: "a leftover was found.",
+    }.get(verdict, "nothing.")
+
+
+def render(result: Mapping[str, object], pair: tuple[str, str] | None = None) -> str:
     """The summary, as Markdown, for a result read from result.json."""
     lines = [HEADING, ""]
     verdict = result.get("verdict")
     if not isinstance(verdict, str) or not understood(result):
         lines += [
             f"Result: **{NOT_UNDERSTOOD}**",
+            "Proved that night: nothing.",
+            f"Commits: older -> newer -> older again: `{ran(result, pair)}`",
             "",
             *red(
                 "The result file has a verdict this summary does not know, or one that its own",
@@ -295,10 +333,9 @@ def render(result: Mapping[str, object]) -> str:
             ),
         ]
         return "\n".join(lines) + "\n"
-    older, newer = result.get("older"), result.get("newer")
-    pair = f"{str(older)[:8]} -> {str(newer)[:8]} -> {str(older)[:8]}"
     lines.append(f"Result: **{verdict}**")
-    lines.append(f"Commits: older -> newer -> older again: `{clean(pair, 60)}`")
+    lines.append(f"Proved that night: {proved(verdict)}")
+    lines.append(f"Commits: older -> newer -> older again: `{ran(result, pair)}`")
     lines.append(f"Complete captures compared: {result.get('captures_compared', 0)} of 4")
     lines.append(layer_line(result))
     lines.append("")
@@ -317,13 +354,33 @@ def render(result: Mapping[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def missing(why: str) -> str:
+def missing(why: str, pair: tuple[str, str] | None = None) -> str:
     """The summary when there is no result to read: the run stopped before it wrote one."""
+    named_pair = pair_text(*pair) if pair is not None else UNKNOWN_PAIR
     return (
         f"{HEADING}\n\n"
-        f"Result: **no result** ({why}).\n\n"
+        f"Result: **no result** ({why}).\n"
+        "Proved that night: nothing.\n"
+        f"Commits: older -> newer -> older again: `{named_pair}`\n\n"
         "The tool refused or stopped before it wrote its result. The job log says why.\n"
     )
+
+
+def arguments(argv: Sequence[str]) -> tuple[Path, tuple[str, str] | None] | None:
+    """Return the result path and the pair named by --older and --newer, or None when malformed."""
+    if not argv:
+        return None
+    rest = list(argv[1:])
+    if not rest:
+        return Path(argv[0]), None
+    if len(rest) != 4 or rest[0] != "--older" or rest[2] != "--newer":
+        return None
+    older, newer = rest[1], rest[3]
+    if not older and not newer:
+        return Path(argv[0]), None  # the pair step did not run, so there is no pair to name
+    if not COMMIT.fullmatch(older) or not COMMIT.fullmatch(newer):
+        return None
+    return Path(argv[0]), (older, newer)
 
 
 def main(argv: Sequence[str]) -> int:
@@ -332,22 +389,23 @@ def main(argv: Sequence[str]) -> int:
     Exit 0 for a result with a known verdict (the job's own status is the tool's), 1 for no
     result or one it does not understand, 2 for the wrong arguments.
     """
-    if len(argv) != 1:
-        sys.stderr.write("usage: host_roundtrip_summary.py RESULT_JSON\n")
+    parsed = arguments(argv)
+    if parsed is None:
+        sys.stderr.write("usage: host_roundtrip_summary.py RESULT_JSON [--older ID --newer ID]\n")
         return 2
-    path = Path(argv[0])
+    path, pair = parsed
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        sys.stdout.write(missing("no result file"))
+        sys.stdout.write(missing("no result file", pair))
         return 1
     except (OSError, ValueError):
-        sys.stdout.write(missing("the result file could not be read"))
+        sys.stdout.write(missing("the result file could not be read", pair))
         return 1
     if not isinstance(loaded, dict):
-        sys.stdout.write(missing("the result file is not a result"))
+        sys.stdout.write(missing("the result file is not a result", pair))
         return 1
-    sys.stdout.write(render(loaded))
+    sys.stdout.write(render(loaded, pair))
     return 0 if understood(loaded) else 1
 
 

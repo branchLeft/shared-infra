@@ -145,6 +145,10 @@ jobs:
       # and units only, never a value or an address, because this repository is public.
       - name: Say what was left, in the job summary
         if: always()
+        env:
+          OLDER: ${{ steps.pair.outputs.older }}
+          NEWER: ${{ steps.pair.outputs.newer }}
         run: >-
           "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip_summary.py
-          "$RUNNER_TEMP/roundtrip-out/result.json" >> "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/roundtrip-out/result.json" --older "$OLDER" --newer "$NEWER"
+          >> "$GITHUB_STEP_SUMMARY"

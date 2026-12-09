@@ -58,9 +58,7 @@ def other_crons() -> set[str]:
     found: set[str] = set()
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         if path != WORKFLOW:
-            found |= set(
-                re.findall(r"cron:\s*'([^']+)'", path.read_text(encoding="utf-8"))
-            )
+            found |= set(re.findall(r"cron:\s*'([^']+)'", path.read_text(encoding="utf-8")))
     return found
 
 
@@ -74,9 +72,7 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
         "schedule",
         "workflow_dispatch",
     }:
-        found.append(
-            f"triggers are {sorted(triggers) if isinstance(triggers, dict) else triggers}"
-        )
+        found.append(f"triggers are {sorted(triggers) if isinstance(triggers, dict) else triggers}")
         return found
     schedule = triggers["schedule"]
     if not isinstance(schedule, list) or len(schedule) != 1:
@@ -107,9 +103,7 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
     if data.get("concurrency") != {"group": GROUP, "cancel-in-progress": False}:
         found.append("the concurrency is not one group for each run that never cancels")
     if any("concurrency" in jobs[name] for name in jobs):
-        found.append(
-            "a job group would be shared by the legs or by runs of the workflow"
-        )
+        found.append("a job group would be shared by the legs or by runs of the workflow")
     found += matrix_problems(jobs[FIND_JOB], job, source)
     for name, each in jobs.items():
         if "permissions" in each:
@@ -117,9 +111,7 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
         if "environment" in each or "environment" in data:
             found.append("it holds an environment")
         if each.get("runs-on") != HOSTED_PIN:
-            found.append(
-                f"it does not run on the hosted {HOSTED_PIN}: {each.get('runs-on')!r}"
-            )
+            found.append(f"it does not run on the hosted {HOSTED_PIN}: {each.get('runs-on')!r}")
         minutes = each.get("timeout-minutes")
         if not isinstance(minutes, int) or not 0 < minutes <= MAX_MINUTES:
             found.append(f"no timeout of at most an hour on {name}")
@@ -143,21 +135,24 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
         if uses is not None and PIN.match(str(uses)) is None:
             found.append(f"{uses} is not pinned by a full commit id")
         if "${{" in str(step.get("run", "")):
-            found.append(
-                f"step {step.get('name')!r} interpolates an expression into a script"
-            )
+            found.append(f"step {step.get('name')!r} interpolates an expression into a script")
     runs = [str(step.get("run", "")) for step in steps]
     found += exit_problems(job, data, steps)
     found += script_problems(every_step)
     if not any("host_roundtrip.py" in run and "--out" in run for run in runs):
         found.append("it does not run the round-trip tool with --out")
-    summary = [
-        step
-        for step in steps
-        if "host_roundtrip_summary.py" in str(step.get("run", ""))
-    ]
+    summary = [step for step in steps if "host_roundtrip_summary.py" in str(step.get("run", ""))]
     if len(summary) != 1 or summary[0].get("if") != "always()":
         found.append("the summary step is not one step that always runs")
+    if len(summary) == 1 and (
+        '--older "$OLDER" --newer "$NEWER"' not in str(summary[0].get("run", ""))
+        or (summary[0].get("env") or {})
+        != {
+            "OLDER": "${{ steps.pair.outputs.older }}",
+            "NEWER": "${{ steps.pair.outputs.newer }}",
+        }
+    ):
+        found.append("the leg's summary is not given the pair the leg ran")
     if "GITHUB_STEP_SUMMARY" not in "".join(runs):
         found.append("nothing writes the job summary")
     return found
@@ -169,9 +164,7 @@ def matrix_problems(find: dict, leg: dict, source: str) -> list[str]:
     if leg.get("needs") != FIND_JOB:
         found.append("the legs do not wait for the job that finds the scenarios")
     if leg.get("strategy") != {"fail-fast": False, "matrix": {"host": MATRIX_HOSTS}}:
-        found.append(
-            "the legs are not one matrix over the found scenarios, with fail-fast off"
-        )
+        found.append("the legs are not one matrix over the found scenarios, with fail-fast off")
     if find.get("outputs") != {"hosts": "${{ steps.find.outputs.hosts }}"}:
         found.append("the found scenarios are not the output of the find step")
     finders = [step for step in find.get("steps", []) if step.get("id") == "find"]
@@ -181,9 +174,7 @@ def matrix_problems(find: dict, leg: dict, source: str) -> list[str]:
         "EVENT_NAME": "${{ github.event_name }}",
         "HOST": "${{ inputs.host }}",
     }:
-        found.append(
-            "the find step is not given the event and the host input, and nothing else"
-        )
+        found.append("the find step is not given the event and the host input, and nothing else")
     for scenario in sorted(SCENARIOS.glob("*.yml")):
         if re.search(rf"\b{re.escape(scenario.stem.split('.')[0])}\b", source):
             found.append(f"the scenario {scenario.stem} is named in the workflow")
@@ -196,9 +187,7 @@ def exit_problems(job: dict, data: dict, steps: list[dict]) -> list[str]:
     """Every way the tool's exit status could fail to fail the job."""
     found: list[str] = []
     if "defaults" in data or "defaults" in job:
-        found.append(
-            "a default shell or directory could change how the tool's exit is read"
-        )
+        found.append("a default shell or directory could change how the tool's exit is read")
     tool = [step for step in steps if "host_roundtrip.py" in str(step.get("run", ""))]
     if len(tool) != 1:
         return [*found, "it does not run the tool in exactly one step"]
@@ -209,9 +198,7 @@ def exit_problems(job: dict, data: dict, steps: list[dict]) -> list[str]:
     if job.get("continue-on-error") is not None:
         found.append("the job sets continue-on-error")
     if MASKING.search(str(step.get("run", ""))):
-        found.append(
-            "the tool step pipes, chains or ends the tool in a way that masks its exit"
-        )
+        found.append("the tool step pipes, chains or ends the tool in a way that masks its exit")
     return found
 
 
@@ -227,10 +214,7 @@ def script_problems(steps: list[dict]) -> list[str]:
     pair_run = str(pair[0].get("run", "")) if len(pair) == 1 else ""
     if f"id='^{HEX_ID}$'" not in pair_run or "=~ $id" not in pair_run:
         found.append("the commits are not checked as hex ids")
-    if (
-        'for commit in "$older" "$newer"; do' not in pair_run
-        or "exit 2" not in pair_run
-    ):
+    if 'for commit in "$older" "$newer"; do' not in pair_run or "exit 2" not in pair_run:
         found.append("both commits of the pair are not checked before use")
     for step in steps:
         run = str(step.get("run", ""))
@@ -238,9 +222,7 @@ def script_problems(steps: list[dict]) -> list[str]:
             if verb not in READ_ONLY_GIT:
                 found.append(f"a script runs `git {verb}`")
         if OTHER_WRITERS.search(run):
-            found.append(
-                "a script could write to the repository through gh, curl or wget"
-            )
+            found.append("a script could write to the repository through gh, curl or wget")
     return found
 
 
@@ -370,6 +352,10 @@ class WorkflowShapeTest(unittest.TestCase):
             "a leg that runs one fixed host": (
                 "HOST: ${{ matrix.host }}",
                 "HOST: other",
+            ),
+            "a summary that does not name the pair": (
+                'result.json" --older "$OLDER" --newer "$NEWER"',
+                'result.json"',
             ),
             "a self-hosted runner on a leg": (
                 "runs-on: ubuntu-24.04\n    # The first playbook",

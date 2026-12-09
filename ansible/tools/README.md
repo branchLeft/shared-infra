@@ -1107,6 +1107,11 @@ listed as unreadable under a red alert and never dropped. A verdict it does not 
 verdict that lists a difference or a canary not seen, prints "result not understood", never
 "matched", and the summary step exits non-zero, as it does for a missing or unreadable result file.
 A pair whose newer release changed nothing on the host prints that nothing was proven tonight.
+Every leg's summary names the pair it ran (the older and newer commit, short ids, taken from the
+result or else from the pair the workflow chose, so a leg that stopped before it wrote a result
+still names it) and has one line, "Proved that night", saying what the leg proved: the return
+matched the control, a leftover was found, or nothing. The canary reason (`canaries.reason`) is
+shown whenever there is one, beside a `leftover` as well as under `not proven`.
 
 `workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
 workflow cannot be run from a branch before it merges.

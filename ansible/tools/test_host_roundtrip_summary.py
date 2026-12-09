@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import host_roundtrip as rt
+import host_roundtrip_canary as canary
 import host_roundtrip_probe as probe
 import host_roundtrip_summary as summary
 
@@ -327,6 +328,151 @@ class ToolFormatTest(unittest.TestCase):
         for prefix in rt.RULE_KINDS:
             with self.subTest(prefix):
                 self.assertIn(prefix.rstrip(":/"), known)
+
+
+class CanaryReasonTest(unittest.TestCase):
+    REASON = "blind to a unit: hostrt-canary.service was planted and not named"
+
+    def with_reason(self, verdict: str) -> dict[str, object]:
+        blind = [{"boundary": "a unit", "name": "hostrt-canary.service"}]
+        result = docker_leftover()
+        return {
+            **result,
+            "verdict": verdict,
+            "canaries": canaries(12, 11, blind=blind, reason=self.REASON),
+        }
+
+    def test_the_canary_reason_is_shown_beside_a_leftover(self) -> None:
+        result = self.with_reason("leftover")
+        self.assertTrue(summary.understood(result))
+        text = summary.render(result)
+        self.assertIn("Result: **leftover**", text)
+        self.assertIn("Docker container `web`", text)
+        self.assertIn(f"> {self.REASON}", text)
+        self.assertIn("Canaries planted: 12, seen: 11.", text)
+
+    def test_sabotage_a_summary_that_drops_the_canary_reason_is_red(self) -> None:
+        def check() -> None:
+            if f"> {self.REASON}" not in summary.render(self.with_reason("leftover")):
+                self.fail("fail-open: the canary reason was not shown beside a leftover")
+
+        check()
+        with (
+            mock.patch.object(summary, "canary_lines", lambda result: []),
+            self.assertRaisesRegex(AssertionError, "fail-open: the canary reason"),
+        ):
+            check()
+
+    def test_the_canary_reason_is_shown_on_a_not_proven_too_and_is_one_line_without_ticks(
+        self,
+    ) -> None:
+        result = {**self.with_reason("not proven"), "reason": self.REASON}
+        result["canaries"] = canaries(
+            0, 0, reason="canary pass: it failed\n`line two` " + "x" * 600
+        )
+        text = summary.render(result)
+        self.assertIn("> canary pass: it failed 'line two' xxx", text)
+        self.assertNotIn("line two`", text)
+        self.assertLess(max(len(line) for line in text.splitlines()), 500)
+
+    def test_a_result_with_no_canary_reason_shows_no_reason_line(self) -> None:
+        text = summary.render({**docker_leftover(), "canaries": canaries(reason="")})
+        self.assertNotIn("Why the canaries", text)
+
+    def test_the_tools_own_leftover_with_blind_canaries_is_read(self) -> None:
+        outcome = canary.Outcome(canary.Canary("a unit", "hostrt-canary.service"), False)
+        result = rt.Result(
+            "demo",
+            OLDER,
+            NEWER,
+            captures_compared=4,
+            docker_layer=LAYER,
+            differences=[rt.Difference("container:web", "config=a", None)],
+            canary_required=True,
+            canary_outcomes=[outcome],
+        )
+        self.assertEqual(result.verdict, "leftover")
+        text = summary.render(json.loads(rt.result_json(result)))
+        self.assertIn("Result: **leftover**", text)
+        self.assertIn("blind to a unit: hostrt-canary.service was planted and not named", text)
+
+
+class PairAndProofTest(unittest.TestCase):
+    def result(self, verdict: str, **more: object) -> dict[str, object]:
+        base: dict[str, object] = {
+            "verdict": verdict,
+            "older": OLDER,
+            "newer": NEWER,
+            "captures_compared": 4,
+            "differences": [],
+            "reason": "x" if verdict == "not proven" else "",
+        }
+        return {**base, **more}
+
+    def test_every_verdict_names_the_pair_and_says_what_was_proved_that_night(self) -> None:
+        expected = {
+            "clean": "Proved that night: the return matched the control.",
+            "leftover": "Proved that night: a leftover was found.",
+            "not proven": "Proved that night: nothing.",
+            summary.CLEAN_NOTHING_CHANGED: "Proved that night: nothing.",
+        }
+        pair = f"`{OLDER[:8]} -> {NEWER[:8]} -> {OLDER[:8]}`"
+        for verdict, line in expected.items():
+            with self.subTest(verdict):
+                extra = (
+                    {"differences": ["left behind: file:/etc/x = f"]}
+                    if verdict == "leftover"
+                    else {}
+                )
+                text = summary.render(self.result(verdict, **extra))
+                self.assertIn(line, text)
+                self.assertIn(pair, text)
+
+    def test_a_pair_that_changed_nothing_says_so_for_that_pair(self) -> None:
+        text = summary.render(self.result(summary.CLEAN_NOTHING_CHANGED))
+        self.assertIn("nothing was proven tonight", text)
+        self.assertIn("Proved that night: nothing.", text)
+
+    def test_the_pair_the_workflow_chose_names_a_leg_whose_result_has_none(self) -> None:
+        result = {"verdict": "not proven", "reason": "x"}
+        text = summary.render(result, (NEWER, OLDER))
+        self.assertIn(f"`{NEWER[:8]} -> {OLDER[:8]} -> {NEWER[:8]}`", text)
+
+    def test_a_pair_that_is_not_commit_ids_is_not_echoed(self) -> None:
+        text = summary.render(self.result("clean", older=f"x {ADDRESS}", newer="`y`"))
+        self.assertIn("`not known`", text)
+        self.assertNotIn(ADDRESS, text)
+
+    def test_a_missing_result_still_names_the_pair_and_proves_nothing(self) -> None:
+        text = summary.missing("no result file", (OLDER, NEWER))
+        self.assertIn("Proved that night: nothing.", text)
+        self.assertIn(f"`{OLDER[:8]} -> {NEWER[:8]} -> {OLDER[:8]}`", text)
+
+    def test_a_result_not_understood_proves_nothing_and_names_the_pair(self) -> None:
+        text = summary.render({"verdict": "matched", "older": OLDER, "newer": NEWER})
+        self.assertIn("Proved that night: nothing.", text)
+        self.assertIn(f"`{OLDER[:8]} -> {NEWER[:8]} -> {OLDER[:8]}`", text)
+
+    def test_main_takes_the_pair_from_its_arguments_and_refuses_a_malformed_one(self) -> None:
+        directory = Path(tempfile.mkdtemp())
+        absent = str(directory / "absent.json")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = summary.main([absent, "--older", OLDER, "--newer", NEWER])
+        self.assertEqual(code, 1)
+        self.assertIn(f"`{OLDER[:8]} -> {NEWER[:8]} -> {OLDER[:8]}`", out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(summary.main([absent, "--older", "", "--newer", ""]), 1)
+        self.assertIn("`not known`", out.getvalue())
+        for bad in (
+            [absent, "--older", "zz", "--newer", NEWER],
+            [absent, "--older", OLDER],
+            [absent, "--newer", NEWER, "--older", OLDER],
+            [absent, "extra"],
+        ):
+            with self.subTest(bad), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(summary.main(bad), 2)
 
 
 class CanaryRenderTest(unittest.TestCase):
