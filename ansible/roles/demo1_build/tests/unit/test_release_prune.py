@@ -23,6 +23,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 import yaml
 
@@ -141,7 +142,8 @@ def _dirs_slice() -> list[dict[str, object]]:
     """The tasks of _dirs.yml from the look at the flag directory to the decision to seed."""
     raw = yaml.safe_load(DIRS.read_text(encoding="utf-8"))
     names = [task.get("name") for task in raw]
-    return raw[names.index(FIRST) : names.index(LAST) + 1]
+    tasks: list[dict[str, object]] = raw[names.index(FIRST) : names.index(LAST) + 1]
+    return tasks
 
 
 def _ordered_tasks(main_text: str) -> list[dict[str, object]]:
@@ -251,16 +253,30 @@ def _run(
 Job = tuple[Callable[[Tree], None], "str | None", bool]
 
 
-def _run_many(
-    jobs: dict[str, Job], extra: dict[str, dict[str, object]] | None = None
-) -> dict[str, Result]:
+class Extra(TypedDict, total=False):
+    """The keyword arguments of _run a case sets beyond the plant, the tasks text and check mode."""
+
+    base: Callable[[Tree], None]
+    variables: dict[str, object]
+    main_text: str
+
+
+def _run_many(jobs: dict[str, Job], extra: dict[str, Extra] | None = None) -> dict[str, Result]:
     """Run several cases at once, each on a tree of its own (a playbook start is most of a run).
 
     extra holds keyword arguments of _run for a case, by name.
     """
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
         futures = {
-            name: pool.submit(_run, plant, text, check, **(extra or {}).get(name, {}))
+            name: pool.submit(
+                _run,
+                plant,
+                text,
+                check,
+                base=(extra or {}).get(name, {}).get("base"),
+                variables=(extra or {}).get(name, {}).get("variables"),
+                main_text=(extra or {}).get(name, {}).get("main_text"),
+            )
             for name, (plant, text, check) in jobs.items()
         }
         return {name: future.result() for name, future in futures.items()}
@@ -395,11 +411,11 @@ class PruneTests(unittest.TestCase):
             self.assertTrue(result.has(*_release(OLDER)))
             self.assertIn("would be removed", result.output)
         with self.subTest(case="a plan names what it would remove, and marks the live release"):
-            result = out["plan_names"].output
-            self.assertIn(f"{OLD} (current today)", result)
-            self.assertIn(OLDER, result)
-            self.assertNotIn(f"{OLDER} (current today)", result)
-            self.assertNotIn(PINNED, result)
+            printed = out["plan_names"].output
+            self.assertIn(f"{OLD} (current today)", printed)
+            self.assertIn(OLDER, printed)
+            self.assertNotIn(f"{OLDER} (current today)", printed)
+            self.assertNotIn(PINNED, printed)
         with self.subTest(case="the plan on a bump is exactly what the apply then removes"):
             # The plan reads current at the older release, as before the apply moves it. The apply
             # has moved it to the pinned release (here, the stale case) and removes both.
@@ -438,7 +454,7 @@ class GuardTests(unittest.TestCase):
     """The prune file refuses on its own, run alone, when there is no pin to keep."""
 
     def test_a_pin_that_is_not_a_commit_id_removes_nothing_and_fails(self) -> None:
-        empty = {"demo1_build_source_sha": ""}
+        empty: dict[str, object] = {"demo1_build_source_sha": ""}
         jobs: dict[str, Job] = {
             "empty": (_nothing, None, False),
             "null": (_nothing, None, False),
@@ -446,7 +462,7 @@ class GuardTests(unittest.TestCase):
             "upper": (_nothing, None, False),
             "missing": (_remove_pinned, None, False),
         }
-        extra: dict[str, dict[str, object]] = {
+        extra: dict[str, Extra] = {
             "empty": {"variables": empty},
             "null": {"variables": {"demo1_build_source_sha": None}},
             "short": {"variables": {"demo1_build_source_sha": "abc123"}},

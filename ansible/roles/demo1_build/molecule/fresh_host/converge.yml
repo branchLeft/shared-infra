@@ -8,7 +8,6 @@
 # 2. On that host, one case each: the empty directory with a sign that a colour may have been built is
 #    refused with the role's own message, and nothing is created. They are skipped by Molecule's
 #    idempotence step (the tag), because each plants and removes state.
-# 2b. The whole role is applied over the one sign of another pin's release: it must refuse, and keep it.
 # 3. The role is applied, and the directory is seeded. verify.yml reads the result; the idempotence step
 #    then applies both roles again and must change nothing.
 - name: Start the broker as the playbook does
@@ -69,66 +68,6 @@
     converge_case:
       kind: other_release
       name: a release directory of another pin
-
-# The role as a whole, not its directory step alone: the release of another pin is the only sign, and
-# the role's last step removes the release directories of other pins. The proof must refuse first, and
-# the release must still be there afterwards (a prune that ran before the proof would have deleted
-# the sign, and the host would read fresh). The release is removed here in every outcome.
-- name: The whole role refuses a host whose only sign is another pin's release, and keeps it
-  hosts: all
-  gather_facts: false
-  tags: [molecule-idempotence-notest]
-  vars:
-    converge_other_pin: /opt/branchleft/demo-host/releases/0000000000000000000000000000000000000000
-  tasks:
-    - name: Apply the role over the sign and prove it refuses and keeps the sign
-      when: not ansible_check_mode
-      block:
-        - name: Plant the release directory of another pin
-          ansible.builtin.file:
-            path: '{{ converge_other_pin }}'
-            state: directory
-            owner: root
-            group: root
-            mode: '0755'
-          changed_when: false
-
-        - name: Apply the whole role, which must refuse
-          ansible.builtin.include_role:
-            name: branchleft.demo1_build
-
-        - name: Fail if the role did not refuse
-          ansible.builtin.fail:
-            msg: The role ran to the end on a host whose only sign of an earlier build is another pin's release.
-      rescue:
-        - name: Assert the role stopped at the drain-flag refusal
-          ansible.builtin.assert:
-            that:
-              - "'holds no drain flag and there is no marker' in (ansible_failed_result.msg | default(''))"
-            quiet: true
-            fail_msg: >-
-              The role did not stop at the drain-flag refusal: {{ ansible_failed_result.msg | default('') }}
-      always:
-        - name: Look for the release of another pin after the run
-          ansible.builtin.stat:
-            path: '{{ converge_other_pin }}'
-            follow: false
-          register: demo1_build_converge_other_pin_after
-
-        - name: Remove the release of another pin
-          ansible.builtin.file:
-            path: '{{ converge_other_pin }}'
-            state: absent
-          changed_when: false
-
-        - name: Assert the release of another pin was kept by the run
-          ansible.builtin.assert:
-            that:
-              - demo1_build_converge_other_pin_after.stat.exists
-            quiet: true
-            fail_msg: >-
-              The role removed the release directory of another pin before it refused: the removal ran
-              ahead of the drain-flag proof.
 
 - name: Build the host
   hosts: all

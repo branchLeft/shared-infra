@@ -785,8 +785,9 @@ refusal of the role (the inputs, the holder scan, the drain-flag proof, the read
 a run before anything is removed, so a failed apply keeps the older release that a return
 would find; and the drain-flag proof reads a release directory of another pin as a sign of an
 earlier build, which a prune run before it would delete, leaving the host to read as fresh.
-`test_release_prune.py` fails if the include moves ahead of those steps, and the `fresh_host`
-scenario applies the whole role over that one sign and requires the refusal and the directory. What reads a release is the `current` link and the role's own renderers
+`test_release_prune.py` fails if the include moves ahead of those steps, and runs the role's
+own drain-flag proof and the prune in the order `main.yml` gives, over a host whose only sign is
+another pin's release: it must refuse, and the directory must still be there. What reads a release is the `current` link and the role's own renderers
 and grant comparison, which run from the pinned release; no unit, timer or sudoers rule
 names a release directory (the colour units, routers and wrapper run the installed copies
 under `/usr/local`), and nothing in the role's state (the uid register, the flag marker,
