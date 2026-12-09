@@ -5,12 +5,13 @@
 # fetches: a bundle of the release is pushed to it through edge1) and nothing about a return on the
 # real host, which has no route for one.
 #
-# The keys. host_tls_identity makes the host's own TLS key and self-signed certificate at random
-# the first time it runs, so two equal hosts hold different ones and their content cannot be
-# compared. Both files are listed under names_only_trees, not excluded: the round trip proves that
-# each is present and that its mode and owner are the older release's, after a release and its
-# return. It does NOT prove anything about the content of those two files: a return that left a
-# different key or certificate would not show. The role's directory is compared in full.
+# The files whose content differs. host_tls_identity makes the host's own TLS key and self-signed
+# certificate at random the first time it runs, so two equal hosts hold different ones, and Docker
+# writes /etc/hostname and /etc/hosts per container. Those four are listed under names_only_trees,
+# not excluded: the round trip proves that each is present and that its mode and owner are the
+# older release's, after a release and its return. It does NOT prove anything about their content: a
+# return that left a different key or certificate would not show. The role's directory is compared
+# in full.
 host: demo1
 skip_roles:
   demo1_egress_spool: >-
@@ -22,5 +23,17 @@ skip_roles:
 # nested_docker (which only app1 and the hosts that need a daemon may carry).
 # The container keeps the default address of the round trip's network: no applied demo1 role binds
 # or refuses it, and the host's real address is not in the estate's address plan.
-excludes: {}
-names_only_trees: {}
+# Nothing is excluded. A first run with no exclusion and no names-only tree read exactly four files
+# as different between two equal hosts, and no other path; each is listed below, none is hidden. Of
+# the three files Docker writes per container, only /etc/hostname and /etc/hosts differed.
+# Files whose content differs between two equal hosts but whose presence, mode and owner are
+# compared.
+names_only_trees:
+  /etc/hostname: >-
+    Docker writes it per container and no demo1 role manages the host name; the content differs between two equal containers
+  /etc/hosts: >-
+    Docker writes it per container and no demo1 role manages it; the content differs between two equal containers
+  /etc/branchleft/node-exporter-tls/server.key: >-
+    the private key host_tls_identity makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/node-exporter-tls/server.crt: >-
+    the self-signed certificate host_tls_identity makes for that key; the content differs between two equal hosts
