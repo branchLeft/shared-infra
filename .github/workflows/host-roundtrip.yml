@@ -72,9 +72,9 @@ jobs:
       - name: Choose the pair
         id: pair
         env:
-          # PROBE ONLY: the pair is pinned for the push trigger (the newer changes broker_deploy).
-          OLDER: ${{ inputs.older || 'c1b7778fd764ea736308eef8971217bcc29c3b88' }}
-          NEWER: ${{ inputs.newer || '43e7f40b92739af61dca9cad4fb3e8330384e079' }}
+          # PROBE ONLY: the pair is pinned for the push trigger (the newer is a SYNTHETIC commit changing broker_deploy).
+          OLDER: ${{ inputs.older || '95a33c73f82d51ee07b68b176d0bf3c7eac49653' }}
+          NEWER: ${{ inputs.newer || 'faa83457ec0fda8fdb73d8e1f53183cc9d821514' }}
         run: |
           set -euo pipefail
           id='^[0-9a-f]{7,40}$'
