@@ -161,6 +161,8 @@ GLOBAL_SETTING_WORDS: Final = re.compile(r"\bsysctl\b|/proc/sys/|binfmt", re.IGN
 UNIT_KINDS: Final = "service|socket|target|mount|automount|timer|path|swap|slice|scope|device"
 UNIT_NAME: Final = re.compile(rf"[A-Za-z0-9:_.@\\-]{{1,200}}\.(?:{UNIT_KINDS})\Z")
 SYSTEM_STATE: Final = re.compile(r"[a-z-]{1,20}\Z")
+# What `docker inspect` prints of a container: its status word and its exit code.
+CONTAINER_STATE: Final = re.compile(r"([a-z]{1,20}) (\d{1,3})\Z")
 UNITS_NAMED: Final = 8
 
 State = dict[str, str]
@@ -616,14 +618,21 @@ class Engine:
         )
 
     def unsettled(self, name: str, state: str) -> str:
-        """Say why systemd had not settled: its state, the units with a job queued and the failed
-        ones, by name, so the reader of a `not proven` knows what to look at."""
+        """Say why systemd had not settled: whether the container still runs, systemd's state, the
+        units with a job queued and the failed ones, by name, so the reader of a `not proven`
+        knows what to look at. A container that exited before systemd could be asked has no units
+        to name; its status and exit code are the reason."""
         shown = state if SYSTEM_STATE.fullmatch(state) else "unreadable"
+        code, out = self.docker(
+            "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name, limit=30
+        )
+        found = CONTAINER_STATE.fullmatch(out.strip()) if code == 0 else None
+        container = f"{found.group(1)}, exit code {found.group(2)}" if found else "unreadable"
         jobs = self.unit_listing(name, "list-jobs", "--no-pager", "--no-legend", column=1)
         failed = self.unit_listing(
             name, "--failed", "--no-pager", "--no-legend", "--plain", column=0
         )
-        return f" (state: {shown}; pending: {jobs}; failed: {failed})"
+        return f" (container: {container}; state: {shown}; pending: {jobs}; failed: {failed})"
 
     def remove(self, name: str) -> None:
         """Remove a container and its volumes; absent is fine."""

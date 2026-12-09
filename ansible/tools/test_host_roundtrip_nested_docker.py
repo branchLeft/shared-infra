@@ -207,7 +207,7 @@ class Scripted(rt.Engine):
         self.answers = answers
 
     def docker(self, *argv: str, limit: int = 120) -> tuple[int, str]:
-        for key in ("is-system-running", "list-jobs", "--failed"):
+        for key in ("is-system-running", "list-jobs", "--failed", "inspect"):
             if key in argv:
                 return self.answers.get(key, (1, ""))
         return 1, ""
@@ -242,6 +242,22 @@ class SettleDiagnosisTest(unittest.TestCase):
         self.assertIn("state: starting", message)
         self.assertIn("pending: docker.service, docker.socket", message)
         self.assertIn("failed: containerd.service", message)
+
+    def test_a_container_that_exited_is_named_with_its_exit_code(self) -> None:
+        # The case measured on a hosted runner: systemd exited at once, so no unit can be named.
+        message = self.settle_message(Scripted({"inspect": (0, "exited 255\n")}))
+        self.assertIn("container: exited, exit code 255; state: unreadable", message)
+        self.assertIn("pending: unreadable; failed: unreadable", message)
+        running = self.settle_message(
+            Scripted({"inspect": (0, "running 0\n"), "is-system-running": (1, "starting")})
+        )
+        self.assertIn("container: running, exit code 0; state: starting", running)
+
+    def test_a_container_status_that_is_not_a_status_is_not_printed(self) -> None:
+        for odd in ("Error: No such container: c", "exited 99999", "exited 1\nextra words"):
+            message = self.settle_message(Scripted({"inspect": (0, odd)}))
+            self.assertIn("container: unreadable", message, odd)
+            self.assertNotIn("such container", message)
 
     def test_the_list_is_bounded_and_says_how_many_more(self) -> None:
         jobs = "".join(f"{n} unit{n}.service start waiting\n" for n in range(20))
