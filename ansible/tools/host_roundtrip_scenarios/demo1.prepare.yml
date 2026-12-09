@@ -8,11 +8,11 @@
 # The host baseline is not applied: demo1's playbook does not apply it (the host's baseline is its
 # own step), so this container has no Docker, and the Docker layer reads absent.
 #
-# The broker's unit asks systemd for mount namespaces and a cgroup filter, which a container
-# without more capabilities does not have, so the broker would fail to start before any of its role's
-# code ran. The drop-in below sets those sandbox directives back to their defaults and changes
-# nothing else about the unit, as the broker role's own container test does. The sandboxed start is
-# therefore not proven here.
+# The broker's unit and the health routers' unit ask systemd for mount namespaces and a cgroup
+# filter, which a container without more capabilities does not have, so each would fail to start
+# before any of its code ran. The drop-ins below set those sandbox directives back to their defaults
+# and change nothing else about the units, as the broker role's own container test does. The
+# sandboxed start of the broker and of the routers is therefore not proven here.
 - name: Provision the container as a host would be
   hosts: all
   gather_facts: false
@@ -79,6 +79,36 @@
           ReadOnlyPaths=
           IPAddressDeny=
           IPAddressAllow=
+
+    # The same for the health routers: their template unit (which the host build writes) is sandboxed
+    # the same way and restarts always, so each router would sit in a restart loop and the container
+    # would never be quiet. The drop-in belongs to the template, so it reaches every slot's instance.
+    - name: Make the directory of the test-only drop-in for the health router units
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-health-router@.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Lift the health router units' sandbox in the container
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/branchleft-health-router@.service.d/10-test-container.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Service]
+          ProtectSystem=no
+          ProtectHome=no
+          PrivateTmp=no
+          PrivateDevices=no
+          ProtectKernelTunables=no
+          ProtectKernelModules=no
+          ProtectControlGroups=no
+          IPAddressDeny=
+          IPAddressAllow=
+          InaccessiblePaths=
 
     # PROBE ONLY, never in the pull request: the owner's marker that says the drain flags were
     # preseeded, to see what else a run of this pair shows past demo1_build's refusal of a fresh host.
