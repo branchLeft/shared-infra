@@ -990,21 +990,29 @@ the shared snapshot and are to be run again.
 ### Canaries: would the comparison have seen a leftover?
 
 A `clean` is worth something only if the comparison could have seen a leftover. So in every real
-run, after the last real capture (the return) and before its container is removed, the tool plants
-one known canary for each boundary the comparison claims to read, captures the container again and
-compares it with the capture before, with the same function and the same exclusion rules as the
-real comparison. Every canary must be named; one that is not makes the result `not proven: blind
-to BOUNDARY: NAME was planted and not named`, and the result and `result.json` say how many were
-planted and how many were seen (`canaries planted: N, seen: M`, and a `canaries` object).
+run, after the real verdict and its differences are made (the control included) and before the
+control's container is removed, the tool plants one known canary for each boundary the comparison
+claims to read, captures the container again and compares it with the capture before, with the same
+function and the same exclusion rules as the real comparison. Every canary must be named; one that
+is not makes the result `not proven: blind to BOUNDARY: NAME was planted and not named`, and the
+result and `result.json` say how many were planted and how many were seen
+(`canaries planted: N, seen: M`, and a `canaries` object).
+
+A second step changes what the first planted, and the comparison must name the property that
+changed. One that is not named makes the result `not proven: blind to change of PROPERTY`.
 
 - A file in a compared tree: `/etc/hostrt-canary-file`. A directory: `/opt/hostrt-canary-dir`.
 - A directory named like one the capture prunes (`__pycache__`):
   `/opt/hostrt-canary-dirname-N/__pycache__`, which must keep its own entry.
-- Beside each exclusion rule, the default ones and the scenario's: in the rule's directory, a name
-  the rule does not match. For an exact rule that is its name plus `.hostrt-canary`; for a wildcard
-  rule, its fixed start cut by one letter, plus `-hostrt-canary`.
-- Beside each excluded tree: a directory named like the tree plus `-hostrt-canary`, with one entry
-  in it, so a walk that drops whatever starts with the tree's name is seen.
+- Beside each exclusion rule, the default ones and the scenario's: in the rule's directory, the
+  nearest names a rule written wider would swallow, each one the rule does not match: for an exact
+  rule its name plus `.hostrt-canary`, its name with one character added, and a sibling that shares
+  all but its last character; for a wildcard rule the same, made from its fixed start cut by one
+  character, so that they fall just outside it.
+- Beside each excluded tree: a directory named like the tree plus `-hostrt-canary`, one named like
+  it with one character added, one with a suffix after a dot, and a sibling that shares all but its
+  last character, each with one entry in it, so a walk that drops whatever starts with the tree's
+  name is seen.
 - In each names-only tree: a new file. A names-only tree that is itself one file has its mode
   flipped, because a name cannot be added to it. In each directories-only tree (`/var/log`): a new
   directory.
@@ -1020,14 +1028,35 @@ planted and how many were seen (`canaries planted: N, seen: M`, and a `canaries`
   `hostrt-canary`. The file in the volume is written in a second pass, and the volume must then
   read as changed in its `listing` field.
 
-How the real comparison is kept as it is. The canaries are made only after the real comparison's
-last capture of the returned container, which is compared with the control as before; they never
-exist on the control, and the returned container is removed (with the volumes of its Docker
-daemon) as soon as the pass ends, so a canary cannot be in the real comparison and cannot be a
-reported leftover. The pass changes the verdict in one way only, by design: a canary not named, a
-pass that cannot be done (a planting error, a capture error), a canary name already in the capture,
-or a scenario rule that no neighbour can be told from, reads `not proven`. The real differences
-are still computed and printed. The planting runs inside the container
+The changes, each made to a canary of the first step and each required to be named in the field
+that differs:
+
+- A file's content at the same size (`content`), its mode (`mode`) and its owner (`owner`), each on
+  a file of its own in `/etc`.
+- A package, rebuilt at a higher version (`version`).
+- A unit's enabled state (`enabled-state`) and the active state of a service that is not a timer
+  (`active`).
+- Where a Docker layer is read, each object made again under its name, as Docker cannot edit it: a
+  container's environment and, on another container, its command (`config`); an image imported
+  again under the same tag (`id`); a network's option and, on another, its internal flag
+  (`config`, `internal`); a volume's compose project label (`project`). A network's driver is not
+  changed, since another driver needs a parent interface of the host. The comparison reads one
+  label of a volume, the compose project; a change of any other label is not read, and so is not
+  planted.
+
+How the real comparison is kept as it is. The canary pass runs after the real verdict is complete:
+the older, the newer and the older again are captured and the control is captured, the differences
+are made and the Docker layer is described, and only then are the canaries planted, in the control
+container, which nothing waits for. They never exist in the container that was returned, and the
+control container is removed (with the volumes of its Docker daemon) as soon as the pass ends, so a
+canary cannot be in the real comparison and cannot be a reported leftover. Whatever goes wrong in
+the pass, of any kind, is recorded as a canary failure, and the real result is kept: a `leftover` the
+real comparison named stays a `leftover` with its differences printed, and the canary reason is said
+beside it (`not proven (canaries): ...`). A `clean` becomes `not proven` by design when a canary is
+not named, the pass cannot be done (a planting error, a capture error, a bug), a canary name is
+already in the capture, or a scenario rule has no neighbour that can be told from it; when the
+result is already `not proven` for another reason, the canary reason is said as well. The planting
+runs inside the container
 (`host_roundtrip_plant.py`, standard library only, fed on stdin like the probe), and never
 overwrites what exists. A scenario cannot exclude a canary: a rule that hides one makes that
 boundary blind. A rule of a kind other than `file:` (a unit, a package) has no neighbour that can
@@ -1039,7 +1068,10 @@ tree is left out and the result says which.
 
 What a canary does not prove: that no leftover hides in a tree whose canary was named (a canary is
 one name in a tree, not every name), and that what a Docker object does is read (only its name,
-reference and fingerprint are).
+reference and fingerprint are). Nor does it show that a rule is not written too wide. A neighbour
+is made from the rule as written, so a canary shows that the walk and the comparison honour the
+rule, and that none of the nearest names beside it is swallowed; a rule that hides more than was
+meant is read by no canary, and review of the rule list remains the control for anything wider.
 
 ### Which playbook first, and what blocks the others
 

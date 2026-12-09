@@ -501,11 +501,33 @@ def named_differences(
     found = compare(returned, control, excludes)
     left = {d.name for d in found if d.control is None}
     changed = {
-        d.name: differing_fields(d.returned, d.control)
+        d.name: changed_fields(d.name, d.returned, d.control)
         for d in found
         if d.returned is not None and d.control is not None
     }
     return left, changed
+
+
+# The words of a file's value, in order; a regular file has them all, a directory the first three.
+FILE_WORDS: Final = ("kind", "mode", "owner", "size", "content")
+PACKAGE_PREFIX: Final = "package:"
+
+
+def changed_fields(name: str, returned: str, control: str) -> list[str]:
+    """Return the properties a name differs in, for a name both sides have: the words of a file
+    (kind, mode, owner, size, content), `version` for a package, and for the rest the fields of
+    its value (`differing_fields`)."""
+    if name.startswith(PACKAGE_PREFIX):
+        return ["version"]
+    if not name.startswith("file:"):
+        return differing_fields(returned, control)
+    one, other = returned.split(), control.split()
+    if not one or not other or "link" in (one[0], other[0]):
+        return ["value"]
+    one += [""] * (len(FILE_WORDS) - len(one))
+    other += [""] * (len(FILE_WORDS) - len(other))
+    found = [word for word, a, b in zip(FILE_WORDS, one, other, strict=False) if a != b]
+    return found or ["value"]
 
 
 def parse_apply(step: str, output: str, returncode: int, seconds: float) -> Apply:
@@ -1371,7 +1393,7 @@ class Result:
     exclusion_rules: list[tuple[str, str]] = field(default_factory=list)
     not_proven: str = ""
     seconds: float = 0.0
-    # The canaries planted after the return, to show the comparison would have seen a leftover.
+    # The canaries planted after the real verdict, to show the comparison would have seen a leftover.
     # A run that plants them is not proven unless every one was named.
     canary_required: bool = False
     canary_outcomes: list[canary.Outcome] = field(default_factory=list)
@@ -1412,11 +1434,17 @@ class Result:
 
     @property
     def verdict(self) -> str:
-        """The result: a clean one (two kinds), `leftover` or `not proven`."""
-        if self.reason:
+        """The result: a clean one (two kinds), `leftover` or `not proven`.
+
+        A leftover the real comparison named stays a leftover when the canaries are blind to
+        something else: what it saw is a fact, and only a clean result needs them. Every other
+        reason makes the result not proven."""
+        if self.not_proven or self.captures_compared != CAPTURES_REQUIRED:
             return NOT_PROVEN
         if self.differences:
             return LEFTOVER
+        if self.canary_reason:
+            return NOT_PROVEN
         if not self.newer_changed_tasks and self.newer_changed_state == 0:
             return CLEAN_NOTHING_CHANGED
         return CLEAN
@@ -1434,7 +1462,7 @@ class Result:
 class Runner:
     """Drives the containers for one host and one commit pair."""
 
-    # Plant the canaries after the return and require them all named. `round_trip`, the one
+    # Plant the canaries after the real verdict and require them all named. `round_trip`, the one
     # entry of every real run, turns it on; a runner built by hand for a test of something else
     # leaves it off.
     canaries: bool = False
@@ -1596,11 +1624,14 @@ class Runner:
         )
 
     def plant_and_compare(self, name: str, last: State) -> None:
-        """Plant every canary in the returned container after its last real capture, capture
-        again, and compare with the same function and rules as the real comparison, once against
-        the capture before them and, for a file in a Docker volume, once against the capture
-        that has the volume empty. The real comparison never sees a canary: its returned side is
-        `last`, taken before, and this container is removed straight after."""
+        """Plant every canary in a container after its last real capture, capture again, and
+        compare with the same function and rules as the real comparison: against the capture
+        before them for what is new; for a file in a Docker volume, against the capture that has
+        the volume empty; and for each change of something already planted (a file's content,
+        mode and owner, a package's version, a unit's states, a Docker object's configuration),
+        against the capture before the change, which must name the property that changed. The
+        real comparison is already made and never sees a canary: this container is removed
+        straight after."""
         rules = self.result.exclusion_rules
         plan = canary.build(self.canary_reading(last))
         self.result.canary_notes = list(plan.notes)
@@ -1613,6 +1644,8 @@ class Runner:
         phases: list[tuple[int, Sequence[Mapping[str, object]]]] = [(canary.PHASE_FIRST, ())]
         if plan.later:
             phases.append((canary.PHASE_VOLUME, plan.later))
+        if plan.change:
+            phases.append((canary.PHASE_CHANGE, plan.change))
         for phase, operations in phases:
             if operations:
                 self.engine.plant(name, operations)
@@ -1623,16 +1656,37 @@ class Runner:
         self.result.canary_outcomes = outcomes
 
     def canary_pass(self, name: str, states: list[State]) -> None:
-        """After the return and its capture, plant the canaries and read whether they were named.
-        A pass that cannot be done leaves the result not proven, and the real comparison is still
-        made."""
+        """Plant the canaries and read whether they were named. This runs only after the real
+        verdict and its differences are made, and whatever goes wrong in it, of any kind, is a
+        canary failure: a result that is clean turns not proven naming it, and a leftover the
+        real comparison named stays one."""
         if not self.canaries:
             return
         self.result.canary_required = True
         try:
             self.plant_and_compare(name, states[-1])
-        except (RoundTripError, canary.CanaryError) as error:
-            self.result.canary_failure = str(error)
+        except Exception as error:  # noqa: BLE001 - nothing the pass does may cost the real result
+            text = str(error)
+            self.result.canary_failure = (
+                text
+                if isinstance(error, RoundTripError | canary.CanaryError)
+                else f"unexpected {type(error).__name__}: {text}"
+            )
+
+    def real_verdict(self, run: tuple[State, State, State], control: State) -> None:
+        """Make the real comparison: what the newer release changed, and what the returned host
+        has that the control does not."""
+        rules = self.result.exclusion_rules
+        first, second, third = run
+        self.result.newer_changed_state = len(compare(second, first, rules))
+        self.result.newer_changed_tasks = [
+            task
+            for apply in self.result.applies
+            if apply.step == "newer"
+            for task in apply.changed_tasks
+        ]
+        self.result.differences = compare(third, control, rules)
+        self.result.docker_layer = describe_layer(third, control)
 
     def run(self) -> Result:
         """The round trip: older, newer, older again; then the control with only the older."""
@@ -1658,18 +1712,15 @@ class Runner:
                 name,
                 [("older", self.older), ("newer", self.newer), ("older again", self.older)],
                 snapshot,
-                after=self.canary_pass,
             )
-            self.result.newer_changed_state = len(compare(second, first, rules))
-            self.result.newer_changed_tasks = [
-                task
-                for apply in self.result.applies
-                if apply.step == "newer"
-                for task in apply.changed_tasks
-            ]
-            (control,) = self.container(name, [("control older", self.older)], snapshot)
-            self.result.differences = compare(third, control, rules)
-            self.result.docker_layer = describe_layer(third, control)
+
+            def after_control(where: str, captured: list[State]) -> None:
+                # The real verdict is complete before the first canary is planted; the control
+                # is the container for them because nothing else is waiting for it.
+                self.real_verdict((first, second, third), captured[-1])
+                self.canary_pass(where, captured)
+
+            self.container(name, [("control older", self.older)], snapshot, after=after_control)
         except RoundTripError as error:
             self.result.not_proven = str(error)
         except Exception as error:  # noqa: BLE001 - whatever stopped the run, nothing is proven
@@ -1691,8 +1742,13 @@ def render(result: Result) -> str:
         f"{result.older[:8]} -> {result.newer[:8]} -> {result.older[:8]}"
     ]
     lines.append(f"result: {result.verdict}")
-    if result.reason:
+    if result.verdict == NOT_PROVEN:
         lines.append(f"not proven: {result.reason}")
+    said = result.reason if result.verdict == NOT_PROVEN else ""
+    if result.canary_reason and result.canary_reason != said:
+        # Said whenever the pass ran, though an earlier reason already made the result what it
+        # is, or a leftover was named: a canary the comparison missed is not to be hidden.
+        lines.append(f"not proven (canaries): {result.canary_reason}")
     lines += [d.line() for d in result.differences]
     for apply in result.applies:
         lines.append(
@@ -1741,6 +1797,7 @@ def result_json(result: Result) -> str:
                 "planted": result.canaries_planted,
                 "seen": result.canaries_seen,
                 "failure": result.canary_failure,
+                "reason": result.canary_reason,
                 "notes": result.canary_notes,
                 "blind": [
                     {"boundary": o.canary.boundary, "name": o.canary.name}
