@@ -986,7 +986,20 @@ class Runner:
             return
         done = self.play("prepare", self.older, self.scenario.prepare)
         if done.returncode != 0:
-            raise RoundTripError(f"the stand-in play failed:\n{done.tail}")
+            # PROBE ONLY: the journal of what failed, printed because the container goes next.
+            cname = f"hostrt-{self.engine.run_id}"
+            extra = ""
+            for argv in (
+                ("journalctl", "-u", "branchleft-docker-user-policy.service", "--no-pager", "-n", "30"),
+                ("journalctl", "-u", "docker.service", "--no-pager", "-n", "30"),
+                ("systemctl", "is-active", "docker.service", "docker.socket", "containerd.service"),
+                ("iptables", "--version"),
+                ("sh", "-c", "iptables -t filter -S DOCKER-USER; ls /usr/local/sbin; id"),
+                ("/usr/local/sbin/branchleft-docker-user-policy",),
+            ):
+                _, out = self.engine.docker("exec", cname, *argv)
+                extra += f"\n$ {' '.join(argv)}\n{out[-1500:]}"
+            raise RoundTripError(f"the stand-in play failed:\n{done.tail}\nPROBE{extra}")
         self.result.stand_in_play = self.scenario.prepare.name
 
     def apply(self, step: str, tree: Tree) -> None:
