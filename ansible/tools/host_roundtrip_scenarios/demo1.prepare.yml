@@ -13,7 +13,8 @@
 # service that runs as its own user, so each would fail to start before any of its code ran (the
 # routers with status 217, "Failed to keep CAP_SYS_ADMIN"). The drop-ins below set those sandbox directives back to their defaults
 # and change nothing else about the units, as the broker role's own container test does. The
-# sandboxed start of the broker and of the routers is therefore not proven here.
+# sandboxed start of the broker and of the routers is therefore not proven here, nor is their
+# file-system and network confinement, which the drop-ins also lift.
 - name: Provision the container as a host would be
   hosts: all
   gather_facts: false

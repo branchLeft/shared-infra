@@ -114,7 +114,8 @@ What the role does, in the order of `tasks/main.yml`:
    see the next section.
 7. **Declares the directories** (`_dirs.yml`): the router's socket tree, the
    broker's state directory, the drain-flag directory and, once, the fourteen
-   flags a build starts drained. It first refuses, in a plan as well as an apply
+   flags a build starts drained (also into the empty directory the broker made, on a
+   host proven never to have built a colour; see "Drain flags"). It first refuses, in a plan as well as an apply
    and before it creates anything, any of those paths that is a link or is not a
    directory: the broker owns a parent of two of them and the router a parent of
    the others, so either could point one at a directory root relies on, and a file
@@ -634,8 +635,8 @@ upstream's text, and root runs them.
   directory per slot and one per colour (uid and gid 30008, `0700`).
 - `/var/lib/branchleft-broker` (`broker:broker` `0750`) and its `drain-flags`
   directory (`broker:broker` `0755`). Once, on the run that creates the flag
-  directory and only where there is no marker, fourteen empty flags (`root`
-  `0644`), one per slot and colour.
+  directory or finds the broker's empty one on a host proven fresh, and only where
+  there is no marker, fourteen empty flags (`root` `0644`), one per slot and colour.
 - `/etc/branchleft/demo1-drain-flags-preseeded` (`root:root` `0644`, empty): the
   marker that says the flags were preseeded.
 - `/var/lib/branchleft/demo-drain-flags-staging` (`root:root` `0700`): where the flags
@@ -672,10 +673,11 @@ written after the flags. The broker owns the flag directory and can delete anyth
 in it, but cannot write `/etc/branchleft`, which the preconditions require to be
 root's and closed to group and others. So the marker outlives the flags: a host
 where every colour has gone live holds no flag at all, and a later run does not
-seed them again. The flags are written only by the run that creates the flag
-directory, and only where there is no marker. A directory that was already there is
-never seeded, whatever it holds: one that holds a flag but has no marker (a host
-built before the marker existed) gets the marker and no flags.
+seed them again. The flags are written only where there is no marker, and only by the
+run that creates the flag directory or finds the broker's empty one on a host proven
+fresh (below). A directory that was already there is otherwise never seeded, whatever it
+holds: one that holds a flag but has no marker (a host built before the marker existed)
+gets the marker and no flags.
 
 The order of the run that makes the directory, and why. The broker owns
 `/var/lib/branchleft-broker`, so it can rename a directory in it and put a link of
@@ -721,14 +723,50 @@ again (a flag already in it is kept). A run that dies after step 4 and before st
 leaves a flag directory that is root's, which the next run hands to the broker.
 
 A directory that exists, is empty and has no marker is refused, in a plan as well as
-an apply and before anything is created. It cannot be told apart from two hosts that
-need opposite things: one built by the pinned programs with every colour already live
-(seeding it would drain every colour that is serving traffic), and one where an
-earlier run died after creating the directory and before writing the first flag
-(leaving it empty would start every colour live). The refusal names both remedies.
-To keep the colours as they are, place the marker as root, empty, `root:root`
-`0644`. To start every colour drained, remove the empty directory and run the role
-again, which creates and seeds it. A run that dies while writing the flags leaves
+an apply and before anything is created, unless the host is proven fresh. Without that
+proof it cannot be told apart from two hosts that need opposite things: one built by the
+pinned programs with every colour already live (seeding it would drain every colour that
+is serving traffic), and one where an earlier run died after creating the directory and
+before writing the first flag (leaving it empty would start every colour live). The
+refusal names both remedies. To keep the colours as they are, place the marker as root,
+empty, `root:root` `0644`. To start every colour drained, remove the empty directory and
+run the role again, which creates and seeds it.
+
+**A fresh host is the third state, and the only one seeded in place.** The playbook runs
+`broker_deploy` before this role, and the broker's own start makes the empty flag
+directory (and its state, lease and image directories), so every first apply of the
+playbook meets an empty, unmarked directory that no earlier build left. `_flag_fresh.yml`
+reads the host, without following a link and in a plan too, and the directory is seeded
+only when all of these hold; any one failing, or unreadable, keeps the refusal above with
+the same message:
+
+1. The broker's environment file names, once each, the state and lease directories
+   the next reads use (`demo1_build_broker_slot_state_dir`, `demo1_build_broker_lease_dir`).
+2. Both directories are plain directories with nothing in them, hidden files included.
+   The broker writes a slot's state before a colour can start and a lease when one
+   goes live, and deletes neither on its own, so a slot that was ever used leaves one.
+   A missing directory, or a link, is unread and so unproven.
+3. No colour instance unit is anything but `inactive`: a colour started by the pinned
+   programs or by hand leaves no broker state but its unit is active, activating or failed.
+4. Nothing this role (or the programs that built a host before it) writes after this
+   step exists: the router's socket tree, a slot directory, the sidecar's pin file, the
+   candidate directory, any `branchleft-compose@*` or `branchleft-health-router@*` entry
+   under `/etc/systemd/system` (drop-ins, the shared template, the router unit, the links
+   that enable them; a drop-in on the router template unit is not one, because a container
+   test places it before the build), or a release directory of any other pin than this run's. The role
+   writes each of these after the flag step, so on the run that first builds a host none
+   exists, and a host where one does has been built.
+
+What is refused as a proof, and why. The broker's own status answer: it is a service and
+not the state the broker keeps, and a stopped broker would read as fresh. The age of the
+directory or of the broker's start: a clock says nothing about what ran. The order of the
+playbook (`broker_deploy` ran first, so the directory is the broker's): the same order
+holds on a host the pinned programs built where the broker was added later, and there a
+colour may be live. The empty directory alone: that is the case refused above. Containers
+on a Docker daemon: a colour runs through its unit, read in 3. A release directory of the
+same pin: the role stages its own release before it reads the flag directory, so it is
+not a sign. The proof reads nothing on a host that has the marker or holds a flag, so a
+host that is already built is read no further than before. A run that dies while writing the flags leaves
 some of them and no marker: the next run writes the marker without seeding, so the
 flags that are missing are put in place by the owner.
 
@@ -765,7 +803,7 @@ the task. In order:
 | Drain-flag staging, pre-seed, move and marker            | Never run.                                                                                                                                                                                                       |
 | Link check on the declared directories                   | Run: reads and refuses, so a plan on a host with a link in place stops there.                                                                                                                                    |
 | Same-filesystem check of the staged move                 | Run where the move would run (no flag directory, no marker): reads and refuses, so a plan on a host whose state root and broker directory are split stops.                                                       |
-| Refusal of an empty flag directory with no marker        | Run: reads and refuses, so a plan on such a host stops there with both remedies named.                                                                                                                           |
+| Refusal of an empty flag directory with no marker        | Run, with the freshness reads (`_flag_fresh.yml`, which only read): refuses unless the host is proven fresh, so a plan on such a host stops there with both remedies named.                                      |
 | Integrity read-back                                      | Not run: it reads the result of a real run.                                                                                                                                                                      |
 
 The `plan` scenario's `converge.yml` runs the role in check mode and compares a list of
@@ -785,10 +823,10 @@ describes (Docker running locally, Python 3.12 or later):
 .venv/bin/python ansible/harness/run_harness.py ansible/roles/demo1_build
 ```
 
-There are three scenarios, and CI runs each as its own job (a shard, below). Each
-leaves out the harness steps that another scenario runs, listed in its
-`skip-steps.txt` (`ansible/README.md`, "Sharing steps between scenarios"), and the
-three together run every step:
+There are five scenarios (`broker_tunnel` is described under "The broker tunnel"), and CI
+runs each as its own job (a shard, below). Each leaves out the harness steps that another
+scenario runs, listed in its `skip-steps.txt` (`ansible/README.md`, "Sharing steps between
+scenarios"), and the scenarios together run every step:
 
 - `molecule/default` applies the role and checks the result: `converge`,
   `idempotence` and `verify`. It holds every control that needs the role applied:
@@ -803,8 +841,17 @@ three together run every step:
   one case at a time, and the directory step alone against links, files and flag
   directories. It leaves out the three plan steps: every play in it is skipped in
   check mode, so they would prove nothing there.
+- `molecule/fresh_host` is the first build of a host, as the playbook does it: it applies the
+  real `broker_deploy` role (which starts the broker, and the broker makes the empty
+  drain-flag directory), then this role, and requires the fourteen flags seeded, the marker
+  written and the broker still running. Before the role runs it also plants, one case each, a
+  slot state file, a lease record, an active colour instance, a slot directory, a colour drop-in
+  directory and a release of another pin, and requires the role to refuse the empty directory
+  with its own message and create nothing. No other scenario runs `broker_deploy`: they
+  stand in for what it leaves, which is how the refusal of the broker's own directory was
+  never met. It leaves out the three plan steps, which `plan` runs.
 
-Both other scenarios' `molecule.yml` is a link to the default scenario's, so the
+The other scenarios' `molecule.yml` is a link to the default scenario's, so the
 platform pin and settings have one home, and their `prepare.yml` imports the default
 one's, so the grant is still rendered by `broker_deploy`'s own template.
 
@@ -976,6 +1023,11 @@ prepared grant back in every outcome. Each expects the refusal named in its case
   the directory is made the broker's first, as a running broker leaves it, and its
   owner, mode and change time are the same after the role's step: a task that set it
   to root's and back to write into it would leave the owner and change the time;
+- the same empty directory with the broker's slot state, lease, environment file, a
+  colour unit or any trace of an earlier build, refused as the unmarked case is, run by the
+  role's own tasks in `tests/unit/test_flag_fresh.py` (one case per sign), and, with the
+  broker started by the real `broker_deploy`, in the `fresh_host` scenario, which also seeds
+  the fresh host, and refuses an active colour unit, with the real role;
 - in the accepted control of the directory step, the order of the run that makes the
   flag directory: the broker's state directory gained the flag directory after the
   newest flag was written (a directory's modification time is when an entry was made
@@ -1097,6 +1149,8 @@ assertion fires in its place or a later one is the only one left:
 | The link check removed, `follow: false` kept                                                              | refusals, `converge`                    | the module refuses with its own message, "already exists as a link", which is not the case's phrase, so the case is red       |
 | The not-a-directory half removed (the link test alone)                                                    | refusals, `converge`                    | "is a link or is not a directory", for the regular-file case: without it the flag-directory refusal answers in its place      |
 | The refusal of an empty flag directory with no marker removed                                             | refusals, `converge`                    | "The role accepted a flag directory that is empty and has no marker."                                                         |
+| The proof of a fresh host always true, or any one of its six reads removed                                | role unit tests (`test_flag_fresh.py`)  | the sign's case is seeded: "the case is not tested by its check"; `fresh_host` is red for the active colour unit              |
+| The proof of a fresh host never true                                                                      | `fresh_host`, `converge`                | the broker-made empty directory is not seeded: "The fresh host's drain flags were not seeded."                                |
 | One of the two seeding tests removed (the other still holds)                                              | none                                    | not detected: the directory test and the marker test each hold alone (a named limit below)                                    |
 | The flags written in the broker's tree (staging removed, the directory made at its name and filled there) | refusals, `converge`                    | "gained the drain-flag directory before the newest flag was in it", in the accepted control of `refused_link.yml`             |
 | The move replaced by a copy (the staging directory left behind)                                           | refusals, `converge`                    | "The drain-flag staging directory is still there. The directory was copied and not moved into place."                         |
@@ -1155,7 +1209,8 @@ other unit tests of `ansible/harness`.
   does not deliver; see the gaps. The test proves the text and the paths, not that
   a colour starts.
 - **Each seeding test holds without the other.** The flags are seeded only where the
-  run creates the directory and there is no marker. On a host with a directory the
+  run creates the directory (or proves the broker's empty one fresh) and there is no
+  marker. On a host with a directory the
   run did not create, the first test alone stops the seeding; on a host with the
   marker, the second does. Removing one of them leaves every case green, because the
   other covers every state the cases reach; removing both is caught. So the pair is
@@ -1204,7 +1259,7 @@ other unit tests of `ansible/harness`.
   (`ansible/checks/run_role_unit_tests.py`), and need Docker (real Caddy, and the
   throwaway daemons of the image check). The Molecule scenarios carry the controls that
   need the role applied.
-- CI runs all three scenarios: the Ansible workflow runs one job per scenario of every
+- CI runs every scenario: the Ansible workflow runs one job per scenario of every
   directory under `ansible/roles/` (`ansible/harness/list_shards.py` lists them).
 
 ## Gaps the role names and does not close
