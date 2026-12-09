@@ -24,7 +24,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import Final
@@ -70,16 +70,18 @@ PROBE_SECONDS: Final = 900
 QUIET_SECONDS: Final = 180
 QUIET_POLL_SECONDS: Final = 2
 QUIET_POLLS: Final = 2
+SIGNS_SECONDS: Final = 30
 # The states a unit is passing through; a capture taken in one reads a phase, not a state.
 TRANSITION_STATES: Final = frozenset({"activating", "deactivating", "reloading", "refreshing"})
 # A timer in one of these is armed, and is stopped for the capture and started again after it.
 ARMED_STATES: Final = frozenset({"active", "activating", "reloading"})
 # What a docker command prints and returns when the program it was asked to run is not there.
 NO_PROGRAM: Final = 127
-# What a stopped timer leaves in the capture: its name and what it was before it was stopped.
+# What a stopped timer leaves in the capture: its name and its active state before it was stopped.
 QUIET_RECORD: Final = "quiesce:timer:"
 CONTAINER_FIELDS: Final = (
     "{{.Name}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
+    "|{{.RestartCount}}|{{.State.StartedAt}}"
 )
 # A container still on its way up or down; a running one is never waited for and never stopped.
 TRANSIENT_CONTAINERS: Final = frozenset({"restarting", "removing"})
@@ -459,17 +461,21 @@ def sh(argv: Sequence[str], cwd: Path, env: Mapping[str, str], limit: int = 600)
 
 @dataclass(frozen=True)
 class Quiet:
-    """The timers stopped for one capture, each with the state it was in before it was stopped.
+    """What was done to bring one container quiet.
 
-    They are started again after the capture, and `record` puts them in it, so a timer that was
-    running is never read as one that was not.
+    `timers` are the timers stopped for the capture, each with its active state before it was
+    stopped (never the sub-state, which depends on timing). They are started again after the
+    capture, and `record` puts them in it, so a timer that was running is never read as one that
+    was not. `containers` are the restart count and start time of each nested container once it was
+    quiet, to be read again after the probe.
     """
 
     timers: tuple[tuple[str, str], ...] = ()
+    containers: tuple[tuple[str, str], ...] = ()
 
     def record(self) -> State:
         """Return one `quiesce:timer:NAME` entry for each timer that was running."""
-        return {f"{QUIET_RECORD}{unit}": f"was {phase}" for unit, phase in self.timers}
+        return {f"{QUIET_RECORD}{unit}": f"was {active}" for unit, active in self.timers}
 
 
 class Engine:
@@ -589,21 +595,60 @@ class Engine:
             rows.append((parts[0], parts[2], parts[3]))
         return rows
 
-    def container_reasons(self, name: str, docker_mode: str) -> list[str]:
-        """Say which nested containers are still coming up or going down; running ones are left be.
+    def daemon_signs(self, name: str) -> list[str] | None:
+        """Return what says a Docker daemon is, or has been, in the container (the probe's own
+        reading), or None when it cannot be read."""
+        try:
+            with PROBE.open("rb") as handle:
+                done = subprocess.run(  # noqa: S603
+                    ["docker", "exec", "-i", name, "python3", "-", scope.SIGNS_ARGUMENT],  # noqa: S607
+                    env=dict(self.env),
+                    stdin=handle,
+                    capture_output=True,
+                    check=False,
+                    timeout=SIGNS_SECONDS,
+                )
+            loaded: object = json.loads(done.stdout)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            return None
+        if done.returncode != 0 or not isinstance(loaded, list):
+            return None
+        return [str(sign) for sign in loaded]
+
+    def no_daemon_answer(self, name: str, docker_mode: str, said: str) -> list[str]:
+        """Say why a daemon that does not answer is waited for, or refuse at once.
+
+        Where the scenario expects a daemon it is waited for. Otherwise one that shows no sign of
+        being, or of coming up, in the container is not waited for the whole bound: the probe
+        would refuse the same container, so it is refused now.
+        """
+        if docker_mode == scope.MODE_EXPECTED:
+            return [f"the Docker daemon does not answer: {said}"]
+        signs = self.daemon_signs(name)
+        if signs is None:
+            return [f"the Docker daemon does not answer and its signs cannot be read: {said}"]
+        if signs:
+            return [f"the Docker daemon does not answer yet ({'; '.join(signs)}): {said}"]
+        raise CaptureError(
+            f"{name} has a Docker client, no daemon answers and nothing shows one is coming: {said}"
+        )
+
+    def containers(self, name: str, docker_mode: str) -> tuple[dict[str, str], list[str]]:
+        """Read the nested containers: each one's restart count and start time, and what says one
+        is still coming up or going down. Running ones are left be.
 
         A container a unit runs once is waited for through the unit. Nothing is ever stopped here.
         """
         if docker_mode == scope.MODE_STAND_IN:
-            return []
+            return {}, []
         code, out = self.docker("exec", name, "docker", "ps", "-aq", "--no-trunc")
         if code == NO_PROGRAM:
-            return []
+            return {}, []
         if code != 0:
-            return [f"the Docker daemon does not answer: {out.strip()[:120]}"]
+            return {}, self.no_daemon_answer(name, docker_mode, out.strip()[:120])
         ids = sorted({line.strip() for line in out.splitlines() if line.strip()})
         if not ids:
-            return []
+            return {}, []
         code, out = self.docker(
             "exec",
             name,
@@ -616,28 +661,32 @@ class Engine:
             *ids,
         )
         if code != 0:
-            return [f"the containers cannot be inspected: {out.strip()[:120]}"]
+            return {}, [f"the containers cannot be inspected: {out.strip()[:120]}"]
+        marks: dict[str, str] = {}
         reasons: list[str] = []
         for line in out.splitlines():
             if not line.strip():
                 continue
             fields = line.strip().split("|")
-            if len(fields) != 3:
+            if len(fields) != 5:
                 reasons.append(f"a container line cannot be read: {line[:60]!r}")
                 continue
-            container, status, health = fields
+            container, status, health, restarts, started = fields
+            container = container.lstrip("/")
+            marks[container] = f"restarts={restarts} started={started}"
             if status in TRANSIENT_CONTAINERS:
-                reasons.append(f"container {container.lstrip('/')} is {status}")
+                reasons.append(f"container {container} is {status}")
             elif health == "starting":
-                reasons.append(f"container {container.lstrip('/')} is still starting")
-        return reasons
+                reasons.append(f"container {container} is still starting")
+        return marks, reasons
 
-    def busy(self, name: str, docker_mode: str) -> list[str]:
-        """Say what is on its way from one state to another, or return nothing when it is quiet.
+    def poll(self, name: str, docker_mode: str) -> tuple[list[str], dict[str, str]]:
+        """Say what is on its way from one state to another (nothing when quiet), and each nested
+        container's restart count and start time.
 
         What cannot be asked counts as busy: a container that cannot be read is never quiet.
         """
-        reasons: list[str] = []
+        marks, reasons = self.containers(name, docker_mode)
         if self.pending_jobs(name):
             reasons.append("systemd has a job queued")
         rows = self.units(name)
@@ -649,7 +698,11 @@ class Engine:
                 for unit, active, sub in rows
                 if active in TRANSITION_STATES
             ]
-        return reasons + self.container_reasons(name, docker_mode)
+        return reasons, marks
+
+    def busy(self, name: str, docker_mode: str) -> list[str]:
+        """Say what is on its way from one state to another, or return nothing when it is quiet."""
+        return self.poll(name, docker_mode)[0]
 
     def stop_timers(self, name: str) -> Quiet:
         """Stop every armed timer, so nothing new starts, and return what was stopped."""
@@ -657,8 +710,8 @@ class Engine:
         if rows is None:
             raise CaptureError(f"systemd in {name} cannot be asked which timers run")
         armed = tuple(
-            (unit, f"{active}/{sub}")
-            for unit, active, sub in rows
+            (unit, active)
+            for unit, active, _ in rows
             if unit.endswith(".timer") and active in ARMED_STATES
         )
         quiet = Quiet(armed)
@@ -682,14 +735,19 @@ class Engine:
         quiet = self.stop_timers(name)
         deadline = time.monotonic() + QUIET_SECONDS
         quiet_polls = 0
-        while True:
-            reasons = self.busy(name, docker_mode)
-            quiet_polls = 0 if reasons else quiet_polls + 1
-            if quiet_polls >= QUIET_POLLS:
-                return quiet
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(QUIET_POLL_SECONDS)
+        try:
+            while True:
+                reasons, marks = self.poll(name, docker_mode)
+                quiet_polls = 0 if reasons else quiet_polls + 1
+                if quiet_polls >= QUIET_POLLS:
+                    return replace(quiet, containers=tuple(sorted(marks.items())))
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(QUIET_POLL_SECONDS)
+        except CaptureError:
+            with contextlib.suppress(RoundTripError):
+                self.resume(name, quiet)
+            raise
         with contextlib.suppress(RoundTripError):
             self.resume(name, quiet)
         raise CaptureError(
@@ -697,11 +755,20 @@ class Engine:
             f"{'; '.join(reasons) or 'it went quiet too late to be read twice'}"
         )
 
-    def still_quiet(self, name: str, docker_mode: str) -> None:
-        """Refuse when something began to move while the container was being captured."""
-        reasons = self.busy(name, docker_mode)
+    def still_quiet(self, name: str, docker_mode: str, quiet: Quiet) -> None:
+        """Refuse when something began to move while the container was being captured: a unit
+        that is on its way, or a nested container that was started or restarted since it was
+        quiet (a restart loop slower than the poll)."""
+        reasons, marks = self.poll(name, docker_mode)
         if reasons:
             raise CaptureError(f"{name} was not quiet while it was captured: {'; '.join(reasons)}")
+        before = dict(quiet.containers)
+        moved = sorted(c for c in {*before, *marks} if before.get(c) != marks.get(c))
+        if moved:
+            raise CaptureError(
+                f"{name} was not quiet while it was captured: container {', '.join(moved)} "
+                "was started, restarted or removed after it went quiet"
+            )
 
     def resume(self, name: str, quiet: Quiet) -> None:
         """Start again the timers that were stopped, so the container goes on as a host would."""
@@ -858,7 +925,7 @@ def capture(
     quiet = engine.quiesce(container, scenario.docker_mode)
     try:
         state = engine.probe(container, probe_policy(scenario, names))
-        engine.still_quiet(container, scenario.docker_mode)
+        engine.still_quiet(container, scenario.docker_mode, quiet)
     finally:
         engine.resume(container, quiet)
     state = {**check_complete(state), **quiet.record()}

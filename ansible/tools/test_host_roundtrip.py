@@ -689,7 +689,7 @@ class FakeEngine(rt.Engine):
     def quiesce(self, name: str, docker_mode: str = probe.MODE_AUTO) -> rt.Quiet:
         return rt.Quiet()
 
-    def still_quiet(self, name: str, docker_mode: str) -> None:
+    def still_quiet(self, name: str, docker_mode: str, quiet: rt.Quiet) -> None:
         return None
 
     def resume(self, name: str, quiet: rt.Quiet) -> None:

@@ -9,6 +9,10 @@ breaks the mechanism and expects that check to fail.
 
 from __future__ import annotations
 
+import io
+import json
+import subprocess
+import sys
 import time
 import unittest
 from collections.abc import Callable, Mapping
@@ -21,7 +25,9 @@ from test_host_roundtrip import FakeEngine, FakeRunner, complete_state, make_run
 
 SCENARIO = rt.Scenario("demo", {}, {}, None, {}, ())
 STAND_IN = replace(SCENARIO, docker_stand_in="the client is a stand-in with no daemon behind it")
-TIMER_ARMED = "active/waiting"
+EXPECTED = replace(SCENARIO, docker_expected="the host runs a stack of its own")
+TIMER_ARMED = "active"
+NEVER = 10**9
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,7 @@ class Box:
     status: str
     health: str = "none"
     restart: str = "no"
+    restarts: int = 0
 
 
 @dataclass(frozen=True)
@@ -57,7 +64,17 @@ class Plan:
     settles_at: int = 0
     # Something begins reloading a service just as the probe has read the container.
     moves_after_probe: bool = False
+    # A nested container is restarted just as the probe has read the container.
+    restarts_after_probe: bool = False
     no_client: bool = False
+    # The ticks at which job.service starts by itself, as a dependant of another service.
+    relights: frozenset[int] = frozenset()
+    # `systemctl stop` or `systemctl start` is refused with exit 1.
+    refuse_stop: bool = False
+    refuse_start: bool = False
+    # The tick before which the nested Docker daemon does not answer, and what shows it is coming.
+    daemon_up_at: int = 0
+    signs: tuple[str, ...] = ()
 
 
 def base_units() -> dict[str, Unit]:
@@ -100,12 +117,15 @@ class SimHost(FakeEngine):
         self.events.append("quiesce")
         return rt.Engine.quiesce(self, name, docker_mode)
 
-    def still_quiet(self, name: str, docker_mode: str) -> None:
-        rt.Engine.still_quiet(self, name, docker_mode)
+    def still_quiet(self, name: str, docker_mode: str, quiet: rt.Quiet) -> None:
+        rt.Engine.still_quiet(self, name, docker_mode, quiet)
 
     def resume(self, name: str, quiet: rt.Quiet) -> None:
         self.events.append("resume")
         rt.Engine.resume(self, name, quiet)
+
+    def daemon_signs(self, name: str) -> list[str] | None:
+        return list(self.plan.signs)
 
     def begin_job(self) -> None:
         self.table["job.service"] = Unit("static", "activating", "start")
@@ -124,6 +144,8 @@ class SimHost(FakeEngine):
             if not self.job_left:
                 self.finish_job()
         if self.tick in self.plan.fires and self.table["job.timer"].active == "active":
+            self.begin_job()
+        if self.tick in self.plan.relights:
             self.begin_job()
         if self.plan.settles_at and self.tick >= self.plan.settles_at:
             self.boxes = {
@@ -146,6 +168,8 @@ class SimHost(FakeEngine):
             )
         if command[:2] in (("systemctl", "stop"), ("systemctl", "start")):
             stopping = command[1] == "stop"
+            if (stopping and self.plan.refuse_stop) or (not stopping and self.plan.refuse_start):
+                return 1, f"Failed to {command[1]} {command[2]}: Access denied"
             for unit in command[2:]:
                 if unit not in self.table:
                     return 5, f"Unit {unit} not loaded."
@@ -160,10 +184,16 @@ class SimHost(FakeEngine):
         if command[:2] == ("docker", "ps"):
             if self.plan.no_client:
                 return rt.NO_PROGRAM, "executable file not found in $PATH"
+            if self.tick < self.plan.daemon_up_at:
+                return 1, "Cannot connect to the Docker daemon"
             return 0, "".join(f"{name}\n" for name in self.boxes)
         if command[:2] == ("docker", "inspect"):
             ids = command[command.index(rt.CONTAINER_FIELDS) + 1 :]
-            return 0, "".join(f"/{n}|{self.boxes[n].status}|{self.boxes[n].health}\n" for n in ids)
+            return 0, "".join(
+                f"/{n}|{self.boxes[n].status}|{self.boxes[n].health}|{self.boxes[n].restarts}"
+                f"|2026-01-01T00:00:00Z\n"
+                for n in ids
+            )
         return 1, f"not understood: {command}"
 
     def docker(self, *argv: str, limit: int = 120) -> tuple[int, str]:
@@ -193,6 +223,8 @@ class SimHost(FakeEngine):
         self.events.append("capture")
         if self.plan.moves_after_probe:
             self.table["app.service"] = Unit("enabled", "reloading", "reload")
+        if self.plan.restarts_after_probe:
+            self.boxes["app"] = replace(self.boxes["app"], restarts=self.boxes["app"].restarts + 1)
         return state
 
 
@@ -202,7 +234,7 @@ class SkipsQuiesce(SimHost):
     def quiesce(self, name: str, docker_mode: str = probe.MODE_AUTO) -> rt.Quiet:
         return rt.Quiet()
 
-    def still_quiet(self, name: str, docker_mode: str) -> None:
+    def still_quiet(self, name: str, docker_mode: str, quiet: rt.Quiet) -> None:
         return None
 
 
@@ -218,15 +250,15 @@ class StopsAndDrops(SimHost):
         for box in list(self.boxes):
             self.asked.append(("exec", name, "docker", "rm", "-f", box))
             del self.boxes[box]
-        return quiet
+        marks = self.containers(name, docker_mode)[0]
+        return replace(quiet, containers=tuple(sorted(marks.items())))
 
 
 class ForgetsTimers(SimHost):
     """Sabotage: the timers are stopped and nothing says they were running."""
 
     def quiesce(self, name: str, docker_mode: str = probe.MODE_AUTO) -> rt.Quiet:
-        super().quiesce(name, docker_mode)
-        return rt.Quiet()
+        return replace(super().quiesce(name, docker_mode), timers=())
 
 
 class NeverResumes(SimHost):
@@ -248,15 +280,78 @@ class ForgetsOnRefusal(SimHost):
 class IgnoresContainers(SimHost):
     """Sabotage: containers on their way up or down are not waited for."""
 
-    def container_reasons(self, name: str, docker_mode: str) -> list[str]:
-        return []
+    def containers(self, name: str, docker_mode: str) -> tuple[dict[str, str], list[str]]:
+        return {}, []
 
 
 class ExpectsNoQuietCheck(SimHost):
     """Sabotage: nothing checks that the container stayed quiet while it was captured."""
 
-    def still_quiet(self, name: str, docker_mode: str) -> None:
+    def still_quiet(self, name: str, docker_mode: str, quiet: rt.Quiet) -> None:
         return None
+
+
+class IgnoresMovedContainers(SimHost):
+    """Sabotage: the check after the probe reads the units but not the containers' restarts."""
+
+    def still_quiet(self, name: str, docker_mode: str, quiet: rt.Quiet) -> None:
+        reasons = self.busy(name, docker_mode)
+        if reasons:
+            raise rt.CaptureError("; ".join(reasons))
+
+
+class IgnoresRefusedStop(SimHost):
+    """Sabotage: a timer that would not stop is not noticed, and the capture goes on."""
+
+    def stop_timers(self, name: str) -> rt.Quiet:
+        rows = self.units(name) or []
+        armed = tuple(
+            (unit, active)
+            for unit, active, _ in rows
+            if unit.endswith(".timer") and active in rt.ARMED_STATES
+        )
+        if armed:
+            self.docker("exec", name, "systemctl", "stop", *(unit for unit, _ in armed))
+        return rt.Quiet(armed)
+
+
+class RecordsSubState(SimHost):
+    """Sabotage: a stopped timer is recorded with its sub-state, which depends on timing."""
+
+    def stop_timers(self, name: str) -> rt.Quiet:
+        rows = self.units(name) or []
+        armed = tuple(
+            (unit, f"{active}/{sub}")
+            for unit, active, sub in rows
+            if unit.endswith(".timer") and active in rt.ARMED_STATES
+        )
+        if armed:
+            self.docker("exec", name, "systemctl", "stop", *(unit for unit, _ in armed))
+        return rt.Quiet(armed)
+
+
+class IgnoresFailedRestart(SimHost):
+    """Sabotage: timers that would not start again are not noticed, and the capture is read."""
+
+    def resume(self, name: str, quiet: rt.Quiet) -> None:
+        self.events.append("resume")
+        if quiet.timers:
+            self.docker("exec", name, "systemctl", "start", *(unit for unit, _ in quiet.timers))
+
+
+class WaitsForAnyDaemon(SimHost):
+    """Sabotage: a daemon that does not answer is waited for the whole bound, whatever shows."""
+
+    def no_daemon_answer(self, name: str, docker_mode: str, said: str) -> list[str]:
+        return [f"the Docker daemon does not answer: {said}"]
+
+
+class OnePollIsQuiet(SimHost):
+    """Sabotage: one quiet poll is enough (QUIET_POLLS of 1), as a patched constant does."""
+
+    def quiesce(self, name: str, docker_mode: str = probe.MODE_AUTO) -> rt.Quiet:
+        with mock.patch.object(rt, "QUIET_POLLS", 1):
+            return super().quiesce(name, docker_mode)
 
 
 def captured(
@@ -398,6 +493,130 @@ def check_still_quiet_after_the_probe(test: unittest.TestCase, engine_class: typ
     test.fail("fail-open: a capture taken while a unit began to move was read")
 
 
+def check_a_refusal_is_not_proven(
+    test: unittest.TestCase, engine_class: type[SimHost], plan: Plan, words: str, what: str
+) -> None:
+    """The capture of a container that refuses a systemctl command raises, naming it."""
+    try:
+        captured(engine_class, plan)
+    except rt.CaptureError as error:
+        if words not in str(error):
+            test.fail(f"the refusal does not say {words!r}: {error}")
+        return
+    test.fail(f"fail-open: a capture was read though {what}")
+
+
+def check_a_refused_stop_is_not_proven(
+    test: unittest.TestCase, engine_class: type[SimHost]
+) -> None:
+    """A timer that would not stop makes the capture not proven."""
+    check_a_refusal_is_not_proven(
+        test, engine_class, Plan(refuse_stop=True), "would not stop", "a timer would not stop"
+    )
+
+
+def check_a_refused_restart_is_not_proven(
+    test: unittest.TestCase, engine_class: type[SimHost]
+) -> None:
+    """Timers that would not start again make the capture not proven."""
+    check_a_refusal_is_not_proven(
+        test,
+        engine_class,
+        Plan(refuse_start=True),
+        "would not start again",
+        "the timers would not start again",
+    )
+
+
+def check_a_timers_sub_state_does_not_reach_the_record(
+    test: unittest.TestCase, engine_class: type[SimHost]
+) -> None:
+    """Two equal sides agree though a timer is waiting on one and elapsed on the other."""
+    waiting = Plan(extra_units={"x.timer": Unit("enabled", "active", "waiting")})
+    elapsed = Plan(extra_units={"x.timer": Unit("enabled", "active", "elapsed")})
+    _, returned = captured(engine_class, waiting)
+    _, control = captured(engine_class, elapsed)
+    found = named(returned, control)
+    if found:
+        test.fail(f"fail-noisy: a timer's sub-state made two equal sides differ: {found}")
+
+
+def check_a_service_that_starts_as_another_ends_is_waited_out(
+    test: unittest.TestCase, engine_class: type[SimHost]
+) -> None:
+    """A second service starting between two polls is waited out, not captured or refused."""
+    try:
+        _, state = captured(engine_class, Plan(relights=frozenset({9}), job_ticks=2))
+    except rt.CaptureError as error:
+        test.fail(
+            f"fail-noisy: a capture was taken or refused in the gap between two services: {error}"
+        )
+    if state["unit:job.service"] != "enabled-state=static load=loaded active=inactive/dead":
+        test.fail(f"fail-noisy: a service was captured in its start phase: {state}")
+
+
+def check_a_restarted_container_is_not_proven(
+    test: unittest.TestCase, engine_class: type[SimHost]
+) -> None:
+    """A nested container restarted after the container went quiet makes the capture not proven."""
+    try:
+        captured(engine_class, Plan(restarts_after_probe=True))
+    except rt.CaptureError as error:
+        if "container app was started, restarted or removed" not in str(error):
+            test.fail(f"the refusal does not name the container that restarted: {error}")
+        return
+    test.fail("fail-open: a capture was read though a container restarted while it was captured")
+
+
+def run_on_a_fake_clock(plan: Plan, scenario: rt.Scenario) -> tuple[float, rt.CaptureError | None]:
+    """Capture a model container; return the seconds the harness waited and what it refused."""
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    engine = SimHost(plan)
+    engine.start("c")
+    refused: rt.CaptureError | None = None
+    with (
+        mock.patch.object(time, "monotonic", lambda: now[0]),
+        mock.patch.object(time, "sleep", sleep),
+    ):
+        try:
+            rt.capture(engine, "c", scenario)
+        except rt.CaptureError as error:
+            refused = error
+    return now[0], refused
+
+
+def check_a_missing_daemon_is_refused_at_once(
+    test: unittest.TestCase, engine_class: type[SimHost]
+) -> None:
+    """A Docker client with no daemon, and no sign of one, is refused without waiting the bound."""
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    engine = engine_class(Plan(daemon_up_at=NEVER))
+    engine.start("c")
+    with (
+        mock.patch.object(time, "monotonic", lambda: now[0]),
+        mock.patch.object(time, "sleep", sleep),
+    ):
+        try:
+            rt.capture(engine, "c", SCENARIO)
+        except rt.CaptureError as error:
+            if now[0] >= rt.QUIET_POLL_SECONDS:
+                test.fail(
+                    f"fail-slow: waited {now[0]:.0f}s for a daemon that shows no sign: {error}"
+                )
+            if "nothing shows one is coming" not in str(error):
+                test.fail(f"the refusal does not say why: {error}")
+            return
+    test.fail("fail-open: a capture was read with a Docker client and no daemon")
+
+
 class QuietTest(unittest.TestCase):
     def test_two_captures_of_one_release_agree_when_a_timer_starts_a_service_as_one_begins(
         self,
@@ -475,6 +694,103 @@ class QuietTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "fail-open: a capture taken while a unit"):
             check_still_quiet_after_the_probe(self, ExpectsNoQuietCheck)
 
+    def test_a_timer_that_would_not_stop_makes_the_capture_not_proven(self) -> None:
+        check_a_refused_stop_is_not_proven(self, SimHost)
+
+    def test_sabotage_a_refused_stop_that_is_not_noticed_reads_the_capture(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "fail-open: a capture was read though a timer"):
+            check_a_refused_stop_is_not_proven(self, IgnoresRefusedStop)
+
+    def test_timers_that_would_not_start_again_make_the_capture_not_proven(self) -> None:
+        check_a_refused_restart_is_not_proven(self, SimHost)
+
+    def test_sabotage_a_failed_restart_that_is_not_noticed_reads_the_capture(self) -> None:
+        with self.assertRaisesRegex(
+            AssertionError, "fail-open: a capture was read though the timers"
+        ):
+            check_a_refused_restart_is_not_proven(self, IgnoresFailedRestart)
+
+    def test_a_timer_is_recorded_by_its_active_state_never_its_sub_state(self) -> None:
+        check_a_timers_sub_state_does_not_reach_the_record(self, SimHost)
+
+    def test_sabotage_a_recorded_sub_state_makes_two_equal_sides_differ(self) -> None:
+        with self.assertRaisesRegex(
+            AssertionError,
+            r"fail-noisy: a timer's sub-state made two equal sides differ: .*x\.timer",
+        ):
+            check_a_timers_sub_state_does_not_reach_the_record(self, RecordsSubState)
+
+    def test_a_second_service_starting_between_two_polls_is_waited_out(self) -> None:
+        check_a_service_that_starts_as_another_ends_is_waited_out(self, SimHost)
+
+    def test_sabotage_one_quiet_poll_is_enough_and_the_gap_is_captured(self) -> None:
+        with self.assertRaisesRegex(
+            AssertionError, "fail-noisy: a capture was taken or refused in the gap"
+        ):
+            check_a_service_that_starts_as_another_ends_is_waited_out(self, OnePollIsQuiet)
+
+    def test_the_quiet_polls_rule_is_the_constant_not_a_copy_of_it(self) -> None:
+        with (
+            mock.patch.object(rt, "QUIET_POLLS", 1),
+            self.assertRaisesRegex(
+                AssertionError, "fail-noisy: a capture was taken or refused in the gap"
+            ),
+        ):
+            check_a_service_that_starts_as_another_ends_is_waited_out(self, SimHost)
+
+    def test_a_container_restarted_after_it_went_quiet_is_not_proven(self) -> None:
+        check_a_restarted_container_is_not_proven(self, SimHost)
+
+    def test_sabotage_restart_counts_not_compared_read_the_capture(self) -> None:
+        with self.assertRaisesRegex(
+            AssertionError, "fail-open: a capture was read though a container"
+        ):
+            check_a_restarted_container_is_not_proven(self, IgnoresMovedContainers)
+
+    def test_a_docker_client_with_no_daemon_and_no_sign_of_one_is_refused_at_once(self) -> None:
+        check_a_missing_daemon_is_refused_at_once(self, SimHost)
+
+    def test_sabotage_a_missing_daemon_waited_for_the_whole_bound_is_slow(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "fail-slow: waited 18"):
+            check_a_missing_daemon_is_refused_at_once(self, WaitsForAnyDaemon)
+
+    def test_a_daemon_that_shows_signs_is_waited_for_until_it_answers(self) -> None:
+        plan = Plan(daemon_up_at=40, signs=("/run/docker.sock exists",))
+        seconds, refused = run_on_a_fake_clock(plan, SCENARIO)
+        self.assertIsNone(refused)
+        self.assertGreater(seconds, 0)
+
+    def test_a_daemon_that_shows_signs_and_never_answers_is_not_proven_at_the_bound(self) -> None:
+        plan = Plan(daemon_up_at=NEVER, signs=("a dockerd or containerd process runs",))
+        seconds, refused = run_on_a_fake_clock(plan, SCENARIO)
+        self.assertRegex(str(refused), f"not quiet after {rt.QUIET_SECONDS}s: .*dockerd")
+        self.assertGreaterEqual(seconds, rt.QUIET_SECONDS)
+
+    def test_where_the_scenario_expects_a_daemon_it_is_waited_for_whatever_shows(self) -> None:
+        seconds, refused = run_on_a_fake_clock(Plan(daemon_up_at=NEVER), EXPECTED)
+        self.assertRegex(str(refused), f"not quiet after {rt.QUIET_SECONDS}s")
+        self.assertGreaterEqual(seconds, rt.QUIET_SECONDS)
+
+    def test_the_probe_prints_the_daemon_signs_and_nothing_else_when_asked(self) -> None:
+        out = io.StringIO()
+        with (
+            mock.patch.object(probe, "daemon_signs", lambda: ["/run/docker.sock exists"]),
+            mock.patch.object(sys, "stdout", out),
+        ):
+            code = probe.main([probe.SIGNS_ARGUMENT])
+        self.assertEqual((code, json.loads(out.getvalue())), (0, ["/run/docker.sock exists"]))
+
+    def test_the_engine_reads_the_signs_the_probe_prints_and_none_when_it_cannot(self) -> None:
+        engine = rt.Engine({}, "image@sha256:" + "0" * 64, "fake")
+        done = subprocess.CompletedProcess([], 0, b'["/run/docker.sock exists"]', b"")
+        with mock.patch.object(subprocess, "run", return_value=done):
+            self.assertEqual(engine.daemon_signs("c"), ["/run/docker.sock exists"])
+        failed = subprocess.CompletedProcess([], 3, b"", b"capture failed")
+        with mock.patch.object(subprocess, "run", return_value=failed):
+            self.assertIsNone(engine.daemon_signs("c"))
+        with mock.patch.object(subprocess, "run", side_effect=OSError("gone")):
+            self.assertIsNone(engine.daemon_signs("c"))
+
     def test_a_running_container_is_not_waited_for_and_is_captured_running(self) -> None:
         engine, state = captured(SimHost, newer_release_extras())
         self.assertIn("state=running", state["container:newer"])
@@ -511,17 +827,17 @@ class QuietTest(unittest.TestCase):
         with mock.patch.object(rt.Engine, "units", lambda self, name: None):
             self.assertIn("systemd cannot be asked what is running", engine.busy("c", "auto"))
 
-    def test_a_docker_daemon_that_does_not_answer_is_not_quiet(self) -> None:
-        engine = SimHost()
+    def test_a_docker_daemon_that_does_not_answer_yet_is_not_quiet(self) -> None:
+        engine = SimHost(Plan(signs=("/run/docker.sock exists",)))
         engine.start("c")
         with mock.patch.object(engine, "answer", lambda command: (1, "Cannot connect")):
-            reasons = engine.container_reasons("c", probe.MODE_AUTO)
+            _, reasons = engine.containers("c", probe.MODE_AUTO)
         self.assertEqual(len(reasons), 1)
-        self.assertIn("does not answer", reasons[0])
+        self.assertIn("does not answer yet (/run/docker.sock exists)", reasons[0])
 
     def test_no_docker_client_is_not_asked_again_and_a_stand_in_is_never_asked(self) -> None:
         engine, _ = captured(SimHost, Plan(no_client=True))
-        self.assertEqual(engine.container_reasons("c", probe.MODE_AUTO), [])
+        self.assertEqual(engine.containers("c", probe.MODE_AUTO), ({}, []))
         stand_in, _ = captured(SimHost, Plan(no_client=True), scenario=STAND_IN)
         self.assertFalse([a for a in stand_in.asked if a[2:3] == ("docker",)])
 
@@ -607,6 +923,41 @@ class RunTest(unittest.TestCase):
             r"fail-open: the newer release's unit read as leftover: not named .*newer\.service",
         ):
             self.check_the_newer_unit_is_named_in_the_result(StopsAndDrops)
+
+    def check_a_refused_timer_command_makes_the_run_not_proven(
+        self, engine_class: type[SimHost], plan: Plan, words: str
+    ) -> None:
+        result = self.run_with(engine_class(Plan(), plan, Plan()))
+        if result.verdict != rt.NOT_PROVEN or result.exit_code != rt.EXIT_NOT_PROVEN:
+            self.fail(f"fail-open: a run whose timers were refused read {result.verdict}")
+        if words not in result.reason:
+            self.fail(f"the reason does not say {words!r}: {result.reason}")
+
+    def test_a_run_whose_timer_would_not_stop_is_not_proven_and_exits_three(self) -> None:
+        self.check_a_refused_timer_command_makes_the_run_not_proven(
+            SimHost, Plan(refuse_stop=True), "would not stop"
+        )
+
+    def test_sabotage_a_refused_stop_that_is_not_noticed_reads_the_run(self) -> None:
+        with self.assertRaisesRegex(
+            AssertionError, "fail-open: a run whose timers were refused read"
+        ):
+            self.check_a_refused_timer_command_makes_the_run_not_proven(
+                IgnoresRefusedStop, Plan(refuse_stop=True), "would not stop"
+            )
+
+    def test_a_run_whose_timers_would_not_start_again_is_not_proven_and_exits_three(self) -> None:
+        self.check_a_refused_timer_command_makes_the_run_not_proven(
+            SimHost, Plan(refuse_start=True), "would not start again"
+        )
+
+    def test_sabotage_a_failed_restart_that_is_not_noticed_reads_the_run(self) -> None:
+        with self.assertRaisesRegex(
+            AssertionError, "fail-open: a run whose timers were refused read"
+        ):
+            self.check_a_refused_timer_command_makes_the_run_not_proven(
+                IgnoresFailedRestart, Plan(refuse_start=True), "would not start again"
+            )
 
     def check_the_unquiet_run_is_not_proven(self, engine_class: type[SimHost]) -> None:
         result = self.run_with(engine_class(Plan(), Plan(stuck=("slow.service",)), Plan()), bound=0)
