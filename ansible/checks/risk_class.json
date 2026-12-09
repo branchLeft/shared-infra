@@ -1,14 +1,21 @@
 {
   "schema": 5,
   "lock_out_roles": [
+    "breakglass_grant_host",
     "breakglass_mint_host",
     "ci_jump",
+    "ci_login",
+    "ci_step_login",
+    "demo1_build",
     "deploy_tooling",
     "edge_firewall",
     "edge_stack",
     "egress_nat",
+    "export_bundler",
     "host_baseline",
     "pull_trigger",
+    "spool_path_account",
+    "tenant_scrape_tunnel",
     "tunnel_account"
   ],
   "data_roles": [
@@ -17,10 +24,16 @@
     "backup_restore",
     "backup_worker",
     "control_plane",
+    "db1_backup_timers",
     "db1_stack",
     "db_t1",
     "db_t1_tenant_entry",
-    "nextcloud_stack"
+    "demo1_egress_spool",
+    "monitoring_stack",
+    "mx1_stack",
+    "nextcloud_stack",
+    "safety_channel_key",
+    "storage_gateway"
   ],
   "container_unexercisable_roles": [
     "edge_firewall",

@@ -29,6 +29,7 @@ from risk_class import (
     Rules,
     build_outside,
     decide,
+    host_reaching,
     load_rules,
     main,
     read_links,
@@ -57,6 +58,44 @@ def _cls(paths: list[str], rules: Rules = REAL, roles: frozenset[str] = ON_DISK)
     return verdict(paths, rules, roles).cls
 
 
+def linked_payloads(links: tuple[Link, ...], rules: Rules) -> dict[str, frozenset[str]]:
+    """Map each target that a listed role's host-reaching link leads to, to the roles holding it.
+
+    A link under a role's ``molecule`` or ``tests`` directory delivers nothing to a host and is
+    left out. Every role that links to the target, and the role whose directory holds it, is
+    named, listed or not.
+    """
+    holders: dict[str, set[str]] = {}
+    for link in links:
+        parts = link.path.split("/")
+        if link.target is None or len(parts) < 4 or parts[:2] != ["ansible", "roles"]:
+            continue
+        if host_reaching(link.path, rules):
+            roles = holders.setdefault(link.target, set())
+            roles.add(parts[2])
+            # A target inside another role's directory is also held by that role.
+            target_parts = link.target.split("/")
+            if target_parts[:2] == ["ansible", "roles"] and len(target_parts) > 2:
+                roles.add(target_parts[2])
+    listed = rules.lock_out_roles | rules.data_roles | rules.container_roles
+    return {target: frozenset(roles) for target, roles in holders.items() if roles & listed}
+
+
+def assert_linked_payload_is_unprovable(rules: Rules, links: tuple[Link, ...], target: str) -> None:
+    """Assert that a change to ``target``, which a listed role links to, is unprovable.
+
+    Raises:
+        AssertionError: the change is another class, so the list does not guard the payload.
+    """
+    probe = f"{target}/probe.txt" if (REPO_ROOT / target).is_dir() else target
+    found = verdict([probe], rules, ON_DISK, Outside(links=links))
+    if found.cls != UNPROVABLE:
+        message = (
+            f"{target}: a change is {found.cls}, so the list does not guard this linked payload"
+        )
+        raise AssertionError(message)
+
+
 class RealList(unittest.TestCase):
     def test_every_role_the_list_names_exists_under_ansible_roles(self) -> None:
         named = REAL.lock_out_roles | REAL.data_roles | REAL.container_roles
@@ -82,16 +121,43 @@ class RealList(unittest.TestCase):
         )
 
 
-# Roles that hold database files, the control-plane database, the file store or the edge proxy
-# every site is reached through: a release touching one is never put back automatically.
+# Roles that create or own a store whose loss or rollback loses what the repository cannot
+# rebuild (a database, the file store, the mail store, a spool, a volume of user content, a
+# key made on the host), and roles whose bad or rolled-back version could stop us or CI reaching
+# a host (the edge proxy every site is reached through, the CI and step accounts, a break-glass
+# route, an sshd drop-in): a release touching one is never put back automatically.
 DATA_HOLDING_ROLES = (
     "control_plane",
+    "db1_backup_timers",
     "db1_stack",
     "db_t1",
     "db_t1_tenant_entry",
+    "demo1_egress_spool",
+    "monitoring_stack",
+    "mx1_stack",
     "nextcloud_stack",
+    "safety_channel_key",
+    "storage_gateway",
 )
-LOCK_OUT_HOLDING_ROLES = ("edge_stack",)
+LOCK_OUT_HOLDING_ROLES = (
+    "breakglass_grant_host",
+    "ci_login",
+    "ci_step_login",
+    "demo1_build",
+    "edge_stack",
+    "export_bundler",
+    "spool_path_account",
+    "tenant_scrape_tunnel",
+)
+# Roles read and left returnable on purpose: each holds no store and no route in.
+LEFT_RETURNABLE_ROLES = (
+    "deploy_slot_keys",
+    "host_look",
+    "ntfy_pager",
+    "publicpress_website_app1",
+    "tenant_entry",
+    "website_app1",
+)
 PAYLOAD_PATHS = (
     "templates/x.j2",
     "files/x.conf",
@@ -105,7 +171,7 @@ PAYLOAD_PATHS = (
 
 
 class DataAndEdgeRoles(unittest.TestCase):
-    def test_each_data_role_is_on_the_data_list_and_the_edge_stack_on_the_lock_out_list(
+    def test_each_store_role_is_on_the_data_list_and_each_route_role_on_the_lock_out_list(
         self,
     ) -> None:
         for role in DATA_HOLDING_ROLES:
@@ -117,7 +183,7 @@ class DataAndEdgeRoles(unittest.TestCase):
                 self.assertIn(role, REAL.lock_out_roles)
                 self.assertNotIn(role, REAL.data_roles)
 
-    def test_each_of_the_six_resolves_to_its_class_for_every_payload_directory(self) -> None:
+    def test_each_listed_role_resolves_to_its_class_for_every_payload_directory(self) -> None:
         expected = {
             **{role: "data role" for role in DATA_HOLDING_ROLES},
             **{role: "lock-out role" for role in LOCK_OUT_HOLDING_ROLES},
@@ -130,7 +196,7 @@ class DataAndEdgeRoles(unittest.TestCase):
                     self.assertEqual([f"{kind} {role}"], [f.rule for f in found])
                     self.assertEqual(UNPROVABLE, found[0].cls)
 
-    def test_a_release_touching_any_of_the_six_is_not_automatically_returnable(self) -> None:
+    def test_a_release_touching_any_listed_role_is_not_automatically_returnable(self) -> None:
         for role in (*DATA_HOLDING_ROLES, *LOCK_OUT_HOLDING_ROLES):
             with self.subTest(role=role):
                 # Alone, and among harmless proof and empty changes: the most severe decides.
@@ -144,8 +210,12 @@ class DataAndEdgeRoles(unittest.TestCase):
                 ):
                     self.assertEqual(UNPROVABLE, _cls(paths))
 
-    def test_a_role_that_is_not_listed_stays_proof_for_the_same_paths(self) -> None:
-        self.assertEqual(PROOF, _cls(["ansible/roles/website_app1/tasks/main.yml"]))
+    def test_a_role_read_and_left_off_the_list_stays_proof_for_the_same_paths(self) -> None:
+        for role in LEFT_RETURNABLE_ROLES:
+            with self.subTest(role=role):
+                self.assertNotIn(role, REAL.lock_out_roles | REAL.data_roles)
+                for payload in PAYLOAD_PATHS:
+                    self.assertEqual(PROOF, _cls([f"ansible/roles/{role}/{payload}"]))
 
 
 class EmptyClass(unittest.TestCase):
@@ -775,6 +845,48 @@ class RealTree(unittest.TestCase):
                 found = verdict([path], REAL, ON_DISK, outside)
                 self.assertNotEqual(EMPTY, found.cls)
                 self.assertIn(role, found.findings[0].rule)
+
+    def test_a_change_to_a_payload_a_listed_role_links_to_is_unprovable(self) -> None:
+        targets = linked_payloads(self.LINKS, REAL)
+        for target in sorted(targets):
+            with self.subTest(target=target):
+                assert_linked_payload_is_unprovable(REAL, self.LINKS, target)
+
+    def test_a_listed_role_dropped_from_the_list_turns_its_linked_payload_red_naming_it(
+        self,
+    ) -> None:
+        named = REAL.lock_out_roles | REAL.data_roles | REAL.container_roles
+        targets = linked_payloads(self.LINKS, REAL)
+        self.assertTrue(targets)
+        for target, holders in sorted(targets.items()):
+            # A payload that two listed roles link to stays guarded while either is listed, so
+            # every listed holder is dropped; a sole holder is dropped alone.
+            dropped = holders & named
+            rules = _rules(
+                lock_out_roles=sorted(REAL.lock_out_roles - dropped),
+                data_roles=sorted(REAL.data_roles - dropped),
+                container_unexercisable_roles=sorted(REAL.container_roles - dropped),
+            )
+            with self.subTest(target=target, dropped=sorted(dropped)):
+                with self.assertRaises(AssertionError) as caught:
+                    assert_linked_payload_is_unprovable(rules, self.LINKS, target)
+                self.assertIn(target, str(caught.exception))
+
+    def test_the_payloads_of_the_listed_roles_that_link_out_are_all_found(self) -> None:
+        targets = linked_payloads(self.LINKS, REAL)
+        for target, role in (
+            ("hetzner/control-plane/stack", "control_plane"),
+            ("hetzner/nextcloud1/stack", "nextcloud_stack"),
+            ("hetzner/nextcloud1/systemd/nextcloud1.override.conf", "nextcloud_stack"),
+            ("hetzner/edge/stack", "edge_stack"),
+            ("hetzner/edge-t/stack", "edge_stack"),
+            ("hetzner/monitoring/systemd/edge.override.conf", "edge_stack"),
+            ("hetzner/monitoring/stack", "monitoring_stack"),
+            ("mail/provision/docker-compose.yml", "mx1_stack"),
+            ("mail/provision/shim-compose.yml", "mx1_stack"),
+        ):
+            with self.subTest(target=target):
+                self.assertIn(role, targets.get(target, frozenset()))
 
     def test_a_target_reached_through_a_locked_role_is_unprovable(self) -> None:
         found = verdict(

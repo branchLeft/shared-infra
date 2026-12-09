@@ -38,14 +38,21 @@ LIST_TEXT = (REPO_ROOT / LIST_PATH).read_text(encoding="utf-8")
 ROLE_LISTS = ("lock_out_roles", "data_roles", "container_unexercisable_roles")
 # Every role the list names, written out: any one dropped from the list is a red naming it.
 LOCK_OUT_ROLES = (
+    "breakglass_grant_host",
     "breakglass_mint_host",
     "ci_jump",
+    "ci_login",
+    "ci_step_login",
+    "demo1_build",
     "deploy_tooling",
     "edge_firewall",
     "edge_stack",
     "egress_nat",
+    "export_bundler",
     "host_baseline",
     "pull_trigger",
+    "spool_path_account",
+    "tenant_scrape_tunnel",
     "tunnel_account",
 )
 DATA_ROLES = (
@@ -54,10 +61,16 @@ DATA_ROLES = (
     "backup_restore",
     "backup_worker",
     "control_plane",
+    "db1_backup_timers",
     "db1_stack",
     "db_t1",
     "db_t1_tenant_entry",
+    "demo1_egress_spool",
+    "monitoring_stack",
+    "mx1_stack",
     "nextcloud_stack",
+    "safety_channel_key",
+    "storage_gateway",
 )
 # Roles whose tasks run a firewall, kernel or mount tool that a container cannot exercise.
 CONTAINER_ROLES = ("edge_firewall", "status_page", "sweego_receiver", "tenant_compose")
