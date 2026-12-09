@@ -743,15 +743,39 @@ a copy of it, by name, and printed as "not proven"; no role is edited and no tas
 run first reads what reaches each skipped role (`skipped_reach.py`): a skipped role is applied on
 neither side, so a change to it cannot show, and a pair that changes any path in its reach is `not
 proven: release changes skipped role NAME via PATH` before any container starts. The reach, read
-at both commits, is the role's directory; the target of every tracked symlink held in it (a
-role's `files/stack` leads out of the role), and of every link held in a reached directory; every
-path its payload files (`files`, `templates`, `defaults`, `vars`, `tasks`, `handlers`, `meta`,
-`library`) name, including `ansible/patterns/...`; its entry in the host playbook with that entry's
-`vars:`; a changed play-level var, or a changed top-level key of a file the play loads as
-`vars_files`, that one of those files names (or that starts with the role's own name); and a change
-to the `vars_files` list. A change to an applied role, or to a key no skipped role names, is not
-refused by it. What it does not see: a value a skipped role takes from a fact another role sets on
-the host, and a path named only through a template variable.
+at both commits, is:
+
+- the role's directory;
+- the target of every tracked symlink held in it (a role's `files/stack` leads out of the role),
+  and of every link held in a directory reached that way (links to links);
+- each path its payload files (`files`, `templates`, `defaults`, `vars`, `tasks`, `handlers`,
+  `meta`, `library`) name, including `ansible/patterns/...`, read as written, relative to the file,
+  to the role and to `ansible/`; a line that starts with `#` is not read;
+- the directory of each role it pulls in by bare name (`include_role`, `import_role`, a `meta`
+  `dependencies` entry, with or without a collection prefix), and of each role those pull in, and
+  of each role that pulls it in; a reference that is a template or a file that does not parse
+  stands for every role;
+- the shared module and plugin directories (`ansible/library`, `ansible/filter_plugins` and the
+  other `*_plugins` directories, here and beside the playbooks) and `ansible/ansible.cfg`;
+- its entry in the host playbook with that entry's `vars:`, the order of the roles before and
+  after it, and every play-level key but `roles` (`vars`, `vars_files`, `environment`, `become` and
+  the rest);
+- a changed top-level key of a file the play loads as `vars_files`, when one of the role's files or
+  its entry names it or it starts with the role's own name; a file that cannot be compared key by
+  key counts as reaching.
+
+An applied role that no skipped role pulls in or is pulled in by, and a vars-file key no skipped
+role names, are not refused by it.
+
+What it does not follow, and what guards each: a value a skipped role takes from a variable another
+role sets (the guard is the rule that a role's name is the prefix of every variable it reads, in
+ansible/README.md: a key that starts with the role's name, or that its files name, is followed
+here, and a variable read from another role's prefix is not); a fact another role sets on the host; the reach of a role it pulls in (that role's own
+links and path names are not read: only its directory is); a link, or a path named, inside a
+directory a link leads to (a file in a linked directory that names another path); a path built
+from a template variable or a string join; a `#` line that is content of a file the role renders
+(a comment in a template is skipped though the rendered file may keep it as a line that names a
+path); and files named in a dynamic `vars_files` entry, which is refused outright.
 
 A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
 `excludes` (state-name patterns), `excluded_trees` and `names_only_trees`, each with its reason (an

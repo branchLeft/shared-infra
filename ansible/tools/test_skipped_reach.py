@@ -1,5 +1,3 @@
-# docs-lint-disable-next-line DL009 ruff rule codes, not ticket ids
-# ruff: noqa: S101, D102, S603, S607, TRY003, ANN401
 """Tests for the reach of a skipped role: which changed paths a release pair can reach it by.
 
 Each way a path can reach a skipped role is built on a small throwaway git repository, changed in
@@ -11,18 +9,25 @@ and the red names what read as clean. An applied role changed the same ways must
 from __future__ import annotations
 
 import os
-import subprocess
 import tempfile
 import unittest
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from unittest import mock
 
 import host_roundtrip as rt
 import skipped_reach as sr
 
-PLAYBOOK = "\n".join(
-    [
+ENTRIES = {
+    "alpha": ["    - role: ../roles/alpha", "      vars:", "        alpha_x: 1"],
+    "skipme": ["    - role: ../roles/skipme", "      vars:", "        skipme_x: 1"],
+    "other": ["    - role: ../roles/other"],
+}
+
+
+def playbook(order: tuple[str, ...] = ("alpha", "skipme", "other"), play_extra: str = "") -> str:
+    """The host playbook: the play's keys, then the roles in this order."""
+    head = [
         "---",
         "- name: A host",
         "  hosts: all",
@@ -31,17 +36,14 @@ PLAYBOOK = "\n".join(
         "    play_wide_flag: 1",
         "  vars_files:",
         "    - '{{ playbook_dir }}/../owner_vars/demo.yml'",
-        "  roles:",
-        "    - role: ../roles/alpha # noqa: role-name[path]",
-        "      vars:",
-        "        alpha_x: 1",
-        "    - role: ../roles/skipme # noqa: role-name[path]",
-        "      vars:",
-        "        skipme_x: 1",
-        "    - role: ../roles/other # noqa: role-name[path]",
-        "",
     ]
-)
+    extra = [play_extra] if play_extra else []
+    lines = [*head, *extra, "  roles:", *(line for name in order for line in ENTRIES[name]), ""]
+    return "\n".join(lines)
+
+
+PLAYBOOK = playbook()
+PULLER = "- ansible.builtin.include_role:\n    name: skipme\n"
 FILES = {
     "ansible/playbooks/demo.yml": PLAYBOOK,
     "ansible/owner_vars/demo.yml": "named_by_skipme: a\nunnamed_by_skipme: a\nalpha_key: a\n",
@@ -55,6 +57,25 @@ FILES = {
     ),
     "ansible/roles/skipme/README.md": "notes\n",
     "ansible/roles/skipme/tasks/notes.yml": "# see ansible/patterns/unrelated/x.j2\n- debug: x\n",
+    "ansible/roles/skipme/tasks/pull.yml": (
+        "- ansible.builtin.include_role:\n"
+        "    name: helper\n"
+        "- block:\n"
+        "    - ansible.builtin.import_role:\n"
+        "        name: helper2\n"
+    ),
+    "ansible/roles/skipme/meta/main.yml": (
+        "dependencies:\n  - role: branchleft.helper3\n  - helper4\n"
+    ),
+    "ansible/roles/helper/tasks/main.yml": "- debug: x\n",
+    "ansible/roles/helper/tasks/more.yml": "- ansible.builtin.include_role: {name: deep}\n",
+    "ansible/roles/deep/tasks/main.yml": "- debug: x\n",
+    "ansible/roles/helper2/tasks/main.yml": "- debug: x\n",
+    "ansible/roles/helper3/tasks/main.yml": "- debug: x\n",
+    "ansible/roles/helper4/tasks/main.yml": "- debug: x\n",
+    "ansible/roles/puller/tasks/main.yml": PULLER,
+    "ansible/library/mod.py": "a\n",
+    "ansible/playbooks/filter_plugins/f.py": "a\n",
     "ansible/patterns/compose_stack/templates/compose.yaml.j2": "a\n",
     "ansible/patterns/unrelated/x.j2": "a\n",
     "hetzner/edge/stack/Caddyfile": "a\n",
@@ -89,12 +110,11 @@ class Repo:
         self.older = self.git("rev-parse", "HEAD")
 
     def git(self, *argv: str) -> str:
-        done = subprocess.run(
-            ["git", "-C", str(self.path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-             "-c", "commit.gpgsign=false", *argv],
-            capture_output=True, text=True, check=True,
+        out = sr.git(
+            self.path, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+            "-c", "commit.gpgsign=false", *argv,
         )  # fmt: skip
-        return done.stdout.strip()
+        return out.decode("utf-8").strip()
 
     def write(self, name: str, text: str) -> None:
         target = self.path / name
@@ -138,9 +158,15 @@ class Repo:
 
 
 class ReachTest(unittest.TestCase):
-    def check_reads_as(self, what: str, edits: Mapping[str, str | None], path: str) -> None:
+    def check_reads_as(
+        self,
+        what: str,
+        edits: Mapping[str, str | None],
+        path: str,
+        files: Mapping[str, str] | None = None,
+    ) -> None:
         """The edit must read `skipme via PATH`, both directly and through the harness."""
-        repo = Repo()
+        repo = Repo(files)
         newer = repo.change(edits)
         expected = [f"skipme via {path}"]
         for found in (repo.reached(newer), repo.through_runner(newer)):
@@ -207,6 +233,108 @@ class ReachTest(unittest.TestCase):
             "ansible/playbooks/demo.yml",
         )
 
+    def check_play_key_change_not_named(self) -> None:
+        self.check_reads_as(
+            "a changed play-level var that no skipped role names",
+            {
+                "ansible/playbooks/demo.yml": PLAYBOOK.replace(
+                    "enrolled_host: demo", "enrolled_host: b"
+                )
+            },
+            "ansible/playbooks/demo.yml",
+        )
+
+    def check_play_environment_change(self) -> None:
+        self.check_reads_as(
+            "a play-level become added to the play",
+            {"ansible/playbooks/demo.yml": playbook(play_extra="  become: true")},
+            "ansible/playbooks/demo.yml",
+        )
+
+    def check_vars_files_list_change(self) -> None:
+        self.check_reads_as(
+            "a file added to the play's vars_files",
+            {
+                "ansible/playbooks/demo.yml": playbook().replace(
+                    "demo.yml'\n", "demo.yml'\n    - '{{ playbook_dir }}/../owner_vars/extra.yml'\n"
+                )
+            },
+            "ansible/playbooks/demo.yml",
+        )
+
+    def check_role_order_change(self) -> None:
+        self.check_reads_as(
+            "a role moved from after the skipped role to before it",
+            {"ansible/playbooks/demo.yml": playbook(("alpha", "other", "skipme"))},
+            "ansible/playbooks/demo.yml",
+        )
+
+    def check_role_added_before(self) -> None:
+        extra = playbook().replace(
+            "    - role: ../roles/alpha\n",
+            "    - role: ../roles/helper\n    - role: ../roles/alpha\n",
+        )
+        self.check_reads_as(
+            "a role added ahead of the skipped role",
+            {"ansible/playbooks/demo.yml": extra},
+            "ansible/playbooks/demo.yml",
+        )
+
+    def check_included_role_change(self) -> None:
+        self.check_reads_as(
+            "a change to a role the skipped role includes by name",
+            {"ansible/roles/helper/tasks/main.yml": "- debug: y\n"},
+            "ansible/roles/helper/tasks/main.yml",
+        )
+
+    def check_imported_role_change(self) -> None:
+        self.check_reads_as(
+            "a change to a role the skipped role imports by name",
+            {"ansible/roles/helper2/tasks/main.yml": "- debug: y\n"},
+            "ansible/roles/helper2/tasks/main.yml",
+        )
+
+    def check_dependency_change(self) -> None:
+        for dependency in ("helper3", "helper4"):
+            self.check_reads_as(
+                f"a change to {dependency}, a dependency in the skipped role's meta",
+                {f"ansible/roles/{dependency}/tasks/main.yml": "- debug: y\n"},
+                f"ansible/roles/{dependency}/tasks/main.yml",
+            )
+
+    def check_second_order_include_change(self) -> None:
+        self.check_reads_as(
+            "a change to a role that a role the skipped role includes, includes",
+            {"ansible/roles/deep/tasks/main.yml": "- debug: y\n"},
+            "ansible/roles/deep/tasks/main.yml",
+        )
+
+    def check_pulling_role_change(self) -> None:
+        self.check_reads_as(
+            "a change to a role that includes the skipped role",
+            {"ansible/roles/puller/tasks/main.yml": PULLER + "- debug: y\n"},
+            "ansible/roles/puller/tasks/main.yml",
+        )
+
+    def check_dynamic_include_change(self) -> None:
+        template = "- ansible.builtin.include_role:\n    name: '{{ which }}'\n"
+        broken = "- ansible.builtin.include_role: [\n"
+        for text in (template, broken):
+            self.check_reads_as(
+                "a change to any role when the skipped role includes one it cannot name",
+                {"ansible/roles/other/tasks/main.yml": "- debug: y\n"},
+                "ansible/roles/other/tasks/main.yml",
+                {"ansible/roles/skipme/tasks/dyn.yml": text},
+            )
+
+    def check_shared_plugin_change(self) -> None:
+        for path in ("ansible/library/mod.py", "ansible/playbooks/filter_plugins/f.py"):
+            self.check_reads_as(
+                "a change to a module or plugin directory every role can load from",
+                {path: "b\n"},
+                path,
+            )
+
     def check_directory_change(self) -> None:
         self.check_reads_as(
             "a change inside the skipped role's own directory",
@@ -251,6 +379,45 @@ class ReachTest(unittest.TestCase):
 
     def test_a_changed_play_level_var_the_role_names_is_not_proven(self) -> None:
         self.check_play_level_var_change()
+
+    def test_a_changed_play_var_no_role_names_is_not_proven(self) -> None:
+        self.check_play_key_change_not_named()
+
+    def test_a_changed_play_level_key_is_not_proven(self) -> None:
+        self.check_play_environment_change()
+
+    def test_a_change_to_the_vars_files_list_is_not_proven(self) -> None:
+        self.check_vars_files_list_change()
+
+    def test_a_role_moved_around_the_skipped_role_is_not_proven(self) -> None:
+        self.check_role_order_change()
+
+    def test_a_role_added_ahead_of_the_skipped_role_is_not_proven(self) -> None:
+        self.check_role_added_before()
+
+    def test_a_role_the_skipped_role_includes_or_imports_by_name_is_not_proven(self) -> None:
+        self.check_included_role_change()
+        self.check_imported_role_change()
+
+    def test_a_dependency_in_the_skipped_roles_meta_is_not_proven(self) -> None:
+        self.check_dependency_change()
+
+    def test_a_role_included_by_an_included_role_is_not_proven(self) -> None:
+        self.check_second_order_include_change()
+
+    def test_a_role_that_includes_the_skipped_role_is_not_proven(self) -> None:
+        self.check_pulling_role_change()
+
+    def test_an_include_that_cannot_be_named_reaches_every_role(self) -> None:
+        self.check_dynamic_include_change()
+
+    def test_a_shared_module_or_plugin_directory_is_not_proven(self) -> None:
+        self.check_shared_plugin_change()
+
+    def test_a_role_that_pulls_in_nothing_the_skipped_role_uses_is_not_refused(self) -> None:
+        repo = Repo()
+        newer = repo.change({"ansible/roles/other/tasks/main.yml": "- debug: y\n"})
+        self.assertEqual(repo.reached(newer), [])
 
     def test_a_change_in_the_role_directory_is_not_proven(self) -> None:
         self.check_directory_change()
@@ -389,8 +556,13 @@ class SabotageTest(unittest.TestCase):
         reach = ReachTest()
         real = sr.role_prefixes
 
-        def no_directory(snaps: object, texts: Mapping[str, str], role: str) -> dict[str, str]:
-            found = real(snaps, texts, role)  # type: ignore[arg-type]
+        def no_directory(
+            snaps: Iterable[sr.Snapshot],
+            texts: Mapping[str, str],
+            role: str,
+            graph: Mapping[str, set[str]],
+        ) -> dict[str, str]:
+            found = real(snaps, texts, role, graph)
             del found[f"ansible/roles/{role}"]
             return found
 
@@ -399,6 +571,90 @@ class SabotageTest(unittest.TestCase):
             no_directory,
             reach.check_directory_change,
             "fail-open: a change inside",
+        )
+
+    def test_sabotage_without_every_play_key_a_play_level_change_is_red(self) -> None:
+        reach = ReachTest()
+        for check, what in (
+            (reach.check_play_key_change_not_named, "a changed play-level var that no skipped"),
+            (reach.check_play_environment_change, "a play-level become"),
+            (reach.check_vars_files_list_change, "a file added to the play's vars_files"),
+        ):
+            self.red("play_reaches", lambda *_: False, check, f"fail-open: {what}")
+
+    def test_sabotage_without_the_role_order_a_move_is_red(self) -> None:
+        reach = ReachTest()
+        self.red(
+            "order_reaches",
+            lambda *_: False,
+            reach.check_role_order_change,
+            "fail-open: a role moved",
+        )
+
+    def test_sabotage_without_the_role_order_an_added_role_is_red(self) -> None:
+        reach = ReachTest()
+        self.red(
+            "order_reaches",
+            lambda *_: False,
+            reach.check_role_added_before,
+            "fail-open: a role added ahead",
+        )
+
+    def test_sabotage_without_reading_include_role_an_included_role_is_red(self) -> None:
+        reach = ReachTest()
+        self.red(
+            "included_roles",
+            lambda *_: set(),
+            reach.check_included_role_change,
+            "fail-open: a change to a role the skipped role includes",
+        )
+
+    def test_sabotage_without_reading_dependencies_a_dependency_is_red(self) -> None:
+        reach = ReachTest()
+        self.red(
+            "dependency_roles",
+            lambda *_: set(),
+            reach.check_dependency_change,
+            "fail-open: a change to helper3",
+        )
+
+    def test_sabotage_without_following_includes_a_second_order_include_is_red(self) -> None:
+        reach = ReachTest()
+
+        def one_step(graph: Mapping[str, set[str]], role: str) -> set[str]:
+            return set(graph.get(role, ()))
+
+        with mock.patch.object(sr, "pulled_in", one_step):
+            with self.assertRaisesRegex(
+                AssertionError, "fail-open: a change to a role that a role"
+            ):
+                reach.check_second_order_include_change()
+
+    def test_sabotage_without_the_roles_that_pull_it_in_a_pulling_role_is_red(self) -> None:
+        reach = ReachTest()
+        self.red(
+            "pulling",
+            lambda *_: set(),
+            reach.check_pulling_role_change,
+            "fail-open: a change to a role that includes the skipped",
+        )
+
+    def test_sabotage_without_the_unnamed_include_every_role_is_red(self) -> None:
+        reach = ReachTest()
+        self.red(
+            "expand_dynamic",
+            lambda *_: set(),
+            reach.check_dynamic_include_change,
+            "fail-open: a change to any role when",
+        )
+
+    def test_sabotage_without_the_shared_directories_a_plugin_change_is_red(self) -> None:
+        reach = ReachTest()
+        self.red(
+            "shared_prefixes",
+            lambda: {},
+            reach.check_shared_plugin_change,
+            "fail-open: a change to a module or plugin directory",
         )
 
     def test_sabotage_a_reach_that_refuses_everything_fails_the_applied_role_case(self) -> None:
@@ -445,32 +701,27 @@ class RealTreeTest(unittest.TestCase):
         self.assertGreater(linked, 10, "no role link was read from the real tree")
 
     def test_a_link_out_of_the_edge_stack_role_reaches_the_edge_files(self) -> None:
-        texts = sr.read_blobs(
-            rt.REPO_ROOT,
-            [sha for _, sha in sr.role_payload(self.snap, "edge_stack")],
-            None,
-        )
-        prefixes = sr.role_prefixes([self.snap], texts, "edge_stack")
+        prefixes = self.prefixes("edge_stack")
         self.assertIn("hetzner/edge/stack", prefixes)
         self.assertTrue(sr.in_prefixes("hetzner/edge/stack/Caddyfile", prefixes))
         self.assertFalse(sr.in_prefixes("ansible/roles/host_baseline/tasks/main.yml", prefixes))
 
+    def prefixes(self, role: str) -> dict[str, str]:
+        """The reach of a role on the real tree, with the reference graph of every role."""
+        shas = [sha for _, sha in sr.role_payload(self.snap, role)]
+        shas += [sha for _role, _path, sha in sr.reference_files(self.snap)]
+        texts = sr.read_blobs(rt.REPO_ROOT, shas, None)
+        graph = sr.reference_graph([self.snap], texts)
+        return sr.role_prefixes([self.snap], texts, role, graph)
+
     def test_a_pattern_a_role_names_is_in_its_reach_on_the_real_tree(self) -> None:
+        roles = sorted(
+            {p.split("/")[2] for p in self.snap.entries if p.startswith("ansible/roles/")}
+        )
         names = [
             role
-            for role in sorted(
-                {p.split("/")[2] for p in self.snap.entries if p.startswith("ansible/roles/")}
-            )
-            if any(
-                prefix.startswith("ansible/patterns/")
-                for prefix in sr.role_prefixes(
-                    [self.snap],
-                    sr.read_blobs(
-                        rt.REPO_ROOT, [sha for _, sha in sr.role_payload(self.snap, role)], None
-                    ),
-                    role,
-                )
-            )
+            for role in roles
+            if any(prefix.startswith("ansible/patterns/") for prefix in self.prefixes(role))
         ]
         self.assertTrue(names, "no role reaches a pattern on the real tree: the scan reads nothing")
 

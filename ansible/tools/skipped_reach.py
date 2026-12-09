@@ -4,9 +4,10 @@
 A skipped role is applied on neither side of the round trip, so a change to it shows nowhere.
 A change reaches it by its own directory, but also by a tracked symlink that leads out of it, by
 a path its files name, by its entry in the host playbook, and by a value in the play or in a file
-the play loads that the role's files name. `skipped_reach` reads all of those at both commits and
-returns the first changed path for each skipped role it can reach. The rules and the limits are in
-ansible/tools/README.md.
+the play loads that the role's files name, by a role it pulls in or that pulls it in, by a shared
+plugin directory, and by any play-level key or the order of the roles around it. `skipped_reach`
+reads all of those at both commits and returns the first changed path for each skipped role it can
+reach. The rules and the limits are in ansible/tools/README.md.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Final
 
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 CHECKS_DIR: Final = Path(__file__).resolve().parent.parent / "checks"
 if str(CHECKS_DIR) not in sys.path:
@@ -42,6 +44,31 @@ ROLE_NAME: Final = re.compile(r"[a-z][a-z0-9_]*\Z")
 HOST_NAME: Final = re.compile(r"[a-z][a-z0-9]*\Z")
 COMMIT_NAME: Final = re.compile(r"[0-9a-f]{7,40}\Z")
 MAX_BLOB_BYTES: Final = 8_000_000
+# Where a role names another role: its tasks and handlers (`include_role`, `import_role`) and its
+# meta (`dependencies`).
+REFERENCE_DIRS: Final = frozenset({"tasks", "handlers", "meta"})
+REFERENCE_WORDS: Final = re.compile(r"include_role|import_role|dependencies")
+# A role name that cannot be read (a template, or a file that does not parse) may be any role.
+DYNAMIC: Final = "*"
+# What every role on the host can load without naming it: modules and plugins that sit beside the
+# playbook or in ansible/, and the configuration that says where they are.
+SHARED_PLUGIN_NAMES: Final = (
+    "library",
+    "module_utils",
+    "plugins",
+    "action_plugins",
+    "become_plugins",
+    "cache_plugins",
+    "callback_plugins",
+    "connection_plugins",
+    "filter_plugins",
+    "inventory_plugins",
+    "lookup_plugins",
+    "strategy_plugins",
+    "test_plugins",
+    "vars_plugins",
+)
+SHARED_BASES: Final = ("ansible", PLAYBOOKS_DIR)
 
 
 class ReachError(Exception):
@@ -238,12 +265,157 @@ def follow_links(snaps: Iterable[Snapshot], prefixes: dict[str, str], own: str) 
                     grew = True
 
 
-def role_prefixes(snaps: Iterable[Snapshot], texts: Mapping[str, str], role: str) -> dict[str, str]:
+def role_names(snaps: Iterable[Snapshot]) -> frozenset[str]:
+    """Return the role directories either commit holds."""
+    return frozenset(
+        path.split("/")[2]
+        for snap in snaps
+        for path in snap.entries
+        if path.startswith(f"{ROLES_DIR}/") and path.count("/") >= 3
+    )
+
+
+def reference_files(snap: Snapshot) -> list[tuple[str, str, str]]:
+    """Return the role, path and blob id of every YAML file where a role names another role."""
+    found: list[tuple[str, str, str]] = []
+    for path, (mode, sha) in sorted(snap.entries.items()):
+        parts = path.split("/")
+        if (
+            path.startswith(f"{ROLES_DIR}/")
+            and len(parts) >= 5
+            and parts[3] in REFERENCE_DIRS
+            and mode in REGULAR_MODES
+            and path.endswith((".yml", ".yaml"))
+        ):
+            found.append((parts[2], path, sha))
+    return found
+
+
+def role_name_of(name: str) -> str:
+    """Return the bare role name of a reference, or DYNAMIC when it is a template."""
+    if "{{" in name or "{%" in name:
+        return DYNAMIC
+    return re.split(r"[/.]", name.strip())[-1]
+
+
+def included_roles(node: object) -> set[str]:
+    """Return the roles an `include_role` or `import_role` anywhere in a document names."""
+    found: set[str] = set()
+    pending = [node]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, Mapping):
+            for key, value in item.items():
+                if isinstance(key, str) and key.rsplit(".", maxsplit=1)[-1] in (
+                    "include_role",
+                    "import_role",
+                ):
+                    name = value.get("name") if isinstance(value, Mapping) else value
+                    found.add(role_name_of(name) if isinstance(name, str) else DYNAMIC)
+                pending.append(value)
+        elif isinstance(item, list):
+            pending.extend(item)
+    return found
+
+
+def dependency_roles(node: object) -> set[str]:
+    """Return the roles a `meta/main.yml` lists under `dependencies`."""
+    if not isinstance(node, Mapping) or "dependencies" not in node:
+        return set()
+    listed = node["dependencies"]
+    if listed is None:
+        return set()
+    if not isinstance(listed, list):
+        return {DYNAMIC}
+    found: set[str] = set()
+    for item in listed:
+        name = item.get("role", item.get("name")) if isinstance(item, Mapping) else item
+        found.add(role_name_of(name) if isinstance(name, str) else DYNAMIC)
+    return found
+
+
+def role_references(text: str) -> set[str]:
+    """Return the roles a tasks, handlers or meta file names; a file that does not parse may name
+    any role when it says `include_role`, `import_role` or `dependencies` at all."""
+    if REFERENCE_WORDS.search(text) is None:
+        return set()
+    try:
+        loaded: object = YAML(typ="safe").load(text)
+    except YAMLError:
+        return {DYNAMIC}
+    return included_roles(loaded) | dependency_roles(loaded)
+
+
+def expand_dynamic(names: Collection[str], every: Collection[str]) -> set[str]:
+    """Return the roles a set of references stands for: an unreadable one stands for every role."""
+    return set(every) if DYNAMIC in names else set(names) & set(every)
+
+
+def reference_graph(snaps: Iterable[Snapshot], texts: Mapping[str, str]) -> dict[str, set[str]]:
+    """Return, for each role, the roles it pulls in at either commit."""
+    snaps = tuple(snaps)
+    every = role_names(snaps)
+    graph: dict[str, set[str]] = {}
+    for snap in snaps:
+        for role, _path, sha in reference_files(snap):
+            graph.setdefault(role, set()).update(
+                expand_dynamic(role_references(texts[sha]), every) - {role}
+            )
+    return graph
+
+
+def pulled_in(graph: Mapping[str, set[str]], role: str) -> set[str]:
+    """Return the roles a role pulls in, and those they pull in, and so on."""
+    found: set[str] = set()
+    pending = [role]
+    while pending:
+        for other in graph.get(pending.pop(), ()):
+            if other not in found and other != role:
+                found.add(other)
+                pending.append(other)
+    return found
+
+
+def pulling(graph: Mapping[str, set[str]], role: str) -> set[str]:
+    """Return the roles that pull a role in, and those that pull them in, and so on."""
+    found: set[str] = set()
+    pending = [role]
+    while pending:
+        target = pending.pop()
+        for other, pulls in graph.items():
+            if target in pulls and other not in found and other != role:
+                found.add(other)
+                pending.append(other)
+    return found
+
+
+def reference_prefixes(graph: Mapping[str, set[str]], role: str) -> dict[str, str]:
+    """Return the directories of the roles on either side of a role's references."""
+    prefixes = {
+        f"{ROLES_DIR}/{other}": f"{role} pulls in {other}" for other in pulled_in(graph, role)
+    }
+    for other in pulling(graph, role):
+        prefixes.setdefault(f"{ROLES_DIR}/{other}", f"{other} pulls in {role}")
+    return prefixes
+
+
+def shared_prefixes() -> dict[str, str]:
+    """Return the shared plugin and module directories and the configuration: every role's reach."""
+    names = [f"{base}/{name}" for base in SHARED_BASES for name in SHARED_PLUGIN_NAMES]
+    names.append("ansible/ansible.cfg")
+    return dict.fromkeys(names, "shared by every role")
+
+
+def role_prefixes(
+    snaps: Iterable[Snapshot], texts: Mapping[str, str], role: str, graph: Mapping[str, set[str]]
+) -> dict[str, str]:
     """Return every repository path a change to which reaches the role, with why."""
     snaps = tuple(snaps)
     prefixes = {f"{ROLES_DIR}/{role}": "its directory"}
     prefixes.update(link_prefixes(snaps, role))
     prefixes.update(token_prefixes(snaps, texts, role))
+    prefixes.update(reference_prefixes(graph, role))
+    prefixes.update(shared_prefixes())
     follow_links(snaps, prefixes, f"{ROLES_DIR}/{role}")
     return prefixes
 
@@ -269,6 +441,28 @@ def entries_of(play: Mapping[str, object], role: str) -> str:
         if isinstance(value, str) and value.rsplit("/", maxsplit=1)[-1] == role:
             found.append(entry)
     return json.dumps(found, sort_keys=True, default=str) if found else ""
+
+
+def entry_names(play: Mapping[str, object]) -> list[str]:
+    """Return the roles of the play, in order."""
+    roles = play.get("roles")
+    if not isinstance(roles, list):
+        raise ReachError("the playbook has no roles list")
+    names: list[str] = []
+    for entry in roles:
+        value = entry.get("role") if isinstance(entry, Mapping) else entry
+        if isinstance(value, str):
+            names.append(value.rsplit("/", maxsplit=1)[-1])
+    return names
+
+
+def order_reaches(older: Mapping[str, object], newer: Mapping[str, object], role: str) -> bool:
+    """Return whether the roles before or after the role, in order, differ between the commits."""
+    before, after = entry_names(older), entry_names(newer)
+    if role not in before or role not in after:
+        return False
+    here, there = before.index(role), after.index(role)
+    return (before[:here], before[here + 1 :]) != (after[:there], after[there + 1 :])
 
 
 def entry_reaches(older: Mapping[str, object], newer: Mapping[str, object], role: str) -> bool:
@@ -364,14 +558,14 @@ def vars_reach(
     return None
 
 
-def play_reaches(
-    plays: tuple[Mapping[str, object], Mapping[str, object]], role_text: str, role: str
-) -> bool:
-    """Return whether the vars_files list changes or a play-level var the role names does."""
-    if vars_file_paths(plays[0]) != vars_file_paths(plays[1]):
-        return True
-    keys = changed_keys(plays[0].get("vars"), plays[1].get("vars"))
-    return keys is None or names_key(role_text, role, keys) is not None
+def play_reaches(plays: tuple[Mapping[str, object], Mapping[str, object]]) -> bool:
+    """Return whether any play-level key but `roles` differs: vars, vars_files, environment,
+    become and the rest all reach every role the play lists."""
+    left, right = (
+        json.dumps({k: v for k, v in play.items() if k != "roles"}, sort_keys=True, default=str)
+        for play in plays
+    )
+    return left != right
 
 
 def check_names(host: str, roles: Collection[str], older: str, newer: str) -> None:
@@ -411,11 +605,13 @@ def skipped_reach(
     snaps = (snapshot(repo, older, env), snapshot(repo, newer, env))
     plays = (load_play(repo, snaps[0], host, env), load_play(repo, snaps[1], host, env))
     shas = {sha for snap in snaps for role in roles for _, sha in role_payload(snap, role)}
+    shas |= {sha for snap in snaps for _role, _path, sha in reference_files(snap)}
     texts = read_blobs(repo, shas, env)
+    graph = reference_graph(snaps, texts)
     playbook = f"{PLAYBOOKS_DIR}/{host}.yml"
     found: list[Reached] = []
     for role in sorted(roles):
-        prefixes = role_prefixes(snaps, texts, role)
+        prefixes = role_prefixes(snaps, texts, role, graph)
         hit = next((p for p in changed if reaching_prefix(p, prefixes) is not None), None)
         if hit is not None:
             found.append(Reached(role, hit, prefixes.get(reaching_prefix(hit, prefixes) or "", "")))
@@ -426,8 +622,10 @@ def skipped_reach(
         )
         if entry_reaches(plays[0], plays[1], role):
             found.append(Reached(role, playbook, "its entry in the playbook"))
-        elif play_reaches(plays, role_text, role):
-            found.append(Reached(role, playbook, "a play-level value it names"))
+        elif order_reaches(plays[0], plays[1], role):
+            found.append(Reached(role, playbook, "the order of the roles around it"))
+        elif play_reaches(plays):
+            found.append(Reached(role, playbook, "a play-level key"))
         else:
             through = vars_reach(repo, snaps, plays, changed, role_text, role, env)
             if through is not None:
