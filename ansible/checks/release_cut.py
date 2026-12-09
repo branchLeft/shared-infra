@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -36,12 +37,20 @@ HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
 # The switch that turns the automatic return of a host on. It belongs to the return route; until
 # the hold marker is real, no file may set it to anything but false. See release_cut.md.
 RETURN_VARIABLE = "pull_trigger_return_enabled"
-RETURN_SETTING = re.compile(RETURN_VARIABLE + r"[\"']?\s*[:=]\s*[\"']?([^\s\"'#,}]*)")
+# Text that gives the variable a value (``name=value``, ``name: value``, ``"name": value``), as
+# an ``-e`` argument does. A use (``name | bool``) and a comparison (``name == x``) are not one.
+RETURN_SETTING = re.compile(RETURN_VARIABLE + r"[\"']?\s*(?::|=(?!=))\s*[\"']?([^\s\"'#,}\]]*)")
 RETURN_OFF = frozenset({"false", "no", "off", "0"})
-SETTING_SUFFIXES = (".yml", ".yaml", ".json", ".j2")
 # Ansible loads every file in these directories, whatever its name (host_vars/edge1).
 VARS_DIRECTORIES = ("host_vars", "group_vars")
-SETTING_ROOTS = ("ansible", ".github")
+YAML_SUFFIXES = (".yml", ".yaml", ".json")
+# Never walked: version control, installed packages and caches.
+PRUNED_DIRECTORIES = frozenset({".git", "node_modules", "__pycache__"})
+# Directories inside a role or pattern that no host applies (the rule release_select.md gives).
+UNREAD_INNER = frozenset({"tests", "molecule"})
+SPEC_NAMES = ("argument_specs.yml", "argument_specs.yaml")
+# What an argument spec says about an option in words. It sets nothing.
+PROSE_KEYS = frozenset({"description", "short_description"})
 
 # The hosts held after a return: the next release must not carry them forward.
 HoldReader = Callable[[], frozenset[str]]
@@ -213,31 +222,187 @@ def empty_hold() -> frozenset[str]:
 hold_reader: HoldReader = empty_hold
 
 
+def _is_on(value: object) -> bool:
+    """Whether a value given to the variable switches returns on; a value not understood is on."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().strip("'\"").strip().lower() not in RETURN_OFF
+    return True
+
+
+def _text_settings(text: str, line: int) -> list[tuple[int, str]]:
+    """Return (line, why) for each place the text gives the variable an on value."""
+    found: list[tuple[int, str]] = []
+    for offset, row in enumerate(text.splitlines()):
+        if row.lstrip().startswith("#"):
+            continue
+        for match in RETURN_SETTING.finditer(row):
+            if _is_on(match.group(1)):
+                found.append((line + offset, f"given {match.group(1)!r} in text"))
+    return found
+
+
+def _declared_options(document: object) -> set[int]:
+    """Return the identity of each ``argument_specs.<entry point>.options.<variable>`` mapping."""
+    found: set[int] = set()
+    specs = document.get("argument_specs") if isinstance(document, dict) else None
+    for entry in specs.values() if isinstance(specs, dict) else ():
+        options = entry.get("options") if isinstance(entry, dict) else None
+        option = options.get(RETURN_VARIABLE) if isinstance(options, dict) else None
+        if isinstance(option, dict):
+            found.add(id(option))
+    return found
+
+
+def _spec_option_problem(option: dict[object, object]) -> str | None:
+    """Return why an argument spec's entry for the variable switches it on, else None.
+
+    The entry declares the option. Only its default can set a value, so only that is read.
+    """
+    if "default" in option and _is_on(option["default"]):
+        return f"the argument spec's default is {option['default']!r}"
+    return None
+
+
+def _position(node: object, key: object, default: int, *, of_key: bool = False) -> int:
+    """Return the line of a key or an item of a parsed mapping or list, else ``default``."""
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq  # noqa: PLC0415 - scan only
+
+    try:
+        if isinstance(node, CommentedMap):
+            return int((node.lc.key(key) if of_key else node.lc.value(key))[0]) + 1
+        if isinstance(node, CommentedSeq) and isinstance(key, int):
+            return int(node.lc.item(key)[0]) + 1
+    except (KeyError, IndexError, TypeError):
+        pass
+    return default
+
+
+@dataclass
+class _Reading:
+    """What one parsed document has shown: the declared options, and each on-setting found."""
+
+    declared: set[int]
+    spec_file: bool
+    found: list[tuple[int, str]] = field(default_factory=list)
+
+
+def _walk(node: object, line: int, reading: _Reading) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == RETURN_VARIABLE:
+                at = _position(node, key, line, of_key=True)
+                if id(value) in reading.declared and isinstance(value, dict):
+                    why = _spec_option_problem(value)
+                    if why is not None:
+                        reading.found.append((at, why))
+                elif _is_on(value):
+                    reading.found.append((at, f"the key is given {value!r}"))
+                continue
+            at = _position(node, key, line)
+            if isinstance(key, str):
+                reading.found.extend(_text_settings(key, at))
+            if not (reading.spec_file and key in PROSE_KEYS):
+                _walk(value, at, reading)
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            _walk(item, _position(node, index, line), reading)
+    elif isinstance(node, str):
+        reading.found.extend(_text_settings(node, line))
+
+
+def _mention_line(text: str) -> int:
+    for number, row in enumerate(text.splitlines(), start=1):
+        if RETURN_VARIABLE in row and not row.lstrip().startswith("#"):
+            return number
+    return 1
+
+
+def _yaml_settings(text: str, *, spec_file: bool) -> list[tuple[int, str]]:
+    """Return (line, why) for each on-setting of the variable in a YAML text, read as a tree.
+
+    A text that cannot be parsed is one setting on its first mention: it is not known to be off.
+    """
+    from ruamel.yaml import YAML  # noqa: PLC0415 - only the scan needs it
+
+    try:
+        documents = list(YAML().load_all(text))
+    except Exception as error:  # noqa: BLE001 - whatever stops the parse, the file is not known off
+        return [
+            (_mention_line(text), f"the file cannot be parsed as YAML ({type(error).__name__})")
+        ]
+    found: list[tuple[int, str]] = []
+    for document in documents:
+        reading = _Reading(_declared_options(document) if spec_file else set(), spec_file)
+        _walk(document, 1, reading)
+        found.extend(reading.found)
+    return found
+
+
+def _is_read(relative: Path) -> bool:
+    """Whether a file takes part in the scan. The few exclusions are listed in release_cut.md."""
+    parts = relative.parts
+    if relative.suffix == ".md":
+        return False
+    if parts[0] != "ansible":
+        return True
+    if relative.suffix == ".py" and relative.name.startswith("test_"):
+        return False
+    if parts[1] == "tests":
+        return False
+    return not (parts[1] in ("roles", "patterns") and len(parts) >= 5 and parts[3] in UNREAD_INNER)
+
+
+def _scanned_files(root: Path) -> Iterator[Path]:
+    for directory, names, files in os.walk(root):
+        names[:] = sorted(name for name in names if name not in PRUNED_DIRECTORIES)
+        for name in sorted(files):
+            path = Path(directory) / name
+            if not path.is_symlink() and _is_read(path.relative_to(root)):
+                yield path
+
+
+def _file_settings(relative: Path, text: str) -> list[tuple[int, str]]:
+    in_vars = any(part in VARS_DIRECTORIES for part in relative.parts[:-1])
+    if relative.suffix in YAML_SUFFIXES or in_vars:
+        spec = relative.name in SPEC_NAMES and relative.parent.name == "meta"
+        return _yaml_settings(text, spec_file=spec)
+    return _text_settings(text, 1)
+
+
 def return_switch_problems(root: Path, reader: HoldReader | None = None) -> list[str]:
     """Name every file that switches returns on while the hold reader is still the stand-in.
 
-    A setting counts as on unless its value is false, no, off or 0: a template, an empty value
-    and any other text are on. A commented line is not a setting. Every file below a host_vars or
-    group_vars directory is read, whatever its name; elsewhere only YAML, JSON and templates.
+    Every file of the repository is read for the variable unless release_cut.md excludes it. A
+    YAML file (and any file under host_vars or group_vars) is read as a tree: a key of that name
+    is on unless its value is false, no, off or 0, and a value not understood is on. Any text
+    that gives the name a value is read the same way, and a file that mentions the name and cannot
+    be parsed counts as on. An argument spec's entry for the option sets nothing but its default.
     """
     held = reader if reader is not None else hold_reader
     if held is not empty_hold:
         return []
     problems: list[str] = []
-    for top in SETTING_ROOTS:
-        for path in sorted((root / top).rglob("*")):
-            in_vars = any(part in VARS_DIRECTORIES for part in path.relative_to(root).parts[:-1])
-            if not (path.suffix in SETTING_SUFFIXES or in_vars) or not path.is_file():
-                continue
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            for number, line in enumerate(lines, start=1):
-                found = RETURN_SETTING.search(line) if not line.lstrip().startswith("#") else None
-                if found is not None and found.group(1).lower() not in RETURN_OFF:
-                    where = f"{path.relative_to(root)}:{number}"
-                    problems.append(
-                        f"{where} switches {RETURN_VARIABLE} on while the host-hold reader is "
-                        "still the empty stand-in"
-                    )
+    for path in _scanned_files(root):
+        relative = path.relative_to(root)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            problems.append(
+                f"{relative}:1 cannot be read, so it is not known to leave {RETURN_VARIABLE} off"
+            )
+            continue
+        if RETURN_VARIABLE.encode() not in data:
+            continue
+        text = data.decode("utf-8", errors="replace")
+        for line, why in _file_settings(relative, text):
+            problems.append(
+                f"{relative}:{line} switches {RETURN_VARIABLE} on ({why}) while the host-hold "
+                "reader is still the empty stand-in"
+            )
     return problems
 
 

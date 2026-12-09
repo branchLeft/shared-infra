@@ -68,16 +68,44 @@ neither blocks a cut nor counts as a tag.
 The automatic return of a host is a later part of the programme. A return needs the host to be
 held at the commit it went back to, or the next release delivers the bad commit again. The hold
 marker is read through one function, `hold_reader`, which today is `empty_hold`, a stand-in that
-names no host. `return_switch_problems` scans `ansible/` and `.github/` (YAML, JSON and templates)
-for `pull_trigger_return_enabled` set to anything but false, no, off or 0 (a template, an empty
-value or any other text counts as on; a commented line does not), and names each file and line
-while `hold_reader` is still `empty_hold`. Every file below a `host_vars` or `group_vars`
-directory is read whatever its name, as Ansible loads them; elsewhere only YAML, JSON and
-templates. A test runs it on this tree, so switching returns on
-fails the build until the real reader replaces the stand-in. The scan cannot see an `-e` passed
-by a workflow in another repository, or one built in a script. The return mode of the cut program,
-which cuts a new tag on the commit gone back to, does not exist yet and every older commit is
-refused (rule 9), so no host can be returned under a stale tag.
+names no host. While it is still `empty_hold`, `return_switch_problems` names every place that
+sets `pull_trigger_return_enabled` to anything but false, no, off or 0, and a test runs it on this
+tree, so switching returns on fails the build until the real reader replaces the stand-in.
+
+What it reads: every file of the repository (not `.git` or `node_modules`) that mentions the
+name.
+
+- A YAML or JSON file, and any file below a `host_vars` or `group_vars` directory whatever its
+  name, is parsed as a tree (`ruamel.yaml`). Every key of that name counts, wherever it sits: a
+  vars file, a role's `defaults/` or `vars/`, `vars:` of a play, a role entry or a task,
+  `set_fact`, an inventory. Its value is off only if it is the boolean false, 0, or the text
+  false, no, off or 0 in any case and quoting. `true`, `yes`, `on`, `1`, a template, a block
+  scalar, an empty or null value, a list and a mapping are all on: a value not understood is on.
+- Every string in those files, and every other file (workflows, scripts, `.j2` templates), is read
+  as text for the name given a value (`-e name=value`, `{"name": value}`, `name: value`), so an
+  `-e` in a workflow or script of this repository counts. A line that starts with `#` does not.
+  A use (`name | bool`) or a comparison (`name == x`) gives no value and is not a setting.
+- A file that mentions the name and cannot be parsed (a syntax error, a duplicate key) is reported
+  as on: it is not known to leave returns off.
+
+What it does not count, and why that is safe:
+
+- The role's `meta/argument_specs.yml` entry for the option. It declares the option and sets
+  nothing. Only that entry's `default` is read, so `default: true` (or any template) is on and
+  `default: false` or no default is clean, and its `description` and `short_description` are
+  prose. Any other shape in the file (the name outside `argument_specs.<entry>.options`, or an
+  entry that is not a mapping) is read as an ordinary key, and so is on unless false.
+- Markdown documents (`*.md`) are prose, as in `release_select.md` rule 1.
+- Under `ansible/`: `ansible/tests/`, a `tests/` or `molecule/` directory directly inside a role
+  or pattern, and any `test_*.py`. `release_select.md` rules 2 and 3 say no host applies those
+  paths, and no workflow or role loads them, so a setting there cannot reach a host. A test of
+  the scan itself plants its files in a temporary tree and plants none in this one.
+- A symbolic link is not followed (the file it points to is read where it is).
+
+The scan cannot see an `-e` passed by a workflow in another repository, or one built from pieces
+in a script. The return mode of the cut program, which cuts a new tag on the commit gone back to,
+does not exist yet and every older commit is refused (rule 9), so no host can be returned under a
+stale tag.
 
 ## Not here
 
