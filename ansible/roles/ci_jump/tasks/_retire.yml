@@ -117,7 +117,7 @@
     # is written again at its own path and the quarantined copy stays, which the run reports.
     - name: Put back the files that were to go
       ansible.builtin.copy:
-        content: '{{ item.content | b64decode }}'
+        content: ''
         dest: '{{ item.item.item }}'
         owner: root
         group: root
