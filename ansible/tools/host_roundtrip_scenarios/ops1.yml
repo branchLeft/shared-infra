@@ -4,6 +4,15 @@
 # container; the five it skips are named below, each with its reason. A round trip of it describes
 # the playbook applied in a container, not the machine: no database, Nextcloud data, backup or
 # mail collector behaviour is exercised.
+#
+# The keys. Three applied roles make a key on the host from the system's random source the first
+# time they run, and the backup worker's pinned prerequisite installer makes gpg's keyring there.
+# Two equal hosts hold different ones, so their content cannot be compared. They are listed under
+# names_only_trees, not excluded: for each one the round trip proves that the file is present and
+# that its mode and owner are the older release's, after a release and its return. It does NOT
+# prove anything about the content of those eight files: a return that left a different key, or a
+# release that replaced one, would not show. The roles' units, directories and other files are
+# compared in full.
 host: ops1
 skip_roles:
   egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
@@ -42,27 +51,6 @@ excludes:
   'file:/etc/hostname': Docker writes it per container; no ops1 role manages the host name
   'file:/etc/hosts': Docker writes it per container; no ops1 role manages it
   'file:/etc/resolv.conf': Docker writes it per container; no ops1 role manages the resolver
-  # Keys the roles make on the host the first time, from the system's random source. Two equal
-  # hosts hold different ones, so the bytes cannot be compared; each was measured to differ
-  # between two containers that ran the same older commit. Their units, directories and the
-  # roles' other files are still compared.
-  'file:/etc/branchleft/content-safety/channel-signing.key': >-
-    the channel signing key safety_channel_key makes at random on first run; measured to differ between two equal hosts
-  'file:/etc/branchleft/content-safety/channel-signing.pub': >-
-    the public half of the random channel signing key; measured to differ between two equal hosts
-  'file:/etc/branchleft/provisioning-controller/ssh/id_ed25519': >-
-    the ssh key provisioning_controller_host makes at random on first run; measured to differ between two equal hosts
-  'file:/etc/branchleft/provisioning-controller/ssh.pub': >-
-    the public half of the random ssh key; measured to differ between two equal hosts
-  'file:/etc/branchleft/ring-controller/record-signing/record-signing.key': >-
-    the record-signing key ring_controller_host makes at random on first run; measured to differ between two equal hosts
-  'file:/etc/branchleft/ring-controller/record-signing.pub': >-
-    the public half of the random record-signing key; measured to differ between two equal hosts
-  # The keyring gpg makes the first time the backup worker's prerequisite installer runs it.
-  'file:/root/.gnupg/pubring.kbx': >-
-    gpg's own keyring, made on first use by the pinned prerequisite installer; measured to differ between two equal hosts
-  'file:/root/.gnupg/trustdb.gpg': >-
-    gpg's own trust database, made on first use by the pinned prerequisite installer; measured to differ between two equal hosts
   # The test daemon's own bookkeeping, as in the other nested-daemon scenarios. Each of the seven
   # was measured to differ between two equal hosts with none of them excluded.
   'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own random id, measured to differ between two equal hosts
@@ -73,3 +61,22 @@ excludes:
   'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
   'file:/var/lib/docker/image/identity-cache.db': the test daemon's own image bookkeeping, measured to differ between two equal hosts
   'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts
+# Files whose content differs between two equal hosts but whose presence, mode and owner are
+# compared. Each was measured to differ between two containers that ran the same older commit.
+names_only_trees:
+  /etc/branchleft/content-safety/channel-signing.key: >-
+    the channel signing key safety_channel_key makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/content-safety/channel-signing.pub: >-
+    the public half of the random channel signing key; the content differs between two equal hosts
+  /etc/branchleft/provisioning-controller/ssh/id_ed25519: >-
+    the key provisioning_controller_host makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/provisioning-controller/ssh.pub: >-
+    the public half of the random key of provisioning_controller_host; the content differs between two equal hosts
+  /etc/branchleft/ring-controller/record-signing/record-signing.key: >-
+    the record-signing key ring_controller_host makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/ring-controller/record-signing.pub: >-
+    the public half of the random record-signing key; the content differs between two equal hosts
+  /root/.gnupg/pubring.kbx: >-
+    gpg's own keyring, made on first use by the backup worker's pinned prerequisite installer; the content differs between two equal hosts
+  /root/.gnupg/trustdb.gpg: >-
+    gpg's own trust database, made on first use by the backup worker's pinned prerequisite installer; the content differs between two equal hosts
