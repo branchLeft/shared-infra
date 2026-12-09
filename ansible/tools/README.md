@@ -982,6 +982,60 @@ still show, and so would a boot-time unit one side has run and the other has not
 The runs recorded with the first version of the harness predate the whole-filesystem capture and
 the shared snapshot and are to be run again.
 
+### Canaries: would the comparison have seen a leftover?
+
+A `clean` is worth something only if the comparison could have seen a leftover. So in every real
+run, after the last real capture (the return) and before its container is removed, the tool plants
+one known canary for each boundary the comparison claims to read, captures the container again and
+compares it with the capture before, with the same function and the same exclusion rules as the
+real comparison. Every canary must be named; one that is not makes the result `not proven: blind
+to BOUNDARY: NAME was planted and not named`, and the result and `result.json` say how many were
+planted and how many were seen (`canaries planted: N, seen: M`, and a `canaries` object).
+
+- A file in a compared tree: `/etc/hostrt-canary-file`. A directory: `/opt/hostrt-canary-dir`.
+- A directory named like one the capture prunes (`__pycache__`):
+  `/opt/hostrt-canary-dirname-N/__pycache__`, which must keep its own entry.
+- Beside each exclusion rule, the default ones and the scenario's: in the rule's directory, a name
+  the rule does not match. For an exact rule that is its name plus `.hostrt-canary`; for a wildcard
+  rule, its fixed start cut by one letter, plus `-hostrt-canary`.
+- Beside each excluded tree: a directory named like the tree plus `-hostrt-canary`, with one entry
+  in it, so a walk that drops whatever starts with the tree's name is seen.
+- In each names-only tree: a new file. A names-only tree that is itself one file has its mode
+  flipped, because a name cannot be added to it. In each directories-only tree (`/var/log`): a new
+  directory.
+- A systemd unit (`hostrt-canary.service`) and an armed timer (`hostrt-canary-armed.timer`),
+  started, so the quiet capture stops it and records it.
+- An account and a group, `hostrt-canary`, made with `useradd` and `groupadd`.
+- A package, `hostrt-canary`, built with `dpkg-deb` and installed with `dpkg`; nothing is
+  downloaded.
+- Where a Docker layer is read: an imported one-file image `hostrt-canary:canary` (nothing is
+  pulled); a container made from it, in a compose project; a container with a name Docker would
+  generate (`hostrt_canary`), compared as a group by image and command, or by name when a role
+  names containers in a way the tool does not read; a volume and a network, each
+  `hostrt-canary`. The file in the volume is written in a second pass, and the volume must then
+  read as changed in its `listing` field.
+
+How the real comparison is kept as it is. The canaries are made only after the real comparison's
+last capture of the returned container, which is compared with the control as before; they never
+exist on the control, and the returned container is removed (with the volumes of its Docker
+daemon) as soon as the pass ends, so a canary cannot be in the real comparison and cannot be a
+reported leftover. The pass changes the verdict in one way only, by design: a canary not named, a
+pass that cannot be done (a planting error, a capture error), a canary name already in the capture,
+or a scenario rule that no neighbour can be told from, reads `not proven`. The real differences
+are still computed and printed. The planting runs inside the container
+(`host_roundtrip_plant.py`, standard library only, fed on stdin like the probe), and never
+overwrites what exists. A scenario cannot exclude a canary: a rule that hides one makes that
+boundary blind. A rule of a kind other than `file:` (a unit, a package) has no neighbour that can
+be planted, so a scenario that adds one is `not proven` until the kind is given one.
+
+Where a Docker layer is not read (a host with no daemon, or a stand-in client) no Docker canary is
+planted and the result says so (`canary note:`). A neighbour that falls inside another excluded
+tree is left out and the result says which.
+
+What a canary does not prove: that no leftover hides in a tree whose canary was named (a canary is
+one name in a tree, not every name), and that what a Docker object does is read (only its name,
+reference and fingerprint are).
+
 ### Which playbook first, and what blocks the others
 
 `micros1` is first, and it is a playbook with no delivered host behind it today (it is not an
