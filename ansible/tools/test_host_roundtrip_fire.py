@@ -68,11 +68,12 @@ class OutHost(SimHost):
     def answer(self, command: tuple[str, ...]) -> tuple[int, str]:
         plan = self.plan
         if (
-            command[:2] == ("systemctl", "cat")
+            command[:2] == ("systemctl", "show")
+            and "--property=TimersCalendar" in command
             and isinstance(plan, OutPlan)
-            and command[2] in plan.calendar
+            and command[-1] in plan.calendar
         ):
-            return 0, f"# /usr/lib/systemd/system/{command[2]}\n[Timer]\nOnCalendar=daily\n"
+            return 0, f"Id={command[-1]}\nTimersCalendar={{ OnCalendar=daily ; next_elapse=0 }}\n"
         if command[:2] == ("systemctl", "start") and command[2].endswith(".service"):
             self.events.append(f"run {command[2]}")
             if isinstance(plan, OutPlan) and command[2] == plan.hangs:
@@ -111,8 +112,8 @@ class HidesWhatFiringWrote(OutHost):
 class RunsCalendarTimersToo(OutHost):
     """Sabotage: a timer set by the wall clock is run as well, as one set by time elapsed is."""
 
-    def runs_by_calendar(self, name: str, timer: str) -> bool:
-        return False
+    def timer_kinds(self, name: str, timer: str) -> tuple[bool, bool]:
+        return False, True
 
 
 class FiresOnlyTheFirstTimer(OutHost):

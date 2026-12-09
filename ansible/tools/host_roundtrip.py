@@ -77,6 +77,8 @@ SIGNS_SECONDS: Final = 30
 # How long one timer's unit gets to finish when it is run for a capture, and the status `sh`
 # returns for a command that ran out of time.
 FIRE_SECONDS: Final = 300
+# What systemd parses of a timer: the wall-clock triggers and the time-elapsed ones.
+TIMER_PROPERTIES: Final = ("TimersCalendar", "TimersMonotonic")
 TIMED_OUT: Final = 124
 # The states a unit is passing through; a capture taken in one reads a phase, not a state.
 TRANSITION_STATES: Final = frozenset({"activating", "deactivating", "reloading", "refreshing"})
@@ -865,13 +867,37 @@ class Engine:
             raise CaptureError(f"{name} cannot say which unit {timer} starts")
         return target
 
-    def runs_by_calendar(self, name: str, timer: str) -> bool:
-        """Return True when a timer is set by the wall clock (`OnCalendar=`), or refuse when its
-        definition cannot be read."""
-        code, out = self.docker("exec", name, "systemctl", "cat", timer, limit=30)
-        if code != 0:
-            raise CaptureError(f"{name} cannot read the definition of {timer}")
-        return any(line.strip().startswith("OnCalendar=") for line in out.splitlines())
+    def timer_kinds(self, name: str, timer: str) -> tuple[bool, bool]:
+        """Return (set by the wall clock, set by time elapsed) for a timer, as systemd parsed it
+        (`TimersCalendar`, `TimersMonotonic`: drop-ins and resets included).
+
+        systemd need not print a property whose list is empty (a hosted run refused a timer with
+        only a calendar for want of a `TimersMonotonic` line), so a kind that is not printed is not
+        set. The read is proven by the `Id` systemd prints for the timer itself: without it, or on
+        a non-zero exit, the timer was not read and the capture is refused.
+        """
+        code, out = self.docker(
+            "exec",
+            name,
+            "systemctl",
+            "show",
+            "--all",
+            "--property=Id",
+            *(f"--property={p}" for p in TIMER_PROPERTIES),
+            timer,
+            limit=30,
+        )
+        kinds = dict.fromkeys(TIMER_PROPERTIES, False)
+        read = False
+        for line in out.splitlines():
+            key, sign, value = line.partition("=")
+            if sign and key == "Id":
+                read = value.strip() == timer
+            elif sign and key in kinds:
+                kinds[key] = bool(value.strip())
+        if code != 0 or not read:
+            raise CaptureError(f"{name} cannot read what sets {timer}")
+        return kinds["TimersCalendar"], kinds["TimersMonotonic"]
 
     def fire_timers(self, name: str, quiet: Quiet) -> None:
         """Run, to completion, the unit of every stopped timer that is set by the time elapsed.
@@ -881,14 +907,23 @@ class Engine:
         applied once, though the two are equal hosts. Every capture on every side therefore
         starts from the same condition: each timer set by time elapsed since it was started or
         its unit last ran (`OnActiveSec=`, `OnBootSec=`, `OnUnitActiveSec=` and the like) has had
-        its unit run since it was stopped. A timer set by the wall clock (`OnCalendar=`) is not
-        run: it does not depend on how long the container has run, and its unit (the package
-        index refresh, unattended upgrades) would change the container itself. A unit that exits
-        non-zero is state (a failed unit is captured by name), not an error here; one that does
-        not finish in FIRE_SECONDS is not proven.
+        its unit run since it was stopped, in the order of the timers' names. A timer set by the
+        wall clock only (`OnCalendar=`) is not run: it does not depend on how long the container
+        has run, and its unit (the package index refresh, unattended upgrades) would change the
+        container itself. A timer set by both is not proven, and named: running its unit would be
+        a guess that nothing but the elapsed part moves it, and leaving it would let the elapsed
+        part fire on one side only. A unit that exits non-zero is state (a failed unit is
+        captured by name), not an error here; one that does not finish in FIRE_SECONDS is not
+        proven.
         """
-        for timer, _ in quiet.timers:
-            if self.runs_by_calendar(name, timer):
+        for timer, _ in sorted(quiet.timers):
+            calendar, elapsed = self.timer_kinds(name, timer)
+            if calendar and elapsed:
+                raise CaptureError(
+                    f"{timer} in {name} is set by the wall clock and by time elapsed, so its unit "
+                    "cannot be run on every side without knowing it leaves the container as it was"
+                )
+            if not elapsed:
                 continue
             target = self.timer_target(name, timer)
             code, out = self.docker("exec", name, "systemctl", "start", target, limit=FIRE_SECONDS)
@@ -909,10 +944,12 @@ class Engine:
         cannot be brought quiet in time is not proven, never read as it is.
         """
         quiet = self.stop_timers(name)
-        deadline = time.monotonic() + QUIET_SECONDS
         quiet_polls = 0
         try:
             self.fire_timers(name, quiet)
+            # After the firing, which has its own bound, so a unit allowed FIRE_SECONDS leaves the
+            # container its whole QUIET_SECONDS to go quiet.
+            deadline = time.monotonic() + QUIET_SECONDS
             while True:
                 reasons, marks = self.poll(name, docker_mode)
                 quiet_polls = 0 if reasons else quiet_polls + 1
