@@ -1,0 +1,81 @@
+---
+# The host as it is provisioned, before its playbook runs. Everything here is a stand-in or a
+# fixture, and the round trip lists it in its result. The base packages are what the host's first
+# boot and its build leave; the fixture input is an invented placeholder with no meaning outside
+# this file (the address is under the reserved .invalid domain). It stands in for the owner's
+# private input, which no round trip may hold. Both containers of a run get the same file.
+#
+# The host baseline is not applied: demo1's playbook does not apply it (the host's baseline is its
+# own step), so this container has no Docker, and the Docker layer reads absent.
+#
+# The broker's unit asks systemd for mount namespaces and a cgroup filter, which a container
+# without more capabilities does not have, so the broker would fail to start before any of its role's
+# code ran. The drop-in below sets those sandbox directives back to their defaults and changes
+# nothing else about the unit, as the broker role's own container test does. The sandboxed start is
+# therefore not proven here.
+- name: Provision the container as a host would be
+  hosts: all
+  gather_facts: false
+  vars:
+    prepare_fixture_inputs:
+      broker_deploy_owner_due_diligence_email: owner@example.invalid
+  tasks:
+    - name: Refresh the apt index, which the image ships empty
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install the packages the host's first boot and its build leave
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - sudo
+          - acl
+          - iptables
+          - iproute2
+          - xz-utils
+        state: present
+
+    - name: Make the directory of the inputs file, root's
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Place the fixture inputs file, root-only
+      ansible.builtin.copy:
+        content: '{{ prepare_fixture_inputs | to_json }}'
+        dest: /etc/branchleft/host-inputs.json
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Make the directory of the test-only drop-in for the broker unit
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-broker.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Lift the broker unit's sandbox in the container, which has no mount namespaces to give it
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/branchleft-broker.service.d/10-test-container.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Service]
+          ProtectSystem=no
+          ProtectHome=no
+          PrivateTmp=no
+          ProtectControlGroups=no
+          ProtectProc=default
+          PrivateIPC=no
+          RemoveIPC=no
+          ReadWritePaths=
+          ReadOnlyPaths=
+          IPAddressDeny=
+          IPAddressAllow=
