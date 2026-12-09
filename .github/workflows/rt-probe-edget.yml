@@ -72,9 +72,9 @@ jobs:
       - name: Choose the pair
         id: pair
         env:
-          # PROBE ONLY: the pair is pinned for the push trigger (the newer wires the jump role onto edget, which had none).
-          OLDER: ${{ inputs.older || '16738df7' }}
-          NEWER: ${{ inputs.newer || 'b44f86b6' }}
+          # PROBE ONLY: the pair is pinned for the push trigger (the newer turns the jump role on for edget, where it only reported).
+          OLDER: ${{ inputs.older || 'b3958f17' }}
+          NEWER: ${{ inputs.newer || '0054e1f5' }}
         run: |
           set -euo pipefail
           id='^[0-9a-f]{7,40}$'
