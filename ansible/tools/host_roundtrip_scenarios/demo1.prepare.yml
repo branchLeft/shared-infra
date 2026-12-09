@@ -1,0 +1,117 @@
+---
+# The host as it is provisioned, before its playbook runs. Everything here is a stand-in or a
+# fixture, and the round trip lists it in its result. The base packages are what the host's first
+# boot and its build leave; the fixture input is an invented placeholder with no meaning outside
+# this file (the address is under the reserved .invalid domain). It stands in for the owner's
+# private input, which no round trip may hold. Both containers of a run get the same file.
+#
+# The host baseline is not applied: demo1's playbook does not apply it (the host's baseline is its
+# own step), so this container has no Docker, and the Docker layer reads absent.
+#
+# The broker's unit and the health routers' unit ask systemd for mount namespaces, a cgroup filter
+# and (the routers) system call filters, which a container without more capabilities cannot give a
+# service that runs as its own user, so each would fail to start before any of its code ran (the
+# routers with status 217, "Failed to keep CAP_SYS_ADMIN"). The drop-ins below set those sandbox directives back to their defaults
+# and change nothing else about the units, as the broker role's own container test does. The
+# sandboxed start of the broker and of the routers is therefore not proven here.
+- name: Provision the container as a host would be
+  hosts: all
+  gather_facts: false
+  vars:
+    prepare_fixture_inputs:
+      broker_deploy_owner_due_diligence_email: owner@example.invalid
+  tasks:
+    - name: Refresh the apt index, which the image ships empty
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install the packages the host's first boot and its build leave
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - sudo
+          - acl
+          - iptables
+          - iproute2
+          - xz-utils
+        state: present
+
+    - name: Make the directory of the inputs file, root's
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Place the fixture inputs file, root-only
+      ansible.builtin.copy:
+        content: '{{ prepare_fixture_inputs | to_json }}'
+        dest: /etc/branchleft/host-inputs.json
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Make the directory of the test-only drop-in for the broker unit
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-broker.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Lift the broker unit's sandbox in the container, which has no mount namespaces to give it
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/branchleft-broker.service.d/10-test-container.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Service]
+          ProtectSystem=no
+          ProtectHome=no
+          PrivateTmp=no
+          ProtectControlGroups=no
+          ProtectProc=default
+          PrivateIPC=no
+          RemoveIPC=no
+          ReadWritePaths=
+          ReadOnlyPaths=
+          IPAddressDeny=
+          IPAddressAllow=
+
+    # The same for the health routers: their template unit (which the host build writes) is sandboxed
+    # the same way and restarts always, so each router would sit in a restart loop and the container
+    # would never be quiet. The drop-in belongs to the template, so it reaches every slot's instance.
+    - name: Make the directory of the test-only drop-in for the health router units
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-health-router@.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Lift the health router units' sandbox in the container
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/branchleft-health-router@.service.d/10-test-container.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Service]
+          ProtectSystem=no
+          ProtectHome=no
+          PrivateTmp=no
+          PrivateDevices=no
+          ProtectKernelTunables=no
+          ProtectKernelModules=no
+          ProtectControlGroups=no
+          IPAddressDeny=
+          IPAddressAllow=
+          InaccessiblePaths=
+          MemoryDenyWriteExecute=no
+          LockPersonality=no
+          RestrictRealtime=no
+          RestrictAddressFamilies=
+          SystemCallFilter=
