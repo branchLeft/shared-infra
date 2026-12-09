@@ -843,10 +843,11 @@ F MiB; the step was not begun`, before an apply can fail for want of space. `--m
   is a plain `not proven`, never an excuse. The canary pass is not held to the floor, so the real
   verdict and its ordering before the pass are unchanged.
 - **The pull.** Before a container is made the pinned image is pulled once, by its digest
-  (`docker pull`, no retry), and the seconds, the image's size on disk and whether it was already
-  there are printed (`image pull: 14s, 412 MiB (fetched)`) and written under `image_pull`. A nested
-  pull inside a container is not measured. There is no retry: a pull that fails is classed below and
-  the workflow retries the whole job once.
+  (`docker pull`, no retry) unless that digest is already on the machine, and the seconds, the
+  image's size on disk and whether it was already there are printed (`image pull: 14s, 412 MiB
+(fetched)`) and written under `image_pull`. A nested pull inside a container is not measured.
+  There is no retry in the tool: a pull that fails is classed below, and a caller that re-runs on
+  the class follows the rule that comes after the list of what the class holds.
 - **The class.** `failure_class` is `none` (clean), `leftover`, `not proven` or `infrastructure`,
   with `infrastructure` naming one of the kinds below. `infrastructure` is given only to a
   `not proven` result that stopped before the comparison was complete, by the table below, and
@@ -856,7 +857,19 @@ F MiB; the step was not begun`, before an apply can fail for want of space. `--m
   play) say which tool and which scenario made the result, so a count of nights can restart when
   either changes. `return_changed_tasks` lists the tasks the return's own apply changed.
 
-What reads as the runner's, and why the playbook under test cannot cause it:
+**The rule for any reader of the class.** `infrastructure` is a label on a result that is red
+already. It changes no verdict and no exit code, and it must never excuse a run. A reader that acts
+on it (a workflow that re-runs) may retry at most once, must report both runs, and must never call
+the result excused or read a second `infrastructure` as anything but red. The table below is what
+the runner's trouble usually looks like, not proof that the playbook did not cause it: a role that
+chooses the server it contacts (a URL, a proxy, a hosts entry, an apt source or mirror, a registry
+mirror) or prints a rule's text can produce a record that reads as infrastructure. No role in this
+repository does so today, and `ansible/checks/test_host_roundtrip_label_inputs.py` fails when one
+starts to (a proxy setting, an apt mirror or non-vendor source, a registry mirror or insecure
+registry, a `get_url` or `uri` to a loopback or private literal address, a `callback_plugins`
+directory or an `ansible.cfg`), so the table is revisited when it must be.
+
+What reads as the runner's:
 
 - The tool's own Docker commands, before any container exists: the pull and the network create. The
   daemon cannot be reached (`docker daemon`, both); no space left on device (`disk`, pull only);
@@ -875,11 +888,12 @@ What reads as the runner's, and why the playbook under test cannot cause it:
 The pull and the network create are read before any playbook has run, from the image the tool's own
 checkout pins, so nothing the pair does can make them. For a task of a playbook, each row needs the
 module named (read from the task by `roundtrip_failures.py`, a notification callback loaded from the
-tool's own checkout through `ANSIBLE_CALLBACK_PLUGINS`; a `callback_plugins` directory beside the
-tree's playbook can still shadow it, which is no boundary, since the tree's code runs on the runner
-anyway, but it leaves no record, and no record reads as the playbook's) and the text in the named
-field, because a server's reply to a request that reached
-it cannot be caused by what the role wrote locally. Left out on purpose, and so the playbook's:
+tool's own checkout through `ANSIBLE_CALLBACK_PLUGINS`) and the text in the named field. A
+`callback_plugins` directory beside the tree's playbook is searched first and can shadow the
+callback: one that records nothing reads as the playbook's, one that writes a record of its own can
+make a failure read as the runner's. That is no boundary (the tree's code runs on the runner
+anyway), so a repository check keeps such a directory, and an `ansible.cfg`, out of `ansible/`.
+Left out on purpose, and so the playbook's:
 `uri`, `wait_for`, `fail`, `assert` and `debug` (they speak for the role: a service that refuses
 a connection is the role's defect); connection refused, a timeout and a failure of name resolution
 in a task (a role that manages the resolver, a proxy, the apt sources or a route causes each); 404,
@@ -897,10 +911,23 @@ playbook's. The failure file lives in the run's work directory with the logs of 
 copied to `--out` and is deleted with the directory.
 
 A role that runs `docker pull` itself and fails is therefore read by its stderr: the registry's
-rate-limit or gateway reply is the runner's (the registry is speaking, whatever asked it), and every
-other thing a pull can print is the role's. The remaining risk is a role that makes so many pulls
-that it causes the rate limit itself; it would be re-run once and, if it is not clean twice, is a
-red night either way.
+rate-limit or gateway reply reads as the runner's (the registry is speaking, whatever asked it), and
+every other thing a pull can print is the role's. `command` and `shell` match by what they print,
+not by who spoke: a task that only echoes a rule's text to stderr reads the same (`fail`, `assert`
+and `debug` with that text do not, and `2>&1` leaves stderr empty). That is harmless today because
+the class is a label on a red result and changes nothing, and no role or role-delivered program
+prints those words; it would matter only to a reader that trusted the class, which is why the rule
+above forbids that. A role that makes so many pulls that it causes the rate limit itself is a red
+night either way.
+
+The image pull is skipped when the pinned digest is already on the machine (`docker image inspect`
+finds it), so a re-run with no network, on a laptop for example, starts as it did before the guard.
+The result then says `image pull: skipped, the pinned digest is already on this machine (N MiB)`,
+and `image_pull` in the file has `was_present: true` and `seconds: 0`.
+
+The failure file is removed before each playbook run and again when it has been read, and only that
+file: a regular file (not a link) named `failures-NN.jsonl`, directly in the run's own work
+directory. A run that is killed leaves it behind for the length of one apply at most.
 
 ### What is captured
 

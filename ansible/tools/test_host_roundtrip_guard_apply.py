@@ -9,6 +9,7 @@ import os
 import shlex
 import shutil
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -156,8 +157,56 @@ class ApplyTest(unittest.TestCase):
         args = {"url": "{{ nothing_defines_this }}", "dest": self.dest}
         self.assertEqual(self.read(self.play({"ansible.builtin.get_url": args})), (2, 1, ""))
 
+    def record(self, content: str = "") -> Path:
+        path = self.runner.work / "failures-01.jsonl"
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_a_record_left_by_a_killed_run_is_gone_before_the_play_starts(self) -> None:
+        stale = self.record('{"action": "get_url", "hidden": false}\n')
+        absent: Task = {"command": {"argv": ["test", "!", "-e", str(stale)]}}
+        self.assertEqual(self.read(self.play(absent)), (0, 0, ""))
+
+    def test_the_record_is_removed_after_it_is_read_even_when_the_play_failed(self) -> None:
+        done = self.play(self.get_url("/503"))
+        self.assertEqual(done.infrastructure, REFUSED)
+        self.assertEqual(list(self.runner.work.glob("failures-*.jsonl")), [])
+
+    def test_the_record_is_removed_when_the_run_itself_breaks(self) -> None:
+        written = self.runner.work / "failures-01.jsonl"
+
+        def killed(*args: object, **kwargs: object) -> tuple[int, str]:
+            written.write_text("a record the callback wrote\n", encoding="utf-8")
+            raise OSError("killed")
+
+        with mock.patch.object(rt, "sh", killed), self.assertRaises(OSError):
+            self.play(self.get_url("/200"))
+        self.assertFalse(written.exists())
+
+    def test_only_the_tools_own_file_in_its_own_work_directory_is_removed(self) -> None:
+        work = self.runner.work
+        other = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other, ignore_errors=True)
+        target = work / "precious.log"
+        target.write_text("keep", encoding="utf-8")
+        link = work / "failures-02.jsonl"
+        link.symlink_to(target)
+        directory = work / "failures-03.jsonl"
+        directory.mkdir()
+        elsewhere = other / "failures-01.jsonl"
+        elsewhere.write_text("keep", encoding="utf-8")
+        for path in (target, link, directory, elsewhere):
+            self.assertFalse(guard.remove_record(path, work), path.name)
+        self.assertTrue(target.exists() and link.is_symlink() and directory.is_dir())
+        self.assertTrue(elsewhere.exists())
+        self.assertFalse(guard.remove_record(work / "failures-01.jsonl", work), "absent is fine")
+        own = self.record("x\n")
+        self.assertTrue(guard.remove_record(own, work))
+        self.assertFalse(own.exists())
+
     def test_the_callback_prints_nothing_and_records_no_task_name(self) -> None:
-        self.play(self.get_url("/503"))
+        with mock.patch.object(guard, "remove_record", return_value=False):
+            self.play(self.get_url("/503"))
         (log,) = self.runner.work.glob("01-older.log")
         self.assertNotIn("roundtrip_failures", log.read_text(encoding="utf-8"))
         (record,) = self.runner.work.glob("failures-*.jsonl")

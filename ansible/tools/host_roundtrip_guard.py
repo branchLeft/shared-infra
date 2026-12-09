@@ -9,8 +9,11 @@ and logs to its disk. Two things here keep the runner's trouble from reading as 
   disk that could fill under it;
 * a run that stopped is given a failure class. The class `infrastructure` is only ever given to a
   result that is `not proven` already, by a fixed table of messages (below), each read from a
-  structured field of the failing task and each one that the playbook under test cannot cause. Any
-  doubt is `not proven` with no excuse. A `leftover` and a clean result are never given one.
+  structured field of the failing task. The class is a label: it changes no verdict and no exit
+  code and it is never an excuse. A role that chooses the server it contacts, or prints a rule's
+  text, can make a record that reads as infrastructure, so a reader of the class may at most retry
+  once, must report both runs, and must never treat the result as excused. Any doubt is
+  `not proven`. A `leftover` and a clean result are never given one.
 
 Nothing here prints or stores a value read from a container or from a host: a sample is a number
 of the runner's own, a class is one of a fixed list of words, and the text of a failing task is read
@@ -127,7 +130,7 @@ def below_floor(sample: Sample, floor_mib: int) -> bool:
 @dataclass(frozen=True)
 class Pull:
     """What fetching the pinned image cost: seconds, the image's size on disk, and whether it was
-    already on the machine (then nothing was fetched and the seconds say so)."""
+    already on the machine (then the pull was skipped and the seconds are 0)."""
 
     seconds: float
     size_bytes: int | None
@@ -136,8 +139,9 @@ class Pull:
     def line(self) -> str:
         """Render for the result."""
         size = "size unknown" if self.size_bytes is None else f"{self.size_bytes // MIB} MiB"
-        where = "already on the runner" if self.was_present else "fetched"
-        return f"image pull: {self.seconds:.0f}s, {size} ({where})"
+        if self.was_present:
+            return f"image pull: skipped, the pinned digest is already on this machine ({size})"
+        return f"image pull: {self.seconds:.0f}s, {size} (fetched)"
 
 
 def image_size(output: str) -> int | None:
@@ -266,9 +270,11 @@ class Rule:
 # The whole list. A message not here is the playbook's. Each rule names the module (a task that
 # could say the same thing for its own reasons is not in the list: `uri`, `wait_for` and `fail`,
 # `assert` and `debug` speak for the role, and a role's own service refusing a connection is the
-# role's defect), the field it reads, and why the playbook under test cannot cause it. Connection
-# refused, timeouts and name resolution are never in this list for an apply: a role that manages
-# the resolver, a proxy, the apt sources or a route can cause every one of them.
+# role's defect), the field it reads, and why it usually is the server's. None of it is proof: a
+# role that chooses the server, a proxy, a mirror or a registry mirror, or prints a rule's text,
+# can produce a record a rule reads, and only a repository check (ansible/checks) says that no role
+# does today. Connection refused, timeouts and name resolution are never in this list for an apply:
+# a role that manages the resolver, a proxy, the apt sources or a route can cause every one.
 RULES: Final = (
     Rule(
         "get_url answered try-later",
@@ -277,8 +283,9 @@ RULES: Final = (
         frozenset({429, 502, 503, 504}),
         None,
         (),
-        "the request reached the server and the server answered with a try-later status; the "
-        "role's own settings cannot make a server say that",
+        "the request reached the server and the server answered with a try-later status; a role "
+        "that chooses the server (the URL, a proxy, a hosts entry) can make one say that, and no "
+        "role does today",
     ),
     Rule(
         "apt mirror not serving",
@@ -288,7 +295,9 @@ RULES: Final = (
         MIRROR_REPLY,
         ("msg",),
         "the mirror answered 502, 503 or 504 or says it is syncing; that is the mirror's state, "
-        "reached through whatever sources the role set, and a wrong source answers 404, not these",
+        "reached through whatever sources and proxy the role set (a wrong source usually answers "
+        "404, but a wrong proxy or a CDN in front of one can answer these), and no role sets a "
+        "proxy or a non-vendor source today",
     ),
     Rule(
         "docker module told to wait by the registry",
@@ -297,8 +306,9 @@ RULES: Final = (
         frozenset(),
         REGISTRY_REPLY,
         ("msg", "stderr"),
-        "the registry's own rate-limit or gateway reply; a wrong name, tag or login is 'not "
-        "found', 'denied' or 'unauthorized', which are not in the list",
+        "the registry's own rate-limit or gateway reply (a role that points the daemon at a "
+        "registry mirror of its own could make one; none does today); a wrong name, tag or login "
+        "is 'not found', 'denied' or 'unauthorized', which are not in the list",
     ),
     Rule(
         "role's own docker pull told to wait by the registry",
@@ -308,9 +318,10 @@ RULES: Final = (
         REGISTRY_REPLY,
         ("stderr",),
         "a role that runs `docker pull` itself is read by what the client printed on stderr, and "
-        "only the registry's rate-limit or gateway reply counts: it is the registry speaking, and "
-        "every reply that a role's own mistake produces (not found, denied, unauthorized, "
-        "timeout, no route, no space) is the playbook's",
+        "only the registry's rate-limit or gateway reply counts; a command or shell task that "
+        "merely prints those words to stderr reads the same, which is harmless while the class "
+        "is a label; every reply that a role's own mistake produces (not found, denied, "
+        "unauthorized, timeout, no route, no space) is the playbook's",
     ),
 )
 BUILTIN_PREFIXES: Final = ("ansible.builtin.", "ansible.legacy.")
@@ -381,6 +392,27 @@ def piece_of(data: object) -> Piece | None:
     if not isinstance(msg, str) or not isinstance(stderr, str) or not numbers:
         return None
     return Piece(msg, stderr, status, rc)
+
+
+RECORD_NAME: Final = re.compile(r"failures-\d{2,}\.jsonl\Z")
+
+
+def remove_record(path: Path, work: Path) -> bool:
+    """Remove the tool's own failure record, and nothing else; return True when one was removed.
+
+    Only a regular file (never a link) named as the tool names it, directly in the run's own work
+    directory, is touched, so a record left by a killed run cannot be read as this run's and cannot
+    stay on a persistent machine. Anything else, and any error, leaves things as they are.
+    """
+    if path.parent != work or RECORD_NAME.fullmatch(path.name) is None:
+        return False
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        path.unlink()
+    except OSError:
+        return False
+    return True
 
 
 def read_failures(path: Path) -> list[Failure] | None:

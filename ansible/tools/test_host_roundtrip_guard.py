@@ -288,11 +288,28 @@ class PullTest(unittest.TestCase):
         self.assertEqual(
             fetched.asked[1], f"pull --quiet {fetched.image}", "the pull is of the pinned digest"
         )
-        there = self.engine([(0, "412000000\n"), (0, "sha256:abc\n"), (0, "412000000\n")]).pull()
-        self.assertTrue(there.was_present)
         unknown = self.engine([(1, ""), (0, ""), (0, "not a number")]).pull()
         self.assertIsNone(unknown.size_bytes)
         self.assertIn("size unknown", unknown.line())
+
+    def test_a_digest_already_on_the_machine_is_not_pulled_again(self) -> None:
+        # Offline re-run: with no network a pull would fail, so a present image must not be asked.
+        offline = self.engine([(0, "412000000\n")])
+        there = offline.pull()
+        self.assertEqual(len(offline.asked), 1, "only the inspect was run, never a pull")
+        self.assertNotIn("pull", offline.asked[0].split()[0])
+        self.assertTrue(there.was_present)
+        self.assertEqual((there.seconds, there.size_bytes), (0.0, 412000000))
+        self.assertEqual(
+            there.line(),
+            "image pull: skipped, the pinned digest is already on this machine (392 MiB)",
+        )
+
+    def test_an_absent_digest_with_no_network_is_still_a_refusal_with_the_reason(self) -> None:
+        text = "dial tcp: lookup registry on 1.1.1.1:53: no such host"
+        with self.assertRaises(rt.InfrastructureError) as caught:
+            self.engine([(1, ""), (1, text)]).pull()
+        self.assertEqual(caught.exception.kind, guard.KIND_PULL)
 
     def test_a_pull_the_registry_refused_for_rate_is_the_runners_trouble(self) -> None:
         text = "toomanyrequests: You have reached your unauthenticated pull rate limit."
@@ -499,7 +516,8 @@ class ResultFileTest(unittest.TestCase):
                 r"^(runner [a-z ]+: disk free \d+ MiB, memory available \d+ MiB"
                 r"|runner disk floor: \d+ MiB free is needed before each step;"
                 r" lowest free seen: \d+ MiB"
-                r"|image pull: \d+s, \d+ MiB \((fetched|already on the runner)\)"
+                r"|image pull: \d+s, \d+ MiB \(fetched\)"
+                r"|image pull: skipped, the pinned digest is already on this machine \(\d+ MiB\)"
                 r"|failure class: [a-z ]+( \([a-z ]+\))?)$",
             )
 

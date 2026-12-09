@@ -680,12 +680,16 @@ class Engine:
     def pull(self) -> guard.Pull:
         """Fetch the pinned image before anything is started, and say what it cost.
 
-        The pull is `docker pull` of the digest the tool's own checkout pins, so a failure here
-        has no playbook in it: only the runner's Docker, its network and the registry. What it
-        prints is read by `guard.docker_failure`; anything it does not know is a plain refusal.
+        A digest already on this machine is not pulled again: the pin names the exact image, so a
+        pull could only fail for want of a network (an offline re-run on a laptop). The pull is
+        `docker pull` of the digest the tool's own checkout pins, so a failure here has no playbook
+        in it: only the runner's Docker, its network and the registry. What it prints is read by
+        `guard.docker_failure`; anything it does not know is a plain refusal.
         """
         shown = ("image", "inspect", "--format", "{{.Size}}", self.image)
-        present = self.docker(*shown, limit=60)[0] == 0
+        code, size = self.docker(*shown, limit=60)
+        if code == 0:
+            return guard.Pull(0.0, guard.image_size(size), True)
         started = time.monotonic()
         code, out = self.docker("pull", "--quiet", self.image, limit=PULL_SECONDS)
         seconds = time.monotonic() - started
@@ -694,7 +698,7 @@ class Engine:
             kind = guard.docker_failure(guard.STAGE_PULL, out)
             raise InfrastructureError(kind, message) if kind else RoundTripError(message)
         _, size = self.docker(*shown, limit=60)
-        return guard.Pull(seconds, guard.image_size(size), present)
+        return guard.Pull(seconds, guard.image_size(size), False)
 
     def data_root(self) -> Path | None:
         """Return the directory this machine's Docker keeps its data in, when it is a directory
@@ -1699,19 +1703,23 @@ class Runner:
         env["ANSIBLE_ROLES_PATH"] = str(link_roles(tree, self.work))
         # What each failed task was, written by the tool's own callback (never one from the tree).
         failures = self.work / f"failures-{self.logs + 1:02d}.jsonl"
+        guard.remove_record(failures, self.work)
         env.update(failure_callback_env(failures))
-        code, out = sh(argv, tree.ansible, env, APPLY_SECONDS)
-        done = parse_apply(step, out, code, time.monotonic() - started)
-        done.infrastructure = (
-            guard.classify_apply(
-                guard.read_failures(failures),
-                returncode=code,
-                failed=done.failed,
-                unreachable=done.unreachable,
-                rescued=done.rescued,
+        try:
+            code, out = sh(argv, tree.ansible, env, APPLY_SECONDS)
+            done = parse_apply(step, out, code, time.monotonic() - started)
+            done.infrastructure = (
+                guard.classify_apply(
+                    guard.read_failures(failures),
+                    returncode=code,
+                    failed=done.failed,
+                    unreachable=done.unreachable,
+                    rescued=done.rescued,
+                )
+                or ""
             )
-            or ""
-        )
+        finally:
+            guard.remove_record(failures, self.work)
         self.logs += 1
         log = self.work / f"{self.logs:02d}-{step.replace(' ', '-')}.log"
         log.write_text(out, encoding="utf-8")
