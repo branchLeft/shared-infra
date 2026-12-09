@@ -29,6 +29,7 @@ from functools import cache
 from pathlib import Path
 from typing import Final
 
+import host_roundtrip_canary as canary
 import host_roundtrip_probe as scope
 import skipped_reach
 from ruamel.yaml import YAML
@@ -38,6 +39,7 @@ ANSIBLE_DIR: Final = TOOLS_DIR.parent
 REPO_ROOT: Final = ANSIBLE_DIR.parent
 SCENARIO_DIR: Final = TOOLS_DIR / "host_roundtrip_scenarios"
 PROBE: Final = TOOLS_DIR / "host_roundtrip_probe.py"
+PLANT: Final = TOOLS_DIR / "host_roundtrip_plant.py"
 IMAGE_SOURCE: Final = "roles/host_baseline/molecule/default/molecule.yml"
 IMAGE_PATTERN: Final = re.compile(r"^[a-z0-9./_-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}\Z")
 CAPABILITY: Final = re.compile(r"[A-Z][A-Z_]+\Z")
@@ -68,6 +70,7 @@ READY_SECONDS: Final = 120
 SETTLED_STATES: Final = ("running", "degraded")
 APPLY_SECONDS: Final = 1800
 PROBE_SECONDS: Final = 900
+PLANT_SECONDS: Final = 600
 # How long a container gets to go quiet before a capture, and how often it is asked. It is quiet
 # after this many polls in a row find nothing on its way from one state to another.
 QUIET_SECONDS: Final = 180
@@ -488,6 +491,21 @@ def compare(
         if returned.get(name) != control.get(name):
             found.append(Difference(name, returned.get(name), control.get(name)))
     return found
+
+
+def named_differences(
+    returned: State, control: State, excludes: Sequence[tuple[str, str]]
+) -> tuple[set[str], dict[str, list[str]]]:
+    """Return what `compare` names as left behind, and for each name on both sides that differs
+    the fields that do. The canary check reads the comparison's own answer, never a copy of it."""
+    found = compare(returned, control, excludes)
+    left = {d.name for d in found if d.control is None}
+    changed = {
+        d.name: differing_fields(d.returned, d.control)
+        for d in found
+        if d.returned is not None and d.control is not None
+    }
+    return left, changed
 
 
 def parse_apply(step: str, output: str, returncode: int, seconds: float) -> Apply:
@@ -1041,6 +1059,37 @@ class Engine:
             raise CaptureError(f"the probe in {name} printed something that is not a state")
         return {str(k): str(v) for k, v in loaded.items()}
 
+    def plant(self, name: str, operations: Sequence[Mapping[str, object]]) -> list[dict[str, str]]:
+        """Plant canaries inside the container and return the reports of those whose name only the
+        container knows, or raise CaptureError: a canary that was not planted proves nothing."""
+        try:
+            with PLANT.open("rb") as handle:
+                done = subprocess.run(  # noqa: S603
+                    ["docker", "exec", "-i", name, "python3", "-", json.dumps(list(operations))],  # noqa: S607
+                    env=dict(self.env),
+                    stdin=handle,
+                    capture_output=True,
+                    check=False,
+                    timeout=PLANT_SECONDS,
+                )
+        except subprocess.TimeoutExpired as error:
+            raise CaptureError(f"planting in {name} timed out after {PLANT_SECONDS}s") from error
+        except OSError as error:
+            raise CaptureError(f"planting could not run in {name}: {error}") from error
+        if done.returncode != 0:
+            tail = done.stderr.decode("utf-8", "replace")[-500:].strip()
+            raise CaptureError(f"planting in {name} exited {done.returncode}: {tail}")
+        try:
+            loaded = json.loads(done.stdout)
+        except ValueError as error:
+            raise CaptureError(f"planting in {name} printed unparsable output: {error}") from error
+        reports = loaded.get("reports") if isinstance(loaded, dict) else None
+        if not isinstance(reports, list) or not all(
+            isinstance(r, dict) and all(isinstance(v, str) for v in r.values()) for r in reports
+        ):
+            raise CaptureError(f"planting in {name} printed something that is not a report")
+        return [{str(k): str(v) for k, v in r.items()} for r in reports]
+
 
 def check_complete(state: State) -> State:
     """Return the state if it can be a whole host's, else refuse: an empty or partial capture
@@ -1322,6 +1371,33 @@ class Result:
     exclusion_rules: list[tuple[str, str]] = field(default_factory=list)
     not_proven: str = ""
     seconds: float = 0.0
+    # The canaries planted after the return, to show the comparison would have seen a leftover.
+    # A run that plants them is not proven unless every one was named.
+    canary_required: bool = False
+    canary_outcomes: list[canary.Outcome] = field(default_factory=list)
+    canary_notes: list[str] = field(default_factory=list)
+    canary_failure: str = ""
+
+    @property
+    def canaries_planted(self) -> int:
+        """How many canaries were planted and judged."""
+        return len(self.canary_outcomes)
+
+    @property
+    def canaries_seen(self) -> int:
+        """How many of them the comparison named."""
+        return sum(1 for outcome in self.canary_outcomes if outcome.seen)
+
+    @property
+    def canary_reason(self) -> str:
+        """Why the canaries do not show the comparison can see a leftover, or an empty string."""
+        if not self.canary_required:
+            return ""
+        if self.canary_failure:
+            return f"canary pass: {self.canary_failure}"
+        if not self.canary_outcomes:
+            return "canary pass: no canary was planted, so nothing shows a leftover would be seen"
+        return "; ".join(canary.blind_reason(o) for o in self.canary_outcomes if not o.seen)
 
     @property
     def reason(self) -> str:
@@ -1332,7 +1408,7 @@ class Result:
             return (
                 f"{self.captures_compared} of {CAPTURES_REQUIRED} complete captures were compared"
             )
-        return ""
+        return self.canary_reason
 
     @property
     def verdict(self) -> str:
@@ -1357,6 +1433,11 @@ class Result:
 
 class Runner:
     """Drives the containers for one host and one commit pair."""
+
+    # Plant the canaries after the return and require them all named. `round_trip`, the one
+    # entry of every real run, turns it on; a runner built by hand for a test of something else
+    # leaves it off.
+    canaries: bool = False
 
     def __init__(
         self,
@@ -1473,11 +1554,18 @@ class Runner:
         prepare = [self.scenario.prepare] if self.scenario.prepare is not None else []
         return container_names(directories, prepare)
 
-    def container(self, name: str, steps: Sequence[tuple[str, Tree]], image: str) -> list[State]:
+    def container(
+        self,
+        name: str,
+        steps: Sequence[tuple[str, Tree]],
+        image: str,
+        after: Callable[[str, list[State]], None] | None = None,
+    ) -> list[State]:
         """Start a container from the prepared snapshot, apply each step, capture after each,
         remove it. Both sides start this way, so both go through the same boot. With a nested
         Docker daemon there is no snapshot: the container boots the raw image and prepares
-        itself."""
+        itself. `after` is called once with the captures, after the last, and before the
+        container is removed."""
         nested = bool(self.scenario.nested_docker)
         self.engine.start(name, None if nested else image)
         write_inventory(self.inventory, self.scenario.host, name)
@@ -1489,9 +1577,62 @@ class Runner:
                 self.apply(step, tree)
                 states.append(capture(self.engine, name, self.scenario, self.names))
                 self.result.captures_compared += 1
+            if after is not None:
+                after(name, states)
         finally:
             self.engine.remove(name)
         return states
+
+    def canary_reading(self, last: State) -> canary.Reading:
+        """What the comparison reads in this run, for planning the canaries."""
+        patterns = tuple(pattern for pattern, _ in self.result.exclusion_rules)
+        generated = canary.GENERATED_CONTAINER
+        return canary.Reading(
+            policy=scope.make_policy(probe_policy(self.scenario, self.names)),
+            patterns=patterns,
+            matches=lambda pattern, name: pattern_regex(pattern).fullmatch(name) is not None,
+            docker=last.get(scope.LAYER_KEY) == scope.LAYER_PRESENT,
+            grouped=self.names.group_generated and generated not in self.names.named,
+        )
+
+    def plant_and_compare(self, name: str, last: State) -> None:
+        """Plant every canary in the returned container after its last real capture, capture
+        again, and compare with the same function and rules as the real comparison, once against
+        the capture before them and, for a file in a Docker volume, once against the capture
+        that has the volume empty. The real comparison never sees a canary: its returned side is
+        `last`, taken before, and this container is removed straight after."""
+        rules = self.result.exclusion_rules
+        plan = canary.build(self.canary_reading(last))
+        self.result.canary_notes = list(plan.notes)
+        canaries = plan.with_reports(self.engine.plant(name, plan.first))
+        already = canary.present(canaries, last)
+        if already:
+            raise RoundTripError(f"canary names already in the capture: {', '.join(already)}")
+        before = last
+        outcomes: list[canary.Outcome] = []
+        phases: list[tuple[int, Sequence[Mapping[str, object]]]] = [(canary.PHASE_FIRST, ())]
+        if plan.later:
+            phases.append((canary.PHASE_VOLUME, plan.later))
+        for phase, operations in phases:
+            if operations:
+                self.engine.plant(name, operations)
+            now = capture(self.engine, name, self.scenario, self.names)
+            left, changed = named_differences(now, before, rules)
+            outcomes += canary.judge(canaries, phase, left, changed)
+            before = now
+        self.result.canary_outcomes = outcomes
+
+    def canary_pass(self, name: str, states: list[State]) -> None:
+        """After the return and its capture, plant the canaries and read whether they were named.
+        A pass that cannot be done leaves the result not proven, and the real comparison is still
+        made."""
+        if not self.canaries:
+            return
+        self.result.canary_required = True
+        try:
+            self.plant_and_compare(name, states[-1])
+        except (RoundTripError, canary.CanaryError) as error:
+            self.result.canary_failure = str(error)
 
     def run(self) -> Result:
         """The round trip: older, newer, older again; then the control with only the older."""
@@ -1517,6 +1658,7 @@ class Runner:
                 name,
                 [("older", self.older), ("newer", self.newer), ("older again", self.older)],
                 snapshot,
+                after=self.canary_pass,
             )
             self.result.newer_changed_state = len(compare(second, first, rules))
             self.result.newer_changed_tasks = [
@@ -1558,6 +1700,12 @@ def render(result: Result) -> str:
             f"changed={apply.changed} failed={apply.failed}"
         )
     lines.append(f"captures compared: {result.captures_compared} of {CAPTURES_REQUIRED}")
+    if result.canary_required:
+        lines.append(
+            f"canaries planted: {result.canaries_planted}, seen: {result.canaries_seen}"
+            + (f" (canary pass failed: {result.canary_failure})" if result.canary_failure else "")
+        )
+        lines += [f"canary note: {note}" for note in result.canary_notes]
     lines.append(f"docker layer: {result.docker_layer or 'not read'}")
     lines.append(f"state names the newer release changed: {result.newer_changed_state}")
     lines.append(f"tasks the newer release changed: {len(result.newer_changed_tasks)}")
@@ -1588,6 +1736,22 @@ def result_json(result: Result) -> str:
             "reason": result.reason,
             "differences": [d.line() for d in result.differences],
             "captures_compared": result.captures_compared,
+            "canaries": {
+                "required": result.canary_required,
+                "planted": result.canaries_planted,
+                "seen": result.canaries_seen,
+                "failure": result.canary_failure,
+                "notes": result.canary_notes,
+                "blind": [
+                    {"boundary": o.canary.boundary, "name": o.canary.name}
+                    for o in result.canary_outcomes
+                    if not o.seen
+                ],
+                "boundaries": [
+                    {"boundary": o.canary.boundary, "name": o.canary.name, "seen": o.seen}
+                    for o in result.canary_outcomes
+                ],
+            },
             "docker_layer": result.docker_layer or "not read",
             "stand_in_play": result.stand_in_play,
             "roles_applied": result.roles_applied,
@@ -1664,7 +1828,9 @@ def round_trip(
                     if r not in scenario.skip_roles
                 ]
                 refuse_global_settings(tree, kept)
-        return runner(engine, scenario, trees[0], trees[1], work, run_env).run()
+        driver = runner(engine, scenario, trees[0], trees[1], work, run_env)
+        driver.canaries = True
+        return driver.run()
     finally:
         for tree in trees:
             drop_tree(repo, tree, env)
