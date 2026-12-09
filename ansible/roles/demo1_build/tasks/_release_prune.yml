@@ -1,14 +1,24 @@
 ---
-# Internal to the role, included from main.yml straight after _release.yml. Removes the release
+# Internal to the role, included from main.yml LAST, after _integrity.yml. Removes the release
 # directories of other pins, so a pin bump does not leave the older release on the host for ever, and a
 # return to an older commit does not leave the newer one behind (each apply lays its own release, so a
 # return and a rollback still work).
+#
+# It is last on purpose. Every refusal of the role (the inputs, the holder scan, the drain-flag
+# proof in _dirs.yml, the read-back) stops a run before this file removes anything, and the
+# drain-flag proof reads "a release directory of another pin" as a sign of an earlier build, which
+# a prune run before it would have deleted. A failed apply therefore keeps the older release that a
+# return would find. The pinned release is staged and checked by then, and `current` points at it.
 #
 # What reads a release: the `current` link, and the role itself, which runs the renderers and the grant
 # comparison from the pinned release. No unit, timer, sudoers rule or slot names a release directory: the
 # colour units, the routers and the wrapper run the copies installed under /usr/local, and nothing in the
 # role's own state (the uid register, the flag marker, the slot directories) records a release. So the
 # directories to keep are the pinned one and the one `current` points at, read back after it was moved.
+#
+# It carries its own guard, so it cannot become "remove every release" if it is run alone or reordered:
+# the pin must be commit-shaped and, in an apply, its release directory must be a real directory that
+# is there to keep. Otherwise nothing is removed and the run fails.
 #
 # Nothing here can reach outside the releases directory or follow a link:
 #   - the releases directory is read without following a link and refused when it is one, so a link
@@ -17,9 +27,9 @@
 #     name is exactly a commit id are candidates, so a link, a file or any other name is left alone;
 #   - each is removed by its own path, a child of the releases directory by construction, and rm removes
 #     a directory tree without following a link inside it.
-# In check mode nothing is removed and the plan says how many would be. The run keeps the pinned release,
-# which an apply has staged and checked before this file; a plan on a host about to bump the pin also lists
-# the release `current` points at today, because the apply moves `current` first.
+# In check mode nothing is removed and the plan names what would be (commit ids, not secrets). The plan
+# is exact: an apply moves `current` to the pinned release before this file runs, so on a pin bump the
+# release `current` points at today is removed too, and the plan marks it "(current today)".
 
 - name: Look at the releases directory, without following a link
   ansible.builtin.stat:
@@ -37,6 +47,34 @@
       {{ demo1_build_releases_dir }} is a link or is not a directory. The role removes the release
       directories of other pins from it and never follows a link: a link there would make it remove
       directories somewhere else.
+
+- name: Refuse a pin that is not a commit id
+  ansible.builtin.assert:
+    that:
+      - demo1_build_source_sha | default('') | string is match(demo1_build_sha_pattern)
+      - demo1_build_release_dir == demo1_build_releases_dir ~ '/' ~ demo1_build_source_sha
+    quiet: true
+    fail_msg: >-
+      The pin is empty or is not a full commit id, or the release directory is not the pin's directory
+      under the releases directory. Nothing is removed: with no pin to keep, every release would go.
+
+- name: Look at the pinned release directory, without following a link
+  ansible.builtin.stat:
+    path: '{{ demo1_build_release_dir }}'
+    follow: false
+  register: demo1_build_prune_pinned_stat
+
+- name: Refuse to remove other releases while the pinned one is not there to keep
+  ansible.builtin.assert:
+    that:
+      - demo1_build_prune_pinned_stat.stat.exists
+      - demo1_build_prune_pinned_stat.stat.isdir
+      - not demo1_build_prune_pinned_stat.stat.islnk
+    quiet: true
+    fail_msg: >-
+      The pinned release {{ demo1_build_release_dir }} is not a real directory. Nothing is removed:
+      the role stages it before this step, so a run that reaches here without it is wrong.
+  when: not ansible_check_mode
 
 - name: Look at where current points, without following the link
   ansible.builtin.stat:
@@ -81,11 +119,17 @@
     - not ansible_check_mode
     - demo1_build_prune_doomed | length > 0
 
-- name: Say how many release directories a run would remove
+- name: Say which release directories a run would remove
   ansible.builtin.debug:
     msg: >-
       {{ demo1_build_prune_doomed | length }} release director{{ "y" if demo1_build_prune_doomed | length == 1 else "ies" }}
-      of other pins would be removed.
+      of other pins would be removed: {{ demo1_build_prune_doomed | map('basename')
+      | map('regex_replace', '^' ~ (demo1_build_prune_today | regex_escape) ~ '$', demo1_build_prune_today ~ ' (current today)')
+      | list | join(', ') }}.
+  vars:
+    demo1_build_prune_today: >-
+      {{ demo1_build_prune_current_stat.stat.lnk_source | basename
+      if demo1_build_prune_current_stat.stat.islnk | default(false) else 'no-current-link' }}
   when:
     - ansible_check_mode
     - demo1_build_prune_doomed | length > 0

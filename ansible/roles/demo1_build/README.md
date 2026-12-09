@@ -79,9 +79,6 @@ What the role does, in the order of `tasks/main.yml`:
    (root, `0755` directories, `0644` files). `current` links to the release. The
    role then reads each file back, compares it with its pin again, and decides
    whether the release is whole. Nothing is fetched from the network.
-   **Removes the release directories of other pins** (`_release_prune.yml`) straight
-   after: every real directory under `releases/` whose name is a commit id and that is
-   neither the pinned release nor the one `current` points at. See "Old releases".
 4. **Compares the sudoers grant with the pinned generator** (`_sudoers_check.yml`),
    read-only, and before any program is installed, so a grant it refuses leaves
    the wrapper uninstalled by that run: the file is a regular file, `root:root`,
@@ -169,6 +166,10 @@ What the role does, in the order of `tasks/main.yml`:
 10. **Reads back what root will run** (`_integrity.yml`): each installed program is
     the pinned file, `root:root`, mode `0755`, not a link, and every directory
     above it is root-owned and not writable by anyone else.
+11. **Removes the release directories of other pins** (`_release_prune.yml`), last: every
+    real directory under `releases/` whose name is a commit id and that is neither the
+    pinned release nor the one `current` points at. It follows every refusal of the role,
+    so a run that stops earlier removes nothing. See "Old releases".
 
 Between steps 6 and 7 it also **makes the broker tunnel account**
 (`_broker_tunnel.yml`), once the owner has placed ops1's key; see "The broker tunnel".
@@ -746,8 +747,10 @@ the same message:
 1. The broker's environment file names, once each, the state and lease directories
    the next reads use (`demo1_build_broker_slot_state_dir`, `demo1_build_broker_lease_dir`).
 2. Both directories are plain directories with nothing in them, hidden files included.
-   The broker writes a slot's state before a colour can start and a lease when one
-   goes live, and deletes neither on its own, so a slot that was ever used leaves one.
+   The broker writes a slot's state file before a colour can start and does not remove it,
+   so a slot that was ever used leaves one: that file is the sign that holds. A lease file is
+   written when a colour goes live, but the broker removes it when the colour is released, so
+   an empty lease directory proves nothing by itself; a lease file present is still a sign.
    A missing directory, or a link, is unread and so unproven.
 3. No colour instance unit is anything but `inactive`: a colour started by the pinned
    programs or by hand leaves no broker state but its unit is active, activating or failed.
@@ -776,9 +779,14 @@ flags that are missing are put in place by the owner.
 ### Old releases
 
 Each pin is staged in its own directory, so a bump leaves the older release and a return
-to an older commit leaves the newer one. `_release_prune.yml` removes them, after the
-pinned release is staged and read back whole (an apply never prunes beside a release that
-failed its check). What reads a release is the `current` link and the role's own renderers
+to an older commit leaves the newer one. `_release_prune.yml` removes them, and it is the
+role's last step, after the read-back of what root will run. That order matters: every
+refusal of the role (the inputs, the holder scan, the drain-flag proof, the read-back) stops
+a run before anything is removed, so a failed apply keeps the older release that a return
+would find; and the drain-flag proof reads a release directory of another pin as a sign of an
+earlier build, which a prune run before it would delete, leaving the host to read as fresh.
+`test_release_prune.py` fails if the include moves ahead of those steps, and the `fresh_host`
+scenario applies the whole role over that one sign and requires the refusal and the directory. What reads a release is the `current` link and the role's own renderers
 and grant comparison, which run from the pinned release; no unit, timer or sudoers rule
 names a release directory (the colour units, routers and wrapper run the installed copies
 under `/usr/local`), and nothing in the role's state (the uid register, the flag marker,
@@ -792,8 +800,12 @@ candidates, so a link, a file or another name is left; each is removed by its ow
 and `rm` removes a tree without following a link inside it. The list is made in one
 expression and removed by one command, not looped, because the plan-size check
 (`ansible/checks/test_plan_output_size.py`) refuses a loop over a list the host makes. A plan
-removes nothing and says how many it would; it keeps the pinned release only, since an apply
-moves `current` first, so its count also holds the release `current` points at today.
+removes nothing and names what it would (commit ids, in the same single expression, so the
+plan does not grow with a loop). The plan is exact: an apply moves `current` to the pinned
+release before this step, so on a pin bump the release `current` points at today is removed
+too, and the plan marks it "(current today)". The file also guards itself, run alone or
+reordered: an empty pin, one that is not a full commit id, or (in an apply) a pinned release
+that is not a real directory removes nothing and fails.
 
 ### The uid register
 
