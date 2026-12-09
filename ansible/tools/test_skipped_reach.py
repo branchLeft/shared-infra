@@ -1,3 +1,4 @@
+# docs-lint-disable-next-line DL009 ruff rule codes, not ticket ids
 # ruff: noqa: S101, D102, S603, S607, TRY003, ANN401
 """Tests for the reach of a skipped role: which changed paths a release pair can reach it by.
 
