@@ -21,9 +21,11 @@
     # reserved .invalid name: not the owner's.
     broker_deploy_owner_due_diligence_email: owner-review@example.invalid
   tasks:
+    # Molecule links only the role under test, so the sibling role is named by its path, as the
+    # playbook names it.
     - name: Apply broker_deploy
       ansible.builtin.include_role:
-        name: branchleft.broker_deploy
+        name: '{{ playbook_dir }}/../../../broker_deploy' # noqa: role-name[path]
 
 - name: Refuse the broker's empty directory when the broker has been used
   ansible.builtin.import_playbook: refused_sign.yml
