@@ -62,7 +62,8 @@
           - case_log is search('Assert the run stopped at the check and said the files were restored')
           - scenario_jump_user not in case_log
           - (ci_jump_scenario_verify_pubs.results | map(attribute='content') | map('b64decode')
-            | map('split', ' ') | map('[]', 1) | select('in', case_log) | list | length) == 0
+            | map('regex_replace', '^\\S+\\s+(\\S+)[\\s\\S]*$', '\\1')
+            | select('in', case_log) | list | length) == 0
         quiet: true
         fail_msg: The log of the validation case shows the account or a key body (neither is shown).
       vars:
