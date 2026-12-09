@@ -40,6 +40,9 @@ PROBE: Final = TOOLS_DIR / "host_roundtrip_probe.py"
 IMAGE_SOURCE: Final = "roles/host_baseline/molecule/default/molecule.yml"
 IMAGE_PATTERN: Final = re.compile(r"^[a-z0-9./_-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}\Z")
 CAPABILITY: Final = re.compile(r"[A-Z][A-Z_]+\Z")
+# An address a scenario may give its container: one of the network's hosts, never its network,
+# its gateway (.1) or its broadcast address.
+ADDRESS: Final = re.compile(r"10\.20\.1\.(?:[2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])\Z")
 HOST_NAME: Final = re.compile(r"[a-z][a-z0-9]*\Z")
 COMMIT_NAME: Final = re.compile(r"[0-9a-f]{7,40}\Z")
 LABEL: Final = "branchleft.host-roundtrip"
@@ -161,6 +164,8 @@ GLOBAL_SETTING_WORDS: Final = re.compile(r"\bsysctl\b|/proc/sys/|binfmt", re.IGN
 UNIT_KINDS: Final = "service|socket|target|mount|automount|timer|path|swap|slice|scope|device"
 UNIT_NAME: Final = re.compile(rf"[A-Za-z0-9:_.@\\-]{{1,200}}\.(?:{UNIT_KINDS})\Z")
 SYSTEM_STATE: Final = re.compile(r"[a-z-]{1,20}\Z")
+# What `docker inspect` prints of a container: its status word and its exit code.
+CONTAINER_STATE: Final = re.compile(r"([a-z]{1,20}) (\d{1,3})\Z")
 UNITS_NAMED: Final = 8
 
 State = dict[str, str]
@@ -195,6 +200,9 @@ class Scenario:
     # The reason the scenario gives for the container running its own dockerd, or empty. With one,
     # the container starts with NESTED_DOCKER_FLAGS; without, it starts exactly as every other.
     nested_docker: str = ""
+    # The address both containers hold. A role that refuses the estate's gateway address
+    # (10.20.1.10, edge1's) needs the host's own, so the scenario of such a host names it.
+    address: str = CONTAINER_ADDRESS
 
     @property
     def docker_mode(self) -> str:
@@ -302,6 +310,7 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         "docker_expected",
         "docker_stand_in",
         "nested_docker",
+        "address",
     }
     unknown = set(doc) - allowed
     if unknown or doc.get("host") != host:
@@ -322,10 +331,13 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         if not isinstance(value, str) or (key in doc and not value.strip()):
             raise RoundTripError(f"{key}: the reason is missing")
         docker_reasons[key] = value
-    if all(docker_reasons.values()):
+    if docker_reasons["docker_expected"] and docker_reasons["docker_stand_in"]:
         raise RoundTripError("docker_expected and docker_stand_in cannot both be given")
     if docker_reasons["nested_docker"] and not docker_reasons["docker_expected"]:
         raise RoundTripError("nested_docker is allowed only together with docker_expected")
+    address = str(doc.get("address", CONTAINER_ADDRESS))
+    if not ADDRESS.fullmatch(address):
+        raise RoundTripError(f"address: {address!r} is not an address of {NETWORK_SUBNET}")
     prepare = directory / f"{host}.prepare.yml"
     return Scenario(
         host=host,
@@ -339,6 +351,7 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         docker_expected=docker_reasons["docker_expected"],
         docker_stand_in=docker_reasons["docker_stand_in"],
         nested_docker=docker_reasons["nested_docker"],
+        address=address,
     )
 
 
@@ -492,10 +505,12 @@ class Engine:
         run_id: str,
         capabilities: Sequence[str] = (),
         nested_docker: bool = False,
+        address: str = CONTAINER_ADDRESS,
     ) -> None:
         self.env = env
         self.capabilities = [f"--cap-add={c}" for c in capabilities if CAPABILITY.fullmatch(c)]
         self.nested_docker = nested_docker
+        self.address = address
         self.image = image
         self.run_id = run_id
         self.network = f"hostrt-{run_id}"
@@ -550,7 +565,7 @@ class Engine:
             "--network",
             self.network,
             "--ip",
-            CONTAINER_ADDRESS,
+            self.address,
             "--cgroupns=host",
             "-v",
             "/sys/fs/cgroup:/sys/fs/cgroup:rw",
@@ -616,14 +631,21 @@ class Engine:
         )
 
     def unsettled(self, name: str, state: str) -> str:
-        """Say why systemd had not settled: its state, the units with a job queued and the failed
-        ones, by name, so the reader of a `not proven` knows what to look at."""
+        """Say why systemd had not settled: whether the container still runs, systemd's state, the
+        units with a job queued and the failed ones, by name, so the reader of a `not proven`
+        knows what to look at. A container that exited before systemd could be asked has no units
+        to name; its status and exit code are the reason."""
         shown = state if SYSTEM_STATE.fullmatch(state) else "unreadable"
+        code, out = self.docker(
+            "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name, limit=30
+        )
+        found = CONTAINER_STATE.fullmatch(out.strip()) if code == 0 else None
+        container = f"{found.group(1)}, exit code {found.group(2)}" if found else "unreadable"
         jobs = self.unit_listing(name, "list-jobs", "--no-pager", "--no-legend", column=1)
         failed = self.unit_listing(
             name, "--failed", "--no-pager", "--no-legend", "--plain", column=0
         )
-        return f" (state: {shown}; pending: {jobs}; failed: {failed})"
+        return f" (container: {container}; state: {shown}; pending: {jobs}; failed: {failed})"
 
     def remove(self, name: str) -> None:
         """Remove a container and its volumes; absent is fine."""
@@ -1194,6 +1216,7 @@ def round_trip(
         uuid.uuid4().hex[:10],
         list(scenario.capabilities),
         nested_docker=bool(scenario.nested_docker),
+        address=scenario.address,
     )
     engine.refuse_if_busy()
     run_env = ansible_env(env, work, tools if tools is not None else Path(sys.executable).parent)

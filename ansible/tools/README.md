@@ -792,8 +792,11 @@ allowed only together with `docker_expected`, starts the container with what a d
 needs (five capabilities, seccomp, apparmor and system paths unconfined, one sysctl, volumes for
 `/var/lib/docker` and `/var/lib/containerd`, four units that write the machine's kernel settings
 masked) and never `--privileged`; it relaxes no comparison or exclusion, refuses a role that writes
-a kernel setting, and a scenario without it starts exactly as before. When systemd does not settle,
-the `not proven` line names the units with a job pending and the units that failed.
+a kernel setting, and a scenario without it starts exactly as before. `address: 10.20.1.N` gives
+both containers the host's own address instead of the estate gateway's, for a role that refuses the
+gateway's (app1's deploy policy does). When systemd does not settle,
+the `not proven` line names the container's state and exit code, and the units with a job pending
+or failed.
 
 `result.json` and the text carry: the verdict and the reason, the differences, how many captures
 were compared, the stand-in play, the roles applied, the roles skipped with their reasons, the

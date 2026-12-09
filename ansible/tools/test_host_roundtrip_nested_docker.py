@@ -6,6 +6,7 @@ No test starts a container: a scripted engine answers every docker command and r
 
 from __future__ import annotations
 
+import dataclasses
 import tempfile
 import time
 import unittest
@@ -113,6 +114,17 @@ class StartArgumentsTest(unittest.TestCase):
         self.assertNotIn("--network=host", command)
         self.assertEqual(command[command.index("--network") + 1], "hostrt-fake")
 
+    def test_the_container_sits_on_the_scenarios_address_and_by_default_on_the_estates(
+        self,
+    ) -> None:
+        # Sabotage target: pass CONTAINER_ADDRESS to `--ip` again and the first assertion fails.
+        engine = Recording()
+        engine.address = "10.20.1.100"
+        command = engine.run_arguments()
+        self.assertEqual(command[command.index("--ip") + 1], "10.20.1.100")
+        default = Recording().run_arguments()
+        self.assertEqual(default[default.index("--ip") + 1], rt.CONTAINER_ADDRESS)
+
 
 class ScenarioKeyTest(unittest.TestCase):
     def load(self, body: str) -> rt.Scenario:
@@ -153,6 +165,13 @@ class ScenarioKeyTest(unittest.TestCase):
         self.assertEqual(nested.names_only_trees, plain.names_only_trees)
         self.assertEqual(nested.docker_mode, plain.docker_mode)
         self.assertEqual(nested.skip_roles, plain.skip_roles)
+
+    def test_the_address_key_is_read_and_a_bad_one_refused(self) -> None:
+        self.assertEqual(self.load("address: 10.20.1.100\n").address, "10.20.1.100")
+        self.assertEqual(self.load("").address, rt.CONTAINER_ADDRESS)
+        for bad in ("10.20.2.5", "10.20.1.1", "10.20.1.0", "10.20.1.255", "not-an-address"):
+            with self.assertRaisesRegex(rt.RoundTripError, "is not an address of"):
+                self.load(f"address: {bad}\n")
 
     def test_micros1_is_unaffected(self) -> None:
         scenario = rt.load_scenario("micros1")
@@ -207,7 +226,7 @@ class Scripted(rt.Engine):
         self.answers = answers
 
     def docker(self, *argv: str, limit: int = 120) -> tuple[int, str]:
-        for key in ("is-system-running", "list-jobs", "--failed"):
+        for key in ("is-system-running", "list-jobs", "--failed", "inspect"):
             if key in argv:
                 return self.answers.get(key, (1, ""))
         return 1, ""
@@ -242,6 +261,22 @@ class SettleDiagnosisTest(unittest.TestCase):
         self.assertIn("state: starting", message)
         self.assertIn("pending: docker.service, docker.socket", message)
         self.assertIn("failed: containerd.service", message)
+
+    def test_a_container_that_exited_is_named_with_its_exit_code(self) -> None:
+        # The case measured on a hosted runner: systemd exited at once, so no unit can be named.
+        message = self.settle_message(Scripted({"inspect": (0, "exited 255\n")}))
+        self.assertIn("container: exited, exit code 255; state: unreadable", message)
+        self.assertIn("pending: unreadable; failed: unreadable", message)
+        running = self.settle_message(
+            Scripted({"inspect": (0, "running 0\n"), "is-system-running": (1, "starting")})
+        )
+        self.assertIn("container: running, exit code 0; state: starting", running)
+
+    def test_a_container_status_that_is_not_a_status_is_not_printed(self) -> None:
+        for odd in ("Error: No such container: c", "exited 99999", "exited 1\nextra words"):
+            message = self.settle_message(Scripted({"inspect": (0, odd)}))
+            self.assertIn("container: unreadable", message, odd)
+            self.assertNotIn("such container", message)
 
     def test_the_list_is_bounded_and_says_how_many_more(self) -> None:
         jobs = "".join(f"{n} unit{n}.service start waiting\n" for n in range(20))
@@ -336,6 +371,13 @@ class WiringTest(unittest.TestCase):
         (plain,) = self.run_round_trip(self.scenario(""), "- ansible.builtin.ping:\n")
         self.assertTrue(nested.nested_docker)
         self.assertFalse(plain.nested_docker)
+
+    def test_the_scenarios_address_reaches_the_engine(self) -> None:
+        # Sabotage target: drop `address=` from the Engine call in round_trip.
+        scenario = self.scenario("its own")
+        scenario = dataclasses.replace(scenario, address="10.20.1.100")
+        (engine,) = self.run_round_trip(scenario, "- ansible.builtin.ping:\n")
+        self.assertEqual(engine.address, "10.20.1.100")
 
     def test_a_nested_run_refuses_a_role_that_writes_a_kernel_setting(self) -> None:
         with self.assertRaisesRegex(rt.RoundTripError, "role beta"):
