@@ -1,0 +1,73 @@
+---
+# Internal to the role, included from main.yml straight after _release.yml. Removes the release
+# directories of other pins, so a pin bump does not leave the older release on the host for ever, and a
+# return to an older commit does not leave the newer one behind (each apply lays its own release, so a
+# return and a rollback still work).
+#
+# What reads a release: the `current` link, and the role itself, which runs the renderers and the grant
+# comparison from the pinned release. No unit, timer, sudoers rule or slot names a release directory: the
+# colour units, the routers and the wrapper run the copies installed under /usr/local, and nothing in the
+# role's own state (the uid register, the flag marker, the slot directories) records a release. So the
+# directories to keep are the pinned one and the one `current` points at, read back after it was moved.
+#
+# Nothing here can reach outside the releases directory or follow a link:
+#   - the releases directory is read without following a link and refused when it is one, so a link
+#     there cannot make the listing read, and the removal delete in, another directory;
+#   - only entries that are real directories (the find reads each with lstat and follows no link) whose
+#     name is exactly a commit id are candidates, so a link, a file or any other name is left alone;
+#   - each is removed by its own path, a child of the releases directory by construction, and the file
+#     module removes a directory tree without following a link inside it.
+# In check mode the removal is the plan's change and writes nothing. The run keeps the pinned release,
+# which an apply has staged and checked before this file; a plan on a host about to bump the pin also lists
+# the release `current` points at today, because the apply moves `current` first.
+
+- name: Look at the releases directory, without following a link
+  ansible.builtin.stat:
+    path: '{{ demo1_build_releases_dir }}'
+    follow: false
+  register: demo1_build_prune_dir_stat
+
+- name: Refuse a releases directory that is a link or is not a directory
+  ansible.builtin.assert:
+    that:
+      - not demo1_build_prune_dir_stat.stat.exists or demo1_build_prune_dir_stat.stat.isdir
+      - not demo1_build_prune_dir_stat.stat.exists or not demo1_build_prune_dir_stat.stat.islnk
+    quiet: true
+    fail_msg: >-
+      {{ demo1_build_releases_dir }} is a link or is not a directory. The role removes the release
+      directories of other pins from it and never follows a link: a link there would make it remove
+      directories somewhere else.
+
+- name: Look at where current points, without following the link
+  ansible.builtin.stat:
+    path: '{{ demo1_build_current_link }}'
+    follow: false
+  register: demo1_build_prune_current_stat
+
+- name: List the release directories, those whose name is a commit id, without following a link
+  ansible.builtin.find:
+    paths: '{{ demo1_build_releases_dir }}'
+    use_regex: true
+    patterns:
+      - '{{ demo1_build_sha_pattern }}'
+    file_type: directory
+    hidden: true
+    recurse: false
+    follow: false
+  register: demo1_build_prune_found
+  when: demo1_build_prune_dir_stat.stat.exists
+
+# The names to keep: the pinned release, and in an apply the one `current` points at (the same, once
+# _release.yml has moved it). A link that does not point into a release directory adds no name.
+- name: Remove each release directory that is not one to keep
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop: '{{ demo1_build_prune_found.files | default([]) | map(attribute="path") | reject("in", demo1_build_prune_keep) | sort | list }}'
+  vars:
+    demo1_build_prune_kept_by_link: >-
+      {{ [] if (ansible_check_mode or not (demo1_build_prune_current_stat.stat.islnk | default(false)))
+      else [demo1_build_prune_current_stat.stat.lnk_source | basename] }}
+    demo1_build_prune_keep: >-
+      {{ ([demo1_build_source_sha] + demo1_build_prune_kept_by_link) | map('regex_replace', '^', demo1_build_releases_dir ~ '/') | list }}
+  when: demo1_build_prune_dir_stat.stat.exists

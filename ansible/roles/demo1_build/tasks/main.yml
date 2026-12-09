@@ -30,6 +30,11 @@
 - name: Stage the pinned programs
   ansible.builtin.include_tasks: _release.yml
 
+# After the pinned release is staged and checked: the release directories of other pins go, so a pin
+# bump or a return does not leave one behind.
+- name: Remove the release directories of other pins
+  ansible.builtin.include_tasks: _release_prune.yml
+
 # The comparison comes before the install on purpose. The grant is what makes the
 # wrapper reachable as root, so a grant this refuses (any difference from the
 # generator's body, a slot table that is not the generator's, or a rule that does
