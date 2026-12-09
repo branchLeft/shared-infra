@@ -68,6 +68,8 @@ LAYER_PRESENT: Final = "present"
 # How a scenario says Docker is to be read: `auto` (the daemon is expected when the container has a
 # Docker client), `expected` (the daemon must answer whatever the client), `stand_in` (the client
 # is a stand-in and no daemon runs, so the layer reads absent; a daemon that answers is refused).
+# The one argument that makes the probe print the daemon signs and nothing else.
+SIGNS_ARGUMENT: Final = "--daemon-signs"
 MODE_AUTO: Final = "auto"
 MODE_EXPECTED: Final = "expected"
 MODE_STAND_IN: Final = "stand_in"
@@ -1015,8 +1017,12 @@ def policy_argument(argv: Sequence[str]) -> Mapping[str, object]:
 
 
 def main(argv: Sequence[str]) -> int:
-    """Print the whole state, or the reason there is none."""
+    """Print the whole state, or the reason there is none; with the signs argument, print only
+    what says a Docker daemon is, or has been, in this container."""
     try:
+        if list(argv) == [SIGNS_ARGUMENT]:
+            json.dump(daemon_signs(), sys.stdout)
+            return 0
         state = capture(make_policy(policy_argument(argv)))
     except (CaptureError, ValueError) as error:
         sys.stderr.write(f"capture failed: {error}\n")
