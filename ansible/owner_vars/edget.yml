@@ -36,7 +36,7 @@ edge_stack_acme_email: 'acme@branchleft.co.uk'
 edge_stack_enabled: false
 edge_stack_first_image: 'ghcr.io/branchleft/edge-caddy@sha256:7ccc69bf91c85e7834ccb0d0f0c28db1afc37aad28f89219f17cc814a9139884'
 #
-ci_jump_manage_keys: false
+ci_jump_manage_keys: true
 ci_jump_own_address: '10.20.1.210'
 ci_jump_destinations:
   - '10.20.1.210'
