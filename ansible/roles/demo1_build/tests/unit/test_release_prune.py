@@ -305,6 +305,7 @@ class PruneTests(unittest.TestCase):
             self.assertTrue(result.ok, result.output)
             self.assertTrue(result.has(*_release(OLD)))
             self.assertTrue(result.has(*_release(OLDER)))
+            self.assertIn("would be removed", result.output)
         with self.subTest(case="a host with no releases directory yet is not an error"):
             self.assertTrue(out["no_releases"].ok, out["no_releases"].output)
         with self.subTest(case="a host with only the pinned release changes nothing"):

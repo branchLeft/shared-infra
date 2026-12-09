@@ -789,9 +789,11 @@ again, so none is needed in advance.
 What it cannot reach: the releases directory is read without following a link and refused
 when it is one; only real directories (read with `lstat`) named for a full commit id are
 candidates, so a link, a file or another name is left; each is removed by its own path,
-and the file module removes a tree without following a link inside it. A plan lists the
-removals and removes nothing; it keeps the pinned release only, since an apply moves
-`current` first, so it also lists the release `current` points at today.
+and `rm` removes a tree without following a link inside it. The list is made in one
+expression and removed by one command, not looped, because the plan-size check
+(`ansible/checks/test_plan_output_size.py`) refuses a loop over a list the host makes. A plan
+removes nothing and says how many it would; it keeps the pinned release only, since an apply
+moves `current` first, so its count also holds the release `current` points at today.
 
 ### The uid register
 
