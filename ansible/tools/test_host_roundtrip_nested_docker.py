@@ -1,4 +1,3 @@
-# ruff: noqa: S101, D102, ANN401
 """Tests for the nested Docker daemon opt-in and for the settle diagnosis of host_roundtrip.
 
 No test starts a container: a scripted engine answers every docker command and records it.
