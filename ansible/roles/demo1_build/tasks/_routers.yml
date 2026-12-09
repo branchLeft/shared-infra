@@ -36,19 +36,24 @@
     label: '{{ item }}'
   when: not ansible_check_mode or demo1_build_router_unit_stat.stat.exists
 
-# PROBE ONLY, never merged: say why the router does not stay up in a container.
-- name: Let the router try
-  ansible.builtin.wait_for:
-    timeout: 8
-  when: not ansible_check_mode
-
-- name: Read why the router stops
+# PROBE ONLY, never merged: say which sandbox directive makes the router unit fail in a container.
+- name: Try each directive alone as demo-router
   ansible.builtin.shell: |
-    journalctl -u 'branchleft-health-router@0.service' --no-pager -n 4 2>&1
-    systemctl show 'branchleft-health-router@0.service' -p Result,ExecMainStatus,ExecMainCode,NRestarts 2>&1
-    systemctl show 'branchleft-health-router@0.service' 2>&1 | grep -E '^(Protect|Private|Restrict|MemoryDeny|LockPers|SystemCall|Capability|NoNew|IPAddress|Inaccessible|ReadOnly|ReadWrite|MountAPI|Dynamic|Remove|Mount|Bind|Temporary|Ambient|User|ProcSubset|KeyringMode|DevicePolicy|NotifyAccess)' | tr '\n' ' '
-    id demo-router 2>&1
-    ls -ld /var/lib/branchleft/demo-router /var/lib/branchleft/demo-router/* 2>&1 | head -5
+    try() {
+      if systemd-run --wait --collect -q -p User=demo-router "$@" /usr/bin/true >/dev/null 2>&1; then echo "OK   $*"; else echo "FAIL $*"; fi
+    }
+    try
+    try -p NoNewPrivileges=yes
+    try -p NoNewPrivileges=yes -p SystemCallFilter=@system-service
+    try -p NoNewPrivileges=yes -p RestrictAddressFamilies=AF_INET -p RestrictAddressFamilies=AF_UNIX
+    try -p NoNewPrivileges=yes -p MemoryDenyWriteExecute=yes
+    try -p NoNewPrivileges=yes -p LockPersonality=yes
+    try -p NoNewPrivileges=yes -p RestrictRealtime=yes
+    try -p NoNewPrivileges=yes -p KeyringMode=inherit
+    try -p NoNewPrivileges=yes -p CapabilityBoundingSet=
+    try -p NoNewPrivileges=yes -p CapabilityBoundingSet=~
+    try -p Group=demo-router
+    try -p PrivateTmp=yes
   register: probe_router_why
   changed_when: false
   failed_when: false
@@ -58,4 +63,3 @@
   ansible.builtin.fail:
     msg: "ROUTER-DIAG {{ probe_router_why.stdout | default('') }}"
   when: not ansible_check_mode
-# probe second commit
