@@ -5,12 +5,23 @@
     "ci_jump",
     "deploy_tooling",
     "edge_firewall",
+    "edge_stack",
     "egress_nat",
     "host_baseline",
     "pull_trigger",
     "tunnel_account"
   ],
-  "data_roles": ["control_plane_db", "db1_grants", "backup_restore", "backup_worker"],
+  "data_roles": [
+    "control_plane_db",
+    "db1_grants",
+    "backup_restore",
+    "backup_worker",
+    "control_plane",
+    "db1_stack",
+    "db_t1",
+    "db_t1_tenant_entry",
+    "nextcloud_stack"
+  ],
   "container_unexercisable_roles": [
     "edge_firewall",
     "status_page",

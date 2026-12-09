@@ -42,12 +42,23 @@ LOCK_OUT_ROLES = (
     "ci_jump",
     "deploy_tooling",
     "edge_firewall",
+    "edge_stack",
     "egress_nat",
     "host_baseline",
     "pull_trigger",
     "tunnel_account",
 )
-DATA_ROLES = ("control_plane_db", "db1_grants", "backup_restore", "backup_worker")
+DATA_ROLES = (
+    "control_plane_db",
+    "db1_grants",
+    "backup_restore",
+    "backup_worker",
+    "control_plane",
+    "db1_stack",
+    "db_t1",
+    "db_t1_tenant_entry",
+    "nextcloud_stack",
+)
 # Roles whose tasks run a firewall, kernel or mount tool that a container cannot exercise.
 CONTAINER_ROLES = ("edge_firewall", "status_page", "sweego_receiver", "tenant_compose")
 # Installed tools that a role or a playbook reads on a host.

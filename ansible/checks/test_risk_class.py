@@ -82,6 +82,72 @@ class RealList(unittest.TestCase):
         )
 
 
+# Roles that hold database files, the control-plane database, the file store or the edge proxy
+# every site is reached through: a release touching one is never put back automatically.
+DATA_HOLDING_ROLES = (
+    "control_plane",
+    "db1_stack",
+    "db_t1",
+    "db_t1_tenant_entry",
+    "nextcloud_stack",
+)
+LOCK_OUT_HOLDING_ROLES = ("edge_stack",)
+PAYLOAD_PATHS = (
+    "templates/x.j2",
+    "files/x.conf",
+    "defaults/main.yml",
+    "vars/main.yml",
+    "tasks/main.yml",
+    "handlers/main.yml",
+    "meta/main.yml",
+    "library/m.py",
+)
+
+
+class DataAndEdgeRoles(unittest.TestCase):
+    def test_each_data_role_is_on_the_data_list_and_the_edge_stack_on_the_lock_out_list(
+        self,
+    ) -> None:
+        for role in DATA_HOLDING_ROLES:
+            with self.subTest(role=role):
+                self.assertIn(role, REAL.data_roles)
+                self.assertNotIn(role, REAL.lock_out_roles)
+        for role in LOCK_OUT_HOLDING_ROLES:
+            with self.subTest(role=role):
+                self.assertIn(role, REAL.lock_out_roles)
+                self.assertNotIn(role, REAL.data_roles)
+
+    def test_each_of_the_six_resolves_to_its_class_for_every_payload_directory(self) -> None:
+        expected = {
+            **{role: "data role" for role in DATA_HOLDING_ROLES},
+            **{role: "lock-out role" for role in LOCK_OUT_HOLDING_ROLES},
+        }
+        for role, kind in expected.items():
+            for payload in PAYLOAD_PATHS:
+                path = f"ansible/roles/{role}/{payload}"
+                with self.subTest(path=path):
+                    found = verdict([path], REAL, ON_DISK).findings
+                    self.assertEqual([f"{kind} {role}"], [f.rule for f in found])
+                    self.assertEqual(UNPROVABLE, found[0].cls)
+
+    def test_a_release_touching_any_of_the_six_is_not_automatically_returnable(self) -> None:
+        for role in (*DATA_HOLDING_ROLES, *LOCK_OUT_HOLDING_ROLES):
+            with self.subTest(role=role):
+                # Alone, and among harmless proof and empty changes: the most severe decides.
+                for paths in (
+                    [f"ansible/roles/{role}/tasks/main.yml"],
+                    [
+                        "docs/index.md",
+                        "ansible/roles/website_app1/templates/x.j2",
+                        f"ansible/roles/{role}/templates/x.j2",
+                    ],
+                ):
+                    self.assertEqual(UNPROVABLE, _cls(paths))
+
+    def test_a_role_that_is_not_listed_stays_proof_for_the_same_paths(self) -> None:
+        self.assertEqual(PROOF, _cls(["ansible/roles/website_app1/tasks/main.yml"]))
+
+
 class EmptyClass(unittest.TestCase):
     def test_a_change_of_only_not_host_reaching_kinds_is_empty(self) -> None:
         paths = [
