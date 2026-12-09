@@ -16,12 +16,13 @@
   vars:
     converge_flag_dir: /var/lib/branchleft-broker/drain-flags
     converge_marker: /etc/branchleft/demo1-drain-flags-preseeded
+    converge_slot: '0'
     converge_unit: branchleft-compose@demo-0-a.service
     converge_unit_file: /run/systemd/system/branchleft-compose@demo-0-a.service
     converge_sign_paths:
       state_file: /var/lib/branchleft-broker/state/0.json
       lease_file: /var/lib/branchleft-broker/lease/0.json
-      slot_dir: /opt/branchleft/demo-0
+      slot_dir: '/opt/branchleft/demo-{{ converge_slot }}'
       dropin_dir: /etc/systemd/system/branchleft-compose@demo-0-a.service.d
       other_release: /opt/branchleft/demo-host/releases/0000000000000000000000000000000000000000
   tasks:
