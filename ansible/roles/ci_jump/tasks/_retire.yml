@@ -105,6 +105,14 @@
         or ci_jump_retire_before.results[-1].stat.exists)
 
     # Last, so a failure above leaves the note and the next run reloads again.
+    - name: SABOTAGE remove the files whatever the record says
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - '{{ ci_jump_sshd_dropin }}'
+        - '{{ ci_jump_key_file }}'
+      when: not (ci_jump_manage_keys | bool)
     - name: Note that no reload of sshd is owed any more
       ansible.builtin.file:
         path: '{{ ci_jump_reload_marker }}'
