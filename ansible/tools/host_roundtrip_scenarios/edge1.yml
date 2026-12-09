@@ -1,0 +1,59 @@
+---
+# edge1 is the estate's edge and first jump host: the proxy and intrusion agent, the firewall and the
+# NAT gateway, the jump account every other host's pipeline rides, and the monitoring stack. The
+# scenario applies seventeen of its twenty roles in a container; the three it skips are named below,
+# each with its reason. A round trip of it describes the playbook applied in a container, not the
+# machine: no firewall rule or kernel setting, no proxy, no monitoring container and no route to
+# another host is exercised.
+#
+# Several applied roles are inert here as they are in production, so a clean read proves that the
+# inert state returns and not that the role works. The owner's secret files the Sweego receiver
+# waits for are not there, so that role checks its host and stops. The jump scrape tunnel has no
+# target data, so it makes its account and its key and installs no unit. The monitoring stack's unit
+# is not enabled on a fresh host, so the role writes its files and starts nothing. The edge ban
+# owner is off by default. The pipeline account's key management is off in the owner's values.
+#
+# The keys. Two applied roles make a key on the host from the system's random source the first time
+# they run: the tenant scrape tunnel's ssh key, and the host's own client key and certificate for the
+# demo host's metrics. Two equal hosts hold different ones, so their content cannot be compared.
+# They are listed under names_only_trees, not excluded: for each, the round trip proves that the
+# file is present and that its mode and owner are the older release's, after a release and its
+# return. It does NOT prove anything about the content of those four files: a return that left a
+# different key, or a release that replaced one, would not show. The roles' units, directories and
+# other files are compared in full.
+host: edge1
+skip_roles:
+  egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
+  edge_firewall: >-
+    it writes kernel settings with sysctl and loads nftables rules, and masks the stock nftables unit; a nested-Docker
+    container shares the machine's kernel, so the harness refuses it and the role would change the machine and not the container
+  edge_stack: >-
+    it delivers and starts the edge proxy and the intrusion agent from pulled images, from a secrets file the owner places
+    on the host by hand and an image pin the deploy program writes, and judges the running proxy; none of those exists in
+    a container, and the proxy binds the host's public ports
+# A test address of the estate's private range that no registered host holds. The host's own address
+# (10.20.1.10, the harness's default) is the one the Sweego receiver and the tenant scrape tunnel
+# bind, but neither binds it in this scenario (the first waits for the owner's files, the second for
+# its target data). The one role that reads the machine's own address, the node exporter, binds the
+# first address it finds in the estate range, so any address of it serves; the jump role's
+# own-address value comes from the owner's values and is never read from the container.
+address: 10.20.1.230
+# The container runs the Docker daemon the host baseline installs, so it is given the
+# capabilities that daemon needs to run its own storage and network namespaces, without
+# --privileged. Rules load into the container's own network namespace only.
+capabilities:
+  NET_ADMIN: the firewall roles' own tests add it; rules load into the container's own network namespace only
+  SYS_ADMIN: the Docker daemon mounts its own storage and namespaces inside the container
+  NET_RAW: the Docker daemon opens raw sockets for its bridge network inside the container
+  MKNOD: the Docker daemon creates device nodes its storage driver needs, inside the container
+  SYS_RESOURCE: the Docker daemon raises its own limits, inside the container
+docker_expected: >-
+  the host runs a Docker daemon (installed by host_baseline); the Sweego receiver's checks need it active,
+  so the daemon must answer, or the capture is not proven
+nested_docker: the container runs its own dockerd; the host baseline installs Docker and the roles need a daemon that answers
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+excludes:
+  'file:/etc/hostname': Docker writes it per container; no edge1 role manages the host name
+  'file:/etc/hosts': Docker writes it per container; no edge1 role manages it
+  'file:/etc/resolv.conf': Docker writes it per container; no edge1 role manages the resolver
