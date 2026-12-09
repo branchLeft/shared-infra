@@ -11,8 +11,9 @@ no line, and with a missing line the classifier says "playbook", never "runner".
 its output (`no_log`) leaves its module and no text, so it can never read as the runner's.
 
 The plugin is loaded from the tool's own checkout (ANSIBLE_CALLBACK_PLUGINS). A directory of
-callback plugins beside a playbook is searched first and can shadow it; that leaves no record,
-which the classifier reads as the playbook's, never as the runner's.
+callback plugins beside a playbook is searched first and can shadow it: one that records nothing
+reads as the playbook's, but one that writes a record of its own can make a failure read as the
+runner's. No such directory exists in this repository, and ansible/checks keeps it so.
 """
 
 from __future__ import annotations
