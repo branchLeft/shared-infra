@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import host_roundtrip as rt
+import host_roundtrip_probe as probe
 from test_host_roundtrip import PLAYBOOK, FakeEngine, FakeRunner, complete_state, make_runner
 
 IMAGE = "image@sha256:" + "0" * 64
@@ -394,7 +395,7 @@ class PrepareTest(unittest.TestCase):
 
     def run_pair(self, nested: str) -> tuple[FakeEngine, FakeRunner]:
         base = complete_state(
-            {rt.scope.LAYER_KEY: rt.scope.LAYER_PRESENT, "network:bridge": "bridge local"}
+            {probe.LAYER_KEY: probe.LAYER_PRESENT, "network:bridge": "bridge local"}
         )
         engine = FakeEngine([base, base, base, base])
         scenario = rt.Scenario(
