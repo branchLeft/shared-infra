@@ -11,6 +11,7 @@ capabilities:
   MKNOD: the Docker daemon creates device nodes its storage driver needs, inside the container
   SYS_RESOURCE: the Docker daemon raises its own limits, inside the container
 docker_expected: the host runs a Docker daemon (installed by host_baseline); the daemon must answer, or the capture is not proven
+nested_docker: the container runs its own dockerd, which needs the nested-daemon start arguments
 extra_vars:
   node_exporter_disk_stop_percent: 100
 excludes:
