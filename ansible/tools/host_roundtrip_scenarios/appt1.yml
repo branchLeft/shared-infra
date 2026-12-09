@@ -25,11 +25,3 @@ excludes:
   'file:/etc/hostname': Docker writes it per container; no appt1 role manages the host name
   'file:/etc/hosts': Docker writes it per container; no appt1 role manages it
   'file:/etc/resolv.conf': Docker writes it per container; no appt1 role manages the resolver
-  'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own bookkeeping; its objects are compared through the Docker layer
-  'file:/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db': the test daemon's own bookkeeping; its objects are compared through the Docker layer
-  'file:/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/metadata.db': the test daemon's own bookkeeping, compared through the Docker layer
-  'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own bookkeeping; its objects are compared through the Docker layer
-  'file:/var/lib/docker/engine-id': the test daemon's own bookkeeping; its objects are compared through the Docker layer
-  'file:/var/lib/docker/image/identity-cache.db': the test daemon's own bookkeeping; its objects are compared through the Docker layer
-  'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own bookkeeping; its objects are compared through the Docker layer
-  'file:/var/lib/docker/volumes/metadata.db': the test daemon's own volume bookkeeping; volumes are compared through the Docker layer
