@@ -859,8 +859,9 @@ at Docker and is `not proven`.
   name, or the first 12 or more hexadecimal digits of one id (never of a name); anything else, a
   prefix of more than one id, or a container that is not listed is `not proven`.
 - image: each tag, the image id and the repository digests.
-- volume: its name, driver, compose project, a `config` hash of its driver and options, and a
-  fingerprint of everything under it: every path with type, mode, owner and size, and the sha256 of
+- volume: its name, driver, compose project, the names of all its labels (`labels`) and one hash of
+  their values (`label_hash`; a label's value is never kept or printed), a `config` hash of its
+  driver and options, and a fingerprint of everything under it: every path with type, mode, owner and size, and the sha256 of
   every regular file, streamed. A volume Docker named itself is `volume:anonymous#N`: the daemon's
   label `com.docker.volume.anonymous` says so, and only a record with no labels (an older daemon)
   is told by a name of 64 hexadecimal digits, so a compose volume with such a name is a named
@@ -1039,10 +1040,9 @@ that differs:
 - Where a Docker layer is read, each object made again under its name, as Docker cannot edit it: a
   container's environment and, on another container, its command (`config`); an image imported
   again under the same tag (`id`); a network's option and, on another, its internal flag
-  (`config`, `internal`); a volume's compose project label (`project`). A network's driver is not
-  changed, since another driver needs a parent interface of the host. The comparison reads one
-  label of a volume, the compose project; a change of any other label is not read, and so is not
-  planted.
+  (`config`, `internal`); a volume's compose project label (`project`) and, on another volume,
+  a label that is not the compose project's (`label_hash`). A network's driver is not changed,
+  since another driver needs a parent interface of the host.
 
 How the real comparison is kept as it is. The canary pass runs after the real verdict is complete:
 the older, the newer and the older again are captured and the control is captured, the differences
@@ -1052,7 +1052,18 @@ control container is removed (with the volumes of its Docker daemon) as soon as 
 canary cannot be in the real comparison and cannot be a reported leftover. Whatever goes wrong in
 the pass, of any kind, is recorded as a canary failure, and the real result is kept: a `leftover` the
 real comparison named stays a `leftover` with its differences printed, and the canary reason is said
-beside it (`not proven (canaries): ...`). A `clean` becomes `not proven` by design when a canary is
+beside it (`not proven (canaries): ...`; in `result.json` only under `canaries.reason`, the
+top-level `reason` of a leftover is empty).
+
+The real result does not wait for the pass. When the real comparison is complete and before the
+first canary is planted, the text prints `real comparison: clean|leftover|not proven` with each
+difference (no `result:` line, which is the final one's) and `result.json` is written, with
+`canaries.pending` true: a clean one reads `not proven: canary pass: not finished` there, a
+leftover reads `leftover`. When the pass ends both are said again, and a real clean may only become
+`not proven`; a real leftover never changes its verdict or exit code. The whole pass (every plant,
+capture and wait in it) has `CANARY_PASS_SECONDS` (600), after which it is a canary failure like
+any other (`canary pass: ran past its deadline of 600s`), so a hung daemon in it costs no more than
+that and a job cancelled in it has lost nothing. A `clean` becomes `not proven` by design when a canary is
 not named, the pass cannot be done (a planting error, a capture error, a bug), a canary name is
 already in the capture, or a scenario rule has no neighbour that can be told from it; when the
 result is already `not proven` for another reason, the canary reason is said as well. The planting

@@ -17,13 +17,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -71,6 +72,10 @@ SETTLED_STATES: Final = ("running", "degraded")
 APPLY_SECONDS: Final = 1800
 PROBE_SECONDS: Final = 900
 PLANT_SECONDS: Final = 600
+# The whole canary pass (every plant, capture and wait in it) gets this long, then it is a
+# canary failure like any other: it runs after the real result, so a hung daemon in it must
+# not hold the job until its own limit cancels it.
+CANARY_PASS_SECONDS: Final = 600
 # How long a container gets to go quiet before a capture, and how often it is asked. It is quiet
 # after this many polls in a row find nothing on its way from one state to another.
 QUIET_SECONDS: Final = 180
@@ -1399,6 +1404,9 @@ class Result:
     canary_outcomes: list[canary.Outcome] = field(default_factory=list)
     canary_notes: list[str] = field(default_factory=list)
     canary_failure: str = ""
+    # True from the moment the real result is complete until the pass has ended, however it ended:
+    # a result written in that time says the canaries are not yet read.
+    canary_pending: bool = False
 
     @property
     def canaries_planted(self) -> int:
@@ -1417,20 +1425,33 @@ class Result:
             return ""
         if self.canary_failure:
             return f"canary pass: {self.canary_failure}"
+        if self.canary_pending:
+            return "canary pass: not finished, so nothing yet shows a leftover would be seen"
         if not self.canary_outcomes:
             return "canary pass: no canary was planted, so nothing shows a leftover would be seen"
         return "; ".join(canary.blind_reason(o) for o in self.canary_outcomes if not o.seen)
 
     @property
     def reason(self) -> str:
-        """Why nothing is proven, or an empty string when something is."""
+        """Why nothing is proven, or an empty string when something is (and for a leftover, which
+        is a fact: what the canaries are blind to is only in `canary_reason`)."""
         if self.not_proven:
             return self.not_proven
         if self.captures_compared != CAPTURES_REQUIRED:
             return (
                 f"{self.captures_compared} of {CAPTURES_REQUIRED} complete captures were compared"
             )
+        if self.differences:
+            return ""
         return self.canary_reason
+
+    @property
+    def real_comparison(self) -> str:
+        """What the real comparison found, before the canaries are read: `leftover`, `not proven`
+        or `clean`."""
+        if self.not_proven or self.captures_compared != CAPTURES_REQUIRED:
+            return NOT_PROVEN
+        return LEFTOVER if self.differences else "clean"
 
     @property
     def verdict(self) -> str:
@@ -1439,10 +1460,9 @@ class Result:
         A leftover the real comparison named stays a leftover when the canaries are blind to
         something else: what it saw is a fact, and only a clean result needs them. Every other
         reason makes the result not proven."""
-        if self.not_proven or self.captures_compared != CAPTURES_REQUIRED:
-            return NOT_PROVEN
-        if self.differences:
-            return LEFTOVER
+        real = self.real_comparison
+        if real != "clean":
+            return real
         if self.canary_reason:
             return NOT_PROVEN
         if not self.newer_changed_tasks and self.newer_changed_state == 0:
@@ -1459,6 +1479,28 @@ class Result:
         }.get(self.verdict, EXIT_NOT_PROVEN)
 
 
+class PassDeadlineError(RoundTripError):
+    """The canary pass ran out of its time."""
+
+
+@contextlib.contextmanager
+def pass_deadline(seconds: float) -> Iterator[None]:
+    """Raise PassDeadlineError in whatever the body is doing once `seconds` have passed. A signal,
+    not a check between steps: the body is plants, captures and waits on a daemon, any of which can
+    hang, and a command run with `subprocess.run` is killed when the exception comes out of it."""
+
+    def expired(signum: int, frame: object) -> None:
+        raise PassDeadlineError(f"ran past its deadline of {seconds:g}s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 class Runner:
     """Drives the containers for one host and one commit pair."""
 
@@ -1466,6 +1508,9 @@ class Runner:
     # entry of every real run, turns it on; a runner built by hand for a test of something else
     # leaves it off.
     canaries: bool = False
+    # Called with the result as soon as the real comparison is complete and before the canary pass
+    # starts, so what the pass could cost (a hung daemon, a cancelled job) is already out.
+    publish: Callable[[Result], None] | None = None
 
     def __init__(
         self,
@@ -1657,14 +1702,21 @@ class Runner:
 
     def canary_pass(self, name: str, states: list[State]) -> None:
         """Plant the canaries and read whether they were named. This runs only after the real
-        verdict and its differences are made, and whatever goes wrong in it, of any kind, is a
-        canary failure: a result that is clean turns not proven naming it, and a leftover the
-        real comparison named stays one."""
+        verdict and its differences are made and published, it has CANARY_PASS_SECONDS in all, and
+        whatever goes wrong in it, of any kind, is a canary failure: a result that is clean turns
+        not proven naming it, and a leftover the real comparison named stays one."""
         if not self.canaries:
             return
         self.result.canary_required = True
+        self.result.canary_pending = True
+        if self.publish is not None:
+            # Never part of the result: a failure to say it early costs nothing but the early
+            # saying, and the result is said again when the run ends.
+            with contextlib.suppress(Exception):
+                self.publish(self.result)
         try:
-            self.plant_and_compare(name, states[-1])
+            with pass_deadline(CANARY_PASS_SECONDS):
+                self.plant_and_compare(name, states[-1])
         except Exception as error:  # noqa: BLE001 - nothing the pass does may cost the real result
             text = str(error)
             self.result.canary_failure = (
@@ -1672,6 +1724,8 @@ class Runner:
                 if isinstance(error, RoundTripError | canary.CanaryError)
                 else f"unexpected {type(error).__name__}: {text}"
             )
+        finally:
+            self.result.canary_pending = False
 
     def real_verdict(self, run: tuple[State, State, State], control: State) -> None:
         """Make the real comparison: what the newer release changed, and what the returned host
@@ -1780,6 +1834,30 @@ def render(result: Result) -> str:
     return "\n".join(lines)
 
 
+def render_real(result: Result) -> str:
+    """What is printed when the real comparison is complete and the canary pass is still to run:
+    what the comparison found and each difference by name. It has no `result:` line, which is the
+    final one's; it is said so that a pass that never ends costs nothing of this."""
+    lines = [
+        f"{SUBJECT_LABEL} {result.host} (container): "
+        f"{result.older[:8]} -> {result.newer[:8]} -> {result.older[:8]}",
+        f"real comparison: {result.real_comparison} "
+        "(final only when the canary pass has read the canaries; its result follows)",
+    ]
+    if result.real_comparison == NOT_PROVEN:
+        lines.append(f"not proven: {result.reason}")
+    lines += [d.line() for d in result.differences]
+    lines.append(f"captures compared: {result.captures_compared} of {CAPTURES_REQUIRED}")
+    return "\n".join(lines)
+
+
+def write_result(result: Result, out: Path | None) -> None:
+    """Write result.json in `out`, if one was asked for."""
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "result.json").write_text(result_json(result), encoding="utf-8")
+
+
 def result_json(result: Result) -> str:
     """The result as JSON, for a release record to carry."""
     return json.dumps(
@@ -1794,6 +1872,7 @@ def result_json(result: Result) -> str:
             "captures_compared": result.captures_compared,
             "canaries": {
                 "required": result.canary_required,
+                "pending": result.canary_pending,
                 "planted": result.canaries_planted,
                 "seen": result.canaries_seen,
                 "failure": result.canary_failure,
@@ -1856,8 +1935,10 @@ def round_trip(
     work: Path,
     tools: Path | None,
     runner: type[Runner],
+    publish: Callable[[Result], None] | None = None,
 ) -> Result:
-    """Check both commits out, run the round trip, and remove the checkouts."""
+    """Check both commits out, run the round trip, and remove the checkouts. `publish` is called
+    with the result when the real comparison is complete, before the canary pass."""
     scenario = load_scenario(args.host)
     repo = args.repo.resolve()
     older_id, newer_id = resolve(repo, args.older, env), resolve(repo, args.newer, env)
@@ -1887,6 +1968,7 @@ def round_trip(
                 refuse_global_settings(tree, kept)
         driver = runner(engine, scenario, trees[0], trees[1], work, run_env)
         driver.canaries = True
+        driver.publish = publish
         return driver.run()
     finally:
         for tree in trees:
@@ -1923,8 +2005,14 @@ def execute(
         print("refused: DOCKER_HOST is not a local socket")
         return EXIT_REFUSED
     work = Path(tempfile.mkdtemp(prefix="host-roundtrip-"))
+
+    def publish(result: Result) -> None:
+        # The result as it stands before the canary pass, which a clean one does not yet pass.
+        print(render_real(result), flush=True)
+        write_result(result, args.out)
+
     try:
-        result = round_trip(args, env, work, tools, runner)
+        result = round_trip(args, env, work, tools, runner, publish)
     except RoundTripError as error:
         print(f"refused: {error}")
         return EXIT_REFUSED
@@ -1934,9 +2022,8 @@ def execute(
             for log in work.glob("*.log"):
                 shutil.copy(log, args.out / log.name)
         shutil.rmtree(work, ignore_errors=True)
-    print(render(result))
-    if args.out is not None:
-        (args.out / "result.json").write_text(result_json(result), encoding="utf-8")
+    print(render(result), flush=True)
+    write_result(result, args.out)
     return result.exit_code
 
 
