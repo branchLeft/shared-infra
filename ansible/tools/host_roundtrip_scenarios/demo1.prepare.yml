@@ -115,3 +115,13 @@
           RestrictRealtime=no
           RestrictAddressFamilies=
           SystemCallFilter=
+
+    # PROBE ONLY, never in the pull request: the owner's marker that says the drain flags were
+    # preseeded, to see what else a run of this pair shows past demo1_build's refusal of a fresh host.
+    - name: Place the preseed marker
+      ansible.builtin.copy:
+        content: ''
+        dest: /etc/branchleft/demo1-drain-flags-preseeded
+        owner: root
+        group: root
+        mode: '0644'

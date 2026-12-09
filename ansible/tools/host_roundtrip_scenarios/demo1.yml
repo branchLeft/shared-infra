@@ -22,14 +22,5 @@ skip_roles:
 # nested_docker (which only app1 and the hosts that need a daemon may carry).
 # The container keeps the default address of the round trip's network: no applied demo1 role binds
 # or refuses it, and the host's real address is not in the estate's address plan.
-excludes:
-  'file:/etc/hostname': Docker writes it per container; no demo1 role manages the host name
-  'file:/etc/hosts': Docker writes it per container; no demo1 role manages it
-  'file:/etc/resolv.conf': Docker writes it per container; no demo1 role manages the resolver
-# Files whose content differs between two equal hosts but whose presence, mode and owner are
-# compared.
-names_only_trees:
-  /etc/branchleft/node-exporter-tls/server.key: >-
-    the private key host_tls_identity makes at random on first run; the content differs between two equal hosts
-  /etc/branchleft/node-exporter-tls/server.crt: >-
-    the self-signed certificate host_tls_identity makes for that key; the content differs between two equal hosts
+excludes: {}
+names_only_trees: {}
