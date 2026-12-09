@@ -738,6 +738,17 @@ in the estate's private prefix with one fixed address, so a role that binds the 
 writes the same text in both. The snapshot holds the filesystem, not running processes: a service
 that was started but not enabled before the snapshot is stopped in both.
 
+Before every capture, on every side, the container is also brought quiet: each armed timer is
+stopped (and named in the capture as it was), the unit of each timer set by time elapsed
+(`OnActiveSec=`, `OnUnitActiveSec=` and the like) is run once to completion, and the capture waits
+until no unit or nested container is on its way from one state to another. Without the run, a
+timer that fired after the first capture had written its file on the container applied three times
+and not on the control applied once, though the two are equal hosts. A timer set by the wall clock
+(`OnCalendar=`, such as the package index refresh) is not run: its time does not depend on how long
+the container ran, and its unit would change the container. A file a newer release's own unit
+writes is still named when the return left that unit behind and the control has none. A unit that
+exits non-zero is captured as failed; one that does not finish in five minutes is `not proven`.
+
 The playbook is the host's real one at each commit. A role the container cannot run is left out of
 a copy of it, by name, and printed as "not proven"; no role is edited and no task is faked. The
 run first reads what reaches each skipped role (`skipped_reach.py`): a skipped role is applied on
