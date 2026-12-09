@@ -836,6 +836,9 @@ always writes `result.json` first, and the last step prints the job summary from
 `host_roundtrip_summary.py`: the verdict, the pair of commits, and each name left behind as a path,
 a unit, a package or an account, in plain words. It never prints a value, a host name or an address,
 because the repository is public. The full tool output is in the job log.
+A verdict it does not know prints "result not understood", never "matched", and the summary step
+exits non-zero, as it does for a missing or unreadable result file. A pair whose newer release
+changed nothing on the host prints that nothing was proven tonight.
 
 `workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
 workflow cannot be run from a branch before it merges.

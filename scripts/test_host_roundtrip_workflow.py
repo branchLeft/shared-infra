@@ -23,6 +23,12 @@ SUMMARY = ROOT / "ansible" / "tools" / "host_roundtrip_summary.py"
 
 JOB = "round-trip"
 INPUTS = {"host", "older", "newer"}
+# What can mask a tool's exit status in a script: a pipe, a list, a background job, `set +e`.
+MASKING = re.compile(r"\|\||\||;|&|\bset\s+\+e\b|\bexit\s+0\b|\btrue\b")
+GIT_VERB = re.compile(r"\bgit\s+(?:-\S+\s+)*([\w-]+)")
+READ_ONLY_GIT = {"rev-parse", "log"}
+OTHER_WRITERS = re.compile(r"\bgh\s|\bcurl\b|\bwget\b")
+HEX_ID = "[0-9a-f]{7,40}"
 PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 CRON = re.compile(r"^(\d{1,2}) (\d{1,2}) \* \* \*$")
 MAX_MINUTES = 60
@@ -126,6 +132,8 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
                 f"step {step.get('name')!r} interpolates an expression into a script"
             )
     runs = [str(step.get("run", "")) for step in steps]
+    found += exit_problems(job, data, steps)
+    found += script_problems(steps)
     if not any("host_roundtrip.py" in run and "--out" in run for run in runs):
         found.append("it does not run the round-trip tool with --out")
     summary = [
@@ -137,6 +145,58 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
         found.append("the summary step is not one step that always runs")
     if "GITHUB_STEP_SUMMARY" not in "".join(runs):
         found.append("nothing writes the job summary")
+    return found
+
+
+def exit_problems(job: dict, data: dict, steps: list[dict]) -> list[str]:
+    """Every way the tool's exit status could fail to fail the job."""
+    found: list[str] = []
+    if "defaults" in data or "defaults" in job:
+        found.append(
+            "a default shell or directory could change how the tool's exit is read"
+        )
+    tool = [step for step in steps if "host_roundtrip.py" in str(step.get("run", ""))]
+    if len(tool) != 1:
+        return [*found, "it does not run the tool in exactly one step"]
+    step = tool[0]
+    for key in ("continue-on-error", "if", "shell"):
+        if key in step:
+            found.append(f"the tool step sets {key}")
+    if job.get("continue-on-error") is not None:
+        found.append("the job sets continue-on-error")
+    if MASKING.search(str(step.get("run", ""))):
+        found.append(
+            "the tool step pipes, chains or ends the tool in a way that masks its exit"
+        )
+    return found
+
+
+def script_problems(steps: list[dict]) -> list[str]:
+    """What the scripts may not do: take a commit on trust, keep a credential, write to the repo."""
+    found: list[str] = []
+    for step in steps:
+        if str(step.get("uses", "")).startswith("actions/checkout@") and (
+            step.get("with", {}).get("persist-credentials") is not False
+        ):
+            found.append("checkout keeps its credentials in the clone")
+    pair = [step for step in steps if step.get("id") == "pair"]
+    pair_run = str(pair[0].get("run", "")) if len(pair) == 1 else ""
+    if f"id='^{HEX_ID}$'" not in pair_run or "=~ $id" not in pair_run:
+        found.append("the commits are not checked as hex ids")
+    if (
+        'for commit in "$older" "$newer"; do' not in pair_run
+        or "exit 2" not in pair_run
+    ):
+        found.append("both commits of the pair are not checked before use")
+    for step in steps:
+        run = str(step.get("run", ""))
+        for verb in GIT_VERB.findall(run):
+            if verb not in READ_ONLY_GIT:
+                found.append(f"a script runs `git {verb}`")
+        if OTHER_WRITERS.search(run):
+            found.append(
+                "a script could write to the repository through gh, curl or wget"
+            )
     return found
 
 
@@ -201,6 +261,47 @@ class WorkflowShapeTest(unittest.TestCase):
             "a schedule on the hour": ("'27 1 * * *'", "'0 1 * * *'"),
             "another workflow's time": ("'27 1 * * *'", "'41 2 * * *'"),
             "a second input missing": ("      newer:\n", "      newest:\n"),
+            "|| true on the tool": (
+                '--out "$RUNNER_TEMP/roundtrip-out"\n',
+                '--out "$RUNNER_TEMP/roundtrip-out" || true\n',
+            ),
+            "a pipe after the tool": (
+                '--out "$RUNNER_TEMP/roundtrip-out"\n',
+                '--out "$RUNNER_TEMP/roundtrip-out" | tee "$RUNNER_TEMP/log"\n',
+            ),
+            "continue-on-error on the tool step": (
+                "      - name: Round trip\n",
+                "      - name: Round trip\n        continue-on-error: true\n",
+            ),
+            "continue-on-error on the job": (
+                "    timeout-minutes: 45\n",
+                "    timeout-minutes: 45\n    continue-on-error: true\n",
+            ),
+            "set +e before the tool": (
+                '"$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py\n',
+                'set +e; "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py\n',
+            ),
+            "no hex check of the commits": ("id='^[0-9a-f]{7,40}$'", "id='.*'"),
+            "no loop over both commits": (
+                'for commit in "$older" "$newer"; do',
+                "for commit in; do",
+            ),
+            "credentials kept by checkout": (
+                "          persist-credentials: false\n",
+                "",
+            ),
+            "a git push": (
+                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n',
+                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n          git push origin HEAD\n',
+            ),
+            "a git commit": (
+                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n',
+                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n          git commit -am y\n',
+            ),
+            "a write through gh": (
+                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n',
+                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n          gh api -X POST repos/o/r/issues\n',
+            ),
         }
         for name, (old, new) in cases.items():
             with self.subTest(name):

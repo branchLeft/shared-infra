@@ -35,6 +35,13 @@ WORDS: Final = {
     "differs": "Present on both sides, with different content or state",
 }
 UNREADABLE: Final = "an entry this summary could not read (the job log has it)"
+# The four verdicts the tool prints, spelt as it spells them. Any other string is not understood.
+CLEAN: Final = "clean"
+CLEAN_NOTHING_CHANGED: Final = "clean (newer release changed nothing on this host)"
+LEFTOVER: Final = "leftover"
+NOT_PROVEN: Final = "not proven"
+VERDICTS: Final = (CLEAN, CLEAN_NOTHING_CHANGED, LEFTOVER, NOT_PROVEN)
+NOT_UNDERSTOOD: Final = "result not understood"
 
 
 def clean(text: str, limit: int) -> str:
@@ -95,35 +102,59 @@ def difference_lines(result: Mapping[str, object]) -> list[str]:
     return lines
 
 
+def understood(result: Mapping[str, object]) -> bool:
+    """Return True when the result carries one of the four verdicts the tool prints."""
+    return result.get("verdict") in VERDICTS
+
+
+def verdict_lines(verdict: str, result: Mapping[str, object]) -> list[str]:
+    """What the verdict means, in plain words, for one of the known verdicts."""
+    if verdict == LEFTOVER:
+        return [
+            "The returned container is not the same as one that only ever had the older commit.",
+            "",
+            *difference_lines(result),
+        ]
+    if verdict == NOT_PROVEN:
+        reason = str(result.get("reason") or "no reason was recorded")
+        first = reason.splitlines()[0] if reason.splitlines() else reason
+        return [
+            "Nothing was proven. The first line of the reason:",
+            "",
+            f"> {clean(first, MAX_REASON_LENGTH)}",
+            "",
+            "The job log has the rest.",
+            "",
+        ]
+    if verdict == CLEAN_NOTHING_CHANGED:
+        return [
+            "The pair changed nothing on this host, so nothing was proven tonight.",
+            "A pair that changes a task is the one that says whether a return is clean.",
+            "",
+        ]
+    return ["The returned container matched the control on every captured name.", ""]
+
+
 def render(result: Mapping[str, object]) -> str:
     """The summary, as Markdown, for a result read from result.json."""
+    lines = ["## Round trip of a host playbook, in containers", ""]
     verdict = result.get("verdict")
-    verdict = verdict if isinstance(verdict, str) else "not proven"
+    if not isinstance(verdict, str) or verdict not in VERDICTS:
+        lines += [
+            f"Result: **{NOT_UNDERSTOOD}**",
+            "",
+            "The result file has a verdict this summary does not know, so it says nothing about",
+            "the host playbook. The job log has the tool's own output.",
+            "",
+        ]
+        return "\n".join(lines) + "\n"
     older, newer = result.get("older"), result.get("newer")
     pair = f"{str(older)[:8]} -> {str(newer)[:8]} -> {str(older)[:8]}"
-    lines = ["## Round trip of a host playbook, in containers", ""]
-    lines.append(f"Result: **{clean(verdict, MAX_REASON_LENGTH)}**")
+    lines.append(f"Result: **{verdict}**")
     lines.append(f"Commits: older -> newer -> older again: `{clean(pair, 60)}`")
     lines.append(f"Complete captures compared: {result.get('captures_compared', 0)} of 4")
     lines.append("")
-    if verdict == "leftover":
-        lines.append(
-            "The returned container is not the same as one that only ever had the older commit."
-        )
-        lines.append("")
-        lines += difference_lines(result)
-    elif verdict == "not proven":
-        reason = str(result.get("reason") or "no reason was recorded")
-        first = reason.splitlines()[0] if reason.splitlines() else reason
-        lines.append("Nothing was proven. The first line of the reason:")
-        lines.append("")
-        lines.append(f"> {clean(first, MAX_REASON_LENGTH)}")
-        lines.append("")
-        lines.append("The job log has the rest.")
-        lines.append("")
-    else:
-        lines.append("The returned container matched the control on every captured name.")
-        lines.append("")
+    lines += verdict_lines(verdict, result)
     roles = result.get("roles_skipped")
     skipped = [clean(name, 80) for name in roles] if isinstance(roles, dict) else []
     if skipped:
@@ -147,7 +178,11 @@ def missing(why: str) -> str:
 
 
 def main(argv: Sequence[str]) -> int:
-    """Print the summary of the result file named on the command line; always exit 0."""
+    """Print the summary of the result file named on the command line.
+
+    Exit 0 for a result with a known verdict (the job's own status is the tool's), 1 for no
+    result or one it does not understand, 2 for the wrong arguments.
+    """
     if len(argv) != 1:
         sys.stderr.write("usage: host_roundtrip_summary.py RESULT_JSON\n")
         return 2
@@ -156,15 +191,15 @@ def main(argv: Sequence[str]) -> int:
         loaded = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         sys.stdout.write(missing("no result file"))
-        return 0
+        return 1
     except (OSError, ValueError):
         sys.stdout.write(missing("the result file could not be read"))
-        return 0
+        return 1
     if not isinstance(loaded, dict):
         sys.stdout.write(missing("the result file is not a result"))
-        return 0
+        return 1
     sys.stdout.write(render(loaded))
-    return 0
+    return 0 if understood(loaded) else 1
 
 
 if __name__ == "__main__":

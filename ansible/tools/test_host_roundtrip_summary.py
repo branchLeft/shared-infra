@@ -117,10 +117,66 @@ class RenderTest(unittest.TestCase):
         self.check_no_value_host_or_address_is_printed(text)
         self.assertIn("Nothing was proven.", text)
 
-    def test_a_clean_result_says_so_and_a_result_with_no_verdict_is_not_proven(self) -> None:
+    def test_a_clean_result_says_it_matched_the_control(self) -> None:
         clean = {"verdict": "clean", "older": OLDER, "newer": NEWER, "captures_compared": 4}
-        self.assertIn("matched the control", summary.render(clean))
-        self.assertIn("Nothing was proven.", summary.render({}))
+        text = summary.render(clean)
+        self.assertIn("Result: **clean**", text)
+        self.assertIn("matched the control on every captured name", text)
+
+    def test_a_pair_that_changed_nothing_says_nothing_was_proven_and_not_that_it_matched(
+        self,
+    ) -> None:
+        verdict = "clean (newer release changed nothing on this host)"
+        result = {"verdict": verdict, "older": OLDER, "newer": NEWER, "captures_compared": 4}
+        text = summary.render(result)
+        self.assertIn(f"Result: **{verdict}**", text)
+        self.assertIn("The pair changed nothing on this host, so nothing was proven tonight.", text)
+        self.assertNotIn("matched", text)
+
+    UNKNOWN: tuple[object, ...] = (
+        "",
+        "CLEAN",
+        "clean!",
+        "matched",
+        "leftovers",
+        "pass",
+        5,
+        None,
+        ["clean"],
+        {},
+    )
+
+    def check_an_unknown_verdict_is_not_understood_and_never_matched(self) -> None:
+        for verdict in self.UNKNOWN:
+            result = {"verdict": verdict, "older": OLDER, "newer": NEWER, "captures_compared": 4}
+            text = summary.render(result)
+            if "matched" in text or summary.NOT_UNDERSTOOD not in text:
+                self.fail(f"fail-open: the verdict {verdict!r} did not read as not understood")
+            if summary.understood(result):
+                self.fail(f"fail-open: the verdict {verdict!r} counted as understood")
+        self.assertIn(summary.NOT_UNDERSTOOD, summary.render({}))
+
+    def test_an_unknown_verdict_is_not_understood_and_never_matched(self) -> None:
+        # Sabotage target: let an unknown verdict fall through to the clean text and this goes red.
+        self.check_an_unknown_verdict_is_not_understood_and_never_matched()
+
+    def test_sabotage_a_renderer_that_reads_an_unknown_verdict_as_matched_is_red(self) -> None:
+        real = summary.render
+
+        def lenient(result: Mapping[str, object]) -> str:
+            known = result.get("verdict") in summary.VERDICTS
+            return real({**result, "verdict": result["verdict"] if known else "clean"})
+
+        with (
+            mock.patch.object(summary, "render", lenient),
+            self.assertRaisesRegex(AssertionError, "fail-open: the verdict"),
+        ):
+            self.check_an_unknown_verdict_is_not_understood_and_never_matched()
+
+    def test_an_unknown_verdict_does_not_echo_what_it_was(self) -> None:
+        text = summary.render({"verdict": f"leak {SHA} {ADDRESS}", "older": OLDER})
+        self.assertNotIn(SHA, text)
+        self.assertNotIn(ADDRESS, text)
 
 
 class MainTest(unittest.TestCase):
@@ -130,13 +186,15 @@ class MainTest(unittest.TestCase):
             code = summary.main(argv)
         return code, out.getvalue()
 
-    def test_a_missing_or_unreadable_or_foreign_result_file_says_no_result(self) -> None:
+    def test_a_missing_or_unreadable_or_foreign_result_file_says_no_result_and_exits_nonzero(
+        self,
+    ) -> None:
         directory = Path(tempfile.mkdtemp())
         (directory / "bad.json").write_text("{not json", encoding="utf-8")
         (directory / "list.json").write_text("[]", encoding="utf-8")
         for name in ("absent.json", "bad.json", "list.json"):
             code, text = self.run_main([str(directory / name)])
-            self.assertEqual(code, 0, name)
+            self.assertEqual(code, 1, name)
             self.assertIn("Result: **no result**", text, name)
 
     def test_a_result_file_is_rendered(self) -> None:
@@ -145,6 +203,16 @@ class MainTest(unittest.TestCase):
         code, text = self.run_main([str(path)])
         self.assertEqual(code, 0)
         self.assertIn("Result: **leftover**", text)
+
+    def test_each_known_verdict_exits_zero_and_an_unknown_one_exits_nonzero(self) -> None:
+        directory = Path(tempfile.mkdtemp())
+        for index, verdict in enumerate((*summary.VERDICTS, "matched", "")):
+            path = directory / f"{index}.json"
+            path.write_text(json.dumps({"verdict": verdict, "older": OLDER}), encoding="utf-8")
+            code, text = self.run_main([str(path)])
+            known = verdict in summary.VERDICTS
+            self.assertEqual(code, 0 if known else 1, repr(verdict))
+            self.assertEqual(summary.NOT_UNDERSTOOD in text, not known, repr(verdict))
 
     def test_the_wrong_number_of_arguments_is_refused(self) -> None:
         code, _ = self.run_main([])
