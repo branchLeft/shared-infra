@@ -1393,8 +1393,8 @@ class Result:
     exclusion_rules: list[tuple[str, str]] = field(default_factory=list)
     not_proven: str = ""
     seconds: float = 0.0
-    # The canaries planted after the real verdict, to show the comparison would have seen a leftover.
-    # A run that plants them is not proven unless every one was named.
+    # The canaries planted after the real verdict, to show the comparison would have seen a
+    # leftover. A run that plants them is not proven unless every one was named.
     canary_required: bool = False
     canary_outcomes: list[canary.Outcome] = field(default_factory=list)
     canary_notes: list[str] = field(default_factory=list)

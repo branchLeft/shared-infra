@@ -11,20 +11,14 @@ it, a network and a compose project. It captures again and compares with the sam
 same rules as the real comparison; every canary must be named, else the result is `not proven`,
 naming the boundary it is blind to.
 
-A second step changes what the first planted, and the comparison must name the property that
-changed: a file's content (at the same size), mode and owner, a package's version, a unit's enabled
-state, the active state of a service that is not a timer, and in Docker a container's configuration,
-the id of an image under the same tag, a network's options and its internal flag, and a volume's
-label. A change it does not name is `not proven`, blind to change of that property.
-
-Beside each exclusion rule and excluded tree the plan also puts the names a rule written wider would
-swallow: the rule's path with one character added, with a suffix after a dot, and a sibling that
-shares its start. Whether a rule is written too wide stays with the review of the rule list, which
-no canary replaces.
+A second step changes what the first planted (a file's content, mode and owner, a package's
+version, a unit's states, Docker objects' configuration) and the comparison must name the property
+that changed, else the result is `not proven`, blind to change of it. Beside each exclusion rule and
+excluded tree the plan also puts the names a wider rule would swallow; the review of the rule list
+remains the control for a rule written too wide (see the README section on canaries).
 
 This module only plans and judges; `host_roundtrip_plant.py` makes the canaries inside the
-container. The pass runs after the real verdict is made, in the control container, which is then
-removed: the real comparison never sees a canary.
+container, after the real verdict is made, so the real comparison never sees one.
 """
 
 from __future__ import annotations
