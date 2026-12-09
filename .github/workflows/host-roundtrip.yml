@@ -17,7 +17,7 @@ name: host-roundtrip
 
 on:
   push:
-    branches: [rt-probe-app1-4908-c]
+    branches: [rt-probe-app1-4908-d]
   workflow_dispatch:
     inputs:
       host:
