@@ -100,3 +100,4 @@ jobs:
         run: >-
           "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py
           --host "$HOST" --older "$OLDER" --newer "$NEWER" --out "$RUNNER_TEMP/roundtrip-out"
+          --min-free-mib 9000000
