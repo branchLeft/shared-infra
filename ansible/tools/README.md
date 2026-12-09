@@ -787,7 +787,7 @@ no micros1 role manages them); a host whose role does manage one lists the rest 
 A scenario may also carry `docker_expected: REASON` (the host runs a Docker daemon in the
 container, so a capture that finds none or cannot query it is `not proven`) or `docker_stand_in:
 REASON` (its Docker client is a stand-in with no daemon behind it, so the layer reads `absent`, and
-a daemon that answers is `not proven`), never both; see "The Docker layer". `nested_docker: REASON`,
+a daemon, or a sign of one, is `not proven`), never both; see "The Docker layer". `nested_docker: REASON`,
 allowed only together with `docker_expected`, starts the container with what a dockerd of its own
 needs (five capabilities, seccomp, apparmor and system paths unconfined, one sysctl, volumes for
 `/var/lib/docker` and `/var/lib/containerd`, four units that write the machine's kernel settings
@@ -835,34 +835,45 @@ like any other state. Each object is one name in the state: `container:NAME`, `i
 `docker:layer`, that is `absent` or `present` and is always there: a capture without it never looked
 at Docker and is `not proven`.
 
-- container: its name, image reference and image id, state, health, restart policy, and the compose
-  project and service labels.
+- container: its name, image reference and image id, state, health, restart policy, the compose
+  project and service labels, and one `config` hash of its command, entrypoint, environment, user,
+  working directory, mounts, exposed and published ports, network mode, privilege and capabilities.
 - image: each tag, the image id and the repository digests.
-- volume: its name, driver, compose project, and a fingerprint of the listing under it: every path
-  with type, mode, owner and size, and the bytes of each regular file up to 64 KiB.
-- network: its name, driver, scope, internal flag and compose project (the three defaults are
-  compared like any other).
+- volume: its name, driver, compose project, a `config` hash of its driver and options, and a
+  fingerprint of everything under it: every path with type, mode, owner and size, and the sha256 of
+  every regular file, streamed.
+- network: its name, driver, scope, internal flag, compose project and a `config` hash of its
+  address ranges, options, flags and the names of what is attached (the three defaults are compared
+  like any other).
 - compose project: each project a `com.docker.compose.project` label names on a container, volume
   or network, with its services and the number of each. A project whose containers went but whose
   volume or network stayed is still named.
 
 A leftover or a difference makes the result `leftover`, and the result names the object and, for a
-difference, the fields that differ (`state`, `image-id`, `listing`); it never prints a value, so an
-image reference, a label or a command never reaches a public log. `host_roundtrip.py` prints `left
-behind: container:NAME = (value withheld)`. An object the newer release adds and the return does
-not remove is a leftover: there is no allowance for an additive one, an extra image included.
+difference, the fields that differ (`state`, `image-id`, `listing`, `config`); it never prints a
+value. `host_roundtrip.py` prints `left behind: container:NAME = (value withheld)`. What is printed
+is names: the key of an object is its name, and a name can carry a reference (`image:TAG`, the
+`image=REF` in the key of a generated-name group) or a project, volume or network name. The values
+(labels, commands, environment, mounts, ports, digests) are hashed or withheld. A `config` hash is
+only compared and is never printed. An object the newer release adds and the return does not remove
+is a leftover: there is no allowance for an additive one, an extra image included.
 
 When it is read:
 
 - Docker is expected when the container has a Docker client, or when the scenario says
   `docker_expected`. Where it is expected, the daemon must answer every question: a daemon that does
   not answer within 30 seconds, a command that fails, a listing that does not parse, an inspect that
-  returns fewer records than objects listed, or no network at all (every daemon has three) makes the
-  capture `not proven`. It is never read as a host with no Docker.
-- A scenario whose Docker client is a stand-in says so with `docker_stand_in` (`micros1`: its
-  prepare play puts a client that does nothing at `/usr/bin/docker` beside a placeholder unit). The
-  probe then asks the client once and refuses if a server version comes back, so the claim cannot
-  hide a daemon; otherwise the layer reads `absent`.
+  returns fewer records than objects listed, a record without a field every daemon prints (a
+  container's `Image`, `Config.Image`, `State.Status` and restart policy; a network's `Driver`,
+  `Scope` and `Internal`; a volume's `Driver`), or no network at all (every daemon has three) makes
+  the capture `not proven`. It is never read as a host with no Docker.
+- A scenario whose Docker client is a stand-in says so with `docker_stand_in`. Only `micros1`
+  carries it (its prepare play puts a client that does nothing at `/usr/bin/docker` beside a
+  placeholder unit), and a test fails when any other shipped scenario does. Under it the probe
+  refuses (`not proven`) when `docker info` prints a server version or hangs, when `/run/docker.sock`
+  or `/var/run/docker.sock` exists, when a `dockerd`, `containerd` or `containerd-shim` process
+  runs, or when `/var/lib/docker` holds anything. A client that fails or prints nothing is not
+  enough to read `absent`. Otherwise the layer reads `absent`.
 - A container with a health check that is still `starting`, or one that is `restarting`, is waited
   for up to two minutes, then `not proven` naming it.
 - Where there is no Docker client and the scenario does not expect Docker, or the scenario says
@@ -870,24 +881,32 @@ When it is read:
   and is not an error. A capture that reads `absent` while holding Docker names, or reads `present`
   with no network, a scenario that expects Docker and reads `absent`, or one that says there is no
   daemon and reads `present`, is `not proven`.
-- A container Docker named itself (two lower-case words joined by `_`, with no compose project) is
-  compared as a group by image reference and a fingerprint of its entrypoint and command, with a
-  count and the states: two runs of one thing under two generated names are equal, one more of them
-  is a difference. A command is hashed, never printed.
+- A container is read as one Docker named itself only when all three hold: its name has the shape
+  Docker gives (two lower-case words joined by `_`), it has no compose project, and no applied role
+  gives a container that name. The harness reads the names the applied roles of both commits give
+  (a literal `--name X` or `container_name: X`, in every file of an applied role and of the
+  patterns, and in the scenario's prepare play; not documentation, tests or Molecule). When any
+  role names a container in a way it cannot read (a variable, an argument list, the
+  `docker_container` module, a file over two megabytes), no name is taken as generated and every
+  container is compared by name. A generated one is compared as a group by image reference and a
+  fingerprint of its entrypoint and command, with a count, the states and a `config` hash: two runs
+  of one thing under two generated names are equal, one more of them is a difference.
 - A name used twice (two networks of one name) keeps both, the second as `NAME#2`.
+- A volume holding more than 50,000 entries or 256 MiB of files is `not proven`, never read by size
+  alone. A volume whose driver is not `local` is named and its contents are not read.
 
 Limits, stated because a clean read does not cover them:
 
-- A volume's bytes over 64 KiB in one file are compared by size, so a same-size edit of a large file
-  does not show; a file up to 64 KiB is read, so a change there does. A volume with more than 50,000
-  entries is `not proven`. A volume whose driver is not `local` is named and its contents are not
-  read.
-- What a container does is not compared: its processes, logs, environment, mounts, published ports
-  and addresses, or the layers of an image. A container is its name, image, state, health, restart
-  policy and compose labels.
-- The generated-name rule is a shape (`word_word`), not a list of Docker's names: a container a
-  person named in that shape is compared by image and command, so it is counted and its rename is
-  not seen.
+- The `config` hashes are new and have met no real daemon: a field a daemon rewrites between two
+  runs would show as `config` on two equal hosts (a red, never a false clean), and the first runs
+  with a daemon say which fields are noisy. A volume Docker named itself and a mount of one count as
+  `anonymous`, so their random names are not compared.
+- What a container does is not compared: its processes, logs and addresses, or the layers of an
+  image. Plugins, the build cache and swarm objects (services, secrets, configs, nodes) are not
+  captured as objects; where the file walk reads `/var/lib/docker` the files show, and where a
+  scenario excludes that tree they do not.
+- The generated-name rule cannot see a name a role builds at run time, so such a role turns the
+  grouping off for the run; it never hides a name a role writes literally.
 - The file walk still reads `/var/lib/docker` as files where the container has a daemon, with the
   noise that brings; a scenario lists what it excludes there. The layer is read by object, so
   excluding that tree does not hide an object.
@@ -908,9 +927,9 @@ excluded tree, not by being on the list.
 
 What a container cannot prove, printed with every result: firewall rules as the host's kernel
 holds them (the container only has its own network namespace), kernel settings, mounts and disks,
-what a Docker object does (only the names, references, states and a volume's listing are compared),
-the content of data in databases and the bytes of large files in volumes, and a package install
-against a mirror that has changed since.
+what a Docker object does (names, references, states, a `config` hash and a volume's files are
+compared, not behaviour), the content of data in databases, and a package install against a mirror
+that has changed since.
 
 Runs with this version, each a playbook applied in containers on an arm64 Mac (the playbook of
 `micros1`, which has no delivered host), one at a time, with `ansible-core` 2.21 and the pinned
