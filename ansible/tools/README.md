@@ -927,7 +927,10 @@ and `image_pull` in the file has `was_present: true` and `seconds: 0`.
 
 The failure file is removed before each playbook run and again when it has been read, and only that
 file: a regular file (not a link) named `failures-NN.jsonl`, directly in the run's own work
-directory. A run that is killed leaves it behind for the length of one apply at most.
+directory. The removal runs on a normal end and on an exception, not on a kill: a run that is
+killed with SIGKILL leaves its whole work directory, the failure file included (up to 600
+characters of each failed task's message), until the machine is cleaned. On a hosted runner the
+machine is discarded with the job.
 
 ### What is captured
 

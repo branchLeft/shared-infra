@@ -373,7 +373,7 @@ def a_stopped(kind: str = "disk", **fields: object) -> rt.Result:
 
 
 class ClassTest(unittest.TestCase):
-    def check_the_class_is_only_ever_an_excuse_for_a_stopped_run(self) -> None:
+    def check_only_a_stopped_run_reads_infrastructure_a_leftover_or_clean_never_does(self) -> None:
         stopped = a_stopped()
         if stopped.failure_class != "infrastructure":
             self.fail(f"a run stopped by the runner read as {stopped.failure_class}")
@@ -405,7 +405,7 @@ class ClassTest(unittest.TestCase):
                 self.fail(f"fail-open: a result with {what} was classed infrastructure")
 
     def test_infrastructure_is_only_for_a_run_that_stopped_and_never_for_a_leftover(self) -> None:
-        self.check_the_class_is_only_ever_an_excuse_for_a_stopped_run()
+        self.check_only_a_stopped_run_reads_infrastructure_a_leftover_or_clean_never_does()
 
     def test_sabotage_a_class_that_follows_the_kind_alone_is_red(self) -> None:
         def kind_alone(self: rt.Result) -> str:
@@ -415,7 +415,7 @@ class ClassTest(unittest.TestCase):
             mock.patch.object(rt.Result, "failure_class", property(kind_alone)),
             self.assertRaisesRegex(AssertionError, "fail-open: a leftover was classed"),
         ):
-            self.check_the_class_is_only_ever_an_excuse_for_a_stopped_run()
+            self.check_only_a_stopped_run_reads_infrastructure_a_leftover_or_clean_never_does()
 
     def test_the_class_changes_no_verdict_and_no_exit_code(self) -> None:
         for kind in ("", "disk"):
