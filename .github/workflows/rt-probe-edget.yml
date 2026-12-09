@@ -53,7 +53,7 @@ jobs:
     # tool itself refuses to start while another round-trip container exists. A job-level group,
     # because a shared top-level group is refused by scripts/test_workflow_concurrency.py.
     concurrency:
-      group: host-roundtrip
+      group: rt-probe-edget-4908
       cancel-in-progress: false
     steps:
       - name: Checkout
@@ -72,9 +72,9 @@ jobs:
       - name: Choose the pair
         id: pair
         env:
-          # PROBE ONLY: the pair is pinned for the push trigger (the newer changes the pull_trigger program).
-          OLDER: ${{ inputs.older || '2fee7ad1' }}
-          NEWER: ${{ inputs.newer || '969a0d53' }}
+          # PROBE ONLY: the pair is pinned for the push trigger (the newer adds a second key line, with its own destinations, to the jump role key file on edget).
+          OLDER: ${{ inputs.older || '6cf7a287' }}
+          NEWER: ${{ inputs.newer || '67f60327' }}
         run: |
           set -euo pipefail
           id='^[0-9a-f]{7,40}$'
