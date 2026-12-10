@@ -94,9 +94,10 @@ DOCKER_SCOPE: Final = (
     ),
     (
         "volumes",
-        "name, driver, compose project, a fingerprint of everything under the volume (paths, "
-        "types, modes, owners, sizes and the sha256 of every file; a volume over 256 MiB or "
-        "50,000 entries is refused) and a `config` hash of its driver options",
+        "name, driver, compose project, the names of its labels and one hash of their values "
+        "(never a value), a fingerprint of everything under the volume (paths, types, modes, "
+        "owners, sizes and the sha256 of every file; a volume over 256 MiB or 50,000 entries is "
+        "refused) and a `config` hash of its driver options",
     ),
     (
         "networks",
@@ -499,6 +500,16 @@ def is_anonymous(record: object) -> bool:
     if isinstance(labels, dict):
         return ANONYMOUS_LABEL in labels
     return ANONYMOUS_VOLUME.fullmatch(token(dig(record, "Name"), "")) is not None
+
+
+def volume_labels(record: object) -> tuple[str, str]:
+    """Return the names of every label a volume has, sorted and joined by commas (or `none`), and
+    a hash of the names with their values: a value may be a secret, so it is never kept, only
+    compared. A record with no labels field reads as one with none."""
+    found = dig(record, "Labels")
+    labels = {str(k): str(v) for k, v in found.items()} if isinstance(found, dict) else {}
+    names = ",".join(sorted(token(key) for key in labels)) or "none"
+    return names, config_hash(sorted(labels.items()))
 
 
 def volume_kinds(volumes: Sequence[object]) -> dict[str, bool]:
@@ -920,12 +931,13 @@ def volume_entries(
     containers: Sequence[object] = (),
     targets: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Return `volume:NAME` with its driver, compose project, a fingerprint of its files and a
-    hash of its driver options. A volume Docker named itself is `volume:anonymous#N`, numbered in
-    the order of what it is (where it is mounted, its options, its files), so two equal hosts
-    pair them whatever the random names, and an extra or a changed one is still named."""
+    """Return `volume:NAME` with its driver, compose project, the names of all its labels and a
+    hash of their values, a fingerprint of its files and a hash of its driver options. A volume
+    Docker named itself is `volume:anonymous#N`, numbered in the order of what it is (where it is
+    mounted, its options, its files, its labels), so two equal hosts pair them whatever the random
+    names, and an extra or a changed one is still named."""
     pairs: list[tuple[str, str]] = []
-    unnamed: list[tuple[tuple[bool, str, str, str], str]] = []
+    unnamed: list[tuple[tuple[bool, str, str, str, str], str]] = []
     places = mounted_by(containers, targets)
     for record in records:
         name = must(record, "volume", "Name")
@@ -937,10 +949,14 @@ def volume_entries(
         )
         project = label(dig(record, "Labels"), COMPOSE_PROJECT)
         config = volume_config(record)
-        value = f"driver={driver} project={project} listing={listing} config={config}"
+        label_names, label_hash = volume_labels(record)
+        value = (
+            f"driver={driver} project={project} labels={label_names} label_hash={label_hash} "
+            f"listing={listing} config={config}"
+        )
         if is_anonymous(record):
             mounts = places.get(name, [])
-            order = (not mounts, ",".join(mounts), config, listing)
+            order = (not mounts, ",".join(mounts), config, listing, label_hash)
             unnamed.append((order, f"{value} mounted={config_hash(mounts)}"))
             continue
         pairs.append((f"volume:{name}", value))
