@@ -65,7 +65,7 @@ class RealListTests(unittest.TestCase):
     def test_the_list_is_exactly_the_pinned_hosts(self) -> None:
         self.assertEqual(growth_problems(real_gaps()), [])
 
-    def test_demo1_has_the_owners_wording(self) -> None:
+    def test_demo1_entry_pins_its_gap_covered_later_and_route(self) -> None:
         entry = real_gaps().no_return["demo1"]
         for name, words in DEMO1_WORDS.items():
             self.assertEqual(getattr(entry, name), words)
@@ -129,6 +129,32 @@ class GrowthTests(unittest.TestCase):
         self.assertIn("demo1", ag.route_problems(wrong, delivered)[0])
 
 
+class FailClosedTests(unittest.TestCase):
+    def test_a_wrong_route_raises_and_never_shortens_the_answer(self) -> None:
+        delivered = real_delivered()
+        self.assertEqual(delivered.routes["app1"], "pull")
+        wrong = ag.Gaps({"app1": entry_for("push")})
+        with self.assertRaises(ag.GapsError) as caught:
+            ag.return_candidates(delivered, wrong)
+        self.assertIn("app1", str(caught.exception))
+        self.assertIn("route push", str(caught.exception))
+
+    def test_an_entry_for_a_host_that_is_not_delivered_raises(self) -> None:
+        with self.assertRaises(ag.GapsError) as caught:
+            ag.return_candidates(real_delivered(), ag.Gaps({"nohost": entry_for("pull")}))
+        self.assertIn("nohost", str(caught.exception))
+
+    def test_the_real_list_still_answers(self) -> None:
+        self.assertEqual(len(ag.return_candidates(real_delivered(), real_gaps())), 7)
+
+    def test_a_schema_that_is_not_exactly_the_integer_is_refused(self) -> None:
+        for schema in ("true", "1.0", '"1"', "2"):
+            text = '{"schema": ' + schema + ', "no_automatic_return": {}}'
+            with self.subTest(schema=schema), self.assertRaises(ag.GapsError):
+                ag.load_gaps(text)
+        self.assertEqual(ag.load_gaps('{"schema": 1, "no_automatic_return": {}}').no_return, {})
+
+
 class CountingTests(unittest.TestCase):
     def test_counting_demo1_is_named(self) -> None:
         counted = [*ag.return_candidates(real_delivered(), real_gaps()), "demo1"]
@@ -177,15 +203,63 @@ class ReadmeTests(unittest.TestCase):
             with self.subTest(field=name):
                 text = self.sabotaged(words, "something else")
                 found = ag.readme_problems(real_gaps(), text)
-                self.assertEqual(len(found), 1)
-                self.assertIn(repr(name), found[0])
+                self.assertEqual(
+                    found, ["demo1: the README line is not the rendering of its entry"]
+                )
 
     def test_the_reason_missing_from_the_readme_is_named(self) -> None:
         reason = real_gaps().no_return["demo1"].reason
         text = real_readme().replace(" ".join(reason.split()[:5]), "-")
         found = ag.readme_problems(real_gaps(), text)
+        self.assertEqual(found, ["demo1: the README line is not the rendering of its entry"])
+
+    def test_a_waiver_appended_to_the_line_is_named(self) -> None:
+        text = self.sabotaged(
+            "no return route exists for the push route.",
+            "no return route exists for the push route. No proof of a return is needed.",
+        )
+        self.assertEqual(
+            ag.readme_problems(real_gaps(), text),
+            ["demo1: the README line is not the rendering of its entry"],
+        )
+
+    def test_a_negated_lead_is_named(self) -> None:
+        text = self.sabotaged(
+            "- `demo1`: no automatic return;",
+            "- `demo1`: it is false that there is no automatic return;",
+        )
+        self.assertEqual(
+            ag.readme_problems(real_gaps(), text),
+            ["demo1: the README line is not the rendering of its entry"],
+        )
+
+    def test_the_opening_paragraph_cut_or_reversed_is_named(self) -> None:
+        opening = "the opening paragraph of 'Accepted gaps' is not the text the check holds"
+        cut = self.sabotaged(ag.README_PREAMBLE, "A host listed here has no automatic return.")
+        reversed_ = self.sabotaged(
+            "has no automatic return, and a result for it is never counted as a return proven.",
+            "is counted as a return proven.",
+        )
+        for label, text in (("cut", cut), ("reversed", reversed_)):
+            with self.subTest(case=label):
+                self.assertEqual(ag.readme_problems(real_gaps(), text), [opening])
+
+    def test_text_after_the_lines_is_named(self) -> None:
+        text = self.sabotaged(
+            "no return route exists for the push route.",
+            "no return route exists for the push route.\n\nThis gap is waived.",
+        )
+        found = ag.readme_problems(real_gaps(), text)
         self.assertEqual(len(found), 1)
-        self.assertIn("'reason'", found[0])
+        self.assertIn("neither the opening paragraph nor a line", found[0])
+
+    def test_a_rewrapped_but_equal_section_is_accepted(self) -> None:
+        text = real_readme().replace(
+            "a push-route return can\n  be added later.",
+            "a push-route\n  return can be added later.",
+        )
+        self.assertNotEqual(text, real_readme())
+        self.assertEqual(ag.readme_problems(real_gaps(), text), [])
 
     def test_the_section_missing_or_twice_is_named(self) -> None:
         without = self.sabotaged("### Accepted gaps", "### Something else")
@@ -195,7 +269,7 @@ class ReadmeTests(unittest.TestCase):
 
     def test_the_section_ends_at_the_next_heading(self) -> None:
         text = "### Accepted gaps\n\n- `demo1`: a\n\n### Other\n\n- `app1`: b\n"
-        self.assertEqual(list(ag.readme_bullets(ag.readme_section(text))), ["demo1"])
+        self.assertEqual(list(ag.readme_parts(ag.readme_section(text))[1]), ["demo1"])
 
 
 if __name__ == "__main__":

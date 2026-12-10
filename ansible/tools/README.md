@@ -835,8 +835,7 @@ reads the list is described in `ansible/checks/accepted_gaps.md`.
 
 - `demo1`: no automatic return; container apply and re-apply test only; a push-route return can
   be added later. Why: the host never fetches its release (a bundle of it is pushed to the host
-  through edge1) and no return route exists for the push route. Its scenario keeps running as that
-  apply and re-apply test.
+  through edge1) and no return route exists for the push route.
 
 ### The runner guard: room, the pull, and whose fault a failure is
 

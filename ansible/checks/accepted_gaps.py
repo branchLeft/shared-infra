@@ -20,7 +20,14 @@ SCHEMA = 1
 SECTION = "no_automatic_return"
 FIELDS = ("route", "gap", "covered", "later", "reason")
 # The README fields a reader must find on a host's line, in the words of the entry.
-README_FIELDS = ("gap", "covered", "later", "reason")
+README_PREAMBLE = (
+    "A host listed here has no automatic return, and a result for it is never counted as a return "
+    "proven. The list is `ansible/checks/accepted_gaps.json`, one entry per host with its reason; "
+    "`ansible/checks/test_accepted_gaps.py` holds this section equal to it, holds the set of hosts "
+    "to the one named in the test, and fails when a host with an entry is counted as "
+    "return-proven. A host is added or taken off only by editing the list, this section and that "
+    "test together. What reads the list is described in `ansible/checks/accepted_gaps.md`."
+)
 README_HEADING = "Accepted gaps"
 HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
 HEADING = re.compile(r"(#{1,6})[ \t]+(.*)")
@@ -87,7 +94,7 @@ def load_gaps(text: str) -> Gaps:
     if not isinstance(document, dict) or set(document) != {"schema", SECTION}:
         message = f"not an object with the keys 'schema' and {SECTION!r}"
         raise GapsError(message)
-    if document["schema"] != SCHEMA:
+    if type(document["schema"]) is not int or document["schema"] != SCHEMA:
         message = f"not schema {SCHEMA}"
         raise GapsError(message)
     section = document[SECTION]
@@ -132,7 +139,16 @@ def route_problems(gaps: Gaps, delivered: Delivered) -> list[str]:
 
 
 def return_candidates(delivered: Delivered, gaps: Gaps) -> frozenset[str]:
-    """Return the delivered hosts that may be counted as return-proven: those with no entry."""
+    """Return the delivered hosts that may be counted as return-proven: those with no entry.
+
+    Raises:
+        GapsError: an entry names a host that is not delivered or gives a route other than the
+            delivered one. A bad list is an error, never a shorter answer.
+    """
+    wrong = route_problems(gaps, delivered)
+    if wrong:
+        message = "the list contradicts delivered_hosts.json: " + "; ".join(wrong)
+        raise GapsError(message)
     return frozenset(delivered.routes) - frozenset(gaps.no_return)
 
 
@@ -179,33 +195,54 @@ def readme_section(text: str) -> list[str]:
     return body
 
 
-def readme_bullets(section: list[str]) -> dict[str, str]:
-    """Return host to the text of its bullet, continuation lines joined, whitespace squashed."""
-    found: dict[str, str] = {}
+def canonical_line(entry: Entry) -> str:
+    """Return the text of a host's README line after ``- `host`: ``, as the entry renders it."""
+    return f"{entry.gap}; {entry.covered}; {entry.later}. Why: {entry.reason}."
+
+
+def readme_parts(section: list[str]) -> tuple[str, dict[str, str], list[str]]:
+    """Split the section into its opening paragraph, host to bullet text, and any stray text.
+
+    Continuation lines (indented) join their bullet, and whitespace is squashed. Text that is
+    neither the opening paragraph (before the first bullet) nor a bullet is stray.
+    """
+    opening: list[str] = []
+    bullets: dict[str, str] = {}
+    stray: list[str] = []
     current: str | None = None
     for line in section:
         match = BULLET.fullmatch(line)
         if match:
             current = match.group(1)
-            found[current] = match.group(2)
-        elif current is not None and line.startswith("  ") and line.strip():
-            found[current] += " " + line.strip()
-        else:
+            bullets[current] = match.group(2)
+        elif not line.strip():
             current = None
-    return {host: _squash(text) for host, text in found.items()}
+        elif current is not None and line.startswith("  "):
+            bullets[current] += " " + line.strip()
+        elif not bullets:
+            opening.append(line.strip())
+        else:
+            stray.append(line.strip())
+    return _squash(" ".join(opening)), {h: _squash(t) for h, t in bullets.items()}, stray
 
 
 def readme_problems(gaps: Gaps, text: str) -> list[str]:
     """Name each disagreement between the README section and the list.
 
-    A host on one side and not the other, and any field of an entry the README line does not say
-    in the entry's own words, are each named.
+    The opening paragraph must be README_PREAMBLE exactly, each host's line must be the
+    rendering of its entry exactly, and nothing else may stand in the section.
     """
     try:
-        bullets = readme_bullets(readme_section(text))
+        opening, bullets, stray = readme_parts(readme_section(text))
     except GapsError as error:
         return [str(error)]
-    found = [
+    found: list[str] = []
+    if opening != _squash(README_PREAMBLE):
+        found.append(f"the opening paragraph of {README_HEADING!r} is not the text the check holds")
+    found += [
+        f"text in the section is neither the opening paragraph nor a line: {x!r}" for x in stray
+    ]
+    found += [
         f"{host} is in the README section but has no entry in accepted_gaps.json"
         for host in sorted(set(bullets) - set(gaps.no_return))
     ]
@@ -213,11 +250,9 @@ def readme_problems(gaps: Gaps, text: str) -> list[str]:
         f"{host} has an entry but no line in the README section {README_HEADING!r}"
         for host in sorted(set(gaps.no_return) - set(bullets))
     ]
-    for host in sorted(set(gaps.no_return) & set(bullets)):
-        entry = gaps.no_return[host]
-        found += [
-            f"{host}: the README line does not say the {name!r} of its entry"
-            for name in README_FIELDS
-            if _squash(getattr(entry, name)) not in bullets[host]
-        ]
+    found += [
+        f"{host}: the README line is not the rendering of its entry"
+        for host in sorted(set(gaps.no_return) & set(bullets))
+        if bullets[host] != _squash(canonical_line(gaps.no_return[host]))
+    ]
     return found
