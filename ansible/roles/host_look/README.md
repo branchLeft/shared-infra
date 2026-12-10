@@ -158,6 +158,10 @@ sweep and record against a throwaway host: it holds that the first run removes n
 empty key removes the key file and no other, that a changed key file is quarantined, and that a
 second run changes nothing. Run it from the role directory with
 `PYTHONPATH=library ../../../.venv/bin/python -m unittest discover -b -s tests/unit`.
+`tests/unit/test_host_look_retire_sabotage.py` breaks a copy of the role one control per row (the
+declared list, the roots and their name prefixes, the account's home pin, the record, the order of
+the steps in `tasks/main.yml`, plan before apply, `rmdir` against a recursive removal) and requires
+the named test red for each, and the unbroken copy green.
 The forced command needs an SSH server, which the image has not, so the key line is pinned by
 `checks/test_host_look_pins.py`, which fails for each sabotage of the command, the options and the
 sudoers lines.

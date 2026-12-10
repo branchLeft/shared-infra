@@ -17,9 +17,12 @@ What is held:
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
+import re
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Mapping
@@ -110,6 +113,11 @@ class Host(unittest.TestCase):
         self.settings = module.Settings(self.tmp / "manifests", os.getuid(), os.getgid())
         self.environment = NativeEnvironment()
         self.environment.filters["ansible.builtin.default"] = do_default
+        # The two Ansible names the role's tasks use that Jinja has not.
+        self.environment.filters["difference"] = lambda a, b: [x for x in a if x not in b]
+        self.environment.tests["match"] = lambda value, pattern: (
+            re.match(pattern, value) is not None
+        )
         self.base = {**as_mapping(load("defaults/main.yml")), **as_mapping(load("vars/main.yml"))}
 
     def moved(self, value: object) -> object:
@@ -155,15 +163,46 @@ class Host(unittest.TestCase):
         document: dict[str, object] = json.loads(buffer.getvalue())
         return document
 
-    def replay(self, key: str) -> dict[str, object]:
-        """Apply a release that declares ``key``: sweep, write the key if one, record.
+    def holds(self, task: Mapping[str, object], context: Mapping[str, object]) -> bool:
+        """Return whether the task's ``when`` is true, as Ansible reads it against the context."""
+        if "when" not in task:
+            return True
+        text = task["when"]
+        condition = self.environment.compile_expression(
+            text if isinstance(text, str) else " and ".join(as_text(item) for item in as_list(text))
+        )
+        return bool(condition(dict(context)))
 
-        Returns the apply task's result.
+    def directory_command(self, context: Mapping[str, object]) -> list[str]:
+        """The argv of the role's key directory step, rendered, and held to the temporary host."""
+        for task in as_list(load("tasks/_retire.yml")):
+            body = as_mapping(task)
+            if "ansible.builtin.command" in body:
+                argv = [
+                    as_text(item)
+                    for item in as_list(
+                        self.render(as_mapping(body["ansible.builtin.command"])["argv"], context)
+                    )
+                ]
+                # Never a real path: every path the step names is under the temporary directory.
+                for item in argv[1:]:
+                    if item.startswith("/"):
+                        self.assertTrue(item.startswith(str(self.tmp)), item)
+                return argv
+        self.fail("the role has no command task for the key directory")
+
+    def replay(self, key: str) -> dict[str, object]:
+        """Apply a release that declares ``key``: sweep, the key directory, key write, record.
+
+        Each task of ``_retire.yml`` and ``_record.yml`` runs in file order: the module tasks
+        through the module, the ``set_fact``, ``find`` and ``command`` tasks as Ansible would,
+        with their ``when``. Returns the apply task's result.
 
         Raises:
             RoleFailedError: a module task failed.
         """
         context = self.context(key)
+        context["ansible_check_mode"] = False
         tasks = [
             as_mapping(task)
             for name in ("tasks/_retire.yml", "tasks/_record.yml")
@@ -171,24 +210,40 @@ class Host(unittest.TestCase):
         ]
         apply: dict[str, object] = {}
         for task in tasks:
-            if "owned_paths" not in task:
-                continue
-            arguments = as_mapping(self.moved(self.render(task["owned_paths"], context)))
-            if arguments["state"] == "record":
-                # The key task of _keys.yml sits between the sweep and the record.
-                if key:
-                    Path(as_text(context["host_look_key_file"])).write_text(
-                        f'restrict,command="sudo {context["host_look_program"]}" {key}\n',
-                        encoding="utf-8",
-                    )
-                Path(as_text(context["host_look_program"])).write_text(
-                    "program\n", encoding="utf-8"
+            if "ansible.builtin.set_fact" in task:
+                for name, value in as_mapping(task["ansible.builtin.set_fact"]).items():
+                    context[name] = self.render(value, context)
+            elif "ansible.builtin.find" in task and self.holds(task, context):
+                directory = Path(
+                    as_text(self.render(as_mapping(task["ansible.builtin.find"])["paths"], context))
                 )
-            answer = self.run_module(arguments)
-            if answer.get("failed"):
-                raise RoleFailedError(as_text(answer["msg"]))
-            if arguments["state"] == "apply":
-                apply = answer
+                found = sorted(directory.iterdir()) if directory.is_dir() else []
+                context[as_text(task["register"])] = {"files": [{"path": str(p)} for p in found]}
+            elif "ansible.builtin.command" in task and self.holds(task, context):
+                done = subprocess.run(  # noqa: S603
+                    self.directory_command(context), capture_output=True, check=False
+                )
+                context[as_text(task["register"])] = {"rc": done.returncode}
+            elif "owned_paths" in task:
+                arguments = as_mapping(self.moved(self.render(task["owned_paths"], context)))
+                if arguments["state"] == "record":
+                    # The key task of _keys.yml sits between the sweep and the record.
+                    if key:
+                        self.keys.mkdir(parents=True, exist_ok=True)
+                        Path(as_text(context["host_look_key_file"])).write_text(
+                            f'restrict,command="sudo {context["host_look_program"]}" {key}\n',
+                            encoding="utf-8",
+                        )
+                    Path(as_text(context["host_look_program"])).write_text(
+                        "program\n", encoding="utf-8"
+                    )
+                answer = self.run_module(arguments)
+                if answer.get("failed"):
+                    raise RoleFailedError(as_text(answer["msg"]))
+                if "register" in task:
+                    context[as_text(task["register"])] = answer
+                if arguments["state"] == "apply":
+                    apply = answer
         return apply
 
     def manifest_bytes(self) -> bytes:
@@ -300,6 +355,111 @@ class Declared(Host):
         )
         self.assertEqual(user["home"], "{{ host_look_home }}")
         self.assertEqual(context["host_look_home"], str(self.home / "ansible-look"))
+
+
+class KeyDirectory(Host):
+    """The account's .ssh goes when the sweep emptied it, and never when anything else is in it."""
+
+    def test_the_directory_the_sweep_emptied_is_removed(self) -> None:
+        self.replay(KEY)
+        self.replay("")
+        self.assertFalse(self.keys.exists())
+        self.assertTrue((self.sbin / "host-look").exists())
+
+    def test_a_directory_with_another_file_in_it_stays_with_its_file(self) -> None:
+        self.replay(KEY)
+        stranger = self.keys / "authorized_keys2"
+        stranger.write_text(f"{OTHER}\n", encoding="utf-8")
+        self.replay("")
+        self.assertFalse(self.key_file().exists())
+        self.assertEqual(stranger.read_text(encoding="utf-8"), f"{OTHER}\n")
+
+    def test_a_directory_that_holds_anything_is_never_removed_by_the_directory_step(self) -> None:
+        # The step's own condition has read the directory as empty when a file arrives; the
+        # command itself must still refuse, so it is run here with the file already in.
+        stranger = self.keys / "arrived-late"
+        stranger.write_text("not ours\n", encoding="utf-8")
+        done = subprocess.run(  # noqa: S603
+            self.directory_command(self.context("")), capture_output=True, check=False
+        )
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(stranger.read_text(encoding="utf-8"), "not ours\n")
+        self.assertTrue(self.keys.is_dir())
+
+    def test_an_empty_directory_is_removed_by_the_directory_step(self) -> None:
+        done = subprocess.run(  # noqa: S603
+            self.directory_command(self.context("")), capture_output=True, check=False
+        )
+        self.assertEqual(done.returncode, 0)
+        self.assertFalse(self.keys.exists())
+
+
+class Ownership(Host):
+    """The roots allow the one name each, so a listed path of another name is never removed."""
+
+    def test_the_roots_are_the_programs_directory_and_the_accounts_ssh_directory_by_one_name(
+        self,
+    ) -> None:
+        context = self.context(KEY)
+        self.assertEqual(
+            context["host_look_roots"],
+            [
+                {"path": str(self.sbin), "name_prefixes": ["host-look"]},
+                {"path": str(self.keys), "name_prefixes": ["authorized_keys"]},
+            ],
+        )
+
+    def test_a_name_the_role_does_not_give_its_file_is_refused_even_when_listed(self) -> None:
+        self.replay(KEY)
+        stranger = self.keys / "id_other"
+        stranger.write_text(f"{OTHER}\n", encoding="utf-8")
+        path = module.manifest_path(self.settings, "host_look")
+        document = as_mapping(json.loads(path.read_bytes()))
+        entries = as_list(document["entries"])
+        digest = hashlib.sha256(stranger.read_bytes()).hexdigest()
+        entries.append({"kind": "file", "path": str(stranger), "sha256": digest})
+        document["entries"] = sorted(entries, key=lambda entry: as_text(as_mapping(entry)["path"]))
+        path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+        answer = self.replay("")
+
+        self.assertEqual(answer["to_remove"], [str(self.key_file())])
+        self.assertEqual(stranger.read_text(encoding="utf-8"), f"{OTHER}\n")
+
+
+class Order(Host):
+    """The steps run in the order that makes a failed run retry and a removal safe."""
+
+    def test_the_sweep_follows_every_check_and_precedes_the_key_and_the_record_is_last(
+        self,
+    ) -> None:
+        imports = [
+            as_text(as_mapping(task)["ansible.builtin.import_tasks"])
+            for task in as_list(load("tasks/main.yml"))
+        ]
+        self.assertEqual(
+            imports,
+            [
+                "_program.yml",
+                "_account.yml",
+                "_sudoers.yml",
+                "_hostkey.yml",
+                "_retire.yml",
+                "_keys.yml",
+                "_record.yml",
+            ],
+        )
+
+    def test_the_sweep_plans_before_it_applies_and_the_record_is_the_last_module_step(self) -> None:
+        def states(name: str) -> list[str]:
+            return [
+                as_text(as_mapping(as_mapping(task)["owned_paths"])["state"])
+                for task in as_list(load(name))
+                if "owned_paths" in as_mapping(task)
+            ]
+
+        self.assertEqual(states("tasks/_retire.yml"), ["plan", "apply"])
+        self.assertEqual(states("tasks/_record.yml"), ["record"])
 
 
 if __name__ == "__main__":
