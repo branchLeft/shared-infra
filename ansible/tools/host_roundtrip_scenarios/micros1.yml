@@ -1,0 +1,17 @@
+---
+# micros1 is a host playbook with no delivered host behind it today (it is not an enrolled host).
+# A round trip of it describes the playbook applied in a container, not any machine.
+host: micros1
+skip_roles:
+  egress_nat: its reconciler sets a kernel switch with sysctl and /proc/sys is read-only in a container; the role's own test uses a stand-in
+capabilities:
+  NET_ADMIN: the firewall roles' own tests add it; rules load into the container's own network namespace only
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+excludes:
+  'file:/etc/hostname': Docker writes it per container; no micros1 role manages the host name
+  'file:/etc/hosts': Docker writes it per container; no micros1 role manages it
+  'file:/etc/resolv.conf': Docker writes it per container; no micros1 role manages the resolver
+names_only_trees:
+  /var/lib/branchleft/backup-worker-exporter: metric files the role's probe timer writes carry the time of their run; names, modes and owners are still compared
+docker_stand_in: the prepare play puts a client that does nothing at /usr/bin/docker and a placeholder docker.service; no daemon runs

@@ -1,0 +1,96 @@
+# The host as it is provisioned, before its playbook runs. Everything here is a stand-in or a
+# fixture, and the round trip lists it in its result. The base packages and accounts are what the
+# host's first boot leaves; the fixture inputs are invented placeholders with no meaning outside
+# this file (the mail server name is under the reserved .invalid domain, the key is a throwaway
+# public key whose private half was discarded). They stand in for the owner's private inputs,
+# which no round trip may hold. Both containers of a run get the same file.
+#
+# The host's earlier deliveries are applied here as real roles, in the order the host's history
+# applied them: the host baseline first (it installs Docker), then the deploy tooling, whose policy
+# unit needs that daemon. Both roles come from the older commit, as the stand-in play always does.
+- name: Provision the container as a host would be
+  hosts: all
+  gather_facts: false
+  vars:
+    prepare_fixture_inputs:
+      website_app1_smtp_host: smtp.fixture.invalid
+      website_app1_smtp_port: '587'
+      website_app1_smtp_user: fixture-smtp-user
+      website_app1_smtp_password: fixture-not-a-password
+      deploy_slot_keys_slots:
+        - stack: fixture-stack
+          public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPa14ufstQhrQzfP5miibya1MR9ZVH2kMBMpdN/H2Yph roundtrip-fixture
+          adopt_existing: false
+  tasks:
+    - name: Refresh the apt index, which the image ships empty
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install the packages every provisioned host already has
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - sudo
+          - acl
+          - iptables
+          - iproute2
+        state: present
+
+    - name: Make the CI deploy account, as the host's first boot does
+      ansible.builtin.user:
+        name: deploy
+        shell: /usr/sbin/nologin
+        create_home: true
+
+    - name: Put the deploy sudoers drop-in in place, as the host's first boot does
+      ansible.builtin.copy:
+        content: "deploy ALL=(root) NOPASSWD: /usr/local/sbin/branchleft-deploy\n"
+        dest: /etc/sudoers.d/50-branchleft-deploy
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Make the deploy account's key directory, as the app host's first boot does
+      ansible.builtin.file:
+        path: /home/deploy/.ssh
+        state: directory
+        owner: deploy
+        group: deploy
+        mode: '0700'
+
+    - name: Make the directory of the inputs file, root's
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Place the fixture inputs file, root-only
+      ansible.builtin.copy:
+        content: '{{ prepare_fixture_inputs | to_json }}'
+        dest: /etc/branchleft/host-inputs.json
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Apply the host baseline, as the host's earlier delivery did
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline
+
+    - name: Apply the deploy tooling, as the host's earlier delivery did
+      ansible.builtin.include_role:
+        name: branchleft.deploy_tooling
+      vars:
+        deploy_tooling_host_class: app
+        deploy_tooling_policy_variant: standard
+
+    # The website's counter volume is made by the first deploy of the stack, which the deploy
+    # program does from CI and no role does. The role reads the volume and gives it to the app's user.
+    - name: Make the volume the first deploy of the website makes
+      ansible.builtin.command:
+        argv: [docker, volume, create, website_contact-metrics]
+      register: prepare_volume
+      changed_when: prepare_volume.rc == 0

@@ -1,0 +1,17 @@
+---
+argument_specs:
+  main:
+    short_description: Deliver one fixture release and sweep what the present release no longer delivers
+    description: >-
+      Delivers release A (one file and one service unit) or release B (A plus a
+      file, a directory with a file in it, a service unit and a timer) with the
+      shared owned_paths module planning, applying and recording the sweep, so
+      that release A applied after release B leaves what a fresh release A
+      leaves.
+    author: AUTHOR_NAME
+    options:
+      owned_paths_release:
+        type: str
+        description: The release to deliver. B adds paths to A, which an application of A then removes.
+        choices: [A, B]
+        default: A

@@ -94,7 +94,15 @@ SQL: the program holds the manifest, and with none absent it reads and writes no
   `provision/documents-reader-new-password`: root, group 1000, 0640, not the names a full provision reads, and removed on every
   way out). The program creates the login with that password. A login that exists is not touched: its password is not
   read, set, rotated or replaced, no file is made for it, nothing of it is mounted, and a credential file that
-  exists is left as it is. A credential file that names the login and is well formed while the login is still absent
+  exists is left as it is, with one exception: a login whose entry in `control_plane_db_new_logins` says
+  `reissue_without_file` (the prospect login and the documents reader), that exists and has no credential file.
+  An older image made it with a password no one holds, so the module gives it a new random password (sent as a
+  SCRAM-SHA-256 verifier, in no argument, log or output), then writes the credential file with the same owner,
+  group, mode and format as a new login's. Nothing is staged, as the program does not set the password of a login
+  that exists. The server is changed first and the file after it, so a failure between the two is found and repaired
+  by the next run. The provisioner login is not reissued: a full `provision` creates it with the password the owner
+  placed and saved, and writes no URL file for it, so an existing provisioner login with no file is one the owner
+  holds. A credential file that names the login and is well formed while the login is still absent
   (a run that stopped before the program created it) keeps its password, so a retry never makes a second one.
   Nothing deployed connects as the provisioner or the prospect login today (the lifecycle worker that would use the
   provisioner login is not built; the access rules admit the prospect login to nothing); the credential is kept so

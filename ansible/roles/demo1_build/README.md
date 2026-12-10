@@ -114,7 +114,8 @@ What the role does, in the order of `tasks/main.yml`:
    see the next section.
 7. **Declares the directories** (`_dirs.yml`): the router's socket tree, the
    broker's state directory, the drain-flag directory and, once, the fourteen
-   flags a build starts drained. It first refuses, in a plan as well as an apply
+   flags a build starts drained (also into the empty directory the broker made, on a
+   host proven never to have built a colour; see "Drain flags"). It first refuses, in a plan as well as an apply
    and before it creates anything, any of those paths that is a link or is not a
    directory: the broker owns a parent of two of them and the router a parent of
    the others, so either could point one at a directory root relies on, and a file
@@ -165,6 +166,10 @@ What the role does, in the order of `tasks/main.yml`:
 10. **Reads back what root will run** (`_integrity.yml`): each installed program is
     the pinned file, `root:root`, mode `0755`, not a link, and every directory
     above it is root-owned and not writable by anyone else.
+11. **Removes the release directories of other pins** (`_release_prune.yml`), last: every
+    real directory under `releases/` whose name is a commit id and that is neither the
+    pinned release nor the one `current` points at. It follows every refusal of the role,
+    so a run that stops earlier removes nothing. See "Old releases".
 
 Between steps 6 and 7 it also **makes the broker tunnel account**
 (`_broker_tunnel.yml`), once ops1's public key is delivered; see "The broker tunnel".
@@ -218,7 +223,7 @@ and by the live run.
 
 | Runbook step                                               | Becomes                                                                                                                                                                  | Where                                 |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| A-1 stage the scripts in a root-only directory             | RUN as a pinned release, kept (not removed)                                                                                                                              | `_release.yml`                        |
+| A-1 stage the scripts in a root-only directory             | RUN as a pinned release; those of other pins are removed                                                                                                                 | `_release.yml`                        |
 | A-2 install sudo and xz-utils                              | NOT ROLE: the role requires `visudo` and refuses without it; xz belongs to the Node step                                                                                 | `_sudoers_check.yml`                  |
 | A-3 claim the uids                                         | RUN the pinned `demo_uid_claims.py`, only when a claim is missing                                                                                                        | `_accounts.yml`                       |
 | A-4 the two accounts                                       | `demo-router` created here (create or assert, never `usermod`); `broker` is `broker_deploy`'s and asserted                                                               | `_accounts.yml`, `_preconditions.yml` |
@@ -641,8 +646,8 @@ upstream's text, and root runs them.
   directory per slot and one per colour (uid and gid 30008, `0700`).
 - `/var/lib/branchleft-broker` (`broker:broker` `0750`) and its `drain-flags`
   directory (`broker:broker` `0755`). Once, on the run that creates the flag
-  directory and only where there is no marker, fourteen empty flags (`root`
-  `0644`), one per slot and colour.
+  directory or finds the broker's empty one on a host proven fresh, and only where
+  there is no marker, fourteen empty flags (`root` `0644`), one per slot and colour.
 - `/etc/branchleft/demo1-drain-flags-preseeded` (`root:root` `0644`, empty): the
   marker that says the flags were preseeded.
 - `/var/lib/branchleft/demo-drain-flags-staging` (`root:root` `0700`): where the flags
@@ -679,10 +684,11 @@ written after the flags. The broker owns the flag directory and can delete anyth
 in it, but cannot write `/etc/branchleft`, which the preconditions require to be
 root's and closed to group and others. So the marker outlives the flags: a host
 where every colour has gone live holds no flag at all, and a later run does not
-seed them again. The flags are written only by the run that creates the flag
-directory, and only where there is no marker. A directory that was already there is
-never seeded, whatever it holds: one that holds a flag but has no marker (a host
-built before the marker existed) gets the marker and no flags.
+seed them again. The flags are written only where there is no marker, and only by the
+run that creates the flag directory or finds the broker's empty one on a host proven
+fresh (below). A directory that was already there is otherwise never seeded, whatever it
+holds: one that holds a flag but has no marker (a host built before the marker existed)
+gets the marker and no flags.
 
 The order of the run that makes the directory, and why. The broker owns
 `/var/lib/branchleft-broker`, so it can rename a directory in it and put a link of
@@ -728,16 +734,86 @@ again (a flag already in it is kept). A run that dies after step 4 and before st
 leaves a flag directory that is root's, which the next run hands to the broker.
 
 A directory that exists, is empty and has no marker is refused, in a plan as well as
-an apply and before anything is created. It cannot be told apart from two hosts that
-need opposite things: one built by the pinned programs with every colour already live
-(seeding it would drain every colour that is serving traffic), and one where an
-earlier run died after creating the directory and before writing the first flag
-(leaving it empty would start every colour live). The refusal names both remedies.
-To keep the colours as they are, place the marker as root, empty, `root:root`
-`0644`. To start every colour drained, remove the empty directory and run the role
-again, which creates and seeds it. A run that dies while writing the flags leaves
+an apply and before anything is created, unless the host is proven fresh. Without that
+proof it cannot be told apart from two hosts that need opposite things: one built by the
+pinned programs with every colour already live (seeding it would drain every colour that
+is serving traffic), and one where an earlier run died after creating the directory and
+before writing the first flag (leaving it empty would start every colour live). The
+refusal names both remedies. To keep the colours as they are, place the marker as root,
+empty, `root:root` `0644`. To start every colour drained, remove the empty directory and
+run the role again, which creates and seeds it.
+
+**A fresh host is the third state, and the only one seeded in place.** The playbook runs
+`broker_deploy` before this role, and the broker's own start makes the empty flag
+directory (and its state, lease and image directories), so every first apply of the
+playbook meets an empty, unmarked directory that no earlier build left. `_flag_fresh.yml`
+reads the host, without following a link and in a plan too, and the directory is seeded
+only when all of these hold; any one failing, or unreadable, keeps the refusal above with
+the same message:
+
+1. The broker's environment file names, once each, the state and lease directories
+   the next reads use (`demo1_build_broker_slot_state_dir`, `demo1_build_broker_lease_dir`).
+2. Both directories are plain directories with nothing in them, hidden files included.
+   The broker writes a slot's state file before a colour can start and does not remove it,
+   so a slot that was ever used leaves one: that file is the sign that holds. A lease file is
+   written when a colour goes live, but the broker removes it when the colour is released, so
+   an empty lease directory proves nothing by itself; a lease file present is still a sign.
+   A missing directory, or a link, is unread and so unproven.
+3. No colour instance unit is anything but `inactive`: a colour started by the pinned
+   programs or by hand leaves no broker state but its unit is active, activating or failed.
+4. Nothing this role (or the programs that built a host before it) writes after this
+   step exists: the router's socket tree, a slot directory, the sidecar's pin file, the
+   candidate directory, any `branchleft-compose@*` or `branchleft-health-router@*` entry
+   under `/etc/systemd/system` (drop-ins, the shared template, the router unit, the links
+   that enable them; a drop-in on the router template unit is not one, because a container
+   test places it before the build), or a release directory of any other pin than this run's. The role
+   writes each of these after the flag step, so on the run that first builds a host none
+   exists, and a host where one does has been built.
+
+What is refused as a proof, and why. The broker's own status answer: it is a service and
+not the state the broker keeps, and a stopped broker would read as fresh. The age of the
+directory or of the broker's start: a clock says nothing about what ran. The order of the
+playbook (`broker_deploy` ran first, so the directory is the broker's): the same order
+holds on a host the pinned programs built where the broker was added later, and there a
+colour may be live. The empty directory alone: that is the case refused above. Containers
+on a Docker daemon: a colour runs through its unit, read in 3. A release directory of the
+same pin: the role stages its own release before it reads the flag directory, so it is
+not a sign. The proof reads nothing on a host that has the marker or holds a flag, so a
+host that is already built is read no further than before. A run that dies while writing the flags leaves
 some of them and no marker: the next run writes the marker without seeding, so the
 flags that are missing are put in place by the owner.
+
+### Old releases
+
+Each pin is staged in its own directory, so a bump leaves the older release and a return
+to an older commit leaves the newer one. `_release_prune.yml` removes them, and it is the
+role's last step, after the read-back of what root will run. That order matters: every
+refusal of the role (the inputs, the holder scan, the drain-flag proof, the read-back) stops
+a run before anything is removed, so a failed apply keeps the older release that a return
+would find; and the drain-flag proof reads a release directory of another pin as a sign of an
+earlier build, which a prune run before it would delete, leaving the host to read as fresh.
+`test_release_prune.py` fails if the include moves ahead of those steps, and runs the role's
+own drain-flag proof and the prune in the order `main.yml` gives, over a host whose only sign is
+another pin's release: it must refuse, and the directory must still be there. What reads a release is the `current` link and the role's own renderers
+and grant comparison, which run from the pinned release; no unit, timer or sudoers rule
+names a release directory (the colour units, routers and wrapper run the installed copies
+under `/usr/local`), and nothing in the role's state (the uid register, the flag marker,
+the slot directories) records one. So the two to keep are the pinned release and the one
+`current` points at, read after it was moved. A return or a rollback lays its own release
+again, so none is needed in advance.
+
+What it cannot reach: the releases directory is read without following a link and refused
+when it is one; only real directories (read with `lstat`) named for a full commit id are
+candidates, so a link, a file or another name is left; each is removed by its own path,
+and `rm` removes a tree without following a link inside it. The list is made in one
+expression and removed by one command, not looped, because the plan-size check
+(`ansible/checks/test_plan_output_size.py`) refuses a loop over a list the host makes. A plan
+removes nothing and names what it would (commit ids, in the same single expression, so the
+plan does not grow with a loop). The plan is exact: an apply moves `current` to the pinned
+release before this step, so on a pin bump the release `current` points at today is removed
+too, and the plan marks it "(current today)". The file also guards itself, run alone or
+reordered: an empty pin, one that is not a full commit id, or (in an apply) a pinned release
+that is not a real directory removes nothing and fails.
 
 ### The uid register
 
@@ -772,7 +848,7 @@ the task. In order:
 | Drain-flag staging, pre-seed, move and marker            | Never run.                                                                                                                                                                                                       |
 | Link check on the declared directories                   | Run: reads and refuses, so a plan on a host with a link in place stops there.                                                                                                                                    |
 | Same-filesystem check of the staged move                 | Run where the move would run (no flag directory, no marker): reads and refuses, so a plan on a host whose state root and broker directory are split stops.                                                       |
-| Refusal of an empty flag directory with no marker        | Run: reads and refuses, so a plan on such a host stops there with both remedies named.                                                                                                                           |
+| Refusal of an empty flag directory with no marker        | Run, with the freshness reads (`_flag_fresh.yml`, which only read): refuses unless the host is proven fresh, so a plan on such a host stops there with both remedies named.                                      |
 | Integrity read-back                                      | Not run: it reads the result of a real run.                                                                                                                                                                      |
 
 The `plan` scenario's `converge.yml` runs the role in check mode and compares a list of
@@ -792,10 +868,10 @@ describes (Docker running locally, Python 3.12 or later):
 .venv/bin/python ansible/harness/run_harness.py ansible/roles/demo1_build
 ```
 
-There are three scenarios, and CI runs each as its own job (a shard, below). Each
-leaves out the harness steps that another scenario runs, listed in its
-`skip-steps.txt` (`ansible/README.md`, "Sharing steps between scenarios"), and the
-three together run every step:
+There are five scenarios (`broker_tunnel` is described under "The broker tunnel"), and CI
+runs each as its own job (a shard, below). Each leaves out the harness steps that another
+scenario runs, listed in its `skip-steps.txt` (`ansible/README.md`, "Sharing steps between
+scenarios"), and the scenarios together run every step:
 
 - `molecule/default` applies the role and checks the result: `converge`,
   `idempotence` and `verify`. It holds every control that needs the role applied:
@@ -810,8 +886,17 @@ three together run every step:
   one case at a time, and the directory step alone against links, files and flag
   directories. It leaves out the three plan steps: every play in it is skipped in
   check mode, so they would prove nothing there.
+- `molecule/fresh_host` is the first build of a host, as the playbook does it: it applies the
+  real `broker_deploy` role (which starts the broker, and the broker makes the empty
+  drain-flag directory), then this role, and requires the fourteen flags seeded, the marker
+  written and the broker still running. Before the role runs it also plants, one case each, a
+  slot state file, a lease record, an active colour instance, a slot directory, a colour drop-in
+  directory and a release of another pin, and requires the role to refuse the empty directory
+  with its own message and create nothing. No other scenario runs `broker_deploy`: they
+  stand in for what it leaves, which is how the refusal of the broker's own directory was
+  never met. It leaves out the three plan steps, which `plan` runs.
 
-Both other scenarios' `molecule.yml` is a link to the default scenario's, so the
+The other scenarios' `molecule.yml` is a link to the default scenario's, so the
 platform pin and settings have one home, and their `prepare.yml` imports the default
 one's, so the grant is still rendered by `broker_deploy`'s own template.
 
@@ -983,6 +1068,11 @@ prepared grant back in every outcome. Each expects the refusal named in its case
   the directory is made the broker's first, as a running broker leaves it, and its
   owner, mode and change time are the same after the role's step: a task that set it
   to root's and back to write into it would leave the owner and change the time;
+- the same empty directory with the broker's slot state, lease, environment file, a
+  colour unit or any trace of an earlier build, refused as the unmarked case is, run by the
+  role's own tasks in `tests/unit/test_flag_fresh.py` (one case per sign), and, with the
+  broker started by the real `broker_deploy`, in the `fresh_host` scenario, which also seeds
+  the fresh host, and refuses an active colour unit, with the real role;
 - in the accepted control of the directory step, the order of the run that makes the
   flag directory: the broker's state directory gained the flag directory after the
   newest flag was written (a directory's modification time is when an entry was made
@@ -1089,64 +1179,68 @@ assertion fires in its place or a later one is the only one left:
 4. the slots in the generator's grant are the slots of the role;
 5. every rule runs the wrapper path the role installs at.
 
-| Mechanism removed or changed                                                                              | Scenario, step                          | Owning assertion and message                                                                                                  |
-| --------------------------------------------------------------------------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| A task that writes a different valid sudoers file                                                         | default, `converge`                     | "The role wrote the sudoers grant."                                                                                           |
-| The header split of the body reverted to a filter on any `#` line                                         | refusals, `converge`                    | 3: "is not what render_slot_sudoers.py renders" for the `#1000` and `#includedir` cases, in both positions                    |
-| The body equality weakened to a prefix match on each rule                                                 | refusals, `converge`                    | 3: the same message, for the `, ALL` and `, /bin/sh` cases                                                                    |
-| The comparison made one-directional (extra lines only)                                                    | refusals, `converge`                    | 3: the same message, for the case with a rule removed                                                                         |
-| Both sides sorted before the comparison                                                                   | refusals, `converge`                    | 3: the same message, for the swapped-rules case                                                                               |
-| The slot-table assertion removed                                                                          | refusals, `converge`                    | 4: "are not the slots in demo1_build_slot_names", for the eighth-slot case                                                    |
-| The wrapper tie (assertion 5) removed                                                                     | refusals, `converge`                    | 5: "does not run /usr/bin/passwd in every rule"; and in default, the probe-path play                                          |
-| The wrapper tie weakened to a prefix match (`[^ ]` at its end)                                            | refusals, `converge`                    | 5: "does not run /usr/local/sbin/branchleft-slot in every rule", for the `, /bin/sh` case with no release staged              |
-| A backslash comment counted as header                                                                     | refusals, `converge`                    | 3: "is not what render_slot_sudoers.py renders", for the comment ending in a backslash                                        |
-| The link check removed and `follow: false` set to true                                                    | refusals, `converge`                    | "is a link or is not a directory"; the case gets "The role accepted a link or a file in place of a directory it declares."    |
-| The link check removed, `follow: false` kept                                                              | refusals, `converge`                    | the module refuses with its own message, "already exists as a link", which is not the case's phrase, so the case is red       |
-| The not-a-directory half removed (the link test alone)                                                    | refusals, `converge`                    | "is a link or is not a directory", for the regular-file case: without it the flag-directory refusal answers in its place      |
-| The refusal of an empty flag directory with no marker removed                                             | refusals, `converge`                    | "The role accepted a flag directory that is empty and has no marker."                                                         |
-| One of the two seeding tests removed (the other still holds)                                              | none                                    | not detected: the directory test and the marker test each hold alone (a named limit below)                                    |
-| The flags written in the broker's tree (staging removed, the directory made at its name and filled there) | refusals, `converge`                    | "gained the drain-flag directory before the newest flag was in it", in the accepted control of `refused_link.yml`             |
-| The move replaced by a copy (the staging directory left behind)                                           | refusals, `converge`                    | "The drain-flag staging directory is still there. The directory was copied and not moved into place."                         |
-| The same-filesystem assertion made vacuous (`- true`)                                                     | refusals, `converge`                    | "The role accepted a staging directory and a flag directory on different filesystems." (the copy fallback of `mv` ran)        |
-| The broker directory's parent no longer read where the directory does not exist yet                       | refusals, `converge`                    | the same message, for the staging directory on a tmpfs                                                                        |
-| A task that sets an existing flag directory to root's before it is handed back                            | refusals, `converge`                    | "The role changed a flag directory that was already the broker's", in the two accepted cases of `refused_unmarked.yml`        |
-| `_programs.yml` run before `_sudoers_check.yml`                                                           | default, `converge`                     | "The role wrote /usr/local/sbin/branchleft-slot-refused-probe and then refused it." (the probe path exists after the run)     |
-| The NOT verified notice removed, or printed on a configured host                                          | plan, `check-fresh`, `check-configured` | "A plan on a host with no staged release did not say the sudoers grant was NOT verified"                                      |
-| The dot-segment condition of `_inputs.yml` removed                                                        | default, `converge`                     | the dotted-path play: "for a reason other than The wrapper path must be an absolute path"                                     |
-| The checksum comparison of `_vendored.yml` removed                                                        | refusals, `converge`                    | "The role accepted a program whose pinned checksum was wrong", for the case with one digit of a pin changed                   |
-| The sidecar digest check of `_inputs.yml` removed, or its pattern loosened (a capital, a line break)      | refusals, `converge`                    | "The role accepted a sidecar digest that is not a bare sha256 digest.", for the capitals and the trailing-line-break cases    |
-| `_sidecar_pin.yml` removed from `main.yml`, or the file written with another owner, mode or line          | default, `verify`                       | "The sidecar's pin file is missing, is not a root:root mode 0644 regular file, or does not hold exactly the one line"         |
-| The image name given a registry host, the path or the variable renamed                                    | CI, `test_sidecar_pin.py`               | the name, path, variable or wrapper-reader test of the sidecar pin file                                                       |
-| A task file named with a plan-scan word (a failure prints it in `Origin:`)                                | CI, `test_plan_output_scan.py`          | "a failure in these files prints a line the plan scan withholds the plan for"                                                 |
-| `_vendored.yml` moved after another step of `main.yml`                                                    | CI, `test_demo1_no_github_fetch.py`     | "main.yml includes ... first, not _inputs.yml then _vendored.yml"                                                             |
-| `etc_hosts` removed from `molecule.yml`                                                                   | default and refusals, `verify`          | "resolves to an address outside the container, so the block on it is not in force"                                            |
-| The old `get_url` task put back                                                                           | CI, `test_demo1_no_github_fetch.py`     | the file and line of the `get_url` and of the `raw.githubusercontent.com` URL                                                 |
-| The socket directory mode changed                                                                         | default, `verify`                       | "The router's socket tree is not root's 0755 at the top and the router's 0700 below."                                         |
-| The drain-flag directory's owner changed to root                                                          | default, `verify`                       | "The broker's state directory is not broker:broker 0750, or the drain-flag directory is not broker:broker 0755."              |
-| A Caddyfile written anywhere but the staged candidate                                                     | default, `verify`                       | "A Caddyfile other than the staged candidate exists"                                                                          |
-| The real wrapper's `reset` run by a task                                                                  | default, `verify`                       | the same assertion (the real wrapper leaves its lock directory)                                                               |
-| The register directory made `0755` on the host                                                            | default, `converge`                     | "is not a directory owned by root with mode 0700."                                                                            |
-| The wrapper installed group-writable                                                                      | default, `converge`                     | the integrity assertion on the installed programs                                                                             |
-| The claim program run in check mode                                                                       | plan, `check-*`                         | "The check run changed"                                                                                                       |
-| A file added to the broker's slots directory                                                              | default, `converge`                     | "The role changed the broker's slots directory"                                                                               |
-| The site input link check removed (`_site_candidates.yml`)                                                | refusals, `converge`                    | "is a link or not a regular file", for the link case; the mode check then refuses the link instead                            |
-| The site input owner check removed                                                                        | refusals, `converge`                    | "is not root:root", for the case of an input owned by broker                                                                  |
-| The site input mode check removed                                                                         | refusals, `converge`                    | "must be 0600 or narrower", for the case of an input of mode 0644                                                             |
-| The renderer's output not hidden (`no_log: false` on the render task)                                     | refusals, `verify`                      | "The scenario's log does not hold the scan control, or it holds the canary", for the leak case                                |
-| The staged Caddyfile written with mode 0644                                                               | default, `verify`                       | "The staged Caddyfile is not a regular file of root:root mode 0600."                                                          |
-| The NOT rendered notice made silent                                                                       | default, `converge`                     | "The site candidates are not the five slots with no edge input, a slot with no input was not named as NOT rendered"           |
-| The token link check removed (`_dns_file.yml`)                                                            | refusals, `converge`                    | "is a link.", for `refused_token_link`; the next check then refuses it with another message                                   |
-| The token regular-file check removed                                                                      | refusals, `converge`                    | "is not a regular file.", for `refused_token_directory`; the mode check then refuses it instead                               |
-| The token owner check removed                                                                             | refusals, `converge`                    | "is not owned by root with group root or 65532.", for `refused_token_not_root` and `refused_token_other_group`                |
-| The token file converge given mode 0600 (`demo1_build_dns_token_mode`), or no group, or another group     | default, `verify`                       | "The DNS token file is not a non-empty regular file of uid 0, gid 65532 and mode 0640."                                       |
-| The token mode check removed                                                                              | refusals, `converge`                    | "is mode 0644.", for `refused_token_mode_0644`                                                                                |
-| The token empty check removed                                                                             | refusals, `converge`                    | "is empty.", for `refused_token_empty`                                                                                        |
-| The judge made to accept every config (`files/judge_caddy_config.py`, `judge` returns `None`)             | refusals, `converge`; `tests/unit`      | "The role accepted a candidate it must refuse.", for every `refused_*` case of the candidate; the unit test names each bypass |
-| The notice of a skipped candidate changed or removed                                                      | default, `converge`                     | "The step did not say that the production candidate was not staged for the reason this case sets"                             |
-| The token stat given `get_mime` or `get_checksum`                                                         | default, `converge`                     | "The role's stat of the DNS token file read it"                                                                               |
-| The token value let into the log or a staged file                                                         | default, `verify`                       | "the stand-in token value is in the log or in a staged candidate (ANS-16)"                                                    |
-| The colour instance check (`_units_loaded.yml`) assert removed                                            | refusals, `converge`                    | "The colour unit check accepted instances that load from no template."                                                        |
-| Both seeding tests removed (the pre-seed guard)                                                           | default, `converge`                     | "The role put a cleared drain flag back."                                                                                     |
+| Mechanism removed or changed                                                                                                                                     | Scenario, step                                              | Owning assertion and message                                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| A task that writes a different valid sudoers file                                                                                                                | default, `converge`                                         | "The role wrote the sudoers grant."                                                                                           |
+| The header split of the body reverted to a filter on any `#` line                                                                                                | refusals, `converge`                                        | 3: "is not what render_slot_sudoers.py renders" for the `#1000` and `#includedir` cases, in both positions                    |
+| The body equality weakened to a prefix match on each rule                                                                                                        | refusals, `converge`                                        | 3: the same message, for the `, ALL` and `, /bin/sh` cases                                                                    |
+| The comparison made one-directional (extra lines only)                                                                                                           | refusals, `converge`                                        | 3: the same message, for the case with a rule removed                                                                         |
+| Both sides sorted before the comparison                                                                                                                          | refusals, `converge`                                        | 3: the same message, for the swapped-rules case                                                                               |
+| The slot-table assertion removed                                                                                                                                 | refusals, `converge`                                        | 4: "are not the slots in demo1_build_slot_names", for the eighth-slot case                                                    |
+| The wrapper tie (assertion 5) removed                                                                                                                            | refusals, `converge`                                        | 5: "does not run /usr/bin/passwd in every rule"; and in default, the probe-path play                                          |
+| The wrapper tie weakened to a prefix match (`[^ ]` at its end)                                                                                                   | refusals, `converge`                                        | 5: "does not run /usr/local/sbin/branchleft-slot in every rule", for the `, /bin/sh` case with no release staged              |
+| A backslash comment counted as header                                                                                                                            | refusals, `converge`                                        | 3: "is not what render_slot_sudoers.py renders", for the comment ending in a backslash                                        |
+| The link check removed and `follow: false` set to true                                                                                                           | refusals, `converge`                                        | "is a link or is not a directory"; the case gets "The role accepted a link or a file in place of a directory it declares."    |
+| The link check removed, `follow: false` kept                                                                                                                     | refusals, `converge`                                        | the module refuses with its own message, "already exists as a link", which is not the case's phrase, so the case is red       |
+| The not-a-directory half removed (the link test alone)                                                                                                           | refusals, `converge`                                        | "is a link or is not a directory", for the regular-file case: without it the flag-directory refusal answers in its place      |
+| The prune keeping the pinned release, the one `current` points at, or a non-commit name, a link or a file removed, or following a link as the releases directory | role unit tests (`test_release_prune.py`)                   | each case shows the damage: the release is gone, the link is gone, the directory outside the releases is emptied              |
+| The prune not included by the role                                                                                                                               | role unit tests (`test_release_prune.py`), default `verify` | "the role left the release of an older pin"                                                                                   |
+| The refusal of an empty flag directory with no marker removed                                                                                                    | refusals, `converge`                                        | "The role accepted a flag directory that is empty and has no marker."                                                         |
+| The proof of a fresh host always true, or any one of its six reads removed                                                                                       | role unit tests (`test_flag_fresh.py`)                      | the sign's case is seeded: "the case is not tested by its check"; `fresh_host` is red for the active colour unit              |
+| The proof of a fresh host never true                                                                                                                             | `fresh_host`, `converge`                                    | the broker-made empty directory is not seeded: "The fresh host's drain flags were not seeded."                                |
+| One of the two seeding tests removed (the other still holds)                                                                                                     | none                                                        | not detected: the directory test and the marker test each hold alone (a named limit below)                                    |
+| The flags written in the broker's tree (staging removed, the directory made at its name and filled there)                                                        | refusals, `converge`                                        | "gained the drain-flag directory before the newest flag was in it", in the accepted control of `refused_link.yml`             |
+| The move replaced by a copy (the staging directory left behind)                                                                                                  | refusals, `converge`                                        | "The drain-flag staging directory is still there. The directory was copied and not moved into place."                         |
+| The same-filesystem assertion made vacuous (`- true`)                                                                                                            | refusals, `converge`                                        | "The role accepted a staging directory and a flag directory on different filesystems." (the copy fallback of `mv` ran)        |
+| The broker directory's parent no longer read where the directory does not exist yet                                                                              | refusals, `converge`                                        | the same message, for the staging directory on a tmpfs                                                                        |
+| A task that sets an existing flag directory to root's before it is handed back                                                                                   | refusals, `converge`                                        | "The role changed a flag directory that was already the broker's", in the two accepted cases of `refused_unmarked.yml`        |
+| `_programs.yml` run before `_sudoers_check.yml`                                                                                                                  | default, `converge`                                         | "The role wrote /usr/local/sbin/branchleft-slot-refused-probe and then refused it." (the probe path exists after the run)     |
+| The NOT verified notice removed, or printed on a configured host                                                                                                 | plan, `check-fresh`, `check-configured`                     | "A plan on a host with no staged release did not say the sudoers grant was NOT verified"                                      |
+| The dot-segment condition of `_inputs.yml` removed                                                                                                               | default, `converge`                                         | the dotted-path play: "for a reason other than The wrapper path must be an absolute path"                                     |
+| The checksum comparison of `_vendored.yml` removed                                                                                                               | refusals, `converge`                                        | "The role accepted a program whose pinned checksum was wrong", for the case with one digit of a pin changed                   |
+| The sidecar digest check of `_inputs.yml` removed, or its pattern loosened (a capital, a line break)                                                             | refusals, `converge`                                        | "The role accepted a sidecar digest that is not a bare sha256 digest.", for the capitals and the trailing-line-break cases    |
+| `_sidecar_pin.yml` removed from `main.yml`, or the file written with another owner, mode or line                                                                 | default, `verify`                                           | "The sidecar's pin file is missing, is not a root:root mode 0644 regular file, or does not hold exactly the one line"         |
+| The image name given a registry host, the path or the variable renamed                                                                                           | CI, `test_sidecar_pin.py`                                   | the name, path, variable or wrapper-reader test of the sidecar pin file                                                       |
+| A task file named with a plan-scan word (a failure prints it in `Origin:`)                                                                                       | CI, `test_plan_output_scan.py`                              | "a failure in these files prints a line the plan scan withholds the plan for"                                                 |
+| `_vendored.yml` moved after another step of `main.yml`                                                                                                           | CI, `test_demo1_no_github_fetch.py`                         | "main.yml includes ... first, not _inputs.yml then _vendored.yml"                                                             |
+| `etc_hosts` removed from `molecule.yml`                                                                                                                          | default and refusals, `verify`                              | "resolves to an address outside the container, so the block on it is not in force"                                            |
+| The old `get_url` task put back                                                                                                                                  | CI, `test_demo1_no_github_fetch.py`                         | the file and line of the `get_url` and of the `raw.githubusercontent.com` URL                                                 |
+| The socket directory mode changed                                                                                                                                | default, `verify`                                           | "The router's socket tree is not root's 0755 at the top and the router's 0700 below."                                         |
+| The drain-flag directory's owner changed to root                                                                                                                 | default, `verify`                                           | "The broker's state directory is not broker:broker 0750, or the drain-flag directory is not broker:broker 0755."              |
+| A Caddyfile written anywhere but the staged candidate                                                                                                            | default, `verify`                                           | "A Caddyfile other than the staged candidate exists"                                                                          |
+| The real wrapper's `reset` run by a task                                                                                                                         | default, `verify`                                           | the same assertion (the real wrapper leaves its lock directory)                                                               |
+| The register directory made `0755` on the host                                                                                                                   | default, `converge`                                         | "is not a directory owned by root with mode 0700."                                                                            |
+| The wrapper installed group-writable                                                                                                                             | default, `converge`                                         | the integrity assertion on the installed programs                                                                             |
+| The claim program run in check mode                                                                                                                              | plan, `check-*`                                             | "The check run changed"                                                                                                       |
+| A file added to the broker's slots directory                                                                                                                     | default, `converge`                                         | "The role changed the broker's slots directory"                                                                               |
+| The site input link check removed (`_site_candidates.yml`)                                                                                                       | refusals, `converge`                                        | "is a link or not a regular file", for the link case; the mode check then refuses the link instead                            |
+| The site input owner check removed                                                                                                                               | refusals, `converge`                                        | "is not root:root", for the case of an input owned by broker                                                                  |
+| The site input mode check removed                                                                                                                                | refusals, `converge`                                        | "must be 0600 or narrower", for the case of an input of mode 0644                                                             |
+| The renderer's output not hidden (`no_log: false` on the render task)                                                                                            | refusals, `verify`                                          | "The scenario's log does not hold the scan control, or it holds the canary", for the leak case                                |
+| The staged Caddyfile written with mode 0644                                                                                                                      | default, `verify`                                           | "The staged Caddyfile is not a regular file of root:root mode 0600."                                                          |
+| The NOT rendered notice made silent                                                                                                                              | default, `converge`                                         | "The site candidates are not the five slots with no edge input, a slot with no input was not named as NOT rendered"           |
+| The token link check removed (`_dns_file.yml`)                                                                                                                   | refusals, `converge`                                        | "is a link.", for `refused_token_link`; the next check then refuses it with another message                                   |
+| The token regular-file check removed                                                                                                                             | refusals, `converge`                                        | "is not a regular file.", for `refused_token_directory`; the mode check then refuses it instead                               |
+| The token owner check removed                                                                                                                                    | refusals, `converge`                                        | "is not owned by root with group root or 65532.", for `refused_token_not_root` and `refused_token_other_group`                |
+| The token file converge given mode 0600 (`demo1_build_dns_token_mode`), or no group, or another group                                                            | default, `verify`                                           | "The DNS token file is not a non-empty regular file of uid 0, gid 65532 and mode 0640."                                       |
+| The token mode check removed                                                                                                                                     | refusals, `converge`                                        | "is mode 0644.", for `refused_token_mode_0644`                                                                                |
+| The token empty check removed                                                                                                                                    | refusals, `converge`                                        | "is empty.", for `refused_token_empty`                                                                                        |
+| The judge made to accept every config (`files/judge_caddy_config.py`, `judge` returns `None`)                                                                    | refusals, `converge`; `tests/unit`                          | "The role accepted a candidate it must refuse.", for every `refused_*` case of the candidate; the unit test names each bypass |
+| The notice of a skipped candidate changed or removed                                                                                                             | default, `converge`                                         | "The step did not say that the production candidate was not staged for the reason this case sets"                             |
+| The token stat given `get_mime` or `get_checksum`                                                                                                                | default, `converge`                                         | "The role's stat of the DNS token file read it"                                                                               |
+| The token value let into the log or a staged file                                                                                                                | default, `verify`                                           | "the stand-in token value is in the log or in a staged candidate (ANS-16)"                                                    |
+| The colour instance check (`_units_loaded.yml`) assert removed                                                                                                   | refusals, `converge`                                        | "The colour unit check accepted instances that load from no template."                                                        |
+| Both seeding tests removed (the pre-seed guard)                                                                                                                  | default, `converge`                                         | "The role put a cleared drain flag back."                                                                                     |
 
 The harness's own controls (a failing second scenario fails its shard, a role with
 no `molecule/` still gets a shard and fails at the scenario limits, a privileged
@@ -1162,7 +1256,8 @@ other unit tests of `ansible/harness`.
   does not deliver; see the gaps. The test proves the text and the paths, not that
   a colour starts.
 - **Each seeding test holds without the other.** The flags are seeded only where the
-  run creates the directory and there is no marker. On a host with a directory the
+  run creates the directory (or proves the broker's empty one fresh) and there is no
+  marker. On a host with a directory the
   run did not create, the first test alone stops the seeding; on a host with the
   marker, the second does. Removing one of them leaves every case green, because the
   other covers every state the cases reach; removing both is caught. So the pair is
@@ -1202,7 +1297,9 @@ other unit tests of `ansible/harness`.
   is installed.
 - **The mode at the instant of writing** of a file is a property of Ansible's
   temporary file and atomic move, not of anything the test observes.
-- **A release directory is never removed.** Old releases stay.
+- **Only a directory named for a commit is ever removed from `releases/`.** A link, a file
+  and any other name are left, and a mount point inside a stale release is not looked for
+  (releases are root's, and nothing in this repository mounts anything there).
 - **A run killed after a unit file is written and before the systemd reload** leaves
   the new file unread by systemd. The next run finds nothing changed and does not
   reload, so the file is read at the next reload from any source (another role, a
@@ -1211,7 +1308,7 @@ other unit tests of `ansible/harness`.
   (`ansible/checks/run_role_unit_tests.py`), and need Docker (real Caddy, and the
   throwaway daemons of the image check). The Molecule scenarios carry the controls that
   need the role applied.
-- CI runs all three scenarios: the Ansible workflow runs one job per scenario of every
+- CI runs every scenario: the Ansible workflow runs one job per scenario of every
   directory under `ansible/roles/` (`ansible/harness/list_shards.py` lists them).
 
 ## Gaps the role names and does not close

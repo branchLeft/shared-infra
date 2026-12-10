@@ -46,6 +46,7 @@
     converge_slots_dir: /var/lib/branchleft/broker-slots
     converge_flag: /var/lib/branchleft-broker/drain-flags/0-a.drain
     converge_flag_dir: /var/lib/branchleft-broker/drain-flags
+    converge_stale_release: /opt/branchleft/demo-host/releases/1111111111111111111111111111111111111111
   tasks:
     # What a plan does is the plan scenario's (its converge.yml): this scenario's
     # skip-steps.txt leaves out the steps that run the role in check mode, so the
@@ -75,6 +76,19 @@
         file_type: any
       register: demo1_build_converge_slots_list_before
       when: not ansible_check_mode
+
+    # What a pin bump leaves: the release directory of an older pin, with a program in it. The
+    # role must remove it (verify.yml reads the releases directory) and keep the pinned release.
+    - name: Leave the release directory of an older pin, as a pin bump does
+      ansible.builtin.file:
+        path: '{{ converge_stale_release }}/demo-host/provision'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      changed_when: false
+      when: not ansible_check_mode
+      tags: [molecule-idempotence-notest]
 
     # Molecule links the role under its namespace and name, the namespace from
     # galaxy_info in meta/main.yml. The include carries no no_log.
