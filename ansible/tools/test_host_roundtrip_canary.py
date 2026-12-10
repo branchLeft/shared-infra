@@ -11,8 +11,10 @@ container whose probe can be told to leave a kind of name out. Nothing here star
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -80,6 +82,16 @@ class RecordingRun:
         return ""
 
 
+FILE_VALUE = "file 0644 0:0 14 sha256=planted"
+DIR_VALUE = "dir 0644 0:0"
+
+
+def listed(operation: Mapping[str, object], key: str) -> list[str]:
+    """The strings of a list field of an operation, or none."""
+    value = operation.get(key, [])
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
 class ReadingTest(unittest.TestCase):
     """The plan names a canary for each boundary the shipped scenarios claim to read."""
 
@@ -92,15 +104,18 @@ class ReadingTest(unittest.TestCase):
             for pattern, _ in (*scenario.excludes, *rt.DEFAULT_EXCLUDES):
                 neighbour = canary.beside_rule(pattern, reading)
                 self.assertIn(canary.file_name(neighbour), names, f"{host}: {pattern}")
-                self.assertFalse(
-                    rt.pattern_regex(pattern).fullmatch(canary.file_name(neighbour)),
-                    f"{host}: the neighbour of {pattern} is excluded by it",
-                )
+                for _, path in canary.neighbours_of_rule(pattern, reading):
+                    self.assertIn(canary.file_name(path), names, f"{host}: {pattern}")
+                    self.assertFalse(
+                        rt.pattern_regex(pattern).fullmatch(canary.file_name(path)),
+                        f"{host}: the neighbour {path} of {pattern} is excluded by it",
+                    )
             for tree in reading.policy.excluded:
-                inner = f"file:{tree}-{canary.MARK}/{canary.MARK}-inner"
-                self.assertIn(inner, names, f"{host}: nothing is planted beside {tree}")
+                for base in (f"{tree}-{canary.MARK}", f"{tree}x", f"{tree}.{canary.MARK}"):
+                    inner = f"file:{base}/{canary.MARK}-inner"
+                    self.assertIn(inner, names, f"{host}: nothing is planted beside {tree}")
             beside = [c for c in plan.canaries if " beside excluded tree " in c.boundary]
-            self.assertEqual(len(beside), len(reading.policy.excluded), host)
+            self.assertEqual(len(beside), 4 * len(reading.policy.excluded), host)
             self.assertEqual(
                 sorted(plan.names_only),
                 sorted(reading.policy.names_only),
@@ -161,6 +176,39 @@ class ReadingTest(unittest.TestCase):
             rt.pattern_regex("file:/etc/ssh/ssh_host_*").fullmatch(f"file:{wildcard}")
         )
 
+    def test_every_rule_gets_the_names_a_wider_rule_would_swallow(self) -> None:
+        """One character longer, a suffix after a dot, and a sibling with the same start."""
+        reading = reading_for(demo_scenario())
+        exact = canary.neighbours_of_rule("file:/etc/machine-id", reading)
+        self.assertEqual(
+            exact,
+            [
+                ("", "/etc/machine-id.hostrt-canary"),
+                (canary.LONGER, "/etc/machine-idx"),
+                (canary.SIBLING, "/etc/machine-i-hostrt-canary"),
+            ],
+        )
+        wild = canary.neighbours_of_rule("file:/etc/ssh/ssh_host_*", reading)
+        self.assertEqual(
+            wild,
+            [
+                ("", "/etc/ssh/ssh_host-hostrt-canary"),
+                (canary.LONGER, "/etc/ssh/ssh_hostx"),
+                (canary.DOTTED, "/etc/ssh/ssh_host.hostrt-canary"),
+            ],
+        )
+
+    def test_a_neighbour_the_rule_itself_matches_is_left_out_not_planted(self) -> None:
+        reading = reading_for(demo_scenario())
+        found = canary.neighbours_of_rule("file:/etc/hostrt-canary-*", reading)
+        self.assertEqual(
+            found,
+            [("", "/etc/hostrt-canaryx"), (canary.DOTTED, "/etc/hostrt-canary.hostrt-canary")],
+        )
+        for pattern in ("file:/etc/a*", "file:/etc/*"):
+            with self.assertRaisesRegex(canary.CanaryError, "no neighbour of it can be told"):
+                canary.neighbours_of_rule(pattern, reading)
+
     def test_a_rule_that_no_canary_can_sit_beside_is_refused_by_name(self) -> None:
         reading = reading_for(demo_scenario())
         for pattern in (
@@ -181,16 +229,37 @@ class ReadingTest(unittest.TestCase):
 
     def test_two_canaries_on_one_path_are_refused(self) -> None:
         reading = reading_for(demo_scenario())
-        twice = dataclasses.replace(reading, patterns=("file:/etc/thing", "file:/etc/thing"))
-        with self.assertRaisesRegex(canary.CanaryError, "two canaries want the path"):
-            canary.build(twice)
+        with (
+            mock.patch.object(canary, "COMPARED_DIR", canary.COMPARED_FILE),
+            self.assertRaisesRegex(canary.CanaryError, "two canaries want the path"),
+        ):
+            canary.build(reading)
+
+    def test_two_rules_of_one_directory_that_share_a_neighbour_plant_it_once(self) -> None:
+        scenario = demo_scenario(
+            excludes=(("file:/etc/thing", "a file"), ("file:/etc/thing.*", "a family"))
+        )
+        plan = canary.build(reading_for(scenario))
+        paths = [op["path"] for op in plan.first if op["op"] in ("file", "dir")]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertIn("/etc/thingx", paths)
 
     def test_the_canaries_name_nothing_a_role_could_own(self) -> None:
-        plan = canary.build(reading_for(rt.load_scenario("app1"), docker=True))
-        for op in (*plan.first, *plan.later):
+        """Every name carries the mark, but the one-character neighbours of a rule or a tree:
+        they are the names a wider rule would swallow, and a name a role owns is refused when it
+        is already in the capture."""
+        reading = reading_for(rt.load_scenario("app1"), docker=True)
+        plan = canary.build(reading)
+        longer = {
+            path
+            for pattern in reading.patterns
+            for kind, path in canary.neighbours_of_rule(pattern, reading)
+            if kind == canary.LONGER or path.endswith("x")
+        }
+        for op in (*plan.first, *plan.later, *plan.change):
             for key in ("path", "tree", "name", "tag", "volume", "unit"):
                 value = op.get(key)
-                if isinstance(value, str) and op["op"] != "names_only":
+                if isinstance(value, str) and op["op"] != "names_only" and value not in longer:
                     self.assertIn("canary", value.replace("_", "-"), f"{op['op']} {key} {value}")
 
 
@@ -333,6 +402,102 @@ class PlanterTest(unittest.TestCase):
         written = self.root / "var/lib/docker/volumes/v/_data/hostrt-canary-file"
         self.assertTrue(written.is_file())
 
+    def test_a_file_is_changed_in_content_at_the_same_size_in_mode_and_in_owner(self) -> None:
+        owners: list[tuple[Path, int, int]] = []
+        planter = plant.Planter(
+            self.root, self.run_, chown=lambda path, uid, gid: owners.append((path, uid, gid))
+        )
+        planter.plant([{"op": "file", "path": "/etc/a"}, {"op": "file", "path": "/etc/b"}])
+        target = self.root / "etc/a"
+        planter.plant([{"op": "rewrite", "path": "/etc/a"}])
+        self.assertEqual(target.read_text(encoding="utf-8"), "HOSTRT-CANARY\n")
+        self.assertEqual(len(target.read_bytes()), len(plant.CONTENT))
+        planter.plant([{"op": "chmod", "path": "/etc/b", "mode": "0600"}])
+        self.assertEqual((self.root / "etc/b").stat().st_mode & 0o7777, 0o600)
+        planter.plant([{"op": "chown", "path": "/etc/b", "uid": 1, "gid": 2}])
+        self.assertEqual(owners, [(self.root / "etc/b", 1, 2)])
+
+    def test_a_change_of_what_is_not_there_or_is_not_what_was_planted_is_refused(self) -> None:
+        for operation in (
+            {"op": "rewrite", "path": "/etc/missing"},
+            {"op": "chmod", "path": "/etc/missing", "mode": "0600"},
+            {"op": "chown", "path": "/etc/missing", "uid": 1, "gid": 1},
+        ):
+            with self.assertRaisesRegex(plant.PlantError, "not a file to change"):
+                self.planter.plant([operation])
+        (self.root / "etc").mkdir()
+        (self.root / "etc/other").write_text("a role's own file\n", encoding="utf-8")
+        with self.assertRaisesRegex(plant.PlantError, "not the file that was planted"):
+            self.planter.plant([{"op": "rewrite", "path": "/etc/other"}])
+        for bad in ("rw", "9"):
+            with self.assertRaisesRegex(plant.PlantError, "not an octal mode"):
+                self.planter.plant([{"op": "chmod", "path": "/etc/other", "mode": bad}])
+        for operation in (
+            {"op": "chown", "path": "/etc/other", "uid": "1", "gid": 1},
+            {"op": "chown", "path": "/etc/other", "uid": True, "gid": 1},
+        ):
+            with self.assertRaisesRegex(plant.PlantError, "not a whole number"):
+                self.planter.plant([operation])
+
+    def test_a_package_is_rebuilt_at_a_higher_version_and_a_unit_is_enabled(self) -> None:
+        self.planter.plant(
+            [
+                {"op": "package", "name": "hostrt-canary", "version": "2"},
+                {"op": "enable", "unit": "hostrt-canary-enabled.service"},
+            ]
+        )
+        self.assertEqual(
+            self.run_.calls[-1], ("systemctl", "enable", "hostrt-canary-enabled.service")
+        )
+        self.assertIn("dpkg", [call[0] for call in self.run_.calls])
+        control = plant.PACKAGE_CONTROL.format(name="hostrt-canary", version="2")
+        self.assertIn("Version: 2\n", control)
+        self.assertIn("Version: 1\n", plant.PACKAGE_CONTROL.format(name="x", version="1"))
+
+    def test_a_docker_object_is_made_again_under_its_name_with_what_differs(self) -> None:
+        base = {"image": "hostrt-canary:canary", "labels": []}
+        self.planter.plant(
+            [
+                {"op": "docker_image", "tag": "hostrt-canary:retag", "content": "changed"},
+                {
+                    "op": "docker_container",
+                    "name": "c",
+                    "env": ["A=b"],
+                    "command": ["/hostrt-canary", "x"],
+                    "replace": True,
+                    **base,
+                },
+                {
+                    "op": "docker_network",
+                    "name": "n",
+                    "options": ["o=1"],
+                    "internal": True,
+                    "replace": True,
+                },
+                {"op": "docker_volume", "name": "v", "labels": ["k=v"], "replace": True},
+            ]
+        )
+        calls = self.run_.calls
+        self.assertEqual(calls[0], ("docker", "import", "-", "hostrt-canary:retag"))
+        layer = self.run_.stdin[0]
+        self.assertIsNotNone(layer)
+        self.assertIn(b"changed", layer or b"")
+        self.assertEqual(calls[1], ("docker", "rm", "--force", "--volumes", "c"))
+        create = ("docker", "create", "--name", "c", "--env", "A=b")
+        self.assertEqual(calls[2], (*create, "hostrt-canary:canary", "/hostrt-canary", "x"))
+        self.assertEqual(calls[3], ("docker", "network", "rm", "n"))
+        self.assertEqual(
+            calls[4], ("docker", "network", "create", "--opt", "o=1", "--internal", "n")
+        )
+        self.assertEqual(calls[5], ("docker", "volume", "rm", "v"))
+        self.assertEqual(calls[6], ("docker", "volume", "create", "--label", "k=v", "v"))
+
+    def test_an_object_is_not_removed_unless_it_is_to_be_replaced(self) -> None:
+        self.planter.plant(
+            [{"op": "docker_volume", "name": "v"}, {"op": "docker_network", "name": "n"}]
+        )
+        self.assertFalse([c for c in self.run_.calls if "rm" in c])
+
     def test_an_unknown_operation_a_missing_field_and_a_bad_shape_are_refused(self) -> None:
         for operations in (
             [{"op": "format"}],
@@ -416,9 +581,11 @@ class EnginePlantTest(unittest.TestCase):
 class ModelEngine(FakeEngine):
     """An engine whose container shows what was planted in it, to the extent the probe reads it.
 
-    `blind` says which names its probe leaves out (a capture blind to a kind), `forget_timers`
-    makes the quiet record forget an armed timer, and `stale_listing` makes a volume's fingerprint
-    ignore the files in it. The container's world is gone when it is removed, as in a real run.
+    `blind` says which names its probe leaves out (a capture blind to a kind), `reads` rewrites a
+    name's value as a probe that does not read some property of it would (a value with the mode
+    left out), `forget_timers` makes the quiet record forget an armed timer, and `stale_listing`
+    makes a volume's fingerprint ignore the files in it. The container's world is gone when it is
+    removed, as in a real run.
     """
 
     def __init__(
@@ -428,9 +595,11 @@ class ModelEngine(FakeEngine):
         forget_timers: bool = False,
         stale_listing: bool = False,
         grouped: bool = True,
+        reads: Callable[[str, str], str] = lambda name, value: value,
     ) -> None:
         super().__init__(states)
         self.blind = blind
+        self.reads = reads
         self.forget_timers = forget_timers
         self.stale_listing = stale_listing
         self.grouped = grouped
@@ -455,7 +624,7 @@ class ModelEngine(FakeEngine):
             return self.last
         self.events.append("capture")
         state = {**self.last, **self.world}
-        return {key: value for key, value in state.items() if not self.blind(key)}
+        return {key: self.reads(key, value) for key, value in state.items() if not self.blind(key)}
 
     def plant(self, name: str, operations: Sequence[Mapping[str, object]]) -> list[dict[str, str]]:
         self.events.append("plant")
@@ -469,38 +638,85 @@ class ModelEngine(FakeEngine):
         kind = str(operation["op"])
         word = {key: str(value) for key, value in operation.items()}
         if kind in ("file", "dir"):
-            self.world[f"file:{word['path']}"] = f"{kind} 0644 0:0"
+            self.world[f"file:{word['path']}"] = FILE_VALUE if kind == "file" else DIR_VALUE
         elif kind == "names_only":
             child = f"{word['tree']}/{plant.NAMES_ONLY_CHILD}"
-            self.world[f"file:{child}"] = "file 0644 0:0"
+            self.world[f"file:{child}"] = FILE_VALUE
             return [{"tree": word["tree"], "name": f"file:{child}", "expect": "left"}]
         elif kind == "group":
             self.world[f"group:{word['name']}"] = "999"
         elif kind == "user":
             self.world[f"user:{word['name']}"] = "999:999"
-        elif kind == "unit":
-            self.world[f"unit:{word['name']}"] = "enabled-state=static"
-            self.world[f"file:/etc/systemd/system/{word['name']}"] = "file 0644 0:0"
-        elif kind == "start":
-            self.timers.append(word["unit"])
-            self.world["unit:" + word["unit"]] = "enabled-state=static active=active/waiting"
+        elif kind in ("unit", "start", "enable"):
+            self.unit(kind, operation)
         elif kind == "package":
-            self.world[f"package:{word['name']}:all"] = "1"
-        elif kind == "docker_image":
-            self.world[f"image:{word['tag']}"] = "id=sha256:x digests=none"
+            self.world[f"package:{word['name']}:all"] = word.get("version", "1")
+        elif kind in ("rewrite", "chmod", "chown"):
+            self.change_file(kind, word)
+        elif kind == "volume_file" and not self.stale_listing:
+            self.world[f"volume:{word['volume']}"] = LISTING_FILLED
+        elif kind.startswith("docker_"):
+            self.docker_object(kind, operation)
+        return []
+
+    def change_file(self, kind: str, word: Mapping[str, str]) -> None:
+        """Change a file the model holds, as the planting script does."""
+        key = f"file:{word['path']}"
+        shape, mode, owner, size, content = self.world[key].split()
+        if kind == "rewrite":
+            content = "sha256=rewritten"
+        elif kind == "chmod":
+            mode = word["mode"]
+        else:
+            owner = f"{word['uid']}:{word['gid']}"
+        self.world[key] = f"{shape} {mode} {owner} {size} {content}"
+
+    def unit(self, kind: str, operation: Mapping[str, object]) -> None:
+        """A unit file, its enabling, and the start of a service or a timer."""
+        name = str(operation.get("name") or operation["unit"])
+        key = f"unit:{name}"
+        if kind == "unit":
+            enabled = "disabled" if "[Install]" in str(operation["text"]) else "static"
+            self.world[key] = f"enabled-state={enabled}"
+            self.world[f"file:/etc/systemd/system/{name}"] = FILE_VALUE
+        elif kind == "enable":
+            self.world[key] = "enabled-state=enabled"
+        elif name.endswith(".timer"):
+            self.timers.append(name)
+            self.world[key] = "enabled-state=static active=active/waiting"
+        else:
+            enabled = self.world[key].split()[0]
+            self.world[key] = f"{enabled} load=loaded active=active/running"
+
+    def docker_object(self, kind: str, operation: Mapping[str, object]) -> None:
+        """A Docker object: an image by its content, a container by its configuration, a volume
+        by its project label, a network by its options. Made again under a name, it differs."""
+        name = str(operation.get("name") or operation["tag"])
+        if kind == "docker_image":
+            ident = hash(str(operation.get("content", "")))
+            self.world[f"image:{name}"] = f"id=sha256:{ident} digests=none"
         elif kind == "docker_container":
             self.container(operation)
         elif kind == "docker_volume":
-            self.world[f"volume:{word['name']}"] = LISTING_EMPTY
-        elif kind == "docker_network":
-            self.world[f"network:{word['name']}"] = "driver=bridge scope=local"
-        elif kind == "volume_file" and not self.stale_listing:
-            self.world[f"volume:{word['volume']}"] = LISTING_FILLED
-        return []
+            labels = dict(item.split("=", 1) for item in listed(operation, "labels"))
+            project = labels.get(scope.COMPOSE_PROJECT, "none")
+            names = ",".join(sorted(labels)) or "none"
+            changed = hash(tuple(sorted(labels.items())))
+            self.world[f"volume:{name}"] = LISTING_EMPTY.replace(
+                "project=none", f"project={project} labels={names} label_hash={changed}"
+            )
+        else:
+            options = hash(tuple(listed(operation, "options")))
+            internal = str(bool(operation.get("internal"))).lower()
+            self.world[f"network:{name}"] = (
+                f"driver=bridge scope=local internal={internal} config={options}"
+            )
 
     def container(self, operation: Mapping[str, object]) -> None:
         name = str(operation["name"])
-        value = "image=x state=created"
+        environment = hash(tuple(listed(operation, "env")))
+        command = hash(tuple(listed(operation, "command")))
+        value = f"image=x state=created config=e{environment}c{command}"
         if operation["labels"]:
             self.world[f"compose:{canary.MARK}"] = "services=none containers=1"
         elif self.grouped and scope.GENERATED_NAME.fullmatch(name):
@@ -557,9 +773,13 @@ class RunTest(unittest.TestCase):
         scenario = demo_scenario(docker_expected="a daemon")
         result = run_model(engine, scenario)
         self.assertEqual(result.verdict, "clean", result.reason)
-        self.assertEqual(len(engine.planted), 2)
+        self.assertEqual(len(engine.planted), 3)
         self.assertEqual([op["op"] for op in engine.planted[1]], ["volume_file"])
-        self.assertEqual(engine.events.count("plant"), 2)
+        kinds = {str(op["op"]) for op in engine.planted[2]}
+        files = {"rewrite", "chmod", "chown", "package", "enable", "start"}
+        docker = {"docker_image", "docker_container", "docker_network", "docker_volume"}
+        self.assertEqual(kinds, files | docker)
+        self.assertEqual(engine.events.count("plant"), 3)
         boundaries = {o.canary.boundary for o in result.canary_outcomes}
         self.assertIn("file in a docker volume", boundaries)
         self.assertEqual(result.canaries_seen, result.canaries_planted)
@@ -590,11 +810,35 @@ class RunTest(unittest.TestCase):
         run_model(engine, demo_scenario(docker_expected="a daemon"))
         events = engine.events
         first = events.index("plant")
-        self.assertEqual(events[:first].count("capture"), 3, "a canary came before the return")
+        self.assertEqual(events[:first].count("capture"), 4, "a canary came before a real capture")
         self.assertEqual(events[first:].index("remove") > 0, True)
-        self.assertEqual(events.count("capture"), 3 + 2 + 1)
+        self.assertEqual(events.count("capture"), 4 + 3)
         self.assertEqual(events[-1], "remove")
         self.assertEqual(engine.world, {})
+
+    def test_the_real_verdict_is_complete_before_the_first_canary_is_planted(self) -> None:
+        """The control is the container the canaries go in, so the real comparison, control
+        included, is made before anything is planted."""
+        engine = ModelEngine(states(leftover=True))
+        driver = make_runner(engine, FakeRunner, demo_scenario())
+        driver.canaries = True
+        at_plant: list[tuple[list[str], int, int]] = []
+        real_plant = engine.plant
+
+        def watching(name: str, operations: Sequence[Mapping[str, object]]) -> list[dict[str, str]]:
+            at_plant.append(
+                (
+                    [d.name for d in driver.result.differences],
+                    driver.result.newer_changed_state,
+                    driver.result.captures_compared,
+                )
+            )
+            return real_plant(name, operations)
+
+        with mock.patch.object(engine, "plant", watching):
+            result = driver.run()
+        self.assertEqual(at_plant[0], (["file:/etc/left"], 1, 4))
+        self.assertEqual(result.verdict, "leftover")
 
     def test_a_run_where_the_canary_pass_is_off_says_nothing_about_canaries(self) -> None:
         result = run_model(ModelEngine(states()), canaries=False)
@@ -631,9 +875,39 @@ FAILURES: tuple[tuple[str, Callable[[str], bool], set[str]], ...] = (
         {"file:/etc/machine-id.hostrt-canary"},
     ),
     (
+        "file beside exclusion rule file:/etc/machine-id (one character longer)",
+        lambda n: n == "file:/etc/machine-idx",
+        {"file:/etc/machine-idx"},
+    ),
+    (
+        "file beside exclusion rule file:/etc/machine-id (a sibling with the same start)",
+        lambda n: n == "file:/etc/machine-i-hostrt-canary",
+        {"file:/etc/machine-i-hostrt-canary"},
+    ),
+    (
+        "file beside exclusion rule file:/etc/ssh/ssh_host_* (a suffix after a dot)",
+        lambda n: n == "file:/etc/ssh/ssh_host.hostrt-canary",
+        {"file:/etc/ssh/ssh_host.hostrt-canary"},
+    ),
+    (
         "file in a directory beside excluded tree /tmp",
         lambda n: n == "file:/tmp-hostrt-canary/hostrt-canary-inner",
         {"file:/tmp-hostrt-canary/hostrt-canary-inner"},
+    ),
+    (
+        "file in a directory beside excluded tree /tmp (one character longer)",
+        lambda n: n == "file:/tmpx/hostrt-canary-inner",
+        {"file:/tmpx/hostrt-canary-inner"},
+    ),
+    (
+        "file in a directory beside excluded tree /tmp (a suffix after a dot)",
+        lambda n: n == "file:/tmp.hostrt-canary/hostrt-canary-inner",
+        {"file:/tmp.hostrt-canary/hostrt-canary-inner"},
+    ),
+    (
+        "file in a directory beside excluded tree /tmp (a sibling with the same start)",
+        lambda n: n == "file:/tm-hostrt-canary/hostrt-canary-inner",
+        {"file:/tm-hostrt-canary/hostrt-canary-inner"},
     ),
     (
         "dir in a directory beside excluded tree /var/log/journal",
@@ -652,7 +926,11 @@ FAILURES: tuple[tuple[str, Callable[[str], bool], set[str]], ...] = (
     ),
 )
 DOCKER_FAILURES: tuple[tuple[str, Callable[[str], bool], set[str]], ...] = (
-    ("docker image tag", lambda n: n.startswith("image:"), {"image:hostrt-canary:canary"}),
+    (
+        "docker image tag",
+        lambda n: n == "image:hostrt-canary:canary",
+        {"image:hostrt-canary:canary"},
+    ),
     (
         "docker container",
         lambda n: n == "container:hostrt-canary",
@@ -664,7 +942,7 @@ DOCKER_FAILURES: tuple[tuple[str, Callable[[str], bool], set[str]], ...] = (
         {"container:unnamed image=hostrt-canary:canary command="},
     ),
     ("docker compose project", lambda n: n.startswith("compose:"), {"compose:hostrt-canary"}),
-    ("docker volume", lambda n: n.startswith("volume:"), {"volume:hostrt-canary"}),
+    ("docker volume", lambda n: n == "volume:hostrt-canary", {"volume:hostrt-canary"}),
     ("docker network", lambda n: n == "network:hostrt-canary", {"network:hostrt-canary"}),
 )
 
@@ -702,7 +980,11 @@ class BlindTest(unittest.TestCase):
     ) -> None:
         for label, blind, names in FAILURES:
             with self.subTest(label):
-                self.check_blind_is_named(ModelEngine(states(), blind=blind), label, names)
+                # A package that is not read cannot be read at a higher version either.
+                also = ["change of package version"] if label == "package" else []
+                self.check_blind_is_named(
+                    ModelEngine(states(), blind=blind), label, names, also=also
+                )
 
     def test_every_docker_boundary_is_named_when_the_probe_is_blind_to_it(self) -> None:
         scenario = demo_scenario(docker_expected="a daemon")
@@ -769,8 +1051,261 @@ class BlindTest(unittest.TestCase):
             check()
 
 
+def without(prefix: str, pattern: str, replacement: str) -> Callable[[str, str], str]:
+    """A probe that does not read one property of the names that start with `prefix`: what
+    `pattern` finds in their value reads as `replacement`, every time."""
+
+    def reads(name: str, value: str) -> str:
+        return re.sub(pattern, replacement, value) if name.startswith(prefix) else value
+
+    return reads
+
+
+CONTENT_NAME = "file:/etc/hostrt-canary-content"
+MODE_NAME = "file:/etc/hostrt-canary-mode"
+OWNER_NAME = "file:/etc/hostrt-canary-owner"
+# Each change: the label the result must give, a probe that does not read the property, the one
+# name that must read as not seen, and whether the layer of Docker is read.
+CHANGES: tuple[tuple[str, Callable[[str, str], str], str, bool], ...] = (
+    (
+        "change of file content",
+        without(CONTENT_NAME, r"sha256=\S+", "sha256=x"),
+        CONTENT_NAME,
+        False,
+    ),
+    ("change of file mode", without(MODE_NAME, r"^(\w+) \d{4} ", r"\1 0000 "), MODE_NAME, False),
+    ("change of file owner", without(OWNER_NAME, r" \d+:\d+ ", " 0:0 "), OWNER_NAME, False),
+    (
+        "change of package version",
+        without("package:hostrt-canary", r".+", "x"),
+        "package:hostrt-canary:all",
+        False,
+    ),
+    (
+        "change of unit enabled state",
+        without("unit:hostrt-canary-enabled", r"enabled-state=\S+", "enabled-state=x"),
+        "unit:hostrt-canary-enabled.service",
+        False,
+    ),
+    (
+        "change of active state of a service",
+        without("unit:hostrt-canary-running", r" (load|active)=\S+", ""),
+        "unit:hostrt-canary-running.service",
+        False,
+    ),
+    (
+        "change of image id under one tag",
+        without("image:hostrt-canary:retag", r"id=\S+", "id=x"),
+        "image:hostrt-canary:retag",
+        True,
+    ),
+    (
+        "change of container environment",
+        without("container:hostrt-canary-env", r"config=\S+", "config=x"),
+        "container:hostrt-canary-env",
+        True,
+    ),
+    (
+        "change of container command",
+        without("container:hostrt-canary-command", r"config=\S+", "config=x"),
+        "container:hostrt-canary-command",
+        True,
+    ),
+    (
+        "change of network option",
+        without("network:hostrt-canary-option", r"config=\S+", "config=x"),
+        "network:hostrt-canary-option",
+        True,
+    ),
+    (
+        "change of network internal flag",
+        without("network:hostrt-canary-internal", r"internal=\S+", "internal=x"),
+        "network:hostrt-canary-internal",
+        True,
+    ),
+    (
+        "change of volume label",
+        without("volume:hostrt-canary-label", r"project=\S+", "project=none"),
+        "volume:hostrt-canary-label",
+        True,
+    ),
+    (
+        "change of volume label other than the compose project",
+        without("volume:hostrt-canary-other-label", r"label_hash=\S+", "label_hash=x"),
+        "volume:hostrt-canary-other-label",
+        True,
+    ),
+)
+
+
+class ChangeTest(unittest.TestCase):
+    """A change of something already there is named by the property that changed, or the result
+    is `not proven`, blind to the change of that property."""
+
+    def blind(self, reads: Callable[[str, str], str], docker: bool) -> rt.Result:
+        scenario = demo_scenario(docker_expected="a daemon") if docker else None
+        return run_model(ModelEngine(states(docker=docker), reads=reads), scenario)
+
+    def test_every_change_is_named_in_the_property_that_changed(self) -> None:
+        for docker in (False, True):
+            result = run_model(
+                ModelEngine(states(docker=docker)),
+                demo_scenario(docker_expected="a daemon") if docker else None,
+            )
+            self.assertEqual(result.verdict, "clean", result.reason)
+            changes = [o for o in result.canary_outcomes if o.canary.phase == canary.PHASE_CHANGE]
+            wanted = [label for label, _, _, needs in CHANGES if docker or not needs]
+            self.assertEqual([o.canary.boundary for o in changes], wanted)
+            self.assertTrue(all(o.seen for o in changes))
+            self.assertTrue(all(o.canary.expect == "changed" and o.canary.field for o in changes))
+
+    def test_a_probe_that_does_not_read_a_property_is_not_proven_naming_the_change(self) -> None:
+        for label, reads, name, docker in CHANGES:
+            with self.subTest(label):
+                result = self.blind(reads, docker)
+                blind = [o.canary for o in result.canary_outcomes if not o.seen]
+                self.assertEqual(result.verdict, "not proven", label)
+                self.assertEqual(result.exit_code, 3, label)
+                self.assertEqual([(c.boundary, c.name) for c in blind], [(label, name)], label)
+                self.assertIn(f"not proven: blind to {label}: ", rt.render(result), label)
+                self.assertIn(f"{name} was changed and not named as differing in ", result.reason)
+                data = json.loads(rt.result_json(result))["canaries"]
+                self.assertEqual([item["boundary"] for item in data["blind"]], [label])
+
+    def test_a_change_named_in_another_property_is_not_seen(self) -> None:
+        for field in ("owner", "size", "value"):
+            wrong = canary.Canary(
+                "a", "file:/x", "changed", field="mode", phase=canary.PHASE_CHANGE
+            )
+            self.assertFalse(canary.named(wrong, set(), {"file:/x": [field]}))
+        right = canary.Canary("a", "file:/x", "changed", field="mode", phase=canary.PHASE_CHANGE)
+        self.assertTrue(canary.named(right, set(), {"file:/x": ["mode"]}))
+
+    def test_the_comparison_names_a_file_by_the_word_that_differs(self) -> None:
+        base = "file 0644 0:0 14 sha256=aa"
+        for after, fields in (
+            ("file 0644 0:0 14 sha256=bb", ["content"]),
+            ("file 0600 0:0 14 sha256=aa", ["mode"]),
+            ("file 0644 1:1 14 sha256=aa", ["owner"]),
+            ("file 0644 0:0 15 sha256=bb", ["size", "content"]),
+            ("dir 0644 0:0", ["kind", "size", "content"]),
+            ("file 0644 0:0 14 sha256=aa", ["value"]),
+        ):
+            self.assertEqual(rt.changed_fields("file:/x", after, base), fields, after)
+        self.assertEqual(rt.changed_fields("file:/x", "link 0:0 -> a", "link 0:0 -> b"), ["value"])
+        self.assertEqual(rt.changed_fields("package:p:all", "2", "1"), ["version"])
+        self.assertEqual(
+            rt.changed_fields("unit:u", "enabled-state=enabled", "enabled-state=disabled"),
+            ["enabled-state"],
+        )
+
+    def test_a_change_the_probe_reads_in_a_name_that_was_not_planted_first_is_refused(self) -> None:
+        taken = complete_state({"unit:hostrt-canary-running.service": "enabled-state=static"})
+        result = run_model(ModelEngine([taken, taken, taken, taken]))
+        self.assertEqual(result.verdict, "not proven")
+        self.assertIn("unit:hostrt-canary-running.service", result.reason)
+
+    def test_with_no_docker_layer_no_docker_change_is_planned(self) -> None:
+        plan = canary.build(reading_for(demo_scenario()))
+        self.assertFalse([op for op in plan.change if str(op["op"]).startswith("docker_")])
+        docker = canary.build(reading_for(demo_scenario(), docker=True))
+        self.assertTrue([op for op in docker.change if str(op["op"]).startswith("docker_")])
+
+    def test_sabotage_a_judge_that_calls_every_change_seen_is_red(self) -> None:
+        label, reads, name, docker = CHANGES[2]
+
+        def check() -> None:
+            result = self.blind(reads, docker)
+            blind = [o.canary.name for o in result.canary_outcomes if not o.seen]
+            if blind != [name]:
+                self.fail(f"fail-open: {label} was not named: {blind}")
+
+        check()
+
+        def calls_all_seen(
+            canaries: Sequence[canary.Canary], phase: int, left: object, changed: object
+        ) -> list[canary.Outcome]:
+            return [canary.Outcome(c, True) for c in canaries if c.phase == phase]
+
+        with (
+            mock.patch.object(canary, "judge", calls_all_seen),
+            self.assertRaisesRegex(AssertionError, "fail-open: change of file owner"),
+        ):
+            check()
+
+
+class Wrong(ModelEngine):
+    """An engine whose planting fails in a way nothing expects: a bug, not a refusal."""
+
+    def plant(self, name: str, operations: Sequence[Mapping[str, object]]) -> list[dict[str, str]]:
+        raise KeyError("boom")
+
+
+class RealResultTest(unittest.TestCase):
+    """The canary pass never costs the real result, whatever goes wrong in it."""
+
+    def check_the_real_leftover_survives(self) -> None:
+        result = run_model(Wrong(states(leftover=True)))
+        text = rt.render(result)
+        problems = [
+            (result.verdict, "leftover"),
+            (result.exit_code, 1),
+            (result.captures_compared, 4),
+            ([d.name for d in result.differences], ["file:/etc/left"]),
+            ("left behind: file:/etc/left = x" in text, True),
+            (result.not_proven, ""),
+        ]
+        for got, wanted in problems:
+            if got != wanted:
+                self.fail(f"fail-open: a canary bug cost the real result: {problems}")
+
+    def test_a_bug_in_the_pass_leaves_a_real_leftover_a_leftover_with_its_differences(self) -> None:
+        self.check_the_real_leftover_survives()
+        result = run_model(Wrong(states(leftover=True)))
+        self.assertEqual(result.canary_failure, "unexpected KeyError: 'boom'")
+        self.assertIn(
+            "not proven (canaries): canary pass: unexpected KeyError: 'boom'", rt.render(result)
+        )
+        self.assertEqual(result.newer_changed_state, 1)
+
+    def test_a_bug_in_the_pass_turns_a_real_clean_not_proven_naming_it(self) -> None:
+        result = run_model(Wrong(states()))
+        self.assertEqual((result.verdict, result.exit_code), ("not proven", 3))
+        self.assertEqual(result.differences, [])
+        self.assertEqual(result.captures_compared, 4)
+        self.assertIn("not proven: canary pass: unexpected KeyError: 'boom'", rt.render(result))
+        data = json.loads(rt.result_json(result))
+        self.assertEqual(data["canaries"]["failure"], "unexpected KeyError: 'boom'")
+
+    def test_a_bug_in_the_planner_or_the_judge_is_caught_the_same_way(self) -> None:
+        for name in ("build", "judge", "present"):
+            with (
+                self.subTest(name),
+                mock.patch.object(canary, name, mock.Mock(side_effect=KeyError(name))),
+            ):
+                result = run_model(ModelEngine(states(leftover=True)))
+                self.assertEqual(result.verdict, "leftover")
+                self.assertEqual([d.name for d in result.differences], ["file:/etc/left"])
+                self.assertEqual(result.canary_failure, f"unexpected KeyError: {name!r}")
+
+    def test_sabotage_a_pass_that_catches_only_what_it_expects_is_red(self) -> None:
+        def narrow(self: rt.Runner, name: str, captured: list[rt.State]) -> None:
+            self.result.canary_required = True
+            try:
+                self.plant_and_compare(name, captured[-1])
+            except (rt.RoundTripError, canary.CanaryError) as error:
+                self.result.canary_failure = str(error)
+
+        self.check_the_real_leftover_survives()
+        with (
+            mock.patch.object(rt.Runner, "canary_pass", narrow),
+            self.assertRaisesRegex(AssertionError, "fail-open: a canary bug cost the real result"),
+        ):
+            self.check_the_real_leftover_survives()
+
+
 class FailureTest(unittest.TestCase):
-    def test_a_pass_that_cannot_be_done_leaves_the_result_not_proven_and_the_comparison_made(
+    def test_a_pass_that_cannot_be_done_turns_clean_not_proven_and_keeps_a_leftover(
         self,
     ) -> None:
         class Broken(ModelEngine):
@@ -780,14 +1315,19 @@ class FailureTest(unittest.TestCase):
                 raise rt.CaptureError(PLANT_FAILED)
 
         result = run_model(Broken(states(leftover=True)))
-        self.assertEqual(result.verdict, "not proven")
-        self.assertIn("canary pass: planting in x exited 3", result.reason)
+        self.assertEqual(result.verdict, "leftover")
+        self.assertEqual(result.reason, "")
+        self.assertIn("canary pass: planting in x exited 3", result.canary_reason)
         self.assertEqual(result.captures_compared, 4)
         self.assertEqual([d.name for d in result.differences], ["file:/etc/left"])
         text = rt.render(result)
         self.assertIn("left behind: file:/etc/left = x", text)
         self.assertIn("canaries planted: 0, seen: 0 (canary pass failed:", text)
-        self.assertEqual(result.exit_code, 3)
+        self.assertIn("not proven (canaries): canary pass: planting in x exited 3", text)
+        self.assertEqual(result.exit_code, 1)
+        clean = run_model(Broken(states()))
+        self.assertEqual((clean.verdict, clean.exit_code), ("not proven", 3))
+        self.assertIn("canary pass: planting in x exited 3", rt.render(clean))
 
     def test_a_canary_capture_that_fails_is_not_proven(self) -> None:
         class Failing(ModelEngine):
@@ -827,11 +1367,17 @@ class FailureTest(unittest.TestCase):
         self.assertEqual(result.canaries_planted - result.canaries_seen, 1)
 
     def test_a_rule_that_no_neighbour_can_be_told_from_is_not_proven_not_skipped(self) -> None:
+        scenario = demo_scenario(excludes=(("file:/etc/a*", "a careless rule"),))
+        result = run_model(ModelEngine(states()), scenario)
+        self.assertEqual(result.verdict, "not proven")
+        self.assertIn("exclusion rule file:/etc/a*", result.reason)
+        self.assertEqual(result.canaries_planted, 0)
+
+    def test_a_rule_that_swallows_the_canaries_is_not_proven_naming_them(self) -> None:
         scenario = demo_scenario(excludes=(("file:/etc/hostrt-canary-*", "a careless rule"),))
         result = run_model(ModelEngine(states()), scenario)
         self.assertEqual(result.verdict, "not proven")
-        self.assertIn("exclusion rule file:/etc/hostrt-canary-*", result.reason)
-        self.assertEqual(result.canaries_planted, 0)
+        self.assertIn("blind to file in a compared tree", result.reason)
 
     def test_a_scenario_that_hides_a_neighbour_of_its_own_rule_is_named_by_the_other_rule(
         self,
@@ -856,13 +1402,14 @@ class FailureTest(unittest.TestCase):
             rt.Result("demo", "a", "b", captures_compared=4).verdict.startswith("clean")
         )
 
-    def test_a_leftover_and_a_blind_canary_read_not_proven_with_the_leftover_listed(self) -> None:
+    def test_a_leftover_stays_a_leftover_with_a_blind_canary_said_beside_it(self) -> None:
         engine = ModelEngine(states(leftover=True), blind=lambda n: n == "user:hostrt-canary")
         result = run_model(engine)
         text = rt.render(result)
-        self.assertEqual(result.verdict, "not proven")
+        self.assertEqual((result.verdict, result.exit_code), ("leftover", 1))
         self.assertIn("left behind: file:/etc/left = x", text)
-        self.assertIn("blind to account", text)
+        self.assertIn("not proven (canaries): blind to account", text)
+        self.assertNotIn("not proven: blind to account", text)
 
 
 class WiringTest(unittest.TestCase):
@@ -1017,6 +1564,107 @@ class FilesystemTest(unittest.TestCase):
 
         with mock.patch.object(scope, "describe", drops):
             self.red("directory named __pycache__, which keeps its own entry")
+
+    def change_outcomes(
+        self, probe: Callable[[str, bool], str | None] | None = None
+    ) -> list[canary.Outcome]:
+        """Plant the file canaries, walk, change the files, walk again with the real walk (an
+        owner is changed in what `lstat` says, as the test is not root), and judge what the real
+        comparison names. `probe` stands in for `describe`, to sabotage what the walk reads."""
+        shutil.rmtree(self.root)
+        Path(self.root).mkdir()
+        owners: dict[str, tuple[int, int]] = {}
+        real_lstat = os.lstat
+
+        def lstat(path: str) -> os.stat_result:
+            info = real_lstat(path)
+            owner = owners.get(str(path))
+            if owner is None:
+                return info
+            return os.stat_result(
+                (info.st_mode, info.st_ino, info.st_dev, info.st_nlink, *owner, info.st_size)
+                + (int(info.st_atime), int(info.st_mtime), int(info.st_ctime))
+            )
+
+        def remember(path: Path, uid: int, gid: int) -> None:
+            owners[str(path)] = (uid, gid)
+
+        planter = plant.Planter(Path(self.root), RecordingRun(), chown=remember)
+        planter.plant([op for op in self.plan.first if op["op"] in ("file", "dir", "names_only")])
+        policy = self.moved(self.reading.policy)
+        changes = [op for op in self.plan.change if op["op"] in ("rewrite", "chmod", "chown")]
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(os, "lstat", lstat))
+            if probe is not None:
+                stack.enter_context(mock.patch.object(scope, "describe", probe))
+            before = self.walked(policy)
+            planter.plant(changes)
+            after = self.walked(policy)
+        left, changed = rt.named_differences(after, before, self.rules)
+        wanted = [
+            c
+            for c in self.plan.canaries
+            if c.phase == canary.PHASE_CHANGE and c.name.startswith("file:")
+        ]
+        return canary.judge(wanted, canary.PHASE_CHANGE, left, changed)
+
+    def check_changes_are_named(
+        self, probe: Callable[[str, bool], str | None] | None = None
+    ) -> int:
+        outcomes = self.change_outcomes(probe)
+        blind = [canary.blind_reason(o) for o in outcomes if not o.seen]
+        if blind:
+            self.fail("fail-open: " + "; ".join(blind))
+        return len(outcomes)
+
+    def reading_without(self, pattern: str, replacement: str) -> Callable[[str, bool], str | None]:
+        """A walk that describes a path as the real one does, with a property left out."""
+        real = scope.describe
+
+        def describe(path: str, content: bool = True) -> str | None:
+            value = real(path, content)
+            return None if value is None else re.sub(pattern, replacement, value, count=1)
+
+        return describe
+
+    def test_every_file_change_is_named_by_the_real_walk_and_the_real_comparison(self) -> None:
+        self.assertEqual(self.check_changes_are_named(), 3)
+
+    def test_sabotage_a_walk_that_does_not_read_the_content_of_a_file_is_red(self) -> None:
+        self.check_changes_are_named()
+        with self.assertRaisesRegex(AssertionError, "fail-open: .*blind to change of file content"):
+            self.check_changes_are_named(self.reading_without(r"sha256=\S+", "sha256=x"))
+
+    def test_sabotage_a_walk_that_does_not_read_the_mode_of_a_file_is_red(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "fail-open: .*blind to change of file mode"):
+            self.check_changes_are_named(self.reading_without(r"^(\w+) \d{4} ", r"\1 0000 "))
+
+    def test_sabotage_a_walk_that_does_not_read_the_owner_of_a_file_is_red(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "fail-open: .*blind to change of file owner"):
+            self.check_changes_are_named(self.reading_without(r" \d+:\d+", " 0:0"))
+
+    def test_sabotage_a_rule_that_hides_what_a_wider_rule_would_is_red(self) -> None:
+        """Each name a wider rule would swallow is read: a rule that reaches one more character,
+        or past a dot, or into a sibling, is named by the canary beside it."""
+        for pattern, wider, label in (
+            (
+                "file:/etc/machine-id",
+                "file:/etc/machine-id?",
+                "file beside exclusion rule file:/etc/machine-id (one character longer)",
+            ),
+            (
+                "file:/etc/machine-id",
+                "file:/etc/machine-id.*",
+                "file beside exclusion rule file:/etc/machine-id: ",
+            ),
+            (
+                "file:/etc/machine-id",
+                "file:/etc/machine-*",
+                "file beside exclusion rule file:/etc/machine-id (a sibling with the same start)",
+            ),
+        ):
+            with self.subTest(label):
+                self.red(label, widen={pattern: wider})
 
     def test_a_names_only_file_is_read_by_its_mode(self) -> None:
         target = Path(self.root) / "var/lib/fail2ban/fail2ban.sqlite3"

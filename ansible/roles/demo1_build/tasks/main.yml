@@ -77,3 +77,10 @@
 
 - name: Read back what root will run
   ansible.builtin.include_tasks: _integrity.yml
+
+# Last, after every refusal of the role and after the read-back: the release directories of other
+# pins go, so a pin bump or a return does not leave one behind. Earlier, it would delete what the
+# drain-flag proof in _dirs.yml reads as a sign of an earlier build, and it would delete before a
+# later refusal had stopped the run.
+- name: Remove the release directories of other pins
+  ansible.builtin.include_tasks: _release_prune.yml
