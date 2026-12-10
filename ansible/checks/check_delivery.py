@@ -35,6 +35,10 @@ PREPARE_RELEASE = (1, 3, 0)
 # drift caller's test imports it. A call that passes an input the called workflow does not declare
 # fails on GitHub, and a call that omits a required one does too.
 PLAN_ENVIRONMENT_RELEASE = (1, 4, 0)
+# The first release that declares the ssh_push_delivery secret and the push-delivery-name input.
+PUSH_DELIVERY_RELEASE = (1, 6, 0)
+# The delivery call is held to the latest of the releases above.
+DELIVERY_FLOOR = max(MIN_RELEASE, PREPARE_RELEASE, PLAN_ENVIRONMENT_RELEASE, PUSH_DELIVERY_RELEASE)
 # The plan job's environment: its own, main-only, no reviewer. It holds the plan's secrets, and the
 # drift check runs in it too, so one set of check keys serves both. Never the environment of the
 # apply, whose approval would then hold the plan. The drift caller's test imports it.
@@ -43,6 +47,9 @@ PLAN_ENVIRONMENT = "ansible-plan"
 # every pushed host (the workflow takes one path), held here once: both callers pass it and the
 # drift caller's test imports it.
 PUSH_PLAYBOOK = "ansible/playbooks/demo1.yml"
+# The one name the delivery's value may go to a pushed host under: the receiver files it by name,
+# and the role that installs it reads that file.
+PUSH_DELIVERY_NAME = "demo1-dns-token"
 # What the delivery tests when it tests every role and pattern. delivery_select.py prints the same
 # two lines as its full answer. The call passes them as the input, and the reusable workflow tests
 # them whenever the preparation names no fewer (it takes the preparation's list in their place).
@@ -81,6 +88,9 @@ SECRETS = {
     "ssh_jump2_hosts": "${{ secrets.SSH_JUMP2_HOSTS }}",
     "ssh_apply_key": "${{ secrets.SSH_APPLY_KEY }}",
     "ssh_host_apply_keys": "${{ secrets.SSH_HOST_APPLY_KEYS }}",
+    # Optional: unset, the apply sends the bundle alone, so the environment probe does not ask
+    # for it. Only the apply job of the reusable workflow reads it.
+    "ssh_push_delivery": "${{ secrets.SSH_PUSH_DELIVERY }}",
 }
 APPLY_KEY = "ssh_apply_key"
 # The environment must hold the per-host apply map too. The reusable workflow treats it as
@@ -97,6 +107,7 @@ SKIP_INPUT = "skip-rerun-after-merge-group"
 PREPARE_INPUT = "prepare-command"
 CHECK_NAME_INPUT = "merge-group-check-name"
 PUSH_PLAYBOOK_INPUT = "push-playbook"
+PUSH_DELIVERY_NAME_INPUT = "push-delivery-name"
 # The one value this input may carry is the boolean true (owner's per-host apply, Desk answer
 # ws2857-per-host-apply). A host that fails its plan is then left out, and the others are delivered.
 SKIP_FAILED_INPUT = "skip-failed-hosts"
@@ -116,6 +127,7 @@ INPUT_KEYS = frozenset(
         CHECK_NAME_INPUT,
         "shard-timeout-minutes",
         PUSH_PLAYBOOK_INPUT,
+        PUSH_DELIVERY_NAME_INPUT,
         SKIP_FAILED_INPUT,
         CONTINUE_INPUT,
     }
@@ -254,6 +266,11 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
             f"with.{PUSH_PLAYBOOK_INPUT} must be {PUSH_PLAYBOOK!r}, the playbook the receiver of "
             f"a pushed host runs, got {given.get(PUSH_PLAYBOOK_INPUT)!r}"
         )
+    if given.get(PUSH_DELIVERY_NAME_INPUT) != PUSH_DELIVERY_NAME:
+        findings.append(
+            f"with.{PUSH_DELIVERY_NAME_INPUT} must be {PUSH_DELIVERY_NAME!r}, the name the "
+            f"receiver files the value under, got {given.get(PUSH_DELIVERY_NAME_INPUT)!r}"
+        )
     # `is not True` also refuses 1 and "true": only the boolean true passes. Absent means false.
     for name in TRUE_ONLY_INPUTS:
         if name in given and given[name] is not True:
@@ -306,16 +323,12 @@ def job_findings(jobs: object, other_environments: frozenset[str]) -> list[str]:
             f"job {JOB} must call ansible-gated-apply.yml of branchLeft/github-workflows at an "
             f"exact tag vMAJOR.MINOR.PATCH (CI-5), got {uses!r}"
         )
-    elif tuple(int(part) for part in pinned.groups()) < max(
-        MIN_RELEASE, PREPARE_RELEASE, PLAN_ENVIRONMENT_RELEASE
-    ):
-        floor = ".".join(
-            str(part) for part in max(MIN_RELEASE, PREPARE_RELEASE, PLAN_ENVIRONMENT_RELEASE)
-        )
+    elif tuple(int(part) for part in pinned.groups()) < DELIVERY_FLOOR:
+        floor = ".".join(str(part) for part in DELIVERY_FLOOR)
         findings.append(
-            f"job {JOB} calls {uses!r}, older than v{floor}, the first release that declares the "
-            f"{PLAN_ENVIRONMENT_INPUT} input and runs the plan in it: a call that passes an input "
-            "the workflow does not declare, or omits one it requires, fails"
+            f"job {JOB} calls {uses!r}, older than v{floor}, the first release that declares "
+            "every input and secret the call passes: a call that passes one the workflow does "
+            "not declare, or omits one it requires, fails"
         )
     findings.extend(input_findings(job.get("with"), other_environments))
     findings.extend(secret_findings(job.get("secrets")))

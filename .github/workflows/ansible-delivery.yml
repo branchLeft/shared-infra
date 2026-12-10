@@ -42,6 +42,8 @@ name: Ansible delivery
 # environment holds (a plan after the secrets were copied still found "The ssh_hosts secret lists
 # no host"). A name that is passed is replaced by the environment's
 # secret of the same name, without regard to case, so the value comes from the environment alone.
+# One more secret of ansible-hosts is optional: SSH_PUSH_DELIVERY, demo1's DNS-01 token. The apply
+# job alone sends it, to the pushed host, in front of the bundle; unset, the bundle goes alone.
 # The names are:
 #   - ansible-plan: SSH_HOSTS, SSH_KNOWN_HOSTS, SSH_CHECK_KEY, SSH_HOST_CHECK_KEYS, SSH_PUSH_HOSTS,
 #     SSH_JUMP_HOST, SSH_JUMP_KEY, SSH_JUMP2_HOST, SSH_JUMP2_KEY, SSH_JUMP2_HOSTS;
@@ -77,11 +79,12 @@ jobs:
   # more and never less. The plan starts beside the lint and the shards, and the apply waits for
   # all three.
   delivery:
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.4.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.6.0
     with:
       environment: ansible-hosts
       plan-environment: ansible-plan
       push-playbook: ansible/playbooks/demo1.yml
+      push-delivery-name: demo1-dns-token
       role-directories: |
         roles/*
         patterns/*
@@ -106,3 +109,4 @@ jobs:
       ssh_jump2_hosts: ${{ secrets.SSH_JUMP2_HOSTS }}
       ssh_apply_key: ${{ secrets.SSH_APPLY_KEY }}
       ssh_host_apply_keys: ${{ secrets.SSH_HOST_APPLY_KEYS }}
+      ssh_push_delivery: ${{ secrets.SSH_PUSH_DELIVERY }}
