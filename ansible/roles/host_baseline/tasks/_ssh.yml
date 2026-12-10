@@ -64,6 +64,18 @@
   notify: Reload sshd
   when: host_baseline_kex_skip_reason == ''
 
+# PROBE ONLY: one more drop-in that a later release delivers, so a return takes it away.
+- name: Install the probe sshd drop-in
+  ansible.builtin.copy:
+    content: "MaxAuthTries 6\n"
+    dest: /etc/ssh/sshd_config.d/02-branchleft-probe.conf
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/sbin/sshd -t -f %s
+  register: host_baseline_sshd_probe_dropin
+  notify: Reload sshd
+
 # The plan and the apply output are what the owner reads, so a host that keeps its exchange is
 # named there, with the reason.
 - name: Name the host that keeps its current key exchange

@@ -115,7 +115,8 @@ host_baseline_roots:
 host_baseline_declared: >-
   {{ [{'path': host_baseline_sshd_config_dir ~ '/01-branchleft-hardening.conf', 'kind': 'file'}]
   + ([{'path': host_baseline_sshd_config_dir ~ '/02-branchleft-kex.conf', 'kind': 'file'}]
-  if host_baseline_kex_skip_reason == '' else []) }}
+  if host_baseline_kex_skip_reason == '' else [])
+  + [{'path': host_baseline_sshd_config_dir ~ '/02-branchleft-probe.conf', 'kind': 'file'}] }}
 
 # Present while a reload of sshd is owed by a removal: made before the first drop-in is removed
 # and taken away after the reload, so a pull that dies in between is found by the next run. /run
