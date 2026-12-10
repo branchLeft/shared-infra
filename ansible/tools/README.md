@@ -1251,7 +1251,7 @@ server, package mirror, registry reply) in plain words, with the rule beside it:
 label for whoever decides what to do about it, the run is red, and nothing is excused. A class or
 kind the summary does not know is shown as the tool wrote it, never dropped, and a field it does
 not know is ignored. A `not proven` shows every line of the reason as the tool printed it (an
-address and the scenario's own name are hidden as a second lock), the runner's lowest free disk
+address, a long key-like value and the scenario's own name are hidden as a second lock), the runner's lowest free disk
 beside its floor, and how long the image pull took.
 
 `workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the

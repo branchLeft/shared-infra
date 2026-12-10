@@ -124,6 +124,19 @@ class RenderTest(unittest.TestCase):
         self.check_no_value_host_or_address_is_printed(text)
         self.assertIn("Nothing was proven.", text)
 
+    def test_a_key_or_digest_in_a_reason_line_is_hidden_but_an_identifier_is_not(self) -> None:
+        key = "AAAAC3NzaC1lZDI1NTE5AAAAIHxkYCNIEe+xhVqqXaewtqQI29pGy6rHp3bmOOIuo8ul"
+        reason = (
+            f"the committed line is not its own key; the host's key is {HOST} ssh-ed25519 {key}\n"
+            f"digest {SHA}\n"
+            "host_look_hostkey_committed[0] == host_look_host_name_and_a_very_long_identifier"
+        )
+        text = summary.render({"verdict": "not proven", "reason": reason, "host": HOST})
+        self.assertNotIn(key, text)
+        self.assertNotIn(SHA, text)
+        self.assertIn("ssh-ed25519 [long value]", text)
+        self.assertIn("host_look_hostkey_committed[0] == host_look_host_name_and_a_very_long", text)
+
     def test_a_long_reason_is_cut_and_says_how_many_lines_more(self) -> None:
         reason = "\n".join(f"line {number}" for number in range(100))
         text = summary.render({"verdict": "not proven", "reason": reason})

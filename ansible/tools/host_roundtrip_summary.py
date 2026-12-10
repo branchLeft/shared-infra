@@ -38,6 +38,11 @@ MAX_FIELDS: Final = 8
 MAX_CANARY_REASON_LENGTH: Final = 400
 COMMIT: Final = re.compile(r"[0-9a-f]{7,40}\Z")
 ADDRESS: Final = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+# A key, a token or a digest in the tool's output: a long run of base64 letters (mixed case, so an
+# identifier with underscores is not taken for one) or of hex digits.
+LONG_VALUE: Final = re.compile(
+    r"(?=[A-Za-z0-9+/=]*[A-Z])(?=[A-Za-z0-9+/=]*[a-z])[A-Za-z0-9+/=]{32,}|[0-9a-f]{32,}"
+)
 UNKNOWN_PAIR: Final = "not known"
 LEFT_BEHIND: Final = re.compile(r"^left behind: (?P<name>.+?) = ", re.DOTALL)
 MISSING: Final = re.compile(r"^missing after return: (?P<name>.+?) \(control has ", re.DOTALL)
@@ -124,12 +129,12 @@ CLASS_RULE: Final = (
 
 
 def redact(text: str, result: Mapping[str, object]) -> str:
-    """Hide an IPv4 address and the scenario's own name from a line the tool printed.
+    """Hide an IPv4 address, a long key-like value and the scenario's own name from a line.
 
     The tool prints reasons with no value in them; this is the second lock, because the
     repository is public.
     """
-    text = ADDRESS.sub("[address]", text)
+    text = LONG_VALUE.sub("[long value]", ADDRESS.sub("[address]", text))
     host = result.get("host")
     if isinstance(host, str) and host:
         text = text.replace(host, "[host]")
