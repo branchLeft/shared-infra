@@ -848,14 +848,28 @@ F MiB; the step was not begun`, before an apply can fail for want of space. `--m
 (fetched)`) and written under `image_pull`. A nested pull inside a container is not measured.
   There is no retry in the tool: a pull that fails is classed below, and a caller that re-runs on
   the class follows the rule that comes after the list of what the class holds.
-- **The class.** `failure_class` is `none` (clean), `leftover`, `not proven` or `infrastructure`,
-  with `infrastructure` naming one of the kinds below. `infrastructure` is given only to a
+- **The class.** `failure_class` is `none` (clean), `leftover`, `not proven`, `world moved` (below)
+  or `infrastructure`, with `infrastructure` naming one of the kinds below. `infrastructure` is given only to a
   `not proven` result that stopped before the comparison was complete, by the table below, and
   where there is any doubt the class is `not proven`. A job that retries on `infrastructure` retries
   a failed night, never one with a difference in it. `schema`, `harness_hash` and `scenario_hash`
   (sha256 of the harness files, the callback included, and of the host's scenario and stand-in
   play) say which tool and which scenario made the result, so a count of nights can restart when
   either changes. `return_changed_tasks` lists the tasks the return's own apply changed.
+- **The world moved.** The returned container and the control container are applied minutes apart
+  from package repositories that are not ours, so a repository can publish a release between them.
+  When every difference is a package that the returned container still holds as its first apply
+  left it (its first capture) and the control holds at another version, together with that
+  package's own files (`dpkg -L` asked of the control), its `dpkg` bookkeeping files under
+  `/var/lib/dpkg/info` and `dpkg`'s `status` and `status-old` held as the first capture had them,
+  the result is `not proven: package world moved: NAME:ARCH VERSION (returned) / VERSION (control)`,
+  class `world moved`, red (exit 3), and never clean. The differences stay listed and
+  `world_moved` in the file names the packages and both versions, nothing else. It is a reading of
+  doubt that only ever turns a `leftover` into `not proven`: one difference nothing explains, a
+  package the newer release upgraded and the return left upgraded (its returned version is not the
+  first capture's), a package on one side only, or a control that cannot be asked, and the result
+  stays `leftover`. It is made before the canary pass, which is unchanged. The fix is to run the
+  night again; the same repository state in both containers is not promised.
 
 **The rule for any reader of the class.** `infrastructure` is a label on a result that is red
 already. It changes no verdict and no exit code, and it must never excuse a run. A reader that acts

@@ -539,6 +539,13 @@ class CanaryRenderTest(unittest.TestCase):
                 result = {"verdict": "not proven", "reason": reason, "older": OLDER}
                 self.assertIn(words, summary.render(result))
 
+    def test_a_moved_package_world_is_said_and_names_the_package(self) -> None:
+        reason = "package world moved: containerd.io:amd64 2.4.2-4 (returned) / 2.4.3-1 (control)"
+        result = {"verdict": "not proven", "reason": reason, "older": OLDER}
+        text = summary.render(result)
+        self.assertIn("The package repository changed between the two containers", text)
+        self.assertIn("containerd.io:amd64 2.4.2-4 (returned) / 2.4.3-1 (control)", text)
+
     def test_a_result_with_no_canary_object_prints_none(self) -> None:
         text = summary.render(self.clean_result(canaries=None))
         self.assertNotIn("Canaries", text)

@@ -712,6 +712,14 @@ class FakeEngine(rt.Engine):
         self.events.append("capture")
         return self.states.pop(0)
 
+    # What dpkg says the control holds of the packages asked about; None is a control that cannot
+    # say, which leaves a leftover as it is.
+    owned: frozenset[str] | None = None
+
+    def package_files(self, name: str, packages: Sequence[str]) -> frozenset[str] | None:
+        self.events.append(f"dpkg -L {' '.join(packages)}")
+        return self.owned
+
 
 class RealProbeEngine(FakeEngine):
     """A fake engine whose probe is the real one, so what `docker exec` does can be scripted."""
