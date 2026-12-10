@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "no_automatic_return": {
+    "demo1": {
+      "route": "push",
+      "gap": "no automatic return",
+      "covered": "container apply and re-apply test only",
+      "later": "a push-route return can be added later",
+      "reason": "the host never fetches its release (a bundle of it is pushed to the host through edge1) and no return route exists for the push route"
+    }
+  }
+}
