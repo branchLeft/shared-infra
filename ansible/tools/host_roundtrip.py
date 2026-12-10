@@ -17,19 +17,21 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import Final
 
 import host_roundtrip_canary as canary
+import host_roundtrip_guard as guard
 import host_roundtrip_probe as scope
 import skipped_reach
 from ruamel.yaml import YAML
@@ -40,6 +42,11 @@ REPO_ROOT: Final = ANSIBLE_DIR.parent
 SCENARIO_DIR: Final = TOOLS_DIR / "host_roundtrip_scenarios"
 PROBE: Final = TOOLS_DIR / "host_roundtrip_probe.py"
 PLANT: Final = TOOLS_DIR / "host_roundtrip_plant.py"
+# The callback that records what each failed task was, loaded from the tool's own checkout and
+# never from a commit being compared; the file it appends to is named by FAILURES_VARIABLE.
+CALLBACK_DIR: Final = TOOLS_DIR / "host_roundtrip_callbacks"
+CALLBACK_NAME: Final = "roundtrip_failures"
+FAILURES_VARIABLE: Final = "HOST_ROUNDTRIP_FAILURES"
 IMAGE_SOURCE: Final = "roles/host_baseline/molecule/default/molecule.yml"
 IMAGE_PATTERN: Final = re.compile(r"^[a-z0-9./_-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}\Z")
 CAPABILITY: Final = re.compile(r"[A-Z][A-Z_]+\Z")
@@ -71,6 +78,13 @@ SETTLED_STATES: Final = ("running", "degraded")
 APPLY_SECONDS: Final = 1800
 PROBE_SECONDS: Final = 900
 PLANT_SECONDS: Final = 600
+PULL_SECONDS: Final = 900
+# The whole canary pass (every plant, capture and wait in it) gets this long, then it is a
+# canary failure like any other: it runs after the real result, so a hung daemon in it must
+# not hold the job until its own limit cancels it.
+CANARY_PASS_SECONDS: Final = 600
+# The mode of result.json, as a plain write leaves it under the usual umask.
+RESULT_FILE_MODE: Final = 0o644
 # How long a container gets to go quiet before a capture, and how often it is asked. It is quiet
 # after this many polls in a row find nothing on its way from one state to another.
 QUIET_SECONDS: Final = 180
@@ -221,6 +235,19 @@ class CaptureError(RoundTripError):
     """A capture is missing, partial or unreadable: nothing is proven from it."""
 
 
+class InfrastructureError(RoundTripError):
+    """The run stopped for the runner's trouble, one of guard.KINDS.
+
+    The result is `not proven` all the same: this only says which kind of `not proven` it is. It is
+    raised at the few places that can tell (the floor, the pull, the network, a failed apply read
+    by `guard.classify_apply`), and nowhere else.
+    """
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(f"{kind}: {message}")
+        self.kind = kind
+
+
 @dataclass(frozen=True)
 class Scenario:
     """What one host needs to converge in a container, every item with its reason."""
@@ -267,6 +294,11 @@ class Apply:
     changed_tasks: list[str] = field(default_factory=list)
     tail: str = ""
     recap: bool = True
+    unreachable: int = 0
+    # How many failures the recap says were rescued; None without a recap.
+    rescued: int | None = None
+    # The kind of runner trouble `guard.classify_apply` read from a failed apply, or empty.
+    infrastructure: str = ""
 
 
 @dataclass(frozen=True)
@@ -533,7 +565,7 @@ def changed_fields(name: str, returned: str, control: str) -> list[str]:
 def parse_apply(step: str, output: str, returncode: int, seconds: float) -> Apply:
     """Read the recap, the changed task names and the tail out of one run's output."""
     recaps = RECAP.findall(output)
-    ok, changed, _, failed = (int(x) for x in recaps[-1]) if recaps else (0, 0, 0, 0)
+    ok, changed, unreachable, failed = (int(x) for x in recaps[-1]) if recaps else (0, 0, 0, 0)
     task = ""
     names: list[str] = []
     for line in output.splitlines():
@@ -552,6 +584,8 @@ def parse_apply(step: str, output: str, returncode: int, seconds: float) -> Appl
         names,
         "\n".join(output.splitlines()[-25:]),
         recap=bool(recaps),
+        unreachable=unreachable,
+        rescued=guard.rescued_count(output),
     )
 
 
@@ -612,6 +646,8 @@ class Engine:
         self.image = image
         self.run_id = run_id
         self.network = f"hostrt-{run_id}"
+        self.root: Path | None = None
+        self.root_read = False
 
     def docker(self, *argv: str, limit: int = 120) -> tuple[int, str]:
         """Run one docker command."""
@@ -637,7 +673,43 @@ class Engine:
             self.network,
         )
         if code != 0:
-            raise RoundTripError(f"network create failed: {out.strip()[:300]}")
+            message = f"network create failed: {out.strip()[:300]}"
+            kind = guard.docker_failure(guard.STAGE_NETWORK, out)
+            raise InfrastructureError(kind, message) if kind else RoundTripError(message)
+
+    def pull(self) -> guard.Pull:
+        """Fetch the pinned image before anything is started, and say what it cost.
+
+        A digest already on this machine is not pulled again: the pin names the exact image, so a
+        pull could only fail for want of a network (an offline re-run on a laptop). The pull is
+        `docker pull` of the digest the tool's own checkout pins, so a failure here has no playbook
+        in it: only the runner's Docker, its network and the registry. What it prints is read by
+        `guard.docker_failure`; anything it does not know is a plain refusal.
+        """
+        shown = ("image", "inspect", "--format", "{{.Size}}", self.image)
+        code, size = self.docker(*shown, limit=60)
+        if code == 0:
+            return guard.Pull(0.0, guard.image_size(size), True)
+        started = time.monotonic()
+        code, out = self.docker("pull", "--quiet", self.image, limit=PULL_SECONDS)
+        seconds = time.monotonic() - started
+        if code != 0:
+            message = f"the image pull failed: {out.strip()[:300]}"
+            kind = guard.docker_failure(guard.STAGE_PULL, out)
+            raise InfrastructureError(kind, message) if kind else RoundTripError(message)
+        _, size = self.docker(*shown, limit=60)
+        return guard.Pull(seconds, guard.image_size(size), False)
+
+    def data_root(self) -> Path | None:
+        """Return the directory this machine's Docker keeps its data in, when it is a directory
+        here (it is not on a laptop, where the engine runs in a virtual machine), else None."""
+        if not self.root_read:
+            self.root_read = True
+            code, out = self.docker("info", "--format", "{{.DockerRootDir}}", limit=30)
+            text = out.strip()
+            if code == 0 and guard.DOCKER_ROOT.fullmatch(text):
+                self.root = Path(text)
+        return self.root
 
     def privilege(self) -> list[str]:
         """The arguments after the common ones: the scenario's capabilities, and for a nested
@@ -1353,6 +1425,16 @@ def ansible_env(base: Mapping[str, str], work: Path, tools: Path) -> dict[str, s
     return env
 
 
+def failure_callback_env(failures: Path) -> dict[str, str]:
+    """The environment that makes ansible-playbook load the tool's own failure callback (never a
+    plugin of the tree being run) and append what each failed task was to `failures`."""
+    return {
+        "ANSIBLE_CALLBACK_PLUGINS": str(CALLBACK_DIR),
+        "ANSIBLE_CALLBACKS_ENABLED": CALLBACK_NAME,
+        FAILURES_VARIABLE: str(failures),
+    }
+
+
 def write_inventory(path: Path, host: str, container: str) -> None:
     """Write the one-host inventory: the logical host name, reached through the container."""
     path.write_text(
@@ -1399,6 +1481,52 @@ class Result:
     canary_outcomes: list[canary.Outcome] = field(default_factory=list)
     canary_notes: list[str] = field(default_factory=list)
     canary_failure: str = ""
+    # True from the moment the real result is complete until the pass has ended, however it ended:
+    # a result written in that time says the canaries are not yet read.
+    canary_pending: bool = False
+    # The tasks the return (the second apply of the older commit) changed.
+    return_changed_tasks: list[str] = field(default_factory=list)
+    # The runner's free disk and memory around each step, the floor the disk was held to (zero:
+    # not watched), what pulling the image cost, and the kind of runner trouble that stopped the
+    # run, if one did (see `failure_class`, the only reader of it).
+    samples: list[guard.Sample] = field(default_factory=list)
+    floor_mib: int = 0
+    pull: guard.Pull | None = None
+    infrastructure_kind: str = ""
+    # Fingerprints of the harness files and of the host's scenario, so a gate can tell that two
+    # results were made by the same tool on the same scenario.
+    harness_hash: str = ""
+    scenario_hash: str = ""
+
+    @property
+    def failure_class(self) -> str:
+        """What kind of result this is, for whoever decides what to do about it.
+
+        `leftover` is a fact the comparison named and is never anything else. `infrastructure` is
+        only ever a `not proven` result that stopped before the comparison was complete, whose
+        reason is the one the runner's trouble gave: it never turns a leftover, a clean result, a
+        result with differences or one the canary pass has read into an excuse, and it changes no
+        verdict and no exit code. Every other `not proven` is `not proven`.
+        """
+        verdict = self.verdict
+        if verdict == LEFTOVER:
+            return guard.CLASS_LEFTOVER
+        if verdict != NOT_PROVEN:
+            return guard.CLASS_NONE
+        stopped_by_runner = (
+            self.infrastructure_kind in guard.KINDS
+            and self.not_proven.startswith(f"{self.infrastructure_kind}: ")
+            and not self.differences
+            and self.captures_compared < CAPTURES_REQUIRED
+            and not self.canary_required
+        )
+        return guard.CLASS_INFRASTRUCTURE if stopped_by_runner else guard.CLASS_NOT_PROVEN
+
+    @property
+    def lowest_disk_free_mib(self) -> int | None:
+        """The lowest free disk the samples read, or None if none was read."""
+        found = [s.disk_free_mib for s in self.samples if s.disk_free_mib is not None]
+        return min(found) if found else None
 
     @property
     def canaries_planted(self) -> int:
@@ -1417,20 +1545,33 @@ class Result:
             return ""
         if self.canary_failure:
             return f"canary pass: {self.canary_failure}"
+        if self.canary_pending:
+            return "canary pass: not finished, so nothing yet shows a leftover would be seen"
         if not self.canary_outcomes:
             return "canary pass: no canary was planted, so nothing shows a leftover would be seen"
         return "; ".join(canary.blind_reason(o) for o in self.canary_outcomes if not o.seen)
 
     @property
     def reason(self) -> str:
-        """Why nothing is proven, or an empty string when something is."""
+        """Why nothing is proven, or an empty string when something is (and for a leftover, which
+        is a fact: what the canaries are blind to is only in `canary_reason`)."""
         if self.not_proven:
             return self.not_proven
         if self.captures_compared != CAPTURES_REQUIRED:
             return (
                 f"{self.captures_compared} of {CAPTURES_REQUIRED} complete captures were compared"
             )
+        if self.differences:
+            return ""
         return self.canary_reason
+
+    @property
+    def real_comparison(self) -> str:
+        """What the real comparison found, before the canaries are read: `leftover`, `not proven`
+        or `clean`."""
+        if self.not_proven or self.captures_compared != CAPTURES_REQUIRED:
+            return NOT_PROVEN
+        return LEFTOVER if self.differences else "clean"
 
     @property
     def verdict(self) -> str:
@@ -1439,10 +1580,9 @@ class Result:
         A leftover the real comparison named stays a leftover when the canaries are blind to
         something else: what it saw is a fact, and only a clean result needs them. Every other
         reason makes the result not proven."""
-        if self.not_proven or self.captures_compared != CAPTURES_REQUIRED:
-            return NOT_PROVEN
-        if self.differences:
-            return LEFTOVER
+        real = self.real_comparison
+        if real != "clean":
+            return real
         if self.canary_reason:
             return NOT_PROVEN
         if not self.newer_changed_tasks and self.newer_changed_state == 0:
@@ -1459,6 +1599,37 @@ class Result:
         }.get(self.verdict, EXIT_NOT_PROVEN)
 
 
+class PassDeadlineError(Exception):
+    """The canary pass ran out of its time.
+
+    Not a `RoundTripError`, on purpose: the cleanup sites suppress that class, and a one-shot
+    alarm that one of them swallowed would never fire again. `canary_pass` names it a canary
+    failure like the round trip's own errors.
+    """
+
+
+@contextlib.contextmanager
+def pass_deadline(seconds: float) -> Iterator[None]:
+    """Raise PassDeadlineError in whatever the body is doing once `seconds` have passed. A signal,
+    not a check between steps: the body is plants, captures and waits on a daemon, any of which can
+    hang, and a command run with `subprocess.run` is killed when the exception comes out of it."""
+
+    def expired(signum: int, frame: object) -> None:
+        raise PassDeadlineError(f"ran past its deadline of {seconds:g}s")
+
+    if signal.getitimer(signal.ITIMER_REAL)[0] > 0:
+        # One timer serves the process, and replacing a running one would silently cancel it.
+        message = "the canary pass deadline will not start: an alarm timer is already running"
+        raise RoundTripError(message)
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 class Runner:
     """Drives the containers for one host and one commit pair."""
 
@@ -1466,6 +1637,12 @@ class Runner:
     # entry of every real run, turns it on; a runner built by hand for a test of something else
     # leaves it off.
     canaries: bool = False
+    # Called with the result as soon as the real comparison is complete and before the canary pass
+    # starts, so what the pass could cost (a hung daemon, a cancelled job) is already out.
+    publish: Callable[[Result], None] | None = None
+    # Sample the runner's disk and memory around each step, pull the image first and hold the disk
+    # to the floor. `round_trip` turns it on; a runner built by hand leaves it off.
+    watching: guard.Watch | None = None
 
     def __init__(
         self,
@@ -1524,28 +1701,88 @@ class Runner:
         ]
         env = dict(self.env)
         env["ANSIBLE_ROLES_PATH"] = str(link_roles(tree, self.work))
-        code, out = sh(argv, tree.ansible, env, APPLY_SECONDS)
-        done = parse_apply(step, out, code, time.monotonic() - started)
+        # What each failed task was, written by the tool's own callback (never one from the tree).
+        failures = self.work / f"failures-{self.logs + 1:02d}.jsonl"
+        guard.remove_record(failures, self.work)
+        env.update(failure_callback_env(failures))
+        try:
+            code, out = sh(argv, tree.ansible, env, APPLY_SECONDS)
+            done = parse_apply(step, out, code, time.monotonic() - started)
+            done.infrastructure = (
+                guard.classify_apply(
+                    guard.read_failures(failures),
+                    returncode=code,
+                    failed=done.failed,
+                    unreachable=done.unreachable,
+                    rescued=done.rescued,
+                )
+                or ""
+            )
+        finally:
+            guard.remove_record(failures, self.work)
         self.logs += 1
         log = self.work / f"{self.logs:02d}-{step.replace(' ', '-')}.log"
         log.write_text(out, encoding="utf-8")
         return done
 
+    def watch(self, label: str, floor: bool = True) -> None:
+        """Take a sample of the runner's disk and memory, and with `floor` refuse when the disk is
+        below the floor: before a step that writes to it, never after one. Does nothing unless
+        `watching` is set. A disk that cannot be read is refused too, as a plain `not proven`:
+        a run that cannot see its room does not say it has any."""
+        if self.watching is None:
+            return
+        sample = self.watching.meter.read(label)
+        self.result.samples.append(sample)
+        if not floor:
+            return
+        if sample.disk_free_mib is None:
+            raise RoundTripError("the runner's free disk space cannot be read, so room is unknown")
+        if guard.below_floor(sample, self.watching.floor_mib):
+            raise InfrastructureError(
+                guard.KIND_DISK,
+                f"{sample.disk_free_mib} MiB is free {label}, below the floor of "
+                f"{self.watching.floor_mib} MiB; the step was not begun",
+            )
+
+    def pull_image(self) -> None:
+        """Fetch the pinned image and record what it cost, when the runner is watched."""
+        if self.watching is None:
+            return
+        self.result.pull = self.engine.pull()
+        self.watch("after the image pull")
+
+    def fail_step(self, what: str, done: Apply) -> None:
+        """End the run for a playbook that exited non-zero: as the runner's trouble when
+        `guard.classify_apply` read it so from the failed tasks, else as a plain failure."""
+        message = f"{what} failed (rc={done.returncode}):\n{done.tail}"
+        # What the disk holds after a failure is what tells a full runner from a playbook that
+        # filled it; it is only printed, never read as a reason.
+        with contextlib.suppress(Exception):
+            self.watch(f"after {what} failed", floor=False)
+        if done.infrastructure:
+            raise InfrastructureError(done.infrastructure, message)
+        raise RoundTripError(message)
+
     def prepare(self) -> None:
         """Run the scenario's stand-in play once, before the first apply."""
         if self.scenario.prepare is None:
             return
+        self.watch("before the stand-in play")
         done = self.play("prepare", self.older, self.scenario.prepare)
         if done.returncode != 0:
-            raise RoundTripError(f"the stand-in play failed:\n{done.tail}")
+            self.fail_step("the stand-in play", done)
+        self.watch("after the stand-in play", floor=False)
         self.result.stand_in_play = self.scenario.prepare.name
 
     def apply(self, step: str, tree: Tree) -> None:
         """Apply the whole playbook at a commit; a failure, or a run with no recap, ends the run."""
+        self.watch(f"before {step}")
         done = self.play(step, tree, self.playbook(tree))
         self.result.applies.append(done)
         if done.returncode != 0:
-            raise RoundTripError(f"{step} failed (rc={done.returncode}):\n{done.tail}")
+            self.fail_step(step, done)
+        self.watch(f"after {step}", floor=False)
         if not done.recap:
             raise RoundTripError(f"{step} printed no play recap, so what it changed is unknown")
 
@@ -1657,21 +1894,30 @@ class Runner:
 
     def canary_pass(self, name: str, states: list[State]) -> None:
         """Plant the canaries and read whether they were named. This runs only after the real
-        verdict and its differences are made, and whatever goes wrong in it, of any kind, is a
-        canary failure: a result that is clean turns not proven naming it, and a leftover the
-        real comparison named stays one."""
+        verdict and its differences are made and published, it has CANARY_PASS_SECONDS in all, and
+        whatever goes wrong in it, of any kind, is a canary failure: a result that is clean turns
+        not proven naming it, and a leftover the real comparison named stays one."""
         if not self.canaries:
             return
         self.result.canary_required = True
+        self.result.canary_pending = True
+        if self.publish is not None:
+            # Never part of the result: a failure to say it early costs nothing but the early
+            # saying, and the result is said again when the run ends.
+            with contextlib.suppress(Exception):
+                self.publish(self.result)
         try:
-            self.plant_and_compare(name, states[-1])
+            with pass_deadline(CANARY_PASS_SECONDS):
+                self.plant_and_compare(name, states[-1])
         except Exception as error:  # noqa: BLE001 - nothing the pass does may cost the real result
             text = str(error)
             self.result.canary_failure = (
                 text
-                if isinstance(error, RoundTripError | canary.CanaryError)
+                if isinstance(error, RoundTripError | PassDeadlineError | canary.CanaryError)
                 else f"unexpected {type(error).__name__}: {text}"
             )
+        finally:
+            self.result.canary_pending = False
 
     def real_verdict(self, run: tuple[State, State, State], control: State) -> None:
         """Make the real comparison: what the newer release changed, and what the returned host
@@ -1683,6 +1929,12 @@ class Runner:
             task
             for apply in self.result.applies
             if apply.step == "newer"
+            for task in apply.changed_tasks
+        ]
+        self.result.return_changed_tasks = [
+            task
+            for apply in self.result.applies
+            if apply.step == "older again"
             for task in apply.changed_tasks
         ]
         self.result.differences = compare(third, control, rules)
@@ -1706,6 +1958,10 @@ class Runner:
                 )
                 return self.finish(started)
             self.names = self.read_container_names()
+            if self.watching is not None:
+                self.result.floor_mib = self.watching.floor_mib
+            self.watch("at the start")
+            self.pull_image()
             self.engine.create_network()
             self.prepared(name, snapshot)
             first, second, third = self.container(
@@ -1721,6 +1977,9 @@ class Runner:
                 self.canary_pass(where, captured)
 
             self.container(name, [("control older", self.older)], snapshot, after=after_control)
+        except InfrastructureError as error:
+            self.result.not_proven = str(error)
+            self.result.infrastructure_kind = error.kind
         except RoundTripError as error:
             self.result.not_proven = str(error)
         except Exception as error:  # noqa: BLE001 - whatever stopped the run, nothing is proven
@@ -1731,8 +1990,29 @@ class Runner:
         """Remove what the run made on the engine and stamp the time."""
         self.engine.remove_image(f"hostrt-{self.engine.run_id}-prepared")
         self.engine.remove_network()
+        with contextlib.suppress(Exception):
+            self.watch("at the end", floor=False)
         self.result.seconds = time.monotonic() - started
         return self.result
+
+
+def runner_lines(result: Result) -> list[str]:
+    """What the runner was like and what kind of result this is: the disk and memory samples, the
+    floor, the image pull, the failure class and the fingerprints. Numbers and fixed words only."""
+    lines = [sample.line() for sample in result.samples]
+    if result.floor_mib:
+        lowest = result.lowest_disk_free_mib
+        lines.append(
+            f"runner disk floor: {result.floor_mib} MiB free is needed before each step; "
+            f"lowest free seen: {'unreadable' if lowest is None else f'{lowest} MiB'}"
+        )
+    if result.pull is not None:
+        lines.append(result.pull.line())
+    kind = result.infrastructure_kind if result.failure_class == guard.CLASS_INFRASTRUCTURE else ""
+    lines.append(f"failure class: {result.failure_class}" + (f" ({kind})" if kind else ""))
+    if result.harness_hash:
+        lines.append(f"harness {result.harness_hash[:12]}, scenario {result.scenario_hash[:12]}")
+    return lines
 
 
 def render(result: Result) -> str:
@@ -1762,6 +2042,7 @@ def render(result: Result) -> str:
             + (f" (canary pass failed: {result.canary_failure})" if result.canary_failure else "")
         )
         lines += [f"canary note: {note}" for note in result.canary_notes]
+    lines += runner_lines(result)
     lines.append(f"docker layer: {result.docker_layer or 'not read'}")
     lines.append(f"state names the newer release changed: {result.newer_changed_state}")
     lines.append(f"tasks the newer release changed: {len(result.newer_changed_tasks)}")
@@ -1780,20 +2061,88 @@ def render(result: Result) -> str:
     return "\n".join(lines)
 
 
+def render_real(result: Result) -> str:
+    """What is printed when the real comparison is complete and the canary pass is still to run:
+    what the comparison found and each difference by name. It has no `result:` line, which is the
+    final one's; it is said so that a pass that never ends costs nothing of this."""
+    lines = [
+        f"{SUBJECT_LABEL} {result.host} (container): "
+        f"{result.older[:8]} -> {result.newer[:8]} -> {result.older[:8]}",
+        f"real comparison: {result.real_comparison} "
+        "(final only when the canary pass has read the canaries; its result follows)",
+    ]
+    if result.real_comparison == NOT_PROVEN:
+        lines.append(f"not proven: {result.reason}")
+    lines += [d.line() for d in result.differences]
+    lines.append(f"captures compared: {result.captures_compared} of {CAPTURES_REQUIRED}")
+    return "\n".join(lines)
+
+
+def write_result(result: Result, out: Path | None) -> None:
+    """Write result.json in `out`, if one was asked for."""
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        # The text goes to a file of its own in the same directory and replaces the old file in
+        # one step, so a job cancelled while writing leaves the earlier file or this one, whole.
+        handle, temporary = tempfile.mkstemp(dir=out, prefix=".result-", suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                stream.write(result_json(result))
+            # mkstemp makes the file private; result.json is read by the job that uploads it.
+            Path(temporary).chmod(RESULT_FILE_MODE)
+            os.replace(temporary, out / "result.json")
+        except BaseException:
+            with contextlib.suppress(OSError):
+                Path(temporary).unlink()
+            raise
+
+
 def result_json(result: Result) -> str:
     """The result as JSON, for a release record to carry."""
     return json.dumps(
         {
+            "schema": guard.SCHEMA,
             "subject": SUBJECT,
             "host": result.host,
             "older": result.older,
             "newer": result.newer,
             "verdict": result.verdict,
             "reason": result.reason,
+            "failure_class": result.failure_class,
+            "infrastructure": (
+                result.infrastructure_kind
+                if result.failure_class == guard.CLASS_INFRASTRUCTURE
+                else ""
+            ),
+            "resources": {
+                "floor_mib": result.floor_mib,
+                "lowest_disk_free_mib": result.lowest_disk_free_mib,
+                "samples": [
+                    {
+                        "label": s.label,
+                        "disk_free_mib": s.disk_free_mib,
+                        "memory_available_mib": s.memory_available_mib,
+                    }
+                    for s in result.samples
+                ],
+            },
+            "image_pull": (
+                None
+                if result.pull is None
+                else {
+                    "seconds": round(result.pull.seconds, 1),
+                    "size_bytes": result.pull.size_bytes,
+                    "was_present": result.pull.was_present,
+                }
+            ),
+            "harness_hash": result.harness_hash,
+            "scenario_hash": result.scenario_hash,
+            "return_changed_tasks": result.return_changed_tasks,
             "differences": [d.line() for d in result.differences],
             "captures_compared": result.captures_compared,
             "canaries": {
                 "required": result.canary_required,
+                "pending": result.canary_pending,
                 "planted": result.canaries_planted,
                 "seen": result.canaries_seen,
                 "failure": result.canary_failure,
@@ -1850,14 +2199,36 @@ def resolve(repo: Path, commit: str, env: Mapping[str, str]) -> str:
     return out.strip()
 
 
+def watched_places(engine: Engine, work: Path) -> list[Path]:
+    """The places whose free space the run holds to the floor: its work directory, and Docker's
+    data directory where this machine has one."""
+    places = [work]
+    root = engine.data_root()
+    try:
+        if root is not None and root.exists():
+            places.append(root)
+    except OSError:
+        pass
+    return places
+
+
 def round_trip(
     args: argparse.Namespace,
     env: Mapping[str, str],
     work: Path,
     tools: Path | None,
     runner: type[Runner],
+    publish: Callable[[Result], None] | None = None,
 ) -> Result:
-    """Check both commits out, run the round trip, and remove the checkouts."""
+    """Check both commits out, run the round trip, and remove the checkouts. `publish` is called
+    with the result when the real comparison is complete, before the canary pass. The runner's
+    disk is held to `args.min_free_mib` (never below the default, which is also what anything
+    that is not a whole number gets) and sampled around each step."""
+    asked = getattr(args, "min_free_mib", None)
+    floor_mib = asked if isinstance(asked, int) and not isinstance(asked, bool) else None
+    floor_mib = guard.DEFAULT_FLOOR_MIB if floor_mib is None else floor_mib
+    if floor_mib < guard.DEFAULT_FLOOR_MIB:
+        raise RoundTripError(f"the disk floor cannot be lower than {guard.DEFAULT_FLOOR_MIB} MiB")
     scenario = load_scenario(args.host)
     repo = args.repo.resolve()
     older_id, newer_id = resolve(repo, args.older, env), resolve(repo, args.newer, env)
@@ -1887,6 +2258,12 @@ def round_trip(
                 refuse_global_settings(tree, kept)
         driver = runner(engine, scenario, trees[0], trees[1], work, run_env)
         driver.canaries = True
+        driver.publish = publish
+        driver.watching = guard.Watch(guard.Meter(lambda: watched_places(engine, work)), floor_mib)
+        driver.result.harness_hash = guard.fingerprint(guard.harness_files(TOOLS_DIR), TOOLS_DIR)
+        driver.result.scenario_hash = guard.fingerprint(
+            guard.scenario_files(SCENARIO_DIR, scenario.host), SCENARIO_DIR
+        )
         return driver.run()
     finally:
         for tree in trees:
@@ -1916,15 +2293,31 @@ def execute(
     parser.add_argument("--newer", required=True, help="the commit the release applies")
     parser.add_argument("--repo", type=Path, default=REPO_ROOT)
     parser.add_argument("--out", type=Path, help="where the logs and result.json go")
+    parser.add_argument(
+        "--min-free-mib",
+        type=int,
+        default=guard.DEFAULT_FLOOR_MIB,
+        help="stop as `not proven: disk` below this much free disk before a step; the default is "
+        "the lowest allowed, so it can be raised and never lowered",
+    )
     args = parser.parse_args(list(argv))
+    if args.min_free_mib < guard.DEFAULT_FLOOR_MIB:
+        print(f"refused: --min-free-mib is below {guard.DEFAULT_FLOOR_MIB}, the lowest allowed")
+        return EXIT_REFUSED
     env = dict(os.environ if base_env is None else base_env)
     host_url = env.get("DOCKER_HOST", "")
     if host_url and not host_url.startswith("unix://"):
         print("refused: DOCKER_HOST is not a local socket")
         return EXIT_REFUSED
     work = Path(tempfile.mkdtemp(prefix="host-roundtrip-"))
+
+    def publish(result: Result) -> None:
+        # The result as it stands before the canary pass, which a clean one does not yet pass.
+        print(render_real(result), flush=True)
+        write_result(result, args.out)
+
     try:
-        result = round_trip(args, env, work, tools, runner)
+        result = round_trip(args, env, work, tools, runner, publish)
     except RoundTripError as error:
         print(f"refused: {error}")
         return EXIT_REFUSED
@@ -1934,9 +2327,8 @@ def execute(
             for log in work.glob("*.log"):
                 shutil.copy(log, args.out / log.name)
         shutil.rmtree(work, ignore_errors=True)
-    print(render(result))
-    if args.out is not None:
-        (args.out / "result.json").write_text(result_json(result), encoding="utf-8")
+    print(render(result), flush=True)
+    write_result(result, args.out)
     return result.exit_code
 
 

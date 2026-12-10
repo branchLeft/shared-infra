@@ -90,6 +90,22 @@
       loop_control:
         label: '{{ item.item }}'
 
+    - name: List the releases directory
+      ansible.builtin.find:
+        paths: /opt/branchleft/demo-host/releases
+        file_type: any
+        hidden: true
+      register: demo1_build_verify_releases
+
+    - name: Assert the release of the older pin the converge left is gone and only the pinned release is left
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_releases.files | map(attribute='path') | list == [verify_release]
+        quiet: true
+        fail_msg: >-
+          The releases directory holds {{ demo1_build_verify_releases.files | map(attribute='path') | list }}:
+          the role left the release of an older pin, or removed the pinned one.
+
     - name: Look at the three installed programs and their directory
       ansible.builtin.stat:
         path: '{{ item }}'
