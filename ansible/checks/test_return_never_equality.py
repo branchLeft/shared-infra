@@ -2,8 +2,10 @@
 
 ``return_never_sample.json`` holds what the rules gave before the never-list replaced the three
 role lists: the class of every payload kind of every role, and, for each of the last 250
-adjacent first-parent commit pairs of main at that time, the changed paths that reach a host,
-the host-less class and the class for each of the eight delivered hosts (each host applying the
+adjacent first-parent commit pairs of main at that time, the changed paths under ansible/ and
+.github/ that reach a host (a path elsewhere is read only through a reference, so it is empty
+here; leaving them out also keeps the sample from naming the pending-role scripts), the
+host-less class and the class for each of the eight delivered hosts (each host applying the
 roles it applied then). The test judges the same inputs with the rules now in the checkout and
 requires every class to be the one recorded. A relaxed entry, a dropped prefix or a new refusal
 turns it red naming the path. Changing the sample is the owner's approval of the change: it lives
