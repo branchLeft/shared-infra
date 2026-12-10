@@ -165,7 +165,7 @@
         label: 'file {{ ansible_loop.index }}'
         extended: true
       when: >-
-        item.stat is defined and item.stat.exists
+        false and item.stat.exists
         and item.stat.checksum == (item.item.content | b64decode | hash('sha256'))
       no_log: true
 
