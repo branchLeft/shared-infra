@@ -43,43 +43,11 @@
       ]
     },
     {
-      "name": "_acme-challenge",
-      "type": "CNAME",
-      "ttl": 3600,
-      "values": [
-        "74bab56b-f5e2-4c49-9386-f51fa65a2c8a.16.authorize.certificatemanager.goog."
-      ]
-    },
-    {
-      "name": "_acme-challenge.blog",
-      "type": "CNAME",
-      "ttl": 3600,
-      "values": [
-        "f60916b8-5bf3-45c1-8d20-294fcb29faed.1.authorize.certificatemanager.goog."
-      ]
-    },
-    {
-      "name": "_acme-challenge.www",
-      "type": "CNAME",
-      "ttl": 3600,
-      "values": [
-        "fda3887d-7b41-4f8e-af89-e7f49e3c3a64.8.authorize.certificatemanager.goog."
-      ]
-    },
-    {
       "name": "_dmarc",
       "type": "TXT",
       "ttl": 3600,
       "values": [
         "\"v=DMARC1; p=none; rua=mailto:rob@branchleft.co.uk\""
-      ]
-    },
-    {
-      "name": "_domainconnect",
-      "type": "CNAME",
-      "ttl": 3600,
-      "values": [
-        "_domainconnect.ionos.com."
       ]
     },
     {
