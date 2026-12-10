@@ -70,24 +70,30 @@ playbook keeps behind the `never` tag, with a typed confirmation word. It goes t
 every check above and then runs the same playbook with only that step's tag. A
 host with no entry in its step allow-list refuses every step request.
 
+**A return request** is a third kind, on a key of its own, and is off on every host unless the
+host's variable turns it on (see "Return requests"). It names one commit, and the program
+accepts it only if it is exactly the host's recorded last good release. It is the one case in
+which a commit older than the rollback floor is accepted, and nothing else is.
+
 ## Interface
 
 The variables, their types, choices and defaults are in `meta/argument_specs.yml`
 and the same defaults are in `defaults/main.yml`. Ansible checks them when the
 role starts.
 
-| Variable                         | Meaning                                                                                                      |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `pull_trigger_remote_url`        | The read-only remote: an `https://` or `file://` URL, no credential in it.                                   |
-| `pull_trigger_signers`           | Non-empty list of `{format, key}`: `ssh` (one public key line) or `openpgp` (an armoured public key block).  |
-| `pull_trigger_playbooks`         | The playbook allowlist: plain relative paths under `ansible/playbooks/`.                                     |
-| `pull_trigger_playbook`          | The one playbook this host runs; must be on the allowlist.                                                   |
-| `pull_trigger_ansible_playbook`  | Absolute path of `ansible-playbook` (default `/usr/local/bin/ansible-playbook`).                             |
-| `pull_trigger_timeout_seconds`   | Time after which a playbook run is stopped (default 3600).                                                   |
-| `pull_trigger_lock_wait_seconds` | How long a request waits for a held host lock before it is answered busy (default 1200, 0 refuses at once).  |
-| `pull_trigger_keep_runs`         | How many runs' output files to keep (default 50).                                                            |
-| `pull_trigger_steps`             | The step allow-list: a list of `{id, tag, word}` (default empty, which allows no step). See "Step requests". |
-| `pull_trigger_floor_seed`        | A commit id written to the rollback floor only if the host has none (default empty). See "Push receiver".    |
+| Variable                         | Meaning                                                                                                          |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `pull_trigger_remote_url`        | The read-only remote: an `https://` or `file://` URL, no credential in it.                                       |
+| `pull_trigger_signers`           | Non-empty list of `{format, key}`: `ssh` (one public key line) or `openpgp` (an armoured public key block).      |
+| `pull_trigger_playbooks`         | The playbook allowlist: plain relative paths under `ansible/playbooks/`.                                         |
+| `pull_trigger_playbook`          | The one playbook this host runs; must be on the allowlist.                                                       |
+| `pull_trigger_ansible_playbook`  | Absolute path of `ansible-playbook` (default `/usr/local/bin/ansible-playbook`).                                 |
+| `pull_trigger_timeout_seconds`   | Time after which a playbook run is stopped (default 3600).                                                       |
+| `pull_trigger_lock_wait_seconds` | How long a request waits for a held host lock before it is answered busy (default 1200, 0 refuses at once).      |
+| `pull_trigger_keep_runs`         | How many runs' output files to keep (default 50).                                                                |
+| `pull_trigger_steps`             | The step allow-list: a list of `{id, tag, word}` (default empty, which allows no step). See "Step requests".     |
+| `pull_trigger_floor_seed`        | A commit id written to the rollback floor only if the host has none (default empty). See "Push receiver".        |
+| `pull_trigger_return_enabled`    | Whether the host takes return requests and keeps the records they need (default `false`). See "Return requests". |
 
 No variable is a secret. The signers are public keys, and the configuration is
 world-readable by design, so the role leaves the diff of the configuration
@@ -124,7 +130,10 @@ lives beneath it and a Unix socket path has a short limit.
   rollback floor (`last-applied`), the lock and the `current` link, all made by
   the program on its first run. On a bundle host also the `spool` and `quarantine`
   directories, empty between requests, and a floor written by the role itself from
-  `pull_trigger_floor_seed` if there is none (never replaced if there is one).
+  `pull_trigger_floor_seed` if there is none (never replaced if there is one). On a host that
+  enables returns also three small records, `last-good`, `present` and `returned-from` (see
+  "Return requests"); a host that does not enable them never has these files, and its
+  configuration is byte for byte what it was.
 - `/var/log/pull-trigger/` (root, 0700): `pull-trigger.log` (one line per run)
   and `runs/` (the playbook output of each run, newest `keep_runs` kept).
 
@@ -564,6 +573,123 @@ that holds the delivery: the host's section ends with the `look` line. Quote tha
 line in the `Live:` comment. The unit tests fail a declaration that any host would refuse, so a
 refusal is not expected on a merged file.
 
+### Return requests
+
+A return puts a host back on its last good release, when the present one turns out to be
+bad. The last good release is the most recent earlier release that proved itself (an apply
+of it was followed by a clean second pass): usually the release before the present one,
+but a release in between that never proved itself is passed over (see limit (n)). It is
+the only way a commit older than the rollback floor is
+ever accepted, so it is narrow: off on every host unless that host's variable
+`pull_trigger_return_enabled` is true (default `false`, and no host's inventory sets it
+today), and, on a host that enables it, it takes one commit only, the one the host recorded as
+its last good release, and only from a release that was applied as returnable. Nothing else
+changes: the commit must still be an ancestor of `main`, still carry an allowed signature (or
+release tag on a host that requires one), and the playbook is still the host's one configured
+playbook.
+
+**The request.** On the pull route, `--mode return` and the commit alone (40 lowercase hex
+digits, nothing else). On the bundle source, `return <commit> <playbook>`, with the key's mode
+fixed to `return` like the other two. A return carrying step words is refused as
+`step-mode-only`. An ordinary apply may carry one more word to say whether the release it
+starts may later be returned from: `<commit> returnable=yes` or `<commit> returnable=no` on the
+pull route, `apply <commit> <playbook> returnable=yes|no` on the bundle source. Anything else in
+that place is refused as `bad-request`. Leaving the word off means `no`. Only an apply carries
+it: a check, a step and a return refuse it.
+
+**What the host keeps.** Three records, all in the state directory, all written whole by a
+rename and never over a link, each readable only by root. They exist only on a host that
+enables returns.
+
+| Record          | Holds                                                                                  | Written by                                       |
+| --------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `last-good`     | One commit: the release the host may be returned to                                    | the start of an ordinary apply of a newer commit |
+| `present`       | The release now on the host, whether it may be returned from, whether it proved itself | every ordinary apply, a step, and a return       |
+| `returned-from` | One commit: the release a return left                                                  | the start of a return; removed by the next apply |
+
+**What counts as last good.** At the start of an ordinary apply of a new commit, if the
+release now on the host proved itself (an apply of it was followed by a second pass that
+reported nothing to change) and is not already last good, its commit is written to `last-good`.
+A release that never proved itself does not replace the older last good, so a return may go
+back past it. A step removes
+`last-good` (a step changes data that a return does not undo), and a step that cannot remove
+it does not start: it is refused as exit 40 `io-error` before the floor moves. A return never
+writes `last-good`; the record of the present last good is always kept. If the write fails,
+the apply goes on as if nothing had happened, and `last-good` is removed, so that a later
+return is refused `no-last-good` instead of going back to a release older than the one that
+should be last good. If that removal fails too, the apply still goes on, and it writes its own
+release as not returnable, so that every later return is refused `not-returnable` until a
+later apply can remove the record. That is reported only in the journal
+line (`last-good=not-recorded`) and on standard error, not in the summary line on standard
+output, which the apply workflow reads with an anchored pattern and which is unchanged.
+
+**What a return does.** After the checks above, the program records `returned-from` (the
+release it is leaving), promotes the last-good release, runs the playbook, and, if that ended
+well, marks the release as not returnable from and proven. It does not touch `last-good` and it
+does not lower the rollback floor, so the commits between the last good release and the
+floor stay refused as `rollback`. The summary line of a return has the same fields as the
+line of an apply, and no more. The program does not look at the host afterwards: it
+reports that the playbook of the last good release ran and how it ended, and nothing
+about whether the host is now in the state that release alone would have produced (see
+"What a return does not undo").
+
+**The states, and what each request does to them.** "Not returnable" and "unproven" are
+stored in `present`; "last good" and "returned-from" in their own records.
+
+| The host is...                                           | An ordinary apply of a newer commit                                        | A return of the recorded last good                                                   | A return of any other commit   |
+| -------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------ |
+| on a release that has a last good, applied returnable    | records the present release as last good if it proved itself, then applies | applies it; floor and `last-good` stay; the host is then on a not-returnable release | refused `return-not-last-good` |
+| on a release applied without `returnable=yes`            | as above                                                                   | refused `not-returnable`                                                             | refused `return-not-last-good` |
+| with no last good (new host, failed write, step)         | applies; last good appears only after a later apply                        | refused `no-last-good`                                                               | refused `no-last-good`         |
+| just returned (on its last good, not returnable)         | applies, if not the commit that was returned from                          | refused `not-returnable`                                                             | refused `return-not-last-good` |
+| just returned, and the commit returned from is asked for | refused `returned-from` until a different, newer commit was applied        | not applicable                                                                       | not applicable                 |
+| on a host that does not enable returns                   | applies; no record is ever written                                         | refused `return-not-enabled`                                                         | refused `return-not-enabled`   |
+
+An apply or a check that names the recorded last good is still refused as `rollback`: the
+exception to the floor is for a return only and is keyed on the mode, not on the commit. A
+return is refused before anything is fetched, so a refused return costs no network and leaves
+the host untouched.
+
+**A damaged record.** Each record is opened without following a link and judged by what the open
+file is: a regular file, of this user, with no group or other permission, one name, not longer
+than 128 bytes, and exactly the text the program writes. A record that is anything else is
+`state-unsafe` (exit 40) for a return. An ordinary apply treats a damaged `last-good` or
+`present` as absent and rewrites it, because the apply path must never be locked out by them. A
+damaged `returned-from` does stop an apply and a step (exit 40 `state-unsafe`; a check still
+works), because it is the record that keeps a bad release from being applied again, and this
+is the one place a record can lock the delivery path out: remove the file by hand once a person
+has looked (see "Taking over by hand").
+
+**What a return does not undo.** A return applies the playbook of the last good release.
+It does not take the host back to a recorded copy of itself. So it puts back what that
+release declares, and it removes only what a role of that release removes: a role that
+keeps a record of the paths it delivered, and removes those the present release no longer
+declares (the `owned_paths` pattern), cleans up after the release it is returning from. A
+file, unit or setting that a role of the newer release added, and that no role of the
+older release knows about, stays. Data changed by a step is not returned (a step removes
+`last-good` for that reason). This program makes no check of the host after a return and
+reports none.
+
+**A return is judged against the floor.** A return is accepted only if the `present` record
+names the same commit as the floor (`last-applied`). The floor is the one record that every
+apply and every step writes, whether or not the host enables returns, and it is raised before
+the playbook runs, so a `present` record that does not name it was written before some later
+release was started and is not the release now on the host. (The `current` checkout is not
+used for this: a return that failed has already moved it, and it may be asked for again.) So
+a host that has had returns switched off, applied releases, and been switched on again
+refuses a return as `not-returnable`; the records it kept are never trusted, and the first
+ordinary apply after the switch removes the stale `last-good`. An apply with returns off
+writes and removes no record.
+
+**Rolling it out.** Turning it on for a host only makes it keep records from that point.
+The first delivery after that writes `present`; the second is the first to capture a last good
+(the release before it, which proved itself). A host has nothing to return to until it has had
+two deliveries with the variable on. A return needs a key and an account that this role does
+not create: both are separate roles, and nothing here enables a return on any host.
+
+**Compatibility.** A program rolled back to a version before returns still reads the
+configuration (a host that does not enable them never gets the key) and ignores the records.
+
 ### Exit codes
 
 | Exit | Verdict        | Meaning                                                                                                                        |
@@ -591,6 +717,16 @@ bundle that stands alone, passes the object check and has the requested commit a
 `HEAD`, or it was too large or too slow); a refusal of the bundle source also prints
 `changed=0`. On the bundle source `not-on-main` also means the bundle carries no tip of
 `main`.
+
+On a host that enables returns (see "Return requests") there are five more reasons of exit 20:
+`return-not-enabled` (a return on a host that does not take them), `no-last-good` (a return
+and no record of a last good release), `return-not-last-good` (the commit is anything but that
+record, older or newer), `not-returnable` (the release now on the host was not applied as
+returnable, a return has already been made from it, or its record is not of the release the
+floor names) and `returned-from` (an apply or a step
+of the commit a return left, until another commit has been applied). A return's summary line
+has the fields of an apply's line and no more. A damaged record of the return route is exit
+40 `state-unsafe`.
 
 Exit 40 usually means the playbook was never reached, but `io-error` and
 `internal-error` can also follow a playbook that ran to its end (for example a full
@@ -655,13 +791,26 @@ way forward is again a newer commit.
 
 ## Taking over by hand
 
-Two states stop every request until a person acts. Both are fail-closed, and a
+Three states stop requests until a person acts. All are fail-closed, and a
 unit test makes each of them.
+
+- **A damaged `returned-from` record** (only on a host that enables returns, and only after a
+  return). An ordinary apply and a step end as exit 40 `state-unsafe`; a check and a return
+  still answer. The file names the commit a return left, so the person looks at
+  `/var/lib/pull-trigger/current` and the journal, confirms that the host is where the last
+  return left it, and removes `/var/lib/pull-trigger/returned-from`. The next apply then
+  removes nothing and is admitted.
+- **After a return, `current` no longer holds the floor's commit.** The commit last applied
+  (the floor) is the commit the host returned _from_; `current` links to the directory of the
+  last good release, which is older. When taking over, read `last-applied` for the floor and
+  `present` for the release actually running.
 
 - **A damaged rollback floor.** If `/var/lib/pull-trigger/last-applied` does not hold
   exactly one 40-digit commit id, every request ends as exit 40 `state-unsafe`
   and nothing runs. The commit last applied is the start of the name of the
-  directory that `/var/lib/pull-trigger/current` links to. Check it against the
+  directory that `/var/lib/pull-trigger/current` links to, except after a return, when
+  `current` is the older release the host was returned to and the floor is the commit it was
+  returned from (the `returned-from` record, if it is intact, names it). Check it against the
   history of `main`, then write that id and a newline into `last-applied` (root, mode
   0600). Removing the file instead also clears the error, but the host then accepts
   any signed commit of `main` once, with no floor to refuse an older one.
@@ -764,6 +913,41 @@ The eight limits found at review of the first version, each with its state:
   `gpg.program` and `gpg.ssh.program` and leaves the x509 one at git's default.
   This is a speculative limit; no known path reaches it, since the program never
   asks git to verify an x509 signature.
+- **(i) The drift check reads red after a return.** The floor is the commit the host was returned
+  from, and the host runs an older release, so a check of the tip of `main` that expects the
+  host to match it will report a difference until a newer commit is applied. That is the truth,
+  not a fault. The look of the host (`host_look.py`) reads the floor as "the commit last applied";
+  after a return that reading is the commit returned from. Changing that reading is a separate
+  change.
+- **(j) The floor reader is the lax one.** `last-applied` is read by following links and
+  stripping whitespace; the three return-route records are read strictly (see "Return
+  requests"). Reading the floor the same strict way is a follow-up, not part of this change.
+- **(k) A return makes no check of the host.** It applies the last good release's playbook and
+  reports how that ended. Whether the host then matches what that release alone would have
+  produced is not read: what a role of the newer release added and no role of the older one
+  removes stays (see "What a return does not undo"). Closing that is the work of the roles
+  (the `owned_paths` pattern) and of the container tests that run a release and then a
+  return, not of this program.
+- **(l) A record write can fail, and the apply goes on.** That is by design (a
+  fault in the return route's bookkeeping must not stop a delivery). The cost is that the host
+  then has no last good until two later deliveries, and the journal line says
+  `last-good=not-recorded`. The summary line on standard output does not carry it, because the
+  apply workflow's pattern for that line is anchored.
+- **(m) The first deliveries after turning it on.** With no `present` record there is no known
+  release to capture, so the first delivery logs `last-good=not-recorded` and the second is the
+  first that can capture a last good (see "Return requests").
+- **(n) A return can go back past a release that never proved itself.** Only a release whose
+  apply was followed by a clean second pass becomes last good. If C was applied and no clean
+  second pass followed (it failed, or the delivery stopped after the first pass), and D was
+  applied after it, a return from D goes to the last release that did prove itself, B, and not
+  to C. A repeat of a commit that ends with changes also resets its proof. A caller that wants
+  C must ask for it by an ordinary apply of a newer commit; there is no return to C. Between
+  an apply returning "applied" and its clean second pass, last good is likewise still the
+  earlier release.
+- **(o) The return account and key are not made by this role.** A return needs a separate key,
+  forced command and sudo entry on the host (modelled on the step key's), made by a separate
+  role that is reviewed and not yet written. The sudoers argument list for it will name exactly
+  `--mode return` and no other. Nothing in this role enables a return on any host.
 
 ## How to test it
 
@@ -788,6 +972,14 @@ which control broke:
 
 - the wrapper, its directories, the configuration, the state and log directories are
   root-owned, not writable by others, and have the documented modes;
+- the return route: three deliveries and one failed apply leave `last-good`, `present` and the
+  floor as documented; a return of anything but the recorded last good, an apply or a check of
+  the recorded last good, a return on a host that does not enable it and a return with step
+  words are refused and leave the host byte for byte as it was; the return of the recorded last
+  good leaves the floor and `last-good` where they were and answers with the fields of an
+  apply's line; the commit the return left, a second return
+  and the commits between are then refused; and a copy of the program with the returned-from
+  block cut out applies the commit again (red);
 - step requests: no plain apply or check ever runs a step; a step request runs only the
   tagged task with the id the program validated, each of the three steps on its own
   word, and a second request of a step reports no change; each step refusal (not on the
@@ -970,6 +1162,36 @@ caller input, so what these hold is that a declaration cannot make it do more.
 | L11 a refusal runs nothing for the entry                  | running the unit check before the field check      | `test_a_refused_entry_runs_nothing_and_is_named`                                                                                                                                                                        |
 | L12 the repository's own file has no refusal              | adding a command-like entry to `facts.json`        | `test_the_declared_file_of_the_repository_has_no_refusal`                                                                                                                                                               |
 | L13 the monitoring directory reads only its public copies | naming a rendered file, or dropping the narrowing  | `test_the_monitoring_directory_reads_only_the_three_public_copies`, `test_the_public_copies_are_repository_files_and_never_a_rendered_output`, `test_a_narrowed_root_hashes_the_named_file_and_never_a_sibling_or_link` |
+
+### The controls of the return route, and how each is shown to fail
+
+Each control has a unit test in `tests/unit/test_pull_trigger_return.py` that runs a copy of the
+program with exactly one mechanism cut out (the copy is made by a replacement that must match
+once, so a program that no longer matches fails the test instead of passing quietly), and
+requires the scenario to go red with a message that names the mechanism; the same scenario on the
+real program is green (`SabotageTests`). The default scenario also runs a copy with the
+returned-from block cut out (`no-returned-from`).
+
+| Control                                                                          | Broken by                                                                                           | Fails in (sabotage row)                                                                                                       |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| G1 a return must equal the recorded last good, on each source                    | the call removed at the pull route, at the bundle route                                             | G1a, G1b; G1c the comparison itself                                                                                           |
+| G2 a host that does not enable returns refuses them                              | the not-enabled refusal removed                                                                     | G2                                                                                                                            |
+| G3 a return is still signature-verified                                          | the authority check skipped                                                                         | G3a                                                                                                                           |
+| G4 a return is still an ancestor of `main`                                       | the ancestor check skipped                                                                          | G4                                                                                                                            |
+| G5 a return does not lower the floor                                             | the return mode's row given the floor write                                                         | G5                                                                                                                            |
+| G7 a return cannot be chained                                                    | the return leaving its release returnable, and the floor check cut too (G17 holds that check alone) | G7                                                                                                                            |
+| G8 the commit a return left is not applied again                                 | the returned-from test removed                                                                      | G8; Molecule `no-returned-from`                                                                                               |
+| G9 only a release that proved itself becomes last good                           | the proven test removed                                                                             | G9                                                                                                                            |
+| G10 no record is a refusal of its own, never an acceptance                       | the absent-record refusal removed                                                                   | G10                                                                                                                           |
+| G11 a release not applied as returnable is not returned from                     | the flag test removed                                                                               | G11                                                                                                                           |
+| G12 a repeat of a commit can lower the returnable flag and never raise it        | the flag combined by "or"                                                                           | G12                                                                                                                           |
+| G13 the exception to the floor is the mode's, never the commit's, on each source | the exemption keyed on the record at each floor check                                               | G13a, G13b                                                                                                                    |
+| G15 a failed write of last good removes last good                                | the removal deleted                                                                                 | G15                                                                                                                           |
+| G16 a step puts last good out of reach                                           | the step branch disabled                                                                            | G16                                                                                                                           |
+| G17 a return needs the present record to be of the release the floor names       | the comparison with the floor removed                                                               | G17                                                                                                                           |
+| G18 a step does not start when last good cannot be removed                       | the failed removal ignored                                                                          | G18                                                                                                                           |
+| G19 a last good that cannot be removed holds every return off                    | the not-returnable write for that run removed                                                       | G19                                                                                                                           |
+| R1 to R7 each check of the record reader, one at a time                          | the not-a-file, owner, mode, link-count, size, link-following and content checks cut out in turn    | `test_each_check_of_the_record_reader_is_its_own_mechanism`, `test_the_content_check_of_a_commit_record_is_its_own_mechanism` |
 
 ### The release-tag route
 

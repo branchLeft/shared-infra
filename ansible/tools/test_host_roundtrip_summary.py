@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tempfile
 import unittest
 from collections.abc import Mapping
@@ -16,6 +17,7 @@ from unittest import mock
 
 import host_roundtrip as rt
 import host_roundtrip_canary as canary
+import host_roundtrip_guard as guard
 import host_roundtrip_probe as probe
 import host_roundtrip_summary as summary
 
@@ -112,19 +114,43 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(text.count("\n- "), summary.MAX_NAMES)
         self.assertIn(f"and {total - summary.MAX_NAMES} more", text)
 
-    def test_not_proven_prints_only_the_first_line_of_its_reason(self) -> None:
-        reason = f"older failed (rc=2):\nfatal: [{HOST}]: UNREACHABLE {ADDRESS}\nmore"
+    def test_not_proven_prints_every_line_of_its_reason_with_no_address_or_host(self) -> None:
+        reason = f"older failed (rc=2):\nfatal: [{HOST}]: UNREACHABLE {ADDRESS}\nlast line"
         result = {"verdict": "not proven", "reason": reason, "older": OLDER, "newer": NEWER}
+        result["host"] = HOST
         text = summary.render(result)
-        self.assertIn("> older failed (rc=2):", text)
+        self.assertIn("older failed (rc=2):", text)
+        self.assertIn("fatal: [[host]]: UNREACHABLE [address]", text)
+        self.assertIn("last line", text)
         self.check_no_value_host_or_address_is_printed(text)
         self.assertIn("Nothing was proven.", text)
 
-    def test_a_clean_result_says_it_matched_the_control(self) -> None:
+    def test_a_key_or_digest_in_a_reason_line_is_hidden_but_an_identifier_is_not(self) -> None:
+        key = "AAAAC3NzaC1lZDI1NTE5AAAAIHxkYCNIEe+xhVqqXaewtqQI29pGy6rHp3bmOOIuo8ul"
+        reason = (
+            f"the committed line is not its own key; the host's key is {HOST} ssh-ed25519 {key}\n"
+            f"digest {SHA}\n"
+            "host_look_hostkey_committed[0] == host_look_host_name_and_a_very_long_identifier"
+        )
+        text = summary.render({"verdict": "not proven", "reason": reason, "host": HOST})
+        self.assertNotIn(key, text)
+        self.assertNotIn(SHA, text)
+        self.assertIn("ssh-ed25519 [long value]", text)
+        self.assertIn("host_look_hostkey_committed[0] == host_look_host_name_and_a_very_long", text)
+
+    def test_a_long_reason_is_cut_and_says_how_many_lines_more(self) -> None:
+        reason = "\n".join(f"line {number}" for number in range(100))
+        text = summary.render({"verdict": "not proven", "reason": reason})
+        self.assertIn("line 39", text)
+        self.assertNotIn("line 40", text)
+        self.assertIn("and 60 more lines (the job log has them)", text)
+
+    def test_a_clean_result_never_says_matched(self) -> None:
         clean = {"verdict": "clean", "older": OLDER, "newer": NEWER, "captures_compared": 4}
         text = summary.render(clean)
         self.assertIn("Result: **clean**", text)
-        self.assertIn("matched the control on every captured name", text)
+        self.assertIn("no difference from the control in what this capture reads", text)
+        self.assertNotIn("matched", text)
 
     def test_a_pair_that_changed_nothing_says_nothing_was_proven_and_not_that_it_matched(
         self,
@@ -411,7 +437,10 @@ class PairAndProofTest(unittest.TestCase):
 
     def test_every_verdict_names_the_pair_and_says_what_was_proved_that_night(self) -> None:
         expected = {
-            "clean": "Proved that night: the return matched the control.",
+            "clean": (
+                "Proved that night: the return left no difference from the control "
+                "in what was captured."
+            ),
             "leftover": "Proved that night: a leftover was found.",
             "not proven": "Proved that night: nothing.",
             summary.CLEAN_NOTHING_CHANGED: "Proved that night: nothing.",
@@ -468,7 +497,6 @@ class PairAndProofTest(unittest.TestCase):
         for bad in (
             [absent, "--older", "zz", "--newer", NEWER],
             [absent, "--older", OLDER],
-            [absent, "--newer", NEWER, "--older", OLDER],
             [absent, "extra"],
         ):
             with self.subTest(bad), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -491,7 +519,7 @@ class CanaryRenderTest(unittest.TestCase):
     def test_the_canary_counts_are_printed(self) -> None:
         text = summary.render(self.clean_result())
         self.assertIn("Canaries planted: 12, seen: 12.", text)
-        self.assertIn("matched the control", text)
+        self.assertIn("no difference from the control", text)
 
     def test_a_clean_with_a_canary_not_seen_is_not_understood(self) -> None:
         blind = [{"boundary": "a file in a compared tree", "name": "/etc/hostrt-canary-file"}]
@@ -529,7 +557,7 @@ class CanaryRenderTest(unittest.TestCase):
         text = summary.render(result)
         self.assertIn("The canary pass could not be done", text)
         self.assertIn("The canary pass failed", text)
-        self.assertNotIn("timed out after", text.split("The first line")[0])
+        self.assertNotIn("timed out after", text.split("The reason")[0])
 
     def test_quiet_and_settle_reasons_are_plain(self) -> None:
         quiet = "hostrt-1 was not quiet after 60s: timer x.timer is armed"
@@ -555,6 +583,423 @@ class CanaryRenderTest(unittest.TestCase):
         text = summary.render(result)
         self.assertIn("nothing was proven tonight", text)
         self.assertNotIn("matched", text)
+
+
+def schema_two(verdict: str, **more: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "schema": 2,
+        "host": HOST,
+        "verdict": verdict,
+        "reason": "",
+        "failure_class": "none",
+        "infrastructure": "",
+        "resources": {"floor_mib": 4096, "lowest_disk_free_mib": 9000, "samples": []},
+        "image_pull": {"seconds": 12.5, "size_bytes": 1, "was_present": False},
+        "older": OLDER,
+        "newer": NEWER,
+        "captures_compared": 4,
+        "differences": [],
+        "docker_layer": "not read",
+        "canaries": canaries(),
+    }
+    return {**base, **more}
+
+
+class SchemaTwoTest(unittest.TestCase):
+    def not_proven(self, **more: object) -> dict[str, object]:
+        return schema_two("not proven", reason="disk: free 100 MiB, floor 4096 MiB", **more)
+
+    def test_each_infrastructure_kind_is_said_in_plain_words_with_the_rule(self) -> None:
+        for kind, words in summary.KIND_WORDS.items():
+            with self.subTest(kind):
+                result = self.not_proven(failure_class="infrastructure", infrastructure=kind)
+                text = summary.render(result)
+                self.assertIn("Failure class: **infrastructure**", text)
+                self.assertIn(f"Kind of trouble: **{kind}** ({words})", text)
+                self.assertIn("The run is red; nothing is excused.", text)
+
+    def test_the_kinds_are_the_ones_the_tool_names(self) -> None:
+        self.assertEqual(set(summary.KIND_WORDS), set(guard.KINDS))
+        self.assertEqual(summary.CLASS_NONE, guard.CLASS_NONE)
+        self.assertEqual(
+            set(summary.CLASS_WORDS),
+            {guard.CLASS_LEFTOVER, guard.CLASS_NOT_PROVEN, guard.CLASS_INFRASTRUCTURE},
+        )
+        self.assertEqual(guard.SCHEMA, 2)
+
+    def test_a_class_with_no_kind_or_a_new_kind_is_still_shown(self) -> None:
+        text = summary.render(self.not_proven(failure_class="infrastructure", infrastructure=""))
+        self.assertIn("Kind of trouble: not given", text)
+        text = summary.render(
+            self.not_proven(failure_class="infrastructure", infrastructure="a new `kind`")
+        )
+        self.assertIn("Kind of trouble: **a new 'kind'** (a kind this summary does not know", text)
+
+    def test_a_not_proven_and_a_leftover_class_are_labelled_with_the_rule(self) -> None:
+        text = summary.render(self.not_proven(failure_class="not proven"))
+        self.assertIn("Failure class: **not proven**", text)
+        self.assertIn("nothing is excused", text)
+        left = schema_two(
+            "leftover",
+            failure_class="leftover",
+            differences=["left behind: file:/etc/x = f"],
+        )
+        text = summary.render(left)
+        self.assertIn("Failure class: **leftover**", text)
+        self.assertIn("nothing is excused", text)
+
+    def test_an_unknown_future_class_is_shown_as_written_never_dropped(self) -> None:
+        for verdict in ("not proven", "leftover"):
+            with self.subTest(verdict):
+                extra = (
+                    {"differences": ["left behind: file:/etc/x = f"]}
+                    if verdict == "leftover"
+                    else {}
+                )
+                text = summary.render(schema_two(verdict, failure_class="flaky `thing`", **extra))
+                self.assertIn("Failure class: **flaky 'thing'**", text)
+                self.assertIn("a class this summary does not know, shown as written", text)
+                self.assertIn("nothing is excused", text)
+
+    def test_sabotage_a_summary_that_drops_the_class_is_red(self) -> None:
+        def check() -> None:
+            text = summary.render(
+                self.not_proven(failure_class="infrastructure", infrastructure="disk")
+            )
+            if "Failure class" not in text or "nothing is excused" not in text:
+                self.fail("fail-open: the failure class or its rule was dropped")
+
+        check()
+        with (
+            mock.patch.object(summary, "class_lines", lambda result: []),
+            self.assertRaisesRegex(AssertionError, "fail-open: the failure class"),
+        ):
+            check()
+
+    def test_a_clean_verdict_with_a_class_is_not_understood_and_shows_the_class(self) -> None:
+        text = summary.render(schema_two("clean", failure_class="infrastructure"))
+        self.assertIn(summary.NOT_UNDERSTOOD, text)
+        self.assertIn("Failure class as written: **infrastructure**", text)
+
+    def test_a_clean_result_shows_no_class_line(self) -> None:
+        text = summary.render(schema_two("clean"))
+        self.assertNotIn("Failure class", text)
+        self.assertNotIn("nothing is excused", text)
+
+    def test_the_disk_floor_the_lowest_free_and_the_pull_seconds_are_shown(self) -> None:
+        text = summary.render(schema_two("clean"))
+        self.assertIn("Runner disk: lowest free 9000 MiB (the floor was 4096 MiB).", text)
+        self.assertIn("Image pull: 12.5 seconds (the image was pulled).", text)
+        present = schema_two("clean", image_pull={"seconds": 0.2, "was_present": True})
+        self.assertIn(
+            "Image pull: 0.2 seconds (the image was already there).", summary.render(present)
+        )
+        unwatched = schema_two("clean", resources={"floor_mib": 0, "lowest_disk_free_mib": 7})
+        self.assertIn("lowest free 7 MiB (the floor was not watched)", summary.render(unwatched))
+
+    def test_a_resource_value_that_is_not_a_number_is_not_printed(self) -> None:
+        odd = schema_two(
+            "clean",
+            resources={"floor_mib": "x", "lowest_disk_free_mib": f"{ADDRESS}"},
+            image_pull={"seconds": True, "was_present": "yes"},
+        )
+        text = summary.render(odd)
+        self.assertNotIn("Runner disk", text)
+        self.assertNotIn("Image pull", text)
+        self.assertNotIn(ADDRESS, text)
+        for value in (float("nan"), float("inf"), -1):
+            self.assertNotIn(
+                "Image pull", summary.render(schema_two("clean", image_pull={"seconds": value}))
+            )
+
+    def test_unknown_future_fields_are_ignored(self) -> None:
+        text = summary.render(schema_two("clean", brand_new={"a": [1, 2]}, schema=3))
+        self.assertIn("Result: **clean**", text)
+        self.assertTrue(summary.understood(schema_two("clean", brand_new=1)))
+
+    def test_the_tools_own_schema_two_result_is_read(self) -> None:
+        result = rt.Result(
+            "demo",
+            OLDER,
+            NEWER,
+            captures_compared=2,
+            not_proven="disk: free 100 MiB under the floor\nsecond line",
+            infrastructure_kind="disk",
+            floor_mib=4096,
+        )
+        loaded = json.loads(rt.result_json(result))
+        self.assertEqual(loaded["failure_class"], "infrastructure")
+        text = summary.render(loaded)
+        self.assertIn("Kind of trouble: **disk** (the runner ran short of disk)", text)
+        self.assertIn("disk: free 100 MiB under the floor", text)
+        self.assertIn("second line", text)
+
+
+class NothingProvenTest(unittest.TestCase):
+    CASES: dict[str, tuple[dict[str, object], str, bool]] = {
+        "clean": (schema_two("clean"), "clean", True),
+        "leftover": (
+            schema_two(
+                "leftover",
+                failure_class="leftover",
+                differences=["left behind: file:/etc/x = f"],
+            ),
+            "leftover",
+            True,
+        ),
+        "nothing changed": (schema_two(summary.CLEAN_NOTHING_CHANGED), "nothing changed", False),
+        "not proven": (
+            schema_two("not proven", reason="x", failure_class="not proven"),
+            "not proven",
+            False,
+        ),
+        "not understood": ({"verdict": "wat"}, "not understood", False),
+    }
+
+    def test_each_result_has_one_standing_and_only_clean_and_leftover_prove(self) -> None:
+        for name, (result, standing, proved) in self.CASES.items():
+            with self.subTest(name):
+                self.assertEqual(summary.standing(result), standing)
+                self.assertEqual(standing in summary.PROVING, proved)
+        self.assertEqual(summary.standing(None), "no result")
+        self.assertEqual(set(summary.PROVING), {"clean", "leftover"})
+
+    def test_the_heading_says_nothing_proven_tonight_for_every_leg_that_proved_nothing(
+        self,
+    ) -> None:
+        for name, (result, _, proved) in self.CASES.items():
+            with self.subTest(name):
+                first = summary.render(result).splitlines()[0]
+                self.assertEqual("nothing proven tonight" in first, not proved)
+        self.assertIn("nothing proven tonight", summary.missing("no result file").splitlines()[0])
+
+    def test_no_leg_ever_says_the_host_matched(self) -> None:
+        for name, (result, _, _) in self.CASES.items():
+            with self.subTest(name):
+                self.assertNotIn("matched", summary.render(result).lower())
+        self.assertNotIn("matched", summary.missing("x").lower())
+        source = Path(summary.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("matched the control", source)
+
+    def test_sabotage_a_clean_text_that_says_matched_is_red(self) -> None:
+        def check() -> None:
+            if "matched" in summary.render(schema_two("clean")).lower():
+                self.fail("fail-open: a leg said the host matched")
+
+        check()
+        real = summary.verdict_lines
+
+        def matched(verdict: str, result: Mapping[str, object]) -> list[str]:
+            return ["The returned container matched the control.", *real(verdict, result)[:0]]
+
+        with (
+            mock.patch.object(summary, "verdict_lines", matched),
+            self.assertRaisesRegex(AssertionError, "fail-open: a leg said the host matched"),
+        ):
+            check()
+
+    def run_main(self, argv: list[str]) -> tuple[int, str]:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = summary.main(argv)
+        return code, out.getvalue()
+
+    def write(self, result: object) -> str:
+        path = Path(tempfile.mkdtemp()) / "result.json"
+        path.write_text(json.dumps(result), encoding="utf-8")
+        return str(path)
+
+    def test_annotate_prints_one_notice_for_a_pair_that_changed_nothing_and_exits_zero(
+        self,
+    ) -> None:
+        code, text = self.run_main(
+            [self.write(schema_two(summary.CLEAN_NOTHING_CHANGED)), "--annotate"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(text, summary.NOTICE + "\n")
+        self.assertTrue(text.startswith("::notice "))
+        self.assertNotIn("::error", text)
+        self.assertNotIn("\n", text.rstrip("\n"))
+
+    def test_annotate_prints_nothing_for_any_other_leg_and_never_hides_a_failure(self) -> None:
+        for name in ("clean", "leftover", "not proven", "not understood"):
+            with self.subTest(name):
+                result, _, _ = self.CASES[name]
+                code, text = self.run_main([self.write(result), "--annotate"])
+                self.assertEqual(text, "", name)
+                self.assertEqual(code, 1 if name == "not understood" else 0, name)
+        code, text = self.run_main([str(Path(tempfile.mkdtemp()) / "absent.json"), "--annotate"])
+        self.assertEqual((code, text), (1, ""))
+
+    def test_sabotage_a_notice_that_replaces_a_failure_is_red(self) -> None:
+        def check() -> None:
+            code, _ = self.run_main([self.write({"verdict": "wat"}), "--annotate"])
+            if code == 0:
+                self.fail("fail-open: a notice step turned a result not understood green")
+
+        check()
+        with (
+            mock.patch.object(summary, "understood", lambda result: True),
+            self.assertRaisesRegex(AssertionError, "fail-open: a notice step"),
+        ):
+            check()
+
+    def test_the_proof_file_says_what_the_leg_stood_at_and_whether_it_proved_something(
+        self,
+    ) -> None:
+        for name, (result, standing, proved) in self.CASES.items():
+            with self.subTest(name):
+                target = Path(tempfile.mkdtemp()) / "deeper" / "proof-0.json"
+                self.run_main([self.write(result), "--proof", str(target)])
+                self.assertEqual(
+                    json.loads(target.read_text(encoding="utf-8")),
+                    {"standing": standing, "proved": proved},
+                )
+        target = Path(tempfile.mkdtemp()) / "proof-1.json"
+        code, _ = self.run_main(
+            [str(Path(tempfile.mkdtemp()) / "absent.json"), "--proof", str(target)]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            json.loads(target.read_text(encoding="utf-8")),
+            {"standing": "no result", "proved": False},
+        )
+
+
+class RedactTest(unittest.TestCase):
+    """The second lock: what the summary hides from a reason line, and what it must leave alone."""
+
+    NAMED = {"host": "app1"}
+    V6 = (
+        "2001:db8::1",
+        "2001:0db8:0000:0000:0000:0000:0000:0001",
+        "2001:db8:0:0:0:0:0:1",
+        "fe80::1",
+        "::1",
+        "::ffff:192.0.2.1",
+        "64:ff9b::192.0.2.33",
+        "2001:DB8::ABCD",
+        "fe80::1%eth0",
+        "fe80::a:b:c:d%enp0s31f6",
+    )
+
+    def hidden(self, text: str) -> str:
+        return summary.redact(text, self.NAMED)
+
+    def check_every_v6_form_is_hidden(self, redact: object) -> None:
+        for address in self.V6:
+            for form in (
+                "{}",
+                "at {} refused",
+                "[{}]",
+                "[{}]:22",
+                "http://[{}]:8080/x",
+                "see {}.",
+                "peer {}: refused",
+            ):
+                line = form.format(address)
+                out = redact(line, self.NAMED)  # type: ignore[operator]
+                zone = address.split("%")[0]
+                if zone in out or address in out:
+                    self.fail(f"leaks an IPv6 address: {line!r} -> {out!r}")
+
+    def test_every_textual_form_of_an_ipv6_address_is_hidden(self) -> None:
+        self.check_every_v6_form_is_hidden(summary.redact)
+
+    def test_sabotage_hiding_only_ipv4_is_red(self) -> None:
+        def v4_only(text: str, result: Mapping[str, object]) -> str:
+            return summary.ADDRESS.sub("[address]", text)
+
+        with self.assertRaisesRegex(AssertionError, "leaks an IPv6 address"):
+            self.check_every_v6_form_is_hidden(v4_only)
+
+    def test_an_ipv6_address_is_one_marker_with_its_brackets_port_and_zone(self) -> None:
+        self.assertEqual(self.hidden("[2001:db8::1]:22 up"), "[address] up")
+        self.assertEqual(self.hidden("fe80::1%eth0 up"), "[address] up")
+        self.assertEqual(self.hidden("peer fe80::1: refused"), "peer [address]: refused")
+        self.assertEqual(self.hidden("1.2.3.4:22"), "[address]:22")
+
+    NOT_ADDRESSES = (
+        "mac aa:bb:cc:dd:ee:ff",
+        "mac aa-bb-cc-dd-ee-ff",
+        "at 12:34:56 today",
+        "at 12:34 today",
+        "ratio 1:2",
+        "sha " + ":".join(["ab", "cd", "ef", "01", "23", "45", "67", "89"] * 4),
+        "std::string and Foo::Bar::baz",
+        "ansible.builtin::copy and community.general::x",
+        "a lone :: or ::: or a :: b",
+        "[ok]: done",
+        "TASK [../roles/host_look : Install the file] ******",
+    )
+
+    def check_nothing_else_is_taken_for_an_address(self, redact: object) -> None:
+        for line in self.NOT_ADDRESSES:
+            out = redact(line, self.NAMED)  # type: ignore[operator]
+            if out != line:
+                self.fail(f"over-hidden: {line!r} -> {out!r}")
+
+    def test_a_mac_a_time_a_colon_digest_and_a_double_colon_name_are_left_alone(self) -> None:
+        self.check_nothing_else_is_taken_for_an_address(summary.redact)
+
+    def test_sabotage_hiding_every_run_with_two_colons_is_red(self) -> None:
+        crude = re.compile(r"[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:]*")
+
+        def crude_redact(text: str, result: Mapping[str, object]) -> str:
+            return crude.sub("[address]", text)
+
+        with self.assertRaisesRegex(AssertionError, "over-hidden"):
+            self.check_nothing_else_is_taken_for_an_address(crude_redact)
+
+    def test_a_path_is_not_taken_for_a_long_value_but_a_key_is(self) -> None:
+        path = "/usr/share/zoneinfo/America/Argentina/Buenos_Aires"
+        self.assertEqual(self.hidden(f"read {path} ok"), f"read {path} ok")
+        key = "AAAAC3NzaC1lZDI1NTE5AAAAIHxkYCNIEe+xhVqqXaewtqQI29pGy6rHp3bmOOIuo8ul"
+        self.assertEqual(self.hidden(f"key {key}"), "key [long value]")
+        self.assertEqual(self.hidden(f"digest {SHA}"), "digest [long value]")
+
+    def test_sabotage_a_long_value_rule_that_takes_a_slash_is_red(self) -> None:
+        slashed = re.compile(r"[A-Za-z0-9+/=]{32,}")
+        path = "/usr/share/zoneinfo/America/Argentina/Buenos_Aires"
+
+        def slashed_redact(text: str, result: Mapping[str, object]) -> str:
+            return slashed.sub("[long value]", text)
+
+        with self.assertRaises(AssertionError):
+            self.assertEqual(slashed_redact(f"read {path} ok", self.NAMED), f"read {path} ok")
+
+    def test_the_scenario_name_is_hidden_as_a_whole_word_everywhere_it_stands_alone(self) -> None:
+        self.assertEqual(
+            self.hidden("/opt/app1/bin/app1-run and app1-tools in [app1]"),
+            "/opt/[host]/bin/[host]-run and [host]-tools in [[host]]",
+        )
+        self.assertEqual(
+            self.hidden("app1x app10 myapp1 appt1 app_1"), "app1x app10 myapp1 appt1 app_1"
+        )
+
+    def test_sabotage_replacing_the_scenario_name_inside_a_word_is_red(self) -> None:
+        def anywhere(text: str, result: Mapping[str, object]) -> str:
+            return text.replace(str(result["host"]), "[host]")
+
+        with self.assertRaises(AssertionError):
+            self.assertEqual(anywhere("myapp1 app10", self.NAMED), "myapp1 app10")
+
+    def test_what_it_does_not_hide_is_a_host_name_and_a_short_key(self) -> None:
+        line = "ssh other.example key AAAAC3NzaC1lZDI1NTE5AAAA"
+        self.assertEqual(self.hidden(line), line)
+
+    def test_the_readme_says_what_is_hidden_and_what_is_not(self) -> None:
+        readme = (Path(__file__).parent / "README.md").read_text(encoding="utf-8")
+        flat = " ".join(readme.split())
+        for words in (
+            "IPv4 and IPv6 addresses",
+            "long encoded values",
+            "the scenario's name",
+            "a host name",
+            "a short key",
+            "second lock",
+        ):
+            self.assertIn(words, flat)
 
 
 class MainTest(unittest.TestCase):

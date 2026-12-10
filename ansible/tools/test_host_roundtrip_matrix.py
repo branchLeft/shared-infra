@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
 
 import host_roundtrip as tool
 import host_roundtrip_matrix as matrix
@@ -52,9 +54,41 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(matrix.choose("workflow_dispatch", "b1", ["a1", "b1"]), ["b1"])
 
     def test_a_dispatched_name_that_is_not_a_scenario_is_refused(self) -> None:
-        for host in ("", "c1", "a1.prepare", "../a1", "A1"):
+        for host in (" ", "c1", "a1.prepare", "../a1", "A1", "a1 b1", "a1,b1"):
             with self.subTest(host), self.assertRaises(matrix.MatrixError):
                 matrix.choose("workflow_dispatch", host, ["a1", "b1"])
+
+    def test_a_dispatch_that_names_no_host_covers_every_scenario_never_one_default(self) -> None:
+        found = ["a1", "b1", "c1"]
+        self.assertEqual(matrix.choose("workflow_dispatch", "", found), found)
+        self.assertEqual(
+            matrix.choose("workflow_dispatch", "", found), matrix.choose("schedule", "", found)
+        )
+
+    def test_sabotage_an_empty_host_that_skips_legs_is_red(self) -> None:
+        def check() -> None:
+            found = ["a1", "b1", "c1"]
+            if matrix.choose("workflow_dispatch", "", found) != found:
+                self.fail("fail-open: an empty dispatch host did not cover every scenario")
+
+        check()
+        real = matrix.choose
+
+        def first_only(event: str, host: str, found: Sequence[str]) -> list[str]:
+            return real(event, host or found[0], found)
+
+        with (
+            mock.patch.object(matrix, "choose", first_only),
+            self.assertRaisesRegex(AssertionError, "fail-open: an empty dispatch host"),
+        ):
+            check()
+
+    def test_the_host_input_of_a_dispatch_is_never_skipped_by_a_blank_env(self) -> None:
+        root = directory_with("a1.yml", "b1.yml")
+        out = root / "out.txt"
+        code = matrix.main({"EVENT_NAME": "workflow_dispatch", "GITHUB_OUTPUT": str(out)}, root)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.read_text(encoding="utf-8"), 'hosts=["a1","b1"]\n')
 
     def test_no_scenario_and_any_other_event_are_refused(self) -> None:
         with self.assertRaises(matrix.MatrixError):

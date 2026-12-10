@@ -61,6 +61,13 @@ def section(task: Mapping[str, object], name: str) -> list[dict[str, object]]:
     return [{str(key): value for key, value in item.items()} for item in found]
 
 
+def argv(task: Mapping[str, object]) -> list[object]:
+    found = body(task)["argv"]
+    if not isinstance(found, list):
+        raise ShapeError("list", found)
+    return list(found)
+
+
 def retire() -> list[dict[str, object]]:
     return tasks_of("_retire.yml")
 
@@ -95,7 +102,11 @@ class RemovalOrder(unittest.TestCase):
                     absent.add(body(inner)["path"])
         self.assertEqual(
             absent,
-            {"{{ ci_jump_reload_marker }}", "{{ ci_jump_key_dir_mark }}", "{{ ci_jump_key_dir }}"},
+            {
+                "{{ ci_jump_reload_marker }}",
+                "{{ ci_jump_key_dir_mark }}",
+                "{{ item.stat.path }}",
+            },
             "no task removes a delivered file but the module",
         )
 
@@ -115,15 +126,31 @@ class RemovalOrder(unittest.TestCase):
         rescue = section(removal_block(), "rescue")
         self.assertEqual(
             [kind(task) for task in rescue],
-            ["copy", "command", "systemd_service", "file", "fail"],
+            ["copy", "stat", "file", "command", "command", "systemd_service", "file", "fail"],
         )
         self.assertIn("b64decode", str(body(rescue[0])["content"]))
-        self.assertEqual(body(rescue[1])["argv"], ["sshd", "-t"])
-        self.assertIs(rescue[1]["failed_when"], False)
-        self.assertEqual(body(rescue[2])["state"], "reloaded")
-        self.assertIn("rc | default(1) == 0", str(rescue[2]["when"]))
-        self.assertIn("rc | default(1) == 0", str(rescue[3]["when"]))
-        self.assertIn("ansible_failed_task.name", str(body(rescue[4])["msg"]))
+        self.assertEqual(body(rescue[4])["argv"], ["sshd", "-t"])
+        self.assertIs(rescue[4]["failed_when"], False)
+        self.assertEqual(body(rescue[5])["state"], "reloaded")
+        self.assertIn("rc | default(1) == 0", str(rescue[5]["when"]))
+        self.assertIn("rc | default(1) == 0", str(rescue[6]["when"]))
+        self.assertIn("ansible_failed_task.name", str(body(rescue[7])["msg"]))
+
+    def test_a_quarantined_copy_of_a_file_put_back_goes_only_when_it_is_that_file(self) -> None:
+        rescue = section(removal_block(), "rescue")
+        self.assertEqual(body(rescue[1])["checksum_algorithm"], "sha256")
+        self.assertIn("quarantine_dir", str(body(rescue[1])["path"]))
+        self.assertIn("to_quarantine", str(rescue[1]["when"]))
+        self.assertEqual(body(rescue[2])["state"], "absent")
+        self.assertIn("item.stat.checksum == (item.item.content", str(rescue[2]["when"]))
+        self.assertEqual(argv(rescue[3])[0], "rmdir", "never a recursive removal")
+        self.assertNotIn("recurse", str(body(rescue[3])))
+
+    def test_the_failure_says_files_were_restored_only_when_files_were_to_go(self) -> None:
+        message = str(body(section(removal_block(), "rescue")[7])["msg"])
+        self.assertIn("ci_jump_going | length > 0", message)
+        self.assertIn("previous files restored", message)
+        self.assertIn("Nothing was removed", message)
 
     def test_the_copies_of_the_files_are_emptied_whatever_happens(self) -> None:
         always = section(removal_block(), "always")
@@ -155,6 +182,21 @@ class RoleOrder(unittest.TestCase):
             "difference([ci_jump_key_dir_mark])",
         ):
             self.assertGreaterEqual(text.count(needle), 2, needle)
+
+    def test_the_directory_is_removed_with_rmdir_and_never_recursively(self) -> None:
+        tasks = [task for task in retire() if kind(task) == "command"]
+        removing = [task for task in tasks if argv(task)[0] == "rmdir"]
+        self.assertEqual(len(removing), 1)
+        self.assertEqual(argv(removing[0]), ["rmdir", "--", "{{ ci_jump_key_dir }}"])
+        self.assertIn("ci_jump_dir_mark.stat.exists", str(removing[0]["when"]))
+        self.assertIs(removing[0]["failed_when"], False)
+        warning = [task for task in retire() if "not empty" in str(task)]
+        self.assertEqual(len(warning), 1, "a directory that is not empty is said loudly")
+
+    def test_a_real_run_counts_a_planned_path_that_is_still_there(self) -> None:
+        text = (ROLE / "tasks" / "_retire.yml").read_text(encoding="utf-8")
+        self.assertEqual(text.count("difference(ci_jump_going if ansible_check_mode else [])"), 2)
+        self.assertNotIn("| difference(ci_jump_going) | length == 0", text)
 
 
 if __name__ == "__main__":
