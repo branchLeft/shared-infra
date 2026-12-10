@@ -6,9 +6,13 @@ import { describe, expect, it } from 'vitest';
 import {
   assertDnsOnlyProject,
   checkDnsOnlyProject,
+  checkDnsProject,
+  demoDnsToken,
+  rrsetImportId,
   rrsetResourceName,
   type RrsetSpec,
   validateZone,
+  zoneImportId,
   ZONE_FILES,
 } from './dnsZone';
 
@@ -180,7 +184,7 @@ describe('ZONE_FILES', () => {
   });
 
   it('adds publicpress.co.uk second, every resource name prefixed', () => {
-    expect(ZONE_FILES).toHaveLength(2);
+    expect(ZONE_FILES).toHaveLength(3);
     const [, second] = ZONE_FILES;
     expect(second.zoneResource).toBe('publicpress-co-uk');
     const spec = read(second.file);
@@ -191,7 +195,7 @@ describe('ZONE_FILES', () => {
     }
   });
 
-  it('gives every zone and every rrset, across both zones, a distinct resource name', () => {
+  it('gives every zone and every rrset, across every zone, a distinct resource name', () => {
     const names = ZONE_FILES.flatMap((zoneFile) => [
       zoneFile.zoneResource,
       ...read(zoneFile.file).rrsets.map((r) => rrsetResourceName(r, zoneFile.rrsetPrefix)),
@@ -327,5 +331,100 @@ describe('checkDnsOnlyProject', () => {
     expect(() => checkDnsOnlyProject({ servers: [] }, { firewalls: [] })).toThrow(
       /project-marker-dns/
     );
+  });
+});
+
+describe('checkDnsProject, for the demo-dns project', () => {
+  const none = { servers: [] };
+
+  it('passes on the demo-dns marker alone', () => {
+    expect(
+      checkDnsProject('demo-dns', none, { firewalls: [{ name: 'project-marker-demo-dns' }] })
+    ).toBe(true);
+  });
+
+  it('refuses the dns project, whose token would otherwise pass for any empty project', () => {
+    expect(() =>
+      checkDnsProject('demo-dns', none, { firewalls: [{ name: 'project-marker-dns' }] })
+    ).toThrow(/addresses the dns project, not the demo-dns project/);
+  });
+
+  it('refuses a project showing no marker at all, and names the demo token variable', () => {
+    expect(() => checkDnsProject('demo-dns', none, { firewalls: [] })).toThrow(
+      /cannot see the firewall project-marker-demo-dns.*HCLOUD_TOKEN_DEMO_DNS/s
+    );
+  });
+
+  it('refuses a project holding a server', () => {
+    expect(() =>
+      checkDnsProject(
+        'demo-dns',
+        { servers: [{ name: 'demo1' }] },
+        { firewalls: [{ name: 'project-marker-demo-dns' }] }
+      )
+    ).toThrow(/addresses the demos project, not the demo-dns project/);
+  });
+
+  it('keeps the dns project on its own runbook and its own marker', () => {
+    expect(() =>
+      checkDnsProject('dns', none, { firewalls: [{ name: 'project-marker-demo-dns' }] })
+    ).toThrow(/addresses the demo-dns project, not the dns project/);
+    expect(() => checkDnsProject('dns', none, { firewalls: [] })).toThrow(
+      /RUNBOOK-dns-cutover\.md/
+    );
+  });
+});
+
+describe('demoDnsToken', () => {
+  it('returns the demo token, trimmed', () => {
+    expect(demoDnsToken({ HCLOUD_TOKEN_DEMO_DNS: ' abc\n' })).toBe('abc');
+  });
+
+  it('refuses an unset, empty or blank token, and never falls back to HCLOUD_TOKEN', () => {
+    for (const env of [{}, { HCLOUD_TOKEN_DEMO_DNS: '' }, { HCLOUD_TOKEN_DEMO_DNS: '  ' }]) {
+      expect(() => demoDnsToken({ ...env, HCLOUD_TOKEN: 'the-dns-token' })).toThrow(
+        /HCLOUD_TOKEN_DEMO_DNS is empty or unset/
+      );
+    }
+  });
+});
+
+describe('the import IDs', () => {
+  it('name a zone by its name and an rrset by <zone>/<owner>/<type>, apex as @', () => {
+    expect(zoneImportId('trypublicpress.co.uk')).toBe('trypublicpress.co.uk');
+    expect(rrsetImportId('trypublicpress.co.uk', { name: '@', type: 'MX' })).toBe(
+      'trypublicpress.co.uk/@/MX'
+    );
+    expect(rrsetImportId('trypublicpress.co.uk', { name: 'bl._domainkey', type: 'TXT' })).toBe(
+      'trypublicpress.co.uk/bl._domainkey/TXT'
+    );
+  });
+});
+
+describe('the checked-in trypublicpress.co.uk zone', () => {
+  const entry = ZONE_FILES.find((z) => z.file === 'trypublicpress.co.uk.json');
+  const spec = validateZone(
+    JSON.parse(fs.readFileSync(path.join(__dirname, 'dns', 'trypublicpress.co.uk.json'), 'utf8'))
+  );
+  const find = (name: string, type: string) =>
+    spec.rrsets.find((r) => r.name === name && r.type === type);
+
+  it('is adopted from the demo-dns project, with Hetzner delete protection as the Console left it', () => {
+    expect(entry).toMatchObject({
+      project: 'demo-dns',
+      adopt: true,
+      deleteProtection: false,
+      zoneResource: 'trypublicpress-co-uk',
+    });
+  });
+
+  it('declares what the zone serves live, mail records included', () => {
+    expect(spec.zone).toBe('trypublicpress.co.uk');
+    expect(find('@', 'MX')?.values).toEqual(['10 mx1.branchleft.co.uk.']);
+    expect(find('@', 'TXT')?.values).toEqual(['"v=spf1 mx -all"']);
+    expect(find('_dmarc', 'TXT')?.values).toEqual(['"v=DMARC1; p=none; adkim=s; aspf=s"']);
+    expect(find('bl._domainkey', 'TXT')?.values[0]).toMatch(/^"v=DKIM1; k=rsa; h=sha256; p=MIIB/);
+    expect(spec.rrsets).toHaveLength(4);
+    for (const rrset of spec.rrsets) expect(rrset.ttl).toBe(60);
   });
 });
