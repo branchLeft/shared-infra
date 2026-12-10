@@ -10,9 +10,11 @@ import contextlib
 import functools
 import io
 import json
+import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -728,6 +730,11 @@ class DeliveredList(unittest.TestCase):
             )
 
 
+def rows(*lines: str) -> str:
+    """Join the lines of a planted file."""
+    return "\n".join(lines) + "\n"
+
+
 class ReturnSwitch(unittest.TestCase):
     """Returns may be switched on only once the hold marker is read for real."""
 
@@ -739,20 +746,178 @@ class ReturnSwitch(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    def scan(self, relative: str, text: str) -> list[str]:
+        """Plant one file in an empty tree and return what the scan names."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.plant(Path(tmp), relative, text)
+            return rc.return_switch_problems(Path(tmp))
+
+    def spec(self, option: str) -> str:
+        """An argument spec whose entry for the variable has the given lines."""
+        return (
+            "argument_specs:\n  main:\n    options:\n"
+            f"      {rc.RETURN_VARIABLE}:\n{option}"
+            "      other_option:\n        type: int\n        default: 1\n"
+        )
+
+    SPEC = "ansible/roles/pull_trigger/meta/argument_specs.yml"
+    NAME = rc.RETURN_VARIABLE
+
     def test_switching_returns_on_with_the_stand_in_hold_is_a_problem(self) -> None:
-        on = ("true", "True", "yes", "on", "1", "'true'", '"{{ pull_trigger_wanted }}"', "")
+        on = (
+            "true", "True", "TRUE", "yes", "Yes", "on", "ON", "1", "'true'", '"True"', "'yes'",
+            '"{{ pull_trigger_wanted }}"', "{{ some_var }}", "'{{ lookup(\"env\", \"X\") }}'",
+            "", "~", "[1]", "{a: b}", "|\n  true\n", ">-\n  yes\n", "|\n  {{ wanted }}\n",
+        )  # fmt: skip
         for value in on:
-            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                self.plant(
-                    root,
+            with self.subTest(value=value):
+                found = self.scan(
                     "ansible/roles/pull_trigger/defaults/main.yml",
                     f"{rc.RETURN_VARIABLE}: {value}\n",
                 )
-                found = rc.return_switch_problems(root)
                 self.assertEqual(1, len(found), found)
                 self.assertIn("defaults/main.yml:1", found[0])
                 self.assertIn("empty stand-in", found[0])
+
+    def test_every_yaml_home_of_a_key_counts(self) -> None:
+        name = rc.RETURN_VARIABLE
+        homes = {
+            "ansible/roles/r/vars/main.yml": f"{name}: true\n",
+            "ansible/roles/r/defaults/main.yaml": f"{name}: true\n",
+            "ansible/owner_vars/app1.yml": f"{name}: true\n",
+            "ansible/playbooks/app1.yml": f"- hosts: all\n  vars:\n    {name}: true\n",
+            "ansible/playbooks/b.yml": rows(
+                "- hosts: all", "  roles:", "    - role: r", "      vars:", f"        {name}: yes"
+            ),
+            "ansible/playbooks/c.yml": rows(
+                "- hosts: all", "  tasks:", "    - ansible.builtin.set_fact:",
+                f"        {name}: true",
+            ),
+            "ansible/playbooks/d.yml": rows(
+                "- hosts: all", "  tasks:", f"    - ansible.builtin.set_fact: {name}=true"
+            ),
+            "ansible/playbooks/e.yml": rows(
+                "- hosts: all", "  tasks:", "    - ansible.builtin.include_role:",
+                "        name: r", "      vars:", f"        {name}: '{{{{ x }}}}'",
+            ),
+            "ansible/inventories/group_vars/all.yaml": f"  {name}: yes  # now\n",
+            "ansible/checks/settings.json": f'{{"{name}": true}}\n',
+            "ansible/inventories/production/host_vars/edge1": f"{name}: true\n",
+            "ansible/inventories/production/group_vars/all/main": f"{name}: true\n",
+            "ansible/inventories/production/host_vars/edge1/vars.txt": f"{name}: true\n",
+            "ansible/inventories/hosts.yml": f"all:\n  hosts:\n    edge1:\n      {name}: true\n",
+            "ansible/x.yml": f"- name: x\n  ansible.builtin.debug:\n    msg: ok\n  {name}: true\n",
+            "ansible/y.yml": f'{{"{name}": true}}\n',
+            "ansible/z.yml": f"? {name}\n: true\n",
+        }  # fmt: skip
+        for relative, text in homes.items():
+            with self.subTest(relative):
+                found = self.scan(relative, text)
+                self.assertEqual(1, len(found), found)
+                self.assertIn(relative, found[0])
+
+    def test_an_extra_var_in_any_workflow_or_script_counts(self) -> None:
+        name = rc.RETURN_VARIABLE
+        homes = {
+            ".github/workflows/x.yml": rows(
+                "jobs:", "  a:", "    steps:", f"      - run: ansible-playbook -e {name}=true x"
+            ),
+            ".github/workflows/y.yml": rows(
+                "jobs:", "  a:", "    steps:", "      - run: |", "          ansible-playbook \\",
+                f"            -e '{name}=yes' x",
+            ),
+            ".github/workflows/z.yml": rows("env:", f"  EXTRA: '{{\"{name}\": true}}'"),
+            ".github/workflows/w.yml": rows(
+                "jobs:", "  a:", "    steps:",
+                f"      - run: ansible-playbook --extra-vars {name}={{{{ inputs.on }}}}",
+            ),
+            ".github/actions/a/action.yml": rows(
+                "runs:", "  steps:", f'    - run: ansible-playbook -e "{name}=1"'
+            ),
+            "ansible/tools/run.sh": f"ansible-playbook -e {name}=true site.yml\n",
+            "ansible/tools/run.py": f'ARGS = ["-e", "{name}=true"]\n',
+            "ansible/tools/run2.py": f'ARGS = ["-e", \'{{"{name}": true}}\']\n',
+            "scripts/deploy.sh": f"ansible-playbook -e '{name}=True' x\n",
+            "ansible/templates/vars.j2": f"{name}: {{{{ want }}}}\n",
+            "ansible/extra.env": f"{name}=true\n",
+        }  # fmt: skip
+        for relative, text in homes.items():
+            with self.subTest(relative):
+                found = self.scan(relative, text)
+                self.assertGreaterEqual(len(found), 1, found)
+                self.assertIn(relative, found[0])
+
+    def test_an_unparseable_mention_is_on_and_a_shape_not_understood_is_on(self) -> None:
+        broken = {
+            "ansible/a.yml": f"a: [unclosed\n{rc.RETURN_VARIABLE}: false\n",
+            "ansible/b.yml": f"a: 1\na: 2\n{rc.RETURN_VARIABLE}: false\n",
+            "ansible/c.yml": f"\tbad: tab\n{rc.RETURN_VARIABLE}: false\n",
+            "ansible/inventories/host_vars/edge1": f"{{{rc.RETURN_VARIABLE}: false\n",
+        }
+        for relative, text in broken.items():
+            with self.subTest(relative):
+                found = self.scan(relative, text)
+                self.assertEqual(1, len(found), found)
+                self.assertIn("cannot be parsed", found[0])
+        for value in ("[false]", "{enabled: false}", "~", "null", ""):
+            with self.subTest(value=value):
+                found = self.scan("ansible/d.yml", f"{rc.RETURN_VARIABLE}: {value}\n")
+                self.assertEqual(1, len(found), found)
+
+    def test_an_unparseable_file_that_does_not_mention_the_variable_is_not_read(self) -> None:
+        self.assertEqual(self.scan("ansible/a.yml", "a: [unclosed\n"), [])
+
+    def test_an_argument_spec_entry_with_default_false_is_clean(self) -> None:
+        for default in ("false", "False", "'no'", "off", "0", "'false'"):
+            with self.subTest(default=default):
+                entry = rows(
+                    "        type: bool",
+                    "        description: >-",
+                    "          Whether returns are on.",
+                    f"        default: {default}",
+                )
+                self.assertEqual(self.scan(self.SPEC, self.spec(entry)), [])
+        bare = "        type: bool\n        description: Returns.\n"
+        self.assertEqual(self.scan(self.SPEC, self.spec(bare)), [], "no default sets nothing")
+
+    def test_an_argument_spec_prose_that_names_a_switch_is_not_one(self) -> None:
+        entry = (
+            "        type: bool\n        default: false\n        description: >-\n"
+            f"          Never pass -e {rc.RETURN_VARIABLE}=true by hand.\n"
+        )
+        self.assertEqual(self.scan(self.SPEC, self.spec(entry)), [])
+
+    def test_an_argument_spec_entry_with_a_default_that_is_on_is_a_problem(self) -> None:
+        for default in ("true", "True", "yes", "on", "1", "'true'", "'{{ x }}'", "~", "[true]"):
+            with self.subTest(default=default):
+                entry = f"        type: bool\n        default: {default}\n"
+                found = self.scan(self.SPEC, self.spec(entry))
+                self.assertEqual(1, len(found), found)
+                self.assertIn("meta/argument_specs.yml:4", found[0])
+                self.assertIn("argument spec's default", found[0])
+
+    def test_an_argument_spec_entry_of_an_unexpected_shape_is_on(self) -> None:
+        shapes = (
+            f"argument_specs:\n  main:\n    options:\n      {rc.RETURN_VARIABLE}: true\n",
+            f"argument_specs:\n  main:\n    options:\n      {rc.RETURN_VARIABLE}:\n",
+            f"argument_specs:\n  main:\n    options:\n      {rc.RETURN_VARIABLE}: [1]\n",
+            rows("argument_specs:", "  main:", "    other:", f"      {rc.RETURN_VARIABLE}:",
+                 "        default: false"),
+            f"{rc.RETURN_VARIABLE}:\n  type: bool\n  default: false\n",
+        )  # fmt: skip
+        for text in shapes:
+            with self.subTest(text=text):
+                self.assertEqual(1, len(self.scan(self.SPEC, text)))
+
+    def test_the_spec_exemption_is_only_for_a_spec_file_in_a_meta_directory(self) -> None:
+        entry = "        type: bool\n        default: false\n"
+        text = self.spec(entry)
+        for relative in (
+            "ansible/roles/r/defaults/main.yml",
+            "ansible/roles/r/vars/argument_specs.yml",
+        ):
+            with self.subTest(relative):
+                self.assertEqual(1, len(self.scan(relative, text)))
 
     def test_a_vars_file_with_no_extension_counts_and_so_does_a_directory_of_them(self) -> None:
         homes = (
@@ -767,46 +932,314 @@ class ReturnSwitch(unittest.TestCase):
                 found = rc.return_switch_problems(Path(tmp))
                 self.assertEqual(1, len(found), found)
                 self.assertIn(relative, found[0])
-                with mock.patch.object(rc, "VARS_DIRECTORIES", ()):
-                    self.assertEqual(
-                        rc.return_switch_problems(Path(tmp)), [], "the sabotage is red"
-                    )
-
-    def test_a_file_with_no_extension_outside_a_vars_directory_is_not_read(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            self.plant(Path(tmp), "ansible/notes", f"{rc.RETURN_VARIABLE}: true\n")
-            self.plant(Path(tmp), "ansible/group_vars_notes/x", f"{rc.RETURN_VARIABLE}: true\n")
-            self.plant(Path(tmp), "ansible/host_vars/edge1", f"{rc.RETURN_VARIABLE}: false\n")
-            self.assertEqual(rc.return_switch_problems(Path(tmp)), [])
-
-    def test_the_other_homes_of_a_setting_count_too(self) -> None:
-        homes = {
-            "ansible/owner_vars/app1.yml": f"{rc.RETURN_VARIABLE}: true\n",
-            "ansible/inventories/group_vars/all.yaml": f"  {rc.RETURN_VARIABLE}: yes  # now\n",
-            "ansible/checks/settings.json": f'{{"{rc.RETURN_VARIABLE}": true}}\n',
-            ".github/workflows/x.yml": f"run: ansible-playbook -e {rc.RETURN_VARIABLE}=true x\n",
-        }
-        for relative, text in homes.items():
-            with self.subTest(relative), tempfile.TemporaryDirectory() as tmp:
-                self.plant(Path(tmp), relative, text)
-                self.assertEqual(1, len(rc.return_switch_problems(Path(tmp))))
 
     def test_off_a_comment_a_use_and_a_document_are_not_a_switch(self) -> None:
+        name = rc.RETURN_VARIABLE
         quiet = {
-            "ansible/a.yml": f"{rc.RETURN_VARIABLE}: false\n",
-            "ansible/b.yml": f"{rc.RETURN_VARIABLE}: False  # off\n",
-            "ansible/c.yml": f"{rc.RETURN_VARIABLE}: 'no'\n",
-            "ansible/d.yml": f"{rc.RETURN_VARIABLE}: off\n",
-            "ansible/e.yml": f"{rc.RETURN_VARIABLE}: 0\n",
-            "ansible/f.yml": f"# {rc.RETURN_VARIABLE}: true\n",
-            "ansible/g.yml": f"when: {rc.RETURN_VARIABLE} | bool\n",
-            "ansible/README.md": f"{rc.RETURN_VARIABLE}: true\n",
-            "ansible/h.py": f"{rc.RETURN_VARIABLE} = True\n",
+            "ansible/a.yml": f"{name}: false\n",
+            "ansible/b.yml": f"{name}: False  # off\n",
+            "ansible/c.yml": f"{name}: 'no'\n",
+            "ansible/d.yml": f"{name}: off\n",
+            "ansible/e.yml": f"{name}: 0\n",
+            "ansible/f.yml": f"# {name}: true\n",
+            "ansible/g.yml": f"- when: {name} | bool\n  ansible.builtin.debug:\n    msg: x\n",
+            "ansible/h.yml": f"- when: {name} == 'x'\n  ansible.builtin.debug:\n    msg: x\n",
+            "ansible/README.md": f"{name}: true\n",
+            "ansible/roles/r/README.md": f"ansible-playbook -e {name}=true\n",
+            "ansible/tools/run.sh": f"# ansible-playbook -e {name}=true\n",
+            "ansible/tools/note.py": f'RETURN_ENABLED = "{name}"\n',
+            "ansible/inventories/host_vars/edge1": f"{name}: false\n",
+            "ansible/notes": f"{name}: false\n",
+            "docs/index.md": f"{name}: true\n",
         }
         with tempfile.TemporaryDirectory() as tmp:
             for relative, text in quiet.items():
                 self.plant(Path(tmp), relative, text)
             self.assertEqual(rc.return_switch_problems(Path(tmp)), [])
+
+    def test_the_excluded_paths_are_exactly_the_ones_no_host_applies(self) -> None:
+        name = rc.RETURN_VARIABLE
+        unread = (
+            "ansible/roles/r/tests/unit/test_x.py",
+            "ansible/roles/r/tests/playbook.yml",
+            "ansible/roles/r/molecule/default/converge.yml",
+            "ansible/patterns/p/molecule/default/vars.yml",
+            "ansible/patterns/p/tests/vars.yml",
+            "ansible/tests/fixture.yml",
+            "ansible/tools/test_run.py",
+            "ansible/checks/test_x.py",
+            "README.md",
+        )
+        for relative in unread:
+            with self.subTest(relative):
+                self.assertEqual(self.scan(relative, f"{name}: true\n"), [])
+        read = (
+            "ansible/roles/r/tasks/tests.yml",
+            "ansible/roles/r/files/tests/vars.yml",
+            "ansible/roles/r/defaults/molecule.yml",
+            "ansible/tools/tests/vars.yml",
+            "ansible/checks/run.py",
+            "ansible/roles/tests/vars.yml",
+            "tests/vars.yml",
+            "hetzner/tests/vars.yml",
+        )
+        for relative in read:
+            with self.subTest(relative):
+                self.assertEqual(1, len(self.scan(relative, f"{name}: true\n")))
+
+    def test_a_pruned_directory_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.plant(Path(tmp), "node_modules/x/a.yml", f"{self.NAME}: true\n")
+            self.plant(Path(tmp), ".git/a.yml", f"{self.NAME}: true\n")
+            self.assertEqual(rc.return_switch_problems(Path(tmp)), [])
+
+    def link(self, root: Path, relative: str, target: str) -> None:
+        """Make a symbolic link at one path to another path of the tree."""
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(os.path.relpath(root / target, path.parent))
+
+    def test_a_symlink_is_read_at_its_own_path_whatever_its_target(self) -> None:
+        name = self.NAME
+        molecule = "ansible/roles/pull_trigger/molecule/default/ret.yml"
+        targets = {
+            molecule: f"{name}: true\n",
+            "ansible/roles/r/tests/ret.yml": f"{name}: true\n",
+            "ansible/tests/ret.yml": f"{name}: true\n",
+            "docs/ret.md": f"{name}: true\n",
+            "ansible/tools/test_ret.py": f"{name}: true\n",
+        }
+        for target, text in targets.items():
+            with self.subTest(target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.plant(root, target, text)
+                self.link(root, "ansible/inventories/group_vars/all.yml", target)
+                found = rc.return_switch_problems(root)
+                self.assertEqual(1, len(found), found)
+                self.assertIn("ansible/inventories/group_vars/all.yml:1", found[0])
+
+    def test_a_symlink_to_a_directory_is_walked_at_the_link_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.plant(root, "ansible/roles/r/molecule/default/all", f"{self.NAME}: true\n")
+            self.plant(root, "ansible/roles/r/molecule/default/off", f"{self.NAME}: false\n")
+            self.link(root, "ansible/inventories/group_vars", "ansible/roles/r/molecule/default")
+            found = rc.return_switch_problems(root)
+            self.assertEqual(1, len(found), found)
+            self.assertIn("ansible/inventories/group_vars/all:1", found[0])
+
+    def test_a_link_that_is_itself_excluded_or_leads_to_off_or_nowhere_is_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.plant(root, "ansible/roles/r/tests/real.yml", f"{self.NAME}: true\n")
+            self.link(root, "ansible/roles/r/tests/link.yml", "ansible/roles/r/tests/real.yml")
+            self.plant(root, "ansible/off.yml", f"{self.NAME}: false\n")
+            self.link(root, "ansible/off_link.yml", "ansible/off.yml")
+            (root / "ansible/dangling.yml").symlink_to(root / "ansible/nowhere.yml")
+            self.assertEqual(rc.return_switch_problems(root), [])
+
+    def test_a_symlink_loop_ends(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.plant(root, "ansible/a/x.yml", f"{self.NAME}: true\n")
+            self.link(root, "ansible/a/loop", "ansible/a")
+            self.link(root, "ansible/back", "ansible")
+            found = rc.return_switch_problems(root)
+            self.assertTrue(found and all("x.yml:1" in line for line in found), found)
+
+    def test_a_file_loaded_from_an_excluded_place_counts(self) -> None:
+        name = self.NAME
+        on = f"{name}: true\n"
+        role = "ansible/roles/r"
+        cases = {
+            "include_vars file": (
+                f"{role}/tasks/main.yml",
+                rows("- ansible.builtin.include_vars:", "    file: tests/ret.yml"),
+                f"{role}/tests/ret.yml",
+            ),
+            "include_vars one line": (
+                f"{role}/tasks/main.yml",
+                rows("- ansible.builtin.include_vars: ../molecule/default/ret.yml"),
+                f"{role}/molecule/default/ret.yml",
+            ),
+            "include_vars short name": (
+                f"{role}/tasks/main.yml",
+                rows("- include_vars: tests/ret.yml"),
+                f"{role}/tests/ret.yml",
+            ),
+            "include_vars dir": (
+                f"{role}/tasks/main.yml",
+                rows("- ansible.builtin.include_vars:", "    dir: tests/vars"),
+                f"{role}/tests/vars/ret.yml",
+            ),
+            "vars_files": (
+                "ansible/playbooks/app1.yml",
+                rows("- hosts: all", "  vars_files:", "    - ../roles/r/tests/ret.yml"),
+                f"{role}/tests/ret.yml",
+            ),
+            "lookup file": (
+                f"{role}/tasks/main.yml",
+                rows(
+                    "- ansible.builtin.set_fact:",
+                    "    x: \"{{ lookup('file', 'tests/ret.yml') }}\"",
+                ),
+                f"{role}/tests/ret.yml",
+            ),
+            "extra vars file in a workflow": (
+                ".github/workflows/x.yml",
+                rows(
+                    "jobs:", "  a:", "    steps:",
+                    f"      - run: ansible-playbook -e @{role}/tests/ret.yml x",
+                ),
+                f"{role}/tests/ret.yml",
+            ),
+            "extra vars file in a script": (
+                "ansible/tools/run.sh",
+                f"ansible-playbook --extra-vars=@{role}/molecule/default/ret.yml x\n",
+                f"{role}/molecule/default/ret.yml",
+            ),
+            "a document": (
+                f"{role}/tasks/main.yml",
+                rows("- ansible.builtin.include_vars:", "    file: README.md"),
+                f"{role}/README.md",
+            ),
+            "test file": (
+                "ansible/playbooks/app1.yml",
+                rows("- hosts: all", "  vars_files:", "    - ../tools/test_ret.py"),
+                "ansible/tools/test_ret.py",
+            ),
+        }  # fmt: skip
+        for label, (referrer, text, loaded) in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.plant(root, referrer, text)
+                self.plant(root, loaded, on)
+                self.assertEqual(1, len(rc.return_switch_problems(root)), label)
+                found = rc.return_switch_problems(root)
+                self.assertIn(f"{loaded}:1", found[0])
+                self.assertIn(f"loaded by {referrer}:", found[0])
+
+    def test_a_file_loaded_through_a_loaded_file_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.plant(
+                root,
+                "ansible/playbooks/a.yml",
+                rows("- hosts: all", "  vars_files:", "    - ../roles/r/tests/one.yml"),
+            )
+            self.plant(root, "ansible/roles/r/tests/one.yml", rows("vars_files:", "  - two.yml"))
+            self.plant(root, "ansible/roles/r/tests/two.yml", f"{self.NAME}: true\n")
+            found = rc.return_switch_problems(root)
+            self.assertEqual(1, len(found), found)
+            self.assertIn("tests/two.yml:1", found[0])
+
+    def test_a_templated_reference_into_an_excluded_place_loads_every_such_file_of_the_role(
+        self,
+    ) -> None:
+        templates = (
+            "{{ role_path }}/tests/ret.yml",
+            "{{ role_path }}/molecule/{{ scenario }}/ret.yml",
+            "{{ playbook_dir }}/{{ x }}/README.md",
+        )
+        for reference in templates:
+            with self.subTest(reference), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.plant(
+                    root,
+                    "ansible/roles/r/tasks/main.yml",
+                    rows("- ansible.builtin.include_vars:", f'    file: "{reference}"'),
+                )
+                on = f"{self.NAME}: true\n"
+                self.plant(root, "ansible/roles/r/tests/a.yml", on)
+                self.plant(root, "ansible/roles/r/molecule/default/b.yml", on)
+                self.plant(root, "ansible/roles/r/README.md", on)
+                self.plant(root, "ansible/roles/r/tests/off.yml", f"{self.NAME}: false\n")
+                self.plant(root, "ansible/roles/other/tests/c.yml", on)
+                found = rc.return_switch_problems(root)
+                self.assertEqual(3, len(found), found)
+                self.assertFalse([line for line in found if "other/" in line], found)
+
+    def test_a_templated_lookup_into_an_excluded_place_loads_them_too(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.plant(
+                root,
+                "ansible/roles/r/tasks/main.yml",
+                rows(
+                    "- ansible.builtin.set_fact:",
+                    "    x: \"{{ lookup('file', role_path + '/tests/' + f) }}\"",
+                ),
+            )
+            self.plant(root, "ansible/roles/r/tests/a.yml", f"{self.NAME}: true\n")
+            self.assertEqual(1, len(rc.return_switch_problems(root)))
+
+    def test_what_nothing_loads_stays_excluded_and_a_loaded_off_file_is_clean(self) -> None:
+        on = f"{self.NAME}: true\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.plant(root, "ansible/roles/r/tests/a.yml", on)
+            self.plant(root, "ansible/roles/r/tests/b.yml", f"{self.NAME}: false\n")
+            self.plant(root, "ansible/roles/r/tests/c.yml", "x: 1\n")
+            self.plant(root, "ansible/roles/s/tests/d.yml", on)
+            self.plant(
+                root,
+                "ansible/roles/r/tasks/main.yml",
+                rows(
+                    "- ansible.builtin.include_vars: tests/b.yml",
+                    "- ansible.builtin.include_vars: tests/c.yml",
+                    '- ansible.builtin.include_vars: "{{ some_file }}"',
+                    '- ansible.builtin.include_vars: "{{ role_path }}/vars/main.yml"',
+                ),
+            )
+            self.assertEqual(rc.return_switch_problems(root), [])
+
+    def test_an_escaped_spelling_of_the_name_is_read_as_the_name(self) -> None:
+        spelled = {
+            "ansible/b.yml": '"pull_trigger_return_\\x65nabled": true\n',
+            "ansible/c.yml": '"pull_trigger_return_\\u0065nabled": yes\n',
+            "ansible/d.yml": '"pull_trigger_return_\\U00000065nabled": "{{ x }}"\n',
+            "ansible/e.json": '{"pull_trigger_return_\\u0065nabled": true}\n',
+            "ansible/f.yml": '"pull_trigger_return_\\\n   enabled": true\n',
+            "ansible/g.yml": '"\\x70ull_trigger_return_enabled": true\n',
+            "ansible/inventories/host_vars/edge1": '"pull_trigger_return_\\x65nabled": true\n',
+            "ansible/h.yml": 'a:\n  - "pull_trigger_return_\\x65nabled": true\n',
+            "ansible/i.yml": '"x": "-e pull_trigger_return_\\x65nabled=true"\n',
+        }
+        for relative, text in spelled.items():
+            with self.subTest(relative):
+                found = self.scan(relative, text)
+                self.assertEqual(1, len(found), found)
+                self.assertIn(relative, found[0])
+
+    def test_an_escaped_spelling_that_is_off_or_unparseable_is_read_the_same_way(self) -> None:
+        self.assertEqual(
+            self.scan("ansible/a.yml", '"pull_trigger_return_\\x65nabled": false\n'), []
+        )
+        plain = "pull_trigger_return_\\x65nabled: true\n"
+        self.assertEqual(self.scan("ansible/p.yml", plain), [], "a plain scalar has no escapes")
+        broken = '"pull_trigger_return_\\x65nabled": [unclosed\n'
+        found = self.scan("ansible/b.yml", broken)
+        self.assertEqual(1, len(found), found)
+        self.assertIn("cannot be parsed", found[0])
+        self.assertEqual(self.scan("ansible/c.yml", "a: [unclosed\\x41\n"), [])
+
+    def test_a_file_in_another_encoding_is_read_by_its_byte_order_mark(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ansible/a.yml"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(f"{self.NAME}: true\n".encode("utf-16"))
+            self.assertEqual(1, len(rc.return_switch_problems(Path(tmp))))
+
+    def test_a_file_that_cannot_spell_the_name_is_not_parsed(self) -> None:
+        with mock.patch.object(rc, "_yaml_reading", side_effect=AssertionError("parsed")):
+            self.assertEqual(self.scan("ansible/a.yml", "a: 1\nb: [x\\y]\n"), [])
+        self.assertFalse(rc._needs_parse("a: 1\n"))  # noqa: SLF001 - the pre-filter itself
+        self.assertTrue(rc._needs_parse('"pull_trigger_return_\\x65nabled": 1'))  # noqa: SLF001
+
+    def test_the_real_tree_is_scanned_quickly(self) -> None:
+        started = time.perf_counter()
+        rc.return_switch_problems(ROOT)
+        self.assertLess(time.perf_counter() - started, 20.0)
 
     def test_a_real_hold_reader_lets_returns_be_switched_on(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -829,12 +1262,39 @@ class ReturnSwitch(unittest.TestCase):
 
     def test_sabotage_the_scan_and_a_switched_on_return_goes_unseen(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            self.plant(Path(tmp), "ansible/a.yml", f"{rc.RETURN_VARIABLE}: true\n")
-            self.assertTrue(rc.return_switch_problems(Path(tmp)))
+            self.plant(Path(tmp), "ansible/a.yml", f"{rc.RETURN_VARIABLE}: 'true'\n")
+            self.plant(Path(tmp), ".github/w.yml", f"run: x -e {rc.RETURN_VARIABLE}=true\n")
+            self.assertEqual(2, len(rc.return_switch_problems(Path(tmp))))
             with mock.patch.object(rc, "RETURN_SETTING", NEVER):
-                self.assertEqual(rc.return_switch_problems(Path(tmp)), [], "the scan was the check")
+                self.assertEqual(1, len(rc.return_switch_problems(Path(tmp))), "text was a check")
             with mock.patch.object(rc, "RETURN_OFF", frozenset({"true"})):
                 self.assertEqual(rc.return_switch_problems(Path(tmp)), [], "off was the check")
+
+    def test_sabotage_the_new_reads_and_the_unreadable_goes_unseen(self) -> None:
+        escaped = '"pull_trigger_return_\\x65nabled": true\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.plant(root, "ansible/roles/r/tests/ret.yml", f"{self.NAME}: true\n")
+            self.plant(root, "ansible/roles/r/tasks/main.yml", "- include_vars: tests/ret.yml\n")
+            self.plant(root, "ansible/e.yml", escaped)
+            self.assertEqual(2, len(rc.return_switch_problems(root)))
+            with mock.patch.object(rc, "_loaded_files", lambda *_: []):
+                self.assertEqual(1, len(rc.return_switch_problems(root)), "loads were followed")
+            literal = lambda text: rc.RETURN_VARIABLE in text or "include_vars" in text  # noqa: E731
+            with mock.patch.object(rc, "_needs_parse", literal):
+                self.assertEqual(1, len(rc.return_switch_problems(root)), "escapes were decoded")
+            with mock.patch.object(rc, "_unescaped", lambda text: text):
+                self.assertEqual(1, len(rc.return_switch_problems(root)), "escapes were decoded")
+
+    def test_sabotage_ignoring_the_argument_specs_lets_a_default_that_is_on_through(self) -> None:
+        on = self.spec("        type: bool\n        default: true\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            self.plant(Path(tmp), self.SPEC, on)
+            self.assertEqual(1, len(rc.return_switch_problems(Path(tmp))))
+            with mock.patch.object(rc, "SPEC_NAMES", ()):
+                self.assertEqual(1, len(rc.return_switch_problems(Path(tmp))), "read as plain yaml")
+            with mock.patch.object(rc, "_spec_option_problem", lambda option: None):
+                self.assertEqual(rc.return_switch_problems(Path(tmp)), [], "the spec was the check")
 
 
 def _refusal_of_default_hold() -> str:
