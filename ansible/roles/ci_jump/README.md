@@ -271,7 +271,12 @@ writes, **record**.
   role's prefix that no record lists, and every path the `ci_login` role owns (its account's keys are in the account's own home and
   its sudoers entry is in `/etc/sudoers.d`, in no path of these roots). A file whose bytes changed
   since it was recorded is moved to `/var/lib/branchleft/owned_paths/quarantine/ci_jump/`, not
-  deleted, and no longer grants; the run names it.
+  deleted, and no longer grants; the run names it. The quarantine is never pruned, with one
+  exception: when a failed check or reload puts such a file back, the copy this run just made is
+  taken away if it holds exactly the bytes written back (the record still holds the old hash, so
+  every retry would otherwise add one), together with this run's quarantine directory if that is
+  then empty; a copy that differs, one an earlier run made and anything else in the quarantine
+  are never touched.
 - **The order, so sshd is never left unable to start or a grant half removed.** Plan; keep the files
   that are to go in memory; note that a reload is owed (`/run/branchleft-jump-reload-owed`, the same
   note the write step uses); remove, in the module's one step, the drop-in and the key file; check
@@ -282,9 +287,15 @@ writes, **record**.
   back from memory with its mode, checks again, reloads only if that check passes, and stops the
   run naming the step; the note stays when sshd could not be reloaded, and the next run reloads. A
   run that dies after the removal and before the reload leaves the note, and the next run reloads.
+  When no file was to go (a reload an earlier run left owed, on a host whose flag is true, and
+  sshd refuses the configuration) the run stops the same way but says that nothing was removed and
+  the reload is still owed, not that files were restored.
 - **The directory.** `/etc/ssh/authorized_keys.d` is removed only when no flag declares a key
   file, the mark above is in it, and nothing else is. The mark is written by the run that makes the
-  directory, never otherwise, and goes first, then the empty directory. The record cannot hold the
+  directory, never otherwise, and goes first, then the empty directory, with `rmdir`: never a
+  recursive removal, so anything in the directory at that moment (a file the module refused to
+  remove, one that arrived after the list was read) keeps it, and the run says in a warning that the
+  directory is not empty and is left in place. The record cannot hold the
   directory (it is a root of the record, which the module never removes), so the mark is the role's
   proof that it made it. A directory that was already on the host when the role first ran has no
   mark and stays, empty and inert; so does one with anyone else's file in it.
@@ -340,8 +351,10 @@ cd ansible/roles/ci_jump && PYTHONPATH=library ../../../.venv/bin/python -m unit
   the role made go, sshd is reloaded once and the jump key no longer reaches the listed address,
   files that are not the role's are untouched; a configuration sshd refuses leaves the previous
   files byte for byte with no reload and the note kept, and the run after it removes them; with no
-  record the files stay and sshd is not reloaded; a key file changed by hand is quarantined; a
-  directory the role did not make, or with another file in it, stays. Run it with
+  record the files stay and sshd is not reloaded; a key file changed by hand is quarantined, and
+  twice-refused removals leave no quarantined copy of it behind; a reload left owed with nothing to
+  remove fails saying so; a directory the role did not make, or with another file in it, stays. Run
+  it with
   `.venv/bin/python ansible/harness/run_harness.py ansible/roles/ci_jump --scenario retire`.
 - `spool` imports the host of `default` and adds the second account and two keys of its own. It
   applies the role with both accounts, then proves over real SSH connections what "The second
@@ -370,7 +383,10 @@ cd ansible/roles/ci_jump && PYTHONPATH=library ../../../.venv/bin/python -m unit
   `owned_paths` module on a temporary directory (the removal, the paths it never touches, the
   first run with and without a record, quarantine, a second run changing nothing);
   `test_ci_jump_retire_order.py` holds the order of the check, the reload and the rollback, read
-  from the task file; `test_ci_jump_retire_sabotage.py` breaks a copy of the role in fourteen
+  from the task file; `test_ci_jump_retire_tasks.py` runs the role's own directory, quarantine
+  and failure-message tasks with `ansible-playbook` on a temporary tree (a directory that is not
+  empty stays, a file that arrives late is never deleted, a quarantined copy goes only when it is
+  the file put back); `test_ci_jump_retire_sabotage.py` breaks a copy of the role in twenty
   ways, one for each control, and requires the test that holds it to turn red.
 - The unit tests run the module against a fake host: every code above, the parser, the report over
   hostile values with no account name in it, the read-back, and the reader's refusal of a link and a

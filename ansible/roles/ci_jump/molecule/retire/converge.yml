@@ -385,3 +385,161 @@
 
     - name: Leave the host as the prepare made it
       ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
+
+- name: Run the rollback cases
+  hosts: all
+  gather_facts: false
+  tasks:
+    # --- 7. A key file changed by hand is quarantined, and a rollback does not leave the copy behind.
+    # The sshd check refuses the configuration, so the run puts the key file back with its hand edit.
+    # Run twice, as a pull that is retried is, it must not add a quarantined copy for each try; the
+    # run after the configuration is sound quarantines the file once, for good.
+    - name: Start from the host the prepare made
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
+
+    - name: Deliver the files with the flag true
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
+
+    - name: Change the key file by hand
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/authorized_keys.d/branchleft-jump
+        line: '# a line added by hand'
+      no_log: true
+
+    - name: Look at the host before the removal
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Keep what the host held before
+      ansible.builtin.set_fact:
+        ci_jump_scenario_before_stat: '{{ ci_jump_scenario_stat.results }}'
+      no_log: true
+
+    - name: Put in place a drop-in that sshd refuses
+      ansible.builtin.copy:
+        content: "ThisIsNotAnSshdKeyword yes\n"
+        dest: /etc/ssh/sshd_config.d/99-case-broken.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Apply the role with the flag false, over a configuration sshd refuses, twice
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/refused_removal.yml'
+      loop: [1, 2]
+      loop_control:
+        label: 'try {{ item }}'
+
+    - name: Look at the host after the refused removals
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Find what the module holds in its quarantine
+      ansible.builtin.find:
+        paths: /var/lib/branchleft/owned_paths/quarantine
+        recurse: true
+        file_type: file
+      register: ci_jump_scenario_quarantine
+
+    - name: Assert the key file is back with its hand edit and no copy of it was left in the quarantine
+      ansible.builtin.assert:
+        that:
+          - ci_jump_scenario_stat.results[1].stat.exists
+          - ci_jump_scenario_stat.results[1].stat.checksum == ci_jump_scenario_before_stat[1].stat.checksum
+          - ci_jump_scenario_quarantine.matched == 0
+        quiet: true
+        fail_msg: >-
+          A removal that sshd's check refused left the key file changed or gone, or left a
+          quarantined copy of it behind (one for each try).
+
+    - name: Take away the drop-in sshd refuses
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/99-case-broken.conf
+        state: absent
+
+    - name: Apply the role with the flag false, now that the configuration is sound
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_off.yml'
+
+    - name: Look at the host after the removal
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Find what the module holds in its quarantine
+      ansible.builtin.find:
+        paths: /var/lib/branchleft/owned_paths/quarantine
+        recurse: true
+        file_type: file
+      register: ci_jump_scenario_quarantine
+
+    - name: Assert the changed key file is quarantined once and no longer grants
+      ansible.builtin.assert:
+        that:
+          - not ci_jump_scenario_stat.results[0].stat.exists
+          - not ci_jump_scenario_stat.results[1].stat.exists
+          - ci_jump_scenario_quarantine.matched == 1
+        quiet: true
+        fail_msg: The retry did not quarantine the changed key file exactly once.
+
+    # --- 8. A reload an earlier run left owed, on a host whose flag is true: nothing is removed.
+    # sshd refuses the configuration, so the run stops; the message must say that nothing was
+    # removed and the reload is still owed, not that files were restored.
+    - name: Start from the host the prepare made
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
+
+    - name: Deliver the files with the flag true
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
+
+    - name: Look at the host before
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Keep what the host held before
+      ansible.builtin.set_fact:
+        ci_jump_scenario_before_stat: '{{ ci_jump_scenario_stat.results }}'
+      no_log: true
+
+    - name: Leave the note that a reload is owed, as a run that died after writing would
+      ansible.builtin.copy:
+        content: ''
+        dest: /run/branchleft-jump-reload-owed
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Put in place a drop-in that sshd refuses
+      ansible.builtin.copy:
+        content: "ThisIsNotAnSshdKeyword yes\n"
+        dest: /etc/ssh/sshd_config.d/99-case-broken.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Apply the role with the flag true, over a configuration sshd refuses
+      block:
+        - name: Apply the role with the flag true
+          ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
+
+        - name: Fail if the role went on over a configuration sshd refuses
+          ansible.builtin.fail:
+            msg: The role went on over a configuration sshd refuses.
+      rescue:
+        - name: Assert the run stopped and said that nothing was removed, not that files were restored
+          ansible.builtin.assert:
+            that:
+              - "'Nothing was removed' in (ansible_failed_result.msg | default(''))"
+              - "'still owed' in (ansible_failed_result.msg | default(''))"
+              - "'previous files restored' not in (ansible_failed_result.msg | default(''))"
+            quiet: true
+            fail_msg: >-
+              The failure over a reload owed, with nothing to remove, did not say that nothing was
+              removed: {{ ansible_failed_result | to_json }}
+
+    - name: Look at the host after
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Assert the files are as they were and the reload is still owed
+      ansible.builtin.assert:
+        that:
+          - ci_jump_scenario_stat.results[0].stat.checksum == ci_jump_scenario_before_stat[0].stat.checksum
+          - ci_jump_scenario_stat.results[1].stat.checksum == ci_jump_scenario_before_stat[1].stat.checksum
+          - ci_jump_scenario_stat.results[7].stat.exists
+        quiet: true
+        fail_msg: The failed run changed a file, or dropped the note that a reload is owed.
+
+    - name: Leave the host as the prepare made it
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
