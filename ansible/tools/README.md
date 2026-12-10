@@ -824,6 +824,20 @@ was (`docker layer:` in the text, `docker_layer` in the JSON), and what a contai
 Schema 2 of `result.json` (`"schema": 2`) only adds keys, each described in the next section; no
 key of schema 1 changed its name or its meaning, so a reader of the earlier file reads this one.
 
+### Accepted gaps
+
+A host listed here has no automatic return, and a result for it is never counted as a return
+proven. The list is `ansible/checks/accepted_gaps.json`, one entry per host with its reason;
+`ansible/checks/test_accepted_gaps.py` holds this section equal to it, holds the set of hosts to
+the one named in the test, and fails when a host with an entry is counted as return-proven. A
+host is added or taken off only by editing the list, this section and that test together. What
+reads the list is described in `ansible/checks/accepted_gaps.md`.
+
+- `demo1`: no automatic return; container apply and re-apply test only; a push-route return can
+  be added later. Why: the host never fetches its release (a bundle of it is pushed to the host
+  through edge1) and no return route exists for the push route. Its scenario keeps running as that
+  apply and re-apply test.
+
 ### The runner guard: room, the pull, and whose fault a failure is
 
 `host_roundtrip_guard.py` (standard library only) holds what keeps a hosted runner's trouble from
