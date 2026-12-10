@@ -1,4 +1,4 @@
 ---
 # The look key exists (ssh-keygen -t ed25519, made by the owner on 3 Dec); this is its public half,
 # which is public by design. The role writes it as the account's only authorized_keys line.
-host_look_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHTsgzok9n63qB1ATR+/QM/9nVC19RgQVHMtICQ6aXns branchleft-host-look'
+host_look_public_key: ''
