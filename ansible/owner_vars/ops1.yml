@@ -105,6 +105,6 @@ health_collector_host_hosts:
 #
 # The broker tunnel (the broker_tunnel_client role): demo1's public IPv4 address and its sshd host
 # key, 'ssh-ed25519 <base64>' with no comment. Both are public. Empty text keeps the tunnel off; set
-# them together. The host key is the delivery look demo1-sshd-ssh-public.
+# them together. The host key is the delivery look demo1-ssh-host-key.
 broker_tunnel_client_demo1_address: ''
 broker_tunnel_client_demo1_host_key: ''

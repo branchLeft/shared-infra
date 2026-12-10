@@ -64,7 +64,7 @@ values in the plan or drift run that follows the apply:
 | Look fact                       | What it is                  | Where it is set                                              |
 | ------------------------------- | --------------------------- | ------------------------------------------------------------ |
 | `ops1-broker-tunnel-ssh-public` | The public half made here   | `demo1_build_tunnel_ops1_public_key`, `owner_vars/demo1.yml` |
-| `demo1-sshd-ssh-public`         | demo1's own sshd public key | `broker_tunnel_client_demo1_host_key`, `owner_vars/ops1.yml` |
+| `demo1-ssh-host-key`            | demo1's own sshd public key | `broker_tunnel_client_demo1_host_key`, `owner_vars/ops1.yml` |
 
 Both are set by pull request, and the next gated apply delivers them. A swapped value is caught by
 the review of that change against the run's look line, and by the plan, whose diffs show the key
