@@ -253,6 +253,8 @@ const PUBLICPRESS_CARRIED: RrsetSpec[] = [
   { name: 's1-ionos._domainkey', type: 'CNAME', ttl: 3600, values: ['s1.dkim.ionos.com.'] },
   { name: 's2-ionos._domainkey', type: 'CNAME', ttl: 3600, values: ['s2.dkim.ionos.com.'] },
   { name: 'sites', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
+  // Declared for Hetzner only (`hetzner_only` in the zone file): IONOS never held it.
+  { name: 'start', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
 ];
 
 describe('the publicpress.co.uk zone holds exactly the records IONOS holds', () => {

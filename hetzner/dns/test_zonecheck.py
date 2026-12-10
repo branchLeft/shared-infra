@@ -578,6 +578,134 @@ class TranscriptTest(unittest.TestCase):
         self.assertIn("before its first query header", err)
 
 
+class HetznerOnlyTest(unittest.TestCase):
+    """An rrset declared for Hetzner that the registrar's servers never held (hetzner_only).
+
+    The registrar side must show it absent, the Hetzner side present, and the capture
+    check must not demand it of the registrar's transcript.
+    """
+
+    NEW = ("start", "A")
+    NEW_VALUE = (3600, ["192.0.2.50"])
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.records = {**BASE_RECORDS, self.NEW: self.NEW_VALUE}
+        self.zone_file = write_zone(self.tmp, self.records, [*PROBES, "start"])
+        data = json.loads(self.zone_file.read_text())
+        data["hetzner_only"] = [{"name": "start", "type": "A"}]
+        self.zone_file.write_text(json.dumps(data))
+        self.zone = zonecheck.load_zone(self.zone_file)
+
+    def servers(self, left_records=None, right_records=None):
+        return {
+            "ns1.registrar.example": FakeServer(BASE_RECORDS if left_records is None else left_records, IONOS_NS),
+            "ns2.registrar.example": FakeServer(BASE_RECORDS if left_records is None else left_records, IONOS_NS),
+            "hydrogen.ns.hetzner.com": FakeServer(
+                self.records if right_records is None else right_records, HETZNER_NS
+            ),
+        }
+
+    def capture_to(self, run, name="dig.txt"):
+        transcript = self.tmp / name
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = zonecheck.main(
+                ["capture", "--zone-file", str(self.zone_file), "--server", LEFT[0],
+                 "--out", str(self.tmp / "captured.json"), "--transcript", str(transcript)],
+                run,
+            )
+        self.assertEqual(code, 0, err.getvalue())
+        return transcript
+
+    def check(self, zone_file, transcript):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = zonecheck.main(
+                ["check-capture", "--zone-file", str(zone_file), "--transcript", str(transcript)], runner({})
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    def test_registrar_without_it_and_hetzner_with_it_is_no_difference(self):
+        report = zonecheck.compare(self.zone, LEFT, RIGHT, runner(self.servers()), check_ttl=True)
+        self.assertEqual(report.diffs, [])
+        self.assertEqual(report.control_failures, [])
+
+    def test_hetzner_missing_it_is_a_difference(self):
+        report = zonecheck.compare(self.zone, LEFT, RIGHT, runner(self.servers(right_records=BASE_RECORDS)))
+        self.assertEqual(
+            sorted((d.server, d.name, d.rtype) for d in report.diffs),
+            [("hydrogen.ns.hetzner.com", "start", "A"), ("hydrogen.ns.hetzner.com", "start", "rcode")],
+        )
+
+    def test_registrar_serving_it_is_a_difference(self):
+        report = zonecheck.compare(self.zone, LEFT, RIGHT, runner(self.servers(left_records=self.records)))
+        self.assertEqual(
+            sorted({d.server for d in report.diffs}), ["ns1.registrar.example", "ns2.registrar.example"]
+        )
+        self.assertTrue(all(d.name == "start" for d in report.diffs))
+
+    def test_the_capture_check_passes_when_the_registrar_lacks_it(self):
+        transcript = self.capture_to(runner(self.servers()))
+        code, out, err = self.check(self.zone_file, transcript)
+        self.assertEqual((code, err), (0, ""), out)
+
+    def test_the_capture_check_still_needs_the_name_probed_and_absent(self):
+        transcript = self.capture_to(runner(self.servers()))
+        blocks = transcript.read_text().split(";;; QUERY ")
+        kept = [b for b in blocks if not b.startswith("start.example.test. MX ")]
+        self.assertEqual(len(kept), len(blocks) - 1)
+        cut = self.tmp / "cut.txt"
+        cut.write_text(";;; QUERY ".join(kept))
+        code, out, _ = self.check(self.zone_file, cut)
+        self.assertEqual(code, 1)
+        self.assertIn("start MX: probed by the zone file, absent from the transcript", out)
+
+    def test_the_marker_is_what_excuses_it_from_the_transcript(self):
+        transcript = self.capture_to(runner(self.servers()))
+        data = json.loads(self.zone_file.read_text())
+        del data["hetzner_only"]
+        unmarked = self.tmp / "unmarked.json"
+        unmarked.write_text(json.dumps(data))
+        code, out, _ = self.check(unmarked, transcript)
+        self.assertEqual(code, 1)
+        self.assertIn("DIFF start A: declared in the zone file, not in the transcript", out)
+
+    def test_a_registrar_that_serves_it_makes_the_marker_stale(self):
+        transcript = self.capture_to(runner(self.servers(left_records=self.records)), "served.txt")
+        code, out, _ = self.check(self.zone_file, transcript)
+        self.assertEqual(code, 1)
+        self.assertIn("DIFF start A: listed in hetzner_only, but the transcript shows the registrar serving it", out)
+
+    def test_a_listed_rrset_the_zone_does_not_declare_is_refused(self):
+        data = json.loads(self.zone_file.read_text())
+        data["hetzner_only"] = [{"name": "ghost", "type": "A"}]
+        path = self.tmp / "ghost.json"
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "ghost A, which the zone does not declare"):
+            zonecheck.load_zone(path)
+
+    def test_a_listed_name_outside_the_probe_list_is_refused(self):
+        data = json.loads(self.zone_file.read_text())
+        data["probe_names"].remove("start")
+        path = self.tmp / "unprobed.json"
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "start A, whose name is not in probe_names"):
+            zonecheck.load_zone(path)
+
+    def test_a_recapture_keeps_the_rrset_and_the_marker(self):
+        self.capture_to(runner(self.servers()))
+        captured = json.loads((self.tmp / "captured.json").read_text())
+        self.assertIn({"name": "start", "type": "A", "ttl": 3600, "values": ["192.0.2.50"]}, captured["rrsets"])
+        self.assertEqual(captured["hetzner_only"], [{"name": "start", "type": "A"}])
+
+    def test_a_recapture_drops_the_marker_once_the_registrar_serves_it(self):
+        self.capture_to(runner(self.servers(left_records=self.records)))
+        captured = json.loads((self.tmp / "captured.json").read_text())
+        self.assertNotIn("hetzner_only", captured)
+        self.assertIn("start", [r["name"] for r in captured["rrsets"]])
+
+
 class StripTranscriptTest(unittest.TestCase):
     """A verbose capture transcript reduces to the lines check-capture reads."""
 
@@ -665,6 +793,13 @@ class CheckedInPublicPressTest(unittest.TestCase):
         rrsets = zonecheck.load_zone(self.ZONE_FILE).rrsets
         self.assertEqual(rrsets[("sites", "A")], (3600, frozenset({"46.225.95.167"})))
 
+    def test_start_record_is_declared_for_hetzner_only(self):
+        # The front door's public name. The owner chose Hetzner DNS for it, so
+        # IONOS never held it and the capture shows it absent there.
+        zone = zonecheck.load_zone(self.ZONE_FILE)
+        self.assertEqual(zone.rrsets[("start", "A")], (3600, frozenset({"46.225.95.167"})))
+        self.assertEqual(zone.hetzner_only(), {("start", "A")})
+
     def test_mail_records_are_declared(self):
         rrsets = zonecheck.load_zone(self.ZONE_FILE).rrsets
         self.assertIn(("@", "MX"), rrsets)
@@ -743,9 +878,14 @@ class CheckedInPublicPressTest(unittest.TestCase):
         self.assertIn("zz-no-such-name-4f1c", zone.probe_names)
         self.assertEqual(zone.expected_rcode("zz-no-such-name-4f1c"), "NXDOMAIN")
 
+    def registrar_rrsets(self):
+        """The declared rrsets the registrar's transcript must show: all but the hetzner_only ones."""
+        hidden = {(e["name"], e["type"]) for e in self.data.get("hetzner_only", [])}
+        return [r for r in self.data["rrsets"] if (r["name"], r["type"]) not in hidden]
+
     def test_dropping_any_one_declared_record_fails_naming_it(self):
-        self.assertGreater(len(self.data["rrsets"]), 0)
-        for rrset in self.data["rrsets"]:
+        self.assertGreater(len(self.registrar_rrsets()), 0)
+        for rrset in self.registrar_rrsets():
             with self.subTest(record=f"{rrset['name']} {rrset['type']}"):
                 dropped = dict(self.data)
                 dropped["rrsets"] = [r for r in self.data["rrsets"] if r is not rrset]
@@ -768,7 +908,7 @@ class CheckedInPublicPressTest(unittest.TestCase):
                 self.assertIn(f"DIFF {name} {rtype}", out)
 
     def test_dropping_one_record_from_the_transcript_fails(self):
-        for rrset in self.data["rrsets"]:
+        for rrset in self.registrar_rrsets():
             with self.subTest(record=f"{rrset['name']} {rrset['type']}"):
                 owner = zonecheck.fqdn(rrset["name"], self.data["zone"])
                 # dig pads the owner column with a space or a tab: read fields.
