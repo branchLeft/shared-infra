@@ -3,9 +3,11 @@
 
 A scheduled run covers every scenario file under `host_roundtrip_scenarios/` (`NAME.yml`, never
 `NAME.prepare.yml`), found when the run starts, so a scenario added to the repository is covered
-the next night with no list to keep. A dispatched run covers the one scenario it names, and
-refuses a name that is not a scenario. It prints `hosts=["a","b"]` to the file GitHub names in
-GITHUB_OUTPUT (or to standard output when there is none). Standard library only.
+the next night with no list to keep. A dispatched run with no host named covers every scenario,
+as the schedule does; one that names a host covers that scenario only, and a name that is not a
+scenario is refused before any leg starts. There is never a silent single default. It prints
+`hosts=["a","b"]` to the file GitHub names in GITHUB_OUTPUT (or to standard output when there is
+none). Standard library only.
 Usage: host_roundtrip_matrix.py   (reads EVENT_NAME and HOST from the environment)
 """
 
@@ -47,6 +49,8 @@ def choose(event: str, host: str, found: Sequence[str]) -> list[str]:
     if event == SCHEDULE:
         return list(found)
     if event == DISPATCH:
+        if host == "":
+            return list(found)
         if host not in found:
             raise MatrixError("the host named is not a scenario under host_roundtrip_scenarios")
         return [host]

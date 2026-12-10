@@ -1233,10 +1233,11 @@ only) lists the `NAME.yml` files under `host_roundtrip_scenarios/` when the run 
 `NAME.prepare.yml`, so a scenario added to the repository is covered the next night with no list to
 keep. The round trip is then a matrix of one leg per scenario, each on its own runner with a 45
 minute limit and its own job summary; `fail-fast` is off, so one leg's leftover does not hide the
-others, and the run is red if any leg is. A dispatch covers the one `host` it names (required, no
-default, and refused if it is not a scenario), with `older` and `newer`; with no commits given the
-pair is the commit before the latest change under `ansible/` -> the tip of the branch the run is on,
-chosen in each leg.
+others, and the run is red if any leg is. A dispatch covers every scenario when `host` is empty (the
+default, as the schedule does) and the one scenario it names otherwise; a name that is not a
+scenario is refused before any leg starts, and there is never a silent single default. `older` and
+`newer` name the pair; with no commits given the pair is the commit before the latest change under
+`ansible/` -> the tip of the branch the run is on, chosen in each leg.
 
 Every run is its own concurrency group (`github.workflow` and the run id), and nothing is
 cancelled. A group shared by runs would let a newer pending run replace an older pending one,
@@ -1254,12 +1255,38 @@ repository is public. The full tool output is in the job log. A line of a kind i
 listed as unreadable under a red alert and never dropped. A verdict it does not know, or a clean
 verdict that lists a difference or a canary not seen, prints "result not understood", never
 "matched", and the summary step exits non-zero, as it does for a missing or unreadable result file.
-A pair whose newer release changed nothing on the host prints that nothing was proven tonight.
+No leg's summary says the host matched the control: a clean return says it left no difference in
+what the capture reads, and a result describes a playbook in containers, not a machine.
 Every leg's summary names the pair it ran (the older and newer commit, short ids, taken from the
 result or else from the pair the workflow chose, so a leg that stopped before it wrote a result
-still names it) and has one line, "Proved that night", saying what the leg proved: the return
-matched the control, a leftover was found, or nothing. The canary reason (`canaries.reason`) is
-shown whenever there is one, beside a `leftover` as well as under `not proven`.
+still names it) and has one line, "Proved that night", saying what the leg proved: no difference
+from the control, a leftover, or nothing. The canary reason (`canaries.reason`) is shown whenever
+there is one, beside a `leftover` as well as under `not proven`.
+
+A leg that proved nothing is visible outside its summary text. A pair whose newer release changed
+nothing on the host leaves the leg green, with a notice annotation ("Nothing proven tonight"), and
+the heading of its summary says nothing was proven tonight; so does the heading of a leg that is
+not proven, left no result or left one the summary did not understand (those legs are red). Each
+leg keeps a one-line proof file, and the last job (`tally`) says "N of M legs proved something",
+where M is the number of legs the matrix started. A leg proves something only if it returned clean
+or found a leftover. A night where no leg proved anything is green when no leg is red and says so
+in one prominent line; it never names a leg, and it never decides whether the run is red.
+
+The summary reads `result.json` schema 2. A `failure_class` other than `none` is shown with its
+kind (`infrastructure` has one of: disk, image pull, Docker daemon, download refused by the
+server, package mirror, registry reply) in plain words, with the rule beside it: the class is a
+label for whoever decides what to do about it, the run is red, and nothing is excused. A class or
+kind the summary does not know is shown as the tool wrote it, never dropped, and a field it does
+not know is ignored. A `not proven` shows every line of the reason as the tool printed it, the
+runner's lowest free disk beside its floor, and how long the image pull took.
+
+The tool itself prints no values; hiding in the summary is a second lock, because the repository is
+public. It hides IPv4 and IPv6 addresses (any textual form: compressed, bracketed with a port, with
+a zone), long encoded values (a run of 32 or more letters and digits that is mixed case or hex; a
+`/` ends a run, so a path stays readable) and the scenario's name (as a whole word, so
+`/opt/app1/bin/app1-run` prints as `/opt/[host]/bin/[host]-run` and `myapp1` is left alone). It does
+not hide a host name other than the scenario's, a short key, a MAC address, a time or a `::` in a
+C++ or Ansible name; an eight-group string of hex pairs reads as an IPv6 address and is hidden.
 
 `workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
 workflow cannot be run from a branch before it merges.
