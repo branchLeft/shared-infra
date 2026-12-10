@@ -13,6 +13,8 @@
     - /etc/ssh/authorized_keys.d
     - /var/lib/branchleft/owned_paths
     - /run/branchleft-jump-reload-owed
+    - /run/case-sshd-check-refuses
+    - /usr/local/sbin/sshd
 
 - name: Make sshd read the clean configuration
   ansible.builtin.systemd_service:

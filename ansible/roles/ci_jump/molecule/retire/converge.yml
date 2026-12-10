@@ -477,8 +477,12 @@
         fail_msg: The retry did not quarantine the changed key file exactly once.
 
     # --- 8. A reload an earlier run left owed, on a host whose flag is true: nothing is removed.
-    # sshd refuses the configuration, so the run stops; the message must say that nothing was
-    # removed and the reload is still owed, not that files were restored.
+    # The check of the whole configuration fails, so the run stops; the message must say that
+    # nothing was removed and the reload is still owed, not that files were restored. A
+    # configuration sshd really refuses is stopped earlier, by the guards' own read of it
+    # (E-SSHD-UNAVAILABLE), so the case makes only `sshd -t` fail: a wrapper ahead of it in the
+    # path, active while a marker file is there, answers that one call with a failure and hands
+    # every other call to the real sshd.
     - name: Start from the host the prepare made
       ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
 
@@ -501,15 +505,29 @@
         group: root
         mode: '0600'
 
-    - name: Put in place a drop-in that sshd refuses
+    - name: Put in place a wrapper ahead of sshd in the path that fails only the check of the whole configuration
       ansible.builtin.copy:
-        content: "ThisIsNotAnSshdKeyword yes\n"
-        dest: /etc/ssh/sshd_config.d/99-case-broken.conf
+        content: |
+          #!/bin/sh
+          if [ "$1" = "-t" ] && [ -e /run/case-sshd-check-refuses ]; then
+            echo "refused by the case" >&2
+            exit 255
+          fi
+          exec /usr/sbin/sshd "$@"
+        dest: /usr/local/sbin/sshd
         owner: root
         group: root
-        mode: '0644'
+        mode: '0755'
 
-    - name: Apply the role with the flag true, over a configuration sshd refuses
+    - name: Make the check of the whole configuration fail
+      ansible.builtin.copy:
+        content: ''
+        dest: /run/case-sshd-check-refuses
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Apply the role with the flag true, with the check of the whole configuration failing
       block:
         - name: Apply the role with the flag true
           ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
