@@ -231,6 +231,11 @@ def explain(reason: str) -> str | None:
             f"(`{clean(blind.group('boundary'), 80)}`: `{clean(blind.group('name'), 80)}`), "
             "so a clean answer would have meant nothing."
         )
+    if reason.startswith("package world moved: "):
+        return (
+            "The package repository changed between the two containers, so the control holds "
+            "a newer package than the returned container; the release was not shown to leave it."
+        )
     if "was not quiet" in reason:
         return "A container did not go quiet before it was captured, so it was not read as it was."
     if "had not settled" in reason:

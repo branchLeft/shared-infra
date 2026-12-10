@@ -33,6 +33,7 @@ from typing import Final
 import host_roundtrip_canary as canary
 import host_roundtrip_guard as guard
 import host_roundtrip_probe as scope
+import host_roundtrip_world as world
 import skipped_reach
 from ruamel.yaml import YAML
 
@@ -699,6 +700,17 @@ class Engine:
             raise InfrastructureError(kind, message) if kind else RoundTripError(message)
         _, size = self.docker(*shown, limit=60)
         return guard.Pull(seconds, guard.image_size(size), False)
+
+    def package_files(self, name: str, packages: Sequence[str]) -> frozenset[str] | None:
+        """Return the paths dpkg says the container holds of each package (`name:arch`), or None
+        when any of them cannot be listed: nothing is then said of what a package owns."""
+        found: set[str] = set()
+        for package in packages:
+            code, out = self.docker("exec", name, "dpkg", "-L", package, limit=60)
+            if code != 0:
+                return None
+            found.update(line for line in out.splitlines() if line.startswith("/"))
+        return frozenset(found)
 
     def data_root(self) -> Path | None:
         """Return the directory this machine's Docker keeps its data in, when it is a directory
@@ -1497,6 +1509,9 @@ class Result:
     # results were made by the same tool on the same scenario.
     harness_hash: str = ""
     scenario_hash: str = ""
+    # The packages that explain every difference because the repository moved between the two
+    # containers (see host_roundtrip_world.py); when there are any the result is `not proven`.
+    world_moved: list[world.Moved] = field(default_factory=list)
 
     @property
     def failure_class(self) -> str:
@@ -1513,6 +1528,13 @@ class Result:
             return guard.CLASS_LEFTOVER
         if verdict != NOT_PROVEN:
             return guard.CLASS_NONE
+        if (
+            self.world_moved
+            and self.differences
+            and self.not_proven.startswith(f"{world.REASON}: ")
+            and self.captures_compared == CAPTURES_REQUIRED
+        ):
+            return guard.CLASS_WORLD_MOVED
         stopped_by_runner = (
             self.infrastructure_kind in guard.KINDS
             and self.not_proven.startswith(f"{self.infrastructure_kind}: ")
@@ -1919,9 +1941,37 @@ class Runner:
         finally:
             self.result.canary_pending = False
 
-    def real_verdict(self, run: tuple[State, State, State], control: State) -> None:
+    def package_world(self, first: State, container: str | None) -> None:
+        """Say, when the repository moved between the two containers, that nothing is proven.
+
+        Only when every difference is a package that the returned container still holds as its
+        first apply left it and the control holds at another version, with that package's own
+        files (`host_roundtrip_world`). The differences stay in the result, the result is
+        `not proven` (red, exit 3) and never clean, and any doubt, or a control that cannot be
+        asked, leaves the leftover as it is.
+        """
+        pairs = [(d.name, d.returned, d.control) for d in self.result.differences]
+        if container is None or not pairs:
+            return
+
+        def files_of(packages: Sequence[str]) -> frozenset[str] | None:
+            try:
+                return self.engine.package_files(container, packages)
+            except Exception:  # noqa: BLE001 - a control that cannot be asked proves nothing
+                return None
+
+        moved = world.moved_world(first, pairs, files_of)
+        if moved:
+            self.result.world_moved = moved
+            lines = "; ".join(m.line() for m in moved)
+            self.result.not_proven = f"{world.REASON}: {lines}"
+
+    def real_verdict(
+        self, run: tuple[State, State, State], control: State, container: str | None = None
+    ) -> None:
         """Make the real comparison: what the newer release changed, and what the returned host
-        has that the control does not."""
+        has that the control does not. `container` is the live control, asked which files a
+        package that moved between the two containers owns."""
         rules = self.result.exclusion_rules
         first, second, third = run
         self.result.newer_changed_state = len(compare(second, first, rules))
@@ -1939,6 +1989,7 @@ class Runner:
         ]
         self.result.differences = compare(third, control, rules)
         self.result.docker_layer = describe_layer(third, control)
+        self.package_world(first, container)
 
     def run(self) -> Result:
         """The round trip: older, newer, older again; then the control with only the older."""
@@ -1973,7 +2024,7 @@ class Runner:
             def after_control(where: str, captured: list[State]) -> None:
                 # The real verdict is complete before the first canary is planted; the control
                 # is the container for them because nothing else is waiting for it.
-                self.real_verdict((first, second, third), captured[-1])
+                self.real_verdict((first, second, third), captured[-1], where)
                 self.canary_pass(where, captured)
 
             self.container(name, [("control older", self.older)], snapshot, after=after_control)
@@ -2114,6 +2165,10 @@ def result_json(result: Result) -> str:
                 if result.failure_class == guard.CLASS_INFRASTRUCTURE
                 else ""
             ),
+            "world_moved": [
+                {"package": m.package, "returned": m.returned, "control": m.control}
+                for m in result.world_moved
+            ],
             "resources": {
                 "floor_mib": result.floor_mib,
                 "lowest_disk_free_mib": result.lowest_disk_free_mib,
