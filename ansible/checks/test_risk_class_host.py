@@ -12,7 +12,9 @@ from __future__ import annotations
 import contextlib
 import io
 import unittest
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 
 import risk_class
@@ -22,6 +24,7 @@ from risk_class import (
     PROOF,
     SEVERITY,
     UNPROVABLE,
+    Rules,
     decide,
     decide_host,
     decide_hosts,
@@ -438,6 +441,71 @@ class Program(Fixture):
             code = main(["--host", "../x", self.base, self.base], repo=self.repo.root)
         self.assertEqual(2, code)
         self.assertEqual(UNPROVABLE, out.getvalue().splitlines()[0])
+
+
+class SabotagePerHost(unittest.TestCase):
+    """The per-host class: each mechanism broken in turn turns its assertion red."""
+
+    def setUp(self) -> None:
+        self.repo = Repository()
+        self.addCleanup(self.repo.temp.cleanup)
+        self.repo.commit(dict(BASE_FILES), dict(LINKS))
+
+    def assertions(self) -> tuple[tuple[str, Callable[[Repository], None]], ...]:
+        return (
+            ("unapplied", assert_unapplied_role_does_not_block),
+            ("reached", assert_reached_role_still_blocks),
+            ("global", assert_global_paths_block_every_host),
+            ("unknown", assert_unknown_host_is_unprovable),
+        )
+
+    def test_the_real_code_passes_every_assertion(self) -> None:
+        for name, assertion in self.assertions():
+            with self.subTest(assertion=name):
+                assertion(self.repo)
+
+    def test_scoping_switched_off_turns_the_unapplied_role_assertion_red(self) -> None:
+        with mock.patch.object(risk_class, "unapplied_reason", return_value=None):
+            with self.assertRaises(AssertionError) as caught:
+                assert_unapplied_role_does_not_block(self.repo)
+        self.assertIn("host_baseline", str(caught.exception))
+
+    def test_dependency_following_switched_off_turns_the_reached_role_assertion_red(self) -> None:
+        risk_class._reach_module()
+        import skipped_reach
+
+        with mock.patch.object(skipped_reach, "pulled_in", return_value=set()):
+            with self.assertRaises(AssertionError) as caught:
+                assert_reached_role_still_blocks(self.repo)
+        self.assertIn("beta", str(caught.exception))
+
+    def test_the_global_guard_switched_off_turns_the_global_path_assertion_red(self) -> None:
+        real = risk_class.unapplied_reason
+
+        def without_guard(path: str, rules: Rules, applies: risk_class.HostApplies) -> str | None:
+            return real(path, replace(rules, unprovable_prefixes=()), applies)
+
+        with mock.patch.object(risk_class, "unapplied_reason", without_guard):
+            with self.assertRaises(AssertionError) as caught:
+                assert_global_paths_block_every_host(self.repo)
+        self.assertIn("pull_trigger", str(caught.exception))
+        self.assertIn("pull_trigger.py", " ".join(GLOBAL_PATHS))
+
+    def test_a_reader_that_reads_nothing_on_failure_turns_the_unknown_host_assertion_red(
+        self,
+    ) -> None:
+        real = risk_class.host_applies
+
+        def reads_nothing(repo: Path, host: str, older: str, newer: str) -> risk_class.HostApplies:
+            try:
+                return real(repo, host, older, newer)
+            except risk_class.HostUndecidableError:
+                return risk_class.HostApplies(host, frozenset(), {}, "")
+
+        with mock.patch.object(risk_class, "host_applies", reads_nothing):
+            with self.assertRaises(AssertionError) as caught:
+                assert_unknown_host_is_unprovable(self.repo)
+        self.assertIn("nohost", str(caught.exception))
 
 
 if __name__ == "__main__":
