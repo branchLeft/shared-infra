@@ -1250,9 +1250,16 @@ kind (`infrastructure` has one of: disk, image pull, Docker daemon, download ref
 server, package mirror, registry reply) in plain words, with the rule beside it: the class is a
 label for whoever decides what to do about it, the run is red, and nothing is excused. A class or
 kind the summary does not know is shown as the tool wrote it, never dropped, and a field it does
-not know is ignored. A `not proven` shows every line of the reason as the tool printed it (an
-address, a long key-like value and the scenario's own name are hidden as a second lock), the runner's lowest free disk
-beside its floor, and how long the image pull took.
+not know is ignored. A `not proven` shows every line of the reason as the tool printed it, the
+runner's lowest free disk beside its floor, and how long the image pull took.
+
+The tool itself prints no values; hiding in the summary is a second lock, because the repository is
+public. It hides IPv4 and IPv6 addresses (any textual form: compressed, bracketed with a port, with
+a zone), long encoded values (a run of 32 or more letters and digits that is mixed case or hex; a
+`/` ends a run, so a path stays readable) and the scenario's name (as a whole word, so
+`/opt/app1/bin/app1-run` prints as `/opt/[host]/bin/[host]-run` and `myapp1` is left alone). It does
+not hide a host name other than the scenario's, a short key, a MAC address, a time or a `::` in a
+C++ or Ansible name; an eight-group string of hex pairs reads as an IPv6 address and is hidden.
 
 `workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
 workflow cannot be run from a branch before it merges.

@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import ipaddress
 import json
 import math
 import re
@@ -38,10 +39,20 @@ MAX_FIELDS: Final = 8
 MAX_CANARY_REASON_LENGTH: Final = 400
 COMMIT: Final = re.compile(r"[0-9a-f]{7,40}\Z")
 ADDRESS: Final = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+# An IPv6 address in any textual form is found as a candidate (a run of hex digits, colons and
+# dots with a colon in it, not part of a longer word) and kept only if `ipaddress` accepts it, so
+# a MAC address, a time, a colon-separated digest and a `::` in a C++ or Ansible name are left
+# alone. A zone (`%eth0`) goes with the address; a bracketed address goes with its brackets and
+# port.
+IPV6_CANDIDATE: Final = re.compile(
+    r"(?<![\w:.])(?P<open>\[)?(?P<body>[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)"
+    r"(?P<zone>%[A-Za-z0-9_.~-]+)?(?P<close>\](?::\d{1,5})?)?(?![\w])"
+)
 # A key, a token or a digest in the tool's output: a long run of base64 letters (mixed case, so an
-# identifier with underscores is not taken for one) or of hex digits.
+# identifier with underscores is not taken for one) or of hex digits. A `/` ends a run, so a path
+# stays readable.
 LONG_VALUE: Final = re.compile(
-    r"(?=[A-Za-z0-9+/=]*[A-Z])(?=[A-Za-z0-9+/=]*[a-z])[A-Za-z0-9+/=]{32,}|[0-9a-f]{32,}"
+    r"(?=[A-Za-z0-9+=]*[A-Z])(?=[A-Za-z0-9+=]*[a-z])[A-Za-z0-9+=]{32,}|[0-9a-f]{32,}"
 )
 UNKNOWN_PAIR: Final = "not known"
 LEFT_BEHIND: Final = re.compile(r"^left behind: (?P<name>.+?) = ", re.DOTALL)
@@ -128,16 +139,51 @@ CLASS_RULE: Final = (
 )
 
 
-def redact(text: str, result: Mapping[str, object]) -> str:
-    """Hide an IPv4 address, a long key-like value and the scenario's own name from a line.
+def ipv6_and_tail(body: str) -> tuple[str, str] | None:
+    """Split `body` into an IPv6 address and what trails it (a full stop or colon of the prose).
 
-    The tool prints reasons with no value in them; this is the second lock, because the
+    None if it is not an address. There must be a hex digit in it, so a bare `::` is left alone.
+    """
+    cuts = (
+        (0, 1) if body.endswith(".") or (body.endswith(":") and not body.endswith("::")) else (0,)
+    )
+    for cut in cuts:
+        address, tail = body[: len(body) - cut], body[len(body) - cut :]
+        if not any(c in "0123456789abcdefABCDEF" for c in address):
+            continue
+        try:
+            ipaddress.IPv6Address(address)
+        except ValueError:
+            continue
+        return address, tail
+    return None
+
+
+def hide_ipv6(match: re.Match[str]) -> str:
+    """Replace one IPv6 candidate with a marker, or leave it as it was if it is not an address."""
+    split = ipv6_and_tail(match.group("body"))
+    if split is None:
+        return match.group(0)
+    opened, closed = match.group("open"), match.group("close")
+    if opened and closed and not split[1]:
+        return "[address]"
+    return f"{opened or ''}[address]{split[1]}{closed or ''}"
+
+
+def redact(text: str, result: Mapping[str, object]) -> str:
+    """Hide an address (IPv4 or IPv6), a long encoded value and the scenario's name from a line.
+
+    It hides: an IPv4 or IPv6 address in any textual form (compressed, bracketed with a port, with
+    a zone), a run of 32 or more letters and digits that is mixed case or hexadecimal, and the
+    scenario's own name as a whole word. It does not hide a host name, a short key or a MAC
+    address. The tool prints reasons with no value in them; this is the second lock, because the
     repository is public.
     """
+    text = IPV6_CANDIDATE.sub(hide_ipv6, text)
     text = LONG_VALUE.sub("[long value]", ADDRESS.sub("[address]", text))
     host = result.get("host")
     if isinstance(host, str) and host:
-        text = text.replace(host, "[host]")
+        text = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(host)}(?![A-Za-z0-9_])", "[host]", text)
     return text
 
 

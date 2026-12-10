@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tempfile
 import unittest
 from collections.abc import Mapping
@@ -856,6 +857,142 @@ class NothingProvenTest(unittest.TestCase):
             json.loads(target.read_text(encoding="utf-8")),
             {"standing": "no result", "proved": False},
         )
+
+
+class RedactTest(unittest.TestCase):
+    """The second lock: what the summary hides from a reason line, and what it must leave alone."""
+
+    NAMED = {"host": "app1"}
+    V6 = (
+        "2001:db8::1",
+        "2001:0db8:0000:0000:0000:0000:0000:0001",
+        "2001:db8:0:0:0:0:0:1",
+        "fe80::1",
+        "::1",
+        "::ffff:192.0.2.1",
+        "64:ff9b::192.0.2.33",
+        "2001:DB8::ABCD",
+        "fe80::1%eth0",
+        "fe80::a:b:c:d%enp0s31f6",
+    )
+
+    def hidden(self, text: str) -> str:
+        return summary.redact(text, self.NAMED)
+
+    def check_every_v6_form_is_hidden(self, redact: object) -> None:
+        for address in self.V6:
+            for form in (
+                "{}",
+                "at {} refused",
+                "[{}]",
+                "[{}]:22",
+                "http://[{}]:8080/x",
+                "see {}.",
+                "peer {}: refused",
+            ):
+                line = form.format(address)
+                out = redact(line, self.NAMED)  # type: ignore[operator]
+                zone = address.split("%")[0]
+                if zone in out or address in out:
+                    self.fail(f"leaks an IPv6 address: {line!r} -> {out!r}")
+
+    def test_every_textual_form_of_an_ipv6_address_is_hidden(self) -> None:
+        self.check_every_v6_form_is_hidden(summary.redact)
+
+    def test_sabotage_hiding_only_ipv4_is_red(self) -> None:
+        def v4_only(text: str, result: Mapping[str, object]) -> str:
+            return summary.ADDRESS.sub("[address]", text)
+
+        with self.assertRaisesRegex(AssertionError, "leaks an IPv6 address"):
+            self.check_every_v6_form_is_hidden(v4_only)
+
+    def test_an_ipv6_address_is_one_marker_with_its_brackets_port_and_zone(self) -> None:
+        self.assertEqual(self.hidden("[2001:db8::1]:22 up"), "[address] up")
+        self.assertEqual(self.hidden("fe80::1%eth0 up"), "[address] up")
+        self.assertEqual(self.hidden("peer fe80::1: refused"), "peer [address]: refused")
+        self.assertEqual(self.hidden("1.2.3.4:22"), "[address]:22")
+
+    NOT_ADDRESSES = (
+        "mac aa:bb:cc:dd:ee:ff",
+        "mac aa-bb-cc-dd-ee-ff",
+        "at 12:34:56 today",
+        "at 12:34 today",
+        "ratio 1:2",
+        "sha " + ":".join(["ab", "cd", "ef", "01", "23", "45", "67", "89"] * 4),
+        "std::string and Foo::Bar::baz",
+        "ansible.builtin::copy and community.general::x",
+        "a lone :: or ::: or a :: b",
+        "[ok]: done",
+        "TASK [../roles/host_look : Install the file] ******",
+    )
+
+    def check_nothing_else_is_taken_for_an_address(self, redact: object) -> None:
+        for line in self.NOT_ADDRESSES:
+            out = redact(line, self.NAMED)  # type: ignore[operator]
+            if out != line:
+                self.fail(f"over-hidden: {line!r} -> {out!r}")
+
+    def test_a_mac_a_time_a_colon_digest_and_a_double_colon_name_are_left_alone(self) -> None:
+        self.check_nothing_else_is_taken_for_an_address(summary.redact)
+
+    def test_sabotage_hiding_every_run_with_two_colons_is_red(self) -> None:
+        crude = re.compile(r"[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:]*")
+
+        def crude_redact(text: str, result: Mapping[str, object]) -> str:
+            return crude.sub("[address]", text)
+
+        with self.assertRaisesRegex(AssertionError, "over-hidden"):
+            self.check_nothing_else_is_taken_for_an_address(crude_redact)
+
+    def test_a_path_is_not_taken_for_a_long_value_but_a_key_is(self) -> None:
+        path = "/usr/share/zoneinfo/America/Argentina/Buenos_Aires"
+        self.assertEqual(self.hidden(f"read {path} ok"), f"read {path} ok")
+        key = "AAAAC3NzaC1lZDI1NTE5AAAAIHxkYCNIEe+xhVqqXaewtqQI29pGy6rHp3bmOOIuo8ul"
+        self.assertEqual(self.hidden(f"key {key}"), "key [long value]")
+        self.assertEqual(self.hidden(f"digest {SHA}"), "digest [long value]")
+
+    def test_sabotage_a_long_value_rule_that_takes_a_slash_is_red(self) -> None:
+        slashed = re.compile(r"[A-Za-z0-9+/=]{32,}")
+        path = "/usr/share/zoneinfo/America/Argentina/Buenos_Aires"
+
+        def slashed_redact(text: str, result: Mapping[str, object]) -> str:
+            return slashed.sub("[long value]", text)
+
+        with self.assertRaises(AssertionError):
+            self.assertEqual(slashed_redact(f"read {path} ok", self.NAMED), f"read {path} ok")
+
+    def test_the_scenario_name_is_hidden_as_a_whole_word_everywhere_it_stands_alone(self) -> None:
+        self.assertEqual(
+            self.hidden("/opt/app1/bin/app1-run and app1-tools in [app1]"),
+            "/opt/[host]/bin/[host]-run and [host]-tools in [[host]]",
+        )
+        self.assertEqual(
+            self.hidden("app1x app10 myapp1 appt1 app_1"), "app1x app10 myapp1 appt1 app_1"
+        )
+
+    def test_sabotage_replacing_the_scenario_name_inside_a_word_is_red(self) -> None:
+        def anywhere(text: str, result: Mapping[str, object]) -> str:
+            return text.replace(str(result["host"]), "[host]")
+
+        with self.assertRaises(AssertionError):
+            self.assertEqual(anywhere("myapp1 app10", self.NAMED), "myapp1 app10")
+
+    def test_what_it_does_not_hide_is_a_host_name_and_a_short_key(self) -> None:
+        line = "ssh other.example key AAAAC3NzaC1lZDI1NTE5AAAA"
+        self.assertEqual(self.hidden(line), line)
+
+    def test_the_readme_says_what_is_hidden_and_what_is_not(self) -> None:
+        readme = (Path(__file__).parent / "README.md").read_text(encoding="utf-8")
+        flat = " ".join(readme.split())
+        for words in (
+            "IPv4 and IPv6 addresses",
+            "long encoded values",
+            "the scenario's name",
+            "a host name",
+            "a short key",
+            "second lock",
+        ):
+            self.assertIn(words, flat)
 
 
 class MainTest(unittest.TestCase):

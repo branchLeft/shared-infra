@@ -209,6 +209,8 @@ def leg_closing_problems(steps: list[dict]) -> list[str]:
         or (summary[0].get("env") or {}) != PAIR_ENV
     ):
         found.append("the leg's summary is not given the pair the leg ran")
+    elif MASKING.search(summary[0]["run"]):
+        found.append("the leg's summary step could mask its own exit")
     mark = of("--annotate")
     if len(mark) != 1 or mark[0].get("if") != "always()":
         found.append(
@@ -412,6 +414,14 @@ class WorkflowShapeTest(unittest.TestCase):
             ),
             "an input in a script": ('--host "$HOST"', '--host "${{ inputs.host }}"'),
             "a summary that can be skipped": ("        if: always()\n", ""),
+            "a summary step that masks its exit": (
+                '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"\n',
+                '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY" || true\n',
+            ),
+            "a summary step that ends in a list": (
+                '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"\n',
+                '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"; exit 0\n',
+            ),
             "a schedule on the hour": ("'27 1 * * *'", "'0 1 * * *'"),
             "another workflow's time": ("'27 1 * * *'", "'41 2 * * *'"),
             "a second input missing": ("      newer:\n", "      newest:\n"),
