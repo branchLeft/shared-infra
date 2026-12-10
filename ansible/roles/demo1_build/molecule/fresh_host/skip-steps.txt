@@ -1,0 +1,9 @@
+# The steps this scenario's shard leaves out, one per line; a line that starts with # is
+# a comment. The harness reads it (ansible/README.md, "Sharing steps between scenarios").
+#
+# This scenario starts the real broker_deploy role and then applies the role on top of it, which
+# takes the time of two roles. It proves the converge, the idempotence of both and the outcome.
+# The steps that only plan are the plan scenario's, which proves the same for a plan.
+check-fresh
+check-configured
+molecule-check
