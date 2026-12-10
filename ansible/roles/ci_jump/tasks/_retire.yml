@@ -215,7 +215,7 @@
       ansible.builtin.fail:
         msg: >-
           {{ ('ci_jump removal failed at ' ~ ansible_failed_task.name ~ '; previous files restored.')
-          if ci_jump_going | length > 0 else
+          if true else
           ('ci_jump could not finish the reload of sshd that an earlier run left owed: it failed at '
           ~ ansible_failed_task.name ~ '. Nothing was removed; the reload is still owed.') }}
 
