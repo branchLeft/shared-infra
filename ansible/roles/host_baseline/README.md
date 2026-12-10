@@ -61,7 +61,8 @@ follows the order the standard sets for a role README (ANS-14).
 
 It does not set up host egress, install the deploy tooling, configure the
 firewall or the NAT gateway, create users, or write any secret. Those belong to
-other roles and tickets. It removes nothing but those old images, and it does not pin a
+other roles and tickets. It removes nothing but those old images and the sshd drop-ins its own
+record lists and the release no longer delivers, and it does not pin a
 Docker version (see "Why Docker is unpinned").
 
 ### How it relates to the patterns
@@ -138,6 +139,8 @@ inventory variable.
 | `/etc/systemd/system/branchleft-docker-image-prune.service` | file      | root:root   | `0644` |
 | `/etc/systemd/system/branchleft-docker-image-prune.timer`   | file      | root:root   | `0644` |
 | `/etc/systemd/journald.conf.d/50-branchleft-retention.conf` | file      | root:root   | `0644` |
+| `/var/lib/branchleft/owned_paths/host_baseline.json`        | file      | root:root   | `0600` |
+| `/var/lib/branchleft/owned_paths/host_baseline.adopted`     | file      | root:root   | `0600` |
 
 The last row is written only on a host that sets `host_baseline_journal_retention_days`.
 
@@ -149,7 +152,9 @@ The last row is written only on a host that sets `host_baseline_journal_retentio
 - sshd and fail2ban are reloaded, each only when its file changed; the systemd manager is
   reloaded only when one of the prune unit files changed.
 - Docker images that no container uses and that are more than 168 hours old are removed
-  once a day. This is the one thing the role removes.
+  once a day. The role also removes an sshd drop-in that its own record lists and the release
+  no longer delivers (`/var/lib/branchleft/owned_paths/host_baseline.json`, written by the
+  first apply, which removes nothing).
 - No port, no user and no firewall rule is created.
 
 The sshd drop-in is named `01-`, not `99-`, on purpose: OpenSSH takes the first
@@ -199,13 +204,55 @@ The pin is a second drop-in, not a line in the first, for three reasons: the key
 the bytes the provisioning script wrote (a test pins that), a skipped host simply has no second
 file, and the new file's `validate` (`sshd -t -f`) stops a name the daemon does not know before
 the file replaces anything or sshd reloads. It sorts after `01-`, and the read-back refuses a
-sibling that sorts first and sets another exchange. Nothing removes the file from a host that
-later falls outside the rule; the role never wrote it there. In check mode `validate` does not
+sibling that sorts first and sets another exchange. A host that later falls outside the rule
+(a run that no longer names it, an OpenSSH that is older) has the file removed, because the
+record lists it and the release no longer declares it (next section). In check mode `validate` does not
 run, so a plan shows the file as a change and the apply is what `sshd -t` proves (ANS-10).
 
 A hybrid exchange protects traffic recorded today from a later break of the classical exchange.
 It does not make the login keys post-quantum: OpenSSH has no standard post-quantum
 authentication key yet.
+
+### The record of the sshd drop-ins, and taking one back
+
+The role keeps a record of the two sshd drop-ins it delivers with the shared `owned_paths`
+module (`ansible/patterns/owned_paths/README.md` holds the rules and the module's refusals). The
+record is `/var/lib/branchleft/owned_paths/host_baseline.json`, root-only, with the sha256 each
+file had when the role placed it. A release that no longer delivers a drop-in the record lists
+removes it, so a host put back to a later release of this role is left as that release leaves a
+fresh host, not with the file of the release before it.
+
+- **What it removes.** Only a path that all of these are true of: the record lists it; this
+  release does not declare it (`host_baseline_declared` in `vars/main.yml`: the key-only
+  drop-in always, the key exchange pin where it is written); it is in
+  `/etc/ssh/sshd_config.d` under a name that starts `01-branchleft-` or `02-branchleft-`; it
+  still holds the bytes the record has. A file changed by hand since is moved to the module's
+  quarantine, not deleted. A drop-in that is not in the record is never removed, whatever its
+  name: `50-cloud-init.conf`, the jump account's `40-` and `41-` files and a file an operator
+  made all stay.
+- **The first apply only adopts.** A host with no record gets the two files it already has
+  recorded, and nothing is removed, so what sshd enforces on a host at this release does not
+  change. The record is written last in the sshd half, after the read-back of the resolved
+  settings.
+- **The order, shaped for sshd.** The role checks the whole configuration (the first task, as
+  before); plans the sweep; keeps the files that are to go in memory; leaves a note in `/run`
+  that a reload is owed; removes them in the module's one apply; checks the whole configuration
+  with `sshd -t`; reloads sshd; and only then takes the note away. A failed check or reload puts
+  every file back from memory, checks again, reloads only if that check passed, and stops the
+  run naming the step. A run that dies between the removal and the reload leaves the note and
+  the next run reloads. In check mode the plan and the removals report; the check and the
+  reload are skipped because nothing was removed (ANS-10).
+- **Adding a drop-in.** A new drop-in of this role takes a name under one of the two prefixes in
+  `host_baseline_roots`, or a new prefix in the same change, and joins `host_baseline_declared`;
+  a unit test holds the declared list equal to the paths the write tasks use.
+- **Not covered.** The other files the role writes (the apt, fail2ban, Docker, journald and
+  prune-timer files) are not recorded: the only one a host has been seen to keep after a return
+  was the key exchange pin, and a file in `/etc/systemd/system`, `/etc/apt` or `/etc/fail2ban`
+  needs its own stop, reload or index step when it is removed, which is for the change that
+  stops delivering it. A quarantined copy that a rollback wrote back stays in the quarantine.
+- **The honest limit.** A return to a release older than this change still leaves a drop-in,
+  because that older role has no record and does not know to remove anything. Only a release
+  that has this record, put back from a later one, takes the later one's extra drop-in away.
 
 ### One home for every file
 
@@ -306,6 +353,18 @@ What each part of the scenario does:
   version; require it on for `1:9.9p1`; require the read-back to refuse a sibling that sorts
   first and sets `KexAlgorithms`; and require a pin naming an algorithm the daemon does not
   know to be stopped at the pin's own task, with the file not written and sshd not reloaded.
+- The record cases come last. The record is read (the two drop-ins, a 64-digit hash each, the
+  marker that it was begun). An earlier release is stood in for by one more entry in the record
+  and its file: applying the role removes that file and only that file (a drop-in the record
+  does not list, under a name of the role's and under another, stays), reloads sshd once and
+  drops the entry. A second case makes the stand-in's `sshd -t` fail while that file is missing
+  (`/var/lib/host_baseline_test/needed-dropin`): the role stops with the step named, the file is
+  back as it was, no note is left, and the only reload is the rollback's, made after `sshd -t`
+  passed with the file back; once the stand-in no longer needs the file a second apply removes it.
+- `tests/unit/test_dropin_record.py` replays the role's own `owned_paths` tasks on a temporary
+  directory (removal, adoption, quarantine, an unlisted file staying, idempotence, the declared
+  list equal to the paths the write tasks use) and holds the order of the removal, the check, the
+  reload, the rollback and the record by reading the task files.
 
 ### The fresh-host scenario
 
@@ -402,8 +461,13 @@ above is not shown to fail):
   `image prune --all --filter until`. The first live apply and the image count a week
   later are the proof (ANS-17).
 - **A rotated Docker key is not picked up.** See "Where it differs".
-- **A file removed from the repository stays on the host.** The role removes
-  no file, as the scripts did not.
+- **A file removed from the repository stays on the host,** except an sshd
+  drop-in that the role's record lists (see "The record of the sshd drop-ins"). The
+  other files are not recorded, and a return to a release older than the record still
+  leaves a drop-in.
+- **The pattern's own unit tests are not linked here.** `test_kex_gate.py` imports Ansible's
+  controller code, which changes what the module's tests see in the same process; the
+  pattern runs them itself.
 - **CI runs this scenario.** The Ansible workflow runs the harness over every
   directory under `ansible/roles/`. The harness does not install `gpg`: the
   runner has it. The image is the third-party Debian 13 systemd base the

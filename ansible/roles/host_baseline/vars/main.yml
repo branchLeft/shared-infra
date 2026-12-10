@@ -93,3 +93,31 @@ host_baseline_docker_key_fingerprint: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 host_baseline_dpkg_architectures:
   x86_64: amd64
   aarch64: arm64
+
+# What the role records of its own sshd drop-ins with the owned_paths module
+# (ansible/patterns/owned_paths, the one home of its rules), so that a release which no longer
+# delivers a drop-in removes the one an earlier release delivered, and only that one. The record is
+# /var/lib/branchleft/owned_paths/host_baseline.json, root-only. The drop-in directory is shared
+# with other roles and with cloud-init (50-cloud-init.conf), so the root is limited to the names
+# this role gives its files: 01- and 02- followed by branchleft-. A new drop-in of this role takes a
+# name under one of them, or a new prefix here in the same change.
+host_baseline_owner: host_baseline
+host_baseline_sshd_config_dir: /etc/ssh/sshd_config.d
+host_baseline_sshd_service: ssh
+host_baseline_roots:
+  - path: '{{ host_baseline_sshd_config_dir }}'
+    name_prefixes: [01-branchleft-, 02-branchleft-]
+
+# The paths this release delivers: the key-only drop-in always, the key exchange pin where
+# host_baseline_kex_skip_reason is empty (the same condition the task that writes it has). The
+# write tasks in _ssh.yml place these and no others, and the sweep removes any other path the
+# record lists. tests/unit holds this list equal to the paths those tasks write.
+host_baseline_declared: >-
+  {{ [{'path': host_baseline_sshd_config_dir ~ '/01-branchleft-hardening.conf', 'kind': 'file'}]
+  + ([{'path': host_baseline_sshd_config_dir ~ '/02-branchleft-kex.conf', 'kind': 'file'}]
+  if host_baseline_kex_skip_reason == '' else []) }}
+
+# Present while a reload of sshd is owed by a removal: made before the first drop-in is removed
+# and taken away after the reload, so a pull that dies in between is found by the next run. /run
+# is cleared at boot, and a boot starts sshd afresh.
+host_baseline_sshd_reload_marker: /run/branchleft-baseline-sshd-reload-owed

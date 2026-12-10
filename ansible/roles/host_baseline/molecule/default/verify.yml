@@ -25,6 +25,10 @@
       - diffie-hellman-group18-sha512
       - diffie-hellman-group14-sha256
     verify_files_dir: '{{ playbook_dir }}/../../files'
+    # The two drop-ins the role at this release delivers, as its record lists them.
+    verify_two_dropins:
+      - /etc/ssh/sshd_config.d/01-branchleft-hardening.conf
+      - /etc/ssh/sshd_config.d/02-branchleft-kex.conf
     verify_files:
       - path: /etc/ssh/sshd_config.d/01-branchleft-hardening.conf
         content: |
@@ -459,4 +463,178 @@
         name: branchleft.host_baseline
 
     - name: Assert the host holds what the baseline requires, with the pin back
+      ansible.builtin.include_tasks: tasks/assert_state.yml
+
+    # The record of the role's own sshd drop-ins (the owned_paths module). A release that no
+    # longer delivers a drop-in removes the one an earlier release recorded, and only that one.
+    # The earlier release is stood in for by adding one entry to the record by hand: the role at
+    # this release declares two drop-ins, so a third in the record is one it has stopped
+    # delivering.
+    - name: Read the record the role wrote
+      ansible.builtin.slurp:
+        src: /var/lib/branchleft/owned_paths/host_baseline.json
+      register: host_baseline_verify_record
+
+    - name: Look for the marker that the record was begun
+      ansible.builtin.stat:
+        path: /var/lib/branchleft/owned_paths/host_baseline.adopted
+      register: host_baseline_verify_adopted
+
+    - name: Assert the record lists the two drop-ins of this release, each with its hash
+      ansible.builtin.assert:
+        that:
+          - host_baseline_verify_adopted.stat.exists
+          - verify_entries | ansible.builtin.map(attribute='path') | ansible.builtin.list == verify_two_dropins
+          - verify_entries | ansible.builtin.map(attribute='sha256') | ansible.builtin.map('length') | ansible.builtin.unique | ansible.builtin.list == [64]
+        quiet: true
+        fail_msg: The role's record of its sshd drop-ins is not the two this release delivers.
+      vars:
+        verify_entries: '{{ (host_baseline_verify_record.content | ansible.builtin.b64decode | ansible.builtin.from_json).entries }}'
+
+    - name: Read the reload counter before the removal
+      ansible.builtin.slurp:
+        src: /var/lib/host_baseline_test/ssh-reloads
+      register: host_baseline_verify_rm_reloads_before
+
+    - name: Put a drop-in the role once delivered on the host, and a record that lists it
+      ansible.builtin.include_tasks: tasks/add_recorded_dropin.yml
+
+    # Two files the record does not list: one under a name the role gives its files, one not.
+    # Neither may go, whatever the sweep does.
+    - name: Put two drop-ins on the host that the record does not list
+      ansible.builtin.copy:
+        content: "Port 22\n"
+        dest: '/etc/ssh/sshd_config.d/{{ item }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop: [02-branchleft-stray.conf, 05-unrelated.conf]
+
+    - name: Apply the role, which no longer delivers the recorded drop-in
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline
+
+    - name: Look at the drop-ins after the sweep
+      ansible.builtin.stat:
+        path: '/etc/ssh/sshd_config.d/{{ item }}'
+      loop:
+        [
+          02-branchleft-extra.conf,
+          02-branchleft-stray.conf,
+          05-unrelated.conf,
+          01-branchleft-hardening.conf,
+          02-branchleft-kex.conf,
+        ]
+      register: host_baseline_verify_swept
+
+    - name: Read the record and the reload counter after the sweep
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - /var/lib/branchleft/owned_paths/host_baseline.json
+        - /var/lib/host_baseline_test/ssh-reloads
+      register: host_baseline_verify_rm_after
+
+    - name: Assert only the recorded, undeclared drop-in went, sshd was reloaded once, and the record dropped it
+      ansible.builtin.assert:
+        that:
+          - not host_baseline_verify_swept.results[0].stat.exists
+          - host_baseline_verify_swept.results[1].stat.exists
+          - host_baseline_verify_swept.results[2].stat.exists
+          - host_baseline_verify_swept.results[3].stat.exists
+          - host_baseline_verify_swept.results[4].stat.exists
+          - (host_baseline_verify_rm_after.results[1].content | ansible.builtin.b64decode).splitlines() | ansible.builtin.length
+            == (host_baseline_verify_rm_reloads_before.content | ansible.builtin.b64decode).splitlines() | ansible.builtin.length + 1
+          - verify_entries | ansible.builtin.map(attribute='path') | ansible.builtin.list == verify_two_dropins
+        quiet: true
+      vars:
+        verify_entries: '{{ (host_baseline_verify_rm_after.results[0].content | ansible.builtin.b64decode | ansible.builtin.from_json).entries }}'
+        fail_msg: >-
+          The sweep removed a drop-in the record did not list, kept one it should have removed,
+          did not reload sshd once, or left the removed drop-in in the record.
+
+    - name: Take the two unlisted drop-ins away
+      ansible.builtin.file:
+        path: '/etc/ssh/sshd_config.d/{{ item }}'
+        state: absent
+      loop: [02-branchleft-stray.conf, 05-unrelated.conf]
+
+    # sshd -t must stop a removal that would leave sshd with an invalid configuration, before any
+    # reload, and the drop-in must be put back. The stand-in is told that the configuration needs
+    # the drop-in, as one that another file depends on would.
+    - name: Put the recorded drop-in on the host again, and a record that lists it
+      ansible.builtin.include_tasks: tasks/add_recorded_dropin.yml
+
+    - name: Make the whole sshd configuration need that drop-in
+      ansible.builtin.copy:
+        content: "/etc/ssh/sshd_config.d/02-branchleft-extra.conf\n"
+        dest: /var/lib/host_baseline_test/needed-dropin
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Read the call logs before the refused removal
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop: [/var/lib/host_baseline_test/ssh-reloads, /var/lib/host_baseline_test/sshd-dumps]
+      register: host_baseline_verify_nt_before
+
+    - name: Refuse a removal after which sshd cannot read its configuration
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        refused_task: Fail with the step that failed, after the previous drop-ins are back
+        refused_message_part: >-
+          failed at Check the whole sshd configuration once the drop-ins are gone; previous drop-ins restored
+
+    - name: Look at the drop-in and read the call logs after the refusal
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - /etc/ssh/sshd_config.d/02-branchleft-extra.conf
+        - /var/lib/host_baseline_test/ssh-reloads
+        - /var/lib/host_baseline_test/sshd-dumps
+      register: host_baseline_verify_nt_after
+
+    - name: Look for the note that a reload of sshd is owed
+      ansible.builtin.stat:
+        path: /run/branchleft-baseline-sshd-reload-owed
+      register: host_baseline_verify_nt_marker
+
+    # The one reload after the refusal is the rollback's, made after sshd -t passed with the
+    # drop-in back; the reload the removal asks for after its own check never ran.
+    - name: Assert the drop-in is back as it was, only the rollback reloaded sshd, and no note is left
+      ansible.builtin.assert:
+        that:
+          - (host_baseline_verify_nt_after.results[0].content | ansible.builtin.b64decode) == "Port 22\n"
+          - (host_baseline_verify_nt_after.results[1].content | ansible.builtin.b64decode).splitlines() | ansible.builtin.length
+            == (host_baseline_verify_nt_before.results[0].content | ansible.builtin.b64decode).splitlines() | ansible.builtin.length + 1
+          - host_baseline_verify_nt_after.results[2].content == host_baseline_verify_nt_before.results[1].content
+          - not host_baseline_verify_nt_marker.stat.exists
+        quiet: true
+        fail_msg: >-
+          The role reloaded sshd after a removal that left its configuration invalid, or did not
+          put the drop-in back.
+
+    - name: Let the configuration stand without that drop-in
+      ansible.builtin.file:
+        path: /var/lib/host_baseline_test/needed-dropin
+        state: absent
+
+    - name: Apply the role again, which now removes the drop-in
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline
+
+    - name: Look for the drop-in after the retry
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/02-branchleft-extra.conf
+      register: host_baseline_verify_retry
+
+    - name: Assert the retry removed it
+      ansible.builtin.assert:
+        that:
+          - not host_baseline_verify_retry.stat.exists
+        quiet: true
+        fail_msg: The retry did not remove the drop-in.
+
+    - name: Assert the host holds what the baseline requires, after the removals
       ansible.builtin.include_tasks: tasks/assert_state.yml

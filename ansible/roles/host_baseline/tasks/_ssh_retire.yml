@@ -1,0 +1,151 @@
+---
+# Takes away an sshd drop-in that an earlier release of this role delivered and this one does not.
+# The record is the owned_paths module's (ansible/patterns/owned_paths/README.md, the one home of
+# its rules): it lists the paths this role delivered, with the sha256 each had, and removes only a
+# path that it lists, that this release does not declare (host_baseline_declared), that sits in
+# the drop-in directory under a name the role gives its files, and that still holds the bytes
+# recorded. Anything else is left, or moved to the module's quarantine when its bytes changed, and
+# named in the run. On a host with no record the first run adopts and removes nothing.
+#
+# The order is the pattern's, shaped for sshd: plan; keep the files that are to go, in memory;
+# note that a reload of sshd is owed; remove; check the whole sshd configuration; reload sshd; only
+# then take the note away. A check or a reload that fails puts every file back as it was, from
+# memory, checks again, reloads only if that check passed, and stops the run naming the step. A run
+# that dies between the removal and the reload leaves the note, and the next run reloads.
+#
+# Runs under --check: the plan and the removals report; the check and the reload are skipped
+# because nothing was removed (ANS-10: sshd -t reads the files on disk, which a plan has not
+# changed).
+- name: Plan what the present release no longer delivers in the sshd drop-in directory
+  owned_paths:
+    state: plan
+    owner: '{{ host_baseline_owner }}'
+    roots: '{{ host_baseline_roots }}'
+    declared: '{{ host_baseline_declared }}'
+  register: host_baseline_owned_plan
+
+- name: Work out which drop-ins are to go
+  ansible.builtin.set_fact:
+    host_baseline_going: '{{ host_baseline_owned_plan.to_remove + host_baseline_owned_plan.to_quarantine }}'
+
+# Read-only, so it runs in a plan too. The note is the last entry of the list.
+- name: Look at the drop-ins that are to go and at the note that a reload is owed
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: '{{ host_baseline_going + [host_baseline_sshd_reload_marker] }}'
+  register: host_baseline_retire_before
+  check_mode: false
+
+# Kept in memory, not on disk: a rollback writes these back byte for byte.
+- name: Keep the drop-ins that are to go, for a rollback
+  ansible.builtin.slurp:
+    src: '{{ item.item }}'
+  loop: '{{ host_baseline_retire_before.results[0 : host_baseline_going | length] }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: item.stat.exists
+  register: host_baseline_retire_prev
+  check_mode: false
+
+# Before the first drop-in goes, so a pull that dies between the removal and the reload leaves the
+# note and the next run reloads sshd even though the files by then read as gone.
+- name: Note that a reload of sshd is owed
+  ansible.builtin.copy:
+    content: ''
+    dest: '{{ host_baseline_sshd_reload_marker }}'
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  when: host_baseline_going | length > 0
+
+- name: Remove what the present release no longer delivers, check sshd, reload it
+  block:
+    - name: Remove the sshd drop-ins that the present release no longer delivers
+      owned_paths:
+        state: apply
+        owner: '{{ host_baseline_owner }}'
+        roots: '{{ host_baseline_roots }}'
+        declared: '{{ host_baseline_declared }}'
+      register: host_baseline_owned_apply
+
+    # Checked as a whole, because sshd -t on a single drop-in cannot see the main configuration.
+    - name: Check the whole sshd configuration once the drop-ins are gone
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -t, -f, /etc/ssh/sshd_config]
+      changed_when: false
+      when: >-
+        not ansible_check_mode and (host_baseline_going | length > 0
+        or host_baseline_retire_before.results[-1].stat.exists)
+
+    - name: Reload sshd once the drop-ins are gone
+      ansible.builtin.systemd_service:
+        name: '{{ host_baseline_sshd_service }}'
+        state: reloaded
+      when: >-
+        not ansible_check_mode and (host_baseline_going | length > 0
+        or host_baseline_retire_before.results[-1].stat.exists)
+
+    # Last, so a failure above leaves the note and the next run reloads again.
+    - name: Note that no reload of sshd is owed any more
+      ansible.builtin.file:
+        path: '{{ host_baseline_sshd_reload_marker }}'
+        state: absent
+      when: host_baseline_going | length > 0 or host_baseline_retire_before.results[-1].stat.exists
+
+  rescue:
+    # Every drop-in the sweep took goes back as it was. A file the host did not have is not asked
+    # for: only the files that were read are put back. A file the module moved to its quarantine is
+    # written again at its own path and the quarantined copy stays.
+    - name: Put back the drop-ins that were to go
+      ansible.builtin.copy:
+        content: '{{ item.content | ansible.builtin.b64decode }}'
+        dest: '{{ item.item.item }}'
+        owner: root
+        group: root
+        mode: '{{ item.item.stat.mode }}'
+      loop: '{{ host_baseline_retire_prev.results | ansible.builtin.default([]) }}'
+      loop_control:
+        label: '{{ item.item.item }}'
+      when: item.content is defined
+
+    # A check that fails here is not a reason to hide the step: it means sshd cannot take the
+    # previous files either. Then nothing is reloaded, the note stays, and the step is named below.
+    - name: Check the whole sshd configuration with the previous drop-ins back
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -t, -f, /etc/ssh/sshd_config]
+      register: host_baseline_retire_rescue_check
+      failed_when: false
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Reload sshd with the previous drop-ins back
+      ansible.builtin.systemd_service:
+        name: '{{ host_baseline_sshd_service }}'
+        state: reloaded
+      when: not ansible_check_mode and host_baseline_retire_rescue_check.rc | ansible.builtin.default(1) == 0
+
+    - name: Note that no reload of sshd is owed, the previous drop-ins being back
+      ansible.builtin.file:
+        path: '{{ host_baseline_sshd_reload_marker }}'
+        state: absent
+      when: >-
+        not ansible_check_mode and host_baseline_retire_rescue_check.rc | ansible.builtin.default(1) == 0
+        and not host_baseline_retire_before.results[-1].stat.exists
+
+    - name: Fail with the step that failed, after the previous drop-ins are back
+      ansible.builtin.fail:
+        msg: >-
+          {{ ('host_baseline removal of sshd drop-ins failed at ' ~ ansible_failed_task.name ~ '; previous drop-ins restored.')
+          if host_baseline_going | length > 0 else
+          ('host_baseline could not finish the reload of sshd that an earlier run left owed: it failed at '
+          ~ ansible_failed_task.name ~ '. Nothing was removed; the reload is still owed.') }}
+
+  always:
+    - name: Empty the copies of the drop-ins that were to go
+      ansible.builtin.set_fact:
+        host_baseline_retire_prev: {}
