@@ -385,6 +385,24 @@ from standard input, so a key that may only check cannot be made to apply. The t
 word must be the host's configured playbook, which must be on the allowlist
 (`playbook-not-allowed` otherwise). The step mode is not offered on this source.
 
+**A delivery in front of the bundle.** CI may hold one value that a role on the host
+installs. The pushing workflow puts it on standard input, before the bundle, of an apply:
+
+```text
+# branchleft delivery v1 <name> <length>
+<length bytes of printable ASCII with no space>
+<the git bundle>
+```
+
+The name is on a closed list in the program (`demo1-dns-token`), the length is at most
+4096, and a check that carries a delivery, or any other shape, is refused as `bad-bundle`.
+The value is held in memory, never in the spool, and is written as
+`/run/pull-trigger-delivery/<name>` (root, `0600`) under the host lock only for the length
+of that request; the directory is removed on every way out, and what a killed run left is
+removed before the next request runs. It is never printed or logged. The program writes it
+whatever the commit turns out to be, but only the playbook of a commit that passes every
+check below runs, and only it reads the file.
+
 The order of the checks on this source, each before the next and none after a change:
 
 1. The request has exactly the three words, and the first equals the key's mode.

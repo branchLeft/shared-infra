@@ -1,0 +1,26 @@
+---
+# What is at the DNS path: expect_state is 'absent', or the line `UID GID MODE CONTENT`. The
+# content is a stand-in, hidden all the same, so verify.yml can require it nowhere in the log.
+- name: Read what is at the DNS path
+  ansible.builtin.command:
+    argv: [find, /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard, -printf, '%U %G %m ']
+  register: demo1_build_verify_meta
+  changed_when: false
+  failed_when: false
+
+- name: Read its content
+  ansible.builtin.command:
+    argv: [cat, /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard]
+  register: demo1_build_verify_content
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Assert the DNS path is as this case expects
+  ansible.builtin.assert:
+    that:
+      - >-
+        (('absent' if demo1_build_verify_meta.rc != 0 else demo1_build_verify_meta.stdout.strip()
+        ~ ' ' ~ demo1_build_verify_content.stdout) == expect_state)
+    quiet: true
+    fail_msg: 'Case {{ expect_case }}: the DNS path is not "{{ expect_state }}".'

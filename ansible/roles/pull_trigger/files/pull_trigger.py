@@ -90,6 +90,17 @@ QUARANTINE_REF: Final = "refs/pull-trigger/head"
 # route asks of the fetched tip.
 BUNDLE_MAIN_REF: Final = "refs/remotes/origin/main"
 BUNDLE_HEADERS: Final = (b"# v2 git bundle\n", b"# v3 git bundle\n")
+# What the pushing workflow may put in front of a bundle: one value that CI holds, for one file a
+# role installs. The line is the prefix, a name from the closed list and the value's length; then
+# the value, a newline and the bundle. It is held out of the spool, written to a root-only
+# directory on a memory filesystem for the length of an apply, and never printed or logged.
+DELIVERY_PREFIX: Final = b"# branchleft delivery v1 "
+DELIVERY_HEADER: Final = re.compile(DELIVERY_PREFIX + rb"([a-z0-9-]{1,48}) ([1-9][0-9]{0,3})")
+DELIVERY_NAMES: Final = frozenset({"demo1-dns-token"})
+DELIVERY_VALUE: Final = re.compile(rb"[\x21-\x7e]+")
+MAX_DELIVERY_HEADER: Final = 128
+MAX_DELIVERY_BYTES: Final = 4096
+DELIVERY_DIR: Final = Path("/run/pull-trigger-delivery")
 BUNDLE_SUMMARY_PREFIX: Final = "push-receiver"
 PULL_SUMMARY_PREFIX: Final = "pull-trigger"
 # The release tag (docs/pull-signer-trust.md, T8). A release is an annotated tag whose own text
@@ -466,6 +477,8 @@ class Why(enum.Enum):
     BUNDLE_UNPACK = "the bundle's objects could not be unpacked, or failed the object check"
     BUNDLE_FSCK = "the bundle's objects failed the object check"
     BUNDLE_HEAD = "the bundle's HEAD is not the requested commit"
+    DELIVERY_SHAPE = "what is in front of the bundle is not a delivery this host accepts"
+    DELIVERY_MODE = "only an apply may carry a delivery"
     CONFIG_RELEASE_FLAG = "require_release_tag must be true or false"
     CONFIG_RELEASE_SIGNERS = "release_signers must be a list, and not empty when a tag is required"
     RELEASE_TAG_ABSENT = "no release tag signed by a release key names this commit"
@@ -1011,6 +1024,15 @@ class Receiving:
     deadline_seconds: float = BUNDLE_DEADLINE_SECONDS
     max_spool_files: int = MAX_SPOOL_FILES
     max_spool_bytes: int = MAX_SPOOL_BYTES
+    delivery_dir: Path = DELIVERY_DIR
+
+
+@dataclasses.dataclass(frozen=True)
+class Delivery:
+    """A value that arrived in front of a bundle. Its text form never holds the value."""
+
+    name: str
+    value: bytes = dataclasses.field(repr=False)
 
 
 def utc_now() -> datetime:
@@ -2768,12 +2790,90 @@ class Looker:
         return f"{status:03d}" if 100 <= status <= 599 else "unreachable"  # noqa: PLR2004 - HTTP's range
 
 
-def spool_stream(spool_dir: Path, receiving: Receiving) -> Path:
-    """Copy the descriptor to a new private file in ``spool_dir`` and return its path.
+def read_delivery(receiving: Receiving, deadline: float) -> tuple[Delivery | None, bytes]:
+    """Take the delivery from the front of the stream, if one is there.
+
+    Reading stops as soon as the bytes can no longer be the delivery's prefix, so a bundle
+    alone is held back by no more than its first chunk.
+
+    Returns:
+        The delivery or None, and the bytes already read that belong to the bundle.
+
+    Raises:
+        BadBundleError: The stream starts a delivery that is not well formed, or stalls.
+    """
+    buffer = b""
+
+    def more() -> bool:
+        nonlocal buffer
+        chunk = _read_before(receiving.descriptor, deadline)
+        buffer += chunk
+        return bool(chunk)
+
+    while len(buffer) < len(DELIVERY_PREFIX) and DELIVERY_PREFIX.startswith(buffer):
+        if not more():
+            break
+    if not buffer.startswith(DELIVERY_PREFIX):
+        return None, buffer
+    while b"\n" not in buffer and len(buffer) <= MAX_DELIVERY_HEADER and more():
+        pass
+    line, newline, buffer = buffer.partition(b"\n")
+    header = DELIVERY_HEADER.fullmatch(line)
+    if not newline or header is None:
+        raise BadBundleError(Why.DELIVERY_SHAPE)
+    name, length = header[1].decode("ascii"), int(header[2])
+    if name not in DELIVERY_NAMES or length > MAX_DELIVERY_BYTES:
+        raise BadBundleError(Why.DELIVERY_SHAPE)
+    while len(buffer) <= length and more():
+        pass
+    value, rest = buffer[:length], buffer[length:]
+    if len(value) != length or not rest.startswith(b"\n") or not DELIVERY_VALUE.fullmatch(value):
+        raise BadBundleError(Why.DELIVERY_SHAPE)
+    return Delivery(name, value), rest[1:]
+
+
+def require_delivery_mode(delivery: Delivery | None, mode: Mode) -> None:
+    """Refuse a delivery on any request but an apply, so a check key can place nothing.
+
+    Raises:
+        BadBundleError: A delivery came with another mode.
+    """
+    if delivery is not None and mode is not Mode.APPLY:
+        raise BadBundleError(Why.DELIVERY_MODE)
+
+
+@contextlib.contextmanager
+def delivered(directory: Path, delivery: Delivery | None) -> Iterator[None]:
+    """Hold the delivery as a root-only file in ``directory`` for the length of the block.
+
+    Called under the host lock. What a killed run left is removed first, so a value is never
+    taken from an earlier request, and the directory is removed on every way out.
+    """
+    shutil.rmtree(directory, ignore_errors=True)
+    if delivery is None:
+        yield
+        return
+    try:
+        ensure_private_dir(directory)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(directory / delivery.name, flags, 0o600), "wb") as sink:
+            sink.write(delivery.value)
+        yield
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def spool_stream(spool_dir: Path, receiving: Receiving) -> tuple[Path, Delivery | None]:
+    """Copy the descriptor to a new private file in ``spool_dir``.
+
+    A delivery in front of the bundle is held in memory and never written to the file.
 
     The read is bounded in size and time: each wait is a ``select`` against one monotonic
     deadline for the whole upload, so a sender that stalls or trickles is given up on (a
     blocking read could not be cancelled). The file is removed if the read fails.
+
+    Returns:
+        The file's path, and the delivery or None.
 
     Raises:
         BadBundleError: More than the byte limit arrives, the deadline passes before the end of
@@ -2789,11 +2889,12 @@ def spool_stream(spool_dir: Path, receiving: Receiving) -> Path:
             # Counted after the file exists, so two uploads that arrive together each see the
             # other and the bound holds; the worst case is that both are refused.
             _require_file_room(spool_dir, receiving.max_spool_files)
-            _copy_bounded(receiving, deadline, sink, spool_dir, path)
+            delivery, head = read_delivery(receiving, deadline)
+            _copy_bounded(receiving, deadline, sink, spool_dir, path, head)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
-    return path
+    return path, delivery
 
 
 def _require_file_room(spool_dir: Path, most: int) -> None:
@@ -2816,8 +2917,13 @@ def _others_bytes(spool_dir: Path, own: Path) -> int:
     return held
 
 
-def _copy_bounded(
-    receiving: Receiving, deadline: float, sink: BinaryIO, spool_dir: Path, own: Path
+def _copy_bounded(  # noqa: PLR0913 - the stream, its limits, its target and its first bytes
+    receiving: Receiving,
+    deadline: float,
+    sink: BinaryIO,
+    spool_dir: Path,
+    own: Path,
+    head: bytes,
 ) -> None:
     """Copy the descriptor to the sink until its end, within the limits and the deadline.
 
@@ -2826,7 +2932,8 @@ def _copy_bounded(
         SpoolFullError: With the other uploads, this one would pass the spool's byte bound.
     """
     total = 0
-    while chunk := _read_before(receiving.descriptor, deadline):
+    chunk = head or _read_before(receiving.descriptor, deadline)
+    while chunk:
         total += len(chunk)
         if total > receiving.max_bytes:
             raise BadBundleError(Why.BUNDLE_OVERSIZE)
@@ -2834,6 +2941,7 @@ def _copy_bounded(
             raise SpoolFullError(Why.SPOOL_FULL_BYTES)
         sink.write(chunk)
         sink.flush()
+        chunk = _read_before(receiving.descriptor, deadline)
 
 
 def _read_before(descriptor: int, deadline: float) -> bytes:
@@ -2982,12 +3090,14 @@ class Trigger:
             raise PlaybookNotAllowedError(Why.PLAYBOOK_NOT_LISTED)
         self._workspace.prepare_bundle()
         self._workspace.sweep_spool(self._receiving.deadline_seconds + SPOOL_GRACE_SECONDS)
-        spool = spool_stream(self._workspace.spool, self._receiving)
+        spool, delivery = spool_stream(self._workspace.spool, self._receiving)
         try:
+            require_delivery_mode(delivery, mode)
             with self._single_flight(spool):
                 self._workspace.sweep()
                 self._workspace.sweep_bundle(self._receiving.deadline_seconds + SPOOL_GRACE_SECONDS)
-                return self._admitted_bundle(mode, request.commit, spool)
+                with delivered(self._receiving.delivery_dir, delivery):
+                    return self._admitted_bundle(mode, request.commit, spool)
         finally:
             spool.unlink(missing_ok=True)
 
