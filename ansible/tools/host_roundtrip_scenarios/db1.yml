@@ -11,7 +11,7 @@ skip_roles:
 # A test address inside the estate's private range that no host of the address plan holds. No
 # role of this playbook reads the container's own address: the node exporter binds the first
 # address it finds in the range, so any address of it serves.
-address: 10.20.1.230
+address: 10.20.1.235
 # The container runs the Docker daemon the host baseline installs, so it is given the
 # capabilities that daemon needs to run its own storage and network namespaces, without
 # --privileged. Rules load into the container's own network namespace only.
