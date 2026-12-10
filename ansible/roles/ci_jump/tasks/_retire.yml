@@ -14,7 +14,9 @@
 # before sshd is told: no moment has a drop-in that sshd reads and a key file that grants, and a
 # drop-in left naming a missing file grants nothing. A check or a reload that fails puts every file
 # back as it was, from memory, and the run stops there naming the step. A run that dies between the
-# removal and the reload leaves the note, and the next run reloads.
+# removal and the reload leaves the note, and the next run reloads. A file the module moved to its
+# quarantine and that the rollback wrote back is not left there twice: its quarantined copy is
+# taken away when it holds exactly the bytes written back, so a retry cannot pile copies up.
 #
 # Nothing here touches the ci_login account's route, which is another role's, or the drop-ins of
 # host_baseline: the roots allow no other name. The account's name is held out of this public
@@ -130,6 +132,55 @@
       no_log: true
       diff: false
 
+    # The module keeps a file whose bytes changed in its quarantine, and the file is written back
+    # above byte for byte, so the quarantined copy is now a second copy of a file that is where it
+    # was. The record still holds the old hash, so every retry would quarantine one more. This
+    # run's copy goes when it holds exactly the bytes that were written back and nothing else
+    # does; a copy that differs, or one an earlier run made, is never touched.
+    - name: Look at the quarantined copy of each file that was put back
+      ansible.builtin.stat:
+        path: >-
+          {{ ci_jump_owned_apply.quarantine_dir ~ '/' ~ (item.item.item | regex_replace('^/+', '')
+          | replace('/', '__')) }}
+        follow: false
+        checksum_algorithm: sha256
+        get_mime: false
+        get_attributes: false
+      loop: '{{ ci_jump_retire_prev.results | default([]) }}'
+      loop_control:
+        label: 'file {{ ansible_loop.index }}'
+        extended: true
+      when: >-
+        item.content is defined and item.item.item in ci_jump_owned_plan.to_quarantine
+        and ci_jump_owned_apply.quarantine_dir | default('') | length > 0
+      register: ci_jump_retire_quarantined
+      no_log: true
+
+    - name: Take away a quarantined copy that is the very file put back
+      ansible.builtin.file:
+        path: '{{ item.stat.path }}'
+        state: absent
+      loop: '{{ ci_jump_retire_quarantined.results | default([]) }}'
+      loop_control:
+        label: 'file {{ ansible_loop.index }}'
+        extended: true
+      when: >-
+        item.stat is defined and item.stat.exists
+        and item.stat.checksum == (item.item.content | b64decode | hash('sha256'))
+      no_log: true
+
+    # Not recursive: a directory that holds anything else stays.
+    - name: Take away this run's quarantine directory when it is empty
+      ansible.builtin.command:
+        argv:
+          - rmdir
+          - --
+          - '{{ ci_jump_owned_apply.quarantine_dir }}'
+      failed_when: false
+      changed_when: false
+      when: ci_jump_owned_apply.quarantine_dir | default('') | length > 0
+      no_log: true
+
     # A check that fails here is not a reason to hide the step: it means sshd cannot take the
     # previous files either. Then nothing is reloaded, the note stays, and the step is named below.
     # The reload itself is never ignored.
@@ -157,10 +208,16 @@
         and not ci_jump_retire_before.results[-1].stat.exists
 
     # The message names the step and nothing else: no path, and no result text, since a module's
-    # message can carry the account's name.
+    # message can carry the account's name. It says "previous files restored" only when files were
+    # to go; when none was (a reload that an earlier run left owed, on a host whose flag is true)
+    # nothing was removed and nothing was put back, and it says that.
     - name: Fail with the step that failed, after the previous files are back
       ansible.builtin.fail:
-        msg: 'ci_jump removal failed at {{ ansible_failed_task.name }}; previous files restored.'
+        msg: >-
+          {{ ('ci_jump removal failed at ' ~ ansible_failed_task.name ~ '; previous files restored.')
+          if ci_jump_going | length > 0 else
+          ('ci_jump could not finish the reload of sshd that an earlier run left owed: it failed at '
+          ~ ansible_failed_task.name ~ '. Nothing was removed; the reload is still owed.') }}
 
   always:
     - name: Empty the copies of the files that were to go
@@ -195,8 +252,10 @@
   no_log: true
   when: ci_jump_declared | length == 0 and ci_jump_dir_mark.stat.exists
 
-# After the sweep, so a key file the sweep removed this run is already gone. In check mode the
-# sweep has removed nothing, so the files it would remove are taken out of the list.
+# After the sweep, so a key file the sweep removed this run is already gone. Only in check mode,
+# where the sweep has removed nothing, are the files it would remove taken out of the list: in a
+# real run a planned path the module refused (it changed between the plan and the apply) is still
+# there, so it counts, and the mark and the directory stay.
 - name: Remove the mark when nothing else is in the key directory
   ansible.builtin.file:
     path: '{{ ci_jump_key_dir_mark }}'
@@ -204,16 +263,35 @@
   when: >-
     ci_jump_declared | length == 0 and ci_jump_dir_mark.stat.exists
     and (ci_jump_dir_contents.files | map(attribute='path') | list
-    | difference([ci_jump_key_dir_mark]) | difference(ci_jump_going) | length == 0)
+    | difference([ci_jump_key_dir_mark])
+    | difference(ci_jump_going if ansible_check_mode else []) | length == 0)
 
+# rmdir, never a recursive removal: whatever is in the directory when it runs, even a file that
+# arrived after the list above was read, makes it fail, and then the directory and what it holds stay.
+# `removes` makes the task a change in check mode and skips it when the directory is gone.
 - name: Remove the key directory, empty and made by the role
-  ansible.builtin.file:
-    path: '{{ ci_jump_key_dir }}'
-    state: absent
+  ansible.builtin.command:
+    argv:
+      - rmdir
+      - --
+      - '{{ ci_jump_key_dir }}'
+    removes: '{{ ci_jump_key_dir }}'
+  register: ci_jump_dir_rmdir
+  failed_when: false
+  changed_when: ci_jump_dir_rmdir.rc | default(0) == 0
   when: >-
     ci_jump_declared | length == 0 and ci_jump_dir_mark.stat.exists
     and (ci_jump_dir_contents.files | map(attribute='path') | list
-    | difference([ci_jump_key_dir_mark]) | difference(ci_jump_going) | length == 0)
+    | difference([ci_jump_key_dir_mark])
+    | difference(ci_jump_going if ansible_check_mode else []) | length == 0)
+
+- name: Say that the key directory was not empty and is left in place
+  ansible.builtin.debug:
+    msg: >-
+      WARNING ci_jump: {{ ci_jump_key_dir }} was to be removed (the role made it and no release
+      declares a key file for it) but it is not empty, so it is left in place with what it holds.
+      The owner looks at what is in it.
+  when: ci_jump_dir_rmdir.rc | default(0) != 0 and ci_jump_dir_rmdir is not skipped
 
 # What a release that managed the keys left, with nothing to show the role delivered it: the file
 # is not in the record (a host that held it before the record began, or a record that was started
