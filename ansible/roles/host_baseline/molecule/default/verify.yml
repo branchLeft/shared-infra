@@ -400,6 +400,37 @@
         quiet: true
         fail_msg: The role did not pin the key exchange on OpenSSH 9.9.
 
+    # A host that falls outside the pin's condition after it was pinned keeps the pin it has,
+    # recorded and in place: only a release that no longer delivers the pin at all removes it.
+    - name: Read the reload counter before the host falls outside the condition
+      ansible.builtin.slurp:
+        src: /var/lib/host_baseline_test/ssh-reloads
+      register: host_baseline_verify_outside_before
+
+    - name: Apply the role as the mail host, which now holds a pin the record lists
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline
+      vars:
+        enrolled_host: mx1
+
+    - name: Look for the pin, and read the record and the reload counter, after that run
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - /etc/ssh/sshd_config.d/02-branchleft-kex.conf
+        - /var/lib/branchleft/owned_paths/host_baseline.json
+        - /var/lib/host_baseline_test/ssh-reloads
+      register: host_baseline_verify_outside_after
+
+    - name: Assert the pin is still there, still recorded, and sshd was not reloaded
+      ansible.builtin.assert:
+        that:
+          - (host_baseline_verify_outside_after.results[0].content | ansible.builtin.b64decode).startswith('KexAlgorithms ')
+          - '"/etc/ssh/sshd_config.d/02-branchleft-kex.conf" in (host_baseline_verify_outside_after.results[1].content | ansible.builtin.b64decode)'
+          - host_baseline_verify_outside_after.results[2].content == host_baseline_verify_outside_before.content
+        quiet: true
+        fail_msg: A host outside the pin's condition lost its recorded pin, or sshd was reloaded.
+
     # A drop-in that sorts first and sets a key exchange wins for the keyword, as with the
     # password setting above: the read-back must refuse it.
     - name: Put a competing key exchange drop-in on the host

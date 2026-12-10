@@ -205,8 +205,9 @@ the bytes the provisioning script wrote (a test pins that), a skipped host simpl
 file, and the new file's `validate` (`sshd -t -f`) stops a name the daemon does not know before
 the file replaces anything or sshd reloads. It sorts after `01-`, and the read-back refuses a
 sibling that sorts first and sets another exchange. A host that later falls outside the rule
-(a run that no longer names it, an OpenSSH that is older) has the file removed, because the
-record lists it and the release no longer declares it (next section). In check mode `validate` does not
+(a run that no longer names it, an OpenSSH that is older) keeps the file it has, recorded and
+in place, as before the record: the sweep removes a pin only when a release no longer delivers
+it at all (next section). In check mode `validate` does not
 run, so a plan shows the file as a change and the apply is what `sshd -t` proves (ANS-10).
 
 A hybrid exchange protects traffic recorded today from a later break of the classical exchange.
@@ -223,8 +224,8 @@ removes it, so a host put back to a later release of this role is left as that r
 fresh host, not with the file of the release before it.
 
 - **What it removes.** Only a path that all of these are true of: the record lists it; this
-  release does not declare it (`host_baseline_declared` in `vars/main.yml`: the key-only
-  drop-in always, the key exchange pin where it is written); it is in
+  release does not declare it (`host_baseline_declared` in `vars/main.yml`: both drop-ins,
+  whatever the host; a host's own condition never counts here); it is in
   `/etc/ssh/sshd_config.d` under a name that starts `01-branchleft-` or `02-branchleft-`; it
   still holds the bytes the record has. A file changed by hand since is moved to the module's
   quarantine, not deleted. A drop-in that is not in the record is never removed, whatever its
@@ -365,6 +366,15 @@ What each part of the scenario does:
   directory (removal, adoption, quarantine, an unlisted file staying, idempotence, the declared
   list equal to the paths the write tasks use) and holds the order of the removal, the check, the
   reload, the rollback and the record by reading the task files.
+- A host that falls outside the pin's condition after it was pinned (the mail host's name, an
+  older OpenSSH) keeps the pin: the unit test and a Molecule case require the file to stay, to
+  stay in the record, and sshd not to be reloaded; and a pin the record does not list is never
+  adopted on such a host. Only a release that no longer delivers the pin at all removes it.
+- `tests/unit/test_dropin_record_sabotage.py` breaks each control on a copy of the role (a
+  removal by hand, a failed `sshd -t` that is ignored, a rollback that does not stop the run, the
+  root's prefixes, the declared list, the record, the sweep taking a host's own list, the pin
+  dropped from or adopted into the record) and requires the named test to go red, and the
+  unbroken copy to be green. It runs in CI with the rest of the role's unit tests.
 
 ### The fresh-host scenario
 

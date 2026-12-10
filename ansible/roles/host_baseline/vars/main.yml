@@ -108,14 +108,37 @@ host_baseline_roots:
   - path: '{{ host_baseline_sshd_config_dir }}'
     name_prefixes: [01-branchleft-, 02-branchleft-]
 
-# The paths this release delivers: the key-only drop-in always, the key exchange pin where
-# host_baseline_kex_skip_reason is empty (the same condition the task that writes it has). The
-# write tasks in _ssh.yml place these and no others, and the sweep removes any other path the
-# record lists. tests/unit holds this list equal to the paths those tasks write.
-host_baseline_declared: >-
-  {{ [{'path': host_baseline_sshd_config_dir ~ '/01-branchleft-hardening.conf', 'kind': 'file'}]
-  + ([{'path': host_baseline_sshd_config_dir ~ '/02-branchleft-kex.conf', 'kind': 'file'}]
-  if host_baseline_kex_skip_reason == '' else []) }}
+# The paths this release delivers: both drop-ins, whatever the host. The sweep takes this list, so
+# it removes a recorded drop-in only when the release no longer delivers it at all (a path missing
+# from this list), never because a per-host condition skips it this run: a host that falls outside
+# the pin's condition (host_baseline_kex_skip_reason) keeps the pin it has, as before the record.
+# The write tasks in _ssh.yml place these two paths, the pin only where that condition is empty.
+# tests/unit holds this list equal to the paths those tasks write.
+host_baseline_hardening_dropin: '{{ host_baseline_sshd_config_dir }}/01-branchleft-hardening.conf'
+host_baseline_kex_dropin: '{{ host_baseline_sshd_config_dir }}/02-branchleft-kex.conf'
+host_baseline_declared:
+  - path: '{{ host_baseline_hardening_dropin }}'
+    kind: file
+  - path: '{{ host_baseline_kex_dropin }}'
+    kind: file
+
+# The release's list without the pin: asked of the record, read-only, whether it lists the pin (the
+# plan then names it to be removed or quarantined). Never used to remove anything.
+host_baseline_declared_without_pin:
+  - path: '{{ host_baseline_hardening_dropin }}'
+    kind: file
+
+# What the record is written as, last in the sshd half: the key-only drop-in, and the pin where
+# this run writes it or where the record already lists it and the host still has it (a host that
+# fell outside the condition keeps the pin recorded and in place). A pin the record does not list
+# is never adopted on such a host, whatever its name. host_baseline_pin_in_record is the read-only
+# plan of host_baseline_declared_without_pin that _ssh.yml registers just before the record.
+host_baseline_to_record: >-
+  {{ [{'path': host_baseline_hardening_dropin, 'kind': 'file'}]
+  + ([{'path': host_baseline_kex_dropin, 'kind': 'file'}]
+  if (host_baseline_kex_skip_reason == ''
+  or host_baseline_kex_dropin in (host_baseline_pin_in_record.to_remove + host_baseline_pin_in_record.to_quarantine))
+  else []) }}
 
 # Present while a reload of sshd is owed by a removal: made before the first drop-in is removed
 # and taken away after the reload, so a pull that dies in between is found by the next run. /run

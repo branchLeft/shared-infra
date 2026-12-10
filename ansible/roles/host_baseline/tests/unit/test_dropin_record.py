@@ -189,25 +189,46 @@ class Host(unittest.TestCase):
                 results[register] = answer
                 context[register] = answer
 
-    def release(self, *, kex: bool = True, extra: bool = False) -> dict[str, dict[str, object]]:
+    def paths_rendered(self, context: dict[str, object]) -> dict[str, object]:
+        """Ansible templates a variable when an expression reads it; the test renders these two."""
+        for name in ("host_baseline_hardening_dropin", "host_baseline_kex_dropin"):
+            context[name] = self.render(self.vars[name], context)
+        return context
+
+    def release(
+        self, *, kex: bool = True, extra: bool = False, drop_pin: bool = False
+    ) -> dict[str, dict[str, object]]:
         """Apply one release as the role's tasks order it: sweep, place the files, record.
 
-        ``extra`` is a release that delivers one more drop-in, as a later release of the role may.
+        ``kex`` False is a host that falls outside the pin's condition. ``extra`` is a release that
+        delivers one more drop-in, ``drop_pin`` one that no longer delivers the pin at all.
         """
         context: dict[str, object] = {
             **self.vars,
             "host_baseline_kex_skip_reason": "" if kex else "excluded host",
         }
+        self.paths_rendered(context)
+        hardening = {"path": str(self.dropins / HARDENING), "kind": "file"}
+        added = {"path": str(self.dropins / EXTRA), "kind": "file"}
+        if drop_pin:
+            context["host_baseline_declared"] = [hardening]
+            context["host_baseline_to_record"] = [hardening]
         if extra:
-            declared = [*as_list(self.render(self.vars["host_baseline_declared"], context))]
-            declared.append({"path": str(self.dropins / EXTRA), "kind": "file"})
-            context["host_baseline_declared"] = declared
+            context["host_baseline_declared"] = [
+                *as_list(self.render(self.vars["host_baseline_declared"], context)),
+                added,
+            ]
+            inner = as_text(self.vars["host_baseline_to_record"]).strip().removeprefix("{{")
+            context["host_baseline_to_record"] = (
+                f"{{{{ ({inner.removesuffix('}}')}) + [{added}] }}}}"
+            )
         results: dict[str, dict[str, object]] = {}
         self.replay("_ssh_retire.yml", context, results)
-        for declared_item in as_list(self.render(context["host_baseline_declared"], context)):
-            path = Path(as_text(as_mapping(declared_item)["path"]))
-            if not path.exists():
-                path.write_text(f"# {path.name}\nPort 22\n", encoding="utf-8")
+        written = [HARDENING, *([KEX] if kex and not drop_pin else []), *([EXTRA] if extra else [])]
+        for name in written:
+            target = self.dropins / name
+            if not target.exists():
+                target.write_text(f"# {name}\nPort 22\n", encoding="utf-8")
         self.replay("_ssh.yml", context, results)
         return results
 
@@ -282,17 +303,45 @@ class Removal(Host):
             sorted(str(self.dropins / name) for name in (HARDENING, KEX)),
         )
 
-    def test_the_pin_that_the_release_stops_declaring_is_removed_with_the_record(self) -> None:
+    def test_a_release_that_no_longer_delivers_the_pin_at_all_removes_it(self) -> None:
         self.release()
         self.assertIn(str(self.dropins / KEX), self.manifest())
 
-        results = self.release(kex=False)
+        results = self.release(drop_pin=True)
 
         self.assertEqual(
             as_list(results["host_baseline_owned_apply"]["to_remove"]), [str(self.dropins / KEX)]
         )
         self.assertFalse((self.dropins / KEX).exists())
         self.assertTrue((self.dropins / HARDENING).exists())
+
+    def test_a_host_that_falls_outside_the_pins_condition_keeps_the_recorded_pin(self) -> None:
+        self.release()
+        pin = self.dropins / KEX
+        before = pin.read_bytes()
+
+        results = self.release(kex=False)
+
+        self.assertEqual(results["host_baseline_owned_plan"]["to_remove"], [])
+        self.assertEqual(results["host_baseline_owned_apply"]["to_remove"], [])
+        self.assertEqual(results["host_baseline_owned_apply"]["to_quarantine"], [])
+        self.assertEqual(pin.read_bytes(), before)
+        self.assertIn(str(pin), self.manifest(), "the pin stays recorded")
+        again = self.release(kex=False)
+        self.assertFalse(again["host_baseline_owned_apply"]["changed"])
+        self.assertTrue(pin.exists())
+
+    def test_a_host_outside_the_condition_never_adopts_a_pin_the_record_does_not_list(self) -> None:
+        self.release(kex=False)
+        pin = self.dropins / KEX
+        pin.write_text("KexAlgorithms curve25519-sha256\n", encoding="utf-8")
+
+        self.release(kex=False)
+
+        self.assertTrue(pin.exists())
+        self.assertNotIn(str(pin), self.manifest(), "a file the role did not write is not recorded")
+        self.release(drop_pin=True)
+        self.assertTrue(pin.exists(), "and so is never removed")
 
     def test_the_plan_names_the_removal_without_making_it(self) -> None:
         self.release(extra=True)
@@ -372,9 +421,9 @@ class Declared(Host):
     def test_the_declared_list_is_the_paths_the_write_tasks_use(self) -> None:
         moved = sorted(as_text(self.moved(path)) for path in self.written_paths())
         self.assertEqual(self.render_declared(kex=True), moved)
+        self.assertEqual(self.render_declared(kex=False), moved, "a host's condition is not here")
 
-    def test_the_pin_is_declared_only_where_the_task_that_writes_it_runs(self) -> None:
-        self.assertEqual(self.render_declared(kex=False), [str(self.dropins / HARDENING)])
+    def test_the_pin_is_written_only_where_its_condition_holds_and_recorded_with_it(self) -> None:
         pin = [
             task
             for task in tasks_of("_ssh.yml")
@@ -382,9 +431,25 @@ class Declared(Host):
         ]
         self.assertEqual(len(pin), 1)
         self.assertEqual(pin[0]["when"], "host_baseline_kex_skip_reason == ''")
-        self.assertIn(
-            "host_baseline_kex_skip_reason == ''", as_text(self.vars["host_baseline_declared"])
-        )
+        listed: dict[str, list[str]] = {"to_remove": [], "to_quarantine": []}
+        for kex, in_record, expected in (
+            (True, False, [HARDENING, KEX]),
+            (False, False, [HARDENING]),
+            (False, True, [HARDENING, KEX]),
+        ):
+            with self.subTest(kex=kex, in_record=in_record):
+                context: dict[str, object] = {
+                    **self.vars,
+                    "host_baseline_kex_skip_reason": "" if kex else "excluded host",
+                    "host_baseline_pin_in_record": {
+                        **listed,
+                        "to_remove": [str(self.dropins / KEX)] if in_record else [],
+                    },
+                }
+                self.paths_rendered(context)
+                items = as_list(self.render(self.vars["host_baseline_to_record"], context))
+                names = sorted(Path(as_text(as_mapping(item)["path"])).name for item in items)
+                self.assertEqual(names, sorted(expected))
 
     def test_every_declared_name_is_under_a_prefix_of_the_root(self) -> None:
         roots = as_list(self.render(self.vars["host_baseline_roots"], self.vars))
@@ -473,7 +538,19 @@ class RemovalOrder(unittest.TestCase):
         tasks = tasks_of("_ssh.yml")
         self.assertEqual(kind(tasks[-1]), "owned_paths")
         self.assertEqual(body(tasks[-1])["state"], "record")
-        self.assertEqual(kind(tasks[-2]), "assert")
+        self.assertEqual(body(tasks[-1])["declared"], "{{ host_baseline_to_record }}")
+        self.assertEqual(kind(tasks[-3]), "assert")
+
+    def test_the_record_asks_the_record_about_the_pin_without_changing_anything(self) -> None:
+        ask = tasks_of("_ssh.yml")[-2]
+        self.assertEqual(kind(ask), "owned_paths")
+        self.assertEqual(body(ask)["state"], "plan")
+        self.assertEqual(body(ask)["declared"], "{{ host_baseline_declared_without_pin }}")
+        self.assertEqual(ask["register"], "host_baseline_pin_in_record")
+
+    def test_the_sweep_takes_the_releases_whole_list_and_never_a_hosts_condition(self) -> None:
+        for task in module_tasks("_ssh_retire.yml"):
+            self.assertEqual(body(task)["declared"], "{{ host_baseline_declared }}")
 
     def test_the_owner_names_are_the_roles_own(self) -> None:
         vars_ = as_mapping(load("vars/main.yml"))

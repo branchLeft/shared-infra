@@ -49,9 +49,11 @@
 # second file. It sorts after 01- and is checked alone before it lands, like the first. The
 # line is written only where host_baseline_kex_skip_reason is empty: not on a host the owner
 # keeps out (the mail host) and not where the installed OpenSSH is older than 9.9, which would
-# not know the new name and would refuse to start. Nothing removes the file from a host that
-# later falls outside: the role never had it there. validate does not run in check mode (ANS-10),
-# so the plan shows the change and sshd -t proves it at the apply.
+# not know the new name and would refuse to start. A host that later falls outside keeps the
+# file it has, recorded and in place: the sweep removes a pin only when the release no longer
+# delivers it at all (host_baseline_declared), never because this condition skips it this run.
+# validate does not run in check mode (ANS-10), so the plan shows the change and sshd -t proves
+# it at the apply.
 - name: Pin a post-quantum key exchange in its own sshd drop-in
   ansible.builtin.copy:
     content: "KexAlgorithms {{ host_baseline_kex_algorithms | ansible.builtin.join(',') }}\n"
@@ -124,6 +126,16 @@
     label: '{{ item.key }}'
   when: not ansible_check_mode or not (host_baseline_sshd_dropin.changed or (host_baseline_sshd_kex_dropin.changed | ansible.builtin.default(false)))
 
+# Read-only (the plan changes nothing, in check mode too): whether the record lists the pin, so a
+# host that skips the pin this run keeps it recorded if it was, and never adopts one it was not.
+- name: Ask the record whether it lists the key exchange pin
+  owned_paths:
+    state: plan
+    owner: '{{ host_baseline_owner }}'
+    roots: '{{ host_baseline_roots }}'
+    declared: '{{ host_baseline_declared_without_pin }}'
+  register: host_baseline_pin_in_record
+
 # Last of the sshd half, so the record says what the host holds once the drop-ins are in place and
 # have read back: the paths the present release declares, each with the sha256 it has now. A run
 # that failed before this point records nothing, and the next run does the sweep again from the
@@ -134,4 +146,4 @@
     state: record
     owner: '{{ host_baseline_owner }}'
     roots: '{{ host_baseline_roots }}'
-    declared: '{{ host_baseline_declared }}'
+    declared: '{{ host_baseline_to_record }}'
