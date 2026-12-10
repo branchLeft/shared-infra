@@ -51,12 +51,55 @@ COMMANDS = frozenset(
 )  # fmt: skip
 SYMLINK_MODE = "120000"
 MAX_LINK_HOPS = 16
+PLAYBOOKS_PREFIX = "ansible/playbooks/"
 INCLUDES_PREFIX = "ansible/playbooks/includes/"
 HOST_NAME = re.compile(r"[a-z][a-z0-9]*\Z")
 # Tooling files a role keeps at its top, which no host receives unless a file the host applies
 # names them.
 TOOLING_FILES = frozenset({"pyproject.toml"})
 INCLUDE_KEYS = frozenset({"include_tasks", "import_tasks", "include_vars", "import_playbook"})
+# Files at the top of a role that a host does not receive and that no task reads by name.
+DOCUMENT_FILES = frozenset({"README.md"})
+_BASE_VARS = r"\b(?:role_path|playbook_dir|inventory_dir)\b"
+_OWN_SUBDIRS = "files|templates|vars|defaults|tasks|handlers|meta|library"
+# A path inside one of the role's own subdirectories, written as `role_path`, `~` and a quoted
+# literal with no `..`: it can only name the role's own files.
+OWN_PATH = re.compile(
+    r"\brole_path\s*~\s*(['\"])/(?:" + _OWN_SUBDIRS + r")/(?![^'\"]*\.\.)[^'\"{}]*\1"
+)
+# A path whose text names a file or directory below the role's path, or below a parent of it: the
+# role's directory is not taken whole by it.
+_BELOW_ROLE_PATH = r"(?:\.\./)*[\w{]"
+# Text whose path the reach reader, which reads path-like text, cannot follow: a base variable
+# put through a filter or an operator, a `..` or a `roles/` segment followed by a template, and
+# an include or import whose file name is a template. A variable that holds a path is not
+# flagged here: the text that sets it is read for the same forms.
+UNRESOLVED_PATHS = (
+    re.compile(_BASE_VARS + r"\s*[|~\[(+]"),
+    re.compile(r"\.\./[^\s'\"]*\{\{"),
+    re.compile(r"roles/[^\s'\"/]*\{\{"),
+    re.compile(
+        r"\b(?:include_tasks|import_tasks|include_vars|include_role|import_role|vars_files"
+        r"|with_file|with_fileglob|with_first_found|first_found)\b[^#\n]*\{\{"
+    ),
+    re.compile(
+        r"\b(?:include_tasks|import_tasks|include_vars)\s*:\s*\n\s*(?:file|_raw_params)\s*:"
+        r"[^\n]*\{\{"
+    ),
+)
+# Text by which a task could take a role's directory whole: the role's own path used any way but
+# to name something below it, a directory sync, a pip install, a copy of `.` or `..`.
+WHOLE_ROLE_READS = (
+    re.compile(
+        r"\brole_path\b(?!\s*\}\}/"
+        + _BELOW_ROLE_PATH
+        + r")(?!\s*~\s*['\"]/"
+        + _BELOW_ROLE_PATH
+        + ")"
+    ),
+    re.compile(r"\b(?:synchronize|pip)\s*:"),
+    re.compile(r"\bsrc\s*:\s*['\"]?(?:\.{1,2}/?)+['\"]?\s*$", re.MULTILINE),
+)
 
 
 class ListError(ValueError):
@@ -764,12 +807,20 @@ class HostApplies:
     each repository path a change to which can reach the host to the reason, by the same reading
     the round trip uses for a skipped role (ansible/tools/skipped_reach.py). ``text`` is what the
     host's roles, playbook and includes say, for the one question of whether a file is named.
+    ``applied_older`` and ``applied_newer`` are the roles the host applies at each commit alone,
+    ``unresolved`` names each file of an applied role with a path the reader cannot follow, and
+    ``whole_role_reads`` says whether an applied role's tasks could use a role directory whole.
+    The last two default to the unsafe reading.
     """
 
     host: str
     roles: frozenset[str]
     prefixes: Mapping[str, str]
     text: str
+    applied_older: frozenset[str] = frozenset()
+    applied_newer: frozenset[str] = frozenset()
+    unresolved: tuple[str, ...] = ()
+    whole_role_reads: bool = True
 
 
 def _reach_module() -> None:
@@ -842,6 +893,36 @@ def _check_play_includes(play: object, base: str) -> None:
             pending.extend(item)
 
 
+def _without_comments(text: str) -> str:
+    """Return ``text`` without the lines that are wholly a comment."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def unresolved_paths(text: str) -> bool:
+    """Return whether ``text`` holds a path the reach reader cannot follow (UNRESOLVED_PATHS)."""
+    cleaned = OWN_PATH.sub("", _without_comments(text))
+    return any(pattern.search(cleaned) for pattern in UNRESOLVED_PATHS)
+
+
+def whole_role_read(text: str) -> bool:
+    """Return whether ``text`` could take a role's directory whole (see WHOLE_ROLE_READS)."""
+    cleaned = _without_comments(text)
+    return any(pattern.search(cleaned) for pattern in WHOLE_ROLE_READS)
+
+
+def _applied_closure(
+    named: set[str], every: frozenset[str], graph: Mapping[str, set[str]]
+) -> frozenset[str]:
+    """Return the roles ``named`` stands for and every role they pull in."""
+    _reach_module()
+    import skipped_reach as reach  # noqa: PLC0415 - it imports this module, so it is read late
+
+    roles = reach.expand_dynamic(named, every)
+    for role in tuple(roles):
+        roles |= reach.pulled_in(graph, role)
+    return frozenset(roles)
+
+
 def _read_host_applies(repo: Path, host: str, older: str, newer: str) -> HostApplies:
     """Read what the host applies; any failure to read is raised, never read as empty.
 
@@ -863,7 +944,8 @@ def _read_host_applies(repo: Path, host: str, older: str, newer: str) -> HostApp
         _check_play_includes(play, reach.PLAYBOOKS_DIR)
         named |= _play_role_names(play)
     include_shas: set[str] = set()
-    for snap in snaps:
+    snap_includes: tuple[set[str], set[str]] = (set(), set())
+    for index, snap in enumerate(snaps):
         for path, (mode, sha) in snap.entries.items():
             if path.startswith(INCLUDES_PREFIX):
                 if mode not in reach.REGULAR_MODES:
@@ -871,6 +953,7 @@ def _read_host_applies(repo: Path, host: str, older: str, newer: str) -> HostApp
                     raise HostUndecidableError(message)
                 if path.endswith((".yml", ".yaml")):
                     include_shas.add(sha)
+                    snap_includes[index].add(sha)
     shas = include_shas | {
         sha for snap in snaps for _role, _path, sha in reach.reference_files(snap)
     }
@@ -881,9 +964,13 @@ def _read_host_applies(repo: Path, host: str, older: str, newer: str) -> HostApp
         )
         named |= reach.role_references(texts[sha])
     graph = reach.reference_graph(snaps, texts)
-    roles = reach.expand_dynamic(named, every)
-    for role in tuple(roles):
-        roles |= reach.pulled_in(graph, role)
+    roles = set(_applied_closure(named, every, graph))
+    applied_at: list[frozenset[str]] = []
+    for index, snap in enumerate(snaps):
+        here = _play_role_names(plays[index])
+        for sha in snap_includes[index]:
+            here |= reach.role_references(texts[sha])
+        applied_at.append(_applied_closure(here, every, reach.reference_graph((snap,), texts)))
     texts.update(
         reach.read_blobs(
             repo,
@@ -899,12 +986,26 @@ def _read_host_applies(repo: Path, host: str, older: str, newer: str) -> HostApp
     for play in plays:
         prefixes.update(dict.fromkeys(reach.vars_file_paths(play), "a file the play loads"))
     prefixes[INCLUDES_PREFIX.rstrip("/")] = "the shared includes"
-    body = [
-        texts[sha] for snap in snaps for role in roles for _p, sha in reach.role_payload(snap, role)
+    payload = [
+        (path, texts[sha])
+        for snap in snaps
+        for role in sorted(roles)
+        for path, sha in reach.role_payload(snap, role)
     ]
+    unresolved = tuple(sorted({path for path, text in payload if unresolved_paths(text)}))
+    body = [text for _path, text in payload]
     body += [texts[sha] for sha in include_shas]
     body += [json.dumps(play, sort_keys=True, default=str) for play in plays]
-    return HostApplies(host, frozenset(roles), prefixes, "\n".join(body))
+    return HostApplies(
+        host,
+        frozenset(roles),
+        prefixes,
+        "\n".join(body),
+        applied_older=applied_at[0],
+        applied_newer=applied_at[1],
+        unresolved=unresolved,
+        whole_role_reads=any(whole_role_read(text) for _path, text in payload),
+    )
 
 
 def host_applies(repo: Path, host: str, older: str, newer: str) -> HostApplies:
@@ -936,19 +1037,28 @@ def unapplied_reason(path: str, rules: Rules, applies: HostApplies) -> str | Non
     """Return why a host does not apply ``path``, or None when it may, or cannot be told not to.
 
     Only two shapes can be judged unapplied, each by a path the reading did not reach: anything
-    in a role the host does not apply, and a tooling file at the top of a role that no file the
-    host applies names. A path under a prefix the list keeps global, a malformed path, and every
-    other shape stay as the host-less class gives them.
+    below the top of a role the host does not apply, plus the one document file (README.md) at
+    its top, and a tooling file (pyproject.toml) at the top of any role that no file the host
+    applies names, when no task of an applied role could take a role directory whole. A path
+    under a prefix the list keeps global, a malformed path, every other file at the top of a
+    role, and every other shape stay as the host-less class gives them.
     """
     if not _well_formed(path) or path.startswith(tuple(p.text for p in rules.unprovable_prefixes)):
         return None
     parts = path.split("/")
     if not path.startswith(ROLES_PREFIX) or len(parts) < 4:
         return None
-    if len(parts) == 4 and parts[3] in TOOLING_FILES:
-        if reaching_in(path, _explicit_prefixes(applies)) or parts[3] in applies.text:
+    if len(parts) == 4:
+        if parts[3] in TOOLING_FILES:
+            if (
+                applies.whole_role_reads
+                or reaching_in(path, _explicit_prefixes(applies))
+                or parts[3] in applies.text
+            ):
+                return None
+            return f"{parts[3]} at the top of role {parts[2]} is not delivered to a host"
+        if parts[3] not in DOCUMENT_FILES:
             return None
-        return f"{parts[3]} at the top of role {parts[2]} is not delivered to a host"
     if reaching_in(path, applies.prefixes):
         return None
     return f"role {parts[2]} is not applied by it"
@@ -969,9 +1079,12 @@ def host_verdict(
 ) -> Verdict:
     """Return the class of ``paths`` for one host: only what the host applies counts.
 
-    A path the host does not apply is empty for it, with a finding that says why. The rest is
-    judged by ``verdict`` against ``outside`` as the host reads it (see ``build_outside``). The
-    class is never above the host-less class of the same paths.
+    A path the host does not apply is empty for it, with a finding that says why, except when an
+    applied role holds a path the reader cannot follow: then it is unprovable, as nothing says the
+    role does not read it. The rest is judged by ``verdict`` against ``outside`` as the host reads
+    it (see ``build_outside``). A listed role the host applies at one of the two commits and not
+    at the other makes the range unprovable for it. Otherwise the class is never above the
+    host-less class of the same paths.
     """
     kept: list[str] = []
     unapplied: list[Finding] = []
@@ -979,10 +1092,40 @@ def host_verdict(
         reason = unapplied_reason(path, rules, applies)
         if reason is None:
             kept.append(path)
+        elif applies.unresolved:
+            unapplied.append(
+                Finding(
+                    path,
+                    f"cannot tell that {applies.host} does not apply it: {reason}; "
+                    f"{applies.unresolved[0]} holds a path that cannot be followed",
+                    UNPROVABLE,
+                )
+            )
         else:
             unapplied.append(Finding(path, f"not applied by {applies.host}: {reason}", EMPTY))
     judged = verdict(kept, rules, older_roles, outside)
-    return Verdict(judged.cls, (*judged.findings, *unapplied))
+    changed = role_set_findings(rules, outside, applies)
+    findings = (*judged.findings, *unapplied, *changed)
+    classes = (judged.cls, *(f.cls for f in unapplied), *(f.cls for f in changed))
+    return Verdict(max(classes, key=lambda cls: SEVERITY[cls]), findings)
+
+
+def role_set_findings(rules: Rules, outside: Outside, applies: HostApplies) -> list[Finding]:
+    """Return a finding for each listed role the host applies at one commit and not at the other.
+
+    A lock-out, data or container-unexercisable role (listed, or found by its tasks) switched on
+    or off in the host's playbook, or pulled in or dropped, is not exercised by what the range
+    changes in files: its first or last application is the range's change.
+    """
+    listed = rules.lock_out_roles | rules.data_roles | rules.container_roles | set(outside.scanned)
+    path = f"{PLAYBOOKS_PREFIX}{applies.host}.yml"
+    found: list[Finding] = []
+    for role in sorted((applies.applied_older ^ applies.applied_newer) & listed):
+        change = "added to" if role in applies.applied_newer else "removed from"
+        found.append(
+            Finding(path, f"role {role} is {change} what {applies.host} applies", UNPROVABLE)
+        )
+    return found
 
 
 def _links_of_applied_roles(links: Iterable[Link], applies: HostApplies) -> tuple[Link, ...]:
@@ -1027,15 +1170,42 @@ def decide_hosts(
             try:
                 applies = host_applies(repo, host, older, newer)
             except HostUndecidableError as error:
-                finding = Finding(f"ansible/playbooks/{host}.yml", str(error), UNPROVABLE)
+                finding = Finding(f"{PLAYBOOKS_PREFIX}{host}.yml", str(error), UNPROVABLE)
                 found[host] = Verdict(UNPROVABLE, (finding,))
                 continue
-            outside = build_outside(
-                Path(now), rules, files, roles, (Path(before),), applied_roles=applies.roles
-            )
-            outside.links = _links_of_applied_roles(links, applies)
-            found[host] = host_verdict(paths, rules, roles, outside, applies)
+            try:
+                found[host] = _judge_host(
+                    paths, rules, roles, links, applies, files, (Path(now), Path(before))
+                )
+            except Exception as error:  # noqa: BLE001 - whatever stops the judging is no proof
+                finding = Finding(
+                    f"{PLAYBOOKS_PREFIX}{host}.yml",
+                    f"cannot judge {host}: {type(error).__name__}: {error}",
+                    UNPROVABLE,
+                )
+                found[host] = Verdict(UNPROVABLE, (finding,))
     return found
+
+
+def _judge_host(
+    paths: Sequence[str],
+    rules: Rules,
+    older_roles: frozenset[str],
+    links: Sequence[Link],
+    applies: HostApplies,
+    files: frozenset[str],
+    trees: tuple[Path, Path],
+) -> Verdict:
+    """Return one host's verdict, from the trees of the newer and the older commit.
+
+    A host with an applied role that holds a path the reader cannot follow is read as the
+    host-less form reads: every role's files, and every link, count for it.
+    """
+    now, before = trees
+    scoped = None if applies.unresolved else applies.roles
+    outside = build_outside(now, rules, files, older_roles, (before,), applied_roles=scoped)
+    outside.links = tuple(links) if applies.unresolved else _links_of_applied_roles(links, applies)
+    return host_verdict(paths, rules, older_roles, outside, applies)
 
 
 def decide_host(repo: Path, host: str, older_rev: str, newer_rev: str) -> Verdict:
@@ -1066,6 +1236,13 @@ def main(argv: Sequence[str] | None = None, repo: Path = REPO_ROOT) -> int:
     except (GitError, UnicodeDecodeError, tarfile.TarError, OSError) as error:
         git_error = Finding(f"{arguments[0]}..{arguments[1]}", f"git error: {error}", UNPROVABLE)
         result = Verdict(UNPROVABLE, (git_error,))
+    except Exception as error:  # noqa: BLE001 - a per-host answer is a class, never a traceback
+        if host is None:
+            raise
+        stopped = Finding(
+            f"{arguments[0]}..{arguments[1]}", f"{type(error).__name__}: {error}", UNPROVABLE
+        )
+        result = Verdict(UNPROVABLE, (stopped,))
     print(result.cls)
     for finding in result.findings:
         print(f"  {finding.cls}  {finding.path}  {finding.rule}")

@@ -205,6 +205,154 @@ def assert_unknown_host_is_unprovable(repo: Repository) -> None:
         raise AssertionError(message)
 
 
+PLAIN_TASKS = "ansible/roles/plain/tasks/main.yml"
+PLAIN_TASK_TEXT = "- ansible.builtin.debug:\n    msg: x\n"
+UNAPPLIED_TEMPLATE = "ansible/roles/ci_jump/templates/a.j2"
+UNFOLLOWABLE = {
+    "a base put through a filter": (
+        '- ansible.builtin.copy:\n    src: "{{ role_path | dirname }}/ci_jump/templates/a.j2"\n'
+    ),
+    "a base kept in a variable": (
+        '- ansible.builtin.set_fact:\n    other: "{{ role_path | dirname }}"\n'
+        '- ansible.builtin.copy:\n    src: "{{ other }}/ci_jump/templates/a.j2"\n'
+    ),
+    "a role name from a loop": (
+        '- ansible.builtin.copy:\n    src: "{{ role_path }}/../{{ item }}/templates/a.j2"\n'
+        "  loop: [ci_jump]\n"
+    ),
+    "a templated include": (
+        '- ansible.builtin.include_tasks: "{{ item }}/tasks/main.yml"\n  loop: [x]\n'
+    ),
+    "a templated include with the file on its own line": (
+        '- ansible.builtin.include_tasks:\n    file: "{{ item }}/tasks/main.yml"\n  loop: [x]\n'
+    ),
+}
+FOLLOWED = {
+    "a file under the role": (
+        "- ansible.builtin.debug:\n"
+        "    msg: \"{{ lookup('ansible.builtin.file', role_path ~ '/files/a') }}\"\n"
+    ),
+    "a braced base and a subdirectory": (
+        '- ansible.builtin.copy:\n    src: "{{ role_path }}/files/a"\n'
+    ),
+    "a variable that holds a path": '- ansible.builtin.copy:\n    src: "{{ some_source }}"\n',
+    "a lookup of a variable": (
+        "- ansible.builtin.debug:\n    msg: \"{{ lookup('file', where) }}\"\n"
+    ),
+    "a relative path that names its role": (
+        '- ansible.builtin.copy:\n    src: "{{ role_path }}/../ci_jump/templates/a.j2"\n'
+    ),
+}
+WHOLE_DIRECTORY = {
+    "its own path": '- ansible.builtin.copy:\n    src: "{{ role_path }}"\n',
+    "its own path through a filter": (
+        '- ansible.builtin.copy:\n    src: "{{ role_path | realpath }}"\n'
+    ),
+    "a directory sync": "- ansible.posix.synchronize:\n    src: files/\n",
+    "a pip install": "- ansible.builtin.pip:\n    name: .\n",
+    "a copy of the parent": "- ansible.builtin.copy:\n    src: ../\n",
+}
+
+
+def assert_a_listed_role_switched_in_the_playbook_blocks(repo: Repository) -> None:
+    """Assert a listed role added to or removed from what a host applies is unprovable for it.
+
+    Raises:
+        AssertionError: the host is not unprovable for one of these ways.
+    """
+    wrapper_meta = "ansible/roles/plain/meta/main.yml"
+    cases = (
+        (
+            "added to the playbook",
+            "delta",
+            {"ansible/playbooks/delta.yml": playbook("delta", ("plain", "ci_jump"))},
+        ),
+        (
+            "removed from the playbook",
+            "alpha",
+            {"ansible/playbooks/alpha.yml": playbook("alpha", ("plain",))},
+        ),
+        (
+            "a data role added to the playbook",
+            "delta",
+            {
+                "ansible/playbooks/delta.yml": playbook(
+                    "delta", ("plain", "ci_jump", "control_plane")
+                )
+            },
+        ),
+        (
+            "a container-unexercisable role added to the playbook",
+            "delta",
+            {
+                "ansible/playbooks/delta.yml": playbook(
+                    "delta", ("plain", "ci_jump", "control_plane", "edge_firewall")
+                ),
+                "ansible/roles/edge_firewall/tasks/main.yml": PLAIN_TASK_TEXT,
+            },
+        ),
+        (
+            "pulled in by a dependency",
+            "delta",
+            {wrapper_meta: "dependencies:\n  - role: edge_stack\n"},
+        ),
+    )
+    for what, host, files in cases:
+        base = head(repo)
+        newer = repo.commit(dict(files))
+        found = decide_hosts(repo.root, [host], base, newer)[host]
+        if found.cls != UNPROVABLE:
+            message = f"a listed role {what}: {host} is {found.cls}"
+            raise AssertionError(message)
+
+
+def assert_an_unfollowable_path_blocks_a_change_in_an_unapplied_role(repo: Repository) -> None:
+    """Assert each form of a path the reader cannot follow makes an unapplied role's change block.
+
+    Raises:
+        AssertionError: the host reads empty for the change, or the host-less form does.
+    """
+    repo.commit({UNAPPLIED_TEMPLATE: "a\n"})
+    for form, text in UNFOLLOWABLE.items():
+        repo.commit({PLAIN_TASKS: text})
+        base = head(repo)
+        newer = repo.commit({UNAPPLIED_TEMPLATE: f"changed {base}\n"})
+        found = decide_hosts(repo.root, ["delta"], base, newer)["delta"]
+        if found.cls != UNPROVABLE:
+            message = f"{form}: delta is {found.cls} for a change to an unapplied role"
+            raise AssertionError(message)
+        repo.commit({PLAIN_TASKS: "- ansible.builtin.debug:\n    msg: x\n"})
+
+
+def assert_other_top_files_keep_the_host_less_class(repo: Repository) -> None:
+    """Assert a file at the top of an unapplied role, other than README.md, is not empty.
+
+    Raises:
+        AssertionError: the file reads empty for a host that does not apply the role.
+    """
+    base = head(repo)
+    newer = repo.commit({"ansible/roles/ci_jump/Makefile": "x\n"})
+    found = decide_hosts(repo.root, ["delta"], base, newer)["delta"]
+    if found.cls != UNPROVABLE:
+        message = f"a Makefile at the top of an unapplied role: delta is {found.cls}"
+        raise AssertionError(message)
+
+
+def assert_a_whole_directory_read_keeps_a_pyproject_unprovable(repo: Repository) -> None:
+    """Assert a task that could take a role directory whole stops a pyproject.toml reading empty.
+
+    Raises:
+        AssertionError: a pyproject.toml at the top of an unapplied role reads empty anyway.
+    """
+    for number, (form, text) in enumerate(WHOLE_DIRECTORY.items()):
+        base = repo.commit({PLAIN_TASKS: text})
+        newer = repo.commit({UNAPPLIED_TOOLING: f"[tool.w{number}]\n"})
+        found = decide_hosts(repo.root, ["delta"], base, newer)["delta"]
+        if found.cls != UNPROVABLE:
+            message = f"{form}: a pyproject.toml reads {found.cls} for delta"
+            raise AssertionError(message)
+
+
 class PerHost(Fixture):
     def test_a_role_the_host_does_not_apply_does_not_block_it_but_blocks_a_host_that_does(
         self,
@@ -414,6 +562,197 @@ class FailClosed(Fixture):
             decide_hosts(self.repo.root, ["alpha"], "0" * 40, self.base)
 
 
+class RoleSetChange(Fixture):
+    """A listed role switched on or off in what a host applies is unprovable for that host."""
+
+    def test_a_listed_role_added_removed_or_pulled_in_blocks_the_host(self) -> None:
+        assert_a_listed_role_switched_in_the_playbook_blocks(self.repo)
+
+    def test_the_finding_names_the_playbook_the_role_and_the_direction(self) -> None:
+        playbooks = {"ansible/playbooks/delta.yml": playbook("delta", ("plain", "ci_jump"))}
+        newer = self.change(playbooks)
+        found = decide_host(self.repo.root, "delta", self.base, newer)
+        self.assertEqual(
+            ("ansible/playbooks/delta.yml", "role ci_jump is added to what delta applies"),
+            (found.findings[-1].path, found.findings[-1].rule),
+        )
+        self.assertEqual(PROOF, decide(self.repo.root, self.base, newer).cls)
+
+    def test_a_role_removed_is_named_as_removed(self) -> None:
+        newer = self.change({"ansible/playbooks/alpha.yml": playbook("alpha", ("plain",))})
+        found = decide_host(self.repo.root, "alpha", self.base, newer)
+        self.assertIn(
+            "role host_baseline is removed from what alpha applies", found.findings[-1].rule
+        )
+
+    def test_the_other_hosts_are_not_blocked_by_it(self) -> None:
+        newer = self.change(
+            {"ansible/playbooks/delta.yml": playbook("delta", ("plain", "ci_jump"))}
+        )
+        found = self.classes(newer, ("alpha", "delta"))
+        self.assertEqual(PROOF, found["alpha"])
+        self.assertEqual(UNPROVABLE, found["delta"])
+
+    def test_a_role_the_list_does_not_name_added_to_a_host_is_not_blocked(self) -> None:
+        files = {
+            "ansible/playbooks/delta.yml": playbook("delta", ("plain", "ordinary")),
+            "ansible/roles/ordinary/templates/a.j2": "a\n",
+        }
+        self.assertEqual(PROOF, self.classes(self.change(files), ("delta",))["delta"])
+
+    def test_a_role_the_scan_finds_unexercisable_counts_though_the_list_does_not_name_it(
+        self,
+    ) -> None:
+        base = self.change(
+            {"ansible/roles/tuner/tasks/main.yml": "- ansible.posix.sysctl:\n    name: x\n"}
+        )
+        newer = self.change({"ansible/playbooks/delta.yml": playbook("delta", ("plain", "tuner"))})
+        self.assertNotIn("tuner", RULES.lock_out_roles | RULES.data_roles | RULES.container_roles)
+        self.assertEqual(
+            UNPROVABLE, decide_hosts(self.repo.root, ["delta"], base, newer)["delta"].cls
+        )
+
+    def test_a_role_applied_at_both_commits_is_not_a_change(self) -> None:
+        newer = self.change(
+            {"ansible/playbooks/alpha.yml": playbook("alpha", ("host_baseline", "plain"))}
+        )
+        self.assertEqual(PROOF, self.classes(newer, ("alpha",))["alpha"])
+
+
+class UnfollowablePaths(Fixture):
+    """A path the reader cannot follow makes a host read as the host-less form does."""
+
+    def test_each_form_blocks_a_change_in_a_role_the_host_does_not_apply(self) -> None:
+        assert_an_unfollowable_path_blocks_a_change_in_an_unapplied_role(self.repo)
+
+    def test_the_host_less_class_of_that_change_is_unprovable(self) -> None:
+        base = self.change({UNAPPLIED_TEMPLATE: "a\n"})
+        newer = self.change({UNAPPLIED_TEMPLATE: "b\n"})
+        self.assertEqual(UNPROVABLE, decide(self.repo.root, base, newer).cls)
+
+    def test_a_path_that_can_be_followed_leaves_the_role_unapplied(self) -> None:
+        self.change({UNAPPLIED_TEMPLATE: "a\n"})
+        for form, text in FOLLOWED.items():
+            with self.subTest(form=form):
+                base = self.change({PLAIN_TASKS: text})
+                newer = self.change({UNAPPLIED_TEMPLATE: f"changed {base}\n"})
+                found = decide_hosts(self.repo.root, ["delta"], base, newer)["delta"]
+                # The relative form is followed, so the role is reached and blocks.
+                expected = UNPROVABLE if "../ci_jump" in text else EMPTY
+                self.assertEqual(expected, found.cls)
+
+    def test_the_finding_names_the_file_that_cannot_be_followed(self) -> None:
+        self.change({UNAPPLIED_TEMPLATE: "a\n"})
+        base = self.change({PLAIN_TASKS: UNFOLLOWABLE["a base put through a filter"]})
+        newer = self.change({UNAPPLIED_TEMPLATE: "b\n"})
+        found = decide_host(self.repo.root, "delta", base, newer)
+        self.assertIn(
+            f"{PLAIN_TASKS} holds a path that cannot be followed", found.findings[-1].rule
+        )
+
+    def test_a_host_with_one_reads_every_role_for_what_the_range_changes_outside_ansible(
+        self,
+    ) -> None:
+        # Only ci_jump, which delta does not apply, names this file; with a path the reader
+        # cannot follow, delta may reach it, as the host-less form says.
+        newer = self.change({READ: "changed\n"})
+        self.assertEqual(EMPTY, self.classes(newer, ("delta",))["delta"])
+        base = self.change({PLAIN_TASKS: UNFOLLOWABLE["a base put through a filter"]})
+        newer = self.change({READ: "changed again\n"})
+        self.assertEqual(
+            UNPROVABLE, decide_hosts(self.repo.root, ["delta"], base, newer)["delta"].cls
+        )
+        self.assertEqual(UNPROVABLE, decide(self.repo.root, base, newer).cls)
+
+    def test_an_unfollowable_path_in_a_role_no_host_applies_is_not_read(self) -> None:
+        self.change({UNAPPLIED_TEMPLATE: "a\n"})
+        base = self.change(
+            {"ansible/roles/ci_jump/tasks/main.yml": UNFOLLOWABLE["a templated include"]}
+        )
+        newer = self.change({"ansible/roles/host_baseline/templates/a.j2": "b\n"})
+        self.assertEqual(EMPTY, decide_hosts(self.repo.root, ["delta"], base, newer)["delta"].cls)
+
+
+class TopOfRole(Fixture):
+    """Only README.md and pyproject.toml at the top of a role may read as not delivered."""
+
+    def test_any_other_file_at_the_top_of_an_unapplied_role_keeps_the_host_less_class(self) -> None:
+        newer = self.change({"ansible/roles/ci_jump/Makefile": "x\n"})
+        host_less = decide(self.repo.root, self.base, newer).cls
+        self.assertEqual(UNPROVABLE, host_less)
+        self.assertEqual(UNPROVABLE, self.classes(newer)["delta"])
+
+    def test_a_readme_at_the_top_of_an_unapplied_role_is_empty(self) -> None:
+        newer = self.change({"ansible/roles/ci_jump/README.md": "x\n"})
+        self.assertEqual(EMPTY, self.classes(newer)["delta"])
+
+    def test_a_task_that_could_take_a_role_directory_whole_keeps_a_pyproject_unprovable(
+        self,
+    ) -> None:
+        for number, (form, text) in enumerate(WHOLE_DIRECTORY.items()):
+            with self.subTest(form=form):
+                base = self.change({PLAIN_TASKS: text})
+                newer = self.change({UNAPPLIED_TOOLING: f"[tool.n{number}]\n"})
+                found = decide_hosts(self.repo.root, ["delta"], base, newer)["delta"]
+                self.assertEqual(UNPROVABLE, found.cls)
+
+    def test_a_task_that_reads_only_inside_its_own_subdirectories_does_not(self) -> None:
+        for number, (form, text) in enumerate(FOLLOWED.items()):
+            if "../" in text:
+                continue
+            with self.subTest(form=form):
+                base = self.change({PLAIN_TASKS: text})
+                newer = self.change({UNAPPLIED_TOOLING: f"[tool.n{number}]\n"})
+                found = decide_hosts(self.repo.root, ["delta"], base, newer)["delta"]
+                self.assertEqual(EMPTY, found.cls)
+
+
+class Boundary(Fixture):
+    """Whatever fails after the host is read is unprovable, never a crash and never proof."""
+
+    def _every_host(self, patched: str) -> dict[str, str]:
+        newer = self.change({"ansible/roles/plain/templates/a.j2": "b\n"})
+        with mock.patch.object(risk_class, patched, side_effect=RuntimeError("boom")):
+            found = decide_hosts(self.repo.root, ["alpha", "delta"], self.base, newer)
+        for verdict in found.values():
+            self.assertIn("boom", verdict.findings[0].rule)
+        return {host: verdict.cls for host, verdict in found.items()}
+
+    def test_a_failure_in_each_step_after_the_host_is_read_is_unprovable_with_its_reason(
+        self,
+    ) -> None:
+        for name in (
+            "build_outside",
+            "_links_of_applied_roles",
+            "host_verdict",
+            "role_set_findings",
+        ):
+            with self.subTest(step=name):
+                self.assertEqual({UNPROVABLE}, set(self._every_host(name).values()))
+
+    def test_the_program_prints_a_class_when_the_host_form_fails_for_any_reason(self) -> None:
+        newer = self.change({"ansible/roles/plain/templates/a.j2": "b\n"})
+        out = io.StringIO()
+        with (
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+            mock.patch.object(risk_class, "_changed", side_effect=ValueError("boom")),
+        ):
+            code = main(["--host", "alpha", self.base, newer], repo=self.repo.root)
+        self.assertEqual(0, code)
+        self.assertEqual([UNPROVABLE], out.getvalue().splitlines()[:1])
+        self.assertIn("ValueError: boom", out.getvalue())
+
+    def test_the_host_less_form_still_raises_what_it_always_raised(self) -> None:
+        newer = self.change({"ansible/roles/plain/templates/a.j2": "b\n"})
+        with (
+            mock.patch.object(risk_class, "_changed", side_effect=ValueError("boom")),
+            self.assertRaises(ValueError),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            main([self.base, newer], repo=self.repo.root)
+
+
 class Program(Fixture):
     def _run(self, *arguments: str) -> list[str]:
         out = io.StringIO()
@@ -457,6 +796,10 @@ class SabotagePerHost(unittest.TestCase):
             ("reached", assert_reached_role_still_blocks),
             ("global", assert_global_paths_block_every_host),
             ("unknown", assert_unknown_host_is_unprovable),
+            ("role set", assert_a_listed_role_switched_in_the_playbook_blocks),
+            ("unfollowable", assert_an_unfollowable_path_blocks_a_change_in_an_unapplied_role),
+            ("top files", assert_other_top_files_keep_the_host_less_class),
+            ("whole directory", assert_a_whole_directory_read_keeps_a_pyproject_unprovable),
         )
 
     def test_the_real_code_passes_every_assertion(self) -> None:
@@ -490,6 +833,30 @@ class SabotagePerHost(unittest.TestCase):
                 assert_global_paths_block_every_host(self.repo)
         self.assertIn("pull_trigger", str(caught.exception))
         self.assertIn("pull_trigger.py", " ".join(GLOBAL_PATHS))
+
+    def test_ignoring_a_changed_role_set_turns_the_role_set_assertion_red(self) -> None:
+        with mock.patch.object(risk_class, "role_set_findings", return_value=[]):
+            with self.assertRaises(AssertionError) as caught:
+                assert_a_listed_role_switched_in_the_playbook_blocks(self.repo)
+        self.assertIn("added to the playbook", str(caught.exception))
+
+    def test_not_seeing_an_unfollowable_path_turns_its_assertion_red(self) -> None:
+        with mock.patch.object(risk_class, "unresolved_paths", return_value=False):
+            with self.assertRaises(AssertionError) as caught:
+                assert_an_unfollowable_path_blocks_a_change_in_an_unapplied_role(self.repo)
+        self.assertIn("a base put through a filter", str(caught.exception))
+
+    def test_every_top_file_read_as_not_delivered_turns_the_top_files_assertion_red(self) -> None:
+        with mock.patch.object(risk_class, "DOCUMENT_FILES", frozenset({"README.md", "Makefile"})):
+            with self.assertRaises(AssertionError) as caught:
+                assert_other_top_files_keep_the_host_less_class(self.repo)
+        self.assertIn("Makefile", str(caught.exception))
+
+    def test_never_seeing_a_whole_directory_read_turns_its_assertion_red(self) -> None:
+        with mock.patch.object(risk_class, "whole_role_read", return_value=False):
+            with self.assertRaises(AssertionError) as caught:
+                assert_a_whole_directory_read_keeps_a_pyproject_unprovable(self.repo)
+        self.assertIn("its own path", str(caught.exception))
 
     def test_a_reader_that_reads_nothing_on_failure_turns_the_unknown_host_assertion_red(
         self,
