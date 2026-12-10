@@ -6,7 +6,7 @@
 host: db1
 skip_roles:
   egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
-  db1_stack: it holds the database host's stack, which carries data (a data role the risk list does not yet class); the plan keeps it skipped
+  db1_stack: it holds the database host's stack, which carries data (a data role on the risk list); the plan keeps it skipped
   db1_grants: it holds the host's accounts and grants (a data role) and works only through a running database, which this container never starts
 # A test address inside the estate's private range that no host of the address plan holds. No
 # role of this playbook reads the container's own address: the node exporter binds the first
