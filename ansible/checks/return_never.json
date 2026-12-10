@@ -1,0 +1,294 @@
+{
+  "schema": "return_never",
+  "version": 1,
+  "roles": {
+    "ansible_runtime": {
+      "class": "never",
+      "kind": "mechanism",
+      "why": "the pinned ansible-core the host's trigger runs; if it is broken no delivery or return reaches the host"
+    },
+    "backup_restore": {
+      "class": "never",
+      "kind": "store",
+      "why": "installs the nightly state copy and the weekly restore drill; a wrong version could lose or overwrite backups"
+    },
+    "backup_worker": {
+      "class": "never",
+      "kind": "store",
+      "why": "the per-tenant backup worker and the files it reads; a wrong version could lose tenant backups"
+    },
+    "binlog_pull": {
+      "class": "never",
+      "kind": "store",
+      "why": "pulls, seals and puts the tenant database host's binary logs to backup; a backup writer"
+    },
+    "breakglass_grant_host": {
+      "class": "never",
+      "kind": "key",
+      "why": "the break-glass grant tool and the unit that closes expired grants; the break-glass route"
+    },
+    "breakglass_mint_host": {
+      "class": "never",
+      "kind": "key",
+      "why": "mints the break-glass grant token and checks its signing key is in place; the break-glass route"
+    },
+    "ci_jump": {
+      "class": "never",
+      "kind": "key",
+      "why": "the jump account CI logs in through and its keys; a return that dropped a key line cuts CI out"
+    },
+    "ci_login": {
+      "class": "never",
+      "kind": "key",
+      "why": "the ansible-ci account CI logs in as, its sudoers file and forced-command keys"
+    },
+    "ci_step_login": {
+      "class": "never",
+      "kind": "key",
+      "why": "the control-plane-step account the gated step workflow logs in as"
+    },
+    "control_plane": {
+      "class": "never",
+      "kind": "store",
+      "why": "the control-plane stack with its PostgreSQL database"
+    },
+    "control_plane_backup": {
+      "class": "never",
+      "kind": "store",
+      "why": "the nightly backup of the portal and sign-in databases; a backup writer"
+    },
+    "control_plane_db": {
+      "class": "never",
+      "kind": "store",
+      "why": "applies database migrations, runs the identity reconciler and creates the portal database and logins"
+    },
+    "db1_backup_timers": {
+      "class": "never",
+      "kind": "store",
+      "why": "the units that dump, prune and ship binary logs of db1; the prune unit deletes backups"
+    },
+    "db1_grants": {
+      "class": "never",
+      "kind": "store",
+      "why": "makes the database host's accounts and grants match a declaration"
+    },
+    "db1_stack": {
+      "class": "never",
+      "kind": "store",
+      "why": "the database host's MySQL stack and its data volume"
+    },
+    "db_t1": {
+      "class": "never",
+      "kind": "store",
+      "why": "the tenant database host's Percona stack and its data volume"
+    },
+    "db_t1_tenant_entry": {
+      "class": "never",
+      "kind": "store",
+      "why": "the account that creates one tenant's database and account; writes into the tenant databases"
+    },
+    "demo1_build": {
+      "class": "never",
+      "kind": "key",
+      "why": "an sshd drop-in for the broker tunnel; a bad one left by a return would cut ssh"
+    },
+    "demo1_egress_spool": {
+      "class": "never",
+      "kind": "store",
+      "why": "the one mail spool that holds the mail the demo sites try to send, and its firewall rules"
+    },
+    "deploy_slot_keys": {
+      "class": "never",
+      "kind": "key",
+      "why": "rewrites the deploy account's keys to a declared list; an older release could remove keys CI deploy jobs use"
+    },
+    "deploy_tooling": {
+      "class": "never",
+      "kind": "mechanism",
+      "why": "the one program the CI deploy account may run as root, its sudoers check and the Docker firewall policy"
+    },
+    "edge_firewall": {
+      "class": "never",
+      "kind": "kernel",
+      "why": "edge1's input firewall and masquerade, two nftables tables loaded at boot; a container cannot exercise it"
+    },
+    "edge_stack": {
+      "class": "never",
+      "kind": "edge",
+      "why": "Caddy, CrowdSec and the edge Compose unit; the proxy every site is reached through"
+    },
+    "egress_nat": {
+      "class": "never",
+      "kind": "kernel",
+      "why": "the private-host egress reconciler and the NAT gateway reconciler; routing and forwarding"
+    },
+    "export_bundler": {
+      "class": "never",
+      "kind": "key",
+      "why": "an sshd drop-in for the export entry; its archive directory is also a store"
+    },
+    "host_baseline": {
+      "class": "never",
+      "kind": "key",
+      "why": "the key-only sshd, fail2ban, unattended upgrades, Docker and the image prune the hosts rest on"
+    },
+    "host_look": {
+      "class": "never",
+      "kind": "key",
+      "why": "the ansible-look account a workflow logs in as, with one forced-command key"
+    },
+    "host_tls_identity": {
+      "class": "never",
+      "kind": "key",
+      "why": "a private key and self-signed certificate made on the host and nowhere else"
+    },
+    "mail_collector": {
+      "class": "never",
+      "kind": "store",
+      "why": "the collector's persistent state and pins; it acknowledges drained mail back to each host's spool"
+    },
+    "media_backup": {
+      "class": "never",
+      "kind": "store",
+      "why": "the weekly tenant media backup into the backup bucket; a backup writer"
+    },
+    "monitoring_stack": {
+      "class": "never",
+      "kind": "store",
+      "why": "four named volumes holding metrics, alert state, the pager's user database and Grafana"
+    },
+    "mx1_stack": {
+      "class": "never",
+      "kind": "store",
+      "why": "the mail store volume (stalwart-data) and the mail stack"
+    },
+    "nextcloud_stack": {
+      "class": "never",
+      "kind": "store",
+      "why": "the Nextcloud stack with its file store and database volume"
+    },
+    "provisioning_controller_host": {
+      "class": "never",
+      "kind": "key",
+      "why": "an SSH key made on the host that never leaves it, and the controller that uses it",
+      "never": [
+        {
+          "glob": "library/provisioning_controller_host_ssh_key.py",
+          "kind": "key",
+          "why": "makes the controller's SSH key on the host"
+        },
+        {
+          "glob": "tasks/main.yml",
+          "kind": "key",
+          "why": "calls the key module and writes the public half; kept never until the key tasks have a file of their own"
+        }
+      ]
+    },
+    "pull_trigger": {
+      "class": "never",
+      "kind": "mechanism",
+      "why": "the trigger program and its units; the program that applies and returns releases on a host"
+    },
+    "ring_controller_host": {
+      "class": "never",
+      "kind": "key",
+      "why": "the controller's record-signing key, generated on the host",
+      "never": [
+        {
+          "glob": "library/ring_controller_host_record_key.py",
+          "kind": "key",
+          "why": "makes the controller's record-signing key on the host"
+        },
+        {
+          "glob": "tasks/main.yml",
+          "kind": "key",
+          "why": "calls the key module and writes the public half; kept never until the key tasks have a file of their own"
+        }
+      ]
+    },
+    "safety_channel_key": {
+      "class": "never",
+      "kind": "key",
+      "why": "the request-signing key made on the host once; the other end of the channel must be told a new one"
+    },
+    "spool_path_account": {
+      "class": "never",
+      "kind": "key",
+      "why": "an sshd drop-in 42-branchleft-spool-path.conf and the account it matches"
+    },
+    "status_page": {
+      "class": "never",
+      "kind": "kernel",
+      "why": "uses a module or command a container cannot exercise (found by the task scan)"
+    },
+    "storage_gateway": {
+      "class": "never",
+      "kind": "store",
+      "why": "the upload spool, and the storage key, master secret and TLS key held on this host and nowhere else"
+    },
+    "sweego_receiver": {
+      "class": "never",
+      "kind": "kernel",
+      "why": "limits the receiver's drain port with one host firewall rule; a container cannot exercise it"
+    },
+    "tenant_compose": {
+      "class": "never",
+      "kind": "kernel",
+      "why": "uses a module or command a container cannot exercise (found by the task scan)"
+    },
+    "tenant_onboarding": {
+      "class": "never",
+      "kind": "store",
+      "why": "makes one tenant's three Docker volumes and claims its UID; a volume of tenant content"
+    },
+    "tenant_scrape_tunnel": {
+      "class": "never",
+      "kind": "key",
+      "why": "an sshd drop-in on the tenant edge host (Match User); a bad version could stop ssh"
+    },
+    "tunnel_account": {
+      "class": "never",
+      "kind": "key",
+      "why": "the reverse tunnel's account and its generated key on db1 and the replica host"
+    }
+  },
+  "paths": [
+    {
+      "prefix": "ansible/trust/",
+      "class": "never",
+      "kind": "key",
+      "why": "signers and trust"
+    },
+    {
+      "prefix": "ansible/playbooks/includes/require_signers.yml",
+      "class": "never",
+      "kind": "key",
+      "why": "the signer include"
+    },
+    {
+      "prefix": "ansible/roles/pull_trigger/files/pull_trigger.py",
+      "class": "never",
+      "kind": "mechanism",
+      "why": "the trigger program"
+    },
+    {
+      "prefix": "ansible/checks/risk_class",
+      "class": "never",
+      "kind": "mechanism",
+      "why": "the list and its check"
+    },
+    {
+      "prefix": "ansible/checks/return_never",
+      "class": "never",
+      "kind": "mechanism",
+      "why": "the never-list and its rules"
+    },
+    {
+      "prefix": ".github/",
+      "class": "never",
+      "kind": "mechanism",
+      "why": "the delivery and release workflows"
+    }
+  ],
+  "trailer": "Return: never"
+}

@@ -1,0 +1,196 @@
+"""The never-list changes no decision: a recorded sample, judged again, must read the same.
+
+``return_never_sample.json`` holds what the rules gave before the never-list replaced the three
+role lists: the class of every payload kind of every role, and, for each of the last 250
+adjacent first-parent commit pairs of main at that time, the changed paths that reach a host,
+the host-less class and the class for each of the eight delivered hosts (each host applying the
+roles it applied then). The test judges the same inputs with the rules now in the checkout and
+requires every class to be the one recorded. A relaxed entry, a dropped prefix or a new refusal
+turns it red naming the path. Changing the sample is the owner's approval of the change: it lives
+under ansible/checks/. See risk_class.md, "The never-list".
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+from typing import cast
+
+from risk_class import (
+    NO_OUTSIDE,
+    REPO_ROOT,
+    HostApplies,
+    Rules,
+    host_verdict,
+    load_rules,
+    verdict,
+)
+from test_risk_class import LIST_TEXT, NEVER_TEXT
+
+SAMPLE_PATH = Path(__file__).resolve().parent / "return_never_sample.json"
+SAMPLE: dict[str, object] = json.loads(SAMPLE_PATH.read_text(encoding="utf-8"))
+ROLES = frozenset(str(role) for role in SAMPLE["roles"])  # type: ignore[attr-defined]
+APPLIED: dict[str, list[str]] = SAMPLE["applied"]  # type: ignore[assignment]
+PROBES: list[dict[str, str]] = SAMPLE["probes"]  # type: ignore[assignment]
+PAIRS: list[dict[str, object]] = SAMPLE["pairs"]  # type: ignore[assignment]
+
+
+def _applies(host: str) -> HostApplies:
+    """Return a host that applies the roles it applied when the sample was recorded."""
+    roles = frozenset(APPLIED[host])
+    return HostApplies(
+        host,
+        roles,
+        {f"ansible/roles/{role}": "its directory" for role in sorted(roles)},
+        "",
+        applied_older=roles,
+        applied_newer=roles,
+        unresolved=(),
+        whole_role_reads=False,
+    )
+
+
+def differences(rules: Rules) -> list[str]:
+    """Return one line per recorded class that ``rules`` reads differently.
+
+    Each line names the path or the range, the host (or the host-less form), the class recorded
+    and the class now.
+    """
+    found: list[str] = []
+    for probe in PROBES:
+        now = verdict([probe["path"]], rules, ROLES).cls
+        if now != probe["cls"]:
+            found.append(f"{probe['path']}: recorded {probe['cls']}, now {now}")
+    for pair in PAIRS:
+        paths = [str(path) for path in pair["paths"]]  # type: ignore[attr-defined]
+        judged = verdict(paths, rules, ROLES)
+        deciding = ", ".join(f.path for f in judged.findings if f.cls == judged.cls)[:300]
+        name = f"{pair['older']}..{pair['newer']} ({deciding})"
+        now = judged.cls
+        if now != pair["hostless"]:
+            found.append(f"{name} host-less: recorded {pair['hostless']}, now {now}")
+        hosts: dict[str, str] = pair["hosts"]  # type: ignore[assignment]
+        for host, recorded in hosts.items():
+            judged_host = host_verdict(paths, rules, ROLES, NO_OUTSIDE, _applies(host))
+            if judged_host.cls != recorded:
+                found.append(f"{name} {host}: recorded {recorded}, now {judged_host.cls}")
+    return found
+
+
+def assert_no_decision_changed(rules: Rules) -> None:
+    """Assert that ``rules`` judges the whole recorded sample as it was recorded.
+
+    Raises:
+        AssertionError: a class differs; the message names the first differences.
+    """
+    changed = differences(rules)
+    if changed:
+        message = f"{len(changed)} decisions changed, for example: " + "; ".join(changed[:8])
+        raise AssertionError(message)
+
+
+def _rules_with(never: dict[str, object]) -> Rules:
+    return load_rules(LIST_TEXT, json.dumps(never))
+
+
+def _never() -> dict[str, object]:
+    document: dict[str, object] = json.loads(NEVER_TEXT)
+    return document
+
+
+class Sample(unittest.TestCase):
+    def test_the_sample_covers_the_eight_hosts_and_two_hundred_and_fifty_ranges(self) -> None:
+        self.assertEqual(
+            ["app1", "appt1", "db1", "dbt1", "demo1", "edge1", "edget", "ops1"], sorted(APPLIED)
+        )
+        self.assertEqual(250, len(PAIRS))
+        for pair in PAIRS:
+            self.assertEqual(sorted(APPLIED), sorted(cast("dict[str, str]", pair["hosts"])))
+
+    def test_the_sample_holds_every_class_so_a_change_in_any_one_shows(self) -> None:
+        self.assertEqual(
+            {"empty", "proof", "unprovable"}, {str(pair["hostless"]) for pair in PAIRS}
+        )
+        self.assertEqual({"empty", "proof", "unprovable"}, {probe["cls"] for probe in PROBES})
+
+    def test_every_role_of_the_never_list_that_existed_is_probed(self) -> None:
+        rules = load_rules(LIST_TEXT, NEVER_TEXT)
+        probed = {probe["path"].split("/")[2] for probe in PROBES}
+        self.assertEqual(set(), {role for role in rules.never_roles if role in ROLES} - probed)
+
+    def test_the_sample_names_a_commit_of_this_repository(self) -> None:
+        self.assertEqual(40, len(str(SAMPLE["base"])))
+        self.assertTrue((REPO_ROOT / "ansible" / "checks" / "return_never.json").is_file())
+
+
+class Equality(unittest.TestCase):
+    def test_the_never_list_reads_every_recorded_decision_as_it_was_recorded(self) -> None:
+        assert_no_decision_changed(load_rules(LIST_TEXT, NEVER_TEXT))
+
+
+class SabotageEquality(unittest.TestCase):
+    """A relaxed entry, a dropped prefix and a new refusal each turn the check red."""
+
+    def assert_red(self, never: dict[str, object], name: str) -> None:
+        with self.assertRaises(AssertionError) as caught:
+            assert_no_decision_changed(_rules_with(never))
+        self.assertIn(name, str(caught.exception))
+
+    def test_a_role_dropped_from_the_never_list_turns_it_red_naming_the_role(self) -> None:
+        for role in ("ci_jump", "db1_stack", "host_look", "edge_stack", "monitoring_stack"):
+            never = _never()
+            roles = cast("dict[str, object]", never["roles"])
+            del roles[role]
+            with self.subTest(role=role):
+                self.assert_red(never, role)
+
+    def test_a_never_role_relaxed_to_guarded_with_everything_provable_turns_it_red(self) -> None:
+        for role in ("pull_trigger", "host_baseline", "mx1_stack"):
+            never = _never()
+            roles = cast("dict[str, object]", never["roles"])
+            roles[role] = {
+                "class": "guarded",
+                "kind": "store",
+                "why": "a relaxed test entry",
+                "provable": [{"glob": "**", "kind": "store", "why": "a relaxed test glob"}],
+            }
+            with self.subTest(role=role):
+                self.assert_red(never, role)
+
+    def test_a_never_role_relaxed_to_ordinary_turns_it_red(self) -> None:
+        never = _never()
+        roles = cast("dict[str, object]", never["roles"])
+        roles["ci_jump"] = {
+            "class": "ordinary",
+            "kind": "key",
+            "why": "a relaxed test entry",
+            "never": [{"glob": "files/nothing", "kind": "key", "why": "a test glob"}],
+        }
+        self.assert_red(never, "ci_jump")
+
+    def test_a_prefix_dropped_turns_it_red_naming_a_path_under_it(self) -> None:
+        # ansible/trust/ and the pull_trigger file are also refused as "of no known kind" and as a
+        # never role, so dropping their prefix changes no decision and cannot turn this red.
+        for prefix, path in (
+            (".github/", ".github/workflows"),
+            ("ansible/playbooks/includes/require_signers.yml", "require_signers.yml"),
+        ):
+            never = _never()
+            paths = cast("list[dict[str, str]]", never["paths"])
+            never["paths"] = [entry for entry in paths if entry["prefix"] != prefix]
+            with self.subTest(prefix=prefix):
+                self.assert_red(never, path)
+
+    def test_a_new_refusal_turns_it_red_too(self) -> None:
+        never = _never()
+        roles = cast("dict[str, object]", never["roles"])
+        roles["website_app1"] = {"class": "never", "kind": "store", "why": "a new test refusal"}
+        self.assert_red(never, "website_app1")
+
+    def test_the_real_never_list_is_green_for_the_same_assertion(self) -> None:
+        assert_no_decision_changed(_rules_with(_never()))
+
+
+if __name__ == "__main__":
+    unittest.main()
