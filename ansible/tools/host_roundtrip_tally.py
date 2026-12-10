@@ -28,7 +28,7 @@ WORDS: Final = {
     summary.STAND_CLEAN: "returned clean, with no difference from the control",
     summary.STAND_LEFTOVER: "found a leftover",
     summary.STAND_NOTHING_CHANGED: "had a pair that changed nothing on the host, so proved nothing",
-    summary.STAND_NOT_PROVEN: "were not proven",
+    summary.STAND_NOT_PROVEN: "ended not proven",
     summary.STAND_NO_RESULT: "left no result",
     summary.STAND_NOT_UNDERSTOOD: "left a result this summary did not understand",
     UNREADABLE: "left a proof file that could not be read",
