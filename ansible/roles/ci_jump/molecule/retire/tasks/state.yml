@@ -1,0 +1,29 @@
+---
+# Test scaffolding. Reads what the cases compare, into ci_jump_scenario_stat (one entry for each path, in the
+# order below) and ci_jump_scenario_reloads (the record the test sshd's reload hook appends to, one line for
+# each reload; absent until the first reload). The callers copy both into a name of their own.
+# Nothing here prints a checksum or a path that holds the account's name.
+- name: Look at the paths the cases compare
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+    checksum_algorithm: sha256
+  loop:
+    - /etc/ssh/sshd_config.d/40-branchleft-jump.conf
+    - /etc/ssh/authorized_keys.d/branchleft-jump
+    - /etc/ssh/authorized_keys.d
+    - /etc/ssh/authorized_keys.d/.branchleft-jump-made-this-directory
+    - /etc/ssh/authorized_keys.d/ci-login-keys
+    - /etc/ssh/sshd_config.d/01-case-other-role.conf
+    - /etc/ssh/sshd_config.d/40-branchleft-jump-note.conf
+    - /run/branchleft-jump-reload-owed
+    - /var/lib/branchleft/owned_paths/ci_jump.json
+  register: ci_jump_scenario_stat
+  no_log: true
+
+- name: Read the record of reloads
+  ansible.builtin.slurp:
+    src: '{{ scenario_record_dir }}/reloads'
+  register: ci_jump_scenario_reloads
+  failed_when: false
+  no_log: true

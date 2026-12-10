@@ -6,7 +6,7 @@ release no longer declares. The point is a return: applying an older release aft
 leaves the host as a fresh install of the older release would, because the older release reads
 the newer one's record and cleans up after it. The directory is also a small role that the harness
 runs like `roles/`, to prove the module on two containers. It is a pattern: it is never applied to
-a host and no playbook names it. One role uses it so far (see "Roles that use it").
+a host and no playbook names it. Two roles use it so far (see "Roles that use it").
 
 ## What it deletes, and what it never does
 
@@ -253,6 +253,13 @@ an edit of format 1.
 - `slot_image_textfile`: links `roles/slot_image_textfile/library/owned_paths.py` and this directory's unit
   test. It records the program and the two units it places, in `/usr/local/sbin` and
   `/etc/systemd/system`, each root limited to names that start with `branchleft-slot-image-textfile`.
+- `ci_jump`: links `roles/ci_jump/library/owned_paths.py` and this directory's unit test. It records
+  the key file and the sshd drop-in of each jump account whose flag is on, in `/etc/ssh/authorized_keys.d`
+  and `/etc/ssh/sshd_config.d`, each root limited to the names the role gives its files, so that a
+  release which no longer manages the keys removes them. It removes in one apply, checks and reloads
+  sshd after it, and puts the files back from memory if the check or the reload fails: the module
+  removes paths and the role orders the rest around it. The key directory is a root, which the
+  module never removes, so the role proves it made the directory with its own mark file.
 
 The first adopter freezes the manifest bytes in its own unit test, and proves in its Molecule
 scenario that the first apply on an instance with no manifest removes nothing, that a release which
