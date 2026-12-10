@@ -1032,6 +1032,226 @@
         fail_msg: 'the floor did not hold after a failed apply: {{ pull_trigger_request_result.stdout }}'
         success_msg: the floor held after a failed apply
 
+    # ------------------------------------------------ the return route
+    # A host that takes returns keeps three records beside its floor (last good, the release now on
+    # the host, and the commit a return left) and accepts one new request, a return of exactly its
+    # recorded last good.
+    - name: Forget the marker, so that the first apply of the scene changes something
+      ansible.builtin.file:
+        path: '{{ verify_marker }}'
+        state: absent
+
+    - name: Write the configuration of a host that takes returns
+      ansible.builtin.include_tasks: tasks/scene.yml
+      vars:
+        scene_name: return
+        scene_overrides:
+          return_enabled: true
+
+    - name: Write the configuration of the same host with returns off, over the same state
+      ansible.builtin.include_tasks: tasks/scene.yml
+      vars:
+        scene_name: noreturn
+        scene_fresh: false
+        scene_overrides:
+          state_dir: /var/tmp/ptt/st-return
+          log_dir: /var/tmp/ptt/log-return
+
+    - name: Deliver three commits in order, each as the apply workflow does, a change and then a clean second pass
+      ansible.builtin.include_tasks: tasks/return_step.yml
+      vars:
+        step_name: '{{ item.name }}'
+        step_text: '{{ pull_trigger_commits[item.commit] }} returnable=yes'
+        step_commit: '{{ pull_trigger_commits[item.commit] }}'
+        step_rc: '{{ item.rc }}'
+      loop:
+        - { name: first pass of the old commit, commit: old, rc: 10 }
+        - { name: second pass of the old commit, commit: old, rc: 0 }
+        - { name: first pass of the good commit, commit: good, rc: 10 }
+        - { name: second pass of the good commit, commit: good, rc: 0 }
+        - { name: first pass of the next good commit, commit: pgp_good, rc: 10 }
+        - { name: second pass of the next good commit, commit: pgp_good, rc: 0 }
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Apply a commit whose playbook fails, which is what a return is for
+      ansible.builtin.include_tasks: tasks/return_step.yml
+      vars:
+        step_name: the commit whose playbook fails
+        step_text: '{{ pull_trigger_commits.broken }} returnable=yes'
+        step_commit: '{{ pull_trigger_commits.broken }}'
+        step_rc: 30
+
+    - name: Read the records the deliveries left
+      ansible.builtin.slurp:
+        src: '/var/tmp/ptt/st-return/{{ item }}'
+      loop:
+        - last-good
+        - present
+        - last-applied
+      register: pull_trigger_return_records
+
+    - name: Last good is the release before the failed one, the present record is the failed one, and the floor is the failed one
+      ansible.builtin.assert:
+        that:
+          - (pull_trigger_return_records.results[0].content | ansible.builtin.b64decode) == pull_trigger_commits.pgp_good ~ '\n'
+          - (pull_trigger_return_records.results[1].content | ansible.builtin.b64decode) == pull_trigger_commits.broken ~ ' returnable=yes proven=no\n'
+          - (pull_trigger_return_records.results[2].content | ansible.builtin.b64decode) == pull_trigger_commits.broken ~ '\n'
+        fail_msg: 'the records are wrong: {{ pull_trigger_return_records.results | map(attribute="content") | map("b64decode") | list }}'
+        success_msg: the records are as documented
+
+    - name: Refuse what a return must refuse before it has happened, and leave the host as it was
+      ansible.builtin.include_tasks: tasks/refuse.yml
+      loop:
+        - name: a return of a commit that is not the recorded last good
+          text: '{{ pull_trigger_commits.good }}'
+          mode: return
+          rc: 20
+          reason: return-not-last-good
+          commit: '{{ pull_trigger_commits.good }}'
+          config: /var/tmp/ptt/cfg/return.json
+          state: /var/tmp/ptt/st-return
+        - name: a return of a commit newer than the recorded last good
+          text: '{{ pull_trigger_commits.tip }}'
+          mode: return
+          rc: 20
+          reason: return-not-last-good
+          commit: '{{ pull_trigger_commits.tip }}'
+          config: /var/tmp/ptt/cfg/return.json
+          state: /var/tmp/ptt/st-return
+        - name: an apply of the recorded last good is still a rollback
+          text: '{{ pull_trigger_commits.pgp_good }}'
+          rc: 20
+          reason: rollback
+          commit: '{{ pull_trigger_commits.pgp_good }}'
+          config: /var/tmp/ptt/cfg/return.json
+          state: /var/tmp/ptt/st-return
+        - name: a check of the recorded last good is still a rollback
+          text: '{{ pull_trigger_commits.pgp_good }}'
+          mode: check
+          rc: 20
+          reason: rollback
+          commit: '{{ pull_trigger_commits.pgp_good }}'
+          config: /var/tmp/ptt/cfg/return.json
+          state: /var/tmp/ptt/st-return
+        - name: a return on a host whose configuration does not enable it
+          text: '{{ pull_trigger_commits.pgp_good }}'
+          mode: return
+          rc: 20
+          reason: return-not-enabled
+          commit: '{{ pull_trigger_commits.pgp_good }}'
+          config: /var/tmp/ptt/cfg/noreturn.json
+          state: /var/tmp/ptt/st-return
+        - name: a return with a step's words
+          text: '{{ pull_trigger_commits.pgp_good }} migrate MIGRATE-WORD'
+          mode: return
+          rc: 20
+          reason: step-mode-only
+          commit: '-'
+          config: /var/tmp/ptt/cfg/return.json
+          state: /var/tmp/ptt/st-return
+      loop_control:
+        loop_var: case
+        label: '{{ case.name }}'
+
+    - name: Return to the last good release
+      ansible.builtin.include_tasks: tasks/return_step.yml
+      vars:
+        step_name: a return of the recorded last good release
+        step_text: '{{ pull_trigger_commits.pgp_good }}'
+        step_commit: '{{ pull_trigger_commits.pgp_good }}'
+        step_mode: return
+        step_rc: 0
+
+    - name: The summary line of the return has the fields of an apply and no more
+      ansible.builtin.assert:
+        that:
+          - "'verdict=unchanged exit=0 reason=ok mode=return ' in pull_trigger_request_result.stdout"
+          - pull_trigger_request_result.stdout is search(' changed=[0-9-]+$')
+        fail_msg: 'the return line is wrong: {{ pull_trigger_request_result.stdout }}'
+        success_msg: the return was answered with the ordinary fields
+
+    - name: Read the records after the return
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - /var/tmp/ptt/st-return/last-good
+        - /var/tmp/ptt/st-return/present
+        - /var/tmp/ptt/st-return/last-applied
+        - /var/tmp/ptt/st-return/returned-from
+      register: pull_trigger_return_after
+
+    - name: A return leaves the floor and last good where they were, and records what it left and that this release is not returnable
+      ansible.builtin.assert:
+        that:
+          - (pull_trigger_return_after.results[0].content | ansible.builtin.b64decode) == pull_trigger_commits.pgp_good ~ '\n'
+          - (pull_trigger_return_after.results[1].content | ansible.builtin.b64decode) == pull_trigger_commits.pgp_good ~ ' returnable=no proven=yes\n'
+          - (pull_trigger_return_after.results[2].content | ansible.builtin.b64decode) == pull_trigger_commits.broken ~ '\n'
+          - (pull_trigger_return_after.results[3].content | ansible.builtin.b64decode) == pull_trigger_commits.broken ~ '\n'
+        fail_msg: 'the records after a return are wrong: {{ pull_trigger_return_after.results | map(attribute="content") | map("b64decode") | list }}'
+        success_msg: the return moved neither the floor nor last good
+
+    - name: The commit the return left cannot be applied again, a return cannot be repeated, and the commits between stay behind the floor
+      ansible.builtin.include_tasks: tasks/refuse.yml
+      loop:
+        - name: an apply of the commit a return left
+          text: '{{ pull_trigger_commits.broken }}'
+          rc: 20
+          reason: returned-from
+          commit: '{{ pull_trigger_commits.broken }}'
+          config: /var/tmp/ptt/cfg/return.json
+          state: /var/tmp/ptt/st-return
+        - name: a second return, which would walk further back
+          text: '{{ pull_trigger_commits.pgp_good }}'
+          mode: return
+          rc: 20
+          reason: not-returnable
+          commit: '{{ pull_trigger_commits.pgp_good }}'
+          config: /var/tmp/ptt/cfg/return.json
+          state: /var/tmp/ptt/st-return
+        - name: a return of the release before last good
+          text: '{{ pull_trigger_commits.good }}'
+          mode: return
+          rc: 20
+          reason: return-not-last-good
+          commit: '{{ pull_trigger_commits.good }}'
+          config: /var/tmp/ptt/cfg/return.json
+          state: /var/tmp/ptt/st-return
+        - name: an apply of a commit between last good and the floor
+          text: '{{ pull_trigger_commits.good }}'
+          rc: 20
+          reason: rollback
+          commit: '{{ pull_trigger_commits.good }}'
+          config: /var/tmp/ptt/cfg/return.json
+          state: /var/tmp/ptt/st-return
+      loop_control:
+        loop_var: case
+        label: '{{ case.name }}'
+
+    - name: Make a copy of the program that does not keep the commit a return left from being applied
+      ansible.builtin.include_tasks: tasks/sabotage.yml
+      vars:
+        sabotage_name: no-returned-from
+        sabotage_edits:
+          - regexp: '^(\s+)if read_commit_record\(self\._workspace\.returned_from\) == commit:$'
+            replace: '\1if False:'
+
+    - name: Without that block the commit a return left is applied again, and fails as it did
+      ansible.builtin.include_tasks: tasks/request.yml
+      vars:
+        request_name: an apply of the commit a return left, with the block cut out
+        request_text: '{{ pull_trigger_commits.broken }}'
+        request_config: /var/tmp/ptt/cfg/return.json
+        request_program: /var/tmp/ptt/mut/no-returned-from
+
+    - name: The changed program answers the red way, not as the installed program does
+      ansible.builtin.assert:
+        that:
+          - pull_trigger_request_result.rc == 30
+          - "'reason=returned-from' not in pull_trigger_request_result.stdout"
+        fail_msg: 'the changed program still refused the commit a return left: {{ pull_trigger_request_result.stdout }}'
+        success_msg: red as it must be, so the block is what stops it
+
     # ------------------------------------------------ overlapping triggers
     - name: Write a configuration whose playbook is the slow stand-in
       ansible.builtin.include_tasks: tasks/scene.yml
