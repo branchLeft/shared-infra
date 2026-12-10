@@ -30,15 +30,12 @@ What the register guards, so a lock-out role is never left half tested:
 - `test_blocking_shards.py` fails when a shard of a lock-out role is not listed, and takes any
   new scenario of one of those roles in too. Taking one off needs an owner-approved edit to
   `LOCKOUT_PATHS` in `test_blocking_shards.py` as well as to the list.
-- A shard goes on the list by a reviewed pull request that cites the failing run that
-  tripped it.
+- The list does not decide what blocks a pull request; it is only the register of lock-out
+  shards. A shard of a lock-out role must be on it, and taking one off needs an owner-approved
+  edit to `LOCKOUT_PATHS` in `test_blocking_shards.py` as well as to the list.
 
 A new role or scenario needs no edit here: it is a shard, it runs when its role changes, and
 it blocks. The delivery workflow (`ansible-delivery.yml`) runs the harness before it applies
 anything over the roles `delivery_select.py` names, which is every role unless the diff says
 fewer (`delivery_select.md`); this list does not change that run, and neither does the
 selection of a pull request, because the delivery reads `select()`, not `gate_shards()`.
-
-The split step still prints the `advisory` and `advisory_matrix` outputs, always empty, and
-accepts `--summary-file`, only because the workflow still names them; the change that
-removes the advisory job from the workflow removes both.

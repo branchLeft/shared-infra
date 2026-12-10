@@ -1,7 +1,7 @@
 # The owner reviews only what is truly the owner's (owner ruling, 2 Dec 2026): a path whose silent
 # change could do real harm that cannot be undone and that nothing else prevents. Every other path
 # merges on the reviewer App's approval and green CI, and a host change that merges still reaches a
-# host only through the gated apply. Eight kinds of path are listed:
+# host only through the gated apply. Nine kinds of path are listed:
 #   (a) GitHub workflows, actions and scripts: the lines are unchanged by this trim, a directory
 #       line each and the workflow lines beside them (interim, until repo-level secrets move
 #       into environments). There is no /.github/ blanket: the Dependabot settings and every
@@ -18,9 +18,11 @@
 #   (g) The service register and its checker: its `live` flag is the owner's declaration.
 #   (h) The roles that can lock the owner out of a host or lose data: the eight lock-out roles and
 #       the four data roles.
-# Lint, format, type and test configuration, the floors, the gate scripts and their tests, the
-# guard tests, the apply-gate allowlists and all application and infrastructure source are not
-# listed: CI checks them. The last matching line wins and there is no catch-all, and the only
+#   (i) The release programs in ansible/checks/: they decide what a release contains, so the whole
+#       directory is owned, its Markdown released.
+# Lint, format, type and test configuration, the floors, the gate scripts outside ansible/checks/
+# and their tests, the guard tests, the apply-gate allowlists and all application and
+# infrastructure source are not listed: CI checks them. The last matching line wins and there is no catch-all, and the only
 # releases are the ownerless rows after the owned block. The shared standards lines are last
 # (SYNC-1). `codeowners_match.py --against OLD` lists every tracked file that lost or gained an
 # owner.
@@ -49,6 +51,8 @@
 /.image-scan-exemptions.json                                 @branchLeft/branchleft-admin
 /LICENSE                                                     @branchLeft/branchleft-admin
 /README.md                                                   @branchLeft/branchleft-admin
+# The programs in ansible/checks decide what a release contains (kind (i) above), and the list of what is never returned automatically is one of their files. The whole directory is the owner's to review.
+/ansible/checks/                         @branchLeft/branchleft-admin
 /ansible/owner_vars/mx1.yml                                  @branchLeft/branchleft-admin
 /ansible/playbooks/includes/require_signers.yml              @branchLeft/branchleft-admin
 /ansible/playbooks/mx1.yml                                   @branchLeft/branchleft-admin
@@ -80,6 +84,7 @@ branchleft-verify-image*                                     @branchLeft/branchl
 # document, the trust README). Owning a directory must not add a gate to what was agent-mergeable.
 # Non-Markdown files under /mail/ are the owner's.
 /.github/**/*.md
+/ansible/checks/**/*.md
 /ansible/roles/backup_restore/**/*.md
 /ansible/roles/backup_worker/**/*.md
 /ansible/roles/breakglass_mint_host/**/*.md

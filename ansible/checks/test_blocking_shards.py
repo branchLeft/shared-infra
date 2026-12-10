@@ -16,7 +16,7 @@ from pathlib import Path
 
 import blocking_shards
 from ci_select import NO_SHARD
-from test_ci_gate_order import ANSIBLE_WORKFLOW, get, run_gate, script
+from test_ci_gate_order import ANSIBLE_WORKFLOW, get, items, keys, run_gate, script
 
 ROOT = Path(__file__).resolve().parents[2]
 LIST_SHARDS = ROOT / "ansible" / "harness" / "list_shards.py"
@@ -234,13 +234,12 @@ class SplitTest(unittest.TestCase):
                 names = [e["name"] for e in json.loads(lines["blocking_matrix"])["include"]]
                 self.assertEqual(["x", "y"], names)
                 self.assertEqual("true", lines["blocking"])
-                # Printed only until the workflow stops reading them.
-                self.assertEqual("false", lines["advisory"])
+                self.assertEqual({"blocking", "blocking_matrix"}, set(lines))
 
     def test_a_shard_off_the_list_is_blocking_all_the_same(self) -> None:
         _, out = self.run_split([], "pull_request")
         self.assertIn("blocking=true", out)
-        self.assertIn("advisory=false", out)
+        self.assertNotIn("advisory", out)
 
     def test_the_command_refuses_a_list_that_names_an_unknown_shard(self) -> None:
         code, out = self.run_split(["x", "zzz"], "pull_request")
@@ -301,10 +300,6 @@ class LockoutGapTest(unittest.TestCase):
         self.assertEqual("", out.getvalue(), "a refused split must print no output")
         self.assertIn("r (a) is a lock-out shard of a role that is selected", err.getvalue())
 
-    def test_the_workflow_passes_the_step_summary_to_the_split_until_it_is_dropped(self) -> None:
-        step = str(get(ANSIBLE_WORKFLOW, "jobs", "discover", "steps", 3, "run"))
-        self.assertIn('--summary-file "$GITHUB_STEP_SUMMARY"', step)
-
 
 class TruthTableTest(unittest.TestCase):
     def test_the_required_check_follows_the_selection_for_every_event_and_result(self) -> None:
@@ -329,7 +324,30 @@ class TruthTableTest(unittest.TestCase):
             self.assertEqual(1, gate_exit(event, "failure"), event)
 
 
-class TheWorkflowSplitsByTheListTest(unittest.TestCase):
+class TheWorkflowHasNoAdvisoryTierTest(unittest.TestCase):
+    def test_no_job_of_the_workflow_is_an_advisory_job(self) -> None:
+        for name in sorted(keys(get(ANSIBLE_WORKFLOW, "jobs"))):
+            with self.subTest(job=name):
+                self.assertNotIn("advisory", str(name).lower())
+                self.assertNotIn(
+                    "advisory", str(get(ANSIBLE_WORKFLOW, "jobs", name, "name")).lower()
+                )
+
+    def test_discover_passes_on_no_advisory_output(self) -> None:
+        outputs = get(ANSIBLE_WORKFLOW, "jobs", "discover", "outputs")
+        self.assertEqual([], [key for key in keys(outputs) if "advisory" in key])
+
+    def test_the_split_step_runs_the_register_check_on_the_selection(self) -> None:
+        step = next(
+            step
+            for step in items(get(ANSIBLE_WORKFLOW, "jobs", "discover", "steps"))
+            if get(step, "id") == "split"
+        )
+        run = str(get(step, "run"))
+        self.assertIn("blocking_shards.py split", run)
+        self.assertIn('--selection-file "$RUNNER_TEMP/selection.txt"', run)
+        self.assertNotIn("summary", run)
+
     def test_the_gate_reads_no_advisory_result(self) -> None:
         gate = get(ANSIBLE_WORKFLOW, "jobs", "roles")
         self.assertNotIn("advisory", script(gate).lower().replace("no blocking shard", ""))

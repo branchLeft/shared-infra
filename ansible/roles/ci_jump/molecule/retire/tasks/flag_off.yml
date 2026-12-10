@@ -1,0 +1,7 @@
+---
+# Test scaffolding. The release that no longer manages the keys: the role with the flag false and
+# every other value as the scenario has it.
+- name: Apply the role with the flag false
+  ansible.builtin.include_tasks: ../../default/tasks/apply_role.yml
+  vars:
+    apply_manage: false

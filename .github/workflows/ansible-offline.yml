@@ -74,7 +74,7 @@ jobs:
           set -euo pipefail
           "$RUNNER_TEMP/ansible-venv/bin/python" -m unittest discover -b -s ansible/checks -p 'sabotage_*.py' -v 2>&1 | tee "$RUNNER_TEMP/sabotage.log"
           ran="$(sed -n 's/^Ran \([0-9][0-9]*\) tests.*/\1/p' "$RUNNER_TEMP/sabotage.log")"
-          if [ "${ran:-0}" -lt 15 ]; then
-            echo "The sabotage proof ran ${ran:-0} tests; it has 15, so a test was removed or not found."
+          if [ "${ran:-0}" -lt 33 ]; then
+            echo "The sabotage proof ran ${ran:-0} tests; it has 33, so a test was removed or not found."
             exit 1
           fi

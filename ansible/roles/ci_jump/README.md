@@ -23,11 +23,15 @@ account: spool"); only `edget` does, and the role leaves it switched off until t
   what sshd reports for TCP forwarding, `AuthorizedKeysCommand` and `PermitOpen`; and, for each
   destination, whether it is in the key lines, in sshd's `PermitOpen`, and in the owner's list. It
   never prints a key body, a comment field or the value of any option other than `permitopen` and
-  `permitlisten`. With `ci_jump_manage_keys` false this is all the role does: it writes nothing and
-  always reports no change, so the gated plan stays clean. Host names and private addresses are
+  `permitlisten`. With `ci_jump_manage_keys` false the role writes nothing, and on a host where no
+  earlier release delivered anything it reports no change, so the gated plan stays clean; what it
+  removes on a host where one did is the next bullet. Host names and private addresses are
   printed as destinations; they are already public in this repository (`hetzner/tenants.ts` and
   `hetzner/egress.ts` hold the tenant host names and the private addresses), so the report crosses no
   new boundary.
+- **Remove, when the release being applied no longer manages the keys.** What an earlier release of
+  this role delivered, and this one does not, is taken away: see "What it removes when a release
+  stops managing the keys".
 - **Write, only when `ci_jump_manage_keys` is true.** Two files, both `root:root` at `0644`, written
   with `ansible.builtin.template` and never with `authorized_key` into a home (that would hand the
   account the ownership of its own keys):
@@ -223,12 +227,15 @@ also kept out of the plan scan of the gated apply (below).
 
 ## What it changes on a host
 
-- With the flag false: nothing.
+- With the flag false: nothing is written. Files an earlier release delivered and recorded are
+  removed (the next section), and a record of what the role delivered is kept at
+  `/var/lib/branchleft/owned_paths/ci_jump.json` and `ci_jump.adopted`, root-only.
 - With `ci_jump_spool_manage_keys` true: also `/etc/ssh/authorized_keys.d/branchleft-jump-spool` and
   `/etc/ssh/sshd_config.d/41-branchleft-jump-spool.conf` (`root:root`, `0644`), the marker
   `/run/branchleft-jump-spool-reload-owed` while a reload is owed, and a reload of `ssh.service`
   when either file changed or the marker was left. Nothing of the first account's.
-- With the flag true: `/etc/ssh/authorized_keys.d` (`root:root`, `0755`),
+- With the flag true: `/etc/ssh/authorized_keys.d` (`root:root`, `0755`), and, when this run makes
+  it, the empty mark file `/etc/ssh/authorized_keys.d/.branchleft-jump-made-this-directory`,
   `/etc/ssh/authorized_keys.d/branchleft-jump` and `/etc/ssh/sshd_config.d/40-branchleft-jump.conf`
   (`root:root`, `0644`), the marker `/run/branchleft-jump-reload-owed` while a reload is owed, a
   reload of `ssh.service` when either file changed, a marker was left, or the old layout was
@@ -239,6 +246,63 @@ also kept out of the plan scan of the gated apply (below).
   The plan shows the live files against the wanted ones, destination by destination, in the key file
   and in sshd's `PermitOpen`, and each key. Whether sshd applies `AllowTcpForwarding local` is first
   proved at the apply.
+
+## What it removes when a release stops managing the keys
+
+A host that ran a release with `ci_jump_manage_keys` true and is then given one with it false (a
+return to an older release, or the owner turning the flag off) keeps no login grant of the role's.
+The role keeps a record of its own paths with the shared `owned_paths` module
+(`ansible/patterns/owned_paths/README.md`, the one home of the rules) and removes, on a run whose
+release no longer declares them, what the record lists. `tasks/_retire.yml` is the removal and
+`tasks/_record.yml` the record; the order of the whole role is: report, guards, **removal**,
+writes, **record**.
+
+- **What is recorded.** The two files of each account whose flag is true: the key file and the sshd
+  drop-in (and the spool account's two, with its flag). `ci_jump_declared` in `vars/main.yml` is the
+  one list, and it is the list of the paths the write steps place. A flag turned off takes its two
+  files out of it, which is the whole of how a release stops delivering them. The record is written
+  last, after every write succeeded, with the sha256 each file has then.
+- **What is removed, and the proof.** Only a path that the record lists, that the release being
+  applied does not declare, that sits in `/etc/ssh/authorized_keys.d` under a name starting
+  `branchleft-jump` or in `/etc/ssh/sshd_config.d` under a name starting `40-branchleft-jump` or
+  `41-branchleft-jump-spool`, that is a regular file reached through no link, and that still holds
+  the bytes recorded. Everything else is left, whatever its name: another role's drop-ins
+  (`host_baseline` writes `01-` and `02-`), the earlier hand-made `50-` drop-in, a file under the
+  role's prefix that no record lists, and every path the `ci_login` role owns (its account's keys are in the account's own home and
+  its sudoers entry is in `/etc/sudoers.d`, in no path of these roots). A file whose bytes changed
+  since it was recorded is moved to `/var/lib/branchleft/owned_paths/quarantine/ci_jump/`, not
+  deleted, and no longer grants; the run names it.
+- **The order, so sshd is never left unable to start or a grant half removed.** Plan; keep the files
+  that are to go in memory; note that a reload is owed (`/run/branchleft-jump-reload-owed`, the same
+  note the write step uses); remove, in the module's one step, the drop-in and the key file; check
+  the whole configuration with `sshd -t`; reload `ssh.service`; take the note away. Removing a
+  valid drop-in cannot make the configuration invalid, the key file and the drop-in go together
+  before sshd is told, and a drop-in left naming a missing file grants nothing, so no moment
+  grants anything the release did not declare. A failed check or reload puts every removed file
+  back from memory with its mode, checks again, reloads only if that check passes, and stops the
+  run naming the step; the note stays when sshd could not be reloaded, and the next run reloads. A
+  run that dies after the removal and before the reload leaves the note, and the next run reloads.
+- **The directory.** `/etc/ssh/authorized_keys.d` is removed only when no flag declares a key
+  file, the mark above is in it, and nothing else is. The mark is written by the run that makes the
+  directory, never otherwise, and goes first, then the empty directory. The record cannot hold the
+  directory (it is a root of the record, which the module never removes), so the mark is the role's
+  proof that it made it. A directory that was already on the host when the role first ran has no
+  mark and stays, empty and inert; so does one with anyone else's file in it.
+- **A file the role cannot show it delivered is left.** With no record (a host that carried the files
+  before this change) the module's first run on a host adopts and removes nothing. While the flag is
+  true the write step places the files and the record adopts them, hash included. While it is
+  false nothing is adopted and the files stay, and each run says so in a warning that names the
+  path: a file with no record is never removed, because the role cannot tell the file it delivered
+  from one an operator put there, and removing the wrong one is the failure this role must not have.
+  The owner removes such a file by hand once, or turns the flag on and off again, which records it.
+  A host with the record deleted while the module's marker is present stops the run with nothing
+  changed (the module's rule); an operator who means to start again removes both files.
+- **The first release with this change** records the files and removes nothing, on every host.
+  Only the release after it can take away what it recorded, so a return to a release older than
+  this one cannot: that release's role has no removal, and leaves the files as before.
+- Check mode shows the plan: the files that would go and, when it would remove the directory, the
+  mark and the directory. The check, the reload and the rollback are skipped there with the reason
+  (ANS-10): `sshd -t` reads the files on disk, which a plan has not changed.
 
 ## How to test it
 
@@ -271,6 +335,14 @@ cd ansible/roles/ci_jump && PYTHONPATH=library ../../../.venv/bin/python -m unit
   with its own key that runs `cat`: the listed target gives the standard input back, and the unlisted
   target, another port, the jump host's own loopback and a wrong or replaced key do not (see "Push
   hosts" below).
+- `retire` applies the role with the flag true and then false, on the real sshd, and proves what
+  "What it removes when a release stops managing the keys" says: both files and the directory
+  the role made go, sshd is reloaded once and the jump key no longer reaches the listed address,
+  files that are not the role's are untouched; a configuration sshd refuses leaves the previous
+  files byte for byte with no reload and the note kept, and the run after it removes them; with no
+  record the files stay and sshd is not reloaded; a key file changed by hand is quarantined; a
+  directory the role did not make, or with another file in it, stays. Run it with
+  `.venv/bin/python ansible/harness/run_harness.py ansible/roles/ci_jump --scenario retire`.
 - `spool` imports the host of `default` and adds the second account and two keys of its own. It
   applies the role with both accounts, then proves over real SSH connections what "The second
   account: spool" says it proves, through the pipeline's own client shape too. Run it with
@@ -294,6 +366,12 @@ cd ansible/roles/ci_jump && PYTHONPATH=library ../../../.venv/bin/python -m unit
   rescue); in both failures the marker is gone; a success (the old layout and its directory gone,
   the new files in place, sshd reloaded exactly twice); and a marker left by a dead pull (the next run reloads sshd exactly once,
   the run after it not at all).
+- `tests/unit/test_ci_jump_retire.py` replays the role's record and sweep tasks with the real
+  `owned_paths` module on a temporary directory (the removal, the paths it never touches, the
+  first run with and without a record, quarantine, a second run changing nothing);
+  `test_ci_jump_retire_order.py` holds the order of the check, the reload and the rollback, read
+  from the task file; `test_ci_jump_retire_sabotage.py` breaks a copy of the role in fourteen
+  ways, one for each control, and requires the test that holds it to turn red.
 - The unit tests run the module against a fake host: every code above, the parser, the report over
   hostile values with no account name in it, the read-back, and the reader's refusal of a link and a
   pipe.
@@ -513,6 +591,14 @@ repository secrets, the host lists) are in the private runbooks, not here.
   forwarding, runs a keys command, or has a `Match` block ahead of the role's that changes a setting
   of the account, the role refuses and stays refused until the owner clears it; it will not edit
   `sshd_config` or another drop-in.
+- **A return to a release older than the removal cannot clean up.** That release's role has no
+  removal, so the files stay as before; only a release that carries `_retire.yml` takes away what
+  the record lists. The first release that carries it records and removes nothing.
+- **A file with no record is left in place** while the flag is false, with a warning each run.
+- **A key directory that predates the mark is never removed.** It stays, empty and inert.
+- **A run that dies while the files are first delivered** leaves them recorded as pending (the
+  module's rule): a later release without the keys leaves them and names them, and does not
+  remove them, because nothing shows the role delivered them.
 - **A key body is checked for shape, not for being the right key.** A decoded blob of the right type
   is a valid key; a wrong one locks the pipeline out of the jump.
 - **The report's code is a copy of the plan scan's pattern.** The module carries `SCAN_PATTERN`,
