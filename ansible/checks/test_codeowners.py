@@ -136,13 +136,7 @@ RELEASED_PATHS = [
     ".yamllint",
     "tools/floors.tsv",
     "ansible/pyproject.toml",
-    "ansible/checks/test_codeowners.py",
-    "ansible/checks/codeowners_match.py",
-    "ansible/checks/check_pins.py",
-    "ansible/checks/check_delivery.py",
-    "ansible/checks/check_enrolment.py",
-    "ansible/checks/host_roles/edge1.yml",
-    "ansible/checks/test_edge_single_home.py",
+    "ansible/checks/README.md",
     "ansible/harness/run_harness.py",
     "scripts/assert-no-hetzner-deletes.py",
     "scripts/choose-apply-environment.py",
@@ -223,9 +217,22 @@ LOCKOUT_DIRECTORIES = tuple(
     )
 )
 
+# The release programs in ansible/checks: the whole directory is owned, its Markdown released.
+CHECKS_PATHS = [
+    "ansible/checks/test_codeowners.py",
+    "ansible/checks/codeowners_match.py",
+    "ansible/checks/check_pins.py",
+    "ansible/checks/check_delivery.py",
+    "ansible/checks/check_enrolment.py",
+    "ansible/checks/risk_class.json",
+    "ansible/checks/host_roles/edge1.yml",
+    "ansible/checks/test_edge_single_home.py",
+]
+
 # The directories whose Markdown CODEOWNERS releases again after owning the directory whole.
 RELEASED_DIRECTORIES = (
     ".github/",
+    "ansible/checks/",
     *LOCKOUT_DIRECTORIES,
     "ansible/trust/",
     "hetzner/dns/",
@@ -236,6 +243,7 @@ RELEASED_DIRECTORIES = (
 OWNED_DIRECTORIES = (
     ".claude/",
     ".github/",
+    "ansible/checks/",
     *LOCKOUT_DIRECTORIES,
     "ansible/trust/",
     "hetzner/dns/",
@@ -431,6 +439,19 @@ class CodeownersTests(unittest.TestCase):
     def test_a_new_file_in_a_trust_directory_is_owned_before_it_is_listed(self) -> None:
         self.assert_owned(["ansible/trust/newhost.yml"])
 
+    def test_the_checks_directory_is_owned_whole(self) -> None:
+        # Derived from the checkout: every non-Markdown file under ansible/checks/ is the owner's,
+        # including a new one, so removing the directory line turns this red for each file.
+        self.assert_owned(CHECKS_PATHS)
+        files = [
+            f
+            for f in repository_files()
+            if f.startswith("ansible/checks/") and not f.endswith(".md")
+        ]
+        self.assertGreaterEqual(len(files), 50)
+        self.assert_owned(files)
+        self.assert_owned(["ansible/checks/check_a_new_gate.py"])
+
     def test_the_lockout_and_data_roles_are_owned(self) -> None:
         # Kind (h): the eight lock-out roles and the four data roles, each owned whole.
         self.assert_owned(LOCKOUT_PATHS)
@@ -452,8 +473,6 @@ class CodeownersTests(unittest.TestCase):
     def test_a_new_file_outside_the_owned_paths_is_not_the_owners(self) -> None:
         self.assert_unowned(
             [
-                "ansible/checks/check_a_new_gate.py",
-                "ansible/checks/test_a_new_gate_agree.py",
                 "scripts/a_new_ci_script.py",
                 "hetzner/aNewGuard.guard.test.ts",
                 "hetzner/aNewProgram.ts",
