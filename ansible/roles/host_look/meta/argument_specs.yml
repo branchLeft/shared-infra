@@ -6,7 +6,9 @@ argument_specs:
       Installs ansible/tools/host_look.py at /usr/local/sbin/host-look (root, mode 0755), makes sure
       the look account exists with a locked password and a real shell, installs its sudoers file (one
       program, no argument, nothing else) and, when host_look_public_key is set, makes the account's
-      authorised keys exactly one line: that key, restricted, bound to the program.
+      authorised keys exactly one line: that key, restricted, bound to the program. When it is empty
+      the role removes the key file an earlier release of it wrote (and no other key), as recorded
+      with the owned_paths module.
     author: branchLeft
     options:
       host_look_public_key:
@@ -14,6 +16,6 @@ argument_specs:
         default: ''
         description: >-
           The look key's public half, one ed25519 public key on one line as ssh-keygen writes it,
-          with no options in front. Empty (the default) writes no key, so the account can be logged
-          into by nobody. Any other key type, a body of the wrong length, options in front and a
+          with no options in front. Empty writes no key and removes the one an earlier release
+          wrote, so the account can be logged into by nobody. Any other key type, a body of the wrong length, options in front and a
           second line are refused. Public, but treated as sensitive: no task prints it.

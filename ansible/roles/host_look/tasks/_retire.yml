@@ -1,0 +1,76 @@
+---
+# Takes away what an earlier release delivered and this one does not. The record is the owned_paths
+# module's (ansible/patterns/owned_paths/README.md, the one home of its rules): it lists the paths
+# this role delivered, with the sha256 each had, and removes only a path that it lists, that this
+# release does not declare (host_look_declared), that sits in one of host_look_roots under the one
+# name the role gives it, and that still holds the bytes recorded. A key file someone changed is
+# moved to the module's quarantine, never deleted, and named in the run; a file the record does not
+# list is never touched. With a key declared the list holds the key file and nothing here is removed;
+# with none it does not, so the key file an earlier release wrote goes and the account can be logged
+# into by nobody, as on a host that never had the key.
+#
+# Nothing here reloads or restarts anything: sshd reads an authorised keys file at each login.
+# Runs under --check: both tasks report what would go and change nothing.
+- name: Plan what the present release no longer delivers
+  owned_paths:
+    state: plan
+    owner: '{{ host_look_owner }}'
+    roots: '{{ host_look_roots }}'
+    declared: '{{ host_look_declared }}'
+  register: host_look_owned_plan
+
+- name: Remove what the present release no longer delivers
+  owned_paths:
+    state: apply
+    owner: '{{ host_look_owner }}'
+    roots: '{{ host_look_roots }}'
+    declared: '{{ host_look_declared }}'
+  register: host_look_owned_apply
+
+- name: Work out which of the paths that are to go are in the account's key directory
+  ansible.builtin.set_fact:
+    host_look_going_keys: >-
+      {{ (host_look_owned_plan.to_remove + host_look_owned_plan.to_quarantine)
+      | select('match', host_look_key_dir ~ '/') | list }}
+
+# A host that has no key declared is made as one that never had it, and the key module made the
+# directory that held the file. The module never removes a root, so the role does, and only when
+# the sweep took the key file out of it this run and nothing else is in it. A directory with any
+# other file stays.
+- name: List what is in the account's key directory
+  ansible.builtin.find:
+    paths: '{{ host_look_key_dir }}'
+    patterns: '*'
+    hidden: true
+    file_type: any
+  register: host_look_dir_contents
+  check_mode: false
+  no_log: true
+  when: host_look_going_keys | length > 0
+
+# rmdir, never a recursive removal: whatever is in the directory when it runs, even a file that
+# arrived after the list above was read, makes it fail, and then the directory and what it holds
+# stay. `removes` makes the task a change in check mode and skips it when the directory is gone.
+# In check mode the sweep has removed nothing, so the files it would remove are taken out of the list.
+- name: Remove the key directory, emptied by the sweep
+  ansible.builtin.command:
+    argv:
+      - rmdir
+      - --
+      - '{{ host_look_key_dir }}'
+    removes: '{{ host_look_key_dir }}'
+  register: host_look_dir_rmdir
+  failed_when: false
+  changed_when: host_look_dir_rmdir.rc | default(0) == 0
+  when: >-
+    host_look_going_keys | length > 0
+    and (host_look_dir_contents.files | map(attribute='path') | list
+    | difference(host_look_going_keys if ansible_check_mode else []) | length == 0)
+
+- name: Say that the key directory was not empty and is left in place
+  ansible.builtin.debug:
+    msg: >-
+      WARNING host_look: {{ host_look_key_dir }} held a key file this release no longer delivers, and
+      it is not empty after the sweep, so it is left in place with what it holds. The owner looks at
+      what is in it.
+  when: host_look_dir_rmdir.rc | default(0) != 0 and host_look_dir_rmdir is not skipped

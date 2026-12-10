@@ -23,8 +23,8 @@ standard sets for a role README (ANS-14).
 - **Key, only when `host_look_public_key` is set.** The account's `authorized_keys` becomes exactly
   one line: `restrict,command="sudo /usr/local/sbin/host-look" KEY`. The role refuses a value that is
   not one ed25519 key on one line (options in front, a short body, another type, a line break). With
-  the value empty the role writes no key and leaves the file alone, so the account can be logged into
-  by nobody.
+  the value empty the role writes no key and removes the key file an earlier release wrote (see
+  "What it removes when a release stops delivering it"), so the account can be logged into by nobody.
 
 It does not install `sudo` or an SSH server, edit `/etc/sudoers` or `sshd_config`, run the program,
 or read any of the host's secrets. What the program does when it runs, and the rules that keep it
@@ -54,6 +54,36 @@ The tasks only read: they change nothing on the host, in check mode or not. The 
 output is meant to be read. A host that is rebuilt gets a new key, so its line must change in the same
 pull request as the rebuild; until then its plan stops, which is the point. The constants
 (`host_look_hostkey_file`, `host_look_committed_keys_src`) are in `vars/main.yml`.
+
+## What it removes when a release stops delivering it
+
+The role records what it delivered with the `owned_paths` module
+([`ansible/patterns/owned_paths/README.md`](../../patterns/owned_paths/README.md), the one home of
+its rules) in `/var/lib/branchleft/owned_paths/host_look.json`, root-only. Each run, before the key
+is written, it removes a path that the record lists, that the present release does not declare
+(`host_look_declared` in `vars/main.yml`) and that still holds the bytes recorded. The program is
+always declared; the account's key file, `/home/ansible-look/.ssh/authorized_keys`, only while
+`host_look_public_key` is set. So a host that is put back to a release with no key loses the key file
+the newer release wrote, and is left as a host that never had it.
+
+- **Only what the role wrote.** The record names the paths; nothing is found by scanning. The root
+  of the key file is the account's `.ssh` and allows the one name `authorized_keys`, so another file
+  there (such as `authorized_keys2`) is never touched. A key file that changed since the role wrote it
+  is moved to the module's quarantine (`/var/lib/branchleft/owned_paths/quarantine/host_look/`),
+  never deleted, and the run says so.
+- **The directory.** The module never removes a root, so the role removes the account's `.ssh` with
+  `rmdir` (never recursive) after the key file has gone, and only when nothing else is in it. A
+  directory with another file in it stays, and the run says so.
+- **First adoption.** A host with no record adopts what it has on its first run and removes nothing:
+  a key file written before the record began is recorded when a release declares the key, and is
+  removed by a later release that declares none. A host that never ran a release with the key is
+  left as it is.
+- **Plan and apply.** Both tasks run in check mode: the plan shows the key file and the directory as
+  changes, and nothing is removed. A run with nothing to remove changes nothing.
+- The account's home is set on the account (`/home/ansible-look`) so the recorded path and the path
+  the key module writes are one.
+- Not recorded: the sudoers file (`/etc/sudoers.d` is too shallow a root for the module) and the
+  account, which are always delivered and are not paths the module removes.
 
 ## The accepted risk: no source address limit
 
@@ -96,6 +126,10 @@ grant line by line, and the pins test fails if `no_log` or `diff: false` returns
 - `/usr/local/sbin/host-look`.
 - The account `ansible-look` and its home, `/etc/sudoers.d/ansible-look`.
 - With a key declared: `<home>/.ssh` (mode `0700`) and `<home>/.ssh/authorized_keys` (mode `0600`).
+- `/var/lib/branchleft/owned_paths/host_look.json` (the record) and, only when it removes a file
+  that changed, the module's quarantine directory beside it.
+- With no key declared, after an earlier release declared one: removes the key file and the empty
+  `<home>/.ssh`.
 
 No service, port or firewall rule, and `/etc/sudoers` is never opened.
 
@@ -116,7 +150,15 @@ check runs as root, and sudo itself refuses the program with an argument, any ot
 shell and an interactive root shell. It refuses a key with options in front, a short body, another
 type, a trailing line break and a second key behind a line break, each at the named task, with the
 key file unchanged. It keeps every key body out of the log, with a canary that proves the log was
-read. The forced command needs an SSH server, which the image has not, so the key line is pinned by
+read. It then returns the host to a release with no key, in a plan (nothing removed) and an apply: the key
+file goes, a file of the account's `.ssh` the role did not write stays with its directory, and with
+nothing else in it the directory goes too, while the program, the sudoers file and the account stay.
+The unit suite (`tests/unit/test_host_look_retire.py`, which needs no container) replays the role's
+sweep and record against a throwaway host: it holds that the first run removes nothing, that an
+empty key removes the key file and no other, that a changed key file is quarantined, and that a
+second run changes nothing. Run it from the role directory with
+`PYTHONPATH=library ../../../.venv/bin/python -m unittest discover -b -s tests/unit`.
+The forced command needs an SSH server, which the image has not, so the key line is pinned by
 `checks/test_host_look_pins.py`, which fails for each sabotage of the command, the options and the
 sudoers lines.
 
@@ -136,9 +178,13 @@ row of `AUTHORISATIONS.md`.
   in the plan; the container test runs the real check.
 - **Check mode on a host with no account** cannot write the key, so the key task skips there; the
   real run makes the account first.
-- **A key removed from the default stays on the hosts.** An empty `host_look_public_key` writes
-  nothing, so removing the key from the default does not remove it from a host. Remove it by setting
-  a different key, or by deleting the account's file in a reviewed change to this role.
+- **A key written before the record began.** A host whose key file was written by a release that
+  predates this record has no manifest entry for it. The first run of this release adopts the file
+  when a key is declared; with none declared the file is left, as the module never removes a path it
+  cannot show the role delivered. Declare the key once, then remove it.
+- **The program and the account are not returned.** The program is recorded, so a release that stops
+  declaring it removes it; the account, its home and the sudoers file are not paths the module
+  removes.
 - **A key body is checked for shape, not for being the right key.**
 - **A host is held to the committed file only from the run after a line is committed for it.** Until
   then the plan only shows the line to add (the look fact above).

@@ -10,6 +10,8 @@ host_look_program: /usr/local/sbin/host-look
 
 # The look account is its own, never the pipeline account: a look key can never run a check or an apply.
 host_look_user: ansible-look
+# The account's home, set on the account so the key file's path is a constant the record can name.
+host_look_home: '/home/{{ host_look_user }}'
 # sudo ignores a file whose name holds a dot or ends in a tilde; this one holds neither.
 host_look_sudoers_name: ansible-look
 host_look_shell: /bin/bash
@@ -37,3 +39,23 @@ host_look_key_pattern: '^({{ host_look_key_shape }})( [ -~]*)?\Z'
 host_look_hostkey_file: /etc/ssh/ssh_host_ed25519_key.pub
 host_look_committed_keys_src: '{{ role_path }}/../../tools/look_known_hosts'
 host_look_host_name: "{{ enrolled_host | ansible.builtin.default('', true) }}"
+
+# What the role records of itself with the owned_paths module (ansible/patterns/owned_paths), so a
+# release that no longer delivers a path removes it, and only it, from a host an older release
+# is put back on. The record is /var/lib/branchleft/owned_paths/host_look.json, root-only.
+# The key file is the one the key module writes; it lies in the account's own .ssh, a directory the
+# account may also keep other files in, so the root allows only that one name.
+host_look_key_dir: '{{ host_look_home }}/.ssh'
+host_look_key_file: '{{ host_look_key_dir }}/authorized_keys'
+host_look_owner: host_look
+host_look_roots:
+  - path: /usr/local/sbin
+    name_prefixes: [host-look]
+  - path: '{{ host_look_key_dir }}'
+    name_prefixes: [authorized_keys]
+# The paths this release delivers: the program always, and the key file only while a key is
+# declared. An empty key takes the key file out of this list, which is the whole of how a release
+# stops delivering it. tests/unit holds this list equal to the paths the tasks write.
+host_look_declared: >-
+  {{ [{'path': host_look_program, 'kind': 'file'}]
+  + ([{'path': host_look_key_file, 'kind': 'file'}] if host_look_public_key | length > 0 else []) }}
