@@ -16,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ansible-offline.yml"
 ACTION = ROOT / ".github" / "actions" / "ansible-venv" / "action.yml"
 ANSIBLE = ROOT / ".github" / "workflows" / "ansible.yml"
-SABOTAGE = ROOT / "ansible" / "checks" / "sabotage_offline_render.py"
 ALLOWED_TRIGGERS = {"pull_request", "push", "workflow_dispatch"}
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 PR_GROUP = "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
@@ -202,12 +201,18 @@ class WorkflowPins(unittest.TestCase):
                 self.assertIn(pinned, self.ansible)
 
     def test_the_test_count_the_step_demands_is_the_number_of_proofs(self) -> None:
-        count = len(
-            re.findall(r"^    def test_", SABOTAGE.read_text(encoding="utf-8"), re.MULTILINE)
-        )
+        # The step's own discover call names the directory and the file pattern it runs.
+        discover = re.search(r"discover -b -s (\S+) -p '([^']+)'", self.workflow)
         demanded = re.search(r"-lt (\d+) \]", self.workflow)
-        self.assertIsNotNone(demanded)
-        self.assertEqual(count, int(demanded[1]) if demanded else -1)
+        if discover is None or demanded is None:
+            self.fail("the workflow step has no discover call or no floor")
+        files = sorted((ROOT / discover[1]).glob(discover[2]))
+        self.assertTrue(files)
+        count = sum(
+            len(re.findall(r"^    def test_", f.read_text(encoding="utf-8"), re.MULTILINE))
+            for f in files
+        )
+        self.assertEqual(count, int(demanded[1]))
 
     def test_the_workflow_is_not_a_required_check(self) -> None:
         required = (ROOT / "scripts" / "test_merge_group_triggers.py").read_text(encoding="utf-8")

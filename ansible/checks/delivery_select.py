@@ -19,8 +19,19 @@ import ci_select
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = ".github/workflows/ansible-delivery.yml"
+RELEASE_PATH = ".github/workflows/release.yml"
 BRANCH = "main"
 EVENT = "push"
+RELEASE_EVENTS = ("schedule", "workflow_dispatch")
+# The workflows whose finished run on main vouches for a commit's checks, with the events that
+# count. See delivery_select.comments.md, block 12.
+PROOF_WORKFLOWS = ((WORKFLOW_PATH, (EVENT,)), (RELEASE_PATH, RELEASE_EVENTS))
+# Whether a delivery on main runs any Molecule shard. It does not: the delivery goes from its
+# checks to the plan, and the nightly sweep of ansible.yml runs every shard. With this
+# off, select_delivery answers shards=false, and the reusable workflow then skips lint and the
+# shards only when the merge queue passed this commit; a commit it did not pass still runs them.
+DELIVERY_RUNS_SHARDS = False
+NO_SHARD_REASON = "the delivery runs no Molecule shard; the nightly sweep runs every shard"
 # What the delivery tests when it tests everything: the globs ansible-delivery.yml passed before
 # it chose. check_delivery.ROLE_DIRECTORIES is the other home of the same two lines, and
 # test_delivery_select.py holds them equal.
@@ -32,6 +43,7 @@ ROLE_PARENTS = ("ansible/roles/", "ansible/patterns/")
 # caller and these programs decide what the delivery tests, so an edit to either is tested in full.
 EVERY_SHARD = (
     WORKFLOW_PATH,
+    RELEASE_PATH,
     "ansible/checks/delivery_select.py",
     "ansible/checks/delivery_prepare.py",
 )
@@ -216,32 +228,47 @@ def read_jobs(api: Api, run_id: int) -> list[object]:
     raise SelectionError(message)
 
 
-def run_tested(api: Api, sha: str) -> bool:
-    """Return whether a delivery run of ``sha`` finished its lint and shards green.
-
-    See delivery_select.comments.md, block 5.
+def workflow_run_tested(api: Api, sha: str, workflow: str, events: Sequence[str]) -> bool:
+    """Return whether a run of ``workflow`` for ``sha`` on main finished its lint and shards green.
 
     Raises:
         SelectionError: a run list or a job list cannot be read.
     """
-    answer = as_mapping(
-        api("actions/workflows/ansible-delivery.yml/runs", {"head_sha": sha, "per_page": "30"})
-    )
+    name = workflow.rsplit("/", 1)[-1]
+    answer = as_mapping(api(f"actions/workflows/{name}/runs", {"head_sha": sha, "per_page": "30"}))
     runs = answer.get("workflow_runs") if answer is not None else None
     if not isinstance(runs, list):
-        message = f"the delivery runs of {sha} cannot be read"
+        message = f"the runs of {name} for {sha} cannot be read"
         raise SelectionError(message)
     for entry in runs:
         run = as_mapping(entry)
-        if run is None or run.get("head_sha") != sha or run.get("path") != WORKFLOW_PATH:
+        if run is None or run.get("head_sha") != sha or run.get("path") != workflow:
             continue
-        if run.get("event") != EVENT or run.get("head_branch") != BRANCH:
+        if run.get("event") not in events or run.get("head_branch") != BRANCH:
             continue
         run_id = run.get("id")
         if isinstance(run_id, bool) or not isinstance(run_id, int):
             continue
         if checks_passed(read_jobs(api, run_id)):
             return True
+    return False
+
+
+def run_tested(api: Api, sha: str) -> bool:
+    """Return whether a delivery or release run of ``sha`` finished its lint and shards green.
+
+    See delivery_select.comments.md, block 5.
+
+    Raises:
+        SelectionError: the delivery's run list or a job list cannot be read.
+    """
+    for workflow, events in PROOF_WORKFLOWS:
+        try:
+            if workflow_run_tested(api, sha, workflow, events):
+                return True
+        except SelectionError:
+            if workflow == WORKFLOW_PATH:
+                raise
     return False
 
 
@@ -421,6 +448,8 @@ def listed_shards(root: Path) -> list[dict[str, str]]:
 
 def select_delivery(root: Path, before: str, sha: str, api: Api) -> Selection:
     """Return the selection for a push of ``sha`` over ``before``; any failure runs everything."""
+    if not DELIVERY_RUNS_SHARDS:
+        return Selection(run_shards=False, directories=FULL_DIRECTORIES, reason=NO_SHARD_REASON)
     try:
         if not is_commit(sha):
             return full("the pushed commit is not a commit id")

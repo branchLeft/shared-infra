@@ -171,13 +171,12 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
     Return the shards a pull request's own role and pattern files select, or None.
 
     None means the question does not arise: the event is not a pull request, the changed
-    files are unknown, or none of them is a run-everything file. Otherwise every shard
-    runs because a shared file changed, and this is the part of that choice the pull
-    request itself asks for: the shards of the roles and patterns it changed, those that
-    name them, and those that read a changed file outside ``ansible/``, found from the
-    changed files with the run-everything ones left out. If those files cannot narrow
-    the choice (an unrecognised file under ``ansible/``, a role reference the scan cannot
-    map), the answer is every shard.
+    files are unknown, or none of them is a run-everything file. Otherwise this is the part
+    of the choice the pull request itself asks for: the shards of the roles and patterns it
+    changed, those that name them, and those that read a changed file outside ``ansible/``,
+    found from the changed files with the run-everything ones left out. If those files cannot
+    narrow the choice (an unrecognised file under ``ansible/``, a role reference the scan
+    cannot map), the answer is every shard.
 ```
 
 ## Block 18 (source lines 839-843)
@@ -187,4 +186,16 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
 
     A missing file means the workflow could not diff (the base commit is unknown), so the
     caller runs everything.
+```
+
+## Block 19 (source lines 779-788)
+
+```text
+    Return the shards the gate's shard job runs for ``event``.
+
+    On a pull request that changed a run-everything file this is ``direct_selection``: the
+    shards of its own files, none when it has only run-everything files. Every other case is
+    ``select``. ``select`` itself keeps answering every shard for a run-everything file,
+    because the merge queue and ``delivery_select.py`` read it: the delivery tests everything
+    when the harness or the lock changes, and must go on doing so.
 ```

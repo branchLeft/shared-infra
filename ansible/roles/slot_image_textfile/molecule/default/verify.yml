@@ -65,3 +65,46 @@
           - "'slot-b' not in (slot_image_textfile_verify_gauge.content | b64decode)"
         quiet: true
         fail_msg: The gauge does not hold the valid digest pin alone, or the refused pin was exported.
+
+    # The record the role keeps of its own paths: exactly the three it places, each with the hash of
+    # what is on the host now, and no pending or retained entry. The converge play proved the removals.
+    - name: Read the manifest, its marker and the three paths with their hashes
+      ansible.builtin.slurp:
+        src: /var/lib/branchleft/owned_paths/slot_image_textfile.json
+      register: slot_image_textfile_verify_manifest
+
+    - name: Hash each path the role places
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        checksum_algorithm: sha256
+      loop:
+        - /usr/local/sbin/branchleft-slot-image-textfile
+        - /etc/systemd/system/branchleft-slot-image-textfile.service
+        - /etc/systemd/system/branchleft-slot-image-textfile.timer
+      register: slot_image_textfile_verify_hashes
+
+    - name: Read the marker and the strangers the removal rules must have left
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - /var/lib/branchleft/owned_paths/slot_image_textfile.adopted
+        - /usr/local/sbin/branchleft-slot-image-textfile-stranger
+        - /etc/systemd/system/branchleft-slot-image-textfile-stranger.service
+      register: slot_image_textfile_verify_kept
+
+    - name: Assert the manifest lists the three paths with their hashes and nothing else
+      vars:
+        verify_doc: '{{ slot_image_textfile_verify_manifest.content | b64decode | from_json }}'
+        verify_hashed: '{{ slot_image_textfile_verify_hashes.results | sort(attribute="item") }}'
+      ansible.builtin.assert:
+        that:
+          - verify_doc.format == 1
+          - verify_doc.owner == 'slot_image_textfile'
+          - verify_doc.entries | map(attribute='path') | list == verify_hashed | map(attribute='item') | list
+          - verify_doc.entries | map(attribute='sha256') | list == verify_hashed | map(attribute='stat.checksum') | list
+          # kind, path and sha256 only: no pending or retained entry, and no other key.
+          - verify_doc.entries | map('length') | unique | list == [3]
+          - slot_image_textfile_verify_kept.results | map(attribute='stat.exists') | min
+        quiet: true
+        fail_msg: The manifest does not list exactly the role's three paths with the hash each has, or the marker or a stranger is missing.

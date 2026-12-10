@@ -8,3 +8,4 @@
 # /etc/ssh/ssh_host_ed25519_key.pub, so a wrong line fails the plan, before any apply. A host with
 # no line yet shows its own key in the plan log as the look fact NAME-ssh-host-key; copy it here. See the host_look README, "Host
 # keys".
+app1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMEnCgLmnyfTbqF7XUIXgCAQ3up5D6CyoYavliQQRwcz

@@ -1,0 +1,136 @@
+---
+# Internal to the role, included by _dirs.yml only for a drain-flag directory that exists,
+# holds no flag and has no marker. It sets demo1_build_flags_fresh to true when the host
+# shows no sign that a colour was ever built, and leaves it false otherwise, so _dirs.yml
+# seeds the directory only on a host where seeding cannot drain a colour that is serving.
+#
+# On a host the playbook builds for the first time, broker_deploy runs first and starts the
+# broker, and the broker's own start makes this directory (and its state, lease and image
+# staging directories) empty. That is the one empty directory this proof accepts. Every task
+# only reads, without following a link, so a plan runs it too (ANS-10).
+#
+# A host is fresh only when ALL of these hold, and any one failing (or unreadable) leaves it
+# unproven, which keeps the refusal with both remedies:
+#   1. The broker's environment file names the state and lease directories this file reads,
+#      once each. The broker keeps a slot's state and lease in the directories its
+#      environment names, so a file that names others would make the next two reads read
+#      a directory the broker does not use.
+#   2. The broker's slot state directory and lease directory are plain directories with
+#      nothing in them. The broker writes a slot's state file before it can start a colour and
+#      does not remove it, so a slot that was ever used leaves one: that file is the sign that
+#      holds. A lease file is written when a colour goes live and the broker removes it when
+#      the colour is released, so an empty lease directory proves nothing by itself, though a
+#      lease file present is still a sign. A missing or linked directory is unread, not empty.
+#   3. No colour instance unit is anything but inactive. A colour the pinned programs or an
+#      operator started without the broker leaves no broker state, but its unit is active
+#      (or failed, or activating).
+#   4. None of the places an earlier run of this role, or the pinned programs, write after
+#      this point exists: the router's socket tree, a slot directory, the drain sidecar's
+#      pin file, the candidate directory, a colour drop-in or the shared compose template
+#      or the health router's unit and the links that enable them (a drop-in on the router
+#      template is not one: a container test places it before the build), and a release
+#      directory of any other pin. The role writes each of them after this file runs, so on
+#      the run that first builds the host none exists; a host where one does has been built.
+# What it does not read (named limits, README "Drain flags"): the broker's own HTTP answer
+# (a service, not the state it keeps), the age of the directory (a clock proves nothing about
+# what ran), and containers on a Docker daemon (a colour runs through its unit, read in 3).
+
+- name: Look at the broker's environment file
+  ansible.builtin.stat:
+    path: '{{ demo1_build_broker_env_file }}'
+    follow: false
+  register: demo1_build_fresh_env_stat
+
+- name: Read the broker's environment file
+  ansible.builtin.slurp:
+    src: '{{ demo1_build_broker_env_file }}'
+  register: demo1_build_fresh_env_raw
+  no_log: true
+  when: demo1_build_fresh_env_stat.stat.exists
+
+- name: Look at the broker's slot state and lease directories, without following a link
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop:
+    - '{{ demo1_build_broker_slot_state_dir }}'
+    - '{{ demo1_build_broker_lease_dir }}'
+  register: demo1_build_fresh_dirs_stat
+
+- name: Look for anything in the slot state and lease directories
+  ansible.builtin.find:
+    paths: '{{ item.item }}'
+    hidden: true
+    file_type: any
+    recurse: false
+    follow: false
+  loop: '{{ demo1_build_fresh_dirs_stat.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  register: demo1_build_fresh_dirs_found
+  when:
+    - item.stat.exists
+    - item.stat.isdir
+    - not item.stat.islnk
+
+- name: Look at the places a built host has and a fresh one has not, without following a link
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop: '{{ demo1_build_earlier_build_paths }}'
+  register: demo1_build_fresh_paths_stat
+
+- name: Look for colour drop-ins, the shared compose template, the router unit and the links that enable them
+  ansible.builtin.find:
+    paths: '{{ demo1_build_unit_dir }}'
+    use_regex: true
+    patterns:
+      - '^branchleft-compose@'
+      - '^branchleft-health-router@[0-9]*\.service$'
+    file_type: any
+    recurse: true
+    follow: false
+  register: demo1_build_fresh_units_found
+
+- name: Look for a release directory of another pin
+  ansible.builtin.find:
+    paths: '{{ demo1_build_releases_dir }}'
+    excludes:
+      - '{{ demo1_build_source_sha }}'
+    hidden: true
+    file_type: any
+    recurse: false
+    follow: false
+  register: demo1_build_fresh_releases_found
+
+# Read-only: systemd_service with a name and no state changes nothing, as _units_loaded.yml reads it.
+- name: Ask systemd for the state of each colour instance, changing nothing
+  ansible.builtin.systemd_service:
+    name: '{{ item }}.service'
+  loop: '{{ demo1_build_colour_instances }}'
+  loop_control:
+    label: '{{ item }}'
+  register: demo1_build_fresh_colours
+  check_mode: false
+  changed_when: false
+
+# Each part is its own variable so the reading is plain: a part that cannot be read is false.
+- name: Say whether the host is proven fresh
+  ansible.builtin.set_fact:
+    demo1_build_flags_fresh: '{{ demo1_build_fresh_env_ok and demo1_build_fresh_dirs_empty and demo1_build_fresh_no_trace }}'
+  vars:
+    demo1_build_fresh_env_lines: >-
+      {{ (demo1_build_fresh_env_raw.content | b64decode).splitlines() if demo1_build_fresh_env_stat.stat.exists else [] }}
+    demo1_build_fresh_env_ok: >-
+      {{ (demo1_build_fresh_env_lines | select('match', 'BROKER_STATE_DIR=') | list)
+      == ['BROKER_STATE_DIR=' ~ demo1_build_broker_slot_state_dir]
+      and (demo1_build_fresh_env_lines | select('match', 'BROKER_LEASE_DIR=') | list)
+      == ['BROKER_LEASE_DIR=' ~ demo1_build_broker_lease_dir] }}
+    demo1_build_fresh_dirs_empty: >-
+      {{ demo1_build_fresh_dirs_stat.results | selectattr('stat.exists') | selectattr('stat.isdir') | rejectattr('stat.islnk') | list | length == 2
+      and (demo1_build_fresh_dirs_found.results | map(attribute='matched', default=0) | sum) == 0 }}
+    demo1_build_fresh_no_trace: >-
+      {{ (demo1_build_fresh_paths_stat.results | selectattr('stat.exists') | list | length) == 0
+      and demo1_build_fresh_units_found.matched == 0
+      and demo1_build_fresh_releases_found.matched == 0
+      and (demo1_build_fresh_colours.results | map(attribute='status.ActiveState', default='unknown') | reject('equalto', 'inactive') | list | length) == 0 }}

@@ -83,20 +83,42 @@ def run_entry(run_id: int, sha: str) -> dict[str, object]:
     }
 
 
+def release_entry(run_id: int, sha: str, event: str = "schedule") -> dict[str, object]:
+    """Return one entry of the run list of the release workflow."""
+    return {**run_entry(run_id, sha), "path": delivery_select.RELEASE_PATH, "event": event}
+
+
 class FakeGitHub:
-    """Answers the two calls the program makes from a table, and counts them."""
+    """Answers the calls the program makes from a table, and counts them.
+
+    The release workflow's run list is empty unless ``release_runs`` has it, and an error when
+    ``release_missing`` is set (GitHub answers 404 for a workflow file that does not exist).
+    """
 
     def __init__(
-        self, runs: dict[str, list[dict[str, object]]], jobs: dict[int, list[object]]
+        self,
+        runs: dict[str, list[dict[str, object]]],
+        jobs: dict[int, list[object]],
+        release_runs: dict[str, list[dict[str, object]]] | None = None,
+        *,
+        release_missing: bool = False,
     ) -> None:
         self.runs = runs
         self.jobs = jobs
+        self.release_runs = release_runs or {}
+        self.release_missing = release_missing
         self.calls: list[str] = []
 
     def __call__(self, path: str, fields: dict[str, str]) -> object:
         self.calls.append(path)
         if path == "actions/workflows/ansible-delivery.yml/runs":
             listed = self.runs.get(fields["head_sha"], [])
+            return {"total_count": len(listed), "workflow_runs": listed}
+        if path == "actions/workflows/release.yml/runs":
+            if self.release_missing:
+                message = f"gh api {path} failed"
+                raise delivery_select.SelectionError(message)
+            listed = self.release_runs.get(fields["head_sha"], [])
             return {"total_count": len(listed), "workflow_runs": listed}
         prefix = "actions/runs/"
         if path.startswith(prefix) and path.endswith("/jobs"):
@@ -383,7 +405,7 @@ class BaseTest(unittest.TestCase):
         api = FakeGitHub({}, {})
         history = [f"{n:040x}" for n in range(1, delivery_select.MAX_WALK + 20)]
         self.assertIsNone(delivery_select.tested_base(api, history))
-        self.assertEqual(delivery_select.MAX_WALK, len(api.calls))
+        self.assertEqual(delivery_select.MAX_WALK * 2, len(api.calls))
 
     def test_a_value_that_is_not_a_commit_id_is_never_a_base(self) -> None:
         api = FakeGitHub({"main": [run_entry(1, "main")]}, {1: green_run()})
@@ -404,6 +426,63 @@ class BaseTest(unittest.TestCase):
             delivery_select.tested_base(failing, [BEFORE])
         with self.assertRaises(delivery_select.SelectionError):
             delivery_select.read_jobs(lambda *_: {"jobs": "x", "total_count": 1}, 1)
+
+
+class ReleaseBaseTest(unittest.TestCase):
+    """A release run of main vouches for a commit as a delivery run does."""
+
+    def test_a_scheduled_or_dispatched_release_run_is_a_tested_base(self) -> None:
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                api = FakeGitHub({}, {7: green_run()}, {BEFORE: [release_entry(7, BEFORE, event)]})
+                self.assertEqual(BEFORE, delivery_select.tested_base(api, [BEFORE, OLDER]))
+
+    def test_a_release_run_that_is_not_of_main_or_not_of_this_commit_is_no_evidence(self) -> None:
+        wrong: list[dict[str, object]] = [
+            {**release_entry(7, BEFORE), "head_branch": "feature"},
+            {**release_entry(7, BEFORE), "head_branch": "v1"},
+            {**release_entry(7, BEFORE), "event": "push"},
+            {**release_entry(7, BEFORE), "event": "pull_request"},
+            {**release_entry(7, BEFORE), "head_sha": OLDER},
+            {**release_entry(7, BEFORE), "path": delivery_select.WORKFLOW_PATH},
+            {**release_entry(7, BEFORE), "path": ".github/workflows/other.yml"},
+        ]
+        for entry in wrong:
+            with self.subTest(entry=entry):
+                api = FakeGitHub({}, {7: green_run()}, {BEFORE: [entry]})
+                self.assertIsNone(delivery_select.tested_base(api, [BEFORE]))
+
+    def test_a_push_run_still_counts_only_on_a_push(self) -> None:
+        api = FakeGitHub(
+            {BEFORE: [{**run_entry(1, BEFORE), "event": "schedule"}]}, {1: green_run()}
+        )
+        self.assertIsNone(delivery_select.tested_base(api, [BEFORE]))
+
+    def test_a_release_run_that_did_not_finish_green_is_walked_past(self) -> None:
+        cancelled: list[object] = [job(delivery_select.DISCOVER_JOB, "cancelled")]
+        api = FakeGitHub(
+            {OLDER: [run_entry(2, OLDER)]},
+            {7: cancelled, 2: green_run()},
+            {BEFORE: [release_entry(7, BEFORE)]},
+        )
+        self.assertEqual(OLDER, delivery_select.tested_base(api, [BEFORE, OLDER]))
+
+    def test_a_release_workflow_that_cannot_be_listed_is_no_evidence_not_a_failure(self) -> None:
+        api = FakeGitHub({OLDER: [run_entry(2, OLDER)]}, {2: green_run()}, release_missing=True)
+        self.assertEqual(OLDER, delivery_select.tested_base(api, [BEFORE, OLDER]))
+        self.assertIsNone(
+            delivery_select.tested_base(FakeGitHub({}, {}, release_missing=True), [BEFORE])
+        )
+
+    def test_the_delivery_run_list_still_raises_when_unreadable(self) -> None:
+        with self.assertRaises(delivery_select.SelectionError):
+            delivery_select.run_tested(failing, BEFORE)
+
+    def test_a_change_to_the_release_caller_runs_every_shard(self) -> None:
+        shards = real_shards()
+        chosen = delivery_select.choose([delivery_select.RELEASE_PATH], shards, ROOT)
+        self.assertEqual(chosen.directories, delivery_select.FULL_DIRECTORIES)
+        self.assertTrue(chosen.run_shards)
 
 
 class SelectDeliveryTest(unittest.TestCase):
@@ -430,6 +509,7 @@ class SelectDeliveryTest(unittest.TestCase):
             return history if history is not None else [before, OLDER]
 
         with (
+            mock.patch.object(delivery_select, "DELIVERY_RUNS_SHARDS", True),
             mock.patch.object(delivery_select, "changed_since", fake_diff),
             mock.patch.object(delivery_select, "history_of", fake_history),
         ):
@@ -519,10 +599,13 @@ class SelectDeliveryTest(unittest.TestCase):
         self.assert_full(selection)
 
     def test_a_missing_or_null_previous_tip_runs_every_shard(self) -> None:
-        for before in ("", "0" * 40, "main", "Z" * 40):
-            with self.subTest(before=before):
-                selection = delivery_select.select_delivery(ROOT, before, SHA, FakeGitHub({}, {}))
-                self.assert_full(selection)
+        with mock.patch.object(delivery_select, "DELIVERY_RUNS_SHARDS", True):
+            for before in ("", "0" * 40, "main", "Z" * 40):
+                with self.subTest(before=before):
+                    selection = delivery_select.select_delivery(
+                        ROOT, before, SHA, FakeGitHub({}, {})
+                    )
+                    self.assert_full(selection)
 
     def test_a_shard_list_that_cannot_be_made_runs_every_shard(self) -> None:
         def broken(_root: Path) -> list[dict[str, str]]:
@@ -548,7 +631,10 @@ class SelectDeliveryTest(unittest.TestCase):
             ["--before", BEFORE],
             ["--before", "x", "--sha", "y", "--root", "/nowhere"],
         ):
-            with self.subTest(argv=argv):
+            with (
+                self.subTest(argv=argv),
+                mock.patch.object(delivery_select, "DELIVERY_RUNS_SHARDS", True),
+            ):
                 out = io.StringIO()
                 with redirect_stdout(out), redirect_stderr(io.StringIO()):
                     code = delivery_select.main(argv)
@@ -753,6 +839,35 @@ class GitTest(unittest.TestCase):
             delivery_select.changed_since(self.root, "e" * 40, self.shas[2])
 
 
+class NoShardTest(unittest.TestCase):
+    """A delivery on main runs no shard, whatever the push changed.
+
+    The sabotage: with DELIVERY_RUNS_SHARDS set back to True, a role change reads the git diff and
+    selects that role, and these tests go red.
+    """
+
+    def test_the_switch_is_off(self) -> None:
+        self.assertFalse(delivery_select.DELIVERY_RUNS_SHARDS)
+
+    def test_a_role_merge_after_a_tested_delivery_runs_no_shard(self) -> None:
+        role_file = f"{real_shards()[0]['path']}/tasks/main.yml"
+        reads: list[str] = []
+
+        def fake_diff(_root: Path, _base: str, _sha: str) -> list[str]:
+            reads.append(role_file)
+            return [role_file]
+
+        github = FakeGitHub({BEFORE: [run_entry(1, BEFORE)]}, {1: green_run()})
+        with (
+            mock.patch.object(delivery_select, "changed_since", fake_diff),
+            mock.patch.object(delivery_select, "history_of", lambda _r, _b: [BEFORE, OLDER]),
+        ):
+            selection = delivery_select.select_delivery(ROOT, BEFORE, SHA, github)
+        self.assertFalse(selection.run_shards)
+        self.assertEqual(delivery_select.FULL_DIRECTORIES, selection.directories)
+        self.assertEqual([], reads, "the delivery must not read the diff at all")
+
+
 class ProgramTest(unittest.TestCase):
     """The committed program, run as the workflow runs it (delivery_prepare.py wraps it)."""
 
@@ -785,7 +900,7 @@ class ProgramTest(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual({"shards": "true", "directories": FULL}, outputs_of(done.stdout))
+        self.assertEqual({"shards": "false", "directories": FULL}, outputs_of(done.stdout))
 
 
 if __name__ == "__main__":

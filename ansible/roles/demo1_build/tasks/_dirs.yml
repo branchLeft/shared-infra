@@ -70,12 +70,27 @@
   register: demo1_build_flags_found
   when: demo1_build_flag_dir_stat.stat.exists
 
-# A directory that exists, holds no flag and has no marker is one of two hosts the
-# role cannot tell apart: one built by the pinned programs where every colour has
-# gone live (seeding it would drain every colour that is serving traffic), and one
-# where an earlier run died after making the directory and before filling it
-# (leaving it empty would start every colour live). So it fails closed, in a plan
-# as well as an apply and before anything is created, and the owner chooses.
+# A directory that exists, holds no flag and has no marker is one of three hosts, and the
+# role seeds it only for the third: one built by the pinned programs where every colour has
+# gone live (seeding it would drain every colour that is serving traffic), one where an
+# earlier run died after making the directory and before filling it (leaving it empty would
+# start every colour live), and a host that has never built a colour, whose empty directory
+# the broker made when broker_deploy started it. _flag_fresh.yml reads the host for the sign
+# of an earlier build and sets demo1_build_flags_fresh only when it finds none, so an empty
+# directory with any sign of one still fails closed, in a plan as well as an apply and before
+# anything is created, and the owner chooses. It runs only for that directory, so a host that
+# has the marker or holds a flag is read no further than before.
+- name: Start from a host that is not proven fresh
+  ansible.builtin.set_fact:
+    demo1_build_flags_fresh: false
+
+- name: Prove the empty, unmarked directory is one no colour was ever built on, or leave it unproven
+  ansible.builtin.include_tasks: _flag_fresh.yml
+  when:
+    - demo1_build_flag_dir_stat.stat.exists
+    - not demo1_build_preseed_marker_stat.stat.exists
+    - (demo1_build_flags_found.matched | default(0)) == 0
+
 - name: Refuse a drain-flag directory that exists, is empty and has no marker
   ansible.builtin.assert:
     that:
@@ -83,6 +98,7 @@
         not demo1_build_flag_dir_stat.stat.exists
         or demo1_build_preseed_marker_stat.stat.exists
         or (demo1_build_flags_found.matched | default(0)) > 0
+        or demo1_build_flags_fresh | bool
     quiet: true
     fail_msg: >-
       {{ demo1_build_flag_dir }} exists, holds no drain flag and there is no marker
@@ -91,6 +107,14 @@
       install -m 0644 -o root -g root /dev/null {{ demo1_build_preseed_marker }}). To start every
       colour drained, seed the directory: remove the empty directory (rmdir {{ demo1_build_flag_dir }})
       and run the role again, which creates and seeds it.
+
+# This run seeds when there is no marker and the directory is not there (this run makes it)
+# or is there empty and proven fresh (the broker made it). Never otherwise.
+- name: Decide whether this run seeds the drain flags
+  ansible.builtin.set_fact:
+    demo1_build_flags_seed: >-
+      {{ not demo1_build_preseed_marker_stat.stat.exists
+      and (not demo1_build_flag_dir_stat.stat.exists or demo1_build_flags_fresh | bool) }}
 
 # The staged move below is one rename(2), and a rename cannot cross filesystems. When
 # the staging directory and the broker's state directory are on different ones, GNU mv
@@ -105,9 +129,7 @@
 # directory a dead run left is read too. The device number is the check; a bind mount
 # of the same filesystem shares it, which is a named limit in the README.
 - name: Check that the staged move stays on one filesystem
-  when:
-    - not demo1_build_flag_dir_stat.stat.exists
-    - not demo1_build_preseed_marker_stat.stat.exists
+  when: demo1_build_flags_seed | bool
   block:
     - name: Look at the filesystems on both sides of the move, without following a link
       ansible.builtin.stat:
@@ -173,10 +195,11 @@
     mode: '0750'
     follow: false
 
-# Seeded only by the run that makes the directory, and never where the marker is: a
-# directory that was already there is the broker's to manage, whatever it holds (an
-# empty one with no marker was refused above). Skipped in check mode, which writes
-# nothing; the plan shows the directory by the declaration below.
+# Seeded only by the run that makes the directory or finds the broker's empty one on a host
+# proven fresh (demo1_build_flags_seed, above), and never where the marker is: a directory
+# that was already there is the broker's to manage, whatever it holds (an empty one with
+# no marker and any sign of an earlier build was refused above). Skipped in check mode,
+# which writes nothing; the plan shows the directory by the declaration below.
 #
 # The flags are written in a staging directory and the directory is moved into place
 # whole, because the broker owns the state directory the flag directory lives in. The
@@ -197,8 +220,7 @@
 - name: Seed the drain flags in a staging directory the broker cannot reach, then move it into place
   when:
     - not ansible_check_mode
-    - not demo1_build_flag_dir_stat.stat.exists
-    - not demo1_build_preseed_marker_stat.stat.exists
+    - demo1_build_flags_seed | bool
   block:
     - name: Create the staging directory, root's and closed to everyone else
       ansible.builtin.file:
