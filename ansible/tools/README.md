@@ -793,7 +793,10 @@ from a template variable or a string join; a `#` line that is content of a file 
 (a comment in a template is skipped though the rendered file may keep it as a line that names a
 path); and files named in a dynamic `vars_files` entry, which is refused outright.
 
-A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
+A skipped role that one commit's host playbook does not have, but the other commit's does, is not
+an error: it is skipped where it is present, and the result records `role note: NAME: role absent
+at older` (or `newer`). A skipped role that neither commit's playbook has is still refused, which
+catches a typo in the scenario. A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
 `excludes` (state-name patterns), `excluded_trees` and `names_only_trees`, each with its reason (an
 item without one is refused), and optionally `HOST.prepare.yml`, the stand-in play that makes the
 container look like the provisioned host (packages first boot installs, accounts it makes,

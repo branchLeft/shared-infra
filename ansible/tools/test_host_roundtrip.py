@@ -255,6 +255,32 @@ class PlaybookTest(unittest.TestCase):
         with self.assertRaisesRegex(rt.RoundTripError, "no role"):
             rt.derive_playbook(source, source.with_name("x.yml"), {"nothere"})
 
+    def test_a_skipped_role_absent_here_but_present_at_the_other_commit_is_not_an_error(
+        self,
+    ) -> None:
+        root = Path(tempfile.mkdtemp())
+        source = tree_with_playbook(root)
+        dest = source.with_name("x.yml")
+        kept = rt.derive_playbook(source, dest, {"delta"}, peer=["alpha", "delta"])
+        self.assertEqual(kept, ["alpha", "beta", "gamma"])
+        self.assertEqual(
+            rt.absent_role_notes(
+                "older", {"delta"}, ["alpha", "beta", "gamma"], ["alpha", "delta"]
+            ),
+            ["delta: role absent at older"],
+        )
+
+    def test_a_skipped_role_absent_at_both_commits_is_still_refused(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        source = tree_with_playbook(root)
+        with self.assertRaisesRegex(rt.RoundTripError, "no role"):
+            rt.derive_playbook(source, source.with_name("x.yml"), {"delta"}, peer=["epsilon"])
+
+    def test_a_skipped_role_present_at_both_commits_leaves_no_note(self) -> None:
+        self.assertEqual(
+            rt.absent_role_notes("newer", {"beta"}, ["alpha", "beta"], ["beta", "gamma"]), []
+        )
+
     def test_the_real_pinned_image_is_read_by_digest(self) -> None:
         self.assertRegex(rt.pinned_image(), r"@sha256:[0-9a-f]{64}\Z")
 
