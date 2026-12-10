@@ -459,13 +459,28 @@ def host_roles(playbook: Path) -> list[str]:
     return [entry_name(e) for e in role_entries(load_playbook(playbook)[0])]
 
 
-def derive_playbook(source: Path, dest: Path, skip: Collection[str]) -> list[str]:
-    """Write the playbook without the skipped roles beside the original; return the kept roles."""
+def absent_role_notes(
+    side: str, skip: Collection[str], here: Collection[str], peer: Collection[str]
+) -> list[str]:
+    """Note each skipped role the other commit's playbook has and this one's does not."""
+    return [
+        f"{role}: role absent at {side}" for role in sorted((set(skip) & set(peer)) - set(here))
+    ]
+
+
+def derive_playbook(
+    source: Path, dest: Path, skip: Collection[str], peer: Collection[str] = ()
+) -> list[str]:
+    """Write the playbook without the skipped roles beside the original; return the kept roles.
+
+    A skipped role missing here is an error only when the other commit's playbook (`peer`) lacks
+    it too: a role the older commit does not yet have is skipped where it is present, not refused.
+    """
     yaml = YAML()
     yaml.width = 4096
     play = yaml.load(source.read_text(encoding="utf-8"))
     names = [entry_name(e) for e in role_entries(play[0])]
-    absent = sorted(set(skip) - set(names))
+    absent = sorted(set(skip) - set(names) - set(peer))
     if absent:
         raise RoundTripError(f"{source.name} has no role {absent} to skip")
     play[0]["roles"] = [e for e, n in zip(play[0]["roles"], names, strict=True) if n not in skip]
@@ -1476,6 +1491,8 @@ class Result:
     newer: str
     roles_applied: list[str] = field(default_factory=list)
     roles_skipped: dict[str, str] = field(default_factory=dict)
+    # A skipped role one commit's playbook does not have, the other's does: skipped where present.
+    role_notes: list[str] = field(default_factory=list)
     stand_in_play: str = ""
     applies: list[Apply] = field(default_factory=list)
     newer_changed_tasks: list[str] = field(default_factory=list)
@@ -1688,7 +1705,14 @@ class Runner:
         """Derive the host playbook at a commit, without the skipped roles."""
         source = tree.ansible / "playbooks" / f"{self.scenario.host}.yml"
         dest = source.with_name(f"{self.scenario.host}.roundtrip.yml")
-        kept = derive_playbook(source, dest, set(self.scenario.skip_roles))
+        peer = self.newer if tree is self.older else self.older
+        peer_roles = host_roles(peer.ansible / "playbooks" / f"{self.scenario.host}.yml")
+        skip = set(self.scenario.skip_roles)
+        kept = derive_playbook(source, dest, skip, peer_roles)
+        side = "older" if tree is self.older else "newer"
+        for note in absent_role_notes(side, skip, host_roles(source), peer_roles):
+            if note not in self.result.role_notes:
+                self.result.role_notes.append(note)
         if tree is self.older:
             self.result.roles_applied = kept
         return dest
@@ -2103,6 +2127,7 @@ def render(result: Result) -> str:
     lines += [
         f"not proven (skipped role) {role}: {why}" for role, why in result.roles_skipped.items()
     ]
+    lines += [f"role note: {note}" for note in result.role_notes]
     if result.stand_in_play:
         lines.append(f"stand-in play (not proven, see the file): {result.stand_in_play}")
     lines += [f"capture leaves out, {kind} {what}: {why}" for kind, what, why in result.scope]
@@ -2217,6 +2242,7 @@ def result_json(result: Result) -> str:
             "stand_in_play": result.stand_in_play,
             "roles_applied": result.roles_applied,
             "roles_skipped": result.roles_skipped,
+            "role_notes": result.role_notes,
             "newer_changed_tasks": result.newer_changed_tasks,
             "newer_changed_state": result.newer_changed_state,
             "capture_scope": [
