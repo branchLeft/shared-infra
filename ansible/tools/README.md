@@ -821,6 +821,116 @@ were compared, the stand-in play, the roles applied, the roles skipped with thei
 names of the tasks the newer apply changed, how many captured names the newer release changed,
 every tree the capture leaves out or reads in part, every exclusion rule, what the Docker layer
 was (`docker layer:` in the text, `docker_layer` in the JSON), and what a container cannot prove.
+Schema 2 of `result.json` (`"schema": 2`) only adds keys, each described in the next section; no
+key of schema 1 changed its name or its meaning, so a reader of the earlier file reads this one.
+
+### The runner guard: room, the pull, and whose fault a failure is
+
+`host_roundtrip_guard.py` (standard library only) holds what keeps a hosted runner's trouble from
+reading as a verdict. It changes no comparison, no verdict and no exit code; it only says more about
+a result that is `not proven` already, and never excuses a `leftover`, a clean result or a result
+whose captures were all compared.
+
+- **Samples.** The runner's free disk (the lowest of the work directory and Docker's own data
+  directory where this machine has one) and available memory, in MiB, are printed
+  (`runner before older: disk free N MiB, memory available N MiB`) and written under `resources`
+  at the start, before and after each apply (the stand-in play too), after a failed one and at the
+  end. They are numbers about the runner, never anything read from a container.
+- **The floor.** Before the pull and before each apply the disk must hold `DEFAULT_FLOOR_MIB` (3072
+  MiB) free, else the run stops as `not proven: disk: N MiB is free before X, below the floor of
+F MiB; the step was not begun`, before an apply can fail for want of space. `--min-free-mib` can
+  raise the floor and never lower it (a lower value is refused, exit 2). A disk that cannot be read
+  is a plain `not proven`, never an excuse. The canary pass is not held to the floor, so the real
+  verdict and its ordering before the pass are unchanged.
+- **The pull.** Before a container is made the pinned image is pulled once, by its digest
+  (`docker pull`, no retry) unless that digest is already on the machine, and the seconds, the
+  image's size on disk and whether it was already there are printed (`image pull: 14s, 412 MiB
+(fetched)`) and written under `image_pull`. A nested pull inside a container is not measured.
+  There is no retry in the tool: a pull that fails is classed below, and a caller that re-runs on
+  the class follows the rule that comes after the list of what the class holds.
+- **The class.** `failure_class` is `none` (clean), `leftover`, `not proven` or `infrastructure`,
+  with `infrastructure` naming one of the kinds below. `infrastructure` is given only to a
+  `not proven` result that stopped before the comparison was complete, by the table below, and
+  where there is any doubt the class is `not proven`. A job that retries on `infrastructure` retries
+  a failed night, never one with a difference in it. `schema`, `harness_hash` and `scenario_hash`
+  (sha256 of the harness files, the callback included, and of the host's scenario and stand-in
+  play) say which tool and which scenario made the result, so a count of nights can restart when
+  either changes. `return_changed_tasks` lists the tasks the return's own apply changed.
+
+**The rule for any reader of the class.** `infrastructure` is a label on a result that is red
+already. It changes no verdict and no exit code, and it must never excuse a run. A reader that acts
+on it (a workflow that re-runs) may retry at most once, must report both runs, and must never call
+the result excused or read a second `infrastructure` as anything but red. The table below is what
+the runner's trouble usually looks like, not proof that the playbook did not cause it: a role that
+chooses the server it contacts (a URL, a proxy, a hosts entry, an apt source or mirror, a registry
+mirror) or prints a rule's text can produce a record that reads as infrastructure. No role in this
+repository does so today, and `ansible/checks/test_host_roundtrip_label_inputs.py` fails when one
+starts to (a proxy setting, an apt mirror or non-vendor source, a registry mirror or insecure
+registry, a `get_url` or `uri` to a loopback or private literal address, a `callback_plugins`
+directory or an `ansible.cfg`), so the table is revisited when it must be.
+
+What reads as the runner's:
+
+- The tool's own Docker commands, before any container exists: the pull and the network create. The
+  daemon cannot be reached (`docker daemon`, both); no space left on device (`disk`, pull only);
+  a registry rate limit, a 502, 503 or 504, a reset, a timeout, no such host or an EOF
+  (`image pull`, pull only).
+- `get_url`, rule `get_url answered try-later`: the status code is 429, 502, 503 or 504.
+  Kind: `download refused by the server`.
+- `apt` and `apt_repository`, rule `apt mirror not serving`: 502, 503 or 504 from the mirror, or its
+  "sync in progress" notice. Kind: `package mirror`.
+- The `community.docker` image, container and compose modules, rule
+  `docker module told to wait by the registry`: `toomanyrequests`, "pull rate limit", 429, or an
+  HTTP 502, 503 or 504 status, in the message or stderr. Kind: `registry reply`.
+- `command` and `shell`, rule `role's own docker pull told to wait by the registry`: the same
+  words, read from stderr only. Kind: `registry reply`.
+
+The pull and the network create are read before any playbook has run, from the image the tool's own
+checkout pins, so nothing the pair does can make them. For a task of a playbook, each row needs the
+module named (read from the task by `roundtrip_failures.py`, a notification callback loaded from the
+tool's own checkout through `ANSIBLE_CALLBACK_PLUGINS`) and the text in the named field. A
+`callback_plugins` directory beside the tree's playbook is searched first and can shadow the
+callback: one that records nothing reads as the playbook's, one that writes a record of its own can
+make a failure read as the runner's. That is no boundary (the tree's code runs on the runner
+anyway), so a repository check keeps such a directory, and an `ansible.cfg`, out of `ansible/`.
+Left out on purpose, and so the playbook's:
+`uri`, `wait_for`, `fail`, `assert` and `debug` (they speak for the role: a service that refuses
+a connection is the role's defect); connection refused, a timeout and a failure of name resolution
+in a task (a role that manages the resolver, a proxy, the apt sources or a route causes each); 404,
+401, 403 and 500; "manifest unknown", "denied", "unauthorized" and "not found" from a pull (a wrong
+name, tag or login is the role's mistake); and no space left on device in an apply (the role's own
+writes land on the same disk, so a full disk is only the runner's when the floor says so before
+the step, and the samples after a failed step show which). A task with `no_log` leaves no text to
+read, so it is the playbook's.
+
+A failed apply is read as the runner's only if all of these hold: the run's recap was read, no host
+was unreachable and no failure was rescued (a rescued failure's record could hide that the fatal
+one left none), there is exactly one record for each failed task, and every one satisfies a row; a
+loop needs every failed item to. One task the table does not know makes the whole apply the
+playbook's. The failure file lives in the run's work directory with the logs of the run, is never
+copied to `--out` and is deleted with the directory.
+
+A role that runs `docker pull` itself and fails is therefore read by its stderr: the registry's
+rate-limit or gateway reply reads as the runner's (the registry is speaking, whatever asked it), and
+every other thing a pull can print is the role's. `command` and `shell` match by what they print,
+not by who spoke: a task that only echoes a rule's text to stderr reads the same (`fail`, `assert`
+and `debug` with that text do not, and `2>&1` leaves stderr empty). That is harmless today because
+the class is a label on a red result and changes nothing, and no role or role-delivered program
+prints those words; it would matter only to a reader that trusted the class, which is why the rule
+above forbids that. A role that makes so many pulls that it causes the rate limit itself is a red
+night either way.
+
+The image pull is skipped when the pinned digest is already on the machine (`docker image inspect`
+finds it), so a re-run with no network, on a laptop for example, starts as it did before the guard.
+The result then says `image pull: skipped, the pinned digest is already on this machine (N MiB)`,
+and `image_pull` in the file has `was_present: true` and `seconds: 0`.
+
+The failure file is removed before each playbook run and again when it has been read, and only that
+file: a regular file (not a link) named `failures-NN.jsonl`, directly in the run's own work
+directory. The removal runs on a normal end and on an exception, not on a kill: a run that is
+killed with SIGKILL leaves its whole work directory, the failure file included (up to 600
+characters of each failed task's message), until the machine is cleaned. On a hosted runner the
+machine is discarded with the job.
 
 ### What is captured
 
@@ -1083,6 +1193,49 @@ reference and fingerprint are). Nor does it show that a rule is not written too 
 is made from the rule as written, so a canary shows that the walk and the comparison honour the
 rule, and that none of the nearest names beside it is swallowed; a rule that hides more than was
 meant is read by no canary, and review of the rule list remains the control for anything wider.
+
+### Nightly and on demand: `.github/workflows/host-roundtrip.yml`
+
+The workflow runs the tool on GitHub-hosted x86-64 runners (`ubuntu-24.04`, the image the other
+Ansible workflows hold; see "The CI runner image pin" in `ansible/README.md`) at 01:27 UTC each day
+and on `workflow_dispatch`. It has no `pull_request` or `push` trigger, is not a required check and
+gates nothing. It has a read-only token, no secret and no environment.
+
+The nightly run covers every scenario. A first job (`host_roundtrip_matrix.py`, standard library
+only) lists the `NAME.yml` files under `host_roundtrip_scenarios/` when the run starts, never a
+`NAME.prepare.yml`, so a scenario added to the repository is covered the next night with no list to
+keep. The round trip is then a matrix of one leg per scenario, each on its own runner with a 45
+minute limit and its own job summary; `fail-fast` is off, so one leg's leftover does not hide the
+others, and the run is red if any leg is. A dispatch covers the one `host` it names (required, no
+default, and refused if it is not a scenario), with `older` and `newer`; with no commits given the
+pair is the commit before the latest change under `ansible/` -> the tip of the branch the run is on,
+chosen in each leg.
+
+Every run is its own concurrency group (`github.workflow` and the run id), and nothing is
+cancelled. A group shared by runs would let a newer pending run replace an older pending one,
+silently dropping the nightly run (shown as cancelled, not red) when dispatches queue, and a group
+shared by the legs would do the same to a leg. Each leg is a separate hosted runner, so no two
+share a machine; `scripts/test_workflow_concurrency.py` also refuses an expression in a job's group.
+
+The leg fails when the tool exits non-zero: a leftover, `not proven`, or a refusal. The tool step
+always writes `result.json` first, and the last step prints the leg's job summary from it with
+`host_roundtrip_summary.py`: the verdict, the pair of commits, the Docker layer (counts only), the
+canaries planted and seen, and each name left behind as a path, a unit, a package, an account or a
+Docker container, image, volume, network or compose project, in plain words. It never prints a
+value (a Docker object is named, never described), a host name or an address, because the
+repository is public. The full tool output is in the job log. A line of a kind it does not know is
+listed as unreadable under a red alert and never dropped. A verdict it does not know, or a clean
+verdict that lists a difference or a canary not seen, prints "result not understood", never
+"matched", and the summary step exits non-zero, as it does for a missing or unreadable result file.
+A pair whose newer release changed nothing on the host prints that nothing was proven tonight.
+Every leg's summary names the pair it ran (the older and newer commit, short ids, taken from the
+result or else from the pair the workflow chose, so a leg that stopped before it wrote a result
+still names it) and has one line, "Proved that night", saying what the leg proved: the return
+matched the control, a leftover was found, or nothing. The canary reason (`canaries.reason`) is
+shown whenever there is one, beside a `leftover` as well as under `not proven`.
+
+`workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
+workflow cannot be run from a branch before it merges.
 
 ### Which playbook first, and what blocks the others
 
