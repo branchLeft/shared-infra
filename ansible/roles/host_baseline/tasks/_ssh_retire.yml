@@ -2,7 +2,7 @@
 # Takes away an sshd drop-in that an earlier release of this role delivered and this one does not.
 # The record is the owned_paths module's (ansible/patterns/owned_paths/README.md, the one home of
 # its rules): it lists the paths this role delivered, with the sha256 each had, and removes only a
-# path that it lists, that this release does not declare (host_baseline_declared), that sits in
+# path that it lists, that this release does not deliver (host_baseline_to_record), that sits in
 # the drop-in directory under a name the role gives its files, and that still holds the bytes
 # recorded. Anything else is left, or moved to the module's quarantine when its bytes changed, and
 # named in the run. On a host with no record the first run adopts and removes nothing.
@@ -16,12 +16,24 @@
 # Runs under --check: the plan and the removals report; the check and the reload are skipped
 # because nothing was removed (ANS-10: sshd -t reads the files on disk, which a plan has not
 # changed).
+# Read-only (a plan changes nothing, in check mode too), and first: whether the record lists the key
+# exchange pin, which decides the list below. A host outside the pin's condition keeps a pin the
+# record lists and never adopts one it does not; with no pin on it the list has no pin, so the apply
+# and the record write the same entries and a finished host reports no change.
+- name: Ask the record whether it lists the key exchange pin
+  owned_paths:
+    state: plan
+    owner: '{{ host_baseline_owner }}'
+    roots: '{{ host_baseline_roots }}'
+    declared: '{{ host_baseline_declared_without_pin }}'
+  register: host_baseline_pin_in_record
+
 - name: Plan what the present release no longer delivers in the sshd drop-in directory
   owned_paths:
     state: plan
     owner: '{{ host_baseline_owner }}'
     roots: '{{ host_baseline_roots }}'
-    declared: '{{ host_baseline_declared }}'
+    declared: '{{ host_baseline_to_record }}'
   register: host_baseline_owned_plan
 
 - name: Work out which drop-ins are to go
@@ -70,7 +82,7 @@
         state: apply
         owner: '{{ host_baseline_owner }}'
         roots: '{{ host_baseline_roots }}'
-        declared: '{{ host_baseline_declared }}'
+        declared: '{{ host_baseline_to_record }}'
       register: host_baseline_owned_apply
 
     # Checked as a whole, because sshd -t on a single drop-in cannot see the main configuration.

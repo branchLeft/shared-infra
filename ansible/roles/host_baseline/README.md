@@ -224,8 +224,9 @@ removes it, so a host put back to a later release of this role is left as that r
 fresh host, not with the file of the release before it.
 
 - **What it removes.** Only a path that all of these are true of: the record lists it; this
-  release does not declare it (`host_baseline_declared` in `vars/main.yml`: both drop-ins,
-  whatever the host; a host's own condition never counts here); it is in
+  release does not declare it (`host_baseline_to_record` in `vars/main.yml`: the key-only drop-in, and the pin where the run
+  writes it or the record already lists it and the host still has it; a release that no longer
+  delivers the pin drops it from the list); it is in
   `/etc/ssh/sshd_config.d` under a name that starts `01-branchleft-` or `02-branchleft-`; it
   still holds the bytes the record has. A file changed by hand since is moved to the module's
   quarantine, not deleted. A drop-in that is not in the record is never removed, whatever its
@@ -236,7 +237,9 @@ fresh host, not with the file of the release before it.
   change. The record is written last in the sshd half, after the read-back of the resolved
   settings.
 - **The order, shaped for sshd.** The role checks the whole configuration (the first task, as
-  before); plans the sweep; keeps the files that are to go in memory; leaves a note in `/run`
+  before); reads the record for the pin (read-only), so the sweep and the record step take the
+  same list and a finished host, a host that keeps its exchange and has no pin included, reports
+  no change; plans the sweep; keeps the files that are to go in memory; leaves a note in `/run`
   that a reload is owed; removes them in the module's one apply; checks the whole configuration
   with `sshd -t`; reloads sshd; and only then takes the note away. A failed check or reload puts
   every file back from memory, checks again, reloads only if that check passed, and stops the

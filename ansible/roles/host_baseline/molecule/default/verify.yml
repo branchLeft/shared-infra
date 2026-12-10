@@ -381,6 +381,25 @@
         quiet: true
         fail_msg: The role pinned the key exchange on a host it must leave alone.
 
+    # A finished host is not changed: a host that keeps its exchange and has no pin reports no
+    # change on a second run, from the sweep or from the record. The registered results of the
+    # last run of the role are read; a missing one fails the assertion.
+    - name: Apply the role as the mail host, which has no pin, until it is settled
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline
+      vars:
+        enrolled_host: mx1
+      loop: [first, second]
+
+    - name: Assert the last run changed neither the sweep nor the record, and listed no pin
+      ansible.builtin.assert:
+        that:
+          - host_baseline_owned_apply.changed is false
+          - host_baseline_record.changed is false
+          - host_baseline_owned_apply.to_remove == []
+        quiet: true
+        fail_msg: A host that keeps its exchange and has no pin reported a change on its second run.
+
     # The newest version that has the names, and a release that is a later major: both pin.
     - name: Apply the role as a host with the oldest OpenSSH that has the names
       ansible.builtin.include_role:

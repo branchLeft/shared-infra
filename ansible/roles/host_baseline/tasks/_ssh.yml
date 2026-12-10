@@ -126,24 +126,16 @@
     label: '{{ item.key }}'
   when: not ansible_check_mode or not (host_baseline_sshd_dropin.changed or (host_baseline_sshd_kex_dropin.changed | ansible.builtin.default(false)))
 
-# Read-only (the plan changes nothing, in check mode too): whether the record lists the pin, so a
-# host that skips the pin this run keeps it recorded if it was, and never adopts one it was not.
-- name: Ask the record whether it lists the key exchange pin
-  owned_paths:
-    state: plan
-    owner: '{{ host_baseline_owner }}'
-    roots: '{{ host_baseline_roots }}'
-    declared: '{{ host_baseline_declared_without_pin }}'
-  register: host_baseline_pin_in_record
-
 # Last of the sshd half, so the record says what the host holds once the drop-ins are in place and
 # have read back: the paths the present release declares, each with the sha256 it has now. A run
 # that failed before this point records nothing, and the next run does the sweep again from the
 # record it has. On a host with no record the first run adopts what is there and removes nothing
-# (the module's own rule). Check mode writes nothing.
+# (the module's own rule). Check mode writes nothing. It writes the list the sweep took
+# (host_baseline_to_record), so a finished host reports no change.
 - name: Record the sshd drop-ins the present release delivered
   owned_paths:
     state: record
     owner: '{{ host_baseline_owner }}'
     roots: '{{ host_baseline_roots }}'
     declared: '{{ host_baseline_to_record }}'
+  register: host_baseline_record

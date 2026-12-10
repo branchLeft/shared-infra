@@ -343,13 +343,34 @@ class Removal(Host):
         self.release(drop_pin=True)
         self.assertTrue(pin.exists(), "and so is never removed")
 
+    def test_a_skip_host_with_no_pin_changes_nothing_on_its_second_run(self) -> None:
+        planted = self.strangers()
+        first = self.release(kex=False)
+        self.assertTrue(first["host_baseline_record"]["changed"], "the first run begins the record")
+        before = module.manifest_path(self.settings, OWNER).read_bytes()
+
+        for run in range(2):
+            with self.subTest(run=run + 2):
+                again = self.release(kex=False)
+                self.assertFalse(again["host_baseline_owned_apply"]["changed"])
+                self.assertFalse(again["host_baseline_record"]["changed"])
+                self.assertEqual(again["host_baseline_owned_apply"]["to_remove"], [])
+                self.assertEqual(module.manifest_path(self.settings, OWNER).read_bytes(), before)
+        self.assertEqual(
+            sorted(self.manifest()), [str(self.dropins / HARDENING)], "the pin is never listed"
+        )
+        self.assertFalse((self.dropins / KEX).exists())
+        self.assert_kept(planted)
+
     def test_the_plan_names_the_removal_without_making_it(self) -> None:
         self.release(extra=True)
         context: dict[str, object] = {**self.vars, "host_baseline_kex_skip_reason": ""}
-        results: dict[str, dict[str, object]] = {}
-        plan = module_tasks("_ssh_retire.yml")[0]
+        self.paths_rendered(context)
+        ask, plan = module_tasks("_ssh_retire.yml")[:2]
+        context["host_baseline_pin_in_record"] = self.run_module(
+            as_mapping(self.render(ask["owned_paths"], context))
+        )
         answer = self.run_module(as_mapping(self.render(plan["owned_paths"], context)))
-        results["plan"] = answer
         self.assertEqual(as_list(answer["to_remove"]), [str(self.dropins / EXTRA)])
         self.assertTrue((self.dropins / EXTRA).exists())
 
@@ -473,11 +494,13 @@ class RemovalOrder(unittest.TestCase):
 
     def test_the_files_are_kept_and_the_reload_is_noted_before_anything_is_removed(self) -> None:
         top = [kind(task) for task in tasks_of("_ssh_retire.yml")]
-        self.assertEqual(top[:5], ["owned_paths", "set_fact", "stat", "slurp", "copy"], top)
-        self.assertEqual(top[5], "", "the removal is the block after them")
-        self.assertEqual(body(tasks_of("_ssh_retire.yml")[0])["state"], "plan")
         self.assertEqual(
-            body(tasks_of("_ssh_retire.yml")[4])["dest"], "{{ host_baseline_sshd_reload_marker }}"
+            top[:6], ["owned_paths", "owned_paths", "set_fact", "stat", "slurp", "copy"], top
+        )
+        self.assertEqual(top[6], "", "the removal is the block after them")
+        self.assertEqual(body(tasks_of("_ssh_retire.yml")[1])["state"], "plan")
+        self.assertEqual(
+            body(tasks_of("_ssh_retire.yml")[5])["dest"], "{{ host_baseline_sshd_reload_marker }}"
         )
 
     def test_the_removal_is_the_modules_apply_and_nothing_removes_a_dropin_by_hand(self) -> None:
@@ -539,18 +562,23 @@ class RemovalOrder(unittest.TestCase):
         self.assertEqual(kind(tasks[-1]), "owned_paths")
         self.assertEqual(body(tasks[-1])["state"], "record")
         self.assertEqual(body(tasks[-1])["declared"], "{{ host_baseline_to_record }}")
-        self.assertEqual(kind(tasks[-3]), "assert")
+        self.assertEqual(kind(tasks[-2]), "assert")
+        self.assertEqual(tasks[-1]["register"], "host_baseline_record")
 
-    def test_the_record_asks_the_record_about_the_pin_without_changing_anything(self) -> None:
-        ask = tasks_of("_ssh.yml")[-2]
+    def test_the_record_is_read_before_the_sweep_and_without_changing_anything(self) -> None:
+        ask = tasks_of("_ssh_retire.yml")[0]
         self.assertEqual(kind(ask), "owned_paths")
         self.assertEqual(body(ask)["state"], "plan")
         self.assertEqual(body(ask)["declared"], "{{ host_baseline_declared_without_pin }}")
         self.assertEqual(ask["register"], "host_baseline_pin_in_record")
 
-    def test_the_sweep_takes_the_releases_whole_list_and_never_a_hosts_condition(self) -> None:
-        for task in module_tasks("_ssh_retire.yml"):
-            self.assertEqual(body(task)["declared"], "{{ host_baseline_declared }}")
+    def test_the_sweep_and_the_record_take_the_same_list(self) -> None:
+        swept = module_tasks("_ssh_retire.yml")[1:]
+        self.assertEqual([body(task)["state"] for task in swept], ["plan", "apply"])
+        written = module_tasks("_ssh.yml")
+        self.assertEqual([body(task)["state"] for task in written], ["record"])
+        for task in [*swept, *written]:
+            self.assertEqual(body(task)["declared"], "{{ host_baseline_to_record }}")
 
     def test_the_owner_names_are_the_roles_own(self) -> None:
         vars_ = as_mapping(load("vars/main.yml"))

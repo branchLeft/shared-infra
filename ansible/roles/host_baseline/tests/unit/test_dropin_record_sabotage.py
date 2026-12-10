@@ -41,7 +41,8 @@ HOLDS_RESCUE = "test_a_failed_check_or_reload_puts_the_files_back_and_stops_the_
 HOLDS_DECLARED = "test_the_declared_list_is_the_paths_the_write_tasks_use"
 HOLDS_PREFIX = "test_every_declared_name_is_under_a_prefix_of_the_root"
 HOLDS_REMOVAL = "test_a_release_that_stops_delivering_a_dropin_removes_it_and_nothing_else"
-HOLDS_WHOLE_LIST = "test_the_sweep_takes_the_releases_whole_list_and_never_a_hosts_condition"
+HOLDS_SAME_LIST = "test_the_sweep_and_the_record_take_the_same_list"
+HOLDS_NO_PIN_QUIET = "test_a_skip_host_with_no_pin_changes_nothing_on_its_second_run"
 HOLDS_KEPT = "test_a_host_that_falls_outside_the_pins_condition_keeps_the_recorded_pin"
 HOLDS_ADOPT = "test_a_host_outside_the_condition_never_adopts_a_pin_the_record_does_not_list"
 HOLDS_PIN_REMOVED = "test_a_release_that_no_longer_delivers_the_pin_at_all_removes_it"
@@ -52,7 +53,8 @@ KEPT_CLAUSE = (
 )
 APPLY_DECLARED = (
     "        state: apply\n        owner: '{{ host_baseline_owner }}'\n"
-    "        roots: '{{ host_baseline_roots }}'\n        declared: '{{ host_baseline_declared }}'\n"
+    "        roots: '{{ host_baseline_roots }}'\n"
+    "        declared: '{{ host_baseline_to_record }}'\n"
 )
 
 ROWS = (
@@ -120,11 +122,25 @@ ROWS = (
     ),
     # --- The pin.
     Row(
-        "pin: the sweep takes a host's own list, so a host outside the condition loses its pin",
+        "pin: the sweep takes the release's full list, so a host with no pin changes every run",
         "tasks/_ssh_retire.yml",
         APPLY_DECLARED,
-        APPLY_DECLARED.replace("host_baseline_declared", "host_baseline_to_record"),
-        HOLDS_WHOLE_LIST,
+        APPLY_DECLARED.replace("host_baseline_to_record", "host_baseline_declared"),
+        HOLDS_SAME_LIST,
+    ),
+    Row(
+        "pin: the sweep takes the release's full list, so a skip host with no pin is never quiet",
+        "tasks/_ssh_retire.yml",
+        APPLY_DECLARED,
+        APPLY_DECLARED.replace("host_baseline_to_record", "host_baseline_declared"),
+        HOLDS_NO_PIN_QUIET,
+    ),
+    Row(
+        "pin: the record takes the release's full list, so a skip host with no pin is never quiet",
+        "tasks/_ssh.yml",
+        "    declared: '{{ host_baseline_to_record }}'\n",
+        "    declared: '{{ host_baseline_declared }}'\n",
+        HOLDS_NO_PIN_QUIET,
     ),
     Row(
         "pin: a host outside the condition no longer keeps the pin in the record",
