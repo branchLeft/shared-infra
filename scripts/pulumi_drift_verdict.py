@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 CLEAN = "CLEAN"
@@ -226,6 +226,8 @@ class Guard:
     state: str
     workflow: str = ""
     run_id: int = 0
+    # The failed read's status and message, for the log only; not part of the answer.
+    reason: str = field(default="", compare=False)
 
 
 def watches(stack: str) -> tuple[Watch, ...]:
@@ -238,15 +240,16 @@ def watches(stack: str) -> tuple[Watch, ...]:
     return tuple(found)
 
 
-def guard_decision(stack: str, runs: list[ActiveRun] | None) -> Guard:
-    """PROCEED, DEFER to a run, or UNREAD. `runs` is None when an API read failed.
+def guard_decision(stack: str, runs: list[ActiveRun] | None, reason: str = "") -> Guard:
+    """PROCEED, DEFER to a run, or UNREAD. `runs` is None when an API read failed, and
+    `reason` then says what the failed read answered.
 
     A run that is queued, waiting or in progress defers the stack unless the watched job of
     that run is listed and completed. A watched job that is not listed yet (the run has not
     reached it) defers too: the run may still apply.
     """
     if runs is None:
-        return Guard(UNREAD)
+        return Guard(UNREAD, reason=reason)
     for watch in watches(stack):
         for run in sorted(runs, key=lambda r: r.run_id):
             if run.workflow != watch.workflow:
@@ -258,14 +261,55 @@ def guard_decision(stack: str, runs: list[ActiveRun] | None) -> Guard:
 
 
 class ApiError(Exception):
-    """An Actions API read failed or answered something this script does not understand."""
+    """An Actions API read failed or answered something this script does not understand.
+
+    `status` is the HTTP status gh reported ("" when it reported none), and `message` is the
+    cleaned first line of what it said. Both are safe to print: see summary_line.
+    """
+
+    def __init__(self, message: str, status: str = "") -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+    def describe(self) -> str:
+        return f"HTTP {self.status}: {self.message}" if self.status else self.message
+
+
+HTTP_STATUS_PATTERN = re.compile(r"\(HTTP (\d{3})\)")
+
+
+def api_failure(stderr: str, stdout: str) -> ApiError:
+    """The error for a gh api call that exited non-zero: its HTTP status and its message.
+
+    gh writes `gh: <message> (HTTP <status>)` to stderr; the response body on stdout may carry
+    the API's own `message`. Only the status and the cleaned summary line are kept.
+    """
+    status_match = HTTP_STATUS_PATTERN.search(stderr)
+    status = status_match.group(1) if status_match else ""
+    if stderr.strip():
+        message = summary_line(HTTP_STATUS_PATTERN.sub("", stderr))
+    else:
+        message = "no message"
+    if message == "no message":
+        try:
+            body: object = json.loads(stdout)
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            message = summary_line(body.get("message"))
+    return ApiError(message, status)
 
 
 GetJson = Callable[[str], object]
 
 
 def gh_json(path: str) -> object:
-    """One read of the Actions API through the gh CLI, with the job's own token."""
+    """One read of the Actions API through the gh CLI, with the job's own token.
+
+    A failed read raises ApiError with the status and message gh gave, so the log names the
+    cause instead of a bare "did not answer".
+    """
     try:
         result = subprocess.run(
             ["gh", "api", path], capture_output=True, text=True, check=False, timeout=60
@@ -273,7 +317,7 @@ def gh_json(path: str) -> object:
     except (OSError, subprocess.SubprocessError) as error:
         raise ApiError("gh could not run") from error
     if result.returncode != 0:
-        raise ApiError("the Actions API did not answer")
+        raise api_failure(result.stderr, result.stdout)
     try:
         return json.loads(result.stdout)
     except ValueError as error:
@@ -325,21 +369,27 @@ def guard_all(repo: str, stacks: list[str], get: GetJson) -> dict[str, Guard]:
     """The guard's answer for each stack. A workflow that could not be read makes every stack
     that watches it UNREAD, even when another workflow shows a run: a failed read is never SKIPPED."""
     runs_by_workflow: dict[str, list[ActiveRun] | None] = {}
+    failures: dict[str, str] = {}
     answers: dict[str, Guard] = {}
     for stack in stacks:
-        collected: list[ActiveRun] | None = []
+        collected: list[ActiveRun] = []
+        reasons: list[str] = []
         for watch in watches(stack):
             if watch.workflow not in runs_by_workflow:
                 try:
                     runs_by_workflow[watch.workflow] = fetch_active_runs(repo, watch.workflow, get)
-                except ApiError:
+                except ApiError as error:
                     runs_by_workflow[watch.workflow] = None
+                    failures[watch.workflow] = f"reading {watch.workflow} runs failed: {error.describe()}"
             fetched = runs_by_workflow[watch.workflow]
-            if fetched is None or collected is None:
-                collected = None
+            if fetched is None:
+                reasons.append(failures[watch.workflow])
             else:
-                collected = collected + fetched
-        answers[stack] = guard_decision(stack, collected)
+                collected.extend(fetched)
+        if reasons:
+            answers[stack] = guard_decision(stack, None, "; ".join(reasons))
+        else:
+            answers[stack] = guard_decision(stack, collected)
     return answers
 
 
@@ -356,6 +406,8 @@ def guard(repo: str, stacks: list[str], github_output: Path) -> int:
         deferred = f"{answer.workflow}:{answer.run_id}" if answer.state == DEFER else ""
         lines.append(f"{stack}={answer.state}\n{stack}_run={deferred}\n")
         print(f"{stack}: {answer.state} {deferred}".rstrip())
+        if answer.state == UNREAD and answer.reason:
+            print(f"  {stack}: {answer.reason}")
     append(github_output, "".join(lines))
     return 0
 
