@@ -1,0 +1,6 @@
+---
+# Test scaffolding. A release that manages the keys, on a host with no files of the role's.
+- name: Apply the role with the flag true
+  ansible.builtin.include_tasks: ../../default/tasks/apply_role.yml
+  vars:
+    apply_manage: true

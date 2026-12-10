@@ -1,0 +1,387 @@
+---
+# What the role takes away when the release being applied no longer manages the keys, on a real
+# sshd. Each case puts the host in a state of its own (tasks/reset.yml), delivers the role's files
+# with the flag true (the release that managed the keys), and then applies the role with the flag
+# false (the release that does not). The role's own tasks do both: nothing here calls the module
+# or the removal step directly.
+#
+# What the cases hold:
+#   1. Both files go, the directory the role made goes with them, sshd is reloaded once, the
+#      account's login no longer works, and no file the role did not deliver is touched.
+#   2. A configuration sshd refuses leaves the previous files, byte for byte, with no reload, the
+#      run failing at the check and saying the files are restored; the next run, once the
+#      configuration is sound, removes them and reloads.
+#   3. With no record of what the role delivered, the files stay and sshd is not reloaded: a file
+#      the role cannot show it delivered is never removed.
+#   4. A key file changed since it was recorded is moved to the quarantine, not deleted, and no
+#      longer grants.
+#   5. A key directory that was there before the role made one stays; so does one that holds a
+#      file of anyone else's.
+#
+# The reload hook the prepare installs appends one line to a record for each reload of sshd, which
+# is how a case tells that sshd was, or was not, reloaded.
+- name: Run the removal cases
+  hosts: all
+  gather_facts: false
+  tasks:
+    # --- 1. The release that no longer manages the keys takes away what the earlier one delivered.
+    - name: Start from the host the prepare made
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
+
+    - name: Deliver the files with the flag true
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
+
+    - name: Put in place files the role did not deliver
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/plant.yml'
+
+    - name: The jump key reaches the listed address while the files are there
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/../default/tasks/ssh_attempt.yml'
+      vars:
+        attempt_key: jump
+        attempt_target: '{{ scenario_listed }}:22'
+        attempt_expect: through
+
+    - name: Look at the host before the flag goes off
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Keep what the host held before
+      ansible.builtin.set_fact:
+        ci_jump_scenario_before_stat: '{{ ci_jump_scenario_stat.results }}'
+        ci_jump_scenario_before_reloads: "{{ ((ci_jump_scenario_reloads.content | default('')) | b64decode).splitlines() | length }}"
+      no_log: true
+
+    - name: Apply the role with the flag false
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_off.yml'
+
+    - name: Look at the host after the flag went off
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Keep what the host holds after
+      ansible.builtin.set_fact:
+        ci_jump_scenario_after_stat: '{{ ci_jump_scenario_stat.results }}'
+        ci_jump_scenario_after_reloads: "{{ ((ci_jump_scenario_reloads.content | default('')) | b64decode).splitlines() | length }}"
+      no_log: true
+
+    - name: Assert the role delivered, then removed, its two files and the directory it made, and reloaded sshd once
+      ansible.builtin.assert:
+        that:
+          - ci_jump_scenario_before_stat[0].stat.exists
+          - ci_jump_scenario_before_stat[1].stat.exists
+          - ci_jump_scenario_before_stat[2].stat.exists
+          - ci_jump_scenario_before_stat[3].stat.exists
+          - ci_jump_scenario_before_stat[8].stat.exists
+          - not ci_jump_scenario_after_stat[0].stat.exists
+          - not ci_jump_scenario_after_stat[1].stat.exists
+          - not ci_jump_scenario_after_stat[2].stat.exists
+          - not ci_jump_scenario_after_stat[3].stat.exists
+          - not ci_jump_scenario_after_stat[7].stat.exists
+          - ci_jump_scenario_after_stat[8].stat.exists
+          - ci_jump_scenario_after_reloads | int - ci_jump_scenario_before_reloads | int == 1
+        quiet: true
+        fail_msg: >-
+          Stopping the management of the keys did not remove the two files and the directory the
+          role made, or did not reload sshd once, or left the note that a reload is owed.
+
+    - name: Assert files that are not the role's were not touched
+      ansible.builtin.assert:
+        that:
+          - ci_jump_scenario_after_stat[5].stat.exists
+          - ci_jump_scenario_after_stat[6].stat.exists
+          - ci_jump_scenario_after_stat[5].stat.checksum == ci_jump_scenario_before_stat[5].stat.checksum
+          - ci_jump_scenario_after_stat[6].stat.checksum == ci_jump_scenario_before_stat[6].stat.checksum
+        quiet: true
+        fail_msg: >-
+          A drop-in that another role owns, or one under the role's prefix that no record lists,
+          was removed or changed.
+
+    - name: The jump key no longer reaches the listed address
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/../default/tasks/ssh_attempt.yml'
+      vars:
+        attempt_key: jump
+        attempt_target: '{{ scenario_listed }}:22'
+        attempt_expect: denied
+
+    - name: Ask sshd what it evaluates for the jump account now
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -T
+          - -C
+          - 'user={{ scenario_jump_user }},host=x,addr={{ scenario_own }}'
+      register: ci_jump_scenario_sshd
+      changed_when: false
+      no_log: true
+
+    - name: Assert sshd no longer reads the role's key file for the account
+      ansible.builtin.assert:
+        that:
+          - "'authorizedkeysfile /etc/ssh/authorized_keys.d/branchleft-jump' not in ci_jump_scenario_sshd.stdout_lines"
+        quiet: true
+        fail_msg: sshd still evaluates the role's key file for the jump account.
+
+- name: Run the validation failure case
+  hosts: all
+  gather_facts: false
+  tasks:
+    # --- 2. A configuration sshd refuses leaves the previous files in place.
+    - name: Start from the host the prepare made
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
+
+    - name: Deliver the files with the flag true
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
+
+    - name: Put in place files the role did not deliver
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/plant.yml'
+
+    - name: Look at the host before the removal
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Keep what the host held before
+      ansible.builtin.set_fact:
+        ci_jump_scenario_before_stat: '{{ ci_jump_scenario_stat.results }}'
+        ci_jump_scenario_before_reloads: "{{ ((ci_jump_scenario_reloads.content | default('')) | b64decode).splitlines() | length }}"
+      no_log: true
+
+    # The running sshd keeps the configuration it has; the next check of the whole configuration
+    # reads this file and refuses.
+    - name: Put in place a drop-in that sshd refuses
+      ansible.builtin.copy:
+        content: "ThisIsNotAnSshdKeyword yes\n"
+        dest: /etc/ssh/sshd_config.d/99-case-broken.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Apply the role with the flag false, over a configuration sshd refuses
+      block:
+        - name: Apply the role with the flag false
+          ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_off.yml'
+
+        - name: Fail if the role went on over a configuration sshd refuses
+          ansible.builtin.fail:
+            msg: The role removed its files and went on over a configuration sshd refuses.
+      rescue:
+        - name: Assert the run stopped at the check and said the files were restored
+          ansible.builtin.assert:
+            that:
+              - "'ci_jump removal failed at Check the whole sshd configuration once the files are gone' in (ansible_failed_result.msg | default(''))"
+              - "'previous files restored' in (ansible_failed_result.msg | default(''))"
+            quiet: true
+            fail_msg: >-
+              The run did not stop at the check of the whole configuration with the previous
+              files restored: {{ ansible_failed_result | to_json }}
+
+    - name: Look at the host after the refused removal
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Keep what the host holds after
+      ansible.builtin.set_fact:
+        ci_jump_scenario_after_stat: '{{ ci_jump_scenario_stat.results }}'
+        ci_jump_scenario_after_reloads: "{{ ((ci_jump_scenario_reloads.content | default('')) | b64decode).splitlines() | length }}"
+      no_log: true
+
+    - name: Assert the previous files are back byte for byte, sshd was not reloaded, and the reload is still owed
+      ansible.builtin.assert:
+        that:
+          - ci_jump_scenario_after_stat[0].stat.exists
+          - ci_jump_scenario_after_stat[1].stat.exists
+          - ci_jump_scenario_after_stat[0].stat.checksum == ci_jump_scenario_before_stat[0].stat.checksum
+          - ci_jump_scenario_after_stat[1].stat.checksum == ci_jump_scenario_before_stat[1].stat.checksum
+          - ci_jump_scenario_after_stat[0].stat.mode == ci_jump_scenario_before_stat[0].stat.mode
+          - ci_jump_scenario_after_stat[1].stat.mode == ci_jump_scenario_before_stat[1].stat.mode
+          - ci_jump_scenario_after_stat[2].stat.exists
+          - ci_jump_scenario_after_stat[5].stat.checksum == ci_jump_scenario_before_stat[5].stat.checksum
+          - ci_jump_scenario_after_stat[6].stat.checksum == ci_jump_scenario_before_stat[6].stat.checksum
+          - ci_jump_scenario_after_reloads | int == ci_jump_scenario_before_reloads | int
+          - ci_jump_scenario_after_stat[7].stat.exists
+        quiet: true
+        fail_msg: >-
+          A removal that sshd's own check refused did not leave the two files as they were, or
+          reloaded sshd, or dropped the note that a reload is owed.
+
+    - name: Take away the drop-in sshd refuses
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/99-case-broken.conf
+        state: absent
+
+    - name: Apply the role with the flag false, now that the configuration is sound
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_off.yml'
+
+    - name: Look at the host after the removal
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Assert the retry removed the files, reloaded sshd once for the note, and took the note away
+      ansible.builtin.assert:
+        that:
+          - not ci_jump_scenario_stat.results[0].stat.exists
+          - not ci_jump_scenario_stat.results[1].stat.exists
+          - not ci_jump_scenario_stat.results[2].stat.exists
+          - not ci_jump_scenario_stat.results[7].stat.exists
+          - ((ci_jump_scenario_reloads.content | default('')) | b64decode).splitlines() | length
+            - ci_jump_scenario_after_reloads | int == 1
+        quiet: true
+        fail_msg: The run after the refusal did not remove the files, reload sshd, and clear the note.
+      no_log: true
+
+- name: Run the cases that leave files in place
+  hosts: all
+  gather_facts: false
+  tasks:
+    # --- 3. No record of what the role delivered: the files stay.
+    - name: Start from the host the prepare made
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
+
+    - name: Deliver the files with the flag true
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
+
+    # An operator who starts the record again removes both files (the pattern's README, "The first
+    # run, and a deleted manifest"). The host then holds the role's files and no record of them.
+    - name: Forget what the role delivered
+      ansible.builtin.file:
+        path: '/var/lib/branchleft/owned_paths/{{ item }}'
+        state: absent
+      loop:
+        - ci_jump.json
+        - ci_jump.adopted
+
+    - name: Look at the host before
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Keep what the host held before
+      ansible.builtin.set_fact:
+        ci_jump_scenario_before_stat: '{{ ci_jump_scenario_stat.results }}'
+        ci_jump_scenario_before_reloads: "{{ ((ci_jump_scenario_reloads.content | default('')) | b64decode).splitlines() | length }}"
+      no_log: true
+
+    - name: Apply the role with the flag false
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_off.yml'
+
+    - name: Look at the host after
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Assert the files the role cannot show it delivered stayed, as they were, and sshd was not reloaded
+      ansible.builtin.assert:
+        that:
+          - ci_jump_scenario_stat.results[0].stat.exists
+          - ci_jump_scenario_stat.results[1].stat.exists
+          - ci_jump_scenario_stat.results[0].stat.checksum == ci_jump_scenario_before_stat[0].stat.checksum
+          - ci_jump_scenario_stat.results[1].stat.checksum == ci_jump_scenario_before_stat[1].stat.checksum
+          - ((ci_jump_scenario_reloads.content | default('')) | b64decode).splitlines() | length
+            == ci_jump_scenario_before_reloads | int
+        quiet: true
+        fail_msg: >-
+          With no record of what the role delivered, the role removed a file, or changed one, or
+          reloaded sshd.
+      no_log: true
+
+    # --- 4. A key file changed since it was recorded is quarantined, not deleted.
+    - name: Start from the host the prepare made
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
+
+    - name: Deliver the files with the flag true
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
+
+    - name: Change the key file by hand
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/authorized_keys.d/branchleft-jump
+        line: '# a line added by hand'
+      no_log: true
+
+    - name: Apply the role with the flag false
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_off.yml'
+
+    - name: Look at the host after
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Find what the module moved to its quarantine
+      ansible.builtin.find:
+        paths: /var/lib/branchleft/owned_paths/quarantine
+        recurse: true
+        file_type: file
+      register: ci_jump_scenario_quarantine
+
+    - name: Assert the changed key file no longer grants and is kept in the quarantine, and the drop-in is gone
+      ansible.builtin.assert:
+        that:
+          - not ci_jump_scenario_stat.results[0].stat.exists
+          - not ci_jump_scenario_stat.results[1].stat.exists
+          - ci_jump_scenario_quarantine.matched == 1
+        quiet: true
+        fail_msg: A key file changed since it was recorded was deleted, or left where sshd reads it.
+
+    # --- 5. A key directory that was there before the role made one stays.
+    - name: Start from the host the prepare made
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
+
+    - name: Make the key directory by hand, as a host that predates the role's mark has it
+      ansible.builtin.file:
+        path: /etc/ssh/authorized_keys.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Deliver the files with the flag true
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
+
+    - name: Apply the role with the flag false
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_off.yml'
+
+    - name: Look at the host after
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Assert the files went, and the directory the role did not make stayed, with no mark
+      ansible.builtin.assert:
+        that:
+          - not ci_jump_scenario_stat.results[0].stat.exists
+          - not ci_jump_scenario_stat.results[1].stat.exists
+          - ci_jump_scenario_stat.results[2].stat.exists
+          - not ci_jump_scenario_stat.results[3].stat.exists
+        quiet: true
+        fail_msg: >-
+          The role removed a key directory it did not make, or marked one it found, or left a file.
+
+    # --- 6. A key directory with anyone else's file in it stays, with its mark.
+    - name: Start from the host the prepare made
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'
+
+    - name: Deliver the files with the flag true
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_on.yml'
+
+    - name: Put another role's key file in the key directory
+      ansible.builtin.copy:
+        content: "# another role's keys\n"
+        dest: /etc/ssh/authorized_keys.d/ci-login-keys
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Look at the host before
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Keep what the host held before
+      ansible.builtin.set_fact:
+        ci_jump_scenario_before_stat: '{{ ci_jump_scenario_stat.results }}'
+      no_log: true
+
+    - name: Apply the role with the flag false
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_off.yml'
+
+    - name: Look at the host after
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/state.yml'
+
+    - name: Assert the files went, and the directory with another role's file in it stayed
+      ansible.builtin.assert:
+        that:
+          - not ci_jump_scenario_stat.results[0].stat.exists
+          - not ci_jump_scenario_stat.results[1].stat.exists
+          - ci_jump_scenario_stat.results[2].stat.exists
+          - ci_jump_scenario_stat.results[4].stat.exists
+          - ci_jump_scenario_stat.results[4].stat.checksum == ci_jump_scenario_before_stat[4].stat.checksum
+        quiet: true
+        fail_msg: >-
+          The role removed a key directory that holds another role's file, or that file, or left
+          one of its own.
+
+    - name: Leave the host as the prepare made it
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/reset.yml'

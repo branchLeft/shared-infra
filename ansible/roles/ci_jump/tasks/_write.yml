@@ -71,6 +71,17 @@
   check_mode: false
   no_log: true
 
+# Read before the directory is made, because only a run that finds it absent has made it.
+- name: Look at the key directory before it is made
+  ansible.builtin.stat:
+    path: '{{ ci_jump_key_dir }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: ci_jump_key_dir_before
+  check_mode: false
+
 - name: Make the directory of the key file, root's and closed to everyone else
   ansible.builtin.file:
     path: '{{ ci_jump_key_dir }}'
@@ -78,6 +89,20 @@
     owner: root
     group: root
     mode: '0755'
+
+# The mark that this role made the directory, written only by the run that makes it. The directory
+# is a root of the record, so the record cannot show who made it; a later release that no longer
+# manages the keys removes the directory only with this mark and only when it is empty
+# (_retire.yml). A directory that was there already is never marked, so it is never removed.
+- name: Mark the key directory as made by this role when this run made it
+  ansible.builtin.copy:
+    content: ''
+    dest: '{{ ci_jump_key_dir_mark }}'
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  when: not ci_jump_key_dir_before.stat.exists
 
 # Before the first file is written, so a pull that dies between a write and the reload leaves the
 # marker, and the next run reloads sshd even though the files by then read as wanted. Made only

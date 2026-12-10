@@ -794,19 +794,29 @@ def _task_findings(role: Path) -> list[str]:
     names = [name for name, _ in imports]
     # The second account is judged ahead of both writes, so a refusal of it leaves both accounts
     # as they were, and written after the first, so the first account's steps run as they did.
+    # What an earlier release delivered is removed after every guard and before the writes, and
+    # the record of what this one delivered is the last step: both run whatever the flags are.
     if names != [
         "_report.yml",
         "_guards.yml",
         "_guards_spool.yml",
+        "_retire.yml",
         "_write.yml",
         "_write_spool.yml",
+        "_record.yml",
     ]:
         found.append(
-            "tasks/main.yml must import _report, _guards, _guards_spool, _write and _write_spool,"
-            " in that order"
+            "tasks/main.yml must import _report, _guards, _guards_spool, _retire, _write,"
+            " _write_spool and _record, in that order"
         )
     else:
+        for name, condition in imports:
+            if name in ("_retire.yml", "_record.yml"):
+                if condition:
+                    found.append(f"tasks/main.yml: {name} must run whatever the flags are")
         for name, condition in imports[1:]:
+            if name in ("_retire.yml", "_record.yml"):
+                continue
             flag = "ci_jump_spool_manage_keys" if "spool" in name else "ci_jump_manage_keys"
             if f"{flag} | bool" not in condition:
                 found.append(f"tasks/main.yml: {name} is not behind {flag}")
@@ -1901,6 +1911,47 @@ class SpoolSabotage(_SabotageBase):
         spool = "ansible.builtin.import_tasks: _guards_spool.yml"
         first = "ansible.builtin.import_tasks: _write.yml"
         swapped = original.replace(spool, "@@").replace(first, spool).replace("@@", first)
+        path.write_text(swapped, encoding="utf-8")
+        red = problems(self.root)
+        self.assertTrue(any("in that order" in finding for finding in red), red)
+        path.write_text(original, encoding="utf-8")
+        self.assertEqual(problems(self.root), [])
+
+    def test_a_removal_that_waits_on_a_flag_is_red(self) -> None:
+        # A flag turned off is the case the removal is for, so it may not wait on one.
+        self._red_then_green(
+            f"{ROLE}/tasks/main.yml",
+            "  ansible.builtin.import_tasks: _retire.yml\n",
+            "  ansible.builtin.import_tasks: _retire.yml\n  when: ci_jump_manage_keys | bool\n",
+            "_retire.yml must run whatever the flags are",
+        )
+
+    def test_a_record_that_waits_on_a_flag_is_red(self) -> None:
+        self._red_then_green(
+            f"{ROLE}/tasks/main.yml",
+            "  ansible.builtin.import_tasks: _record.yml\n",
+            "  ansible.builtin.import_tasks: _record.yml\n  when: ci_jump_manage_keys | bool\n",
+            "_record.yml must run whatever the flags are",
+        )
+
+    def test_a_removal_after_the_writes_is_red(self) -> None:
+        path = self.root / ROLE / "tasks" / "main.yml"
+        original = path.read_text(encoding="utf-8")
+        retire = "ansible.builtin.import_tasks: _retire.yml"
+        write = "ansible.builtin.import_tasks: _write.yml"
+        swapped = original.replace(retire, "@@").replace(write, retire).replace("@@", write)
+        path.write_text(swapped, encoding="utf-8")
+        red = problems(self.root)
+        self.assertTrue(any("in that order" in finding for finding in red), red)
+        path.write_text(original, encoding="utf-8")
+        self.assertEqual(problems(self.root), [])
+
+    def test_a_record_before_the_writes_is_red(self) -> None:
+        path = self.root / ROLE / "tasks" / "main.yml"
+        original = path.read_text(encoding="utf-8")
+        record = "ansible.builtin.import_tasks: _record.yml"
+        write = "ansible.builtin.import_tasks: _write_spool.yml"
+        swapped = original.replace(record, "@@").replace(write, record).replace("@@", write)
         path.write_text(swapped, encoding="utf-8")
         red = problems(self.root)
         self.assertTrue(any("in that order" in finding for finding in red), red)

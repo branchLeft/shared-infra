@@ -1,0 +1,242 @@
+---
+# Takes away what an earlier release delivered and this one does not. The record is the owned_paths
+# module's (ansible/patterns/owned_paths/README.md, the one home of its rules): it lists the paths
+# this role delivered, with the sha256 each had, and removes only a path that it lists, that this
+# release does not declare (ci_jump_declared), that sits in one of ci_jump_roots under a name the
+# role gives its files, and that still holds the bytes recorded. Anything else is left, or moved
+# to the module's quarantine when its bytes changed, and named in the run. With the flag true the
+# declared list holds the account's two files and nothing here is removed; with it false the list
+# is empty and the two files a release that managed the keys delivered go.
+#
+# The order is the pattern's, shaped for sshd: plan; keep the files that are to go, in memory;
+# note that a reload of sshd is owed; remove; check the whole sshd configuration; reload sshd;
+# only then take the note away. The drop-in and the key file go in one step of the module, and
+# before sshd is told: no moment has a drop-in that sshd reads and a key file that grants, and a
+# drop-in left naming a missing file grants nothing. A check or a reload that fails puts every file
+# back as it was, from memory, and the run stops there naming the step. A run that dies between the
+# removal and the reload leaves the note, and the next run reloads.
+#
+# Nothing here touches the ci_login account's route, which is another role's, or the drop-ins of
+# host_baseline: the roots allow no other name. The account's name is held out of this public
+# repository and every public log. It is in the text of the drop-in, so every task that handles
+# a file's content hides its result and its diff; the paths are made without it and are printed.
+# Runs under --check: the plan and the removals report, the check and the reload are skipped
+# because nothing was removed (ANS-10: sshd -t reads the files on disk, which a plan has not
+# changed).
+- name: Plan what the present release no longer delivers
+  owned_paths:
+    state: plan
+    owner: '{{ ci_jump_owner }}'
+    roots: '{{ ci_jump_roots }}'
+    declared: '{{ ci_jump_declared }}'
+  register: ci_jump_owned_plan
+
+- name: Work out which paths are to go and which of them sshd reads
+  ansible.builtin.set_fact:
+    ci_jump_going: '{{ ci_jump_owned_plan.to_remove + ci_jump_owned_plan.to_quarantine }}'
+    ci_jump_going_dropins: >-
+      {{ (ci_jump_owned_plan.to_remove + ci_jump_owned_plan.to_quarantine)
+      | select('match', ci_jump_sshd_config_dir ~ '/') | list }}
+
+- name: Look at the paths that are to go and at the note that a reload is owed
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: '{{ ci_jump_going + [ci_jump_reload_marker] }}'
+  register: ci_jump_retire_before
+  check_mode: false
+  no_log: true
+
+# Kept in memory, not on disk: a rollback writes these back byte for byte. The marker is the last
+# entry of the list above and has no content to keep.
+- name: Keep the files that are to go, for a rollback
+  ansible.builtin.slurp:
+    src: '{{ item.item }}'
+  loop: '{{ ci_jump_retire_before.results[0 : ci_jump_going | length] }}'
+  loop_control:
+    label: 'file {{ ansible_loop.index }}'
+    extended: true
+  when: item.stat.exists
+  register: ci_jump_retire_prev
+  check_mode: false
+  no_log: true
+
+# Before the first file goes, so a pull that dies between the removal and the reload leaves the
+# note and the next run reloads sshd even though the files by then read as gone.
+- name: Note that a reload of sshd is owed
+  ansible.builtin.copy:
+    content: ''
+    dest: '{{ ci_jump_reload_marker }}'
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  when: ci_jump_going_dropins | length > 0
+
+- name: Remove what the present release no longer delivers, check sshd, reload it
+  block:
+    - name: Remove what the present release no longer delivers
+      owned_paths:
+        state: apply
+        owner: '{{ ci_jump_owner }}'
+        roots: '{{ ci_jump_roots }}'
+        declared: '{{ ci_jump_declared }}'
+      register: ci_jump_owned_apply
+
+    # Checked as a whole, because sshd -t on a single drop-in cannot see the main configuration.
+    - name: Check the whole sshd configuration once the files are gone
+      ansible.builtin.command:
+        argv: [sshd, -t]
+      changed_when: false
+      when: >-
+        not ansible_check_mode and (ci_jump_going_dropins | length > 0
+        or ci_jump_retire_before.results[-1].stat.exists)
+      no_log: true
+
+    - name: Reload sshd once the files are gone
+      ansible.builtin.systemd_service:
+        name: '{{ ci_jump_sshd_service }}'
+        state: reloaded
+      when: >-
+        not ansible_check_mode and (ci_jump_going_dropins | length > 0
+        or ci_jump_retire_before.results[-1].stat.exists)
+
+    # Last, so a failure above leaves the note and the next run reloads again.
+    - name: Note that no reload of sshd is owed any more
+      ansible.builtin.file:
+        path: '{{ ci_jump_reload_marker }}'
+        state: absent
+      when: ci_jump_going_dropins | length > 0 or ci_jump_retire_before.results[-1].stat.exists
+
+  rescue:
+    # Every file the sweep took goes back as it was. A file the host did not have is not asked
+    # for: only the files that were read are put back. A file the module moved to its quarantine
+    # is written again at its own path and the quarantined copy stays, which the run reports.
+    - name: Put back the files that were to go
+      ansible.builtin.copy:
+        content: '{{ item.content | b64decode }}'
+        dest: '{{ item.item.item }}'
+        owner: root
+        group: root
+        mode: '{{ item.item.stat.mode }}'
+      loop: '{{ ci_jump_retire_prev.results | default([]) }}'
+      loop_control:
+        label: 'file {{ ansible_loop.index }}'
+        extended: true
+      when: item.content is defined
+      no_log: true
+      diff: false
+
+    # A check that fails here is not a reason to hide the step: it means sshd cannot take the
+    # previous files either. Then nothing is reloaded, the note stays, and the step is named below.
+    # The reload itself is never ignored.
+    - name: Check the whole sshd configuration with the previous files back
+      ansible.builtin.command:
+        argv: [sshd, -t]
+      register: ci_jump_retire_rescue_check
+      failed_when: false
+      changed_when: false
+      when: not ansible_check_mode
+      no_log: true
+
+    - name: Reload sshd with the previous files back
+      ansible.builtin.systemd_service:
+        name: '{{ ci_jump_sshd_service }}'
+        state: reloaded
+      when: not ansible_check_mode and ci_jump_retire_rescue_check.rc | default(1) == 0
+
+    - name: Note that no reload of sshd is owed, the previous files being back
+      ansible.builtin.file:
+        path: '{{ ci_jump_reload_marker }}'
+        state: absent
+      when: >-
+        not ansible_check_mode and ci_jump_retire_rescue_check.rc | default(1) == 0
+        and not ci_jump_retire_before.results[-1].stat.exists
+
+    # The message names the step and nothing else: no path, and no result text, since a module's
+    # message can carry the account's name.
+    - name: Fail with the step that failed, after the previous files are back
+      ansible.builtin.fail:
+        msg: 'ci_jump removal failed at {{ ansible_failed_task.name }}; previous files restored.'
+
+  always:
+    - name: Empty the copies of the files that were to go
+      ansible.builtin.set_fact:
+        ci_jump_retire_prev: {}
+      no_log: true
+
+# The key directory. The module never removes a root, so this step does, on the role's own proof:
+# it removes the directory only when no flag declares a key file (so nothing is about to be
+# written into it), the mark that the role made it is there, and nothing else is in it. A
+# directory that was on the host before the role made one carries no mark and stays, as does one
+# that holds any other file. The mark goes first, then the empty directory.
+- name: Look for the mark that the role made the key directory
+  ansible.builtin.stat:
+    path: '{{ ci_jump_key_dir_mark }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: ci_jump_dir_mark
+  check_mode: false
+  when: ci_jump_declared | length == 0
+
+- name: List what is in the key directory
+  ansible.builtin.find:
+    paths: '{{ ci_jump_key_dir }}'
+    patterns: '*'
+    hidden: true
+    file_type: any
+  register: ci_jump_dir_contents
+  check_mode: false
+  no_log: true
+  when: ci_jump_declared | length == 0 and ci_jump_dir_mark.stat.exists
+
+# After the sweep, so a key file the sweep removed this run is already gone. In check mode the
+# sweep has removed nothing, so the files it would remove are taken out of the list.
+- name: Remove the mark when nothing else is in the key directory
+  ansible.builtin.file:
+    path: '{{ ci_jump_key_dir_mark }}'
+    state: absent
+  when: >-
+    ci_jump_declared | length == 0 and ci_jump_dir_mark.stat.exists
+    and (ci_jump_dir_contents.files | map(attribute='path') | list
+    | difference([ci_jump_key_dir_mark]) | difference(ci_jump_going) | length == 0)
+
+- name: Remove the key directory, empty and made by the role
+  ansible.builtin.file:
+    path: '{{ ci_jump_key_dir }}'
+    state: absent
+  when: >-
+    ci_jump_declared | length == 0 and ci_jump_dir_mark.stat.exists
+    and (ci_jump_dir_contents.files | map(attribute='path') | list
+    | difference([ci_jump_key_dir_mark]) | difference(ci_jump_going) | length == 0)
+
+# What a release that managed the keys left, with nothing to show the role delivered it: the file
+# is not in the record (a host that held it before the record began, or a record that was started
+# afresh), or the module refused it. The role never removes such a file, so it says so, and the
+# owner decides. Read after the sweep, so a file the sweep removed is not named.
+- name: Look for a file of either account that this release does not declare but the host has
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: '{{ ci_jump_delivery_paths | difference(ci_jump_declared | map(attribute="path") | list) | difference(ci_jump_going) }}'
+  register: ci_jump_left
+  check_mode: false
+
+- name: Say which files are left in place
+  ansible.builtin.debug:
+    msg: >-
+      WARNING ci_jump: {{ item.item }} is on the host, this release does not deliver it, and the
+      role's record does not say it delivered it, so it is left in place. It may still be read by
+      sshd. The owner removes it by hand if it is not wanted.
+  loop: '{{ ci_jump_left.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: item.stat.exists
