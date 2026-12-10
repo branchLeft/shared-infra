@@ -72,9 +72,9 @@ jobs:
       - name: Choose the pair
         id: pair
         env:
-          # PROBE ONLY: the pair is pinned for the push trigger (the newer changes pull_trigger).
-          OLDER: ${{ inputs.older || '2fee7ad138170f798e3950485dc18262810dfe78' }}
-          NEWER: ${{ inputs.newer || '969a0d537a597c35705ed1135f5b8a8ced4d2498' }}
+          # PROBE ONLY: the pair is pinned for the push trigger (a constructed pair: node_exporter's previous pin, then the pin main holds).
+          OLDER: ${{ inputs.older || 'a5b8da2e5ab0e5563bb88b8cf3b474e7b2176aaf' }}
+          NEWER: ${{ inputs.newer || 'f14c5b9c48c52110c60e47db8a8ed5f89da354d5' }}
         run: |
           set -euo pipefail
           id='^[0-9a-f]{7,40}$'
