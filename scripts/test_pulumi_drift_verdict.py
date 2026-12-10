@@ -7,6 +7,8 @@ Each test below changes one input from the clean combination. See pulumi_drift_v
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -495,6 +497,54 @@ class OverviewTests(unittest.TestCase):
         env = {**self.stack("mail", verdict="DRIFT", counts="delete=1"), **self.stack("estate", guard="skipped", deferred="ci.yml:1")}
         code, _ = self.run_overview(env)
         self.assertEqual(code, 1)
+
+
+class ApiFailureReportingTests(unittest.TestCase):
+    """A failed Actions API read names its HTTP status and message, in the guard's log."""
+
+    def test_a_gh_failure_keeps_its_status_and_message(self) -> None:
+        result = mock.Mock(returncode=1, stdout="", stderr="gh: Resource not accessible by integration (HTTP 403)\n")
+        with mock.patch.object(verdict.subprocess, "run", return_value=result):
+            with self.assertRaises(verdict.ApiError) as raised:
+                verdict.gh_json(runs_path("ci.yml", "queued"))
+        self.assertEqual(raised.exception.status, "403")
+        self.assertEqual(raised.exception.describe(), "HTTP 403: gh: Resource not accessible by integration")
+
+    def test_a_gh_failure_without_stderr_takes_the_message_from_the_body(self) -> None:
+        result = mock.Mock(returncode=1, stdout='{"message": "Not Found"}', stderr="")
+        with mock.patch.object(verdict.subprocess, "run", return_value=result):
+            with self.assertRaises(verdict.ApiError) as raised:
+                verdict.gh_json(runs_path("ci.yml", "queued"))
+        self.assertEqual(raised.exception.status, "")
+        self.assertEqual(raised.exception.describe(), "Not Found")
+
+    def test_a_failed_read_of_a_workflow_gives_the_stacks_that_watch_it_its_reason(self) -> None:
+        answers = quiet_answers()
+        answers[runs_path("ci.yml", "queued")] = verdict.ApiError("Not Found", status="404")
+        found = verdict.guard_all(REPO, ALL_STACKS, FakeApi(answers))
+        for stack in ALL_STACKS:
+            with self.subTest(stack=stack):
+                self.assertEqual(found[stack].state, verdict.UNREAD)
+                self.assertIn("reading ci.yml runs failed: HTTP 404: Not Found", found[stack].reason)
+        self.assertEqual(found["mail"], verdict.Guard(verdict.UNREAD))
+
+    def test_the_guard_log_names_the_status_and_message_of_the_failed_read(self) -> None:
+        def failing(path: str) -> object:
+            raise verdict.ApiError("Resource not accessible by integration", status="403")
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            output.write_text("")
+            with mock.patch.object(verdict, "gh_json", failing):
+                buffer = io.StringIO()
+                with contextlib.redirect_stdout(buffer):
+                    code = verdict.guard(REPO, ["mail"], output)
+            written = output.read_text()
+        self.assertEqual(code, 0)
+        text = buffer.getvalue()
+        self.assertIn("mail: unreadable", text)
+        self.assertIn("HTTP 403: Resource not accessible by integration", text)
+        self.assertIn("mail=unreadable\n", written)
 
 
 if __name__ == "__main__":
