@@ -5,13 +5,24 @@ The repository is public, so the summary names what was left behind by name only
 a package, an account, a Docker container, image, volume or network. It never prints a value (a
 mode, an owner, a size, a digest, a link target, what a Docker object holds), a host name or an
 address. Anything it cannot read it says it could not read, in a red alert, and does not echo.
-Standard library only. Usage: host_roundtrip_summary.py RESULT_JSON [--older ID --newer ID]
-(the pair the leg ran, named when the result does not carry it).
+Standard library only.
+
+Usage: host_roundtrip_summary.py RESULT_JSON [--older ID --newer ID] [--annotate] [--proof PATH]
+  --older, --newer  the pair the leg ran, named when the result does not carry it.
+  --annotate        print only a workflow notice for a leg that proved nothing (a pair that
+                    changed nothing on the host); the leg stays green, a failure is never
+                    replaced by it.
+  --proof PATH      write what the leg proved (one standing, and whether it proved something)
+                    for the job that counts the legs.
 """
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
+import math
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -20,10 +31,13 @@ from typing import Final
 
 MAX_NAMES: Final = 50
 MAX_NAME_LENGTH: Final = 200
-MAX_REASON_LENGTH: Final = 200
+MAX_REASON_LENGTH: Final = 300
+MAX_REASON_LINES: Final = 40
+MAX_CLASS_LENGTH: Final = 80
 MAX_FIELDS: Final = 8
 MAX_CANARY_REASON_LENGTH: Final = 400
 COMMIT: Final = re.compile(r"[0-9a-f]{7,40}\Z")
+ADDRESS: Final = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 UNKNOWN_PAIR: Final = "not known"
 LEFT_BEHIND: Final = re.compile(r"^left behind: (?P<name>.+?) = ", re.DOTALL)
 MISSING: Final = re.compile(r"^missing after return: (?P<name>.+?) \(control has ", re.DOTALL)
@@ -66,6 +80,60 @@ LAYER: Final = re.compile(
 )
 BLIND: Final = re.compile(r"^blind to (?P<boundary>.+?): (?P<name>.+?) was planted and not named")
 HEADING: Final = "## Round trip of a host playbook, in containers"
+HEADING_NOTHING: Final = f"{HEADING}: nothing proven tonight"
+# What a leg stood at, for its heading, its notice and the count of legs that proved something.
+STAND_CLEAN: Final = "clean"
+STAND_LEFTOVER: Final = "leftover"
+STAND_NOTHING_CHANGED: Final = "nothing changed"
+STAND_NOT_PROVEN: Final = "not proven"
+STAND_NO_RESULT: Final = "no result"
+STAND_NOT_UNDERSTOOD: Final = "not understood"
+STANDINGS: Final = (
+    STAND_CLEAN,
+    STAND_LEFTOVER,
+    STAND_NOTHING_CHANGED,
+    STAND_NOT_PROVEN,
+    STAND_NO_RESULT,
+    STAND_NOT_UNDERSTOOD,
+)
+# Only a clean return and a leftover the comparison named prove something.
+PROVING: Final = (STAND_CLEAN, STAND_LEFTOVER)
+NOTICE: Final = (
+    "::notice title=Nothing proven tonight::The pair changed nothing on this host, so this leg "
+    "proved nothing. The leg stays green."
+)
+# The classes the tool gives a result (host_roundtrip_guard.py) and the plain words for each.
+CLASS_NONE: Final = "none"
+CLASS_WORDS: Final = {
+    "leftover": "a leftover, which is a fact the comparison named",
+    "not proven": "not proven, so the comparison did not finish or was not shown able to see one",
+    "infrastructure": "the runner or a service it reached stopped the run before it finished",
+}
+KIND_WORDS: Final = {
+    "disk": "the runner ran short of disk",
+    "image pull": "pulling the container image failed or took too long",
+    "docker daemon": "the Docker daemon did not answer",
+    "download refused by the server": "a download was refused by the server it came from",
+    "package mirror": "the package mirror failed",
+    "registry reply": "the image registry gave a reply that could not be used",
+}
+CLASS_RULE: Final = (
+    "The class is a label for whoever decides what to do about it. The run is red; "
+    "nothing is excused."
+)
+
+
+def redact(text: str, result: Mapping[str, object]) -> str:
+    """Hide an IPv4 address and the scenario's own name from a line the tool printed.
+
+    The tool prints reasons with no value in them; this is the second lock, because the
+    repository is public.
+    """
+    text = ADDRESS.sub("[address]", text)
+    host = result.get("host")
+    if isinstance(host, str) and host:
+        text = text.replace(host, "[host]")
+    return text
 
 
 def clean(text: str, limit: int) -> str:
@@ -254,7 +322,11 @@ def understood(result: Mapping[str, object]) -> bool:
     if verdict not in VERDICTS:
         return False
     if verdict in (CLEAN, CLEAN_NOTHING_CHANGED):
-        return not strings(result.get("differences")) and not canary_trouble(result)
+        return (
+            not strings(result.get("differences"))
+            and not canary_trouble(result)
+            and class_value(result) is None
+        )
     return True
 
 
@@ -268,15 +340,21 @@ def verdict_lines(verdict: str, result: Mapping[str, object]) -> list[str]:
         ]
     if verdict == NOT_PROVEN:
         reason = str(result.get("reason") or "no reason was recorded")
-        first = reason.splitlines()[0] if reason.splitlines() else reason
-        plain = explain(first)
+        reason_lines = reason.splitlines() or [reason]
+        plain = explain(reason_lines[0])
+        shown = [
+            clean(redact(line, result), MAX_REASON_LENGTH)
+            for line in reason_lines[:MAX_REASON_LINES]
+        ]
+        more = len(reason_lines) - len(shown)
         return [
             "Nothing was proven." + (f" {plain}" if plain else ""),
-            "The first line of the reason:",
+            "The reason, as the tool printed it:",
             "",
-            f"> {clean(first, MAX_REASON_LENGTH)}",
-            "",
-            "The job log has the rest.",
+            "```text",
+            *shown,
+            "```",
+            *([f"and {more} more lines (the job log has them)"] if more > 0 else []),
             "",
         ]
     if verdict == CLEAN_NOTHING_CHANGED:
@@ -285,7 +363,78 @@ def verdict_lines(verdict: str, result: Mapping[str, object]) -> list[str]:
             "A pair that changes a task is the one that says whether a return is clean.",
             "",
         ]
-    return ["The returned container matched the control on every captured name.", ""]
+    return [
+        "The returned container had no difference from the control in what this capture reads.",
+        "",
+    ]
+
+
+def number(value: object) -> float | None:
+    """Return a JSON number that is finite and not negative, or None for anything else."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
+def class_value(result: Mapping[str, object]) -> str | None:
+    """Return the failure class the result names when it names one other than `none`."""
+    value = result.get("failure_class")
+    if value is None or value == CLASS_NONE:
+        return None
+    return value if isinstance(value, str) else repr(value)
+
+
+def class_lines(result: Mapping[str, object]) -> list[str]:
+    """The failure class and its kind in plain words, with the rule that it excuses nothing.
+
+    A class this summary does not know is shown as the tool wrote it, never dropped.
+    """
+    value = class_value(result)
+    if value is None:
+        return []
+    shown = clean(value, MAX_CLASS_LENGTH)
+    meaning = CLASS_WORDS.get(value)
+    line = f"Failure class: **{shown}**" + (
+        f" ({meaning})" if meaning else " (a class this summary does not know, shown as written)"
+    )
+    lines = [line]
+    if value == "infrastructure":
+        kind = result.get("infrastructure")
+        if isinstance(kind, str) and kind:
+            plain = KIND_WORDS.get(kind)
+            lines.append(
+                f"Kind of trouble: **{clean(kind, MAX_CLASS_LENGTH)}**"
+                + (
+                    f" ({plain})"
+                    if plain
+                    else " (a kind this summary does not know, shown as written)"
+                )
+            )
+        else:
+            lines.append("Kind of trouble: not given")
+    return [*lines, CLASS_RULE, ""]
+
+
+def resource_lines(result: Mapping[str, object]) -> list[str]:
+    """The runner's disk and the image pull, as numbers the tool measured."""
+    lines: list[str] = []
+    resources = result.get("resources")
+    if isinstance(resources, dict):
+        lowest, floor = (
+            number(resources.get("lowest_disk_free_mib")),
+            number(resources.get("floor_mib")),
+        )
+        if lowest is not None:
+            watched = f"the floor was {floor:g} MiB" if floor else "the floor was not watched"
+            lines.append(f"Runner disk: lowest free {lowest:g} MiB ({watched}).")
+    pull = result.get("image_pull")
+    if isinstance(pull, dict):
+        seconds = number(pull.get("seconds"))
+        if seconds is not None:
+            present = pull.get("was_present")
+            how = "the image was already there" if present is True else "the image was pulled"
+            lines.append(f"Image pull: {seconds:g} seconds ({how}).")
+    return [*lines, ""] if lines else []
 
 
 def ran(result: Mapping[str, object], pair: tuple[str, str] | None) -> str:
@@ -311,19 +460,39 @@ def pair_text(older: object, newer: object) -> str:
 def proved(verdict: str) -> str:
     """One plain line: what the leg proved that night."""
     return {
-        CLEAN: "the return matched the control.",
+        CLEAN: "the return left no difference from the control in what was captured.",
         LEFTOVER: "a leftover was found.",
     }.get(verdict, "nothing.")
 
 
+def standing(result: Mapping[str, object] | None) -> str:
+    """What the leg stood at: one of STANDINGS, `no result` when there is no result to read."""
+    if result is None:
+        return STAND_NO_RESULT
+    if not understood(result):
+        return STAND_NOT_UNDERSTOOD
+    return {
+        CLEAN: STAND_CLEAN,
+        LEFTOVER: STAND_LEFTOVER,
+        CLEAN_NOTHING_CHANGED: STAND_NOTHING_CHANGED,
+    }.get(str(result.get("verdict")), STAND_NOT_PROVEN)
+
+
 def render(result: Mapping[str, object], pair: tuple[str, str] | None = None) -> str:
     """The summary, as Markdown, for a result read from result.json."""
-    lines = [HEADING, ""]
+    stood = standing(result)
+    lines = [HEADING if stood in PROVING else HEADING_NOTHING, ""]
     verdict = result.get("verdict")
-    if not isinstance(verdict, str) or not understood(result):
+    if not isinstance(verdict, str) or stood == STAND_NOT_UNDERSTOOD:
+        written = class_value(result)
         lines += [
             f"Result: **{NOT_UNDERSTOOD}**",
             "Proved that night: nothing.",
+            *(
+                [f"Failure class as written: **{clean(written, MAX_CLASS_LENGTH)}**"]
+                if written
+                else []
+            ),
             f"Commits: older -> newer -> older again: `{ran(result, pair)}`",
             "",
             *red(
@@ -338,7 +507,8 @@ def render(result: Mapping[str, object], pair: tuple[str, str] | None = None) ->
     lines.append(f"Commits: older -> newer -> older again: `{ran(result, pair)}`")
     lines.append(f"Complete captures compared: {result.get('captures_compared', 0)} of 4")
     lines.append(layer_line(result))
-    lines.append("")
+    lines += resource_lines(result) or [""]
+    lines += class_lines(result)
     lines += verdict_lines(verdict, result)
     lines += canary_lines(result)
     roles = result.get("roles_skipped")
@@ -358,7 +528,7 @@ def missing(why: str, pair: tuple[str, str] | None = None) -> str:
     """The summary when there is no result to read: the run stopped before it wrote one."""
     named_pair = pair_text(*pair) if pair is not None else UNKNOWN_PAIR
     return (
-        f"{HEADING}\n\n"
+        f"{HEADING_NOTHING}\n\n"
         f"Result: **no result** ({why}).\n"
         "Proved that night: nothing.\n"
         f"Commits: older -> newer -> older again: `{named_pair}`\n\n"
@@ -366,47 +536,83 @@ def missing(why: str, pair: tuple[str, str] | None = None) -> str:
     )
 
 
-def arguments(argv: Sequence[str]) -> tuple[Path, tuple[str, str] | None] | None:
-    """Return the result path and the pair named by --older and --newer, or None when malformed."""
-    if not argv:
+def commit_id(text: str) -> str:
+    """An argparse type: a commit id, or empty (the pair step did not run)."""
+    if text and not COMMIT.fullmatch(text):
+        raise argparse.ArgumentTypeError("not a commit id")
+    return text
+
+
+def parser() -> argparse.ArgumentParser:
+    """The command line."""
+    found = argparse.ArgumentParser(prog="host_roundtrip_summary.py", add_help=False)
+    found.add_argument("result", type=Path)
+    found.add_argument("--older", type=commit_id, default="")
+    found.add_argument("--newer", type=commit_id, default="")
+    found.add_argument("--annotate", action="store_true")
+    found.add_argument("--proof", type=Path)
+    return found
+
+
+def arguments(argv: Sequence[str]) -> argparse.Namespace | None:
+    """Return the parsed command line, or None when it is malformed (argparse's own text muted)."""
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            found = parser().parse_args(list(argv))
+    except SystemExit:
         return None
-    rest = list(argv[1:])
-    if not rest:
-        return Path(argv[0]), None
-    if len(rest) != 4 or rest[0] != "--older" or rest[2] != "--newer":
+    if bool(found.older) != bool(found.newer):
         return None
-    older, newer = rest[1], rest[3]
-    if not older and not newer:
-        return Path(argv[0]), None  # the pair step did not run, so there is no pair to name
-    if not COMMIT.fullmatch(older) or not COMMIT.fullmatch(newer):
-        return None
-    return Path(argv[0]), (older, newer)
+    return found
+
+
+def load(path: Path) -> tuple[dict[str, object] | None, str]:
+    """Return (the result, ``) or (None, why there is none)."""
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, "no result file"
+    except (OSError, ValueError):
+        return None, "the result file could not be read"
+    if not isinstance(loaded, dict):
+        return None, "the result file is not a result"
+    return loaded, ""
+
+
+def write_proof(path: Path, stood: str) -> None:
+    """Write what the leg stood at and whether that proved something, for the leg count."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {"standing": stood, "proved": stood in PROVING}
+    path.write_text(json.dumps(body, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def main(argv: Sequence[str]) -> int:
     """Print the summary of the result file named on the command line.
 
     Exit 0 for a result with a known verdict (the job's own status is the tool's), 1 for no
-    result or one it does not understand, 2 for the wrong arguments.
+    result or one it does not understand, 2 for the wrong arguments. With --annotate only the
+    notice for a leg that proved nothing is printed; with --proof the standing is written too.
     """
-    parsed = arguments(argv)
-    if parsed is None:
-        sys.stderr.write("usage: host_roundtrip_summary.py RESULT_JSON [--older ID --newer ID]\n")
+    options = arguments(argv)
+    if options is None:
+        sys.stderr.write(
+            "usage: host_roundtrip_summary.py RESULT_JSON [--older ID --newer ID] "
+            "[--annotate] [--proof PATH]\n"
+        )
         return 2
-    path, pair = parsed
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        sys.stdout.write(missing("no result file", pair))
-        return 1
-    except (OSError, ValueError):
-        sys.stdout.write(missing("the result file could not be read", pair))
-        return 1
-    if not isinstance(loaded, dict):
-        sys.stdout.write(missing("the result file is not a result", pair))
-        return 1
-    sys.stdout.write(render(loaded, pair))
-    return 0 if understood(loaded) else 1
+    pair = (options.older, options.newer) if options.older else None
+    loaded, why = load(options.result)
+    stood = standing(loaded)
+    if options.proof is not None:
+        write_proof(options.proof, stood)
+    if options.annotate:
+        if stood == STAND_NOTHING_CHANGED:
+            sys.stdout.write(NOTICE + "\n")
+    elif loaded is None:
+        sys.stdout.write(missing(why, pair))
+    else:
+        sys.stdout.write(render(loaded, pair))
+    return 0 if loaded is not None and understood(loaded) else 1
 
 
 if __name__ == "__main__":
