@@ -38,6 +38,8 @@ LOCKED_ALPHA = "ansible/roles/host_baseline/tasks/main.yml"
 DATA_BETA = "ansible/roles/control_plane/tasks/main.yml"
 LINKED = "hetzner/cp/stack/compose.yml"
 READ = "hetzner/read/file"
+DEPENDENT_READ = "hetzner/dep/file"
+INCLUDED_READ = "hetzner/inc/file"
 TOP_TOOLING = "ansible/roles/host_baseline/pyproject.toml"
 UNAPPLIED_TOOLING = "ansible/roles/ci_jump/pyproject.toml"
 GLOBAL_PATHS = (
@@ -91,6 +93,10 @@ BASE_FILES: dict[str, str] = {
     ),
     "ansible/roles/broken/tasks/main.yml": "- ansible.builtin.include_role: [name: x\n",
     READ: "x\n",
+    DEPENDENT_READ: "x\n",
+    INCLUDED_READ: "x\n",
+    "ansible/roles/edge_stack/templates/names.j2": f"{DEPENDENT_READ}\n",
+    "ansible/roles/deploy_tooling/templates/names.j2": f"{INCLUDED_READ}\n",
     "ansible/trust/alpha.yml": "pull_trigger_signers: []\n",
     "ansible/roles/pull_trigger/files/pull_trigger.py": "x = 1\n",
     "ansible/checks/risk_class.py": "x = 1\n",
@@ -141,12 +147,20 @@ def assert_unapplied_role_does_not_block(repo: Repository) -> None:
 
 
 def assert_reached_role_still_blocks(repo: Repository) -> None:
-    """Assert a role beta reaches only through a dependency or an include blocks beta.
+    """Assert a role beta reaches only through a dependency or an include still blocks beta.
+
+    Both the role's own files and what the role reads outside ansible/ are changed in turn.
 
     Raises:
-        AssertionError: beta is not unprovable for a change to either role.
+        AssertionError: beta is not unprovable for a change, or delta is not empty.
     """
-    for path, role in ((DEPENDENT, "edge_stack"), (INCLUDED, "deploy_tooling")):
+    cases = (
+        (DEPENDENT, "edge_stack"),
+        (INCLUDED, "deploy_tooling"),
+        (DEPENDENT_READ, "edge_stack, by what it reads"),
+        (INCLUDED_READ, "deploy_tooling, by what it reads"),
+    )
+    for path, role in cases:
         base = head(repo)
         newer = repo.commit({path: f"- ansible.builtin.debug:\n    msg: {base}\n"})
         found = decide_hosts(repo.root, ["beta", "delta"], base, newer)
