@@ -1,0 +1,36 @@
+---
+# db1 is the estate's database host. The scenario applies nine of its twelve roles in a container;
+# the three it skips are named below, each with its reason. A round trip of it describes the
+# playbook applied in a container, not the machine: no database runs and no database data, account
+# or grant is exercised.
+host: db1
+skip_roles:
+  egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
+  db1_stack: it holds the database host's stack, which carries data (a data role on the risk list); the plan keeps it skipped
+  db1_grants: it holds the host's accounts and grants (a data role) and works only through a running database, which this container never starts
+# A test address inside the estate's private range that no host of the address plan holds. No
+# role of this playbook reads the container's own address: the node exporter binds the first
+# address it finds in the range, so any address of it serves.
+address: 10.20.1.235
+# The container runs the Docker daemon the host baseline installs, so it is given the
+# capabilities that daemon needs to run its own storage and network namespaces, without
+# --privileged. Rules load into the container's own network namespace only.
+capabilities:
+  NET_ADMIN: the firewall roles' own tests add it; rules load into the container's own network namespace only
+  SYS_ADMIN: the Docker daemon mounts its own storage and namespaces inside the container
+  NET_RAW: the Docker daemon opens raw sockets for its bridge network inside the container
+  MKNOD: the Docker daemon creates device nodes its storage driver needs, inside the container
+  SYS_RESOURCE: the Docker daemon raises its own limits, inside the container
+docker_expected: the host runs a Docker daemon (installed by host_baseline); the daemon must answer, or the capture is not proven
+nested_docker: the container runs its own dockerd; the host baseline installs Docker and the roles need a daemon that answers
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+excludes:
+  'file:/etc/hostname': Docker writes it per container; no db1 role manages the host name
+  'file:/etc/hosts': Docker writes it per container; no db1 role manages it
+  'file:/etc/resolv.conf': Docker writes it per container; no db1 role manages the resolver
+  'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own random id, measured to differ between two equal hosts
+  'file:/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db': the test daemon's own metadata database, measured to differ between two equal hosts
+  'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own random worker id, measured to differ between two equal hosts
+  'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
+  'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts
