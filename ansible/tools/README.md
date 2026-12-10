@@ -1194,6 +1194,49 @@ is made from the rule as written, so a canary shows that the walk and the compar
 rule, and that none of the nearest names beside it is swallowed; a rule that hides more than was
 meant is read by no canary, and review of the rule list remains the control for anything wider.
 
+### Nightly and on demand: `.github/workflows/host-roundtrip.yml`
+
+The workflow runs the tool on GitHub-hosted x86-64 runners (`ubuntu-24.04`, the image the other
+Ansible workflows hold; see "The CI runner image pin" in `ansible/README.md`) at 01:27 UTC each day
+and on `workflow_dispatch`. It has no `pull_request` or `push` trigger, is not a required check and
+gates nothing. It has a read-only token, no secret and no environment.
+
+The nightly run covers every scenario. A first job (`host_roundtrip_matrix.py`, standard library
+only) lists the `NAME.yml` files under `host_roundtrip_scenarios/` when the run starts, never a
+`NAME.prepare.yml`, so a scenario added to the repository is covered the next night with no list to
+keep. The round trip is then a matrix of one leg per scenario, each on its own runner with a 45
+minute limit and its own job summary; `fail-fast` is off, so one leg's leftover does not hide the
+others, and the run is red if any leg is. A dispatch covers the one `host` it names (required, no
+default, and refused if it is not a scenario), with `older` and `newer`; with no commits given the
+pair is the commit before the latest change under `ansible/` -> the tip of the branch the run is on,
+chosen in each leg.
+
+Every run is its own concurrency group (`github.workflow` and the run id), and nothing is
+cancelled. A group shared by runs would let a newer pending run replace an older pending one,
+silently dropping the nightly run (shown as cancelled, not red) when dispatches queue, and a group
+shared by the legs would do the same to a leg. Each leg is a separate hosted runner, so no two
+share a machine; `scripts/test_workflow_concurrency.py` also refuses an expression in a job's group.
+
+The leg fails when the tool exits non-zero: a leftover, `not proven`, or a refusal. The tool step
+always writes `result.json` first, and the last step prints the leg's job summary from it with
+`host_roundtrip_summary.py`: the verdict, the pair of commits, the Docker layer (counts only), the
+canaries planted and seen, and each name left behind as a path, a unit, a package, an account or a
+Docker container, image, volume, network or compose project, in plain words. It never prints a
+value (a Docker object is named, never described), a host name or an address, because the
+repository is public. The full tool output is in the job log. A line of a kind it does not know is
+listed as unreadable under a red alert and never dropped. A verdict it does not know, or a clean
+verdict that lists a difference or a canary not seen, prints "result not understood", never
+"matched", and the summary step exits non-zero, as it does for a missing or unreadable result file.
+A pair whose newer release changed nothing on the host prints that nothing was proven tonight.
+Every leg's summary names the pair it ran (the older and newer commit, short ids, taken from the
+result or else from the pair the workflow chose, so a leg that stopped before it wrote a result
+still names it) and has one line, "Proved that night", saying what the leg proved: the return
+matched the control, a leftover was found, or nothing. The canary reason (`canaries.reason`) is
+shown whenever there is one, beside a `leftover` as well as under `not proven`.
+
+`workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
+workflow cannot be run from a branch before it merges.
+
 ### Which playbook first, and what blocks the others
 
 `micros1` is first, and it is a playbook with no delivered host behind it today (it is not an
