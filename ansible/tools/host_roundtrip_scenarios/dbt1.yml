@@ -1,0 +1,39 @@
+---
+# dbt1 is the tenant database host. The scenario applies twelve of its thirteen roles in a
+# container; the one it skips is named below with its reason. A round trip of it describes the
+# playbook applied in a container, not the machine.
+host: dbt1
+skip_roles:
+  egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
+# A test address inside the estate's private range that no host of the address plan holds. No
+# role of this playbook reads the container's own address: the database's bind address and the
+# rule's admitted source are fixed in the db_t1 role and are only written to files here.
+address: 10.20.1.240
+# The container runs the Docker daemon the host baseline installs, so it is given the
+# capabilities that daemon needs to run its own storage and network namespaces, without
+# --privileged. Rules load into the container's own network namespace only.
+capabilities:
+  NET_ADMIN: the database port rule and the firewall roles' own tests need it; rules load into the container's own network namespace only
+  SYS_ADMIN: the Docker daemon mounts its own storage and namespaces inside the container
+  NET_RAW: the Docker daemon opens raw sockets for its bridge network inside the container
+  MKNOD: the Docker daemon creates device nodes its storage driver needs, inside the container
+  SYS_RESOURCE: the Docker daemon raises its own limits, inside the container
+docker_expected: the host runs a Docker daemon (installed by host_baseline); the daemon must answer, or the capture is not proven
+nested_docker: the container runs its own dockerd; the host baseline installs Docker and the database port rule requires docker.service
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+  # The database role deploys its pinned Percona image on an empty host when it is given one. Empty
+  # is the role's own accepted value for "prepare the stack, deploy nothing": the deploy needs the
+  # owner's root file, the registry and an attestation check, and would start a real database on the
+  # address of the real host. No container starts, so the stack's files, units and rule are what
+  # the round trip compares.
+  db_t1_image: ''
+excludes:
+  'file:/etc/hostname': Docker writes it per container; no dbt1 role manages the host name
+  'file:/etc/hosts': Docker writes it per container; no dbt1 role manages it
+  'file:/etc/resolv.conf': Docker writes it per container; no dbt1 role manages the resolver
+  'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own random id, measured to differ between two equal hosts
+  'file:/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db': the test daemon's own metadata database, measured to differ between two equal hosts
+  'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own random worker id, measured to differ between two equal hosts
+  'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
+  'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts

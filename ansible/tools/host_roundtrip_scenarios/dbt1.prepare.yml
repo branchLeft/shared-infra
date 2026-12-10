@@ -1,0 +1,74 @@
+---
+# The host as it is provisioned, before its playbook runs. Everything here is a stand-in or a
+# fixture, and the round trip lists it in its result. The base packages and accounts are what the
+# host's first boot leaves; the fixture inputs are invented placeholders with no meaning outside
+# this file (the key is a throwaway public key whose private half was discarded, with no comment
+# because the role refuses one; the controller address is from the range reserved for
+# documentation). They stand in for the owner's private inputs, which no round trip may hold. Both
+# containers of a run get the same file.
+#
+# The owner's root file of the database and the exporter's credentials file are not made here: the
+# scenario gives the database role no image, so it deploys nothing and reads neither.
+#
+# The host's earlier delivery of the host baseline is applied here as a real role, as the host's
+# history applied it before the rest: it installs Docker, and the nested test daemon has to be
+# running before the first capture. It comes from the older commit, as the stand-in play always
+# does. The deploy tooling is not applied here: on this host class it installs no policy program
+# and needs no daemon, so the playbook applies it for real.
+- name: Provision the container as a host would be
+  hosts: all
+  gather_facts: false
+  vars:
+    prepare_fixture_inputs:
+      db_t1_tenant_entry_controller_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPa14ufstQhrQzfP5miibya1MR9ZVH2kMBMpdN/H2Yph
+      db_t1_tenant_entry_controller_address: 192.0.2.10
+  tasks:
+    - name: Refresh the apt index, which the image ships empty
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install the packages every provisioned host already has
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - sudo
+          - acl
+          - iptables
+          - iproute2
+        state: present
+
+    - name: Make the CI deploy account, as the host's first boot does
+      ansible.builtin.user:
+        name: deploy
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Put the deploy sudoers drop-in in place, as the host's first boot does
+      ansible.builtin.copy:
+        content: "deploy ALL=(root) NOPASSWD: /usr/local/sbin/branchleft-deploy\n"
+        dest: /etc/sudoers.d/50-branchleft-deploy
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Make the directory of the inputs file, root's
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Place the fixture inputs file, root-only
+      ansible.builtin.copy:
+        content: '{{ prepare_fixture_inputs | to_json }}'
+        dest: /etc/branchleft/host-inputs.json
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Apply the host baseline, as the host's earlier delivery did
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline

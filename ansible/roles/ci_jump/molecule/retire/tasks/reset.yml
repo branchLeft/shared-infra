@@ -1,0 +1,20 @@
+---
+# Test scaffolding, not role tasks. Puts the host back to what the prepare made: none of the role's
+# files, none of the case files, no record of the role and no reload owed, and sshd reading that.
+- name: Take away every file the cases make or the role delivers, and the role's record
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop:
+    - /etc/ssh/sshd_config.d/40-branchleft-jump.conf
+    - /etc/ssh/sshd_config.d/40-branchleft-jump-note.conf
+    - /etc/ssh/sshd_config.d/01-case-other-role.conf
+    - /etc/ssh/sshd_config.d/99-case-broken.conf
+    - /etc/ssh/authorized_keys.d
+    - /var/lib/branchleft/owned_paths
+    - /run/branchleft-jump-reload-owed
+
+- name: Make sshd read the clean configuration
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: reloaded
