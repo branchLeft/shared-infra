@@ -348,6 +348,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The full history, as the change-detection job takes it: test_return_never_record.py
+          # records the equality sample again from the commits behind its base, and a shallow
+          # checkout lacks them (the test then clones origin, which it should not need to).
+          fetch-depth: 0
 
       # The environment below is the same for the lint and for every shard, and it
       # costs a minute or more to install, 36 times in a full run. It is restored from the

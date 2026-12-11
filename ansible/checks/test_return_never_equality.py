@@ -63,6 +63,7 @@ def decode(text: str) -> dict[str, object]:
         )
     return {
         "base": document["base"],
+        "rules": document["rules"],
         "roles": sorted(cast("dict[str, str]", document["probes"])),
         "applied": document["applied"],
         "probes": probes,
@@ -77,9 +78,9 @@ PROBES = cast("list[dict[str, str]]", SAMPLE["probes"])
 PAIRS = cast("list[dict[str, object]]", SAMPLE["pairs"])
 
 
-def _applies(host: str) -> HostApplies:
+def _applies(host: str, applied: dict[str, list[str]]) -> HostApplies:
     """Return a host that applies the roles it applied when the sample was recorded."""
-    roles = frozenset(APPLIED[host])
+    roles = frozenset(applied[host])
     return HostApplies(
         host,
         roles,
@@ -92,40 +93,44 @@ def _applies(host: str) -> HostApplies:
     )
 
 
-def differences(rules: Rules) -> list[str]:
+def differences(rules: Rules, sample: dict[str, object] | None = None) -> list[str]:
     """Return one line per recorded class that ``rules`` reads differently.
 
     Each line names the path or the range, the host (or the host-less form), the class recorded
-    and the class now.
+    and the class now. ``sample`` is a decoded sample, by default the committed one.
     """
+    sample = SAMPLE if sample is None else sample
+    roles_at_base = frozenset(cast("list[str]", sample["roles"]))
+    applied = cast("dict[str, list[str]]", sample["applied"])
     found: list[str] = []
-    for probe in PROBES:
-        now = verdict([probe["path"]], rules, ROLES).cls
+    for probe in cast("list[dict[str, str]]", sample["probes"]):
+        now = verdict([probe["path"]], rules, roles_at_base).cls
         if now != probe["cls"]:
             found.append(f"{probe['path']}: recorded {probe['cls']}, now {now}")
-    for pair in PAIRS:
-        paths = [str(path) for path in pair["paths"]]  # type: ignore[attr-defined]
-        judged = verdict(paths, rules, ROLES)
+    for pair in cast("list[dict[str, object]]", sample["pairs"]):
+        paths = [str(path) for path in cast("list[str]", pair["paths"])]
+        judged = verdict(paths, rules, roles_at_base)
         deciding = ", ".join(f.path for f in judged.findings if f.cls == judged.cls)[:300]
         name = f"{pair['older']}..{pair['newer']} ({deciding})"
         now = judged.cls
         if now != pair["hostless"]:
             found.append(f"{name} host-less: recorded {pair['hostless']}, now {now}")
-        hosts: dict[str, str] = pair["hosts"]  # type: ignore[assignment]
-        for host, recorded in hosts.items():
-            judged_host = host_verdict(paths, rules, ROLES, NO_OUTSIDE, _applies(host))
+        for host, recorded in cast("dict[str, str]", pair["hosts"]).items():
+            judged_host = host_verdict(
+                paths, rules, roles_at_base, NO_OUTSIDE, _applies(host, applied)
+            )
             if judged_host.cls != recorded:
                 found.append(f"{name} {host}: recorded {recorded}, now {judged_host.cls}")
     return found
 
 
-def assert_no_decision_changed(rules: Rules) -> None:
+def assert_no_decision_changed(rules: Rules, sample: dict[str, object] | None = None) -> None:
     """Assert that ``rules`` judges the whole recorded sample as it was recorded.
 
     Raises:
         AssertionError: a class differs; the message names the first differences.
     """
-    changed = differences(rules)
+    changed = differences(rules, sample)
     if changed:
         message = f"{len(changed)} decisions changed, for example: " + "; ".join(changed[:8])
         raise AssertionError(message)
@@ -162,6 +167,7 @@ class Sample(unittest.TestCase):
 
     def test_the_sample_names_a_commit_of_this_repository(self) -> None:
         self.assertEqual(40, len(str(SAMPLE["base"])))
+        self.assertIn(len(str(SAMPLE["rules"])), (40, len("checkout")))
         self.assertTrue((REPO_ROOT / "ansible" / "checks" / "return_never.json").is_file())
 
 

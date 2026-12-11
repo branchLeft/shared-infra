@@ -1,24 +1,27 @@
-"""Record, and check, ansible/checks/return_never_sample.json from git history and the old code.
+"""Record, and check, ansible/checks/return_never_sample.json from git history and the rules.
 
-    python3 ansible/checks/return_never_record.py --base SHA --pairs 250 --out FILE
+    python3 ansible/checks/return_never_record.py --base SHA --pairs 250 --rules RULES --out FILE
     python3 ansible/checks/return_never_record.py --check FILE
 
-The sample is what the rules of the commit ``--base`` decided for the last ``--pairs`` adjacent
-first-parent commit pairs ending at it. ``--out`` writes it; ``--check`` records it again in
-memory from the base and pair count the file names, and exits 1 with the first differing line if
-the file is not byte for byte what the recorder gives. The output is deterministic: fixed order,
-sorted lists, no clock. The recorder never imports the checkout's own risk_class.py: it unpacks
-``ansible/checks`` and ``ansible/tools`` of the base commit into a temporary directory and runs
-the rules found there, so what is recorded is what the base decided, whatever main holds now.
+The sample is what the rules decided for the last ``--pairs`` adjacent first-parent commit pairs
+ending at ``--base``, a commit of main. ``--rules`` names whose rules decide: a commit (its own
+``ansible/checks`` and ``ansible/tools`` are unpacked with git and run, so the decisions are that
+commit's) or ``checkout`` (the rules of the checkout the script is in: the one a pull request that
+changes what is returned records, so the file and the change are one commit). ``--out`` writes the
+sample; ``--check`` records it again in memory from the base, pair count and rules the file names
+and exits 1 with the first differing lines unless the file is byte for byte what the recorder
+gives. The output is deterministic: fixed order, sorted lists, no clock.
 
-See risk_class.md, "The never-list". It needs a clone with the base commit and the pair commits
-(a shallow checkout lacks them); test_return_never_record.py makes a full clone when it is shallow.
+See risk_class.md, "The never-list". It needs a clone with the full history (the base and the
+pair commits; a shallow checkout lacks them) and the tools environment the other checks use
+(ruamel.yaml). test_return_never_record.py clones origin when the checkout is shallow.
 """
 
 from __future__ import annotations
 
 import argparse
 import difflib
+import importlib
 import io
 import json
 import subprocess
@@ -30,7 +33,7 @@ from types import ModuleType
 from typing import cast
 
 SCHEMA = "return_never_sample"
-VERSION = 2
+VERSION = 3
 HOSTS = ("app1", "appt1", "db1", "dbt1", "demo1", "edge1", "edget", "ops1")
 LETTERS = {"empty": "e", "proof": "p", "unprovable": "u"}
 KINDS = (
@@ -56,6 +59,8 @@ PATH_PROBES = (
     "ansible/checks/risk_class.json",
 )
 KEPT_ROOTS = ("ansible/", ".github/")
+CHECKOUT = "checkout"
+CODE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = "ansible/checks/return_never_sample.json"
 SHORT = 12
 SCRIPT = "ansible/checks/return_never_record.py"
@@ -77,13 +82,15 @@ def _git(repo: Path, *args: str) -> bytes:
     return done.stdout
 
 
-def about(base: str, pairs: int) -> list[str]:
+def about(base: str, pairs: int, rules: str) -> list[str]:
     """Return the explanation that stands at the top of the file, one sentence to a line."""
     return [
         "Generated file. Never edit it by hand: test_return_never_record.py records it again"
         " and fails on any difference.",
-        "What it is: the decisions the rules of commit base made, before the never-list replaced"
-        f" the role lists, for the last {pairs} adjacent first-parent commit pairs ending at base.",
+        "What it is: the class the rules named by rules gave, host-less and for each host, to"
+        f" the last {pairs} adjacent first-parent commit pairs ending at base, a commit of main."
+        " rules is a commit (its own code is run) or checkout (the rules of the commit this file"
+        " is committed with).",
         "test_return_never_equality.py judges the same inputs with the rules in the checkout"
         " and fails on any decision that differs.",
         "pairs: one line per pair of adjacent commits: [host-less class, one class letter per host"
@@ -93,33 +100,50 @@ def about(base: str, pairs: int) -> list[str]:
         " kind in the role. path_probes: the same for single paths."
         " Letters: e empty, p proof, u unprovable.",
         "applied: the roles each host applied at base.",
-        f"Record it: python3 {SCRIPT} --base {base} --pairs {pairs} --out {DEFAULT_OUT}",
+        f"Record it: python3 {SCRIPT} --base {base} --pairs {pairs} --rules {rules}"
+        f" --out {DEFAULT_OUT}",
         f"Check it: python3 {SCRIPT} --check {DEFAULT_OUT}",
-        "Re-recording is legitimate only when the owner has approved a change of what is returned"
-        " automatically; the new file is that approval, so it goes in the same pull request as"
-        " the change. Name as base the commit before the change.",
+        "Needs a clone with the full history of the repository (base and its pairs; a shallow"
+        " checkout lacks them) and the tools environment of the other checks (ruamel.yaml).",
+        "Re-record only when the owner has approved a change of what is returned automatically."
+        " In the pull request that makes the change: change the lists, run the Record command"
+        " with --rules checkout and the same --base, and commit the file with the change."
+        " The diff of this file lists every decision that changed; merging it is the approval."
+        " Do not name the commit before the change as rules: that records the old decisions"
+        " and the equality test stays red.",
+        "base stays reachable because it is a commit of main: main only moves forward (no forced"
+        " push), the pull request CI checks out the full history, and a clone of origin has it."
+        " Never name a commit of the pull request itself as base.",
     ]
 
 
-def _load_base_code(repo: Path, base: str, into: Path) -> ModuleType:
-    """Unpack ansible/checks and ansible/tools of ``base`` into ``into`` and import risk_class."""
-    data = _git(repo, "archive", "--format=tar", base, "ansible/checks", "ansible/tools")
+def _load_rules_code(repo: Path, rules: str, into: Path) -> ModuleType:
+    """Import risk_class from commit ``rules`` (unpacked into ``into``) or from this checkout."""
+    if rules == CHECKOUT:
+        sys.path.insert(0, str(CODE_ROOT / "ansible" / "checks"))
+        return importlib.import_module("risk_class")
+    data = _git(repo, "archive", "--format=tar", rules, "ansible/checks", "ansible/tools")
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         archive.extractall(into, filter="data")
     sys.path.insert(0, str(into / "ansible" / "checks"))
     for name in ("risk_class", "skipped_reach", "return_never"):
         sys.modules.pop(name, None)
-    import importlib
-
     return importlib.import_module("risk_class")
+
+
+def _full(repo: Path, commit: str) -> str:
+    """Return the full id of ``commit``, which must be in ``repo``."""
+    return _git(repo, "rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip()
 
 
 def _letters(classes: list[str]) -> str:
     return "".join(LETTERS[found] for found in classes)
 
 
-def record(repo: Path, base: str, pairs: int) -> str:
+def record(repo: Path, base: str, pairs: int, rules_from: str = CHECKOUT) -> str:
     """Return the text of the sample for ``base`` and ``pairs`` pairs, from ``repo``'s history.
+
+    ``rules_from`` is a commit whose rules decide, or ``checkout``.
 
     Raises:
         RecordError: ``base`` or a pair commit is missing from ``repo``, or the code at ``base``
@@ -132,11 +156,17 @@ def record(repo: Path, base: str, pairs: int) -> str:
         raise RecordError(message)
     chain.reverse()
     with tempfile.TemporaryDirectory() as scratch:
-        rc = _load_base_code(repo, full, Path(scratch))
-        list_text = _git(repo, "show", f"{full}:ansible/checks/risk_class.json").decode()
+        code = CHECKOUT if rules_from == CHECKOUT else _full(repo, rules_from)
+        rc = _load_rules_code(repo, code, Path(scratch))
+
+        def listed(path: str) -> str:
+            if code == CHECKOUT:
+                return (CODE_ROOT / path).read_text(encoding="utf-8")
+            return _git(repo, "show", f"{code}:{path}").decode()
+
+        list_text = listed(rc.LIST_PATH)
         if hasattr(rc, "NEVER_PATH"):
-            never_text = _git(repo, "show", f"{full}:{rc.NEVER_PATH}").decode()
-            rules = rc.load_rules(list_text, never_text)
+            rules = rc.load_rules(list_text, listed(rc.NEVER_PATH))
         else:
             rules = rc.load_rules(list_text)
         roles = sorted(rc._older_roles(repo, full))  # noqa: SLF001
@@ -182,12 +212,15 @@ def record(repo: Path, base: str, pairs: int) -> str:
             rows.append(
                 json.dumps([_letters([hostless(paths)]), hosts, paths], separators=(",", ":"))
             )
-    return render(full, pairs, [sha[:SHORT] for sha in chain], applied, probes, path_probes, rows)
+    return render(
+        full, pairs, code, [sha[:SHORT] for sha in chain], applied, probes, path_probes, rows
+    )
 
 
 def render(
     base: str,
     pairs: int,
+    rules: str,
     commits: list[str],
     applied: dict[str, list[str]],
     probes: dict[str, str],
@@ -203,9 +236,9 @@ def render(
         entries = [f"{one(key)}:{one(mapping[key])}" for key in sorted(mapping)]
         return [f'"{name}":{{', ",\n".join(entries), "},"]
 
-    lines = ["{", f'"about":[\n{",\n".join(one(line) for line in about(base, pairs))}\n],']
+    lines = ["{", f'"about":[\n{",\n".join(one(line) for line in about(base, pairs, rules))}\n],']
     lines += [f'"schema":{one(SCHEMA)},', f'"version":{VERSION},', f'"base":{one(base)},']
-    lines += [f'"pair_count":{pairs},', f'"hosts":{one(list(HOSTS))},']
+    lines += [f'"pair_count":{pairs},', f'"rules":{one(rules)},', f'"hosts":{one(list(HOSTS))},']
     lines += [f'"kinds":{one(list(KINDS))},', f'"commits":{one(commits)},']
     lines += block("applied", applied) + block("probes", probes) + block("path_probes", path_probes)
     lines += ['"pairs":[', ",\n".join(rows), "]", "}"]
@@ -225,18 +258,19 @@ def parse(text: str) -> dict[str, object]:
     return cast("dict[str, object]", document)
 
 
-def header(text: str) -> tuple[str, int]:
-    """Return the base commit and the pair count that the file names.
+def header(text: str) -> tuple[str, int, str]:
+    """Return the base commit, the pair count and the rules that the file names.
 
     Raises:
         RecordError: the file does not name them.
     """
     document = parse(text)
     base, count = document.get("base"), document.get("pair_count")
-    if not isinstance(base, str) or not isinstance(count, int):
-        message = "the sample does not name its base and its pair count"
+    rules = document.get("rules")
+    if not isinstance(base, str) or not isinstance(count, int) or not isinstance(rules, str):
+        message = "the sample does not name its base, its pair count and its rules"
         raise RecordError(message)
-    return base, count
+    return base, count, rules
 
 
 def difference(committed: str, recorded: str) -> str:
@@ -253,6 +287,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0] if __doc__ else None)
     parser.add_argument("--base", help="the commit whose rules are recorded")
     parser.add_argument("--pairs", type=int, default=250, help="how many adjacent pairs")
+    parser.add_argument(
+        "--rules",
+        default=CHECKOUT,
+        help="a commit whose rules decide, or checkout: the rules of this checkout (the default)",
+    )
     parser.add_argument("--out", type=Path, help="write the sample here")
     parser.add_argument("--check", type=Path, help="record again and compare with this file")
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
@@ -260,8 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.check is not None:
             committed = args.check.read_text(encoding="utf-8")
-            base, count = header(committed)
-            found = difference(committed, record(args.repo, base, count))
+            base, count, rules = header(committed)
+            found = difference(committed, record(args.repo, base, count, rules))
             if found:
                 print(f"{args.check} is not what the recorder gives for {base[:SHORT]}:\n{found}")
                 return 1
@@ -269,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.base is None or args.out is None:
             parser.error("give --base and --out, or --check")
-        args.out.write_text(record(args.repo, args.base, args.pairs), encoding="utf-8")
+        args.out.write_text(record(args.repo, args.base, args.pairs, args.rules), encoding="utf-8")
     except RecordError as error:
         print(f"cannot record: {error}", file=sys.stderr)
         return 2
