@@ -143,6 +143,10 @@ HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
 # familyName and email, read by control_plane_db (its argument spec holds the shape). Optional, and
 # ops1's alone. The values are test values on a reserved domain, agent-written by ruling.
 JOURNEY_USER_KEY = "control_plane_db_identity_journey_user"
+# The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
+# forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
+# type is read here.
+DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
@@ -198,7 +202,7 @@ _BASE_OWNER_KEYS = {
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
     | MAIL_COLLECTOR_KEYS
-    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY, JOURNEY_USER_KEY)),
+    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY, JOURNEY_USER_KEY, DEMO_LIFECYCLE_BROKER_URL_KEY)),
 }
 OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())
@@ -1107,6 +1111,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     )
     if HOST_TLS_KEY in doc and not isinstance(doc[HOST_TLS_KEY], str):
         problems.append(f"{HOST_TLS_KEY} must be text")
+    if DEMO_LIFECYCLE_BROKER_URL_KEY in doc and not isinstance(
+        doc[DEMO_LIFECYCLE_BROKER_URL_KEY], str
+    ):
+        problems.append(f"{DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
     problems.extend(_mail_collector_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
