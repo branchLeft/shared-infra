@@ -296,6 +296,17 @@ An empty string counts as not given.
   directory, file or container is touched. The message names the input and the
   path and never a value. A host that already runs the stack needs neither input.
   A fresh host needs both, once.
+- **Every compose secret file must exist before a start.** The role reads the top-level
+  `secrets:` of the `compose.yml` it delivers (`control_plane_compose_secret_files`, one
+  expression, no second list) and stats each file. With the units on, an apply that finds any
+  absent stops with `control_plane[secret-file-missing]` before the compose files are delivered,
+  naming the paths and no value, so the running stack and its compose file stay as they were.
+  On 8 Dec a compose file mounted a file ops1 did not have, the start failed inside the deploy
+  wrapper (which restores only the image pin) and the console was down for four hours. Check mode
+  skips the refusal, because a plan makes no file and an absent one may be made by the apply
+  (`control_plane_db` writes the URL files and the identity outputs when its steps run); so a
+  plan on a host that lacks one is not red, and the apply is. A run with the units off is not
+  refused.
 - **The image** is not a secret. When `control_plane_app_image` is given it is used
   as given: it is the way to upgrade. When it is not given, the role takes the digest
   in the deploy wrapper's record of its last pin, `/etc/branchleft/control-plane.image.env`

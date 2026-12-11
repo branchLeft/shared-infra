@@ -1178,5 +1178,134 @@ class StackActiveCheckModeTests(unittest.TestCase):
         self.assertIn("not ansible_check_mode", _conditions(task))
 
 
+LOOK_AT_MOUNTS = "Look at each file the stack's compose file names as a secret"
+REFUSE_ABSENT_MOUNT = (
+    "Refuse a start while a file the stack's compose file names as a secret is absent"
+)
+COMPOSE_FILES_VAR = "control_plane_compose_secret_files"
+COMPOSE_STATS_VAR = "control_plane_compose_secret_stats"
+
+
+class ComposeSecretFilesPreflightTests(unittest.TestCase):
+    """An apply refuses, before anything is delivered, a stack whose secret file is absent.
+
+    8 Dec: a compose file mounted a secret file that the host did not have, the stack failed
+    to start inside the deploy wrapper, and the console was down for four hours. The list of
+    files comes from compose.yml itself, so a secret added there is checked with no second
+    list to keep in step.
+    """
+
+    def setUp(self) -> None:
+        self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
+        self.names = [name for name, _ in all_task_lines(TASKS)]
+        compose = _load(STACK / "compose.yml")
+        if not isinstance(compose, Mapping):
+            self.fail("compose.yml is not a mapping")
+        self.compose_files = sorted(str(entry["file"]) for entry in compose["secrets"].values())
+
+    def _environment(self) -> Environment:
+        environment = _expression_environment()
+        environment.globals["lookup"] = lambda plugin, name: (
+            (STACK / "compose.yml").read_text(encoding="utf-8")
+            if (plugin, name) == ("ansible.builtin.file", "stack/compose.yml")
+            else self.fail(f"unexpected lookup {plugin} {name}")
+        )
+        environment.filters["ansible.builtin.dict2items"] = lambda mapping: [
+            {"key": key, "value": value} for key, value in mapping.items()
+        ]
+        environment.filters["ansible.builtin.from_yaml"] = lambda value: YAML(typ="safe").load(
+            value
+        )
+        return environment
+
+    def _render_paths(self) -> list[str]:
+        template = str(_vars()[COMPOSE_FILES_VAR])
+        rendered = self._environment().from_string(template).render()
+        loaded = YAML(typ="safe").load(rendered)
+        return sorted(str(path) for path in loaded)
+
+    def test_the_paths_are_read_from_the_compose_file_the_role_delivers(self) -> None:
+        template = str(_vars()[COMPOSE_FILES_VAR])
+        self.assertIn("ansible.builtin.file", template)
+        self.assertIn("stack/compose.yml", template)
+        self.assertEqual(self._render_paths(), self.compose_files)
+        self.assertGreaterEqual(len(self.compose_files), 4)
+
+    def test_every_path_is_under_the_control_plane_directory(self) -> None:
+        # Every file of compose's top-level secrets is a path under the control-plane directory.
+        for path in self._render_paths():
+            self.assertTrue(path.startswith("/etc/branchleft/control-plane/"), path)
+
+    def test_the_preflight_runs_before_the_compose_file_is_delivered_and_the_wrapper(self) -> None:
+        look = self.names.index(LOOK_AT_MOUNTS)
+        refuse = self.names.index(REFUSE_ABSENT_MOUNT)
+        self.assertLess(look, refuse)
+        self.assertLess(refuse, self.names.index(DELIVER_COMPOSE))
+        self.assertLess(refuse, self.names.index(WRAPPER))
+
+    def test_the_look_reads_every_path_without_a_checksum(self) -> None:
+        task = self.by_name[LOOK_AT_MOUNTS]
+        stat = _section(task, "ansible.builtin.stat")
+        self.assertEqual(stat["path"], "{{ item }}")
+        self.assertIs(stat["get_checksum"], False)
+        self.assertEqual(task["loop"], "{{ " + COMPOSE_FILES_VAR + " }}")
+        self.assertEqual(task["register"], COMPOSE_STATS_VAR)
+
+    def _refusal_conditions(self) -> list[str]:
+        return _conditions(self.by_name[REFUSE_ABSENT_MOUNT])
+
+    def _refuses(self, *, check_mode: bool, start_units: bool, present: list[bool]) -> bool:
+        results = [
+            {"item": f"/etc/branchleft/control-plane/f{index}", "stat": {"exists": exists}}
+            for index, exists in enumerate(present)
+        ]
+        environment = self._environment()
+        for condition in self._refusal_conditions():
+            rendered = environment.from_string("{{ " + condition + " }}").render(
+                ansible_check_mode=check_mode,
+                control_plane_start_units=start_units,
+                **{COMPOSE_STATS_VAR: {"results": results}},
+            )
+            if rendered.strip() != "True":
+                return False
+        return True
+
+    def test_an_apply_refuses_when_any_file_is_absent(self) -> None:
+        self.assertTrue(
+            self._refuses(check_mode=False, start_units=True, present=[True, False, True])
+        )
+        self.assertTrue(self._refuses(check_mode=False, start_units=True, present=[False] * 4))
+
+    def test_an_apply_with_every_file_present_goes_on(self) -> None:
+        self.assertFalse(self._refuses(check_mode=False, start_units=True, present=[True] * 4))
+
+    def test_a_plan_does_not_fail_over_a_file_this_run_would_create(self) -> None:
+        # Check mode creates no file, so an absent one there may be one the apply makes.
+        self.assertFalse(self._refuses(check_mode=True, start_units=True, present=[False] * 4))
+
+    def test_a_run_that_starts_no_unit_is_not_refused(self) -> None:
+        self.assertFalse(self._refuses(check_mode=False, start_units=False, present=[False] * 4))
+
+    def test_the_message_names_the_missing_paths_and_holds_no_value(self) -> None:
+        task = self.by_name[REFUSE_ABSENT_MOUNT]
+        message = str(_section(task, "ansible.builtin.fail")["msg"])
+        self.assertIn("control_plane[secret-file-missing]", message)
+        results = [
+            {"item": "/etc/branchleft/control-plane/a", "stat": {"exists": False}},
+            {"item": "/etc/branchleft/control-plane/b", "stat": {"exists": True}},
+            {"item": "/etc/branchleft/control-plane/c", "stat": {"exists": False}},
+        ]
+        rendered = (
+            self._environment()
+            .from_string(message)
+            .render(**{COMPOSE_STATS_VAR: {"results": results}})
+        )
+        self.assertIn("/etc/branchleft/control-plane/a", rendered)
+        self.assertIn("/etc/branchleft/control-plane/c", rendered)
+        self.assertNotIn("/etc/branchleft/control-plane/b", rendered)
+        self.assertNotIn("content", message)
+        self.assertNotIn("checksum", message)
+
+
 if __name__ == "__main__":
     unittest.main()
