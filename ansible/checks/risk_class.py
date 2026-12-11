@@ -16,6 +16,7 @@ import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 
 import return_never
 from return_never import NeverList, NeverListError
@@ -67,11 +68,13 @@ ROLE_PATH_UNFOLLOWED = re.compile(
 )
 # The start of a lookup of a file, a template, a glob or a first-found list, up to its second
 # argument. What the second argument names is what the lookup reads.
+# A quote may be written escaped (a lookup inside a double-quoted YAML or JSON string), and the
+# plugin may be named in full, the community collection's file tree included.
 LOOKUP_CALL = re.compile(
-    r"\b(?:lookup|query|q)\s*\(\s*(['\"])(?:ansible\.builtin\.)?"
-    r"(?:file|template|fileglob|first_found)\1\s*,"
+    r"\b(?:lookup|query|q)\s*\(\s*\\*(['\"])(?:ansible\.builtin\.|community\.general\.)?"
+    r"(?:file|template|fileglob|first_found|filetree)\\*\1\s*,"
 )
-LITERAL_START = re.compile(r"\s*(['\"])[^'\"{}]*\1")
+LITERAL_START = re.compile(r"\s*\\*(['\"])[^'\"{}\\]*\\*\1")
 IDENTIFIER_START = re.compile(r"\s*([A-Za-z_]\w*)\s*(?:~.*)?\Z", re.DOTALL)
 # A line that sets a name to a literal: a plain word or path, or a base variable and a literal path.
 SETS_LITERAL = re.compile(
@@ -90,7 +93,7 @@ UNRESOLVED_PATHS = (
     re.compile(r"roles/[^\s'\"/]*\{\{"),
     re.compile(
         r"\b(?:include_tasks|import_tasks|include_vars|include_role|import_role|vars_files"
-        r"|with_file|with_fileglob|with_first_found|first_found)\b[^#\n]*\{\{"
+        r"|with_file|with_fileglob|with_filetree|with_first_found|first_found)\b[^#\n]*\{\{"
     ),
     re.compile(
         r"\b(?:include_tasks|import_tasks|include_vars)\s*:\s*\n\s*(?:file|_raw_params)\s*:"
@@ -799,16 +802,26 @@ def trailer_findings(repo: Path, older: str, newer: str, rules: Rules) -> list[F
 
     The trailer can only make the range stricter: a range with none is judged as before.
     """
+    found: list[Finding] = []
+    name = f"{older[:12]}..{newer[:12]}"
     sha = return_never.range_trailer(repo, older, newer, rules.never.trailer)
-    if sha is None:
-        return []
-    return [
-        Finding(
-            f"{older[:12]}..{newer[:12]}",
-            f"commit {sha[:12]} carries the trailer {rules.never.trailer}",
-            UNPROVABLE,
+    if sha is not None:
+        found.append(
+            Finding(
+                name, f"commit {sha[:12]} carries the trailer {rules.never.trailer}", UNPROVABLE
+            )
         )
-    ]
+    odd = return_never.range_trailer(repo, older, newer, rules.never.trailer, malformed=True)
+    if odd is not None:
+        found.append(
+            Finding(
+                name,
+                f"commit {odd[:12]} has a line that is not exactly the trailer "
+                f"{rules.never.trailer}, and is read as it",
+                UNPROVABLE,
+            )
+        )
+    return found
 
 
 def _with(found: Verdict, extra: Sequence[Finding]) -> Verdict:
@@ -862,6 +875,8 @@ class HostApplies:
     ``whole_role_reads`` says whether an applied role's tasks could use a role directory whole.
     The last two default to the unsafe reading. ``entry_changed`` names each role applied at both
     commits whose entry in the host playbook (its ``vars:``, ``when:``, tags) differs.
+    ``value_reads`` holds a (role, name, where) for each changed value, in the play's own
+    ``vars:``, in a vars file it loads or in any other key of it, that an applied role reads.
     """
 
     host: str
@@ -873,6 +888,7 @@ class HostApplies:
     unresolved: tuple[str, ...] = ()
     whole_role_reads: bool = True
     entry_changed: frozenset[str] = frozenset()
+    value_reads: tuple[tuple[str, str, str], ...] = ()
 
 
 def _reach_module() -> None:
@@ -1113,9 +1129,17 @@ def _read_host_applies(repo: Path, host: str, older: str, newer: str) -> HostApp
     body = [text for _path, text in payload]
     body += [texts[sha] for sha in include_shas]
     body += [json.dumps(play, sort_keys=True, default=str) for play in plays]
+    overriding = _loaded_names(repo, snaps, plays, reach)
     followed = literal_names(
-        [*body, *(json.dumps(play, indent=1, sort_keys=True, default=str) for play in plays)]
+        [
+            *(_value_text(path, text) for path, text in payload),
+            *(_value_text("", texts[sha]) for sha in include_shas),
+            *(json.dumps(play, indent=1, sort_keys=True, default=str) for play in plays),
+        ]
     )
+    if "*" in overriding:
+        followed = frozenset()
+    followed -= overriding
     unresolved = tuple(sorted({path for path, text in payload if unresolved_paths(text, followed)}))
     return HostApplies(
         host,
@@ -1131,7 +1155,111 @@ def _read_host_applies(repo: Path, host: str, older: str, newer: str) -> HostApp
             for role in applied_at[0] & applied_at[1]
             if reach.entries_of(plays[0], role) != reach.entries_of(plays[1], role)
         ),
+        value_reads=_value_reads(repo, snaps, plays, roles, payload, reach),
     )
+
+
+SETTER_KEY = re.compile(
+    r"^(?P<indent>\s*)(?:-\s+)?(?:ansible\.builtin\.)?(?:set_fact|vars)\s*:\s*$"
+)
+
+
+def _value_text(path: str, text: str) -> str:
+    """Return the part of ``text`` where a name is set: a defaults or vars file whole, and in any
+    other file only the blocks that set names (``set_fact:`` and ``vars:``).
+
+    A parameter of a module (``src: files/a``) sets no name, so a lookup of a bare ``src`` is
+    not followed because some task copies a literal.
+    """
+    parts = path.split("/")
+    if path.startswith(ROLES_PREFIX) and len(parts) >= 5 and parts[3] in ("defaults", "vars"):
+        return text
+    kept: list[str] = []
+    inside = -1
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if inside >= 0 and indent > inside:
+            kept.append(line)
+            continue
+        inside = -1
+        opened = SETTER_KEY.match(line)
+        if opened is not None:
+            inside = len(opened["indent"]) + (2 if line.lstrip().startswith("- ") else 0)
+    return "\n".join(kept)
+
+
+def _vars_files(plays: Sequence[Mapping[str, object]], reach: ModuleType) -> list[str]:
+    """Return the vars files either play loads, once each."""
+    return list(dict.fromkeys(p for play in plays for p in reach.vars_file_paths(play)))
+
+
+def _loaded_names(
+    repo: Path, snaps: Sequence[object], plays: Sequence[Mapping[str, object]], reach: ModuleType
+) -> set[str]:
+    """Return the top-level names the vars files of the play set, at either commit.
+
+    A name the owner's values set can override a literal that a role's defaults give, so a lookup
+    of it is not followed. A file that does not read as a mapping names everything: the caller
+    gets ``*`` and no name is followed.
+    """
+    names: set[str] = set()
+    for path in _vars_files(plays, reach):
+        for snap in snaps:
+            text = reach.blob_text(repo, snap, path, None)
+            document = None if text is None else reach.load_yaml(text, path)
+            if document is None:
+                continue
+            if not isinstance(document, Mapping):
+                names.add("*")
+                continue
+            names.update(str(key) for key in document)
+    return names
+
+
+def _value_reads(
+    repo: Path,
+    snaps: Sequence[object],
+    plays: Sequence[Mapping[str, object]],
+    roles: Iterable[str],
+    payload: Sequence[tuple[str, str]],
+    reach: ModuleType,
+) -> tuple[tuple[str, str, str], ...]:
+    """Return (role, name, where) for each changed value that an applied role reads.
+
+    A value is a top-level name that differs between the two commits in the play's own ``vars:``
+    or in a vars file the play loads (the owner's values), or any other key of the play but its
+    roles and its name (``*``: it reaches every role). A role reads a name when its files or its
+    playbook entry name it as a word, or when the name starts with the role's own prefix (the reach
+    reader's reading, ``names_key``). A value that cannot be compared name by name is read by
+    every role.
+    """
+    changed: list[tuple[str, str]] = []
+    first, second = plays
+    keys = reach.changed_keys(first.get("vars"), second.get("vars"))
+    changed.extend([("*", "play vars")] if keys is None else [(k, "play vars") for k in keys])
+    other = {k for k in {*first, *second} if k not in ("roles", "vars", "name")}
+    changed.extend(("*", f"play key {k}") for k in sorted(other) if first.get(k) != second.get(k))
+    for path in _vars_files(plays, reach):
+        sides: list[object] = []
+        for snap in snaps:
+            text = reach.blob_text(repo, snap, path, None)
+            sides.append(None if text is None else reach.load_yaml(text, path))
+        found = reach.changed_keys(sides[0], sides[1])
+        changed.extend([("*", path)] if found is None else [(k, path) for k in found])
+    if not changed:
+        return ()
+    reads: list[tuple[str, str, str]] = []
+    for role in sorted(roles):
+        text = "\n".join(
+            [t for p, t in payload if p.startswith(f"{ROLES_PREFIX}{role}/")]
+            + [reach.entries_of(play, role) for play in plays]
+        )
+        for name, where in changed:
+            if name == "*" or reach.names_key(text, role, [name]) is not None:
+                reads.append((role, name, where))
+    return tuple(reads)
 
 
 def host_applies(repo: Path, host: str, older: str, newer: str) -> HostApplies:
@@ -1256,6 +1384,15 @@ def role_set_findings(rules: Rules, outside: Outside, applies: HostApplies) -> l
     found.extend(
         Finding(path, f"the playbook entry of role {role} changed for {applies.host}", UNPROVABLE)
         for role in sorted(applies.entry_changed & listed)
+    )
+    found.extend(
+        Finding(
+            path,
+            f"{where} changes {name}, which the never-list role {role} reads, for {applies.host}",
+            UNPROVABLE,
+        )
+        for role, name, where in applies.value_reads
+        if role in rules.never.roles or role in outside.scanned
     )
     return found
 

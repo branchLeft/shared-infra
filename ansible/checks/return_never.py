@@ -26,7 +26,10 @@ NEVER = "never"
 GUARDED = "guarded"
 ORDINARY = "ordinary"
 CLASSES = (NEVER, GUARDED, ORDINARY)
-KINDS = frozenset({"store", "key", "kernel", "mechanism", "edge", "external"})
+KINDS = frozenset({"store", "key", "kernel", "mechanism", "edge", "external", "inert"})
+# The kind of a file listed provable: it says the file does nothing a return could not put back.
+# A role, a never glob or a path prefix names what is refused, so it can never be inert.
+INERT = "inert"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 STATEFUL = "stateful"
 STATELESS = "stateless"
@@ -137,15 +140,18 @@ def _text(entry: Mapping[str, object], key: str, name: str) -> str:
     return value
 
 
-def _kind(entry: Mapping[str, object], name: str) -> str:
+def _kind(entry: Mapping[str, object], name: str, *, provable: bool = False) -> str:
     """Return the kind of an entry.
 
     Raises:
-        NeverListError: the kind is not one of KINDS.
+        NeverListError: the kind is not one of KINDS, or is ``inert`` on an entry that refuses.
     """
     kind = _text(entry, "kind", name)
     if kind not in KINDS:
         message = f"{name} has the kind {kind!r}, which is not one of {sorted(KINDS)}"
+        raise NeverListError(message)
+    if kind == INERT and not provable:
+        message = f"{name} has the kind {INERT!r}, which only a provable glob may have"
         raise NeverListError(message)
     return kind
 
@@ -173,7 +179,7 @@ def _globs(value: object, name: str, *, provable: bool = False) -> tuple[FileEnt
         if glob.startswith("/") or ".." in parts or "" in parts or "\\" in glob:
             message = f"{label} holds the glob {glob!r}, which is not a path below the role"
             raise NeverListError(message)
-        kind = _kind(entry, label)
+        kind = _kind(entry, label, provable=provable)
         if provable and kind == "key":
             message = f"{label} lists the glob {glob!r} as provable with the kind key"
             raise NeverListError(message)
@@ -547,14 +553,35 @@ def trailer_never(log: str, trailer: str) -> bool:
     """
     key, _, value = trailer.partition(":")
     pattern = re.compile(
-        rf"^{re.escape(key.strip())}[ \t]*:[ \t]*{re.escape(value.strip())}[ \t]*$",
+        rf"^{re.escape(key.strip())}[ \t]*:[ \t]*{re.escape(value.strip())}[ \t\r]*$",
         re.MULTILINE | re.IGNORECASE,
     )
     return pattern.search(log) is not None
 
 
-def range_trailer(repo: Path, older: str, newer: str, trailer: str) -> str | None:
+def trailer_malformed(log: str, trailer: str) -> bool:
+    """Return whether a log holds a line that looks like the never trailer and is not exact.
+
+    A line that starts with the trailer's key and a colon and whose value starts with the
+    trailer's value as a word (``Return: never because ...``, ``Return: never.``) is meant as the
+    trailer and is not one: the range carrying it is read as never and a finding says so. An exact
+    trailer (see ``trailer_never``) is not malformed.
+    """
+    key, _, value = trailer.partition(":")
+    pattern = re.compile(
+        rf"^[ \t]*{re.escape(key.strip())}[ \t]*:[ \t]*{re.escape(value.strip())}\b",
+        re.MULTILINE | re.IGNORECASE,
+    )
+    return pattern.search(log) is not None and not trailer_never(log, trailer)
+
+
+def range_trailer(
+    repo: Path, older: str, newer: str, trailer: str, *, malformed: bool = False
+) -> str | None:
     """Return the first commit of ``older..newer`` whose message holds the trailer, or None.
+
+    With ``malformed``, return the first commit whose message holds a malformed trailer instead
+    (see ``trailer_malformed``).
 
     Raises:
         subprocess.CalledProcessError: git could not read the range.
@@ -566,7 +593,10 @@ def range_trailer(repo: Path, older: str, newer: str, trailer: str) -> str | Non
     ).stdout.decode("utf-8", "replace")
     for record in out.split("\x1e"):
         sha, _, body = record.strip().partition("\x1f")
-        if sha and trailer_never(body, trailer):
+        if not sha:
+            continue
+        found = trailer_malformed(body, trailer) if malformed else trailer_never(body, trailer)
+        if found:
             return sha
     return None
 

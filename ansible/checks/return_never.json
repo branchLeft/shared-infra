@@ -23,9 +23,21 @@
       "why": "pulls, seals and puts the tenant database host's binary logs to backup; a backup writer"
     },
     "breakglass_grant_host": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "the break-glass grant tool and the unit that closes expired grants; the break-glass route"
+      "why": "the break-glass grant tool and the unit that closes expired grants; the break-glass route",
+      "provable": [
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "breakglass_mint_host": {
       "class": "never",
@@ -33,24 +45,82 @@
       "why": "mints the break-glass grant token and checks its signing key is in place; the break-glass route"
     },
     "ci_jump": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "the jump account CI logs in through and its keys; a return that dropped a key line cuts CI out"
+      "why": "the jump account CI logs in through and its keys; a return that dropped a key line cuts CI out",
+      "provable": [
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "ci_login": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "the ansible-ci account CI logs in as, its sudoers file and forced-command keys"
+      "why": "the ansible-ci account CI logs in as, its sudoers file and forced-command keys",
+      "provable": [
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "ci_step_login": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "the control-plane-step account the gated step workflow logs in as"
+      "why": "the control-plane-step account the gated step workflow logs in as",
+      "provable": [
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "control_plane": {
-      "class": "never",
+      "class": "guarded",
       "kind": "store",
-      "why": "the control-plane stack with its PostgreSQL database"
+      "why": "the control-plane stack with its PostgreSQL database",
+      "provable": [
+        {
+          "glob": "library/control_plane_preflight.py",
+          "kind": "inert",
+          "why": "three read-only actions (its own docstring): refuse a name collision, check free memory and disk, compare Nextcloud's record"
+        },
+        {
+          "glob": "files/provisioning/README.md",
+          "kind": "inert",
+          "why": "a document about the test tenant fixtures"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "control_plane_backup": {
       "class": "never",
@@ -88,9 +158,21 @@
       "why": "the account that creates one tenant's database and account; writes into the tenant databases"
     },
     "demo1_build": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "an sshd drop-in for the broker tunnel; a bad one left by a return would cut ssh"
+      "why": "an sshd drop-in for the broker tunnel; a bad one left by a return would cut ssh",
+      "provable": [
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "demo1_egress_spool": {
       "class": "never",
@@ -98,14 +180,68 @@
       "why": "the one mail spool that holds the mail the demo sites try to send, and its firewall rules"
     },
     "deploy_slot_keys": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "rewrites the deploy account's keys to a declared list; an older release could remove keys CI deploy jobs use"
+      "why": "rewrites the deploy account's keys to a declared list; an older release could remove keys CI deploy jobs use",
+      "provable": [
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "deploy_tooling": {
-      "class": "never",
+      "class": "guarded",
       "kind": "mechanism",
-      "why": "the one program the CI deploy account may run as root, its sudoers check and the Docker firewall policy"
+      "why": "the one program the CI deploy account may run as root, its sudoers check and the Docker firewall policy",
+      "provable": [
+        {
+          "glob": "library/branchleft_docker_user_watch.py",
+          "kind": "inert",
+          "why": "the watch reads the firewall chains and exits non-zero when the policy is reopened; writes nothing and repairs nothing"
+        },
+        {
+          "glob": "library/deploy_tooling_chain.py",
+          "kind": "inert",
+          "why": "reads the chains back and fails unless they carry the policy; the checks the watch uses"
+        },
+        {
+          "glob": "templates/branchleft-docker-user-watch.service.j2",
+          "kind": "inert",
+          "why": "the oneshot unit of the watch; it reads the firewall and needs no other privilege"
+        },
+        {
+          "glob": "templates/branchleft-docker-user-watch.timer.j2",
+          "kind": "inert",
+          "why": "the schedule of the watch; says when, not what"
+        },
+        {
+          "glob": "tasks/_watch.yml",
+          "kind": "inert",
+          "why": "enables the watch's timer; the watch only reads the firewall"
+        },
+        {
+          "glob": "tasks/_path_checks.yml",
+          "kind": "inert",
+          "why": "stats, getfacl reads and asserts on the paths that are run as root; writes nothing"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "edge_firewall": {
       "class": "never",
@@ -123,19 +259,80 @@
       "why": "the private-host egress reconciler and the NAT gateway reconciler; routing and forwarding"
     },
     "export_bundler": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "an sshd drop-in for the export entry; its archive directory is also a store"
+      "why": "an sshd drop-in for the export entry; its archive directory is also a store",
+      "provable": [
+        {
+          "glob": "tasks/_inputs.yml",
+          "kind": "inert",
+          "why": "asserts only: refuses a release not pinned to a commit and checksum, and paths that are not plain or overlap; writes nothing"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "host_baseline": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "the key-only sshd, fail2ban, unattended upgrades, Docker and the image prune the hosts rest on"
+      "why": "the key-only sshd, fail2ban, unattended upgrades, Docker and the image prune the hosts rest on",
+      "provable": [
+        {
+          "glob": "files/20auto-upgrades",
+          "kind": "inert",
+          "why": "the two apt periodic switches for unattended upgrades; no origin, key or sshd setting"
+        },
+        {
+          "glob": "tasks/_journal_retention.yml",
+          "kind": "inert",
+          "why": "opt-in journal bound, written only on a host that sets a number of days; the older release writes none"
+        },
+        {
+          "glob": "templates/journald-retention.conf.j2",
+          "kind": "inert",
+          "why": "the journald drop-in of that opt-in bound; it holds two numbers"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "host_look": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "the ansible-look account a workflow logs in as, with one forced-command key"
+      "why": "the ansible-look account a workflow logs in as, with one forced-command key",
+      "provable": [
+        {
+          "glob": "tasks/_hostkey.yml",
+          "kind": "inert",
+          "why": "reads the host's own public key and asserts it matches the committed line; changes nothing"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "host_tls_identity": {
       "class": "never",
@@ -153,9 +350,31 @@
       "why": "the weekly tenant media backup into the backup bucket; a backup writer"
     },
     "monitoring_stack": {
-      "class": "never",
+      "class": "guarded",
       "kind": "store",
-      "why": "four named volumes holding metrics, alert state, the pager's user database and Grafana"
+      "why": "four named volumes holding metrics, alert state, the pager's user database and Grafana",
+      "provable": [
+        {
+          "glob": "library/monitoring_stack_envfile_digest.py",
+          "kind": "inert",
+          "why": "hashes the secrets file without one key and returns the digest only; never writes the file"
+        },
+        {
+          "glob": "library/monitoring_stack_envfile_keys.py",
+          "kind": "inert",
+          "why": "names which keys of the secrets file are missing and returns names only; never writes the file"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "mx1_stack": {
       "class": "never",
@@ -168,7 +387,7 @@
       "why": "the Nextcloud stack with its file store and database volume"
     },
     "provisioning_controller_host": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
       "why": "an SSH key made on the host that never leaves it, and the controller that uses it",
       "never": [
@@ -182,6 +401,38 @@
           "kind": "key",
           "why": "calls the key module and writes the public half; kept never until the key tasks have a file of their own"
         }
+      ],
+      "provable": [
+        {
+          "glob": "files/provisioning-controller.timer",
+          "kind": "inert",
+          "why": "the resume schedule of the controller; says when, not what"
+        },
+        {
+          "glob": "files/provisioning-controller.path",
+          "kind": "inert",
+          "why": "starts a pass when the ledger changes; says when, not what"
+        },
+        {
+          "glob": "files/provisioning-controller-relay.path",
+          "kind": "inert",
+          "why": "starts the relay when the API's ledger changes; says when, not what"
+        },
+        {
+          "glob": "handlers/main.yml",
+          "kind": "inert",
+          "why": "one handler, a systemd daemon-reload"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
       ]
     },
     "pull_trigger": {
@@ -190,7 +441,7 @@
       "why": "the trigger program and its units; the program that applies and returns releases on a host"
     },
     "ring_controller_host": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
       "why": "the controller's record-signing key, generated on the host",
       "never": [
@@ -204,6 +455,28 @@
           "kind": "key",
           "why": "calls the key module and writes the public half; kept never until the key tasks have a file of their own"
         }
+      ],
+      "provable": [
+        {
+          "glob": "files/ring-controller.timer",
+          "kind": "inert",
+          "why": "the tick schedule of the controller; says when, not what; the service unit and the environment file stay refused"
+        },
+        {
+          "glob": "handlers/main.yml",
+          "kind": "inert",
+          "why": "one handler, a systemd daemon-reload"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
       ]
     },
     "safety_channel_key": {
@@ -212,9 +485,26 @@
       "why": "the request-signing key made on the host once; the other end of the channel must be told a new one"
     },
     "spool_path_account": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "an sshd drop-in 42-branchleft-spool-path.conf and the account it matches"
+      "why": "an sshd drop-in 42-branchleft-spool-path.conf and the account it matches",
+      "provable": [
+        {
+          "glob": "library/spool_path_listener_check.py",
+          "kind": "inert",
+          "why": "reads the listening sockets with ss and reports; its own docstring says it changes nothing"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "status_page": {
       "class": "never",
@@ -222,9 +512,36 @@
       "why": "uses a module or command a container cannot exercise (found by the task scan)"
     },
     "storage_gateway": {
-      "class": "never",
+      "class": "guarded",
       "kind": "store",
-      "why": "the upload spool, and the storage key, master secret and TLS key held on this host and nowhere else"
+      "why": "the upload spool, and the storage key, master secret and TLS key held on this host and nowhere else",
+      "provable": [
+        {
+          "glob": "files/storage-gateway-probe.service",
+          "kind": "inert",
+          "why": "the probe's oneshot unit; it writes one metrics textfile in the exporter's directory"
+        },
+        {
+          "glob": "files/storage-gateway-probe.timer",
+          "kind": "inert",
+          "why": "runs the probe every minute; says when, not what"
+        },
+        {
+          "glob": "files/storage_gateway_probe.py",
+          "kind": "inert",
+          "why": "the probe: reads addresses, sockets and the readiness endpoint, writes one Prometheus textfile (its own docstring)"
+        },
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "sweego_receiver": {
       "class": "never",
@@ -242,14 +559,38 @@
       "why": "makes one tenant's three Docker volumes and claims its UID; a volume of tenant content"
     },
     "tenant_scrape_tunnel": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "an sshd drop-in on the tenant edge host (Match User); a bad version could stop ssh"
+      "why": "an sshd drop-in on the tenant edge host (Match User); a bad version could stop ssh",
+      "provable": [
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     },
     "tunnel_account": {
-      "class": "never",
+      "class": "guarded",
       "kind": "key",
-      "why": "the reverse tunnel's account and its generated key on db1 and the replica host"
+      "why": "the reverse tunnel's account and its generated key on db1 and the replica host",
+      "provable": [
+        {
+          "glob": "meta/argument_specs.yml",
+          "kind": "inert",
+          "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
+        },
+        {
+          "glob": "meta/main.yml",
+          "kind": "inert",
+          "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ]
     }
   },
   "paths": [

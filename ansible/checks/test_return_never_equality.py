@@ -24,6 +24,8 @@ from risk_class import (
     NO_OUTSIDE,
     REPO_ROOT,
     HostApplies,
+    Link,
+    Outside,
     Rules,
     host_verdict,
     load_rules,
@@ -47,6 +49,15 @@ def decode(text: str) -> dict[str, object]:
             probes.append({"path": f"ansible/roles/{role}/{kind}", "cls": CLASSES[letter]})
     for path, letters in sorted(cast("dict[str, str]", document["path_probes"]).items()):
         probes.append({"path": path, "cls": CLASSES[letters]})
+    listed = cast("dict[str, list[str]]", document["role_files"])
+    classes = cast("dict[str, str]", document["file_classes"])
+    for role in sorted(listed):
+        for name, letter in zip(listed[role], classes[role], strict=True):
+            probes.append({"path": f"ansible/roles/{role}/{name}", "cls": CLASSES[letter]})
+    outside_probes = [
+        {"path": path, "cls": CLASSES[letter]}
+        for path, letter in sorted(cast("dict[str, str]", document["outside_probes"]).items())
+    ]
     pairs: list[dict[str, object]] = []
     rows = cast("list[list[object]]", document["pairs"])
     for index, (hostless, per_host, paths) in enumerate(rows):
@@ -67,6 +78,8 @@ def decode(text: str) -> dict[str, object]:
         "roles": sorted(cast("dict[str, str]", document["probes"])),
         "applied": document["applied"],
         "probes": probes,
+        "links": document["links"],
+        "outside_probes": outside_probes,
         "pairs": pairs,
     }
 
@@ -75,6 +88,7 @@ SAMPLE = decode(SAMPLE_PATH.read_text(encoding="utf-8"))
 ROLES = frozenset(cast("list[str]", SAMPLE["roles"]))
 APPLIED = cast("dict[str, list[str]]", SAMPLE["applied"])
 PROBES = cast("list[dict[str, str]]", SAMPLE["probes"])
+OUTSIDE_PROBES = cast("list[dict[str, str]]", SAMPLE["outside_probes"])
 PAIRS = cast("list[dict[str, object]]", SAMPLE["pairs"])
 
 
@@ -105,6 +119,12 @@ def differences(rules: Rules, sample: dict[str, object] | None = None) -> list[s
     found: list[str] = []
     for probe in cast("list[dict[str, str]]", sample["probes"]):
         now = verdict([probe["path"]], rules, roles_at_base).cls
+        if now != probe["cls"]:
+            found.append(f"{probe['path']}: recorded {probe['cls']}, now {now}")
+    links = cast("dict[str, str]", sample["links"])
+    outside = Outside(links=tuple(Link(path, target) for path, target in sorted(links.items())))
+    for probe in cast("list[dict[str, str]]", sample["outside_probes"]):
+        now = verdict([probe["path"]], rules, roles_at_base, outside).cls
         if now != probe["cls"]:
             found.append(f"{probe['path']}: recorded {probe['cls']}, now {now}")
     for pair in cast("list[dict[str, object]]", sample["pairs"]):
@@ -234,6 +254,49 @@ class SabotageEquality(unittest.TestCase):
         roles = cast("dict[str, object]", never["roles"])
         roles["website_app1"] = {"class": "never", "kind": "store", "why": "a new test refusal"}
         self.assert_red(never, "website_app1")
+
+    def test_a_refused_file_made_provable_turns_it_red_naming_the_file(self) -> None:
+        for role, relative in (
+            ("host_baseline", "tasks/_ssh.yml"),
+            ("ci_jump", "tasks/main.yml"),
+            ("control_plane", "tasks/main.yml"),
+            ("edge_stack", "tasks/main.yml"),
+            ("pull_trigger", "tasks/main.yml"),
+        ):
+            never = _never()
+            roles = cast("dict[str, dict[str, object]]", never["roles"])
+            entry = roles[role]
+            entry["class"] = "guarded"
+            listed = cast("list[dict[str, str]]", entry.get("provable", []))
+            entry["provable"] = [*listed, {"glob": relative, "kind": "inert", "why": "a test"}]
+            with self.subTest(role=role, file=relative):
+                self.assert_red(never, f"ansible/roles/{role}/{relative}")
+
+    def test_a_relaxed_file_made_refused_again_turns_it_red_naming_the_file(self) -> None:
+        for role, relative in (
+            ("deploy_tooling", "tasks/_watch.yml"),
+            ("host_baseline", "files/20auto-upgrades"),
+            ("ring_controller_host", "files/ring-controller.timer"),
+        ):
+            never = _never()
+            roles = cast("dict[str, dict[str, object]]", never["roles"])
+            provable = cast("list[dict[str, str]]", roles[role]["provable"])
+            roles[role]["provable"] = [named for named in provable if named["glob"] != relative]
+            with self.subTest(role=role, file=relative):
+                self.assert_red(never, f"ansible/roles/{role}/{relative}")
+
+    def test_a_link_made_provable_turns_its_target_outside_ansible_red(self) -> None:
+        never = _never()
+        roles = cast("dict[str, dict[str, object]]", never["roles"])
+        provable = cast("list[dict[str, str]]", roles["monitoring_stack"]["provable"])
+        link = "files/monitoring.override.conf"
+        roles["monitoring_stack"]["provable"] = [
+            *provable,
+            {"glob": link, "kind": "inert", "why": "a test"},
+        ]
+        found = differences(_rules_with(never))
+        target = "hetzner/monitoring/systemd/monitoring.override.conf"
+        self.assertTrue([line for line in found if line.startswith(f"{target}:")], found[:5])
 
     def test_the_real_never_list_is_green_for_the_same_assertion(self) -> None:
         assert_no_decision_changed(_rules_with(_never()))
