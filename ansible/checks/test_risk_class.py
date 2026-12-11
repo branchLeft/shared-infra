@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
+import return_never
 from risk_class import (
     EMPTY,
     LIST_PATH,
@@ -198,22 +199,27 @@ class DataAndEdgeRoles(unittest.TestCase):
     def test_each_store_role_and_each_route_role_is_a_never_role_of_its_kind(self) -> None:
         for role in DATA_HOLDING_ROLES:
             with self.subTest(role=role):
-                self.assertEqual("never", REAL.never.roles[role].cls)
+                self.assertIn(REAL.never.roles[role].cls, ("never", "guarded"))
                 self.assertIn(REAL.never.roles[role].kind, ("store", "key"))
         for role in LOCK_OUT_HOLDING_ROLES:
             with self.subTest(role=role):
-                self.assertEqual("never", REAL.never.roles[role].cls)
+                # Never, or guarded: every file refused but the ones listed provable.
+                self.assertIn(REAL.never.roles[role].cls, ("never", "guarded"))
                 self.assertIn(REAL.never.roles[role].kind, ("key", "mechanism", "edge"))
 
     def test_each_listed_role_resolves_to_its_class_for_every_payload_directory(self) -> None:
         for role in (*DATA_HOLDING_ROLES, *LOCK_OUT_HOLDING_ROLES):
             for payload in PAYLOAD_PATHS:
                 path = f"ansible/roles/{role}/{payload}"
+                if return_never.file_is_never(REAL.never.roles[role], payload) is None:
+                    continue  # a file the list names provable; test_return_never.py reads those
                 with self.subTest(path=path):
                     found = verdict([path], REAL, ON_DISK).findings
                     self.assertEqual(1, len(found))
                     self.assertEqual(UNPROVABLE, found[0].cls)
-                    self.assertTrue(found[0].rule.startswith("never"), found[0].rule)
+                    self.assertTrue(
+                        found[0].rule.startswith(("never", "file of guarded role")), found[0].rule
+                    )
                     self.assertIn(role, found[0].rule)
 
     def test_a_release_touching_any_listed_role_is_not_automatically_returnable(self) -> None:
@@ -321,7 +327,9 @@ class ProofClass(unittest.TestCase):
 class UnprovableClass(unittest.TestCase):
     def test_a_lock_out_role_is_unprovable_whatever_the_path(self) -> None:
         found = verdict(["ansible/roles/ci_jump/defaults/main.yml"], REAL, ON_DISK).findings
-        self.assertEqual(["never-list role ci_jump (key)"], [f.rule for f in found])
+        self.assertEqual(
+            ["file of guarded role ci_jump that is not listed provable"], [f.rule for f in found]
+        )
 
     def test_a_data_role_is_unprovable_whatever_the_path(self) -> None:
         self.assertEqual(UNPROVABLE, _cls(["ansible/roles/backup_worker/templates/x.j2"]))
@@ -775,7 +783,8 @@ class GitFrontEnd(unittest.TestCase):
         code, lines = _run(self.repo.root, older, newer)
         self.assertEqual(UNPROVABLE, lines[0])
         self.assertIn(
-            "  unprovable  ansible/roles/ci_jump/defaults/main.yml  never-list role ci_jump (key)",
+            "  unprovable  ansible/roles/ci_jump/defaults/main.yml"
+            "  file of guarded role ci_jump that is not listed provable",
             lines,
         )
         self.assertEqual(0, code)

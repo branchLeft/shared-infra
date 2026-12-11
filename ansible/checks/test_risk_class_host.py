@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import subprocess
 import unittest
 from collections.abc import Callable, Mapping
@@ -35,6 +36,7 @@ from risk_class import (
 from test_risk_class import LIST_TEXT, NEVER_TEXT, Repository
 
 RULES = load_rules(LIST_TEXT, NEVER_TEXT)
+GUARDED_WHY = "file of guarded role host_baseline that is not listed provable"
 HOSTS = ("alpha", "beta", "gamma", "delta", "epsilon")
 DEPENDENT = "ansible/roles/edge_stack/tasks/main.yml"
 INCLUDED = "ansible/roles/deploy_tooling/tasks/main.yml"
@@ -207,6 +209,58 @@ def assert_unknown_host_is_unprovable(repo: Repository) -> None:
         raise AssertionError(message)
 
 
+ZETA = "ansible/playbooks/zeta.yml"
+ZETA_VALUES = "ansible/owner_vars/zeta.yml"
+SETTING = "shared_setting"
+
+
+def values_playbook(
+    play_vars: Mapping[str, str], roles: tuple[str, ...] = ("plain", "host_baseline")
+) -> str:
+    """Return a host playbook that loads the owner's values file, with ``play_vars`` in its vars."""
+    lines = ["- name: A host", "  hosts: all", "  vars:", "    enrolled_host: zeta"]
+    lines += [f"    {name}: {value}" for name, value in play_vars.items()]
+    lines += ["  vars_files:", "    - '{{ playbook_dir }}/../owner_vars/zeta.yml'", "  roles:"]
+    lines += [f"    - role: ../roles/{role}" for role in roles]
+    return "\n".join(lines) + "\n"
+
+
+def reading_base(repo: Repository) -> str:
+    """Commit a host that loads the owner's values and applies host_baseline, which reads one."""
+    return repo.commit(
+        {
+            ZETA: values_playbook({}),
+            ZETA_VALUES: f"unrelated: 1\n{SETTING}: a\n",
+            LOCKED_ALPHA: f"- ansible.builtin.debug:\n    msg: '{{{{ {SETTING} }}}}'\n",
+        }
+    )
+
+
+def assert_a_changed_value_a_listed_role_reads_blocks(repo: Repository) -> None:
+    """Assert a value in the owner's file or in the play's vars that a listed role reads blocks.
+
+    A value no applied role of the never-list reads leaves the class as it was (proof).
+
+    Raises:
+        AssertionError: a read value does not block the host, or an unread one does.
+    """
+    base = reading_base(repo)
+    cases: tuple[tuple[str, dict[str, str | None], str], ...] = (
+        ("owner value read", {ZETA_VALUES: f"unrelated: 1\n{SETTING}: b\n"}, UNPROVABLE),
+        ("owner value not read", {ZETA_VALUES: f"unrelated: 2\n{SETTING}: a\n"}, PROOF),
+        ("play var read", {ZETA: values_playbook({SETTING: "x"})}, UNPROVABLE),
+        ("play var not read", {ZETA: values_playbook({"other_name": "x"})}, PROOF),
+    )
+    for name, files, expected in cases:
+        newer = repo.commit(files)
+        found = decide_hosts(repo.root, ["zeta"], base, newer)["zeta"]
+        if found.cls != expected:
+            message = f"{name}: zeta is {found.cls}, not {expected}"
+            raise AssertionError(message)
+        repo.commit({ZETA: values_playbook({}), ZETA_VALUES: f"unrelated: 1\n{SETTING}: a\n"})
+        base = head(repo)
+
+
 PLAIN_TASKS = "ansible/roles/plain/tasks/main.yml"
 PLAIN_TASK_TEXT = "- ansible.builtin.debug:\n    msg: x\n"
 UNAPPLIED_TEMPLATE = "ansible/roles/ci_jump/templates/a.j2"
@@ -231,6 +285,16 @@ UNFOLLOWABLE = {
     ),
     "a lookup of a template of a variable": (
         "- ansible.builtin.debug:\n    msg: \"{{ query('template', other) }}\"\n"
+    ),
+    "a lookup written with escaped double quotes": (
+        '- ansible.builtin.debug:\n    msg: "{{ lookup(\\"ansible.builtin.file\\", where) }}"\n'
+    ),
+    "a lookup of a file tree": (
+        "- ansible.builtin.debug:\n    msg: \"{{ lookup('community.general.filetree', where) }}\"\n"
+    ),
+    "a lookup of a name that only a module parameter sets": (
+        "- ansible.builtin.copy:\n    src: files/a\n    dest: /x\n"
+        "- ansible.builtin.debug:\n    msg: \"{{ lookup('file', src) }}\"\n"
     ),
     "a role path kept whole in a variable": (
         '- ansible.builtin.set_fact:\n    base: "{{ role_path }}"\n'
@@ -641,11 +705,85 @@ class RoleSetChange(Fixture):
             UNPROVABLE, decide_hosts(self.repo.root, ["delta"], base, newer)["delta"].cls
         )
 
+    def test_a_changed_meta_with_dependencies_is_never_host_less_and_per_host(self) -> None:
+        meta = "ansible/roles/plain/meta/main.yml"
+        base = self.change({meta: "galaxy_info:\n  author: x\n"})
+        plain = self.change({meta: "galaxy_info:\n  author: y\n"})
+        self.assertEqual(PROOF, self.classes(plain, ("alpha",))["alpha"])
+        self.assertEqual(PROOF, decide(self.repo.root, base, plain).cls)
+        deps = self.change({meta: "galaxy_info:\n  author: y\ndependencies:\n  - role: ordinary\n"})
+        self.assertEqual(UNPROVABLE, self.classes(deps, ("alpha",))["alpha"])
+        self.assertEqual(UNPROVABLE, decide(self.repo.root, plain, deps).cls)
+        self.assertEqual(UNPROVABLE, decide(self.repo.root, deps, plain).cls)
+
     def test_a_role_applied_at_both_commits_is_not_a_change(self) -> None:
         newer = self.change(
             {"ansible/playbooks/alpha.yml": playbook("alpha", ("host_baseline", "plain"))}
         )
         self.assertEqual(PROOF, self.classes(newer, ("alpha",))["alpha"])
+
+
+class ValuesRead(Fixture):
+    """A value that an applied role of the never-list reads reaches that role."""
+
+    def test_the_assertion_holds_on_the_real_code(self) -> None:
+        assert_a_changed_value_a_listed_role_reads_blocks(self.repo)
+
+    def test_the_finding_names_the_value_the_file_and_the_role(self) -> None:
+        base = reading_base(self.repo)
+        newer = self.change({ZETA_VALUES: f"unrelated: 1\n{SETTING}: b\n"})
+        found = decide_host(self.repo.root, "zeta", base, newer)
+        rule = found.findings[-1].rule
+        self.assertIn(SETTING, rule)
+        self.assertIn(ZETA_VALUES, rule)
+        self.assertIn("host_baseline", rule)
+
+    def test_a_value_a_role_reads_by_its_own_prefix_counts(self) -> None:
+        base = reading_base(self.repo)
+        newer = self.change({ZETA_VALUES: f"unrelated: 1\n{SETTING}: a\nhost_baseline_x: 1\n"})
+        self.assertEqual(UNPROVABLE, decide_host(self.repo.root, "zeta", base, newer).cls)
+
+    def test_a_value_that_cannot_be_compared_by_name_reaches_every_role(self) -> None:
+        base = reading_base(self.repo)
+        newer = self.change({ZETA_VALUES: "- a list, not a mapping\n"})
+        self.assertEqual(UNPROVABLE, decide_host(self.repo.root, "zeta", base, newer).cls)
+
+    def test_any_other_key_of_the_play_reaches_every_role_and_its_name_does_not(self) -> None:
+        base = reading_base(self.repo)
+        renamed = values_playbook({}).replace("A host", "Another name")
+        self.assertEqual(
+            PROOF, decide_host(self.repo.root, "zeta", base, self.change({ZETA: renamed})).cls
+        )
+        become = values_playbook({}).replace("  roles:", "  become: true\n  roles:")
+        self.assertEqual(
+            UNPROVABLE, decide_host(self.repo.root, "zeta", base, self.change({ZETA: become})).cls
+        )
+
+    def test_a_host_that_applies_no_listed_role_is_not_blocked_by_a_value(self) -> None:
+        base = self.change(
+            {
+                ZETA: values_playbook({}, ("plain",)),
+                ZETA_VALUES: f"{SETTING}: a\n",
+                PLAIN_TASKS: f"- ansible.builtin.debug:\n    msg: '{{{{ {SETTING} }}}}'\n",
+            }
+        )
+        newer = self.change({ZETA_VALUES: f"{SETTING}: b\n"})
+        self.assertEqual(PROOF, decide_host(self.repo.root, "zeta", base, newer).cls)
+
+    def test_a_bare_name_the_owners_values_also_set_is_not_followed(self) -> None:
+        looked = "- ansible.builtin.debug:\n    msg: \"{{ lookup('file', where) }}\"\n"
+        files = {
+            ZETA: values_playbook({}, ("plain",)),
+            PLAIN_TASKS: looked,
+            "ansible/roles/plain/defaults/main.yml": "where: files/a\n",
+            UNAPPLIED_TEMPLATE: "a\n",
+        }
+        base = self.change({**files, ZETA_VALUES: "unrelated: 1\n"})
+        newer = self.change({UNAPPLIED_TEMPLATE: "b\n"})
+        self.assertEqual(EMPTY, decide_host(self.repo.root, "zeta", base, newer).cls)
+        base = self.change({ZETA_VALUES: "where: elsewhere/b\n"})
+        newer = self.change({UNAPPLIED_TEMPLATE: "c\n"})
+        self.assertEqual(UNPROVABLE, decide_host(self.repo.root, "zeta", base, newer).cls)
 
 
 class UnfollowablePaths(Fixture):
@@ -935,13 +1073,19 @@ class Program(Fixture):
         newer = self.change({LOCKED_ALPHA: "- ansible.builtin.debug:\n    msg: y\n"})
         lines = self._run("--host", "alpha", self.base, newer)
         self.assertEqual(UNPROVABLE, lines[0])
-        self.assertIn(f"  unprovable  {LOCKED_ALPHA}  never-list role host_baseline (key)", lines)
+        self.assertIn(
+            f"  unprovable  {LOCKED_ALPHA}  {GUARDED_WHY}",
+            lines,
+        )
         self.assertEqual(EMPTY, self._run("--host", "delta", self.base, newer)[0])
 
     def test_without_the_option_the_program_answers_as_it_always_did(self) -> None:
         newer = self.change({LOCKED_ALPHA: "- ansible.builtin.debug:\n    msg: y\n"})
         self.assertEqual(
-            [UNPROVABLE, f"  unprovable  {LOCKED_ALPHA}  never-list role host_baseline (key)"],
+            [
+                UNPROVABLE,
+                f"  unprovable  {LOCKED_ALPHA}  {GUARDED_WHY}",
+            ],
             self._run(self.base, newer),
         )
 
@@ -1022,6 +1166,38 @@ class SabotagePerHost(unittest.TestCase):
             with self.assertRaises(AssertionError) as caught:
                 assert_other_top_files_keep_the_host_less_class(self.repo)
         self.assertIn("Makefile", str(caught.exception))
+
+    def test_not_reading_a_changed_value_turns_the_value_assertion_red(self) -> None:
+        assert_a_changed_value_a_listed_role_reads_blocks(self.repo)
+        with mock.patch.object(risk_class, "_value_reads", return_value=()):
+            with self.assertRaises(AssertionError) as caught:
+                assert_a_changed_value_a_listed_role_reads_blocks(self.repo)
+        self.assertIn("owner value read", str(caught.exception))
+
+    def test_the_old_lookup_spellings_turn_the_unfollowable_assertion_red(self) -> None:
+        old = re.compile(
+            r"\b(?:lookup|query|q)\s*\(\s*(['\"])(?:ansible\.builtin\.)?"
+            r"(?:file|template|fileglob|first_found)\1\s*,"
+        )
+        with mock.patch.object(risk_class, "LOOKUP_CALL", old):
+            with self.assertRaises(AssertionError) as caught:
+                assert_an_unfollowable_path_blocks_a_change_in_an_unapplied_role(self.repo)
+        self.assertIn("a lookup written with escaped double quotes", str(caught.exception))
+
+    def test_a_filetree_lookup_not_read_turns_the_unfollowable_assertion_red(self) -> None:
+        without = re.compile(
+            risk_class.LOOKUP_CALL.pattern.replace("|filetree", ""), risk_class.LOOKUP_CALL.flags
+        )
+        with mock.patch.object(risk_class, "LOOKUP_CALL", without):
+            with self.assertRaises(AssertionError) as caught:
+                assert_an_unfollowable_path_blocks_a_change_in_an_unapplied_role(self.repo)
+        self.assertIn("a lookup of a file tree", str(caught.exception))
+
+    def test_counting_a_module_parameter_as_a_name_set_turns_the_assertion_red(self) -> None:
+        with mock.patch.object(risk_class, "_value_text", lambda _path, text: text):
+            with self.assertRaises(AssertionError) as caught:
+                assert_an_unfollowable_path_blocks_a_change_in_an_unapplied_role(self.repo)
+        self.assertIn("a name that only a module parameter sets", str(caught.exception))
 
     def test_never_seeing_a_whole_directory_read_turns_its_assertion_red(self) -> None:
         with mock.patch.object(risk_class, "whole_role_read", return_value=False):

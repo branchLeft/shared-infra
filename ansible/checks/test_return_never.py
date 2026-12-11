@@ -29,7 +29,9 @@ from return_never import (
     file_reason,
     glob_pattern,
     load_never,
+    meta_reason,
     task_reason,
+    trailer_malformed,
     trailer_never,
 )
 from risk_class import (
@@ -144,7 +146,8 @@ class RealNeverList(unittest.TestCase):
         for role, path in keys.items():
             with self.subTest(role=role):
                 self.assertIn(path, [named.glob for named in REAL.roles[role].never])
-                self.assertEqual(NEVER, REAL.roles[role].cls)
+                self.assertIn(REAL.roles[role].cls, (NEVER, GUARDED))
+                self.assertTrue(file_is_never(REAL.roles[role], path))
 
     def test_mx1_stack_is_a_never_role(self) -> None:
         self.assertEqual(NEVER, REAL.roles["mx1_stack"].cls)
@@ -156,6 +159,224 @@ class RealNeverList(unittest.TestCase):
     def test_a_key_file_cannot_be_listed_provable(self) -> None:
         with self.assertRaises(NeverListError):
             load_never(never_text(g=_entry(provable=[_glob("files/*.pub", "key")])))
+
+
+META = ("meta/argument_specs.yml", "meta/main.yml")
+# Every file the real never-list lists provable, role by role. A change to the list that adds or
+# drops one is a change to this table, so the owner reads it in the diff of two files.
+RELAXED: dict[str, tuple[str, ...]] = {
+    "breakglass_grant_host": META,
+    "ci_jump": META,
+    "ci_login": META,
+    "ci_step_login": META,
+    "deploy_slot_keys": META,
+    "demo1_build": META,
+    "tenant_scrape_tunnel": META,
+    "tunnel_account": META,
+    "export_bundler": ("tasks/_inputs.yml", *META),
+    "spool_path_account": ("library/spool_path_listener_check.py", *META),
+    "host_baseline": META,
+    "host_look": ("tasks/_hostkey.yml", *META),
+    "deploy_tooling": ("tasks/_watch.yml", "tasks/_path_checks.yml", *META),
+    "control_plane": ("files/provisioning/README.md", *META),
+    "monitoring_stack": (
+        "library/monitoring_stack_envfile_digest.py",
+        "library/monitoring_stack_envfile_keys.py",
+        *META,
+    ),
+    "ring_controller_host": ("handlers/main.yml", *META),
+    "provisioning_controller_host": ("handlers/main.yml", *META),
+    "storage_gateway": (
+        "files/storage-gateway-probe.timer",
+        "files/storage_gateway_probe.py",
+        *META,
+    ),
+}
+# What the owner's strict readings keep refused, file by file: stores and what writes them,
+# schema and migrations, volumes; keys, signer trust and anything that makes or selects a key; the
+# kernel firewall and NAT; the trigger and its units; the edge; the firewall-policy program; the
+# image prune; the mail stack; the control plane's tasks and Compose files.
+STRICT: tuple[tuple[str, str], ...] = (
+    # Put back after review: each gates, watches or can undo something the hosts rest on.
+    ("host_baseline", "files/20auto-upgrades"),
+    ("host_baseline", "tasks/_journal_retention.yml"),
+    ("host_baseline", "templates/journald-retention.conf.j2"),
+    ("deploy_tooling", "library/deploy_tooling_chain.py"),
+    ("deploy_tooling", "library/branchleft_docker_user_watch.py"),
+    ("deploy_tooling", "templates/branchleft-docker-user-watch.service.j2"),
+    ("deploy_tooling", "templates/branchleft-docker-user-watch.timer.j2"),
+    ("control_plane", "library/control_plane_preflight.py"),
+    ("provisioning_controller_host", "files/provisioning-controller.timer"),
+    ("provisioning_controller_host", "files/provisioning-controller.path"),
+    ("provisioning_controller_host", "files/provisioning-controller-relay.path"),
+    ("ring_controller_host", "files/ring-controller.timer"),
+    ("storage_gateway", "files/storage-gateway-probe.service"),
+    ("control_plane", "tasks/main.yml"),
+    ("control_plane", "vars/main.yml"),
+    ("control_plane", "defaults/main.yml"),
+    ("control_plane", "handlers/main.yml"),
+    ("control_plane", "files/stack"),
+    ("control_plane", "files/reload_hba.sh"),
+    ("control_plane", "files/provisioning/seed.json"),
+    ("control_plane", "files/branchleft_docker_user_policy.py"),
+    ("control_plane", "files/branchleft-docker-user-policy.service"),
+    ("deploy_tooling", "files/branchleft_docker_user_policy.py"),
+    ("deploy_tooling", "files/branchleft-docker-user-policy.service"),
+    ("deploy_tooling", "tasks/_isolation.yml"),
+    ("deploy_tooling", "tasks/main.yml"),
+    ("deploy_tooling", "handlers/main.yml"),
+    ("deploy_tooling", "vars/main.yml"),
+    ("deploy_tooling", "defaults/main.yml"),
+    ("host_baseline", "files/01-branchleft-hardening.conf"),
+    ("host_baseline", "files/branchleft-docker-image-prune.service"),
+    ("host_baseline", "files/branchleft-docker-image-prune.timer"),
+    ("host_baseline", "files/docker.asc"),
+    ("host_baseline", "files/51branchleft-unattended-origins"),
+    ("host_baseline", "tasks/_ssh.yml"),
+    ("host_baseline", "tasks/_docker.yml"),
+    ("host_baseline", "tasks/_docker_image_prune.yml"),
+    ("host_baseline", "tasks/_updates_fail2ban.yml"),
+    ("host_baseline", "tasks/main.yml"),
+    ("host_baseline", "templates/docker.list.j2"),
+    ("host_baseline", "templates/jail.local.j2"),
+    ("host_baseline", "vars/main.yml"),
+    ("host_baseline", "defaults/main.yml"),
+    ("host_baseline", "handlers/main.yml"),
+    ("host_look", "tasks/main.yml"),
+    ("host_look", "tasks/_keys.yml"),
+    ("host_look", "tasks/_account.yml"),
+    ("host_look", "vars/main.yml"),
+    ("ring_controller_host", "files/ring-controller.service"),
+    ("ring_controller_host", "templates/ring-controller.env.j2"),
+    ("ring_controller_host", "defaults/main.yml"),
+    ("ring_controller_host", "tasks/main.yml"),
+    ("ring_controller_host", "vars/main.yml"),
+    ("ring_controller_host", "library/ring_controller_host_record_key.py"),
+    ("provisioning_controller_host", "files/provisioning-controller.service"),
+    ("provisioning_controller_host", "files/provisioning-controller-relay.service"),
+    ("provisioning_controller_host", "files/provisioning_controller_pass.py"),
+    ("provisioning_controller_host", "templates/ssh_config.j2"),
+    ("provisioning_controller_host", "templates/secrets.json.j2"),
+    ("provisioning_controller_host", "tasks/main.yml"),
+    ("monitoring_stack", "tasks/main.yml"),
+    ("monitoring_stack", "vars/main.yml"),
+    ("monitoring_stack", "files/stack"),
+    ("monitoring_stack", "defaults/main.yml"),
+    ("storage_gateway", "tasks/main.yml"),
+    ("storage_gateway", "files/storage-gateway.service"),
+    ("storage_gateway", "tasks/_listener_rule.yml"),
+    ("db1_backup_timers", "files/units/branchleft-db-prune.service"),
+    ("db1_backup_timers", "files/units/branchleft-db-prune.timer"),
+    ("db1_backup_timers", "files/units/branchleft-db-dump.timer"),
+    ("db1_stack", "templates/compose.yml.j2"),
+    ("db_t1", "templates/compose.yml.j2"),
+    ("nextcloud_stack", "files/stack"),
+    ("mail_collector", "files/mail-collector.service"),
+    ("export_bundler", "tasks/_entry.yml"),
+    ("export_bundler", "tasks/_bundler.yml"),
+    ("tunnel_account", "tasks/db1_key.yml"),
+    ("tunnel_account", "tasks/_inputs.yml"),
+    ("spool_path_account", "defaults/main.yml"),
+)
+# Refused whole, with no file listed provable.
+WHOLE_NEVER = (
+    "pull_trigger",
+    "edge_stack",
+    "mx1_stack",
+    "control_plane_db",
+    "ansible_runtime",
+    "db1_stack",
+    "db_t1",
+    "db1_backup_timers",
+    "nextcloud_stack",
+    "mail_collector",
+    "edge_firewall",
+    "egress_nat",
+    "safety_channel_key",
+    "host_tls_identity",
+    "tenant_onboarding",
+)
+PAYLOAD = ("tasks", "handlers", "templates", "files", "defaults", "vars", "meta", "library")
+
+
+def _files_of(role: str) -> list[str]:
+    root = ROLES / role
+    return sorted(
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if (path.is_file() or path.is_symlink()) and path.relative_to(root).parts[0] in PAYLOAD
+    )
+
+
+class RelaxedList(unittest.TestCase):
+    """The first relaxation of the never-list, entry by entry."""
+
+    def test_the_provable_files_are_exactly_the_ones_the_owner_read(self) -> None:
+        listed = {
+            role: tuple(named.glob for named in entry.provable)
+            for role, entry in REAL.roles.items()
+            if entry.provable
+        }
+        self.assertEqual(RELAXED, listed)
+
+    def test_each_relaxed_role_is_guarded_so_a_new_file_is_never_until_listed(self) -> None:
+        for role in RELAXED:
+            with self.subTest(role=role):
+                self.assertEqual(GUARDED, REAL.roles[role].cls)
+                self.assertIsNotNone(file_is_never(REAL.roles[role], "tasks/a_new_file.yml"))
+
+    def test_every_provable_glob_is_inert_and_names_one_file_that_exists(self) -> None:
+        for role, entry in REAL.roles.items():
+            for named in entry.provable:
+                with self.subTest(role=role, glob=named.glob):
+                    self.assertEqual("inert", named.kind)
+                    self.assertNotIn("*", named.glob)
+                    self.assertIn(named.glob, _files_of(role))
+                    self.assertTrue(named.why.strip())
+
+    def test_every_strict_refusal_still_holds(self) -> None:
+        for role, relative in STRICT:
+            with self.subTest(role=role, file=relative):
+                self.assertTrue(
+                    (ROLES / role / relative).exists() or (ROLES / role / relative).is_symlink(),
+                    "the file is gone",
+                )
+                self.assertIsNotNone(file_is_never(REAL.roles[role], relative))
+
+    def test_the_whole_never_roles_refuse_every_file_they_have(self) -> None:
+        for role in WHOLE_NEVER:
+            with self.subTest(role=role):
+                self.assertEqual(NEVER, REAL.roles[role].cls)
+                self.assertEqual((), REAL.roles[role].provable)
+                for relative in _files_of(role):
+                    self.assertIsNotNone(file_is_never(REAL.roles[role], relative), relative)
+
+    def test_no_provable_file_carries_or_grants_a_key_or_a_login(self) -> None:
+        for role, entry in REAL.roles.items():
+            for named in entry.provable:
+                if named.glob.startswith("meta/"):
+                    continue
+                with self.subTest(role=role, glob=named.glob):
+                    text = (ROLES / role / named.glob).read_text(encoding="utf-8", errors="replace")
+                    self.assertNotRegex(
+                        text.lower(), r"authorized_keys|sudoers\.d|ssh-keygen|id_ed25519"
+                    )
+
+    def test_no_listed_role_declares_dependencies_in_its_metadata(self) -> None:
+        for role in REAL.roles:
+            meta = ROLES / role / "meta" / "main.yml"
+            if meta.is_file():
+                with self.subTest(role=role):
+                    self.assertNotIn("dependencies", meta.read_text(encoding="utf-8"))
+
+    def test_the_inert_kind_belongs_to_a_provable_glob_only(self) -> None:
+        for entry in (
+            _entry(kind="inert"),
+            _entry(never=[_glob("files/x", "inert")]),
+        ):
+            with self.subTest(entry=entry), self.assertRaises(NeverListError):
+                load_never(never_text(g=entry))
+        load_never(never_text(g=_entry(provable=[_glob("files/x", "inert")])))
 
 
 class FileClasses(unittest.TestCase):
@@ -223,6 +444,26 @@ class GuardedRoleThroughTheClassifier(unittest.TestCase):
         listed = risk_class._site_class(f"{ROLE}/files/a.conf", self.rules, ())  # noqa: SLF001
         self.assertEqual(UNPROVABLE, unlisted)
         self.assertEqual(PROOF, listed)
+
+
+class MetaRule(unittest.TestCase):
+    """A changed meta/main.yml is never when ``dependencies:`` is at either commit."""
+
+    def test_dependencies_at_either_commit_is_never(self) -> None:
+        plain = "galaxy_info:\n  author: x\n"
+        with_deps = plain + "dependencies:\n  - role: host_baseline\n"
+        for older, newer in ((plain, with_deps), (with_deps, plain), (with_deps, with_deps)):
+            with self.subTest(older=older, newer=newer):
+                self.assertIn("dependencies", str(meta_reason(older, newer)))
+
+    def test_a_meta_file_without_dependencies_is_not_never(self) -> None:
+        plain = "galaxy_info:\n  author: x\n  description: the dependencies of nothing\n"
+        self.assertIsNone(meta_reason(plain, plain))
+        self.assertIsNone(meta_reason(None, plain))
+
+    def test_only_meta_main_is_read(self) -> None:
+        self.assertIsNone(file_reason(None, "meta/argument_specs.yml", None, "dependencies: x\n"))
+        self.assertIsNotNone(file_reason(None, "meta/main.yml", None, "dependencies: []\n"))
 
 
 class TaskRules(unittest.TestCase):
@@ -364,6 +605,7 @@ class CommitTrailer(unittest.TestCase):
             "subject\n\nReturn:never",
             "subject\n\nReturn:   Never  \n",
             "Return: never\n\nmore text",
+            "subject\r\n\r\nReturn: never\r\n",
         ):
             with self.subTest(log=log):
                 self.assertTrue(trailer_never(log, TRAILER))
@@ -380,6 +622,29 @@ class CommitTrailer(unittest.TestCase):
             with self.subTest(log=log):
                 self.assertFalse(trailer_never(log, TRAILER))
 
+    def test_a_line_that_is_nearly_the_trailer_is_malformed(self) -> None:
+        for log in (
+            "subject\n\nReturn: never ever\n",
+            "subject\n\nReturn: never because it must stay\n",
+            "subject\n\nReturn: never.\n",
+            "subject\n\n  Return: Never, please\n",
+        ):
+            with self.subTest(log=log):
+                self.assertTrue(trailer_malformed(log, TRAILER))
+                self.assertFalse(trailer_never(log, TRAILER))
+
+    def test_the_exact_trailer_and_other_text_are_not_malformed(self) -> None:
+        for log in (
+            "subject\n\nReturn: never\n",
+            "subject\r\n\r\nReturn: never\r\n",
+            "subject\n\nReturn: maybe\n",
+            "subject\n\nReturned: never\n",
+            "subject\n\nReturn: neverland\n",
+            "",
+        ):
+            with self.subTest(log=log):
+                self.assertFalse(trailer_malformed(log, TRAILER))
+
     def _range(self, message: str) -> tuple[Repository, str, str]:
         repo = Repository()
         self.addCleanup(repo.temp.cleanup)
@@ -392,6 +657,18 @@ class CommitTrailer(unittest.TestCase):
 
     def test_a_commit_with_the_trailer_makes_a_proof_range_unprovable(self) -> None:
         repo, base, newer = self._range("a fix\n\nReturn: never")
+        found = decide(repo.root, base, newer)
+        self.assertEqual(UNPROVABLE, found.cls)
+        self.assertIn("carries the trailer Return: never", found.findings[-1].rule)
+
+    def test_a_malformed_trailer_makes_the_range_unprovable_and_says_so(self) -> None:
+        repo, base, newer = self._range("a fix\n\nReturn: never because it must stay")
+        found = decide(repo.root, base, newer)
+        self.assertEqual(UNPROVABLE, found.cls)
+        self.assertIn("is not exactly the trailer Return: never", found.findings[-1].rule)
+
+    def test_a_trailer_with_a_carriage_return_is_the_trailer(self) -> None:
+        repo, base, newer = self._range("a fix\r\n\r\nReturn: never\r\n")
         found = decide(repo.root, base, newer)
         self.assertEqual(UNPROVABLE, found.cls)
         self.assertIn("carries the trailer Return: never", found.findings[-1].rule)
@@ -441,6 +718,12 @@ class SabotageRules(unittest.TestCase):
             raise AssertionError(message)
 
     @staticmethod
+    def meta_dependencies_is_never() -> None:
+        if meta_reason(None, "dependencies:\n  - role: x\n") is None:
+            message = "meta rule: a meta/main.yml with dependencies is not never"
+            raise AssertionError(message)
+
+    @staticmethod
     def kernel_task_is_never() -> None:
         if task_reason(None, "- ansible.posix.sysctl:\n    name: x\n") is None:
             message = "kernel rule: a sysctl task is not never"
@@ -472,10 +755,25 @@ class SabotageRules(unittest.TestCase):
             message = "trailer rule: the trailer is not read"
             raise AssertionError(message)
 
+    @staticmethod
+    def crlf_trailer_is_read() -> None:
+        if not return_never.trailer_never("a\r\n\r\nReturn: never\r\n", TRAILER):
+            message = "trailer rule: a trailer with a carriage return is not read"
+            raise AssertionError(message)
+
+    @staticmethod
+    def malformed_trailer_is_found() -> None:
+        if not return_never.trailer_malformed("a\n\nReturn: never ever\n", TRAILER):
+            message = "malformed trailer rule: a nearly-trailer line is not found"
+            raise AssertionError(message)
+
     def test_each_assertion_is_green_on_the_real_rules(self) -> None:
         for assertion in (
+            self.crlf_trailer_is_read,
+            self.malformed_trailer_is_found,
             self.guarded_new_file_is_never,
             self.never_glob_beats_provable,
+            self.meta_dependencies_is_never,
             self.kernel_task_is_never,
             self.database_task_is_never,
             self.volumes_edit_is_never,
@@ -504,6 +802,10 @@ class SabotageRules(unittest.TestCase):
 
         with mock.patch.object(return_never, "file_is_never", provable_first):
             self.assert_red(self.never_glob_beats_provable, "never glob rule")
+
+    def test_the_meta_rule_off_turns_its_assertion_red(self) -> None:
+        with mock.patch.object(return_never, "DEPENDENCIES", re.compile(r"(?!)")):
+            self.assert_red(self.meta_dependencies_is_never, "meta rule")
 
     def test_the_kernel_rule_off_turns_its_assertion_red(self) -> None:
         with mock.patch.object(return_never, "scan_task_text", return_value=(set(), set())):
@@ -534,6 +836,37 @@ class SabotageRules(unittest.TestCase):
 
         with mock.patch.object(return_never, "compose_facts", blind):
             self.assert_red(self.stateful_image_is_never, "stateful image rule")
+
+    def test_the_old_trailer_pattern_turns_the_carriage_return_assertion_red(self) -> None:
+        def old(log: str, trailer: str) -> bool:
+            key, _, value = trailer.partition(":")
+            pattern = re.compile(
+                rf"^{re.escape(key.strip())}[ \t]*:[ \t]*{re.escape(value.strip())}[ \t]*$",
+                re.MULTILINE | re.IGNORECASE,
+            )
+            return pattern.search(log) is not None
+
+        with mock.patch.object(return_never, "trailer_never", old):
+            self.assert_red(self.crlf_trailer_is_read, "carriage return")
+
+    def test_the_malformed_rule_off_turns_its_assertion_red(self) -> None:
+        with mock.patch.object(return_never, "trailer_malformed", return_value=False):
+            self.assert_red(self.malformed_trailer_is_found, "malformed trailer rule")
+
+    def test_the_malformed_rule_off_turns_the_range_red(self) -> None:
+        def malformed_range() -> None:
+            repo = Repository()
+            self.addCleanup(repo.temp.cleanup)
+            base = repo.commit({})
+            repo._git("commit", "-q", "--allow-empty", "-m", "x\n\nReturn: never but")  # noqa: SLF001
+            newer = repo._git("rev-parse", "HEAD")  # noqa: SLF001
+            if decide(repo.root, base, newer).cls != UNPROVABLE:
+                message = "malformed trailer rule: a range with it is not unprovable"
+                raise AssertionError(message)
+
+        malformed_range()
+        with mock.patch.object(return_never, "trailer_malformed", return_value=False):
+            self.assert_red(malformed_range, "malformed trailer rule")
 
     def test_the_trailer_rule_off_turns_the_range_assertion_red(self) -> None:
         def repo_range() -> None:

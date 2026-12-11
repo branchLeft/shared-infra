@@ -28,12 +28,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import cast
 
 SCHEMA = "return_never_sample"
-VERSION = 3
+VERSION = 4
 HOSTS = ("app1", "appt1", "db1", "dbt1", "demo1", "edge1", "edget", "ops1")
 LETTERS = {"empty": "e", "proof": "p", "unprovable": "u"}
 KINDS = (
@@ -99,6 +100,11 @@ def about(base: str, pairs: int, rules: str) -> list[str]:
         "probes: for each role at base, one class letter per entry of kinds, for a path of that"
         " kind in the role. path_probes: the same for single paths."
         " Letters: e empty, p proof, u unprovable.",
+        "role_files and file_classes: for each role of the never-list, every file the role puts on"
+        " a host at base, and one class letter for each, in the same order.",
+        "links and outside_probes: each tracked link of a role that leads outside ansible/, and a"
+        " path under each target, judged with those links read: a path is judged as the role that"
+        " holds the link is.",
         "applied: the roles each host applied at base.",
         f"Record it: python3 {SCRIPT} --base {base} --pairs {pairs} --rules {rules}"
         f" --out {DEFAULT_OUT}",
@@ -197,6 +203,20 @@ def record(repo: Path, base: str, pairs: int, rules_from: str = CHECKOUT) -> str
             for role in roles
         }
         path_probes = {path: _letters([hostless([path])]) for path in PATH_PROBES}
+        files = _role_files(repo, full, rc, rules)
+        file_classes = {
+            role: _letters([hostless([f"ansible/roles/{role}/{name}"]) for name in names])
+            for role, names in files.items()
+        }
+        links = _outside_links(repo, full, rc)
+        outside = rc.Outside(links=tuple(rc.Link(link, target) for link, target in links.items()))
+        tracked = frozenset(name for _mode, _sha, name in rc._tree(repo, full))  # noqa: SLF001
+        outside_probes = {
+            probe: _letters([rc.verdict([probe], rules, older_roles, outside).cls])
+            for probe in sorted(
+                {target if target in tracked else f"{target}/probe" for target in links.values()}
+            )
+        }
         rows: list[str] = []
         for older, newer in zip(chain, chain[1:], strict=False):
             raw = _git(
@@ -213,8 +233,53 @@ def record(repo: Path, base: str, pairs: int, rules_from: str = CHECKOUT) -> str
                 json.dumps([_letters([hostless(paths)]), hosts, paths], separators=(",", ":"))
             )
     return render(
-        full, pairs, code, [sha[:SHORT] for sha in chain], applied, probes, path_probes, rows
+        full,
+        pairs,
+        code,
+        [sha[:SHORT] for sha in chain],
+        applied,
+        probes,
+        path_probes,
+        rows,
+        Listing(files, file_classes, links, outside_probes),
     )
+
+
+@dataclass(frozen=True)
+class Listing:
+    """The per-file part of the sample: the files of the listed roles, and the outside links."""
+
+    role_files: dict[str, list[str]]
+    file_classes: dict[str, str]
+    links: dict[str, str]
+    outside_probes: dict[str, str]
+
+
+def _role_files(repo: Path, base: str, rc: ModuleType, rules: object) -> dict[str, list[str]]:
+    """Return, for each role of the never-list, the files it puts on a host at ``base``.
+
+    A file is below the role's directory and reaches a host by name (the rule of
+    ``host_reaching``); a tracked link counts as the file it stands for.
+    """
+    named = rules.never.roles if hasattr(rules, "never") else rules.never_roles  # type: ignore[attr-defined]
+    found: dict[str, list[str]] = {role: [] for role in sorted(named)}
+    for _mode, _sha, name in rc._tree(repo, base):  # noqa: SLF001
+        parts = name.split("/")
+        if len(parts) >= 5 and name.startswith("ansible/roles/") and parts[2] in found:
+            if rc.host_reaching(name, rules):
+                found[parts[2]].append("/".join(parts[3:]))
+    return {role: sorted(names) for role, names in found.items() if names}
+
+
+def _outside_links(repo: Path, base: str, rc: ModuleType) -> dict[str, str]:
+    """Return each link of a role at ``base`` that leads outside ansible/, with its target."""
+    return {
+        link.path: link.target
+        for link in rc.read_links(repo, base)
+        if link.target is not None
+        and link.path.startswith("ansible/roles/")
+        and not link.target.startswith("ansible/")
+    }
 
 
 def render(
@@ -226,6 +291,7 @@ def render(
     probes: dict[str, str],
     path_probes: dict[str, str],
     rows: list[str],
+    listing: Listing,
 ) -> str:
     """Return the file text: one record to a line, in a fixed order."""
 
@@ -241,6 +307,8 @@ def render(
     lines += [f'"pair_count":{pairs},', f'"rules":{one(rules)},', f'"hosts":{one(list(HOSTS))},']
     lines += [f'"kinds":{one(list(KINDS))},', f'"commits":{one(commits)},']
     lines += block("applied", applied) + block("probes", probes) + block("path_probes", path_probes)
+    lines += block("role_files", listing.role_files) + block("file_classes", listing.file_classes)
+    lines += block("links", listing.links) + block("outside_probes", listing.outside_probes)
     lines += ['"pairs":[', ",\n".join(rows), "]", "}"]
     return "\n".join(lines) + "\n"
 
@@ -289,8 +357,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pairs", type=int, default=250, help="how many adjacent pairs")
     parser.add_argument(
         "--rules",
-        default=CHECKOUT,
-        help="a commit whose rules decide, or checkout: the rules of this checkout (the default)",
+        help="a commit whose rules decide, or checkout: the rules of this checkout (required with"
+        " --out: no default, so a record always says whose rules it is)",
     )
     parser.add_argument("--out", type=Path, help="write the sample here")
     parser.add_argument("--check", type=Path, help="record again and compare with this file")
@@ -306,8 +374,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(f"{args.check} is exactly what the recorder gives for {base[:SHORT]}")
             return 0
-        if args.base is None or args.out is None:
-            parser.error("give --base and --out, or --check")
+        if args.base is None or args.out is None or args.rules is None:
+            parser.error("give --base, --rules and --out, or --check")
         args.out.write_text(record(args.repo, args.base, args.pairs, args.rules), encoding="utf-8")
     except RecordError as error:
         print(f"cannot record: {error}", file=sys.stderr)

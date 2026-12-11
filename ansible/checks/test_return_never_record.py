@@ -106,6 +106,12 @@ def rerender(text: str) -> str:
         cast("dict[str, str]", document["probes"]),
         cast("dict[str, str]", document["path_probes"]),
         rows,
+        recorder.Listing(
+            cast("dict[str, list[str]]", document["role_files"]),
+            cast("dict[str, str]", document["file_classes"]),
+            cast("dict[str, str]", document["links"]),
+            cast("dict[str, str]", document["outside_probes"]),
+        ),
     )
 
 
@@ -140,8 +146,8 @@ class Format(unittest.TestCase):
         self.assertEqual(recorder.about(base, count, rules), document["about"])
 
     def test_the_file_is_one_record_to_a_line(self) -> None:
-        self.assertLess(len(COMMITTED.splitlines()), 500)
-        self.assertLess(len(COMMITTED), 100_000)
+        self.assertLess(len(COMMITTED.splitlines()), 700)
+        self.assertLess(len(COMMITTED), 200_000)
 
     def test_a_clone_failure_never_shows_the_credentials_of_the_remote(self) -> None:
         shown = redact(
@@ -183,7 +189,7 @@ class Recording(unittest.TestCase):
             "a path": COMMITTED.replace('"ansible/', '"ansible/x/', 1),
             "a trailing blank line": COMMITTED + "\n",
             "the base": COMMITTED.replace(recorder.header(COMMITTED)[0], "0" * 40, 1),
-            "the rules": COMMITTED.replace(recorder.header(COMMITTED)[2], "checkout", 1),
+            "the rules": COMMITTED.replace(recorder.header(COMMITTED)[2], "0" * 40, 1),
             "an explanation line": COMMITTED.replace("Never edit it by hand", "Edit it", 1),
         }
         for name, edited in edits.items():
