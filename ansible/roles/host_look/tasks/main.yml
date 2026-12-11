@@ -13,7 +13,18 @@
 - name: Check the host's own key against the committed look host keys
   ansible.builtin.import_tasks: _hostkey.yml
 
-# With no key declared nothing is read, checked or written.
+# What an earlier release delivered and this one does not is taken away here, after every check and
+# before the key is written, whether or not a key is declared: an empty key declares no key file, so
+# the one an earlier release wrote goes (_retire.yml). Inert on a host where nothing is recorded as
+# delivered and not declared.
+- name: Remove what an earlier release delivered and this one does not
+  ansible.builtin.import_tasks: _retire.yml
+
+# With no key declared nothing is read, checked or written here.
 - name: Keep the one key line of the look account
   ansible.builtin.import_tasks: _keys.yml
   when: host_look_public_key | length > 0
+
+# Last: the record says what this release delivered, once everything above has succeeded.
+- name: Record what the present release delivered
+  ansible.builtin.import_tasks: _record.yml
