@@ -6,7 +6,7 @@ release no longer declares. The point is a return: applying an older release aft
 leaves the host as a fresh install of the older release would, because the older release reads
 the newer one's record and cleans up after it. The directory is also a small role that the harness
 runs like `roles/`, to prove the module on two containers. It is a pattern: it is never applied to
-a host and no playbook names it. Two roles use it so far (see "Roles that use it").
+a host and no playbook names it. Three roles use it so far (see "Roles that use it").
 
 ## What it deletes, and what it never does
 
@@ -260,6 +260,11 @@ an edit of format 1.
   sshd after it, and puts the files back from memory if the check or the reload fails: the module
   removes paths and the role orders the rest around it. The key directory is a root, which the
   module never removes, so the role proves it made the directory with its own mark file.
+- `host_baseline`: links `roles/host_baseline/library/owned_paths.py` (not this directory's unit
+  test: the role's other unit test imports Ansible's controller code, which changes what this
+  one sees in the same process). It records its two sshd drop-ins in `/etc/ssh/sshd_config.d`,
+  the root limited to `01-branchleft-` and `02-branchleft-`, orders the removal, `sshd -t`, the
+  reload and the rollback as `ci_jump` does, and records last in the sshd half.
 
 The first adopter freezes the manifest bytes in its own unit test, and proves in its Molecule
 scenario that the first apply on an instance with no manifest removes nothing, that a release which
