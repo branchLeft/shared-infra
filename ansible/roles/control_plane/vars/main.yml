@@ -264,3 +264,52 @@ control_plane_registry_docker_config: /etc/branchleft/registry/docker
 control_plane_journey_dir: /var/lib/branchleft/control-plane/journey
 control_plane_journey_sink_token_file: '{{ control_plane_journey_dir }}/mail-sink-token'
 control_plane_journey_sink_token_wanted: '{{ (control_plane_db_identity_journey_user | default(none)) is not none }}'
+
+# ----- The mail sink reader (this host's side) -----
+# Constants, not inputs: a caller cannot move an id, a path or a port by an inventory or play variable.
+# The unit file in files/ restates each of them (a unit is a static file, never templated), and
+# tests/unit/test_sink_reader.py holds the two equal.
+#
+# The ids are fixed so that a file's owner means the same thing on the host and inside a container
+# started with --user. The reader's account is a system account with no login shell and no home.
+control_plane_sink_group: mailsink
+control_plane_sink_gid: 10100
+control_plane_sink_reader_account:
+  name: sink-reader
+  uid: 10101
+# What the run looks up before it creates either of them, so that a name or an id already held by
+# something else stops the run instead of being moved: database, name and the id the name must have.
+control_plane_sink_principals:
+  - database: group
+    name: mailsink
+    id: 10100
+  - database: passwd
+    name: sink-reader
+    id: 10101
+control_plane_sink_shell: /usr/sbin/nologin
+
+# The sink directory: written by the reader, so setgid keeps every file in the shared group.
+control_plane_sink_dir: /var/lib/branchleft/mail-sink
+control_plane_sink_dir_mode: '2770'
+# The read token's file is made above (control_plane_journey_sink_token_file) as root:root 0400 in the
+# journey directory (root:root 0700, which this role never relaxes). Once it exists it is given to the
+# sink group, read only, so the reader's account can read it and no other account can.
+control_plane_sink_token_owner: root
+control_plane_sink_token_mode: '0440'
+
+control_plane_sink_reader_address: 10.20.1.50
+control_plane_sink_reader_port: 8305
+# The one path the image must carry for the reader to be able to run. The unit's start condition
+# tests for it, so a host whose pinned image lacks it skips the unit and does not crash-loop.
+control_plane_sink_reader_entrypoint: /app/services/broker/dist/testMailSinkMain.js
+
+# The reader runs where a journey test user is declared and the token file is there.
+control_plane_sink_reader_ready: >-
+  {{ (control_plane_journey_sink_token_wanted | ansible.builtin.bool)
+     and (control_plane_sink_token_final.stat.exists | default(false)) }}
+
+# The reader's unit, delivered as a static file from files/. One line of it carries the name of its
+# read key's file in a form the plan's secret scan reads as an assignment (a name the image fixes), so
+# its diff is not shown (ANS-16). The plan-diff test fails if the file loses that line.
+control_plane_sink_unit_dir: /etc/systemd/system
+control_plane_sink_reader_unit_name: branchleft-sink-reader.service

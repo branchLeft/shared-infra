@@ -498,7 +498,8 @@
 # beside the test user's password, root-only, and the owner copies it from there into the run's
 # environment on one card. A file that holds a value is never rewritten (a new token would turn the
 # run's copy into a refusal); an empty one is filled. Made only on a host that declares a journey test
-# user. Nothing reads the file yet: the route that does is absent (404) until a later change mounts it.
+# user. The reader of the mail sink (tasks/_sink_reader.yml) then gives the file to
+# its group, read only; this task makes it root's alone, and never touches the group.
 # Every task that touches the value is no_log and prints nothing.
 - name: Make the journey directory when a journey test user is declared
   ansible.builtin.file:
@@ -922,6 +923,12 @@
   when:
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_reconciler is ansible.builtin.changed or control_plane_isolation_unit_file is ansible.builtin.changed
+
+# The mail sink reader, after the isolation policy above: the reader publishes a port the policy
+# refuses to every source but the edge, so it must not start before the policy is in place. The
+# reader is held off on a host that declares no journey test user.
+- name: Put the mail sink reader on the host
+  ansible.builtin.import_tasks: _sink_reader.yml
 
 # ----- Nextcloud after the deploy -----
 # Last of all, so that everything the role did is inside the comparison. It fails the run when a

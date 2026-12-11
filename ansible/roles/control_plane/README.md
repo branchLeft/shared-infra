@@ -62,6 +62,11 @@ It does these, in order:
 8. Installs the DOCKER-USER isolation reconciler (a Python program) and its unit byte for
    byte, through links in `files/` to the `deploy_tooling` role's own copies (the one home
    of each), enables the unit, and restarts it only when the reconciler or the unit changed.
+9. Puts the mail sink reader on the host (see "The mail sink reader"): a group and an account at
+   fixed ids, the sink directory, the journey token's group, and a static unit file. It starts the
+   reader when its token file exists, and otherwise holds it stopped and disabled. These tasks come
+   after step 8, because the reader publishes a port that the isolation policy refuses to every
+   source but the edge.
 
 The role never removes a volume, an environment file, a master key or a container, and
 removes one file only: the access rules at their old place, once the stack runs on the
@@ -185,9 +190,68 @@ read token of the live-journey mail sink. It is `openssl rand -hex 32`, generate
 `no_log` and printed nowhere, once, when the file is absent or empty. A file that holds a value is
 never rewritten, so a second apply changes nothing. Nobody types or holds the value; the owner copies
 it from this file into the `live-journey` run's environment on one card. A host with no journey test
-user gets no directory and no file. Nothing reads the file yet: the route that does stays absent
-(404) until a later change mounts it. The journey directory is also made by the `control_plane_db`
+user gets no directory and no file. The journey directory is also made by the `control_plane_db`
 role's identity step; both make it `root:root 0700`, and a test holds the two paths equal.
+
+The file is made `root:root 0400`, and the reader's tasks (step 9) then change its group and mode
+only, to `root:mailsink 0440`, on every run, so the sink reader's account can read it and no other
+account can. The content is never touched, and the directory stays `root:root 0700`.
+
+### The mail sink reader
+
+One container reads the mail the live journey's test sink stores. This role puts its host side in
+place; it does not build or pull its image.
+
+- **The firewall comes first.** The reader publishes one port on one private address. Until the
+  `deploy_tooling` role's policy refuses that port to every source but the edge, any host on the
+  private network could reach it, with only the bearer token in the way. That policy change is
+  delivered before this one, and the reader must not be started before it is on the host. The
+  role installs the policy in the tasks before the reader's, so within one apply the order holds;
+  across two changes, merge and apply the firewall change first.
+- **Accounts.** The group `mailsink` (gid 10100) and the account `sink-reader` (uid 10101), with
+  `mailsink` as its primary group, a system account, no login shell, no home. The ids are fixed so
+  that a file's owner means the same on the host and inside a container started with `--user`. A
+  name or an id already held by something else stops the run (`control_plane[sink-id-held]`) and
+  nothing is moved.
+- **The sink directory** (`/var/lib/branchleft/mail-sink`, `root:mailsink`, `2770`, setgid so that a
+  file the reader makes keeps the group), made only on a host that declares a journey test user.
+- **The unit** (`branchleft-sink-reader.service`) runs the broker image's mail sink reader. It
+  publishes one port on one private address, mounts the token file and the sink directory and
+  nothing else, and is given no database address, no signing key and no mail login. It is enabled
+  when the token file exists (and started on the run that enables it), and held stopped and disabled
+  when it does not. It is a
+  static file, copied byte for byte and never templated, so the flags of its `docker run` can be
+  read in the file; it restates the paths and ids in `vars/main.yml`, and a unit test holds the two
+  equal. The container is started with `--pull never` and `--no-healthcheck` (the image's baked
+  health check probes a port this process does not serve, so it would show unhealthy).
+- **A host whose pinned image lacks the program.** The unit's `ExecCondition=` runs `test -f` on the
+  program inside the pinned image (no network, no mount, no capability). The container exits 1 when
+  the file is absent, and systemd treats an exit code of 1 through 254 from `ExecCondition=` as a
+  skip, not a failure (`systemd.service(5)`), so the unit stays inactive and does not crash-loop
+  into `failed`. A missing image (`--pull never`) or a Docker error also exits within that range and
+  also skips, so the check is quiet by design: whether the reader runs is read from
+  `systemctl is-active`, not from a failed unit. Because of that skip the role does not hold a
+  standing `state: started` on the unit (it would be issued, and reported as a change, on every apply
+  of a host whose pin has no program): it starts the unit once, on the run that enabled it, and a
+  second apply of the same commit changes nothing. After that the stack's unit, a changed unit file
+  (the restart handler) and `Restart=on-failure` look after it, so an apply does not restart a
+  reader someone stopped by hand. The restart handler does not run in check mode, as a unit file that
+  the copy reports as changed is not written there and the module fails on a unit systemd does not
+  know yet.
+- **How a new image pin reaches it.** The unit reads `/etc/branchleft/control-plane.image.env`
+  every time it starts, as the stack's unit does. It is tied to the stack's unit three ways, all in
+  the file: `After=` orders its start after the stack's, `PartOf=` makes a stop or restart of the
+  stack's unit stop or restart it, and `[Install] WantedBy=` the stack's unit makes enabling it link
+  it under the stack's unit (the role enables it), so a start of the stack starts it too. The
+  deploy wrapper restarts the stack's unit when it pins a new image. `PartOf=` alone would only
+  restart a reader that is already running (`systemd.unit(5)`: it propagates stopping and
+  restarting); the `WantedBy=` link is what starts one that an earlier skip left inactive. So after
+  a pin that carries the program, the next stack restart starts the reader, and every later pin
+  restarts it onto the new image. The restart costs the reader a few seconds, and the sink
+  directory holds what it stored.
+- **Plan output.** The unit is copied with `diff: false` (ANS-16): one line of it names the mounted
+  token file in a form the plan's secret scan reads as an assignment, and the name is the
+  application's own. It holds no secret.
 
 ### What the role does not do
 
@@ -386,6 +450,13 @@ keeps the running image unless `control_plane_app_image` is given. On ops1 that 
 - `/usr/local/sbin/branchleft-docker-user-policy` (`0755`) and
   `/etc/systemd/system/branchleft-docker-user-policy.service` (`0644`). The
   policy is applied when either changed, and at every boot after.
+- The group `mailsink` (gid 10100) and the account `sink-reader` (10101), created if absent and
+  never changed or removed.
+- On a host that declares a journey test user: `/var/lib/branchleft/mail-sink` (`root:mailsink`,
+  `2770`), and the group and mode of the journey mail sink token, now `root:mailsink 0440`.
+- `/etc/systemd/system/branchleft-sink-reader.service` (`0644`), then a daemon reload; the reader
+  is enabled (and started on that run), or stopped and disabled, as in "The mail sink reader". A change to the
+  unit restarts it only where it is meant to run.
 
 ### Writing a secret without an exposure window
 
@@ -467,6 +538,10 @@ converge is the idempotence step. `verify.yml` checks:
   `control_plane[image-record-duplicate]`, and a record that agrees with the running image is
   used with only the two reads asked; with no portal container the run stops with `control_plane[image-missing]`;
   with a running image that is a tag it stops with `control_plane[image-not-pinned]`;
+- the mail sink reader's host side: the group and the account at their fixed ids, in the shared
+  group, with no login shell; the sink directory (`root:mailsink`, `2770`); the token
+  (`root:mailsink 0440`) in a journey directory that stays `root:root 0700`; and the unit file
+  byte-equal to its source;
 - that no throwaway value, from any apply, appears in the run's log.
 
 The module's tests run from the role's directory with the module on the path:
@@ -481,6 +556,24 @@ every input refusal is before the first write, every task that runs Compose dire
 is gated on a stack that is not yet deployed, the two reads of the running stack run in
 check mode and change nothing, and no task uses the image as given.
 
+`tests/unit/test_sink_reader.py` proves the reader's controls by sabotage, in the same run (the
+check passes on the shipped files, then fails, naming its mechanism, on a copy with one mechanism
+broken, and every sabotage asserts its change landed):
+
+1. the token is never readable by a group other than `mailsink`, never group-writable, and its
+   directory stays `root:root 0700`;
+2. the reader publishes one port on one private address only: `-p 8305:8305`, `0.0.0.0:`, a second
+   port, `-P` or a network turns it red;
+3. the reader mounts the token file and the sink directory and nothing else, and holds no database
+   address, signing key or mail login, by mount or by environment;
+4. the unit is skipped, not failed, when the image lacks the program (`ExecCondition=` present,
+   against the same program `ExecStart=` runs, with no network and no pull), and is tied to the
+   stack's unit by `After=`, `PartOf=` and `WantedBy=`; each taken out turns it red.
+
+The same file holds the account's fixed ids and the id-held refusal, the order of the tasks (after
+the isolation policy), the handler's conditions, and that the unit restates the constants of
+`vars/main.yml`. The helpers it shares are in `tests/unit/sink_support.py`.
+
 The container does not run Docker, so the bring-up tasks, the stack's health, the
 reload and the isolation policy's effect on the firewall are not proven by this scenario.
 The reload is proven elsewhere, against a real server:
@@ -493,6 +586,20 @@ after the delivery), its gate (`control_plane_start_units` and nothing else) and
 command of the role can remove a container or a volume.
 
 ## Named limits
+
+- **The group is the reader's.** Any process on the host that runs as `mailsink` or as the reader's
+  account can read the token file and the sink directory. Nothing else is put in the group.
+- **The plan hides one diff.** The reader's unit carries `diff: false` (ANS-16, owner ruling,
+  choice A) because one line matches the plan's secret scan. A change to it is seen in the commit,
+  not in the plan.
+- **The unit is not started in the test.** The scenario proves the file and its modes. That the
+  reader answers on its port, that the skip works on an image without the program, that a stack
+  restart starts it, and that the firewall refuses the port to every source but the edge are the
+  first live run's proof. The systemd semantics above are from its manual, not observed here.
+- **A pin without the program is silent.** The skip leaves no failed unit and no page; the
+  dead-man alert for a reader that should run and does not is a separate change.
+- **The sink directory is writable by the reader.** A compromised reader could plant a symlink in
+  it; whether anything that reads the directory follows links is the application's code.
 
 - **The Docker bring-up is not exercised.** No container of the stack is started
   in the test, and the reads of the running stack are answered by a stand-in, so

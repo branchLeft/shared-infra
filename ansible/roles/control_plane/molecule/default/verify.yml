@@ -17,6 +17,7 @@
     verify_running_image: example.invalid/example-app@sha256:1111111111111111111111111111111111111111111111111111111111111111
     # The digest in the deploy wrapper's record in the record cases.
     verify_recorded_image: example.invalid/example-app@sha256:4444444444444444444444444444444444444444444444444444444444444444
+    verify_sink_source: '{{ verify_repo }}ansible/roles/control_plane/files'
     verify_stack_files:
       - compose.yml
       - compose.init.yml
@@ -40,6 +41,8 @@
           value: '{{ verify_policy_source }}/branchleft_docker_user_policy.py'
         - key: branchleft-docker-user-policy.service
           value: '{{ verify_policy_source }}/branchleft-docker-user-policy.service'
+        - key: branchleft-sink-reader.service
+          value: '{{ verify_sink_source }}/branchleft-sink-reader.service'
       loop_control:
         label: '{{ item.key }}'
       no_log: true
@@ -1229,6 +1232,69 @@
           - control_plane_verify_reconciler_stat.stat.pw_name == 'root'
         quiet: true
         fail_msg: The reconciler is not root-owned with mode 0755; systemd runs it as root at every boot.
+
+    # ----- The mail sink reader's host side -----
+    # The scenario declares a journey test user (molecule.yml), so the token, the sink directory and
+    # the account are made. The unit is not started here: the bring-up switches are off.
+    - name: Look up the sink group and the reader's account on the instance
+      ansible.builtin.getent:
+        database: '{{ item.database }}'
+        key: '{{ item.name }}'
+      loop:
+        - { database: group, name: mailsink }
+        - { database: passwd, name: sink-reader }
+      register: control_plane_verify_sink_ids
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Assert the group and the account have their fixed ids, the shared group and no shell
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_sink_ids.results[0].ansible_facts.getent_group['mailsink'][1] == '10100'
+          - control_plane_verify_sink_ids.results[1].ansible_facts.getent_passwd['sink-reader'][1] == '10101'
+          - control_plane_verify_sink_ids.results[1].ansible_facts.getent_passwd['sink-reader'][2] == '10100'
+          - control_plane_verify_sink_ids.results[1].ansible_facts.getent_passwd['sink-reader'][5] == '/usr/sbin/nologin'
+        quiet: true
+        fail_msg: The sink group or the account is not at its fixed id, in the shared group, with no login shell.
+
+    - name: Look at the sink directory, the journey directory and the token
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /var/lib/branchleft/mail-sink
+        - /var/lib/branchleft/control-plane/journey
+        - /var/lib/branchleft/control-plane/journey/mail-sink-token
+      register: control_plane_verify_sink_stats
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Assert their owners, groups and modes
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_sink_stats.results[0].stat.mode == '2770'
+          - control_plane_verify_sink_stats.results[0].stat.pw_name == 'root'
+          - control_plane_verify_sink_stats.results[0].stat.gr_name == 'mailsink'
+          - control_plane_verify_sink_stats.results[1].stat.mode == '0700'
+          - control_plane_verify_sink_stats.results[1].stat.pw_name == 'root'
+          - control_plane_verify_sink_stats.results[1].stat.gr_name == 'root'
+          - control_plane_verify_sink_stats.results[2].stat.mode == '0440'
+          - control_plane_verify_sink_stats.results[2].stat.pw_name == 'root'
+          - control_plane_verify_sink_stats.results[2].stat.gr_name == 'mailsink'
+        quiet: true
+        fail_msg: A sink path or the token does not have the owner, group and mode the role sets.
+
+    - name: Read the reader's unit file on the instance
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/branchleft-sink-reader.service
+      register: control_plane_verify_sink_unit
+
+    - name: Assert the unit file is byte-equal to its source in the repository
+      ansible.builtin.assert:
+        that:
+          - (control_plane_verify_sink_unit.content | ansible.builtin.b64decode) == control_plane_verify_sources['branchleft-sink-reader.service']
+        quiet: true
+        fail_msg: branchleft-sink-reader.service differs from its source in the repository.
+      no_log: true
 
     # Last, so the log holds every apply above, the two with different values too.
     # Both marker prefixes contain THROWAWAY-.

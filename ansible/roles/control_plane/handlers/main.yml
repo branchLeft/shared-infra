@@ -2,3 +2,15 @@
 - name: Reload systemd manager
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+# For a reader whose unit file changed, and only where the reader is meant to run. Not in check
+# mode: the copy reports the file as changed there without writing it, and the module fails on a unit
+# systemd does not know yet, before it looks at check mode (the same reason as deploy_tooling's).
+- name: Restart the sink reader
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_sink_reader_unit_name }}'
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_sink_reader_ready | ansible.builtin.bool

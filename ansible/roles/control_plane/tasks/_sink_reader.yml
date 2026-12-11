@@ -1,0 +1,190 @@
+---
+# The mail sink reader, this host's side: a group and one account at fixed ids, the sink directory,
+# the read token's group, a static unit file, and the one thing the unit runs only while its input is
+# there. Imported by tasks/main.yml after the isolation policy: the reader publishes a port that
+# policy refuses to every source but the edge, so it must not start before the policy is in place.
+#
+# Nothing here runs a container, makes a secret or reads one. The read token is made earlier in
+# tasks/main.yml and only has its group set here, never its content.
+
+# ----- The group and the account, at fixed ids -----
+# Looked up by name before anything is created. A group or account that exists at another id, in
+# another primary group or with a login shell is refused and left alone. An id that another name
+# holds, with the name absent, is refused by the group and user modules themselves (an id in use).
+- name: Look up the sink group and the reader's account by name before either is made
+  ansible.builtin.getent:
+    database: '{{ item.database }}'
+    key: '{{ item.name }}'
+    fail_key: false
+  loop: '{{ control_plane_sink_principals }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: control_plane_sink_found
+
+- name: Refuse a sink group or account that exists at another id, in another group or with a shell
+  ansible.builtin.assert:
+    that:
+      - control_plane_sink_entry is none or (control_plane_sink_entry[1] | int) == (item.item.id | int)
+      - >-
+        control_plane_sink_entry is none or item.item.database == 'group'
+        or ((control_plane_sink_entry[2] | int) == (control_plane_sink_gid | int)
+        and control_plane_sink_entry[5] == control_plane_sink_shell)
+    quiet: true
+    fail_msg: >-
+      control_plane[sink-id-held]: the {{ item.item.database }} {{ item.item.name }} exists but not at id
+      {{ item.item.id }}{{ '' if item.item.database == 'group' else ', primary group ' ~ control_plane_sink_gid ~ ' and shell ' ~ control_plane_sink_shell }}.
+      The role does not move an existing account or group. Nothing was changed.
+  vars:
+    # What the lookup found for this name: none, or the entry (a group's second field is its id, an
+    # account's second field is its uid, then its group id, comment, home and shell).
+    control_plane_sink_entry: "{{ item.ansible_facts['getent_' ~ item.item.database][item.item.name] }}"
+  loop: '{{ control_plane_sink_found.results }}'
+  loop_control:
+    label: '{{ item.item.name }}'
+
+- name: Create the sink group at its fixed id
+  ansible.builtin.group:
+    name: '{{ control_plane_sink_group }}'
+    gid: '{{ control_plane_sink_gid }}'
+    system: true
+    state: present
+
+# A system account with no login shell and no home. Its primary group is the sink group.
+- name: Create the reader's account at its fixed id
+  ansible.builtin.user:
+    name: '{{ control_plane_sink_reader_account.name }}'
+    uid: '{{ control_plane_sink_reader_account.uid }}'
+    group: '{{ control_plane_sink_group }}'
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: '{{ control_plane_sink_shell }}'
+    state: present
+
+# Read-only. A fresh host in check mode has no group or account yet, and a task that names one as an
+# owner would fail there, so those tasks run when both exist. On an apply they always do.
+- name: Look up the sink group and the reader's account again
+  ansible.builtin.getent:
+    database: '{{ item.database }}'
+    key: '{{ item.name }}'
+    fail_key: false
+  loop: '{{ control_plane_sink_principals }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: control_plane_sink_made
+
+- name: Note whether the sink group and the reader's account exist
+  ansible.builtin.set_fact:
+    control_plane_sink_principals_present: >-
+      {{ (control_plane_sink_made.results
+          | map(attribute='ansible_facts') | map('dict2items') | map('first') | map(attribute='value')
+          | map('dict2items') | map('first') | map(attribute='value') | reject('none') | list | length)
+         == (control_plane_sink_principals | length) }}
+
+# ----- The sink directory and the read token's group -----
+# Both only on a host that declares a journey test user, the condition the token is made under. The
+# directory is root's, in the sink group, setgid so that a file the reader makes keeps the group.
+# The token's own directory is not touched here: it stays root:root 0700.
+- name: Make the sink directory when a journey test user is declared
+  ansible.builtin.file:
+    path: '{{ control_plane_sink_dir }}'
+    state: directory
+    owner: root
+    group: '{{ control_plane_sink_group }}'
+    mode: '{{ control_plane_sink_dir_mode }}'
+  when:
+    - control_plane_journey_sink_token_wanted | ansible.builtin.bool
+    - control_plane_sink_principals_present | ansible.builtin.bool
+
+- name: Look at the journey mail sink token before its group is set
+  ansible.builtin.stat:
+    path: '{{ control_plane_journey_sink_token_file }}'
+    get_checksum: false
+  register: control_plane_sink_token_before
+  when: control_plane_journey_sink_token_wanted | ansible.builtin.bool
+
+# Owner, group and mode only, on every run, so a token made as root alone is readable by the reader's
+# group and by no one else. It never touches the content: the token is made once, earlier, and a held
+# token is never rewritten. The group is the sink group and the mode gives no write and nothing to
+# others; a unit test holds both.
+- name: Give the journey mail sink token to the sink group, read only
+  ansible.builtin.file:
+    path: '{{ control_plane_journey_sink_token_file }}'
+    state: file
+    owner: '{{ control_plane_sink_token_owner }}'
+    group: '{{ control_plane_sink_group }}'
+    mode: '{{ control_plane_sink_token_mode }}'
+  when:
+    - control_plane_journey_sink_token_wanted | ansible.builtin.bool
+    - control_plane_sink_principals_present | ansible.builtin.bool
+    - control_plane_sink_token_before.stat.exists
+
+- name: Look at the journey mail sink token after its group is set
+  ansible.builtin.stat:
+    path: '{{ control_plane_journey_sink_token_file }}'
+    get_checksum: false
+  register: control_plane_sink_token_final
+
+# ----- The unit, a static file -----
+- name: Install the sink reader's unit, whose diff is not shown
+  ansible.builtin.copy:
+    src: branchleft-sink-reader.service
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_sink_reader_unit_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  diff: false
+  notify:
+    - Reload systemd manager
+    - Restart the sink reader
+
+# Without this the reload runs at the end of the play, and the tasks below would meet a unit systemd
+# has not read.
+- name: Load the unit before it is handled
+  ansible.builtin.meta: flush_handlers
+
+- name: Look at the installed reader unit
+  ansible.builtin.stat:
+    path: '{{ control_plane_sink_unit_dir }}/{{ control_plane_sink_reader_unit_name }}'
+    get_checksum: false
+  register: control_plane_sink_reader_unit_stat
+
+# ----- What runs -----
+# The reader runs where a journey test user is declared and its token file is there; the unit's own
+# condition says the same. A fresh host in check mode has no unit file yet and is skipped. Enabling
+# the unit links it under the stack's unit (its [Install] section), so a start or a restart of the
+# stack starts the reader too; see the README for how a new image pin reaches it.
+#
+# The start is not a standing `state: started`. On an image without the program the unit's own
+# condition skips it, it stays inactive, and a standing start would be issued and reported as a change
+# on every apply. It is started once, when this run is the one that enabled it; after that the stack's
+# unit, the restart handler (a changed unit file) and its own failure restart look after it.
+- name: Enable the sink reader when its token file is there
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_sink_reader_unit_name }}'
+    enabled: true
+  register: control_plane_sink_reader_enable
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_sink_reader_unit_stat.stat.exists
+    - control_plane_sink_reader_ready | ansible.builtin.bool
+
+- name: Start the sink reader on the run that enabled it
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_sink_reader_unit_name }}'
+    state: started
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_sink_reader_unit_stat.stat.exists
+    - control_plane_sink_reader_ready | ansible.builtin.bool
+    - control_plane_sink_reader_enable is changed
+
+- name: Hold the sink reader stopped and disabled when its token file is not there
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_sink_reader_unit_name }}'
+    enabled: false
+    state: stopped
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_sink_reader_unit_stat.stat.exists
+    - not (control_plane_sink_reader_ready | ansible.builtin.bool)
