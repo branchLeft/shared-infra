@@ -786,6 +786,7 @@ def content_refusals(
         entry = rules.never.roles.get(role)
         if not (
             return_never.is_task_file(relative)
+            or return_never.is_meta_file(relative)
             or (entry is not None and return_never.is_compose_file(relative))
         ):
             continue

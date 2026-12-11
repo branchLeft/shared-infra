@@ -705,6 +705,17 @@ class RoleSetChange(Fixture):
             UNPROVABLE, decide_hosts(self.repo.root, ["delta"], base, newer)["delta"].cls
         )
 
+    def test_a_changed_meta_with_dependencies_is_never_host_less_and_per_host(self) -> None:
+        meta = "ansible/roles/plain/meta/main.yml"
+        base = self.change({meta: "galaxy_info:\n  author: x\n"})
+        plain = self.change({meta: "galaxy_info:\n  author: y\n"})
+        self.assertEqual(PROOF, self.classes(plain, ("alpha",))["alpha"])
+        self.assertEqual(PROOF, decide(self.repo.root, base, plain).cls)
+        deps = self.change({meta: "galaxy_info:\n  author: y\ndependencies:\n  - role: ordinary\n"})
+        self.assertEqual(UNPROVABLE, self.classes(deps, ("alpha",))["alpha"])
+        self.assertEqual(UNPROVABLE, decide(self.repo.root, plain, deps).cls)
+        self.assertEqual(UNPROVABLE, decide(self.repo.root, deps, plain).cls)
+
     def test_a_role_applied_at_both_commits_is_not_a_change(self) -> None:
         newer = self.change(
             {"ansible/playbooks/alpha.yml": playbook("alpha", ("host_baseline", "plain"))}

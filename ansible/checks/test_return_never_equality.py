@@ -272,11 +272,28 @@ class SabotageEquality(unittest.TestCase):
             with self.subTest(role=role, file=relative):
                 self.assert_red(never, f"ansible/roles/{role}/{relative}")
 
+    def test_a_file_put_back_after_review_made_provable_turns_it_red_naming_the_file(
+        self,
+    ) -> None:
+        for role, relative in (
+            ("host_baseline", "files/20auto-upgrades"),
+            ("deploy_tooling", "library/deploy_tooling_chain.py"),
+        ):
+            never = _never()
+            roles = cast("dict[str, dict[str, object]]", never["roles"])
+            entry = roles[role]
+            held = cast("list[dict[str, str]]", entry["never"])
+            entry["never"] = [named for named in held if named["glob"] != relative]
+            listed = cast("list[dict[str, str]]", entry["provable"])
+            entry["provable"] = [*listed, {"glob": relative, "kind": "inert", "why": "a test"}]
+            with self.subTest(role=role, file=relative):
+                self.assert_red(never, f"ansible/roles/{role}/{relative}")
+
     def test_a_relaxed_file_made_refused_again_turns_it_red_naming_the_file(self) -> None:
         for role, relative in (
             ("deploy_tooling", "tasks/_watch.yml"),
-            ("host_baseline", "files/20auto-upgrades"),
-            ("ring_controller_host", "files/ring-controller.timer"),
+            ("storage_gateway", "files/storage-gateway-probe.timer"),
+            ("provisioning_controller_host", "handlers/main.yml"),
         ):
             never = _never()
             roles = cast("dict[str, dict[str, object]]", never["roles"])

@@ -541,6 +541,28 @@ def file_reason(
             return found
     if entry is not None and is_compose_file(relative):
         return compose_reason(older, newer, entry.services)
+    if is_meta_file(relative):
+        return meta_reason(older, newer)
+    return None
+
+
+DEPENDENCIES = re.compile(r"^[ \t]*[\"']?dependencies[\"']?[ \t]*:", re.MULTILINE)
+
+
+def is_meta_file(relative: str) -> bool:
+    """Return whether ``relative`` (inside a role) is the role's ``meta/main.yml``."""
+    return relative == "meta/main.yml"
+
+
+def meta_reason(older: str | None, newer: str | None) -> str | None:
+    """Return why a changed ``meta/main.yml`` is never: it declares ``dependencies:``.
+
+    A dependency runs another role first, so the file can bring in files this list refuses. It
+    counts at either commit, so adding, changing or removing the key is read the same.
+    """
+    for text in (older, newer):
+        if text is not None and DEPENDENCIES.search(text) is not None:
+            return "meta/main.yml declares dependencies: it can run another role first"
     return None
 
 

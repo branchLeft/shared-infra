@@ -29,6 +29,7 @@ from return_never import (
     file_reason,
     glob_pattern,
     load_never,
+    meta_reason,
     task_reason,
     trailer_malformed,
     trailer_never,
@@ -174,42 +175,18 @@ RELAXED: dict[str, tuple[str, ...]] = {
     "tunnel_account": META,
     "export_bundler": ("tasks/_inputs.yml", *META),
     "spool_path_account": ("library/spool_path_listener_check.py", *META),
-    "host_baseline": (
-        "files/20auto-upgrades",
-        "tasks/_journal_retention.yml",
-        "templates/journald-retention.conf.j2",
-        *META,
-    ),
+    "host_baseline": META,
     "host_look": ("tasks/_hostkey.yml", *META),
-    "deploy_tooling": (
-        "library/branchleft_docker_user_watch.py",
-        "library/deploy_tooling_chain.py",
-        "templates/branchleft-docker-user-watch.service.j2",
-        "templates/branchleft-docker-user-watch.timer.j2",
-        "tasks/_watch.yml",
-        "tasks/_path_checks.yml",
-        *META,
-    ),
-    "control_plane": (
-        "library/control_plane_preflight.py",
-        "files/provisioning/README.md",
-        *META,
-    ),
+    "deploy_tooling": ("tasks/_watch.yml", "tasks/_path_checks.yml", *META),
+    "control_plane": ("files/provisioning/README.md", *META),
     "monitoring_stack": (
         "library/monitoring_stack_envfile_digest.py",
         "library/monitoring_stack_envfile_keys.py",
         *META,
     ),
-    "ring_controller_host": ("files/ring-controller.timer", "handlers/main.yml", *META),
-    "provisioning_controller_host": (
-        "files/provisioning-controller.timer",
-        "files/provisioning-controller.path",
-        "files/provisioning-controller-relay.path",
-        "handlers/main.yml",
-        *META,
-    ),
+    "ring_controller_host": ("handlers/main.yml", *META),
+    "provisioning_controller_host": ("handlers/main.yml", *META),
     "storage_gateway": (
-        "files/storage-gateway-probe.service",
         "files/storage-gateway-probe.timer",
         "files/storage_gateway_probe.py",
         *META,
@@ -220,6 +197,20 @@ RELAXED: dict[str, tuple[str, ...]] = {
 # kernel firewall and NAT; the trigger and its units; the edge; the firewall-policy program; the
 # image prune; the mail stack; the control plane's tasks and Compose files.
 STRICT: tuple[tuple[str, str], ...] = (
+    # Put back after review: each gates, watches or can undo something the hosts rest on.
+    ("host_baseline", "files/20auto-upgrades"),
+    ("host_baseline", "tasks/_journal_retention.yml"),
+    ("host_baseline", "templates/journald-retention.conf.j2"),
+    ("deploy_tooling", "library/deploy_tooling_chain.py"),
+    ("deploy_tooling", "library/branchleft_docker_user_watch.py"),
+    ("deploy_tooling", "templates/branchleft-docker-user-watch.service.j2"),
+    ("deploy_tooling", "templates/branchleft-docker-user-watch.timer.j2"),
+    ("control_plane", "library/control_plane_preflight.py"),
+    ("provisioning_controller_host", "files/provisioning-controller.timer"),
+    ("provisioning_controller_host", "files/provisioning-controller.path"),
+    ("provisioning_controller_host", "files/provisioning-controller-relay.path"),
+    ("ring_controller_host", "files/ring-controller.timer"),
+    ("storage_gateway", "files/storage-gateway-probe.service"),
     ("control_plane", "tasks/main.yml"),
     ("control_plane", "vars/main.yml"),
     ("control_plane", "defaults/main.yml"),
@@ -453,6 +444,26 @@ class GuardedRoleThroughTheClassifier(unittest.TestCase):
         listed = risk_class._site_class(f"{ROLE}/files/a.conf", self.rules, ())  # noqa: SLF001
         self.assertEqual(UNPROVABLE, unlisted)
         self.assertEqual(PROOF, listed)
+
+
+class MetaRule(unittest.TestCase):
+    """A changed meta/main.yml is never when ``dependencies:`` is at either commit."""
+
+    def test_dependencies_at_either_commit_is_never(self) -> None:
+        plain = "galaxy_info:\n  author: x\n"
+        with_deps = plain + "dependencies:\n  - role: host_baseline\n"
+        for older, newer in ((plain, with_deps), (with_deps, plain), (with_deps, with_deps)):
+            with self.subTest(older=older, newer=newer):
+                self.assertIn("dependencies", str(meta_reason(older, newer)))
+
+    def test_a_meta_file_without_dependencies_is_not_never(self) -> None:
+        plain = "galaxy_info:\n  author: x\n  description: the dependencies of nothing\n"
+        self.assertIsNone(meta_reason(plain, plain))
+        self.assertIsNone(meta_reason(None, plain))
+
+    def test_only_meta_main_is_read(self) -> None:
+        self.assertIsNone(file_reason(None, "meta/argument_specs.yml", None, "dependencies: x\n"))
+        self.assertIsNotNone(file_reason(None, "meta/main.yml", None, "dependencies: []\n"))
 
 
 class TaskRules(unittest.TestCase):
@@ -707,6 +718,12 @@ class SabotageRules(unittest.TestCase):
             raise AssertionError(message)
 
     @staticmethod
+    def meta_dependencies_is_never() -> None:
+        if meta_reason(None, "dependencies:\n  - role: x\n") is None:
+            message = "meta rule: a meta/main.yml with dependencies is not never"
+            raise AssertionError(message)
+
+    @staticmethod
     def kernel_task_is_never() -> None:
         if task_reason(None, "- ansible.posix.sysctl:\n    name: x\n") is None:
             message = "kernel rule: a sysctl task is not never"
@@ -756,6 +773,7 @@ class SabotageRules(unittest.TestCase):
             self.malformed_trailer_is_found,
             self.guarded_new_file_is_never,
             self.never_glob_beats_provable,
+            self.meta_dependencies_is_never,
             self.kernel_task_is_never,
             self.database_task_is_never,
             self.volumes_edit_is_never,
@@ -784,6 +802,10 @@ class SabotageRules(unittest.TestCase):
 
         with mock.patch.object(return_never, "file_is_never", provable_first):
             self.assert_red(self.never_glob_beats_provable, "never glob rule")
+
+    def test_the_meta_rule_off_turns_its_assertion_red(self) -> None:
+        with mock.patch.object(return_never, "DEPENDENCIES", re.compile(r"(?!)")):
+            self.assert_red(self.meta_dependencies_is_never, "meta rule")
 
     def test_the_kernel_rule_off_turns_its_assertion_red(self) -> None:
         with mock.patch.object(return_never, "scan_task_text", return_value=(set(), set())):

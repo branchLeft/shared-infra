@@ -101,11 +101,6 @@
       "why": "the control-plane stack with its PostgreSQL database",
       "provable": [
         {
-          "glob": "library/control_plane_preflight.py",
-          "kind": "inert",
-          "why": "three read-only actions (its own docstring): refuse a name collision, check free memory and disk, compare Nextcloud's record"
-        },
-        {
           "glob": "files/provisioning/README.md",
           "kind": "inert",
           "why": "a document about the test tenant fixtures"
@@ -119,6 +114,13 @@
           "glob": "meta/main.yml",
           "kind": "inert",
           "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ],
+      "never": [
+        {
+          "glob": "library/control_plane_preflight.py",
+          "kind": "mechanism",
+          "why": "the refusal in front of the control-plane apply; an older one can let a bad apply through"
         }
       ]
     },
@@ -202,26 +204,6 @@
       "why": "the one program the CI deploy account may run as root, its sudoers check and the Docker firewall policy",
       "provable": [
         {
-          "glob": "library/branchleft_docker_user_watch.py",
-          "kind": "inert",
-          "why": "the watch reads the firewall chains and exits non-zero when the policy is reopened; writes nothing and repairs nothing"
-        },
-        {
-          "glob": "library/deploy_tooling_chain.py",
-          "kind": "inert",
-          "why": "reads the chains back and fails unless they carry the policy; the checks the watch uses"
-        },
-        {
-          "glob": "templates/branchleft-docker-user-watch.service.j2",
-          "kind": "inert",
-          "why": "the oneshot unit of the watch; it reads the firewall and needs no other privilege"
-        },
-        {
-          "glob": "templates/branchleft-docker-user-watch.timer.j2",
-          "kind": "inert",
-          "why": "the schedule of the watch; says when, not what"
-        },
-        {
           "glob": "tasks/_watch.yml",
           "kind": "inert",
           "why": "enables the watch's timer; the watch only reads the firewall"
@@ -240,6 +222,28 @@
           "glob": "meta/main.yml",
           "kind": "inert",
           "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ],
+      "never": [
+        {
+          "glob": "library/deploy_tooling_chain.py",
+          "kind": "mechanism",
+          "why": "gates the Docker isolation policy: the checks the watch and the apply use"
+        },
+        {
+          "glob": "library/branchleft_docker_user_watch.py",
+          "kind": "mechanism",
+          "why": "watches the Docker isolation policy; an older watch can pass a reopened policy"
+        },
+        {
+          "glob": "templates/branchleft-docker-user-watch.service.j2",
+          "kind": "mechanism",
+          "why": "the unit that runs the watch of the Docker isolation policy"
+        },
+        {
+          "glob": "templates/branchleft-docker-user-watch.timer.j2",
+          "kind": "mechanism",
+          "why": "the schedule of the watch of the Docker isolation policy; an older one can stop it running"
         }
       ]
     },
@@ -286,21 +290,6 @@
       "why": "the key-only sshd, fail2ban, unattended upgrades, Docker and the image prune the hosts rest on",
       "provable": [
         {
-          "glob": "files/20auto-upgrades",
-          "kind": "inert",
-          "why": "the two apt periodic switches for unattended upgrades; no origin, key or sshd setting"
-        },
-        {
-          "glob": "tasks/_journal_retention.yml",
-          "kind": "inert",
-          "why": "opt-in journal bound, written only on a host that sets a number of days; the older release writes none"
-        },
-        {
-          "glob": "templates/journald-retention.conf.j2",
-          "kind": "inert",
-          "why": "the journald drop-in of that opt-in bound; it holds two numbers"
-        },
-        {
           "glob": "meta/argument_specs.yml",
           "kind": "inert",
           "why": "argument checks that run on the controller before a task; they deliver nothing to the host"
@@ -309,6 +298,23 @@
           "glob": "meta/main.yml",
           "kind": "inert",
           "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ],
+      "never": [
+        {
+          "glob": "files/20auto-upgrades",
+          "kind": "mechanism",
+          "why": "can turn off unattended upgrades on a host; an older version of the file reopens that"
+        },
+        {
+          "glob": "tasks/_journal_retention.yml",
+          "kind": "mechanism",
+          "why": "writes a journald drop-in and restarts journald; an older version can shorten retention and delete logs"
+        },
+        {
+          "glob": "templates/journald-retention.conf.j2",
+          "kind": "mechanism",
+          "why": "the drop-in that bounds journal retention; an older version can shorten it and delete logs"
         }
       ]
     },
@@ -400,24 +406,24 @@
           "glob": "tasks/main.yml",
           "kind": "key",
           "why": "calls the key module and writes the public half; kept never until the key tasks have a file of their own"
-        }
-      ],
-      "provable": [
+        },
         {
           "glob": "files/provisioning-controller.timer",
-          "kind": "inert",
-          "why": "the resume schedule of the controller; says when, not what"
+          "kind": "mechanism",
+          "why": "the controller's resume schedule; an older unit can stall approvals"
         },
         {
           "glob": "files/provisioning-controller.path",
-          "kind": "inert",
-          "why": "starts a pass when the ledger changes; says when, not what"
+          "kind": "mechanism",
+          "why": "starts a pass when the ledger changes; an older .path can stall approvals"
         },
         {
           "glob": "files/provisioning-controller-relay.path",
-          "kind": "inert",
-          "why": "starts the relay when the API's ledger changes; says when, not what"
-        },
+          "kind": "mechanism",
+          "why": "starts the relay when the API's ledger changes; an older .path can stall approvals"
+        }
+      ],
+      "provable": [
         {
           "glob": "handlers/main.yml",
           "kind": "inert",
@@ -454,14 +460,14 @@
           "glob": "tasks/main.yml",
           "kind": "key",
           "why": "calls the key module and writes the public half; kept never until the key tasks have a file of their own"
+        },
+        {
+          "glob": "files/ring-controller.timer",
+          "kind": "mechanism",
+          "why": "the tick schedule of the controller; an older timer can stall the ring"
         }
       ],
       "provable": [
-        {
-          "glob": "files/ring-controller.timer",
-          "kind": "inert",
-          "why": "the tick schedule of the controller; says when, not what; the service unit and the environment file stay refused"
-        },
         {
           "glob": "handlers/main.yml",
           "kind": "inert",
@@ -517,11 +523,6 @@
       "why": "the upload spool, and the storage key, master secret and TLS key held on this host and nowhere else",
       "provable": [
         {
-          "glob": "files/storage-gateway-probe.service",
-          "kind": "inert",
-          "why": "the probe's oneshot unit; it writes one metrics textfile in the exporter's directory"
-        },
-        {
           "glob": "files/storage-gateway-probe.timer",
           "kind": "inert",
           "why": "runs the probe every minute; says when, not what"
@@ -540,6 +541,13 @@
           "glob": "meta/main.yml",
           "kind": "inert",
           "why": "role metadata (galaxy_info); a test holds that no listed role declares dependencies"
+        }
+      ],
+      "never": [
+        {
+          "glob": "files/storage-gateway-probe.service",
+          "kind": "mechanism",
+          "why": "the probe unit loads service.env, which holds the gateway's secrets"
         }
       ]
     },
