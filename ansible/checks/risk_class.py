@@ -17,8 +17,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import return_never
+from return_never import NeverList, NeverListError
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIST_PATH = "ansible/checks/risk_class.json"
+NEVER_PATH = return_never.NEVER_PATH
+LIST_SCHEMA = 6
 EMPTY = "empty"
 PROOF = "proof"
 UNPROVABLE = "unprovable"
@@ -33,22 +38,6 @@ TOOLS_REFERENCE = re.compile(r"(?<=/)tools(?P<tail>/[^\s'\":`,)\]}]*)?(?=[\s'\":
 RELATIVE_PREFIX = re.compile(r"^(?:\.\./|\./)+")
 PATH_TOKEN = re.compile(r"(?<![A-Za-z0-9_.@-])([A-Za-z0-9_.@-]+(?:/[A-Za-z0-9_.@-]+)+)")
 SCANNED_ROOTS = ("ansible/roles", "ansible/playbooks", "ansible/patterns")
-MODULE_KEY = re.compile(
-    r"^\s*-?\s*(?:ansible\.(?:builtin|posix)\.|community\.general\.)?"
-    r"(?P<name>sysctl|mount|modprobe|nftables|iptables|ufw|filesystem|lvol|lvg|parted|swapon)"
-    r"\s*:"
-)
-COMMAND_KEY = re.compile(
-    r"^\s*-?\s*(?:ansible\.builtin\.)?(?:command|shell|cmd|argv)\s*:\s*(?P<rest>.*)$"
-)
-TEMPLATE_NAME = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)")
-COMMANDS = frozenset(
-    (
-        "sysctl", "mount", "umount", "modprobe", "nft", "iptables", "ip6tables", "ufw",
-        "swapon", "swapoff", "parted", "mkfs", "mkswap", "lvcreate", "lvextend", "lvremove",
-        "vgcreate", "pvcreate",
-    )
-)  # fmt: skip
 SYMLINK_MODE = "120000"
 MAX_LINK_HOPS = 16
 PLAYBOOKS_PREFIX = "ansible/playbooks/"
@@ -60,7 +49,6 @@ TOOLING_FILES = frozenset({"pyproject.toml"})
 INCLUDE_KEYS = frozenset({"include_tasks", "import_tasks", "include_vars", "import_playbook"})
 # Files at the top of a role that a host does not receive and that no task reads by name.
 DOCUMENT_FILES = frozenset({"README.md"})
-_BASE_VARS = r"\b(?:role_path|playbook_dir|inventory_dir)\b"
 _OWN_SUBDIRS = "files|templates|vars|defaults|tasks|handlers|meta|library"
 # A path inside one of the role's own subdirectories, written as `role_path`, `~` and a quoted
 # literal with no `..`: it can only name the role's own files.
@@ -70,12 +58,34 @@ OWN_PATH = re.compile(
 # A path whose text names a file or directory below the role's path, or below a parent of it: the
 # role's directory is not taken whole by it.
 _BELOW_ROLE_PATH = r"(?:\.\./)*[\w{]"
-# Text whose path the reach reader, which reads path-like text, cannot follow: a base variable
-# put through a filter or an operator, a `..` or a `roles/` segment followed by a template, and
-# an include or import whose file name is a template. A variable that holds a path is not
-# flagged here: the text that sets it is read for the same forms.
+# Any use of `role_path` that is not the start of a path the reach reader follows: `role_path`,
+# then `}}/` or `~ '/`, then a literal path, which may start below a parent of the role (the
+# reader reads path-like text, and `{{ role_path }}/../../tools/x` is a path to it). A bare
+# `role_path`, or one put through a filter, an operator or an index, is not.
+ROLE_PATH_UNFOLLOWED = re.compile(
+    r"\brole_path\b(?!\s*\}\}/" + _BELOW_ROLE_PATH + r")(?!\s*~\s*['\"]/" + _BELOW_ROLE_PATH + ")"
+)
+# The start of a lookup of a file, a template, a glob or a first-found list, up to its second
+# argument. What the second argument names is what the lookup reads.
+LOOKUP_CALL = re.compile(
+    r"\b(?:lookup|query|q)\s*\(\s*(['\"])(?:ansible\.builtin\.)?"
+    r"(?:file|template|fileglob|first_found)\1\s*,"
+)
+LITERAL_START = re.compile(r"\s*(['\"])[^'\"{}]*\1")
+IDENTIFIER_START = re.compile(r"\s*([A-Za-z_]\w*)\s*(?:~.*)?\Z", re.DOTALL)
+# A line that sets a name to a literal: a plain word or path, or a base variable and a literal path.
+SETS_LITERAL = re.compile(
+    r"^\s*[\"']?(?P<name>[A-Za-z_]\w*)[\"']?\s*:\s*[\"']?"
+    r"(?:\{\{\s*(?:role_path|playbook_dir|inventory_dir)\s*\}\})?(?P<rest>[^\"'{}\n]+)[\"']?,?\s*$",
+    re.MULTILINE,
+)
+# Text whose path the reach reader, which reads path-like text, cannot follow: another base
+# variable put through a filter or an operator, a `..` or a `roles/` segment followed by a
+# template, and an include or import whose file name is a template. A variable that holds a path
+# is not flagged here: the text that sets it is read for the same forms. `role_path` and the
+# lookups are a closed rule of their own (unresolved_paths).
 UNRESOLVED_PATHS = (
-    re.compile(_BASE_VARS + r"\s*[|~\[(+]"),
+    re.compile(r"\b(?:playbook_dir|inventory_dir)\b\s*[|~\[(+]"),
     re.compile(r"\.\./[^\s'\"]*\{\{"),
     re.compile(r"roles/[^\s'\"/]*\{\{"),
     re.compile(
@@ -120,20 +130,27 @@ class Prefix:
 
 @dataclass(frozen=True)
 class Rules:
-    """The reviewed path list, read into typed values."""
+    """The reviewed path list and the never-list, read into typed values."""
 
-    lock_out_roles: frozenset[str]
-    data_roles: frozenset[str]
-    container_roles: frozenset[str]
+    never: NeverList
     proof_role_dirs: frozenset[str]
     installed_tools: frozenset[str]
-    unprovable_prefixes: tuple[Prefix, ...]
     proof_prefixes: tuple[Prefix, ...]
     drop_prefixes: tuple[str, ...]
     drop_suffixes: tuple[str, ...]
     drop_directory_names: frozenset[str]
     drop_name_prefixes: tuple[str, ...]
     keep: frozenset[str]
+
+    @property
+    def never_roles(self) -> frozenset[str]:
+        """The roles whose files are not provable unless the never-list says so."""
+        return self.never.never_roles
+
+    @property
+    def never_prefixes(self) -> tuple[str, ...]:
+        """The path prefixes that are never, in the order the never-list gives them."""
+        return tuple(entry.prefix for entry in self.never.paths)
 
 
 @dataclass(frozen=True)
@@ -178,6 +195,8 @@ class Outside:
     targets: dict[str, tuple[str, str]] = field(default_factory=dict)
     scanned: dict[str, frozenset[str]] = field(default_factory=dict)
     links: tuple[Link, ...] = ()
+    # Changed paths that a rule on their content refuses (kernel, database, stateful service).
+    refusals: dict[str, str] = field(default_factory=dict)
 
     def lookup(self, path: str) -> tuple[str, str] | None:
         """Return the class and the reference that give ``path`` one, or None."""
@@ -208,23 +227,6 @@ def _strings(value: object, name: str) -> tuple[str, ...]:
         message = f"{name} must be a list of strings"
         raise ListError(message)
     return tuple(value)
-
-
-def _role_names(value: object, name: str) -> frozenset[str]:
-    """Return a set of role names, each a valid role directory name.
-
-    Raises:
-        ListError: the list is empty or holds a name that is not a role name.
-    """
-    names = _strings(value, name)
-    if not names:
-        message = f"{name} is empty"
-        raise ListError(message)
-    for role in names:
-        if not ROLE_NAME.fullmatch(role):
-            message = f"{name} holds {role!r}, which is not a role name"
-            raise ListError(message)
-    return frozenset(names)
 
 
 def _tools(value: object, name: str) -> frozenset[str]:
@@ -282,11 +284,11 @@ def _section(document: dict[str, object], name: str) -> dict[str, object]:
     return {str(key): item for key, item in value.items()}
 
 
-def load_rules(text: str) -> Rules:
-    """Read the path list from its JSON text.
+def load_rules(text: str, never_text: str) -> Rules:
+    """Read the path list from its JSON text, and the never-list from its own.
 
     Raises:
-        ListError: the text is empty, not JSON, or malformed in any part.
+        ListError: a text is empty, not JSON, or malformed in any part.
     """
     if not text.strip():
         message = "the list file is empty"
@@ -299,19 +301,21 @@ def load_rules(text: str) -> Rules:
     if not isinstance(document, dict):
         message = "the list is not a JSON object"
         raise ListError(message)
-    if document.get("schema") != 5:
-        message = "the list has no schema 5"
+    if document.get("schema") != LIST_SCHEMA:
+        message = f"the list has no schema {LIST_SCHEMA}"
+        raise ListError(message)
+    if document.get("never_list") != NEVER_PATH:
+        message = f"the list does not point at {NEVER_PATH}"
         raise ListError(message)
     drop = _section(document, "not_host_reaching")
+    try:
+        never = return_never.load_never(never_text)
+    except NeverListError as error:
+        raise ListError(str(error)) from error
     return Rules(
-        lock_out_roles=_role_names(document.get("lock_out_roles"), "lock_out_roles"),
-        data_roles=_role_names(document.get("data_roles"), "data_roles"),
-        container_roles=_role_names(
-            document.get("container_unexercisable_roles"), "container_unexercisable_roles"
-        ),
+        never=never,
         proof_role_dirs=frozenset(_strings(document.get("proof_role_dirs"), "proof_role_dirs")),
         installed_tools=_tools(document.get("installed_tools"), "installed_tools"),
-        unprovable_prefixes=_prefixes(document.get("unprovable_prefixes"), "unprovable_prefixes"),
         proof_prefixes=_prefixes(document.get("proof_prefixes"), "proof_prefixes"),
         drop_prefixes=_strings(drop.get("prefixes"), "not_host_reaching.prefixes"),
         drop_suffixes=_strings(drop.get("suffixes"), "not_host_reaching.suffixes"),
@@ -366,9 +370,9 @@ def _finding(path: str, rules: Rules, older_roles: frozenset[str], outside: Outs
     """Return the class of one host-reaching path, and the rule that gave it."""
     if not _well_formed(path):
         return Finding(path, "malformed path", UNPROVABLE)
-    for prefix in rules.unprovable_prefixes:
-        if path.startswith(prefix.text):
-            return Finding(path, prefix.rule, UNPROVABLE)
+    never_path = return_never.never_prefix(path, rules.never.paths)
+    if never_path is not None:
+        return Finding(path, never_path.why, UNPROVABLE)
     if path in rules.installed_tools:
         return Finding(path, "installed on a host, from ansible/tools", PROOF)
     for prefix in rules.proof_prefixes:
@@ -378,19 +382,18 @@ def _finding(path: str, rules: Rules, older_roles: frozenset[str], outside: Outs
         if path.count("/") < 4:
             return Finding(path, "a file at the top of a role directory", UNPROVABLE)
         role, kind = _role_of(path)
-        if role in rules.lock_out_roles:
-            return Finding(path, f"lock-out role {role}", UNPROVABLE)
-        if role in rules.data_roles:
-            return Finding(path, f"data role {role}", UNPROVABLE)
-        if role in rules.container_roles:
-            return Finding(
-                path, f"role {role} uses a module a container cannot exercise", UNPROVABLE
-            )
+        entry = rules.never.roles.get(role)
+        if entry is not None:
+            why = return_never.file_is_never(entry, "/".join(path.split("/")[3:]))
+            if why is not None:
+                return Finding(path, why, UNPROVABLE)
         if role in outside.scanned:
             used = ", ".join(sorted(outside.scanned[role]))
             return Finding(
                 path, f"role {role} uses {used}, which a container cannot exercise", UNPROVABLE
             )
+        if path in outside.refusals:
+            return Finding(path, outside.refusals[path], UNPROVABLE)
         if role not in older_roles:
             return Finding(path, f"new role {role}", PROOF)
         if kind in rules.proof_role_dirs:
@@ -480,45 +483,19 @@ def container_users(root: Path) -> dict[str, frozenset[str]]:
         for path in sorted((base / "tasks").rglob("*.y*ml")) + sorted(
             (base / "handlers").rglob("*.y*ml")
         ):
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            for number, line in enumerate(lines):
-                if line.lstrip().startswith("#"):
-                    continue
-                module = MODULE_KEY.match(line)
-                if module is not None:
-                    found.setdefault(base.name, set()).add(module["name"])
-                command = COMMAND_KEY.match(line)
-                if command is not None:
-                    word = _command_word(command["rest"], lines[number + 1 :])
-                    if word in COMMANDS:
-                        found.setdefault(base.name, set()).add(word)
+            kernel, _database = return_never.scan_task_text(
+                path.read_text(encoding="utf-8", errors="replace")
+            )
+            if kernel:
+                found.setdefault(base.name, set()).update(kernel)
     return {role: frozenset(names) for role, names in found.items()}
-
-
-def _command_word(rest: str, following: Iterable[str]) -> str:
-    """Return the first word of a command, from its own line or the first line after it."""
-    text = rest.strip().lstrip("[").strip("\"'>|-").strip()
-    if not text:
-        for line in following:
-            if line.strip():
-                text = line.strip().lstrip("-").strip().strip("\"'[]")
-                break
-    templated = TEMPLATE_NAME.match(text)
-    if templated is not None:
-        # A command held in a variable: its name says which program it is.
-        for command in COMMANDS:
-            if command in templated[1]:
-                return command
-        return templated[1]
-    words = text.split()
-    return words[0].strip("\"',[]") if words else ""
 
 
 def unlisted_container_users(root: Path, rules: Rules) -> list[str]:
     """Return one line per role that uses a container-unexercisable module and is not listed."""
     problems: list[str] = []
     for role, names in sorted(container_users(root).items()):
-        if role not in rules.container_roles:
+        if role not in rules.never_roles:
             problems.append(f"{role} uses {', '.join(sorted(names))} and is not on the list")
     return problems
 
@@ -526,12 +503,18 @@ def unlisted_container_users(root: Path, rules: Rules) -> list[str]:
 def _site_class(relative: str, rules: Rules, scanned: Iterable[str]) -> str:
     """Return the class a reference made by ``relative`` gives its path.
 
-    A file under a locked role, a data role, or a role that uses a module a container cannot
-    exercise is unprovable; any other read is proof.
+    A file the never-list refuses, or one under a role that uses a module a container cannot
+    exercise, is unprovable; any other read is proof.
     """
     if relative.startswith(ROLES_PREFIX):
         role = _role_of(relative)[0]
-        if role in rules.lock_out_roles | rules.data_roles | rules.container_roles | set(scanned):
+        if role in set(scanned):
+            return UNPROVABLE
+        entry = rules.never.roles.get(role)
+        if (
+            entry is not None
+            and return_never.file_is_never(entry, "/".join(relative.split("/")[3:])) is not None
+        ):
             return UNPROVABLE
     return PROOF
 
@@ -762,13 +745,78 @@ def _extract_ansible(repo: Path, commit: str, into: Path) -> None:
         tar.extractall(into, filter="data")
 
 
-def _list_text(repo: Path) -> str:
-    """Return the reviewed path list from the checkout that runs the check.
+def _list_text(repo: Path) -> tuple[str, str]:
+    """Return the reviewed path list and the never-list from the checkout that runs the check.
 
     Raises:
-        OSError: the list cannot be read.
+        OSError: a list cannot be read.
     """
-    return (repo / LIST_PATH).read_text(encoding="utf-8")
+    return (
+        (repo / LIST_PATH).read_text(encoding="utf-8"),
+        (repo / NEVER_PATH).read_text(encoding="utf-8"),
+    )
+
+
+def _blob(repo: Path, commit: str, path: str) -> str | None:
+    """Return the text of ``path`` at ``commit``, or None when the commit does not track it."""
+    try:
+        return _git(repo, "show", f"{commit}:{path}").decode("utf-8", "replace")
+    except GitError:
+        return None
+
+
+def content_refusals(
+    repo: Path, older: str, newer: str, paths: Sequence[str], rules: Rules
+) -> dict[str, str]:
+    """Return, per changed file of a role, why a rule on its content refuses it.
+
+    The kernel and database rule reads every changed task file of a role, listed or not; the
+    stateful-service rule reads the Compose files of a role the never-list has an entry for. A
+    file is read at both commits, so a deleted or a new file is judged by the one it has.
+    """
+    found: dict[str, str] = {}
+    for path in paths:
+        if not path.startswith(ROLES_PREFIX) or path.count("/") < 4:
+            continue
+        role = _role_of(path)[0]
+        relative = "/".join(path.split("/")[3:])
+        entry = rules.never.roles.get(role)
+        if not (
+            return_never.is_task_file(relative)
+            or (entry is not None and return_never.is_compose_file(relative))
+        ):
+            continue
+        why = return_never.file_reason(
+            entry, relative, _blob(repo, older, path), _blob(repo, newer, path)
+        )
+        if why is not None:
+            found[path] = why
+    return found
+
+
+def trailer_findings(repo: Path, older: str, newer: str, rules: Rules) -> list[Finding]:
+    """Return a finding when a commit of the range carries the never trailer.
+
+    The trailer can only make the range stricter: a range with none is judged as before.
+    """
+    sha = return_never.range_trailer(repo, older, newer, rules.never.trailer)
+    if sha is None:
+        return []
+    return [
+        Finding(
+            f"{older[:12]}..{newer[:12]}",
+            f"commit {sha[:12]} carries the trailer {rules.never.trailer}",
+            UNPROVABLE,
+        )
+    ]
+
+
+def _with(found: Verdict, extra: Sequence[Finding]) -> Verdict:
+    """Return ``found`` with ``extra`` findings added, and the class the worst of all."""
+    if not extra:
+        return found
+    findings = (*found.findings, *extra)
+    return Verdict(max((f.cls for f in findings), key=SEVERITY.__getitem__), findings)
 
 
 def decide(repo: Path, older_rev: str, newer_rev: str) -> Verdict:
@@ -780,11 +828,12 @@ def decide(repo: Path, older_rev: str, newer_rev: str) -> Verdict:
     older = _commit(repo, older_rev)
     newer = _commit(repo, newer_rev)
     try:
-        rules = load_rules(_list_text(repo))
+        rules = load_rules(*_list_text(repo))
     except (ListError, OSError, UnicodeDecodeError) as error:
         return Verdict(UNPROVABLE, (Finding(LIST_PATH, f"unreadable list: {error}", UNPROVABLE),))
     paths = _changed(repo, older, newer)
     roles = _older_roles(repo, older)
+    refusals = content_refusals(repo, older, newer, paths, rules)
     with tempfile.TemporaryDirectory() as now, tempfile.TemporaryDirectory() as before:
         _extract_ansible(repo, newer, Path(now))
         _extract_ansible(repo, older, Path(before))
@@ -792,7 +841,8 @@ def decide(repo: Path, older_rev: str, newer_rev: str) -> Verdict:
             Path(now), rules, _repo_files(repo, newer), roles, scan_roots=(Path(before),)
         )
     outside.links = tuple(dict.fromkeys(read_links(repo, older) + read_links(repo, newer)))
-    return verdict(paths, rules, roles, outside)
+    outside.refusals = refusals
+    return _with(verdict(paths, rules, roles, outside), trailer_findings(repo, older, newer, rules))
 
 
 class HostUndecidableError(ValueError):
@@ -810,7 +860,8 @@ class HostApplies:
     ``applied_older`` and ``applied_newer`` are the roles the host applies at each commit alone,
     ``unresolved`` names each file of an applied role with a path the reader cannot follow, and
     ``whole_role_reads`` says whether an applied role's tasks could use a role directory whole.
-    The last two default to the unsafe reading.
+    The last two default to the unsafe reading. ``entry_changed`` names each role applied at both
+    commits whose entry in the host playbook (its ``vars:``, ``when:``, tags) differs.
     """
 
     host: str
@@ -821,6 +872,7 @@ class HostApplies:
     applied_newer: frozenset[str] = frozenset()
     unresolved: tuple[str, ...] = ()
     whole_role_reads: bool = True
+    entry_changed: frozenset[str] = frozenset()
 
 
 def _reach_module() -> None:
@@ -898,10 +950,76 @@ def _without_comments(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
-def unresolved_paths(text: str) -> bool:
-    """Return whether ``text`` holds a path the reach reader cannot follow (UNRESOLVED_PATHS)."""
-    cleaned = OWN_PATH.sub("", _without_comments(text))
-    return any(pattern.search(cleaned) for pattern in UNRESOLVED_PATHS)
+def literal_names(texts: Iterable[str]) -> frozenset[str]:
+    """Return the names that some text sets to a literal word or path.
+
+    A lookup of such a name is followed: the literal is read as path-like text by the reach
+    reader, where it is set.
+    """
+    return frozenset(
+        match["name"]
+        for text in texts
+        for match in SETS_LITERAL.finditer(_without_comments(text))
+        if match["rest"].strip()
+    )
+
+
+def _second_arguments(text: str) -> list[str]:
+    """Return the second argument of each lookup of a file, template or glob in ``text``."""
+    found: list[str] = []
+    for call in LOOKUP_CALL.finditer(text):
+        depth = 0
+        quote = ""
+        end = call.end()
+        while end < len(text):
+            char = text[end]
+            if quote:
+                quote = "" if char == quote else quote
+            elif char in "'\"":
+                quote = char
+            elif char in "([{":
+                depth += 1
+            elif char in ")]}" and depth > 0:
+                depth -= 1
+            elif char in ",)" and depth == 0:
+                break
+            end += 1
+        found.append(text[call.end() : end])
+    return found
+
+
+def lookup_unfollowed(text: str, followed: frozenset[str]) -> bool:
+    """Return whether a lookup of a file, template or glob in ``text`` names an unfollowed path.
+
+    The second argument must be a quoted string, or start with one (a path below the role's
+    ``files`` or ``templates``), or start with a name in ``followed``, which some text sets to a
+    literal. Anything else (a filter, a call, a name nothing sets to a literal) is not followed.
+    """
+    for argument in _second_arguments(text):
+        if LITERAL_START.match(argument):
+            continue
+        name = IDENTIFIER_START.match(argument)
+        if name is None or name[1] not in followed:
+            return True
+    return False
+
+
+def unresolved_paths(text: str, followed: frozenset[str] = frozenset()) -> bool:
+    """Return whether ``text`` holds a path the reach reader cannot follow.
+
+    The closed rule: any use of ``role_path`` that is not the start of a literal path
+    (``{{ role_path }}/...`` or ``role_path ~ '/...'``), and a lookup of a file, template or glob
+    whose second argument is not followed (``lookup_unfollowed``). Other base variables and the
+    include forms are read by UNRESOLVED_PATHS. ``followed`` is ``literal_names`` of the
+    text the host applies.
+    """
+    # An own path leaves a quoted word behind, so a lookup of one is a lookup of a literal.
+    cleaned = OWN_PATH.sub("'own'", _without_comments(text))
+    return (
+        ROLE_PATH_UNFOLLOWED.search(cleaned) is not None
+        or lookup_unfollowed(cleaned, followed)
+        or any(pattern.search(cleaned) for pattern in UNRESOLVED_PATHS)
+    )
 
 
 def whole_role_read(text: str) -> bool:
@@ -992,10 +1110,13 @@ def _read_host_applies(repo: Path, host: str, older: str, newer: str) -> HostApp
         for role in sorted(roles)
         for path, sha in reach.role_payload(snap, role)
     ]
-    unresolved = tuple(sorted({path for path, text in payload if unresolved_paths(text)}))
     body = [text for _path, text in payload]
     body += [texts[sha] for sha in include_shas]
     body += [json.dumps(play, sort_keys=True, default=str) for play in plays]
+    followed = literal_names(
+        [*body, *(json.dumps(play, indent=1, sort_keys=True, default=str) for play in plays)]
+    )
+    unresolved = tuple(sorted({path for path, text in payload if unresolved_paths(text, followed)}))
     return HostApplies(
         host,
         frozenset(roles),
@@ -1005,6 +1126,11 @@ def _read_host_applies(repo: Path, host: str, older: str, newer: str) -> HostApp
         applied_newer=applied_at[1],
         unresolved=unresolved,
         whole_role_reads=any(whole_role_read(text) for _path, text in payload),
+        entry_changed=frozenset(
+            role
+            for role in applied_at[0] & applied_at[1]
+            if reach.entries_of(plays[0], role) != reach.entries_of(plays[1], role)
+        ),
     )
 
 
@@ -1043,7 +1169,7 @@ def unapplied_reason(path: str, rules: Rules, applies: HostApplies) -> str | Non
     under a prefix the list keeps global, a malformed path, every other file at the top of a
     role, and every other shape stay as the host-less class gives them.
     """
-    if not _well_formed(path) or path.startswith(tuple(p.text for p in rules.unprovable_prefixes)):
+    if not _well_formed(path) or path.startswith(rules.never_prefixes):
         return None
     parts = path.split("/")
     if not path.startswith(ROLES_PREFIX) or len(parts) < 4:
@@ -1113,11 +1239,13 @@ def host_verdict(
 def role_set_findings(rules: Rules, outside: Outside, applies: HostApplies) -> list[Finding]:
     """Return a finding for each listed role the host applies at one commit and not at the other.
 
-    A lock-out, data or container-unexercisable role (listed, or found by its tasks) switched on
-    or off in the host's playbook, or pulled in or dropped, is not exercised by what the range
-    changes in files: its first or last application is the range's change.
+    A role on the never-list (never or guarded) or found by the container scan, switched on or
+    off in the host's playbook, or pulled in or dropped, is not exercised by what the range
+    changes in files: its first or last application is the range's change. A change to how the
+    playbook calls such a role (its ``vars:``, ``when:``, tags) is the same: nothing in the role's
+    files shows it.
     """
-    listed = rules.lock_out_roles | rules.data_roles | rules.container_roles | set(outside.scanned)
+    listed = rules.never_roles | set(outside.scanned)
     path = f"{PLAYBOOKS_PREFIX}{applies.host}.yml"
     found: list[Finding] = []
     for role in sorted((applies.applied_older ^ applies.applied_newer) & listed):
@@ -1125,6 +1253,10 @@ def role_set_findings(rules: Rules, outside: Outside, applies: HostApplies) -> l
         found.append(
             Finding(path, f"role {role} is {change} what {applies.host} applies", UNPROVABLE)
         )
+    found.extend(
+        Finding(path, f"the playbook entry of role {role} changed for {applies.host}", UNPROVABLE)
+        for role in sorted(applies.entry_changed & listed)
+    )
     return found
 
 
@@ -1152,7 +1284,7 @@ def decide_hosts(
     older = _commit(repo, older_rev)
     newer = _commit(repo, newer_rev)
     try:
-        rules = load_rules(_list_text(repo))
+        rules = load_rules(*_list_text(repo))
     except (ListError, OSError, UnicodeDecodeError) as error:
         stopped = Verdict(
             UNPROVABLE, (Finding(LIST_PATH, f"unreadable list: {error}", UNPROVABLE),)
@@ -1161,6 +1293,8 @@ def decide_hosts(
     paths = _changed(repo, older, newer)
     roles = _older_roles(repo, older)
     links = tuple(dict.fromkeys(read_links(repo, older) + read_links(repo, newer)))
+    refusals = content_refusals(repo, older, newer, paths, rules)
+    trailer = trailer_findings(repo, older, newer, rules)
     found: dict[str, Verdict] = {}
     with tempfile.TemporaryDirectory() as now, tempfile.TemporaryDirectory() as before:
         _extract_ansible(repo, newer, Path(now))
@@ -1171,11 +1305,21 @@ def decide_hosts(
                 applies = host_applies(repo, host, older, newer)
             except HostUndecidableError as error:
                 finding = Finding(f"{PLAYBOOKS_PREFIX}{host}.yml", str(error), UNPROVABLE)
-                found[host] = Verdict(UNPROVABLE, (finding,))
+                found[host] = _with(Verdict(UNPROVABLE, (finding,)), trailer)
                 continue
             try:
-                found[host] = _judge_host(
-                    paths, rules, roles, links, applies, files, (Path(now), Path(before))
+                found[host] = _with(
+                    _judge_host(
+                        paths,
+                        rules,
+                        roles,
+                        links,
+                        applies,
+                        files,
+                        (Path(now), Path(before)),
+                        refusals,
+                    ),
+                    trailer,
                 )
             except Exception as error:  # noqa: BLE001 - whatever stops the judging is no proof
                 finding = Finding(
@@ -1183,7 +1327,7 @@ def decide_hosts(
                     f"cannot judge {host}: {type(error).__name__}: {error}",
                     UNPROVABLE,
                 )
-                found[host] = Verdict(UNPROVABLE, (finding,))
+                found[host] = _with(Verdict(UNPROVABLE, (finding,)), trailer)
     return found
 
 
@@ -1195,6 +1339,7 @@ def _judge_host(
     applies: HostApplies,
     files: frozenset[str],
     trees: tuple[Path, Path],
+    refusals: Mapping[str, str] | None = None,
 ) -> Verdict:
     """Return one host's verdict, from the trees of the newer and the older commit.
 
@@ -1205,6 +1350,7 @@ def _judge_host(
     scoped = None if applies.unresolved else applies.roles
     outside = build_outside(now, rules, files, older_roles, (before,), applied_roles=scoped)
     outside.links = tuple(links) if applies.unresolved else _links_of_applied_roles(links, applies)
+    outside.refusals = dict(refusals or {})
     return host_verdict(paths, rules, older_roles, outside, applies)
 
 

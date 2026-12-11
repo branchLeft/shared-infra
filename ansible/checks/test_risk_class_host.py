@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import subprocess
 import unittest
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -31,9 +32,9 @@ from risk_class import (
     load_rules,
     main,
 )
-from test_risk_class import LIST_TEXT, Repository
+from test_risk_class import LIST_TEXT, NEVER_TEXT, Repository
 
-RULES = load_rules(LIST_TEXT)
+RULES = load_rules(LIST_TEXT, NEVER_TEXT)
 HOSTS = ("alpha", "beta", "gamma", "delta", "epsilon")
 DEPENDENT = "ansible/roles/edge_stack/tasks/main.yml"
 INCLUDED = "ansible/roles/deploy_tooling/tasks/main.yml"
@@ -50,6 +51,7 @@ GLOBAL_PATHS = (
     "ansible/playbooks/includes/require_signers.yml",
     "ansible/roles/pull_trigger/files/pull_trigger.py",
     "ansible/checks/risk_class.py",
+    "ansible/checks/return_never.py",
     ".github/workflows/ci.yml",
 )
 
@@ -220,6 +222,25 @@ UNFOLLOWABLE = {
         '- ansible.builtin.copy:\n    src: "{{ role_path }}/../{{ item }}/templates/a.j2"\n'
         "  loop: [ci_jump]\n"
     ),
+    "a lookup of a variable nothing sets to a literal": (
+        "- ansible.builtin.debug:\n    msg: \"{{ lookup('file', where) }}\"\n"
+    ),
+    "a lookup of a filtered value": (
+        "- ansible.builtin.debug:\n"
+        "    msg: \"{{ lookup('ansible.builtin.file', (where | default('x'))) }}\"\n"
+    ),
+    "a lookup of a template of a variable": (
+        "- ansible.builtin.debug:\n    msg: \"{{ query('template', other) }}\"\n"
+    ),
+    "a role path kept whole in a variable": (
+        '- ansible.builtin.set_fact:\n    base: "{{ role_path }}"\n'
+    ),
+    "a role path put through an index": (
+        '- ansible.builtin.copy:\n    src: "{{ role_path[0] }}/files/a"\n'
+    ),
+    "a role path with a split": (
+        "- ansible.builtin.copy:\n    src: \"{{ role_path.split('/')[0] }}/ci_jump/a.j2\"\n"
+    ),
     "a templated include": (
         '- ansible.builtin.include_tasks: "{{ item }}/tasks/main.yml"\n  loop: [x]\n'
     ),
@@ -236,8 +257,16 @@ FOLLOWED = {
         '- ansible.builtin.copy:\n    src: "{{ role_path }}/files/a"\n'
     ),
     "a variable that holds a path": '- ansible.builtin.copy:\n    src: "{{ some_source }}"\n',
-    "a lookup of a variable": (
+    "a lookup of a variable that is set to a literal path": (
+        "- ansible.builtin.set_fact:\n    where: files/a\n"
         "- ansible.builtin.debug:\n    msg: \"{{ lookup('file', where) }}\"\n"
+    ),
+    "a lookup of a variable set to a base and a literal path": (
+        "- ansible.builtin.set_fact:\n    where: '{{ role_path }}/files/a'\n"
+        "- ansible.builtin.debug:\n    msg: \"{{ lookup('ansible.builtin.template', where) }}\"\n"
+    ),
+    "a lookup of a quoted path below the role": (
+        "- ansible.builtin.debug:\n    msg: \"{{ lookup('file', 'files/' ~ item) }}\"\n"
     ),
     "a relative path that names its role": (
         '- ansible.builtin.copy:\n    src: "{{ role_path }}/../ci_jump/templates/a.j2"\n'
@@ -471,9 +500,9 @@ class FailClosed(Fixture):
         self,
     ) -> None:
         uncovered = [
-            prefix.text
-            for prefix in RULES.unprovable_prefixes
-            if not any(path.startswith(prefix.text) for path in GLOBAL_PATHS)
+            prefix.prefix
+            for prefix in RULES.never.paths
+            if not any(path.startswith(prefix.prefix) for path in GLOBAL_PATHS)
         ]
         self.assertEqual([], uncovered)
 
@@ -607,7 +636,7 @@ class RoleSetChange(Fixture):
             {"ansible/roles/tuner/tasks/main.yml": "- ansible.posix.sysctl:\n    name: x\n"}
         )
         newer = self.change({"ansible/playbooks/delta.yml": playbook("delta", ("plain", "tuner"))})
-        self.assertNotIn("tuner", RULES.lock_out_roles | RULES.data_roles | RULES.container_roles)
+        self.assertNotIn("tuner", RULES.never_roles)
         self.assertEqual(
             UNPROVABLE, decide_hosts(self.repo.root, ["delta"], base, newer)["delta"].cls
         )
@@ -671,6 +700,148 @@ class UnfollowablePaths(Fixture):
         )
         newer = self.change({"ansible/roles/host_baseline/templates/a.j2": "b\n"})
         self.assertEqual(EMPTY, decide_hosts(self.repo.root, ["delta"], base, newer)["delta"].cls)
+
+
+def alpha_playbook(baseline_entry: str, plain_entry: str = "    - role: ../roles/plain") -> str:
+    """Return alpha's playbook with the given lines as the entries of host_baseline and plain."""
+    return (
+        "- name: A host\n  hosts: all\n  vars:\n    enrolled_host: alpha\n  roles:\n"
+        f"{plain_entry}\n{baseline_entry}\n"
+    )
+
+
+BASELINE = "    - role: ../roles/host_baseline"
+ALPHA_PATH = "ansible/playbooks/alpha.yml"
+
+
+def assert_a_changed_entry_of_a_listed_role_blocks(repo: Repository) -> None:
+    """Assert a change to how the playbook calls a listed role is unprovable for that host.
+
+    Raises:
+        AssertionError: the host reads another class for one of the changes.
+    """
+    for what, entry in (
+        ("vars", f"{BASELINE}\n      vars:\n        x: 1"),
+        ("when", f"{BASELINE}\n      when: x is defined"),
+        ("tags", f"{BASELINE}\n      tags: [a]"),
+    ):
+        base = repo.commit({ALPHA_PATH: alpha_playbook(BASELINE)})
+        newer = repo.commit({ALPHA_PATH: alpha_playbook(entry)})
+        found = decide_hosts(repo.root, ["alpha"], base, newer)["alpha"]
+        if found.cls != UNPROVABLE:
+            message = f"a changed {what} on the entry of a listed role: alpha is {found.cls}"
+            raise AssertionError(message)
+
+
+class PlaybookEntry(Fixture):
+    """A change to how a playbook calls a listed role is unprovable for that host."""
+
+    def test_a_changed_entry_of_a_listed_role_is_unprovable_naming_the_role(self) -> None:
+        assert_a_changed_entry_of_a_listed_role_blocks(self.repo)
+        base = head(self.repo)
+        newer = self.change({ALPHA_PATH: alpha_playbook(f"{BASELINE}\n      tags: [b]")})
+        found = decide_host(self.repo.root, "alpha", base, newer)
+        self.assertIn("host_baseline", " ".join(f.rule for f in found.findings))
+
+    def test_the_same_entry_is_not_a_change(self) -> None:
+        base = self.change({ALPHA_PATH: alpha_playbook(f"{BASELINE}\n      tags: [a]")})
+        newer = self.change({ALPHA_PATH: alpha_playbook(f"{BASELINE}\n      tags: [a]")})
+        self.assertEqual(EMPTY, decide_hosts(self.repo.root, ["alpha"], base, newer)["alpha"].cls)
+
+    def test_a_changed_entry_of_a_role_not_listed_is_only_a_playbook_change(self) -> None:
+        base = self.change({ALPHA_PATH: alpha_playbook(BASELINE)})
+        plain = "    - role: ../roles/plain\n      vars:\n        x: 1"
+        newer = self.change({ALPHA_PATH: alpha_playbook(BASELINE, plain)})
+        self.assertEqual(PROOF, decide_hosts(self.repo.root, ["alpha"], base, newer)["alpha"].cls)
+
+    def test_another_host_is_not_blocked_by_alphas_entry(self) -> None:
+        base = head(self.repo)
+        newer = self.change({ALPHA_PATH: alpha_playbook(f"{BASELINE}\n      tags: [c]")})
+        found = decide_hosts(self.repo.root, ["alpha", "delta"], base, newer)
+        self.assertEqual(UNPROVABLE, found["alpha"].cls)
+        self.assertEqual(PROOF, found["delta"].cls)
+
+    def test_ignoring_a_changed_entry_turns_the_entry_assertion_red_naming_the_vars(self) -> None:
+        risk_class._reach_module()
+        import skipped_reach
+
+        with mock.patch.object(skipped_reach, "entries_of", return_value=""):
+            with self.assertRaises(AssertionError) as caught:
+                assert_a_changed_entry_of_a_listed_role_blocks(self.repo)
+        self.assertIn("vars", str(caught.exception))
+
+
+class LookupRule(unittest.TestCase):
+    """The closed rule for `lookup` of a file, a template or a glob (unresolved_paths)."""
+
+    FOLLOWED_TEXT = frozenset({"where"})
+
+    def flagged(self, text: str) -> bool:
+        return risk_class.unresolved_paths(text, self.FOLLOWED_TEXT)
+
+    def test_a_quoted_path_or_one_that_starts_with_one_is_followed(self) -> None:
+        for text in (
+            "{{ lookup('file', 'a.txt') }}",
+            "{{ lookup('ansible.builtin.template', 'a.j2') }}",
+            "{{ lookup('file', 'files/' ~ item, rstrip=false) }}",
+            "{{ lookup('file', role_path ~ '/files/a') }}",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(self.flagged(text))
+
+    def test_a_name_that_some_text_sets_to_a_literal_is_followed_and_others_are_not(self) -> None:
+        self.assertFalse(self.flagged("{{ lookup('file', where) }}"))
+        self.assertFalse(self.flagged("{{ lookup('file', where ~ '/x') }}"))
+        self.assertTrue(self.flagged("{{ lookup('file', other) }}"))
+        self.assertTrue(risk_class.unresolved_paths("{{ lookup('file', where) }}"))
+
+    def test_a_call_a_filter_or_an_index_is_not_followed(self) -> None:
+        for text in (
+            "{{ lookup('file', (where | default('x'))) }}",
+            "{{ lookup('file', where | default('x')) }}",
+            "{{ lookup('file', get_path(where)) }}",
+            "{{ query('template', paths[0]) }}",
+            "{{ lookup('ansible.builtin.fileglob', '{{ x }}/*') }}",
+            "{{ lookup('first_found', files) }}",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(self.flagged(text))
+
+    def test_other_lookups_are_not_read(self) -> None:
+        self.assertFalse(self.flagged("{{ lookup('env', name) }}"))
+        self.assertFalse(self.flagged("{{ lookup('pipe', cmd) }}"))
+
+    def test_a_role_path_is_followed_only_as_the_start_of_a_literal_path(self) -> None:
+        for text in (
+            "src: '{{ role_path }}/files/a'",
+            "src: '{{ role_path }}/../../tools/x.py'",
+            "src: '{{ role_path }}/{{ item.source }}'",
+            "x: \"{{ role_path ~ '/files/a' }}\"",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(self.flagged(text))
+        for text in (
+            "x: '{{ role_path }}'",
+            "x: '{{ role_path | dirname }}/a'",
+            "x: '{{ role_path.rsplit(\"/\", 1)[0] }}/a'",
+            "x: '{{ role_path + item }}'",
+            "x: '{{ role_path ~ item }}'",
+            "x: '{{ role_path[1:] }}/a'",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(self.flagged(text))
+
+    def test_the_real_tree_applied_by_each_real_host_flags_nothing(self) -> None:
+        tip = subprocess.run(  # noqa: S603 - fixed git arguments
+            ["git", "-C", str(risk_class.REPO_ROOT), "rev-parse", "HEAD"],  # noqa: S607
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout.strip()
+        for host in ("app1", "appt1", "db1", "dbt1", "demo1", "edge1", "edget", "ops1"):
+            with self.subTest(host=host):
+                applies = risk_class.host_applies(risk_class.REPO_ROOT, host, tip, tip)
+                self.assertEqual((), applies.unresolved)
 
 
 class TopOfRole(Fixture):
@@ -764,13 +935,13 @@ class Program(Fixture):
         newer = self.change({LOCKED_ALPHA: "- ansible.builtin.debug:\n    msg: y\n"})
         lines = self._run("--host", "alpha", self.base, newer)
         self.assertEqual(UNPROVABLE, lines[0])
-        self.assertIn(f"  unprovable  {LOCKED_ALPHA}  lock-out role host_baseline", lines)
+        self.assertIn(f"  unprovable  {LOCKED_ALPHA}  never-list role host_baseline (key)", lines)
         self.assertEqual(EMPTY, self._run("--host", "delta", self.base, newer)[0])
 
     def test_without_the_option_the_program_answers_as_it_always_did(self) -> None:
         newer = self.change({LOCKED_ALPHA: "- ansible.builtin.debug:\n    msg: y\n"})
         self.assertEqual(
-            [UNPROVABLE, f"  unprovable  {LOCKED_ALPHA}  lock-out role host_baseline"],
+            [UNPROVABLE, f"  unprovable  {LOCKED_ALPHA}  never-list role host_baseline (key)"],
             self._run(self.base, newer),
         )
 
@@ -826,7 +997,7 @@ class SabotagePerHost(unittest.TestCase):
         real = risk_class.unapplied_reason
 
         def without_guard(path: str, rules: Rules, applies: risk_class.HostApplies) -> str | None:
-            return real(path, replace(rules, unprovable_prefixes=()), applies)
+            return real(path, replace(rules, never=replace(rules.never, paths=())), applies)
 
         with mock.patch.object(risk_class, "unapplied_reason", without_guard):
             with self.assertRaises(AssertionError) as caught:
@@ -856,7 +1027,7 @@ class SabotagePerHost(unittest.TestCase):
         with mock.patch.object(risk_class, "whole_role_read", return_value=False):
             with self.assertRaises(AssertionError) as caught:
                 assert_a_whole_directory_read_keeps_a_pyproject_unprovable(self.repo)
-        self.assertIn("its own path", str(caught.exception))
+        self.assertIn("a directory sync", str(caught.exception))
 
     def test_a_reader_that_reads_nothing_on_failure_turns_the_unknown_host_assertion_red(
         self,

@@ -15,10 +15,12 @@ import tempfile
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 from risk_class import (
     EMPTY,
     LIST_PATH,
+    NEVER_PATH,
     PROOF,
     REPO_ROOT,
     SEVERITY,
@@ -40,7 +42,8 @@ from risk_class import (
 )
 
 LIST_TEXT = (REPO_ROOT / LIST_PATH).read_text(encoding="utf-8")
-REAL = load_rules(LIST_TEXT)
+NEVER_TEXT = (REPO_ROOT / NEVER_PATH).read_text(encoding="utf-8")
+REAL = load_rules(LIST_TEXT, NEVER_TEXT)
 ROLES = REPO_ROOT / "ansible" / "roles"
 TEMPLATE = "ansible/roles/{role}/templates/guarded.j2"
 ON_DISK = frozenset(path.name for path in ROLES.iterdir() if path.is_dir())
@@ -50,7 +53,15 @@ def _rules(**changes: object) -> Rules:
     """Return the real rules with the named list entries replaced, for a fixture."""
     document: dict[str, object] = json.loads(LIST_TEXT)
     document.update(changes)
-    return load_rules(json.dumps(document))
+    return load_rules(json.dumps(document), NEVER_TEXT)
+
+
+def never_without(*dropped: str) -> str:
+    """Return the real never-list text with the named roles removed."""
+    document: dict[str, object] = json.loads(NEVER_TEXT)
+    roles = cast("dict[str, object]", document["roles"])
+    document["roles"] = {name: entry for name, entry in roles.items() if name not in dropped}
+    return json.dumps(document)
 
 
 def _cls(paths: list[str], rules: Rules = REAL, roles: frozenset[str] = ON_DISK) -> str:
@@ -77,7 +88,7 @@ def linked_payloads(links: tuple[Link, ...], rules: Rules) -> dict[str, frozense
             target_parts = link.target.split("/")
             if target_parts[:2] == ["ansible", "roles"] and len(target_parts) > 2:
                 roles.add(target_parts[2])
-    listed = rules.lock_out_roles | rules.data_roles | rules.container_roles
+    listed = rules.never_roles
     return {target: frozenset(roles) for target, roles in holders.items() if roles & listed}
 
 
@@ -98,12 +109,11 @@ def assert_linked_payload_is_unprovable(rules: Rules, links: tuple[Link, ...], t
 
 class RealList(unittest.TestCase):
     def test_every_role_the_list_names_exists_under_ansible_roles(self) -> None:
-        named = REAL.lock_out_roles | REAL.data_roles | REAL.container_roles
-        missing = sorted(role for role in named if not (ROLES / role).is_dir())
+        missing = sorted(role for role in REAL.never.roles if not (ROLES / role).is_dir())
         self.assertEqual([], missing)
 
     def test_a_change_in_each_unprovable_role_is_unprovable_naming_the_role(self) -> None:
-        for role in sorted(REAL.lock_out_roles | REAL.data_roles | REAL.container_roles):
+        for role in sorted(REAL.never_roles):
             with self.subTest(role=role):
                 found = verdict([TEMPLATE.format(role=role)], REAL, ON_DISK).findings
                 self.assertEqual(UNPROVABLE, found[0].cls)
@@ -185,30 +195,26 @@ PAYLOAD_PATHS = (
 
 
 class DataAndEdgeRoles(unittest.TestCase):
-    def test_each_store_role_is_on_the_data_list_and_each_route_role_on_the_lock_out_list(
-        self,
-    ) -> None:
+    def test_each_store_role_and_each_route_role_is_a_never_role_of_its_kind(self) -> None:
         for role in DATA_HOLDING_ROLES:
             with self.subTest(role=role):
-                self.assertIn(role, REAL.data_roles)
-                self.assertNotIn(role, REAL.lock_out_roles)
+                self.assertEqual("never", REAL.never.roles[role].cls)
+                self.assertIn(REAL.never.roles[role].kind, ("store", "key"))
         for role in LOCK_OUT_HOLDING_ROLES:
             with self.subTest(role=role):
-                self.assertIn(role, REAL.lock_out_roles)
-                self.assertNotIn(role, REAL.data_roles)
+                self.assertEqual("never", REAL.never.roles[role].cls)
+                self.assertIn(REAL.never.roles[role].kind, ("key", "mechanism", "edge"))
 
     def test_each_listed_role_resolves_to_its_class_for_every_payload_directory(self) -> None:
-        expected = {
-            **{role: "data role" for role in DATA_HOLDING_ROLES},
-            **{role: "lock-out role" for role in LOCK_OUT_HOLDING_ROLES},
-        }
-        for role, kind in expected.items():
+        for role in (*DATA_HOLDING_ROLES, *LOCK_OUT_HOLDING_ROLES):
             for payload in PAYLOAD_PATHS:
                 path = f"ansible/roles/{role}/{payload}"
                 with self.subTest(path=path):
                     found = verdict([path], REAL, ON_DISK).findings
-                    self.assertEqual([f"{kind} {role}"], [f.rule for f in found])
+                    self.assertEqual(1, len(found))
                     self.assertEqual(UNPROVABLE, found[0].cls)
+                    self.assertTrue(found[0].rule.startswith("never"), found[0].rule)
+                    self.assertIn(role, found[0].rule)
 
     def test_a_release_touching_any_listed_role_is_not_automatically_returnable(self) -> None:
         for role in (*DATA_HOLDING_ROLES, *LOCK_OUT_HOLDING_ROLES):
@@ -227,7 +233,7 @@ class DataAndEdgeRoles(unittest.TestCase):
     def test_a_role_read_and_left_off_the_list_stays_proof_for_the_same_paths(self) -> None:
         for role in LEFT_RETURNABLE_ROLES:
             with self.subTest(role=role):
-                self.assertNotIn(role, REAL.lock_out_roles | REAL.data_roles)
+                self.assertNotIn(role, REAL.never_roles)
                 for payload in PAYLOAD_PATHS:
                     self.assertEqual(PROOF, _cls([f"ansible/roles/{role}/{payload}"]))
 
@@ -315,7 +321,7 @@ class ProofClass(unittest.TestCase):
 class UnprovableClass(unittest.TestCase):
     def test_a_lock_out_role_is_unprovable_whatever_the_path(self) -> None:
         found = verdict(["ansible/roles/ci_jump/defaults/main.yml"], REAL, ON_DISK).findings
-        self.assertEqual(["lock-out role ci_jump"], [f.rule for f in found])
+        self.assertEqual(["never-list role ci_jump (key)"], [f.rule for f in found])
 
     def test_a_data_role_is_unprovable_whatever_the_path(self) -> None:
         self.assertEqual(UNPROVABLE, _cls(["ansible/roles/backup_worker/templates/x.j2"]))
@@ -337,6 +343,8 @@ class UnprovableClass(unittest.TestCase):
     def test_the_list_and_its_check_are_unprovable(self) -> None:
         self.assertEqual(UNPROVABLE, _cls(["ansible/checks/risk_class.json"]))
         self.assertEqual(UNPROVABLE, _cls(["ansible/checks/risk_class.py"]))
+        self.assertEqual(UNPROVABLE, _cls(["ansible/checks/return_never.json"]))
+        self.assertEqual(UNPROVABLE, _cls(["ansible/checks/return_never.py"]))
 
     def test_a_path_inside_ansible_of_unknown_kind_is_unprovable(self) -> None:
         self.assertEqual(UNPROVABLE, _cls(["ansible/unknown_dir/x.yml"]))
@@ -521,61 +529,132 @@ class ToolReferences(unittest.TestCase):
 
 
 class FailClosedList(unittest.TestCase):
+    def _never(self, **changes: object) -> str:
+        document: dict[str, object] = json.loads(NEVER_TEXT)
+        document.update(changes)
+        return json.dumps(document)
+
     def test_an_empty_file_is_refused(self) -> None:
         with self.assertRaises(ListError):
-            load_rules("")
+            load_rules("", NEVER_TEXT)
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, "")
 
     def test_a_file_that_is_not_json_is_refused(self) -> None:
         with self.assertRaises(ListError):
-            load_rules("{")
+            load_rules("{", NEVER_TEXT)
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, "{")
 
     def test_a_document_that_is_not_an_object_is_refused(self) -> None:
         with self.assertRaises(ListError):
-            load_rules("[]")
+            load_rules("[]", NEVER_TEXT)
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, "[]")
 
     def test_the_wrong_schema_is_refused(self) -> None:
         with self.assertRaises(ListError):
-            load_rules(json.dumps({**json.loads(LIST_TEXT), "schema": 3}))
+            load_rules(json.dumps({**json.loads(LIST_TEXT), "schema": 5}), NEVER_TEXT)
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, self._never(version=2))
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, self._never(schema="other"))
 
-    def test_a_missing_role_list_is_refused(self) -> None:
+    def test_a_list_that_does_not_point_at_the_never_list_is_refused(self) -> None:
         document = json.loads(LIST_TEXT)
-        del document["data_roles"]
+        del document["never_list"]
         with self.assertRaises(ListError):
-            load_rules(json.dumps(document))
+            load_rules(json.dumps(document), NEVER_TEXT)
 
-    def test_an_empty_role_list_is_refused(self) -> None:
+    def test_a_missing_or_empty_roles_section_is_refused(self) -> None:
+        document = json.loads(NEVER_TEXT)
+        del document["roles"]
         with self.assertRaises(ListError):
-            load_rules(json.dumps({**json.loads(LIST_TEXT), "lock_out_roles": []}))
-
-    def test_an_empty_container_list_is_refused(self) -> None:
+            load_rules(LIST_TEXT, json.dumps(document))
         with self.assertRaises(ListError):
-            load_rules(json.dumps({**json.loads(LIST_TEXT), "container_unexercisable_roles": []}))
+            load_rules(LIST_TEXT, self._never(roles={}))
 
     def test_a_name_that_is_not_a_role_name_is_refused(self) -> None:
+        entry = {"class": "never", "kind": "store", "why": "x"}
         with self.assertRaises(ListError):
-            load_rules(json.dumps({**json.loads(LIST_TEXT), "data_roles": ["../x"]}))
+            load_rules(LIST_TEXT, self._never(roles={"../x": entry}))
+
+    def test_an_entry_with_a_bad_class_kind_or_reason_is_refused(self) -> None:
+        good = {"class": "never", "kind": "store", "why": "x"}
+        for bad in (
+            {**good, "class": "sometimes"},
+            {**good, "kind": "other"},
+            {**good, "why": ""},
+            {key: value for key, value in good.items() if key != "why"},
+        ):
+            with self.subTest(entry=bad), self.assertRaises(ListError):
+                load_rules(LIST_TEXT, self._never(roles={"ci_jump": bad}))
+
+    def test_a_provable_glob_on_a_role_that_is_not_guarded_is_refused(self) -> None:
+        entry = {
+            "class": "never",
+            "kind": "store",
+            "why": "x",
+            "provable": [{"glob": "files/x", "kind": "store", "why": "x"}],
+        }
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, self._never(roles={"ci_jump": entry}))
+
+    def test_a_glob_that_leaves_the_role_is_refused(self) -> None:
+        for glob in ("../x", "/etc/x", "files//x", "files\\x"):
+            entry = {
+                "class": "guarded",
+                "kind": "store",
+                "why": "x",
+                "provable": [{"glob": glob, "kind": "store", "why": "x"}],
+            }
+            with self.subTest(glob=glob), self.assertRaises(ListError):
+                load_rules(LIST_TEXT, self._never(roles={"ci_jump": entry}))
+
+    def test_an_ordinary_entry_with_no_never_file_is_refused(self) -> None:
+        entry = {"class": "ordinary", "kind": "store", "why": "x"}
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, self._never(roles={"ci_jump": entry}))
+
+    def test_a_service_that_is_neither_stateful_nor_stateless_is_refused(self) -> None:
+        entry = {
+            "class": "guarded",
+            "kind": "store",
+            "why": "x",
+            "services": {"db": "maybe"},
+        }
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, self._never(roles={"ci_jump": entry}))
+
+    def test_an_empty_prefix_list_or_a_prefix_without_a_reason_is_refused(self) -> None:
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, self._never(paths=[]))
+        with self.assertRaises(ListError):
+            load_rules(
+                LIST_TEXT,
+                self._never(paths=[{"prefix": "x/", "class": "never", "kind": "key"}]),
+            )
+
+    def test_a_never_list_without_the_trailer_line_is_refused(self) -> None:
+        with self.assertRaises(ListError):
+            load_rules(LIST_TEXT, self._never(trailer=""))
 
     def test_an_installed_tool_outside_the_tools_directory_is_refused(self) -> None:
         with self.assertRaises(ListError):
             load_rules(
-                json.dumps({**json.loads(LIST_TEXT), "installed_tools": ["ansible/roles/x"]})
+                json.dumps({**json.loads(LIST_TEXT), "installed_tools": ["ansible/roles/x"]}),
+                NEVER_TEXT,
             )
 
     def test_an_empty_installed_list_is_refused(self) -> None:
         with self.assertRaises(ListError):
-            load_rules(json.dumps({**json.loads(LIST_TEXT), "installed_tools": []}))
-
-    def test_a_prefix_entry_without_a_rule_is_refused(self) -> None:
-        with self.assertRaises(ListError):
-            load_rules(
-                json.dumps({**json.loads(LIST_TEXT), "unprovable_prefixes": [{"prefix": "x/"}]})
-            )
+            load_rules(json.dumps({**json.loads(LIST_TEXT), "installed_tools": []}), NEVER_TEXT)
 
     def test_a_missing_not_host_reaching_section_is_refused(self) -> None:
         document = json.loads(LIST_TEXT)
         del document["not_host_reaching"]
         with self.assertRaises(ListError):
-            load_rules(json.dumps(document))
+            load_rules(json.dumps(document), NEVER_TEXT)
 
 
 @contextlib.contextmanager
@@ -611,6 +690,7 @@ class Repository:
         self.commit(
             {
                 "ansible/checks/risk_class.json": LIST_TEXT,
+                "ansible/checks/return_never.json": NEVER_TEXT,
                 "ansible/roles/website_app1/templates/a.j2": "a",
             }
         )
@@ -695,7 +775,8 @@ class GitFrontEnd(unittest.TestCase):
         code, lines = _run(self.repo.root, older, newer)
         self.assertEqual(UNPROVABLE, lines[0])
         self.assertIn(
-            "  unprovable  ansible/roles/ci_jump/defaults/main.yml  lock-out role ci_jump", lines
+            "  unprovable  ansible/roles/ci_jump/defaults/main.yml  never-list role ci_jump (key)",
+            lines,
         )
         self.assertEqual(0, code)
 
@@ -711,6 +792,19 @@ class GitFrontEnd(unittest.TestCase):
         _code, lines = _run(self.repo.root, self.base, newer)
         self.assertEqual(UNPROVABLE, lines[0])
         self.assertIn("unreadable list", "\n".join(lines))
+
+    def test_a_never_list_missing_from_the_checkout_is_unprovable(self) -> None:
+        newer = self.repo.commit({"ansible/roles/website_app1/templates/d.j2": "d"})
+        (self.repo.root / NEVER_PATH).unlink()
+        _code, lines = _run(self.repo.root, self.base, newer)
+        self.assertEqual(UNPROVABLE, lines[0])
+        self.assertIn("unreadable list", "\n".join(lines))
+
+    def test_a_malformed_never_list_in_the_checkout_is_unprovable(self) -> None:
+        newer = self.repo.commit({"ansible/roles/website_app1/templates/d.j2": "d"})
+        (self.repo.root / NEVER_PATH).write_text("{}", encoding="utf-8")
+        _code, lines = _run(self.repo.root, self.base, newer)
+        self.assertEqual(UNPROVABLE, lines[0])
 
     def test_a_malformed_list_in_the_checkout_is_unprovable(self) -> None:
         newer = self.repo.commit({"ansible/roles/website_app1/templates/d.j2": "d"})
@@ -869,18 +963,14 @@ class RealTree(unittest.TestCase):
     def test_a_listed_role_dropped_from_the_list_turns_its_linked_payload_red_naming_it(
         self,
     ) -> None:
-        named = REAL.lock_out_roles | REAL.data_roles | REAL.container_roles
+        named = REAL.never_roles
         targets = linked_payloads(self.LINKS, REAL)
         self.assertTrue(targets)
         for target, holders in sorted(targets.items()):
             # A payload that two listed roles link to stays guarded while either is listed, so
             # every listed holder is dropped; a sole holder is dropped alone.
             dropped = holders & named
-            rules = _rules(
-                lock_out_roles=sorted(REAL.lock_out_roles - dropped),
-                data_roles=sorted(REAL.data_roles - dropped),
-                container_unexercisable_roles=sorted(REAL.container_roles - dropped),
-            )
+            rules = load_rules(LIST_TEXT, never_without(*dropped))
             with self.subTest(target=target, dropped=sorted(dropped)):
                 with self.assertRaises(AssertionError) as caught:
                     assert_linked_payload_is_unprovable(rules, self.LINKS, target)

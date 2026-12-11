@@ -13,12 +13,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import cast
 from unittest import mock
 
 import risk_class
 from risk_class import (
     EMPTY,
     LIST_PATH,
+    NEVER_PATH,
     REPO_ROOT,
     UNPROVABLE,
     Link,
@@ -35,8 +37,9 @@ from risk_class import (
 from test_risk_class import Repository
 
 LIST_TEXT = (REPO_ROOT / LIST_PATH).read_text(encoding="utf-8")
-ROLE_LISTS = ("lock_out_roles", "data_roles", "container_unexercisable_roles")
-# Every role the list names, written out: any one dropped from the list is a red naming it.
+NEVER_TEXT = (REPO_ROOT / NEVER_PATH).read_text(encoding="utf-8")
+# Every role the never-list names, written out: any one dropped from it is a red naming it. The
+# three groups are the three lists the never-list replaced.
 LOCK_OUT_ROLES = (
     "ansible_runtime",
     "breakglass_grant_host",
@@ -96,6 +99,8 @@ INSTALLED_TOOLS = (
 KEPT_PATHS = (
     "ansible/checks/risk_class.json",
     "ansible/checks/risk_class.py",
+    "ansible/checks/return_never.json",
+    "ansible/checks/return_never.py",
     ".github/workflows/ansible-delivery.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/publish-edge-caddy.yml",
@@ -106,6 +111,7 @@ UNPROVABLE_PREFIXES = (
     "ansible/playbooks/includes/require_signers.yml",
     "ansible/roles/pull_trigger/files/pull_trigger.py",
     "ansible/checks/risk_class",
+    "ansible/checks/return_never",
     ".github/",
 )
 # Real files that a role delivers through a symlink, with the role that holds the link.
@@ -122,6 +128,31 @@ def _document() -> dict[str, object]:
     return document
 
 
+def _rules(
+    document: dict[str, object] | None = None, never: dict[str, object] | None = None
+) -> Rules:
+    """Return rules from the real list and never-list, or from planted copies of either."""
+    list_text = LIST_TEXT if document is None else json.dumps(document)
+    never_text = NEVER_TEXT if never is None else json.dumps(never)
+    return load_rules(list_text, never_text)
+
+
+def _never_without_role(role: str) -> dict[str, object]:
+    """Return the real never-list as a document without ``role``."""
+    document: dict[str, object] = json.loads(NEVER_TEXT)
+    roles = cast("dict[str, object]", document["roles"])
+    document["roles"] = {name: entry for name, entry in roles.items() if name != role}
+    return document
+
+
+def _never_without_prefix(prefix: str) -> dict[str, object]:
+    """Return the real never-list as a document without the prefix ``prefix``."""
+    document: dict[str, object] = json.loads(NEVER_TEXT)
+    paths = cast("list[dict[str, str]]", document["paths"])
+    document["paths"] = [entry for entry in paths if entry["prefix"] != prefix]
+    return document
+
+
 def _without(document: dict[str, object], key: str, drop: object) -> None:
     """Remove ``drop`` from the list at ``key`` of ``document``."""
     value = document[key]
@@ -135,8 +166,8 @@ def assert_role_is_named(rules: Rules, role: str) -> None:
     Raises:
         AssertionError: the role is on none of the role lists.
     """
-    if role not in rules.lock_out_roles | rules.data_roles | rules.container_roles:
-        message = f"{role}: the list no longer names this role"
+    if role not in rules.never_roles:
+        message = f"{role}: the never-list no longer names this role"
         raise AssertionError(message)
 
 
@@ -193,7 +224,7 @@ def assert_prefix_is_listed(rules: Rules, prefix: str) -> None:
     Raises:
         AssertionError: the prefix is not on the list.
     """
-    if prefix not in {entry.text for entry in rules.unprovable_prefixes}:
+    if prefix not in rules.never_prefixes:
         message = f"{prefix}: the list no longer names this unprovable prefix"
         raise AssertionError(message)
 
@@ -204,7 +235,7 @@ def assert_linked_file_is_not_empty(path: str, role: str, links: tuple[Link, ...
     Raises:
         AssertionError: the change is empty, or the finding does not name the role.
     """
-    found = verdict([path], load_rules(LIST_TEXT), frozenset({role}), Outside(links=links))
+    found = verdict([path], _rules(), frozenset({role}), Outside(links=links))
     if found.cls == EMPTY or role not in found.findings[0].rule:
         message = f"{path}: a change is {found.cls}, though the role {role} delivers it"
         raise AssertionError(message)
@@ -227,35 +258,32 @@ def assert_planted_link_is_unprovable(rules: Rules, repo: Repository, base: str,
 
 class Sabotage(unittest.TestCase):
     def test_the_real_list_names_every_role_written_out_here(self) -> None:
-        rules = load_rules(LIST_TEXT)
-        self.assertEqual(set(LOCK_OUT_ROLES), set(rules.lock_out_roles))
-        self.assertEqual(set(DATA_ROLES), set(rules.data_roles))
-        self.assertEqual(set(CONTAINER_ROLES), set(rules.container_roles))
+        rules = _rules()
+        self.assertEqual({*LOCK_OUT_ROLES, *DATA_ROLES, *CONTAINER_ROLES}, set(rules.never_roles))
+        self.assertEqual(rules.never_roles, set(rules.never.roles))
 
     def test_the_real_list_guards_every_named_role(self) -> None:
         for role in sorted({*LOCK_OUT_ROLES, *DATA_ROLES, *CONTAINER_ROLES}):
             with self.subTest(role=role):
-                assert_role_is_named(load_rules(LIST_TEXT), role)
-                assert_role_is_unprovable(load_rules(LIST_TEXT), role)
+                assert_role_is_named(_rules(), role)
+                assert_role_is_unprovable(_rules(), role)
 
     def test_a_role_dropped_from_the_list_turns_the_assertion_red_naming_it(self) -> None:
         for role in sorted({*LOCK_OUT_ROLES, *DATA_ROLES, *CONTAINER_ROLES}):
-            document = _document()
-            for key in ROLE_LISTS:
-                _without(document, key, role)
+            never = _never_without_role(role)
             with self.subTest(role=role):
                 for assertion in (assert_role_is_named, assert_role_is_unprovable):
                     with self.assertRaises(AssertionError) as caught:
-                        assertion(load_rules(json.dumps(document)), role)
+                        assertion(_rules(never=never), role)
                     self.assertIn(role, str(caught.exception))
 
     def test_the_real_list_keeps_exactly_the_paths_written_out_here(self) -> None:
-        self.assertEqual(set(KEPT_PATHS), set(load_rules(LIST_TEXT).keep))
+        self.assertEqual(set(KEPT_PATHS), set(_rules().keep))
 
     def test_the_real_list_keeps_every_path_written_out_here(self) -> None:
         for path in KEPT_PATHS:
             with self.subTest(path=path):
-                assert_path_is_kept(load_rules(LIST_TEXT), path)
+                assert_path_is_kept(_rules(), path)
 
     def test_a_kept_path_dropped_from_the_list_turns_the_assertion_red_naming_it(self) -> None:
         for path in KEPT_PATHS:
@@ -266,29 +294,26 @@ class Sabotage(unittest.TestCase):
                 _without(section, "keep", path)
             with self.subTest(path=path):
                 with self.assertRaises(AssertionError) as caught:
-                    assert_path_is_kept(load_rules(json.dumps(document)), path)
+                    assert_path_is_kept(_rules(document), path)
                 self.assertIn(path, str(caught.exception))
 
     def test_the_real_list_names_every_unprovable_prefix_written_out_here(self) -> None:
         for prefix in UNPROVABLE_PREFIXES:
             with self.subTest(prefix=prefix):
-                assert_prefix_is_listed(load_rules(LIST_TEXT), prefix)
+                assert_prefix_is_listed(_rules(), prefix)
 
     def test_an_unprovable_prefix_dropped_from_the_list_turns_the_assertion_red_naming_it(
         self,
     ) -> None:
         for prefix in UNPROVABLE_PREFIXES:
-            document = _document()
-            value = document["unprovable_prefixes"]
-            if isinstance(value, list):
-                document["unprovable_prefixes"] = [e for e in value if e["prefix"] != prefix]
+            never = _never_without_prefix(prefix)
             with self.subTest(prefix=prefix):
                 with self.assertRaises(AssertionError) as caught:
-                    assert_prefix_is_listed(load_rules(json.dumps(document)), prefix)
+                    assert_prefix_is_listed(_rules(never=never), prefix)
                 self.assertIn(prefix, str(caught.exception))
 
     def test_the_real_tree_references_only_listed_tools(self) -> None:
-        assert_tools_are_listed(load_rules(LIST_TEXT), REPO_ROOT)
+        assert_tools_are_listed(_rules(), REPO_ROOT)
 
     def test_an_installed_tool_dropped_from_the_list_turns_the_assertion_red_naming_it(
         self,
@@ -298,21 +323,20 @@ class Sabotage(unittest.TestCase):
             _without(document, "installed_tools", tool)
             with self.subTest(tool=tool):
                 with self.assertRaises(AssertionError) as caught:
-                    assert_tools_are_listed(load_rules(json.dumps(document)), REPO_ROOT)
+                    assert_tools_are_listed(_rules(document), REPO_ROOT)
                 self.assertIn(tool, str(caught.exception))
 
     def test_the_real_list_names_every_role_that_uses_a_container_unexercisable_module(
         self,
     ) -> None:
-        assert_container_roles_are_listed(load_rules(LIST_TEXT))
+        assert_container_roles_are_listed(_rules())
 
     def test_a_container_role_dropped_from_the_list_turns_the_assertion_red_naming_it(self) -> None:
         for role in CONTAINER_ROLES:
-            document = _document()
-            _without(document, "container_unexercisable_roles", role)
+            never = _never_without_role(role)
             with self.subTest(role=role):
                 with self.assertRaises(AssertionError) as caught:
-                    assert_container_roles_are_listed(load_rules(json.dumps(document)))
+                    assert_container_roles_are_listed(_rules(never=never))
                 self.assertIn(role, str(caught.exception))
 
     def test_a_planted_whole_directory_reference_turns_the_assertion_red(self) -> None:
@@ -325,7 +349,7 @@ class Sabotage(unittest.TestCase):
                 "src: '{{ role_path }}/../../tools/'\n", encoding="utf-8"
             )
             with self.assertRaises(AssertionError) as caught:
-                assert_tools_are_listed(load_rules(LIST_TEXT), root)
+                assert_tools_are_listed(_rules(), root)
             self.assertIn("directory reference", str(caught.exception))
 
 
@@ -350,17 +374,15 @@ class SabotageSymlinks(unittest.TestCase):
             for kind in ("file", "directory"):
                 with self.subTest(holder=holder, kind=kind):
                     repo, base, link = self._planted(holder, kind)
-                    assert_planted_link_is_unprovable(load_rules(LIST_TEXT), repo, base, link)
+                    assert_planted_link_is_unprovable(_rules(), repo, base, link)
 
     def test_the_planted_link_turns_red_naming_it_when_the_holder_is_not_locked(self) -> None:
         # Red: the holder dropped from every role list, so the link takes the class of an
         # ordinary role and the assertion names the link.
-        document = _document()
-        for key in ROLE_LISTS:
-            _without(document, key, "ci_jump")
+        never = _never_without_role("ci_jump")
         repo, base, link = self._planted("ci_jump", "file")
         with self.assertRaises(AssertionError) as caught:
-            assert_planted_link_is_unprovable(load_rules(json.dumps(document)), repo, base, link)
+            assert_planted_link_is_unprovable(_rules(never=never), repo, base, link)
         self.assertIn(link, str(caught.exception))
 
     def test_the_planted_link_turns_red_naming_it_when_the_attribution_is_switched_off(
@@ -371,7 +393,7 @@ class SabotageSymlinks(unittest.TestCase):
             mock.patch.object(risk_class, "read_links", return_value=()),
             self.assertRaises(AssertionError) as caught,
         ):
-            assert_planted_link_is_unprovable(load_rules(LIST_TEXT), repo, base, link)
+            assert_planted_link_is_unprovable(_rules(), repo, base, link)
         self.assertIn(link, str(caught.exception))
 
     def test_the_real_tree_files_a_role_delivers_through_a_link_are_not_empty(self) -> None:
