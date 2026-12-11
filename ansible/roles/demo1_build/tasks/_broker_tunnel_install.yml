@@ -1,30 +1,9 @@
 ---
-# Installs the broker tunnel account once ops1's key is placed. The sshd configuration
+# Installs the broker tunnel account once ops1's key is there. The sshd configuration
 # is checked as a whole before it is reloaded, and a failed check or read-back puts
 # the previous files back and fails the run. Under --check nothing changes.
 
-# The input's directory is the owner's: root-only, so nobody else can swap the key.
-- name: Look at the broker tunnel's inputs directory
-  ansible.builtin.stat:
-    path: '{{ demo1_build_tunnel_inputs_dir }}'
-    follow: false
-    get_checksum: false
-    get_mime: false
-    get_attributes: false
-  register: demo1_build_tunnel_inputs_dir_stat
-  check_mode: false
-
-- name: Refuse an inputs directory that is not root's own
-  ansible.builtin.assert:
-    that:
-      - demo1_build_tunnel_inputs_dir_stat.stat.isdir | default(false)
-      - not (demo1_build_tunnel_inputs_dir_stat.stat.islnk | default(true))
-      - demo1_build_tunnel_inputs_dir_stat.stat.uid == 0
-      - demo1_build_tunnel_inputs_dir_stat.stat.gid == 0
-      - demo1_build_tunnel_inputs_dir_stat.stat.mode == '0700'
-    quiet: true
-    fail_msg: '{{ demo1_build_tunnel_inputs_dir }} must be a directory, not a link, root:root, mode 0700.'
-
+# _broker_tunnel.yml has already refused an inputs directory that is not root's own.
 - name: Refuse a key input that is not a root-only regular file
   ansible.builtin.assert:
     that:

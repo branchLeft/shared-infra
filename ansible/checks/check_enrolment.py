@@ -180,7 +180,14 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
         "provisioning_controller_host_db_t1_host_key",
     )
 )
+# The broker tunnel's public values: demo1's address and host key for ops1's client, and the
+# public half of ops1's key for demo1. Each is text, empty until it has been read off the host.
+BROKER_TUNNEL_CLIENT_KEYS = frozenset(
+    ("broker_tunnel_client_demo1_address", "broker_tunnel_client_demo1_host_key")
+)
+BROKER_TUNNEL_ACCOUNT_KEYS = frozenset(("demo1_build_tunnel_ops1_public_key",))
 _BASE_OWNER_KEYS = {
+    "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS,
     "edget": frozenset(
         (EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY, EDGE_STACK_ACME_EMAIL_KEY)
@@ -197,6 +204,7 @@ _BASE_OWNER_KEYS = {
     | RING_CONTROLLER_TEXT_KEYS
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
+    | BROKER_TUNNEL_CLIENT_KEYS
     | MAIL_COLLECTOR_KEYS
     | frozenset((HEALTH_COLLECTOR_HOSTS_KEY, JOURNEY_USER_KEY)),
 }
@@ -1096,6 +1104,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             RING_CONTROLLER_TEXT_KEYS
             | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
             | PROVISIONING_CONTROLLER_TEXT_KEYS
+            | BROKER_TUNNEL_CLIENT_KEYS
+            | BROKER_TUNNEL_ACCOUNT_KEYS
         )
         if key in doc and not isinstance(doc[key], str)
     )

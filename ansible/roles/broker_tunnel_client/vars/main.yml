@@ -2,8 +2,9 @@
 # Constants, not inputs: role variables outrank every value a caller passes, so the
 # destination, the local end and the paths cannot be moved by an inventory value.
 broker_tunnel_client_dir: /etc/branchleft/broker-tunnel
-# The private key is the owner's: placed by hand, root:root 0600, and never created,
-# read, hashed or removed by this role. The unit starts only once it is there.
+# The private key is made on the host by this role, once, root:root 0600. No task reads,
+# hashes, copies or removes it, and it never leaves the host. The unit starts only once
+# it is there.
 broker_tunnel_client_key_file: '{{ broker_tunnel_client_dir }}/id_ed25519'
 broker_tunnel_client_config_file: '{{ broker_tunnel_client_dir }}/demo1.conf'
 broker_tunnel_client_known_hosts_file: '{{ broker_tunnel_client_dir }}/known_hosts'

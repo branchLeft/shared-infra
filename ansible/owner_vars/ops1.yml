@@ -102,3 +102,9 @@ provisioning_controller_host_db_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AA
 health_collector_host_hosts:
   - name: app-t1
     address: '10.20.1.201'
+#
+# The broker tunnel (the broker_tunnel_client role): demo1's public IPv4 address and its sshd host
+# key, 'ssh-ed25519 <base64>' with no comment. Both are public. Empty text keeps the tunnel off; set
+# them together. The host key is the delivery look demo1-ssh-host-key.
+broker_tunnel_client_demo1_address: ''
+broker_tunnel_client_demo1_host_key: ''

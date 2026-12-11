@@ -172,7 +172,7 @@ What the role does, in the order of `tasks/main.yml`:
     so a run that stops earlier removes nothing. See "Old releases".
 
 Between steps 6 and 7 it also **makes the broker tunnel account**
-(`_broker_tunnel.yml`), once the owner has placed ops1's key; see "The broker tunnel".
+(`_broker_tunnel.yml`), once ops1's public key is delivered; see "The broker tunnel".
 
 ### The broker tunnel
 
@@ -186,10 +186,17 @@ program's output byte for byte: `molecule/broker_tunnel/files/golden` holds it f
 scenario's test key, and `tests/unit/test_broker_tunnel_templates.py` and the scenario's
 `verify` both compare with it.
 
-- The input is ops1's public key, one `ssh-ed25519 <base64> [comment]` line in
-  `/etc/branchleft/broker-tunnel/ops1_public_key`, `root:root` `0600` or `0400`, in a
-  `root:root` `0700` directory. The owner places it. Absent, nothing is installed and the
-  run says "Broker tunnel NOT installed", a stated skip (ANS-10).
+- The input is ops1's public key, one `ssh-ed25519 <base64> [comment]` line. The
+  `broker_tunnel_client` role makes the keypair on ops1; the delivery's look prints the public
+  half; it is set as `demo1_build_tunnel_ops1_public_key` in `owner_vars/demo1.yml`; and this
+  role writes it to `/etc/branchleft/broker-tunnel/ops1_public_key` (`root:root` `0600`) in a
+  `root:root` `0700` directory, which the role makes when absent. An existing directory that
+  is not root's own is refused before the key goes in. The checks against a swapped key are
+  the review of the line that sets it, and the plan the apply approval releases, whose diff
+  shows the line. With the value empty and no file, nothing is installed and the run says
+  "Broker tunnel NOT installed", a stated skip (ANS-10). Emptying the value removes nothing.
+  In a check run before the file exists, the plan shows the key file and not the account's
+  files, which follow in the apply.
 - The account `brokertunnel`: a system account, shell `/usr/sbin/nologin`, home
   `/nonexistent`, password locked. An existing account with a login shell is refused,
   never changed.
@@ -662,7 +669,7 @@ upstream's text, and root runs them.
   reads back those inputs' values, never reads the DNS token, and never writes the
   live edge.
 
-- With ops1's key placed: the `brokertunnel` account, `/etc/ssh/branchleft-broker-tunnel/`
+- With ops1's key there: the `brokertunnel` account, `/etc/ssh/branchleft-broker-tunnel/`
   (`root:root` `0755`) and its `authorized_keys`, and
   `/etc/ssh/sshd_config.d/50-branchleft-broker-tunnel.conf`; `ssh` is reloaded when either
   file changed (see "The broker tunnel").
