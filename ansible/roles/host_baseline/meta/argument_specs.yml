@@ -5,7 +5,9 @@ argument_specs:
     description: >-
       Writes the key-only sshd drop-in, checks the whole sshd configuration and
       reloads sshd only after that check passes, then reads the resolved
-      settings back. Installs unattended-upgrades, apt-listchanges and
+      settings back. Records the sshd drop-ins it delivers and, on a later
+      release that no longer delivers one, removes it (only a drop-in its own
+      record lists), checking the whole sshd configuration before the reload. Installs unattended-upgrades, apt-listchanges and
       fail2ban, writes their configuration and enables both services. Delivers
       Docker's apt signing key and source and installs Docker CE. Delivers and enables
       a daily timer that prunes Docker images no container uses and that are over a
