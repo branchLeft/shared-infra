@@ -19,6 +19,7 @@ STACK_OF_APPLY = (
     ("Apply (hetzner dns,", "hetzner_dns"),
     ("Apply (hetzner tenants,", "hetzner_tenants"),
     ("Apply (hetzner release-records,", "hetzner_release_records"),
+    ("Apply (hetzner promotion-ledger,", "hetzner_promotion_ledger"),
 )
 
 
@@ -68,6 +69,7 @@ def main(argv=None):
     parser.add_argument("--dns", required=True, choices=("true", "false"))
     parser.add_argument("--tenants", required=True, choices=("true", "false"))
     parser.add_argument("--release-records", required=True, choices=("true", "false"))
+    parser.add_argument("--promotion-ledger", required=True, choices=("true", "false"))
     args = parser.parse_args(argv)
     try:
         jobs = json.load(sys.stdin)["jobs"]
@@ -82,6 +84,7 @@ def main(argv=None):
         "hetzner_dns": args.dns == "true",
         "hetzner_tenants": args.tenants == "true",
         "hetzner_release_records": args.release_records == "true",
+        "hetzner_promotion_ledger": args.promotion_ledger == "true",
     }
     verdict, reason = decide(jobs, planned)
     print("%s: %s" % (verdict, reason))

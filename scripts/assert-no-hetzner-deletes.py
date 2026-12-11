@@ -177,6 +177,11 @@ _URN_RR_VERSIONING = (
     f"{_RR_STACK}aws:s3/bucketVersioning:BucketVersioning::branchleft-release-records-versioning"
 )
 _URN_RR_POLICY = f"{_RR_STACK}aws:s3/bucketPolicy:BucketPolicy::branchleft-release-records-policy"
+_PL_STACK = "urn:pulumi:production::branchleft-hetzner-promotion-ledger::"
+_URN_PL_BUCKET = f"{_PL_STACK}aws:s3/bucket:Bucket::branchleft-promotion-ledger"
+_URN_PL_VERSIONING = (
+    f"{_PL_STACK}aws:s3/bucketVersioning:BucketVersioning::branchleft-promotion-ledger-versioning"
+)
 _DNS_STACK = "urn:pulumi:production::branchleft-hetzner-dns::"
 _URN_ZONE = f"{_DNS_STACK}hcloud:index/zone:Zone::branchleft-co-uk"
 _URN_RRSET = f"{_DNS_STACK}hcloud:index/zoneRrset:ZoneRrset::branchleft-co-uk-www-a"
@@ -360,6 +365,21 @@ def self_test() -> int:
             "a policy update is an ordinary apply, read by the owner in the plan",
             _plan(("update", _URN_RR_POLICY), ("create", _URN_RR_BUCKET)),
             [],
+        ),
+        (
+            "outright delete of the promotion-ledger bucket",
+            _plan(("delete", _URN_PL_BUCKET)),
+            [("branchleft-promotion-ledger", "delete")],
+        ),
+        (
+            "replacement of the promotion-ledger bucket",
+            _plan(("replace", _URN_PL_BUCKET)),
+            [("branchleft-promotion-ledger", "replace")],
+        ),
+        (
+            "destroying the promotion-ledger bucket's versioning would suspend it",
+            _plan(("delete", _URN_PL_VERSIONING)),
+            [("branchleft-promotion-ledger-versioning", "delete")],
         ),
         ("empty plan", _plan(), []),
     ]
