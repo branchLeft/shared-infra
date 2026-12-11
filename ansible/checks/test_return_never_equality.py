@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 from typing import cast
 
+import return_never_record as recorder
 from risk_class import (
     NO_OUTSIDE,
     REPO_ROOT,
@@ -31,11 +32,49 @@ from risk_class import (
 from test_risk_class import LIST_TEXT, NEVER_TEXT
 
 SAMPLE_PATH = Path(__file__).resolve().parent / "return_never_sample.json"
-SAMPLE: dict[str, object] = json.loads(SAMPLE_PATH.read_text(encoding="utf-8"))
-ROLES = frozenset(str(role) for role in SAMPLE["roles"])  # type: ignore[attr-defined]
-APPLIED: dict[str, list[str]] = SAMPLE["applied"]  # type: ignore[assignment]
-PROBES: list[dict[str, str]] = SAMPLE["probes"]  # type: ignore[assignment]
-PAIRS: list[dict[str, object]] = SAMPLE["pairs"]  # type: ignore[assignment]
+CLASSES = {letter: name for name, letter in recorder.LETTERS.items()}
+
+
+def decode(text: str) -> dict[str, object]:
+    """Return the recorded sample as classes by name: probes, applied roles and pairs."""
+    document = recorder.parse(text)
+    kinds = cast("list[str]", document["kinds"])
+    hosts = cast("list[str]", document["hosts"])
+    commits = cast("list[str]", document["commits"])
+    probes: list[dict[str, str]] = []
+    for role, letters in sorted(cast("dict[str, str]", document["probes"]).items()):
+        for kind, letter in zip(kinds, letters, strict=True):
+            probes.append({"path": f"ansible/roles/{role}/{kind}", "cls": CLASSES[letter]})
+    for path, letters in sorted(cast("dict[str, str]", document["path_probes"]).items()):
+        probes.append({"path": path, "cls": CLASSES[letters]})
+    pairs: list[dict[str, object]] = []
+    rows = cast("list[list[object]]", document["pairs"])
+    for index, (hostless, per_host, paths) in enumerate(rows):
+        pairs.append(
+            {
+                "older": commits[index],
+                "newer": commits[index + 1],
+                "paths": paths,
+                "hostless": CLASSES[str(hostless)],
+                "hosts": {
+                    host: CLASSES[letter] for host, letter in zip(hosts, str(per_host), strict=True)
+                },
+            }
+        )
+    return {
+        "base": document["base"],
+        "roles": sorted(cast("dict[str, str]", document["probes"])),
+        "applied": document["applied"],
+        "probes": probes,
+        "pairs": pairs,
+    }
+
+
+SAMPLE = decode(SAMPLE_PATH.read_text(encoding="utf-8"))
+ROLES = frozenset(cast("list[str]", SAMPLE["roles"]))
+APPLIED = cast("dict[str, list[str]]", SAMPLE["applied"])
+PROBES = cast("list[dict[str, str]]", SAMPLE["probes"])
+PAIRS = cast("list[dict[str, object]]", SAMPLE["pairs"])
 
 
 def _applies(host: str) -> HostApplies:
