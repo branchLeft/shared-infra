@@ -25,14 +25,8 @@ name: host-roundtrip
 # the one it uses, for one short job and one leg of about 10 to 20 minutes per scenario a night.
 #
 # Without inputs each leg chooses its own pair (ansible/tools/host_roundtrip_pick.py): the newest
-# adjacent pair of the branch the run is on (main, for the nightly run) whose newer commit changes
-# a role that host applies, that the round trip can run (the reach reader does not refuse it before
-# a container starts; the host's scenario can apply it) and that no earlier night proved, so
-# successive nights cover different releases. An earlier night's proved pair is read from the
-# notices its legs printed (title "Round trip pair tested"), through the run's own read-only token:
-# the public run records, no new permission. A host with no such pair says so, starts no container
-# and proves nothing. Inputs name any two commits of this repository and are run as named. The
-# last job prints, for each host, which pair ran and why it was chosen.
+# one that changes a role the host applies and no earlier night proved. Inputs name the pair and
+# are run as named. How it is chosen and read back: ansible/tools/README.md, "Which pair a night runs".
 
 on:
   schedule:
