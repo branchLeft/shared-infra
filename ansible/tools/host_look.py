@@ -443,11 +443,11 @@ CONFIG_IMAGE_FORMAT: Final = "{{.Config.Image}}"
 # destination paths are compared, and the template prints only the fixed words `checked` and
 # `owner-secret`. It reads no source, name, environment or label, so no value or host path can be
 # printed.
-OWNER_SECRET_DEST: Final = "/run/secrets/console-database-url"
+OWNER_FILE_MOUNT: Final = "/run/secrets/console-database-url"
 OWNER_SECRET_FORMAT: Final = (
-    "checked{{range .Mounts}}{{if eq .Destination \""
-    + OWNER_SECRET_DEST
-    + "\"}} owner-secret{{end}}{{end}}"
+    'checked{{range .Mounts}}{{if eq .Destination "'
+    + OWNER_FILE_MOUNT
+    + '"}} owner-secret{{end}}{{end}}'
 )
 CONFIG_IMAGE_FORMATS: Final[frozenset[str]] = frozenset({CONFIG_IMAGE_FORMAT, OWNER_SECRET_FORMAT})
 PS_FORMAT: Final = "{{.Names}}\t{{.Image}}\t{{.Status}}"

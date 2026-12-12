@@ -4875,7 +4875,7 @@ class Town2FactTests(unittest.TestCase):
         fmt = look.OWNER_SECRET_FORMAT
         self.assertIn(".Mounts", fmt)
         self.assertIn(".Destination", fmt)
-        self.assertIn(look.OWNER_SECRET_DEST, fmt)
+        self.assertIn(look.OWNER_FILE_MOUNT, fmt)
         for forbidden in (".Source", ".Name", ".Env", ".Labels", ".HostConfig", ".Config"):
             self.assertNotIn(forbidden, fmt)
         look.assert_read_only(look.NamedContainers(fmt))
