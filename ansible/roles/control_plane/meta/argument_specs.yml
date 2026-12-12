@@ -89,11 +89,13 @@ argument_specs:
         default: false
         description: >-
           Whether the apply runs the identity reconciler once the stack is up, in place of the owner's
-          hand run. On, the role refuses before it runs anything unless the four hostnames in
+          hand run. On, the role records a problem unless the four hostnames in
           control_plane_db_identity_hostnames (the play's own variable, the one the control_plane_db role
           takes; also its tenant list and journey test user) are set, runs the reconciler in the
           applications image against the sign-in service on this host with the service account's own 0600
-          token file mounted read-only (the role never reads, copies or prints it), prints one status
-          line per object, stops on drift or any failure without touching the identifiers, and installs
-          /etc/branchleft/control-plane/identity-outputs.json (root, group 1000, 0640). A plan runs nothing
-          and says so. Not a secret.
+          token file mounted read-only (the role never reads, copies or prints it), prints the status,
+          kind and name of each object, on drift or any failure leaves the identifiers as they were and
+          records the problem in control_plane_identity_problem for the end of the run (the other roles
+          still run), refuses identifiers that would drop a tenant the installed ones name, installs
+          /etc/branchleft/control-plane/identity-outputs.json (root, group 1000, 0640) and restarts the
+          portal and the console only when that file changed. A plan runs nothing and says so. Not a secret.

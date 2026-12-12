@@ -8,11 +8,14 @@ journey test user it has not made, a password file. It records every call as one
 state of what it mounted at the moment of the call, and never the token. It starts no container and
 opens no network connection.
 
+It also answers the one other call the role makes, restart, by recording the names it was given.
+
 The mode file picks a behaviour: ok (created on the first run, unchanged after), drift (reports
 drift on the portal application and exits 1, having written changed identifiers as the real
-one does),
-fail (exits 1 with an error text that quotes the token) or leak (ends clean but prints a line that
-quotes the token). The last two are what the role must keep out of its log.
+one does), fail (exits 1 with an error text that quotes the token), leak (ends clean but prints a
+line that quotes the token), newids (ends clean, reports an update with a detail in brackets and
+writes identifiers with another client identifier) or notenants (ends clean and writes identifiers
+that name no tenant). The leak and the detail are what the role must keep out of its log.
 """
 
 import json
@@ -38,8 +41,18 @@ VALUE_FLAGS = frozenset(
     }
 )
 # What the reconciler writes as identifiers (never a secret) on a clean run, and on a drifted one.
-OUTPUTS = {"console": {"clientId": "id-console"}, "portal": {"clientId": "id-portal"}}
-DRIFTED_OUTPUTS = {"console": {"clientId": "id-console"}, "portal": {"clientId": "id-DRIFTED"}}
+TENANTS = {"demo-tenant": "org-demo"}
+OUTPUTS = {
+    "console": {"clientId": "id-console"},
+    "portal": {"clientId": "id-portal"},
+    "tenantOrgIds": TENANTS,
+}
+DRIFTED_OUTPUTS = {**OUTPUTS, "portal": {"clientId": "id-DRIFTED"}}
+NEW_OUTPUTS = {**OUTPUTS, "portal": {"clientId": "id-portal-new"}}
+NO_TENANT_OUTPUTS = {**NEW_OUTPUTS, "tenantOrgIds": {}}
+# What the reconciler prints in brackets after a line: a role list or a redirect address. The role
+# must print none of it.
+DETAIL = "(roles: DETAIL-ROLE-LIST)"
 
 
 def mode() -> str:
@@ -161,9 +174,14 @@ def run(args: list[str]) -> int:
     printed: list[str] = []
     for kind, name in objects(config):
         status = "unchanged" if f"{kind} {name}" in done else "created"
+        suffix = ""
         if current == "drift" and name == "portal" and kind == "application":
             status = "drift"
-        printed.append(f"{status.ljust(9)} {kind} {name}")
+            suffix = f" {DETAIL}"
+        if current in ("newids", "notenants") and name == "portal" and kind == "application":
+            status = "updated"
+            suffix = f" {DETAIL}"
+        printed.append(f"{status.ljust(9)} {kind} {name}{suffix}")
     user = config.get("journeyTestUser")
     if isinstance(user, dict) and f"user {user['username']}" not in done:
         password_path = host_path(mounts, env.get("ZITADEL_JOURNEY_PASSWORD_FILE", ""))
@@ -179,7 +197,11 @@ def run(args: list[str]) -> int:
     if current == "leak":
         print(f"debug: token={token}")
     drifted = current == "drift"
-    outputs = DRIFTED_OUTPUTS if drifted else OUTPUTS
+    outputs = {
+        "drift": DRIFTED_OUTPUTS,
+        "newids": NEW_OUTPUTS,
+        "notenants": NO_TENANT_OUTPUTS,
+    }.get(current, OUTPUTS)
     (work / "outputs.json").write_text(json.dumps(outputs, indent=2) + "\n", encoding="utf-8")
     if not drifted:
         SEEN.write_text(json.dumps([f"{k} {n}" for k, n in objects(config)]), encoding="utf-8")
@@ -190,6 +212,9 @@ def main(argv: list[str]) -> int:
     """Run the stand-in."""
     if argv[:1] == ["run"]:
         return run(argv[1:])
+    if argv[:1] == ["restart"]:
+        log({"argv": ["docker", *argv], "restart": argv[1:]})
+        return 0
     STATE.mkdir(parents=True, exist_ok=True)
     log({"argv": ["docker", *argv], "other": True})
     print("unexpected docker call", file=sys.stderr)
