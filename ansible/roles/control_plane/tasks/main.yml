@@ -393,6 +393,12 @@
 # set environment variables named like passwords from other variables, and the plan's secret
 # scan would withhold the whole plan of the host over them. They hold no secret value. The
 # other files go by the next task, which shows its diff.
+#
+# Each file it replaces is kept beside it (Ansible's backup, made only when the new file differs),
+# so that the block below, which holds the deploy wrapper, can put the stack back as it was if the
+# start fails: the wrapper restores only the image pin, and the previous image does not start on a
+# compose file it was not written for (8 Dec 2026). The block removes the copies when
+# the deploy went through, so a second apply of one commit makes none.
 - name: Deliver the stack's compose files
   ansible.builtin.copy:
     src: 'stack/{{ item }}'
@@ -400,7 +406,9 @@
     owner: root
     group: root
     mode: '0644'
+    backup: true
   loop: '{{ control_plane_stack_files | intersect(control_plane_stack_files_hidden) }}'
+  register: control_plane_compose_delivery
   diff: false
 
 - name: Deliver the stack's other files
@@ -423,6 +431,8 @@
     owner: root
     group: root
     mode: '0644'
+    backup: true
+  register: control_plane_env_delivery
 
 # The owner credential and the estate tenant key are service-to-service secrets that no person types or holds. The apply makes
 # each one on the host, once, when its file is absent (openssl rand -hex 32, as nextcloud_stack does
@@ -867,7 +877,33 @@
         path: '{{ control_plane_hba_delivery.backup_file }}'
         state: absent
       when: (control_plane_hba_delivery.backup_file | default('', true) | length) > 0
+
+    # The copies of the compose files and the interpolation file that this run replaced. The
+    # deploy went through, so they are not needed.
+    - name: Remove the kept stack files, now that the delivered ones are in force
+      ansible.builtin.file:
+        path: '{{ item.backup_file }}'
+        state: absent
+      loop: '{{ control_plane_kept_stack_copies }}'
+      loop_control:
+        label: '{{ item.dest }}'
   rescue:
+    # First: the stack's unit reads these files, and every later step of the rescue that needs
+    # the database needs the stack running on them. The loop is empty on a first deploy and on a
+    # run that replaced none, and a file that was not replaced has no copy to put back.
+    - name: Put the kept stack files back on disk, where the stack reads them
+      ansible.builtin.copy:
+        src: '{{ item.backup_file }}'
+        dest: '{{ item.dest }}'
+        owner: root
+        group: root
+        mode: '0644'
+        remote_src: true
+      loop: '{{ control_plane_kept_stack_copies }}'
+      loop_control:
+        label: '{{ item.dest }}'
+      diff: false
+
     # Reached by a failed copy as well as by a failed step after it. The register holds a
     # backup only when the copy changed the rules and there were rules to keep.
     - name: Put the kept access rules back on disk, where the database reads them
@@ -879,6 +915,34 @@
         mode: '0644'
         remote_src: true
       when: (control_plane_hba_delivery | default({})).backup_file | default('', true) | length > 0
+
+    # The wrapper has already put the previous pin back, and two starts of the unit count against
+    # its limit (five in an hour), so the failed state and the count are cleared before the start.
+    # Neither task may stop the rescue: the refusal below says whether the start worked.
+    - name: Clear the stack unit's failed state and its start limit
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - reset-failed
+          - '{{ control_plane_stack_unit }}'
+      changed_when: false
+      failed_when: false
+      when:
+        - control_plane_start_units | ansible.builtin.bool
+        - control_plane_kept_stack_copies | length > 0
+
+    - name: Start the stack again on the kept stack files
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - restart
+          - '{{ control_plane_stack_unit }}'
+      register: control_plane_stack_restart
+      changed_when: false
+      failed_when: false
+      when:
+        - control_plane_start_units | ansible.builtin.bool
+        - control_plane_kept_stack_copies | length > 0
 
     - name: Reload the database on the kept access rules
       ansible.builtin.command:
@@ -895,6 +959,14 @@
         - (control_plane_hba_delivery | default({})).backup_file | default('', true) | length > 0
         - control_plane_start_units | ansible.builtin.bool
 
+    - name: Remove the kept stack files, now that they are back
+      ansible.builtin.file:
+        path: '{{ item.backup_file }}'
+        state: absent
+      loop: '{{ control_plane_kept_stack_copies }}'
+      loop_control:
+        label: '{{ item.dest }}'
+
     - name: Remove the kept access rules, now that they are back
       ansible.builtin.file:
         path: '{{ control_plane_hba_delivery.backup_file }}'
@@ -904,10 +976,15 @@
     - name: Refuse the delivery after the kept access rules were put back
       ansible.builtin.fail:
         msg: >-
-          control_plane[hba-undone]: a step after the access rules were delivered failed. Where
-          this run had replaced rules, the rules it replaced were put back on disk and reloaded.
-          Read the failed task above. On a first deploy there were none to put back, and the
-          delivered file stays on disk.
+          control_plane[delivery-undone]: a step after the stack files and the access rules were
+          delivered failed. Where this run had replaced the compose files, the interpolation file or
+          the rules, the ones it replaced were put back on disk and the database was reloaded on the
+          rules. The stack's unit start on the kept stack files
+          {{ 'was not asked for' if 'rc' not in (control_plane_stack_restart | default({}))
+             else ('was accepted' if control_plane_stack_restart.rc == 0
+                   else 'was refused (control_plane_stack_restart rc ' ~ control_plane_stack_restart.rc ~ '), look at the host') }}.
+          Read the failed task above. On a first deploy there were none to put back, and the delivered
+          files stay on disk.
 
 # After the wrapper, never before: until the stack has been brought up on the new mount, a
 # restart of the old container (a rollback, an interrupted run) still needs this file.

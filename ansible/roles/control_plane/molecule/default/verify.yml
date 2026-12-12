@@ -1048,6 +1048,8 @@
     - name: Run the undo case with a stand-in for the docker command
       vars:
         verify_old_rules: "# rules that were in force before this run\nlocal all all peer\n"
+        verify_old_compose: "# compose file in force before this run\nservices: {}\n"
+        verify_old_env: "# interpolation file in force before this run\n"
         verify_rules_path: '{{ verify_project_dir }}/postgres/pg_hba.conf'
         verify_sentinel_compose: "# compose file in force before this run\nservices: {}\n"
       block:
@@ -1235,6 +1237,23 @@
             - /etc/branchleft/control-plane/portal-database-url
             - /etc/branchleft/control-plane/console-database-url
 
+        # The compose file and the interpolation file too: other content on disk, as the files in
+        # force before a run that replaces them. The failed run must put them back.
+        - name: Put other stack files on disk, as the files in force before a run that replaces them
+          ansible.builtin.copy:
+            content: '{{ item.content }}'
+            dest: '{{ verify_project_dir }}/{{ item.name }}'
+            owner: root
+            group: root
+            mode: '0644'
+          loop:
+            - name: compose.yml
+              content: '{{ verify_old_compose }}'
+            - name: .env
+              content: '{{ verify_old_env }}'
+          loop_control:
+            label: '{{ item.name }}'
+
         - name: Run the role with the units switched on, where a step after the delivery fails
           block:
             - name: Apply the role
@@ -1270,10 +1289,41 @@
             src: /var/lib/docker-stub/calls
           register: control_plane_verify_undo_calls
 
+        - name: Read the stack files on disk after the failed run
+          ansible.builtin.slurp:
+            src: '{{ verify_project_dir }}/{{ item }}'
+          loop:
+            - compose.yml
+            - .env
+          register: control_plane_verify_stack_after
+          no_log: true
+
+        - name: Look for a kept copy of the stack files after the failed run
+          ansible.builtin.find:
+            paths: '{{ verify_project_dir }}'
+            patterns:
+              - 'compose.yml.*'
+              - '.env.*'
+            hidden: true
+          register: control_plane_verify_stack_kept_after
+
+        - name: Assert the stack files that were on disk are back and no copy of them is left
+          ansible.builtin.assert:
+            that:
+              - (control_plane_verify_stack_after.results[0].content | ansible.builtin.b64decode) == verify_old_compose
+              - (control_plane_verify_stack_after.results[1].content | ansible.builtin.b64decode) == verify_old_env
+              - control_plane_verify_stack_kept_after.matched == 0
+              - "'control_plane_stack_restart rc' in control_plane_verify_message"
+            quiet: true
+            fail_msg: >-
+              A failed step after the delivery left the delivered compose file or interpolation file on
+              disk, left a kept copy, or did not try to start the stack again:
+              {{ control_plane_verify_message | truncate(400) }}
+
         - name: Assert the rules that were on disk are back, no copy is left and the reload was asked for
           ansible.builtin.assert:
             that:
-              - "control_plane_verify_message.startswith('control_plane[hba-undone]: ')"
+              - "control_plane_verify_message.startswith('control_plane[delivery-undone]: ')"
               - (control_plane_verify_rules_after.content | ansible.builtin.b64decode) == verify_old_rules
               - control_plane_verify_kept_after.matched == 0
               - "'exec --interactive control-plane-db-1 sh -s' in (control_plane_verify_undo_calls.content | ansible.builtin.b64decode)"
@@ -1300,11 +1350,21 @@
             patterns: 'pg_hba.conf.*'
           register: control_plane_verify_kept_final
 
+        - name: Look for a kept copy of the stack files after the run that went through
+          ansible.builtin.find:
+            paths: '{{ verify_project_dir }}'
+            patterns:
+              - 'compose.yml.*'
+              - '.env.*'
+            hidden: true
+          register: control_plane_verify_stack_kept_final
+
         - name: Assert the repository's rules are on disk and no kept copy is left
           ansible.builtin.assert:
             that:
               - (control_plane_verify_rules_final.content | ansible.builtin.b64decode) == control_plane_verify_sources['postgres/pg_hba.conf']
               - control_plane_verify_kept_final.matched == 0
+              - control_plane_verify_stack_kept_final.matched == 0
             quiet: true
             fail_msg: The run that went through did not leave the repository's access rules on disk with no kept copy.
       always:
