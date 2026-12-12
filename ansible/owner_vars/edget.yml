@@ -42,6 +42,8 @@ ci_jump_destinations:
   - '10.20.1.210'
   - '10.20.1.200'
   - '10.20.1.201'
+  # micros1, the storage gateway host: private-only, reached through edge-t like db-t1 and app-t1.
+  - '10.20.1.202'
 ci_jump_keys:
   - key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOXEOya/JF6dWqkYRMusenbM7/5Qzah8JNUs/qtdCCVl'
   # The ops1 provisioning controller (ws#4170): app-t1 and db-t1 only, the two tenants hosts it reaches.
