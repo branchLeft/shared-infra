@@ -358,6 +358,12 @@
 # makes no file of these except the master key, and check mode makes none at all, so an absent
 # file fails an apply only; a plan skips it, as the attribute tasks above skip an absent file.
 # The message holds the paths, never a value, and stat takes no checksum.
+#
+# Only where the stack already runs. The database URLs and the identity outputs are made by
+# control_plane_db steps (provision, identity) that need the database and the sign-in service
+# running, and on a fresh host only this role's own bring-up, below, starts them. Refused there,
+# the first apply could never get the host to a state where the steps run. A deployed host (its
+# portal container exists, as ops1's did on 8 Dec) has a stack to protect and the files exist.
 - name: Look at each file the stack's compose file names as a secret
   ansible.builtin.stat:
     path: '{{ item }}'
@@ -376,6 +382,7 @@
       outputs when its steps run; place or generate the file the owner owns, then apply again.
   when:
     - control_plane_start_units | ansible.builtin.bool
+    - control_plane_deployed | ansible.builtin.bool
     - not ansible_check_mode
     - control_plane_compose_secret_stats.results | rejectattr('stat.exists') | list | length > 0
 

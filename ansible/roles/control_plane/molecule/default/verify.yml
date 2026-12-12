@@ -1049,6 +1049,7 @@
       vars:
         verify_old_rules: "# rules that were in force before this run\nlocal all all peer\n"
         verify_rules_path: '{{ verify_project_dir }}/postgres/pg_hba.conf'
+        verify_sentinel_compose: "# compose file in force before this run\nservices: {}\n"
       block:
         - name: Create the stand-in's directory
           ansible.builtin.file:
@@ -1113,8 +1114,18 @@
             mode: '0644'
 
         # The three compose secret files the role does not write are absent on the instance, as on
-        # a host whose database steps have not run. The run must stop before it delivers anything,
-        # name those paths and leave the rules on disk as they were.
+        # a host whose database steps have not run. The stand-in answers the portal container's
+        # id, so the stack is deployed: 8 Dec's case (the login existed, its file did not). The
+        # run must stop before it delivers anything, name those paths and leave the compose file
+        # and the rules on disk as they were.
+        - name: Put another compose file on disk, as the one in force before a run that replaces it
+          ansible.builtin.copy:
+            content: '{{ verify_sentinel_compose }}'
+            dest: '{{ verify_project_dir }}/compose.yml'
+            owner: root
+            group: root
+            mode: '0644'
+
         - name: Run the role with the units switched on, where compose secret files are absent
           block:
             - name: Apply the role
@@ -1131,10 +1142,13 @@
               ansible.builtin.set_fact:
                 control_plane_verify_message: '{{ ansible_failed_result.msg | default("") }}'
 
-        - name: Read the rules on disk after the refused run
+        - name: Read the rules and the compose file on disk after the refused run
           ansible.builtin.slurp:
-            src: '{{ verify_rules_path }}'
-          register: control_plane_verify_rules_refused
+            src: '{{ item }}'
+          loop:
+            - '{{ verify_rules_path }}'
+            - '{{ verify_project_dir }}/compose.yml'
+          register: control_plane_verify_refused_files
           no_log: true
 
         - name: Assert the run refused by name, listed the absent files and left the rules alone
@@ -1145,9 +1159,66 @@
               - "'/etc/branchleft/control-plane/portal-database-url' in control_plane_verify_message"
               - "'/etc/branchleft/control-plane/console-database-url' in control_plane_verify_message"
               - "'zitadel-masterkey' not in control_plane_verify_message"
-              - (control_plane_verify_rules_refused.content | ansible.builtin.b64decode) == verify_old_rules
+              - (control_plane_verify_refused_files.results[0].content | ansible.builtin.b64decode) == verify_old_rules
+              - (control_plane_verify_refused_files.results[1].content | ansible.builtin.b64decode) == verify_sentinel_compose
             quiet: true
-            fail_msg: 'The refusal was not the secret-file refusal, or the rules changed: {{ control_plane_verify_message | truncate(300) }}'
+            fail_msg: >-
+              The refusal was not the secret-file refusal, or the rules or the compose file changed:
+              {{ control_plane_verify_message | truncate(300) }}
+
+        # A first install: no portal container, and the same files absent. The refusal must not
+        # fire, or the host could never be brought up, because the steps that make those files
+        # need the database this role starts. The run goes on and replaces the compose file; it
+        # then fails on the stand-in, which cannot bring a stack up, and that failure is not
+        # the refusal.
+        - name: Say that no stack runs
+          ansible.builtin.copy:
+            content: ''
+            dest: /var/lib/docker-stub/ps
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run the role as a first install, where the compose secret files are absent
+          block:
+            - name: Apply the role
+              ansible.builtin.include_role:
+                name: branchleft.control_plane
+              vars:
+                control_plane_start_units: true
+                control_plane_preflight_reads_host: false
+                control_plane_app_image: '{{ verify_running_image }}'
+            - name: Say that the role went on
+              ansible.builtin.set_fact:
+                control_plane_verify_fresh_message: the role went on
+          rescue:
+            - name: Record the message the run stopped with
+              ansible.builtin.set_fact:
+                control_plane_verify_fresh_message: '{{ ansible_failed_result.msg | default("") }}'
+
+        - name: Read the compose file on disk after the first install
+          ansible.builtin.slurp:
+            src: '{{ verify_project_dir }}/compose.yml'
+          register: control_plane_verify_fresh_compose
+          no_log: true
+
+        - name: Assert the first install was not refused and delivered the compose file
+          ansible.builtin.assert:
+            that:
+              - "not control_plane_verify_fresh_message.startswith('control_plane[secret-file-missing]')"
+              - (control_plane_verify_fresh_compose.content | ansible.builtin.b64decode) != verify_sentinel_compose
+            quiet: true
+            fail_msg: >-
+              A first install was refused by the secret-file refusal, or went nowhere:
+              {{ control_plane_verify_fresh_message | truncate(300) }}
+
+        - name: Say again that the stack runs
+          ansible.builtin.copy:
+            content: "0123456789ab\n"
+            dest: /var/lib/docker-stub/ps
+            owner: root
+            group: root
+            mode: '0644'
 
         - name: Place the three compose secret files the database steps write on a real host
           ansible.builtin.copy:

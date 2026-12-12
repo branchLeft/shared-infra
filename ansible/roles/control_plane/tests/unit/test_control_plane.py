@@ -1254,7 +1254,14 @@ class ComposeSecretFilesPreflightTests(unittest.TestCase):
     def _refusal_conditions(self) -> list[str]:
         return _conditions(self.by_name[REFUSE_ABSENT_MOUNT])
 
-    def _refuses(self, *, check_mode: bool, start_units: bool, present: list[bool]) -> bool:
+    def _refuses(
+        self,
+        *,
+        check_mode: bool,
+        start_units: bool,
+        present: list[bool],
+        deployed: bool = True,
+    ) -> bool:
         results = [
             {"item": f"/etc/branchleft/control-plane/f{index}", "stat": {"exists": exists}}
             for index, exists in enumerate(present)
@@ -1264,6 +1271,7 @@ class ComposeSecretFilesPreflightTests(unittest.TestCase):
             rendered = environment.from_string("{{ " + condition + " }}").render(
                 ansible_check_mode=check_mode,
                 control_plane_start_units=start_units,
+                control_plane_deployed=deployed,
                 **{COMPOSE_STATS_VAR: {"results": results}},
             )
             if rendered.strip() != "True":
@@ -1285,6 +1293,31 @@ class ComposeSecretFilesPreflightTests(unittest.TestCase):
 
     def test_a_run_that_starts_no_unit_is_not_refused(self) -> None:
         self.assertFalse(self._refuses(check_mode=False, start_units=False, present=[False] * 4))
+
+    def test_a_host_with_no_deployed_stack_is_not_refused(self) -> None:
+        # A first install. The database URLs and the identity outputs are made by control_plane_db
+        # steps that need the database and the sign-in service, and only this role's bring-up,
+        # which runs after the refusal, starts those on a fresh host. Refusing there would leave
+        # the host unable to ever be brought up.
+        self.assertFalse(
+            self._refuses(check_mode=False, start_units=True, present=[False] * 4, deployed=False)
+        )
+
+    def test_the_8_dec_case_is_refused_where_the_stack_runs(self) -> None:
+        # The login existed, its file did not, and the portal container ran.
+        self.assertTrue(
+            self._refuses(
+                check_mode=False,
+                start_units=True,
+                present=[True, True, True, False],
+                deployed=True,
+            )
+        )
+
+    def test_whether_the_stack_is_deployed_is_known_before_the_refusal(self) -> None:
+        fact = "Work out whether the stack is deployed and which image this run uses"
+        self.assertLess(self.names.index(fact), self.names.index(REFUSE_ABSENT_MOUNT))
+        self.assertIn("control_plane_deployed | ansible.builtin.bool", self._refusal_conditions())
 
     def test_the_message_names_the_missing_paths_and_holds_no_value(self) -> None:
         task = self.by_name[REFUSE_ABSENT_MOUNT]

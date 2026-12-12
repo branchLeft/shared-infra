@@ -306,7 +306,10 @@ An empty string counts as not given.
   skips the refusal, because a plan makes no file and an absent one may be made by the apply
   (`control_plane_db` writes the URL files and the identity outputs when its steps run); so a
   plan on a host that lacks one is not red, and the apply is. A run with the units off is not
-  refused.
+  refused, and neither is a host whose stack is not deployed (no portal container): the database
+  URLs and the identity outputs are made by `control_plane_db` steps that need the database and
+  the sign-in service, which on a fresh host only this role's bring-up starts, after the check.
+  Refused there, the first apply could never get the host to where those steps run.
 - **The image** is not a secret. When `control_plane_app_image` is given it is used
   as given: it is the way to upgrade. When it is not given, the role takes the digest
   in the deploy wrapper's record of its last pin, `/etc/branchleft/control-plane.image.env`
