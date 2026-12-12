@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from collections.abc import Sequence
@@ -26,11 +27,23 @@ def proofs(*standings: str, extra: dict[str, str] | None = None) -> Path:
     return root
 
 
-def run(argv: Sequence[str]) -> tuple[int, str]:
+def run(argv: Sequence[str], repository: str = "o/r") -> tuple[int, str]:
     out = io.StringIO()
-    with redirect_stdout(out), redirect_stderr(io.StringIO()):
+    with (
+        mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": repository}),
+        redirect_stdout(out),
+        redirect_stderr(io.StringIO()),
+    ):
         code = tally.main(argv)
     return code, out.getvalue()
+
+
+def run_with(root: Path, repository: str) -> tuple[int, str]:
+    return run([str(root), json.dumps(["a1"])], repository)
+
+
+def run_tally(root: Path, legs: list[str]) -> tuple[int, str]:
+    return run([str(root), json.dumps(legs)])
 
 
 LEGS = json.dumps(["a1", "b1", "c1", "d1"])
@@ -145,6 +158,116 @@ class TallyTest(unittest.TestCase):
         self.assertIn("- `b1`: `no pair`: no pair to run: of the 9 newest pairs read", text)
         self.assertIn("- 1 had no pair that changes the host", text)
         self.assertIn("**1 of 2 legs proved something.**", text)
+
+    def test_each_leftover_the_legs_read_is_named_with_its_run_and_leaves_a_green_run_green(
+        self,
+    ) -> None:
+        root = proofs("clean", "clean")
+        run = "https://github.com/o/r/actions/runs/7"
+        for name, host, lefts in (
+            ("pick-0.json", "a1", (choice.Leftover("c" * 40, "d" * 40, run),)),
+            ("pick-1.json", "b1", ()),
+        ):
+            choice.write(
+                root / name,
+                choice.Choice(
+                    host,
+                    choice.OUTCOME_PAIR,
+                    "a" * 40,
+                    "b" * 40,
+                    {},
+                    1,
+                    choice.HISTORY_READ,
+                    leftovers=lefts,
+                ),  # fmt: skip
+            )
+        code, text = run_tally(root, ["a1", "b1"])
+        self.assertEqual(code, 0)
+        self.assertIn(
+            f"- `a1`: `cccccccc -> dddddddd` [run]({run}): left something behind; not re-run, "
+            "the commits are fixed",
+            text,
+        )
+        self.assertEqual(text.count("left something behind"), 1)
+        self.assertIn("**2 of 2 legs proved something.**", text)
+        self.assertNotIn("No leg proved anything", text)
+
+    def test_each_host_says_how_many_changing_pairs_were_seen_and_not_tested(self) -> None:
+        def check() -> None:
+            root = proofs("clean")
+            choice.write(
+                root / "pick-0.json",
+                choice.Choice(
+                    "a1",
+                    choice.OUTCOME_PAIR,
+                    "a" * 40,
+                    "b" * 40,
+                    {},
+                    1,
+                    choice.HISTORY_READ,
+                    coverage=choice.Coverage(6, 5, True, 9),
+                ),  # fmt: skip
+            )
+            _, text = run_tally(root, ["a1"])
+            if "6 pairs that change this host since last night's run, 5 not tested" not in text:
+                self.fail("fail-open: the tally did not say how many pairs were not tested")
+
+        check()
+        with (
+            mock.patch.object(choice, "coverage_words", return_value="said nothing"),
+            self.assertRaisesRegex(AssertionError, "fail-open: the tally did not say"),
+        ):
+            check()
+
+    def test_a_leftover_link_to_another_repository_is_never_printed(self) -> None:
+        root = proofs("clean")
+        run = "https://github.com/someone/else/actions/runs/7"
+        choice.write(
+            root / "pick-0.json",
+            choice.Choice(
+                "a1",
+                choice.OUTCOME_PAIR,
+                "a" * 40,
+                "b" * 40,
+                {},
+                1,
+                choice.HISTORY_READ,
+                leftovers=(choice.Leftover("c" * 40, "d" * 40, run),),
+            ),  # fmt: skip
+        )
+        for repository in ("o/r", ""):
+            with self.subTest(repository):
+                _, text = run_with(root, repository)
+                self.assertNotIn("someone/else", text)
+                self.assertIn("- 1 left a pick file that could not be read", text)
+
+    def test_sabotage_a_leftover_that_vanishes_from_the_tally_is_red(self) -> None:
+        def check() -> None:
+            root = proofs("clean")
+            run = "https://github.com/o/r/actions/runs/7"
+            choice.write(
+                root / "pick-0.json",
+                choice.Choice(
+                    "a1",
+                    choice.OUTCOME_PAIR,
+                    "a" * 40,
+                    "b" * 40,
+                    {},
+                    1,
+                    choice.HISTORY_READ,
+                    leftovers=(choice.Leftover("c" * 40, "d" * 40, run),),
+                ),  # fmt: skip
+            )
+            _, text = run_tally(root, ["a1"])
+            if "left something behind" not in text:
+                self.fail("fail-open: a leftover was dropped from the tally")
+
+        check()
+        with (
+            mock.patch.object(tally, "leftover_lines", return_value=[]),
+            self.assertRaisesRegex(AssertionError, "fail-open: a leftover was dropped"),
+        ):
+            check()
 
     def test_nothing_proven_tonight_still_fires_when_every_leg_chose_a_pair_that_changed_nothing(
         self,

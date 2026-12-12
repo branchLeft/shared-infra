@@ -1,35 +1,22 @@
 # ruff: noqa: TRY003, DOC501
 """Choose the commit pair a host's nightly round trip runs.
 
-A pair is two adjacent commits of the first-parent history (the older is the newer's first
-parent). For one host the newest pairs are read in turn, and the first one that is worth running
-and has not been proven already is chosen:
+For one host the newest adjacent pairs of the first-parent history are read in turn and the first
+that changes a role the host applies, that the round trip can run and that no earlier night tested
+is chosen. A pair that gave any verdict is tested and never chosen again; one that gave none is
+tried twice. A host with no such pair says so and proves nothing. A dispatch that names a pair
+runs it as named. The rules, how an earlier night's pair is known and why are in
+host_roundtrip_pick.comments.md.
 
-- a pair whose newer release changes nothing the host applies is passed over (`empty`);
-- a pair the round trip would refuse before a container starts, because it changes a role the
-  scenario skips, is passed over (`refused`), by the reach reader the round trip itself uses;
-- a pair older than the scenario can apply (the host playbook is missing at a commit, a role the
-  scenario skips is in neither playbook, or the commit is older than the scenario file) is
-  passed over (`too old`);
-- a pair an earlier night proved is passed over (`tested`), for at most CANDIDATE_LIMIT pairs
-  that would have run. If those are all proven, or none exists in SCAN_LIMIT pairs, the leg has
-  no pair, says so, and proves nothing.
-
-An earlier night's pair is known from that night's own leg: a leg that returned clean, or whose
-pair changed nothing, prints a workflow notice naming its pair (`host_roundtrip_summary.py
---annotate`), which GitHub keeps on the job. This reads the notices of the last HISTORY_RUNS
-completed scheduled runs through the job's own read-only token (public run data; no new
-permission, secret or action). A leftover is not "proven": that pair is run again until fixed.
-When the notices cannot be read the newest pair is chosen and the record says so.
-
-A dispatch that names a pair is run as named. Usage: host_roundtrip_pick.py --host H
-[--older ID] [--newer ID] [--repo DIR] [--tip REV] [--record PATH] [--proof PATH]
-Reads GITHUB_REPOSITORY, GITHUB_TOKEN; writes GITHUB_OUTPUT and GITHUB_STEP_SUMMARY when set.
+Usage: host_roundtrip_pick.py --host H [--older ID] [--newer ID] [--repo DIR] [--tip REV]
+[--record PATH] [--proof PATH]. Reads GITHUB_REPOSITORY and GITHUB_TOKEN; writes GITHUB_OUTPUT and
+GITHUB_STEP_SUMMARY when set.
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -38,7 +25,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
@@ -52,6 +39,8 @@ from ruamel.yaml.error import YAMLError
 SCAN_LIMIT: Final = 60
 CANDIDATE_LIMIT: Final = 5
 HISTORY_RUNS: Final = 10
+MAX_TRIES: Final = 2
+PICKED_TITLE: Final = "Round trip pair picked"
 WORKFLOW_FILE: Final = "host-roundtrip.yml"
 API: Final = "https://api.github.com"
 API_SECONDS: Final = 30
@@ -62,7 +51,17 @@ SCENARIOS_PATH: Final = "ansible/tools/host_roundtrip_scenarios"
 TESTED_NOTICE: Final = re.compile(
     r"standing=(?P<standing>[a-z ]+) older=(?P<older>[0-9a-f]{40}) newer=(?P<newer>[0-9a-f]{40})\Z"
 )
-SKIPS_PROOF: Final = (summary.STAND_CLEAN, summary.STAND_NOTHING_CHANGED)
+PICKED_NOTICE: Final = re.compile(r"older=(?P<older>[0-9a-f]{40}) newer=(?P<newer>[0-9a-f]{40})\Z")
+NAMED_STANDINGS: Final = summary.TESTED_STANDINGS
+COMMIT_ID: Final = re.compile(r"[0-9a-f]{40}\Z")
+# A leg that ended green or red may have given a verdict; one that ended `cancelled` (a hang that
+# reached timeout-minutes ends so) is never read as a verdict, but it did pick its pair.
+READ_CONCLUSIONS: Final = ("success", "failure")
+TRY_CONCLUSIONS: Final = (*READ_CONCLUSIONS, "cancelled")
+RUNS_QUERY: Final = "event=schedule&status=completed&branch=main&per_page={runs}"
+THIS_WORKFLOW: Final = f".github/workflows/{WORKFLOW_FILE}"
+# A reply that is cut short or malformed is unreadable history, not a crash.
+READ_ERRORS: Final = (OSError, ValueError, TypeError, http.client.HTTPException)
 EXIT_REFUSED: Final = 2
 
 Fetch = Callable[[str], object]
@@ -143,14 +142,37 @@ def pair_status(repo: Path, host: str, skip: Collection[str], pair: Pair) -> str
     return choice.CHANGES if roles & applied else choice.EMPTY
 
 
+@dataclass(frozen=True)
+class Seen:
+    """What the earlier nights' legs of one host showed.
+
+    `tested` are the pairs a leg gave a verdict on (clean, changed nothing or left something
+    behind); the schedule never picks them again. `tries` counts, for each other pair, the legs
+    that picked it and gave no verdict. `leftovers` are the pairs found to have left something
+    behind, each with its run. `horizon` is the tip commit of the oldest run read, when the whole
+    window was read: a pair whose newer commit is not after it may have been tested before then.
+    """
+
+    tested: frozenset[Pair] = frozenset()
+    tries: Mapping[Pair, int] = field(default_factory=dict)
+    leftovers: tuple[choice.Leftover, ...] = ()
+    horizon: str | None = None
+    # The tip of the newest run read, for the coverage count.
+    last_head: str | None = None
+
+
 def walk(
     host: str,
     pairs: Sequence[Pair],
     status_of: Callable[[int, Pair], str],
-    tested: Collection[Pair],
+    seen: Seen,
     history: str,
 ) -> choice.Choice:
-    """Read the pairs newest first and return the first one worth running, or none."""
+    """Read the pairs newest first and return the first one worth running, or none.
+
+    A pair with a verdict is passed over for good. A pair that gave none is run again until it
+    has been tried MAX_TRIES times, then passed over, so it cannot block the host.
+    """
     passed: Counter[str] = Counter()
     examined = 0
     for index, pair in enumerate(pairs):
@@ -159,11 +181,14 @@ def walk(
             passed[status] += 1
             continue
         examined += 1
-        if pair not in tested:
+        if pair in seen.tested:
+            passed[choice.TESTED] += 1
+        elif seen.tries.get(pair, 0) >= MAX_TRIES:
+            passed[choice.TRIED] += 1
+        else:
             return choice.Choice(
                 host, choice.OUTCOME_PAIR, pair.older, pair.newer, dict(passed), index + 1, history
             )
-        passed[choice.TESTED] += 1
         if examined == CANDIDATE_LIMIT:
             return choice.Choice(
                 host, choice.OUTCOME_NONE, "", "", dict(passed), index + 1, history
@@ -171,12 +196,31 @@ def walk(
     return choice.Choice(host, choice.OUTCOME_NONE, "", "", dict(passed), len(pairs), history)
 
 
+def coverage_of(
+    ids: Sequence[str],
+    pairs: Sequence[Pair],
+    status_of: Callable[[int, Pair], str],
+    seen: Seen,
+    found: choice.Choice,
+) -> choice.Coverage:
+    """How many pairs that change the host were seen since last night's run (or, when its tip is
+    not among the pairs, in the newest ones) and how many of them are not tested, counting the
+    pair run tonight as tested."""
+    since = seen.last_head in ids
+    span = ids.index(seen.last_head) if since and seen.last_head else len(pairs)
+    span = min(span, len(pairs))
+    chosen = Pair(found.older, found.newer) if found.has_pair else None
+    changing = [p for i, p in enumerate(pairs[:span]) if status_of(i, p) == choice.CHANGES]
+    untested = [p for p in changing if p not in seen.tested and p != chosen]
+    return choice.Coverage(len(changing), len(untested), since, span)
+
+
 def select(
     repo: Path,
     host: str,
     skip: Collection[str],
     tip: str,
-    tested: Collection[Pair],
+    seen: Seen,
     history: str,
     status: Callable[[Path, str, Collection[str], Pair], str] | None = None,
 ) -> choice.Choice:
@@ -186,67 +230,144 @@ def select(
     pairs = [Pair(older=ids[i + 1], newer=ids[i]) for i in range(len(ids) - 1)]
     floor = scenario_floor(repo, host, tip)
     floor_at = ids.index(floor) if floor in ids else None
+    # Pair i has newer commit ids[i]. A pair is weighed only when that commit is after the oldest
+    # run read: an older one may have been tested before the nights read, and be forgotten.
+    horizon_at = ids.index(seen.horizon) if seen.horizon in ids else None
+
+    known: dict[int, str] = {}
 
     def status_of(index: int, pair: Pair) -> str:
+        if index not in known:
+            known[index] = status_at(index, pair)
+        return known[index]
+
+    def status_at(index: int, pair: Pair) -> str:
         # Pair i is (ids[i + 1], ids[i]); a pair whose older commit precedes the scenario file
         # was never one the scenario was written for.
         if floor_at is not None and index + 1 > floor_at:
             return choice.TOO_OLD
+        if horizon_at is not None and index >= horizon_at:
+            return choice.BEYOND
         return (status or pair_status)(repo, host, skip, pair)
 
-    return walk(host, pairs, status_of, tested, history)
+    found = walk(host, pairs, status_of, seen, history)
+    return replace(
+        found,
+        leftovers=seen.leftovers,
+        coverage=coverage_of(ids, pairs, status_of, seen, found),
+    )
 
 
-def parse_tested(text: str) -> Pair | None:
-    """The pair a leg's notice says it proved, or None for any other message."""
+def parse_tested(text: str) -> tuple[str, Pair] | None:
+    """The standing and pair a leg's notice names, or None for any other message."""
     found = TESTED_NOTICE.fullmatch(text)
-    if found is None or found["standing"] not in SKIPS_PROOF:
+    if found is None or found["standing"] not in NAMED_STANDINGS:
         return None
-    return Pair(found["older"], found["newer"])
+    return found["standing"], Pair(found["older"], found["newer"])
 
 
-def read_tested(
+def parse_picked(text: str) -> Pair | None:
+    """The pair a leg's pick notice names, or None for any other message."""
+    found = PICKED_NOTICE.fullmatch(text)
+    return None if found is None else Pair(found["older"], found["newer"])
+
+
+def read_history(
     host: str, repository: str, fetch: Fetch, runs: int = HISTORY_RUNS
-) -> tuple[set[Pair], str]:
-    """The pairs the host's legs of earlier scheduled runs proved, and whether they were readable.
+) -> tuple[Seen, str]:
+    """What the host's legs of earlier scheduled runs showed, and whether they were readable.
 
-    A failure ends the reading; what was read before it still counts, and the history is then
-    `partly read` (or `not read` when nothing was).
+    A leg is read when it ended green or red (a leftover is red); a cancelled or skipped one
+    printed nothing to rely on. A failure ends the reading; what was read before it still counts,
+    and the history is then `partly read` (or `not read` when nothing was) with no horizon.
     """
-    found: set[Pair] = set()
+    tested: set[Pair] = set()
+    picked: Counter[Pair] = Counter()
+    leftovers: list[choice.Leftover] = []
+    horizon: str | None = None
+    last_head: str | None = None
     name = LEG_NAME.format(host=host)
     try:
         listed = fetch(
             f"/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
-            f"?event=schedule&status=completed&per_page={runs}"
+            f"?{RUNS_QUERY.format(runs=runs)}"
         )
-        for run in as_list(as_map(listed).get("workflow_runs"))[:runs]:
-            run_id = as_map(run).get("id")
+        returned = [as_map(run) for run in as_list(as_map(listed).get("workflow_runs"))[:runs]]
+        read = [run for run in returned if is_scheduled_run(run)]
+        for run in read:
+            run_id = as_number(run.get("id"))
+            link = f"https://github.com/{repository}/actions/runs/{run_id}"
             jobs = as_map(fetch(f"/repos/{repository}/actions/runs/{run_id}/jobs?per_page=100"))
             for job in as_list(jobs.get("jobs")):
                 job = as_map(job)  # noqa: PLW2901 - narrowed in place
-                if job.get("name") != name or job.get("conclusion") != "success":
+                conclusion = job.get("conclusion")
+                if job.get("name") != name or conclusion not in TRY_CONCLUSIONS:
                     continue
                 notes = fetch(
                     f"/repos/{repository}/check-runs/{job.get('id')}/annotations?per_page=50"
                 )
+                picks: set[Pair] = set()
                 for note in as_list(notes):
                     note = as_map(note)  # noqa: PLW2901 - narrowed in place
-                    if note.get("title") != summary.TESTED_TITLE:
-                        continue
-                    pair = parse_tested(str(note.get("message", "")))
-                    if pair is not None:
-                        found.add(pair)
-    except (OSError, ValueError, TypeError) as error:
+                    message = str(note.get("message", ""))
+                    if note.get("title") == PICKED_TITLE:
+                        if (chose := parse_picked(message)) is not None:
+                            picks.add(chose)
+                    elif (
+                        note.get("title") == summary.TESTED_TITLE and conclusion in READ_CONCLUSIONS
+                    ):
+                        named = parse_tested(message)
+                        if named is None:
+                            continue
+                        standing, pair = named
+                        tested.add(pair)
+                        if standing == summary.STAND_LEFTOVER:
+                            leftovers.append(choice.Leftover(pair.older, pair.newer, link))
+                picked.update(picks)
+        if read:
+            last_head = head_of(read[0])
+        if len(returned) >= runs and read:
+            horizon = head_of(read[-1])
+    except READ_ERRORS as error:
         sys.stderr.write(f"the earlier nights' results could not be read: {type(error).__name__}\n")
-        return found, choice.HISTORY_PARTLY if found else choice.HISTORY_UNREAD
-    return found, choice.HISTORY_READ
+        seen = Seen(frozenset(tested), tries_of(picked, tested), tuple(leftovers))
+        return seen, choice.HISTORY_PARTLY if (tested or picked) else choice.HISTORY_UNREAD
+    seen = Seen(frozenset(tested), tries_of(picked, tested), tuple(leftovers), horizon, last_head)
+    return seen, choice.HISTORY_READ
+
+
+def is_scheduled_run(run: Mapping[str, object]) -> bool:
+    """Whether a listed run is a completed scheduled run of this workflow on main."""
+    return (
+        run.get("event") == "schedule"
+        and run.get("status") == "completed"
+        and run.get("head_branch") == "main"
+        and run.get("path") == THIS_WORKFLOW
+    )
+
+
+def head_of(run: Mapping[str, object]) -> str | None:
+    """The commit a run ran on, or None when the listing does not name one."""
+    head = run.get("head_sha")
+    return head if isinstance(head, str) and COMMIT_ID.fullmatch(head) else None
+
+
+def tries_of(picked: Counter[Pair], tested: set[Pair]) -> dict[Pair, int]:
+    """For each pair no leg gave a verdict on, how many legs picked it."""
+    return {pair: count for pair, count in picked.items() if pair not in tested}
 
 
 def as_map(value: object) -> Mapping[str, object]:
     """A JSON object, or a ValueError."""
     if not isinstance(value, dict):
         raise ValueError("not an object")  # noqa: TRY004
+    return value
+
+
+def as_number(value: object) -> int:
+    """A JSON whole number, or a ValueError."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("not a number")  # noqa: TRY004
     return value
 
 
@@ -341,10 +462,14 @@ def emit(found: choice.Choice, env: Mapping[str, str]) -> None:
     if where:
         with Path(where).open("a", encoding="utf-8") as handle:
             handle.write(markdown(found))
+    if found.outcome == choice.OUTCOME_PAIR:
+        sys.stdout.write(
+            f"::notice title={PICKED_TITLE}::older={found.older} newer={found.newer}\n"
+        )
     if not found.has_pair:
         sys.stdout.write(
             "::notice title=Nothing proven tonight::No pair for this host changes what it "
-            "applies and has not been proven already, so this leg proved nothing. The leg "
+            "applies and has not been tested already, so this leg proved nothing. The leg "
             "stays green.\n"
         )
 
@@ -380,11 +505,11 @@ def main(
             repository = env.get("GITHUB_REPOSITORY", "")
             if REPO_NAME.fullmatch(repository):
                 reader = fetch or github_fetch(env.get("GITHUB_TOKEN", ""))
-                tested, history = read_tested(host, repository, reader)
+                seen, history = read_history(host, repository, reader)
             else:
-                tested, history = set(), choice.HISTORY_UNREAD
+                seen, history = Seen(), choice.HISTORY_UNREAD
             skip = sorted(rt.load_scenario(host).skip_roles)
-            found = select(repo, host, skip, options.tip, tested, history)
+            found = select(repo, host, skip, options.tip, seen, history)
     except (ValueError, rt.RoundTripError) as error:
         sys.stderr.write(f"::error::{error}\n")
         return EXIT_REFUSED

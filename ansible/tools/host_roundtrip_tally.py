@@ -17,6 +17,7 @@ Usage: host_roundtrip_tally.py PROOF_DIR LEGS_JSON   (LEGS_JSON is the list the 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -35,10 +36,11 @@ WORDS: Final = {
     summary.STAND_NOT_PROVEN: "ended not proven",
     summary.STAND_NO_RESULT: "left no result",
     summary.STAND_NOT_UNDERSTOOD: "left a result this summary did not understand",
-    summary.STAND_NO_PAIR: "had no pair that changes the host and is not proven already",
+    summary.STAND_NO_PAIR: "had no pair that changes the host and is not tested already",
     UNREADABLE: "left a proof file that could not be read",
 }
 PAIRS_HEADING: Final = "### Which pair each host ran, and why"
+LEFTOVER_HEADING: Final = "### Left something behind on an earlier night"
 
 
 def legs_started(text: str) -> int | None:
@@ -73,12 +75,13 @@ def tally(directory: Path, legs: int | None) -> tuple[int, Counter[str]]:
     return proved, standings
 
 
-def read_picks(directory: Path) -> tuple[list[choice.Choice], int]:
-    """Return (the records the legs wrote, how many pick files could not be read), by host."""
+def read_picks(directory: Path, repository: str) -> tuple[list[choice.Choice], int]:
+    """Return (the records the legs wrote, how many pick files could not be read), by host. A
+    record that links a run of any other repository is one that could not be read."""
     picks: list[choice.Choice] = []
     unreadable = 0
     for path in sorted(directory.glob("pick-*.json")):
-        found = choice.read(path)
+        found = choice.read(path, repository)
         if found is None:
             unreadable += 1
         else:
@@ -97,6 +100,24 @@ def pick_lines(picks: Sequence[choice.Choice], unreadable: int) -> list[str]:
     if unreadable:
         lines.append(f"- {unreadable} left a pick file that could not be read")
     return [*lines, ""]
+
+
+def leftover_lines(picks: Sequence[choice.Choice]) -> list[str]:
+    """One line for each leftover the legs read in the earlier nights' runs. The line only says
+    what was found: it does not change a leg's result or the run's."""
+    found = [(each.host, left) for each in picks for left in each.leftovers]
+    if not found:
+        return []
+    return [
+        LEFTOVER_HEADING,
+        "",
+        *(
+            f"- `{host}`: `{left.older[:8]} -> {left.newer[:8]}` [run]({left.run}): "
+            "left something behind; not re-run, the commits are fixed"
+            for host, left in found
+        ),
+        "",
+    ]
 
 
 def render(
@@ -132,6 +153,7 @@ def render(
         lines.append("- no leg ran, so nothing was proven")
     lines.append("")
     lines += pick_lines(picks, unreadable)
+    lines += leftover_lines(picks)
     return "\n".join(lines)
 
 
@@ -144,7 +166,7 @@ def main(argv: Sequence[str]) -> int:
     proved, standings = tally(Path(argv[0]), legs)
     if legs is not None:
         proved = min(proved, legs)
-    picks, unreadable = read_picks(Path(argv[0]))
+    picks, unreadable = read_picks(Path(argv[0]), os.environ.get("GITHUB_REPOSITORY", ""))
     sys.stdout.write(render(proved, standings, legs, picks, unreadable))
     return 0
 

@@ -865,22 +865,31 @@ class NothingProvenTest(unittest.TestCase):
         self.assertEqual(nothing.splitlines()[0], summary.NOTICE)
         self.assertIn("standing=nothing changed older=", nothing.splitlines()[1])
 
-    def test_a_leftover_a_failure_or_a_short_id_names_no_pair_as_tested(self) -> None:
-        for name in ("leftover", "not proven", "not understood"):
+    def test_a_leftover_names_its_pair_as_a_leftover_never_as_clean(self) -> None:
+        text = self.named(self.CASES["leftover"][0], self.OLDER, self.NEWER)
+        self.assertEqual(
+            text,
+            f"::notice title={summary.TESTED_TITLE}::standing=leftover "
+            f"older={self.OLDER} newer={self.NEWER}\n",
+        )
+
+    def test_a_failure_or_a_short_id_names_no_pair(self) -> None:
+        for name in ("not proven", "not understood"):
             with self.subTest(name):
                 self.assertEqual(self.named(self.CASES[name][0], self.OLDER, self.NEWER), "")
         self.assertEqual(self.named(schema_two(summary.CLEAN), "abc1234", "def5678"), "")
         self.assertEqual(self.named(schema_two(summary.CLEAN)), "")
 
-    def test_sabotage_a_leftover_named_as_tested_is_red(self) -> None:
+    def test_sabotage_a_leftover_named_as_clean_is_red(self) -> None:
         def check() -> None:
-            if self.named(self.CASES["leftover"][0], self.OLDER, self.NEWER):
-                self.fail("fail-open: a pair with a leftover was named as proven")
+            if "standing=clean" in self.named(self.CASES["leftover"][0], self.OLDER, self.NEWER):
+                self.fail("fail-open: a pair with a leftover was named as proven clean")
 
         check()
+        original = summary.tested_notice
         with (
             mock.patch.object(
-                summary, "TESTED_STANDINGS", (summary.STAND_CLEAN, summary.STAND_LEFTOVER)
+                summary, "tested_notice", lambda _stood, o, n: original(summary.STAND_CLEAN, o, n)
             ),
             self.assertRaisesRegex(AssertionError, "fail-open: a pair with a leftover"),
         ):

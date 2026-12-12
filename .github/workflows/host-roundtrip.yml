@@ -1,8 +1,10 @@
 name: host-roundtrip
 
-# PROBE ONLY, never merged: the real workflow's legs for five hosts on push of this branch,
+# PROBE ONLY, never merged: the real workflow's legs for four hosts on push of this branch,
 # each leg with its own concurrency group (nothing cancelled), a read-only token, no secrets,
-# max-parallel 5. Each leg chooses its own pair, as the nightly run does; the last job counts.
+# max-parallel 5. Each leg chooses its own pair, as the nightly run does, from a tip pinned at
+# the commit this branch was cut from (so the pairs are real releases, not this branch's own
+# commits); the last job counts.
 
 on:
   push:
@@ -18,7 +20,7 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
-        host: [app1, appt1, edget, demo1, edge1]
+        host: [app1, appt1, edget, edge1]
     # Pinned until the harness is verified on the next Ubuntu LTS image (ansible/README.md, "The
     # CI runner image pin"). The tool's environment is built from the hash-locked requirements on
     # this image's Python, and the nested container test was run on this image.
@@ -50,13 +52,13 @@ jobs:
         id: pair
         env:
           HOST: ${{ matrix.host }}
-          OLDER: ''
-          NEWER: ''
+          OLDER:
+          NEWER:
           LEG: ${{ strategy.job-index }}
           GITHUB_TOKEN: ${{ github.token }}
         run: >-
           "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip_pick.py
-          --host "$HOST" --older="$OLDER" --newer="$NEWER"
+          --host "$HOST" --older="$OLDER" --newer="$NEWER" --tip=464437beadabb7867cee2f55b3d032f71c47d415
           --record "$RUNNER_TEMP/proof/pick-$LEG.json"
           --proof "$RUNNER_TEMP/proof/proof-$LEG.json"
 
@@ -130,7 +132,7 @@ jobs:
 
       - name: Count the legs that proved something
         env:
-          LEGS: '["app1","appt1","edget","demo1","edge1"]'
+          LEGS: '["app1","appt1","edget","edge1"]'
         run: >-
           python3 ansible/tools/host_roundtrip_tally.py "$RUNNER_TEMP/proofs" "$LEGS"
           >> "$GITHUB_STEP_SUMMARY"
