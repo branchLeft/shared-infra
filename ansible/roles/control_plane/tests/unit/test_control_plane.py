@@ -8,6 +8,7 @@ tasks/main.yml and fail when that order or those gates are lost.
 """
 
 import importlib.util
+import json
 import re
 import sys
 import tempfile
@@ -434,11 +435,13 @@ class HbaDeliveryTests(unittest.TestCase):
         block = self._block()
         for name in (DELIVER_RULES, WRAPPER, UNIT_ACTIVE, RELOAD, DROP_KEPT):
             self.assertIn(name, _names(block["block"]), f"{name!r} is outside the block")
-        self.assertEqual(
-            _names(block.get("rescue")), [RESTORE, RELOAD_KEPT, DROP_RESTORED, REFUSE_UNDONE]
+        self.assertIn(RESTORE, _names(block.get("rescue")))
+        self.assertLess(
+            _names(block.get("rescue")).index(RESTORE),
+            _names(block.get("rescue")).index(RELOAD_KEPT),
         )
-        # The kept copy is dropped last in the block, after the reload that proves the rules.
-        self.assertEqual(_names(block["block"])[-1], DROP_KEPT)
+        # The kept rules are dropped before the kept stack files, after the reload that proves them.
+        self.assertIn(DROP_KEPT, _names(block["block"]))
         self.assertLess(self._position(RELOAD), self._position(DROP_KEPT))
         restore = self.by_name[RESTORE]
         copy = _section(restore, "ansible.builtin.copy")
@@ -457,7 +460,7 @@ class HbaDeliveryTests(unittest.TestCase):
         self.assertIn("control_plane_start_units | ansible.builtin.bool", _conditions(reload_kept))
         self.assertIn("ansible.builtin.fail", self.by_name[REFUSE_UNDONE])
         self.assertIn(
-            "control_plane[hba-undone]",
+            "control_plane[delivery-undone]",
             str(_section(self.by_name[REFUSE_UNDONE], "ansible.builtin.fail")["msg"]),
         )
 
@@ -1176,6 +1179,132 @@ class StackActiveCheckModeTests(unittest.TestCase):
         by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
         task = by_name["Refuse a stack unit that is not active after the deploy"]
         self.assertIn("not ansible_check_mode", _conditions(task))
+
+
+WRITE_INTERPOLATION = (
+    "Write the stack's interpolation file from whether the provisioning API is enabled"
+)
+RESTORE_STACK = "Put the kept stack files back on disk, where the stack reads them"
+CLEAR_UNIT = "Clear the stack unit's failed state and its start limit"
+RESTART_STACK = "Start the stack again on the kept stack files"
+DROP_KEPT_STACK = "Remove the kept stack files, now that the delivered ones are in force"
+DROP_RESTORED_STACK = "Remove the kept stack files, now that they are back"
+
+
+class StackFilesKeptOnFailedStartTests(unittest.TestCase):
+    """A failed start must leave the previous stack running, not only the previous pin.
+
+    On 8 Dec the compose file was delivered before the deploy wrapper ran. The start failed,
+    the wrapper put the previous image pin back, and the previous image then failed too on the
+    new compose file: the console answered 502 for about four hours (workspace#4893, follow-up
+    3). The compose files and the interpolation file are therefore kept when they replace
+    others, and the block's rescue puts them back and starts the stack on them.
+    """
+
+    def setUp(self) -> None:
+        flat = _flat_tasks(_tasks())
+        self.by_name = {str(task.get("name")): task for task in flat}
+        found = [task for task in _tasks() if task.get("name") == DELIVERY_BLOCK]
+        self.assertEqual(len(found), 1)
+        self.block = found[0]
+
+    def test_the_compose_files_and_the_interpolation_file_are_delivered_keeping_what_they_replace(
+        self,
+    ) -> None:
+        for name, register in (
+            (DELIVER_COMPOSE, "control_plane_compose_delivery"),
+            (WRITE_INTERPOLATION, "control_plane_env_delivery"),
+        ):
+            task = self.by_name[name]
+            self.assertIs(_section(task, "ansible.builtin.copy").get("backup"), True, name)
+            self.assertEqual(task.get("register"), register, name)
+            self.assertNotIn("changed_when", task, f"{name!r} hides its change")
+        # The compose files stay out of the plan's diff (ANS-16): that is not undone.
+        self.assertIs(self.by_name[DELIVER_COMPOSE].get("diff"), False)
+
+    def test_the_rescue_puts_the_stack_files_back_and_starts_the_stack_before_the_database_reload(
+        self,
+    ) -> None:
+        self.assertEqual(
+            _names(self.block.get("rescue")),
+            [
+                RESTORE_STACK,
+                RESTORE,
+                CLEAR_UNIT,
+                RESTART_STACK,
+                RELOAD_KEPT,
+                DROP_RESTORED_STACK,
+                DROP_RESTORED,
+                REFUSE_UNDONE,
+            ],
+        )
+
+    def test_the_restore_copies_each_kept_file_back_to_the_path_it_replaced(self) -> None:
+        task = self.by_name[RESTORE_STACK]
+        copy = _section(task, "ansible.builtin.copy")
+        self.assertEqual(copy["src"], "{{ item.backup_file }}")
+        self.assertEqual(copy["dest"], "{{ item.dest }}")
+        self.assertIs(copy.get("remote_src"), True)
+        self.assertIs(task.get("diff"), False)
+        self.assertEqual(task.get("loop"), "{{ control_plane_kept_stack_copies }}")
+        self.assertNotIn("changed_when", task)
+
+    def test_the_stack_is_started_again_only_when_a_file_was_put_back_and_the_units_are_on(
+        self,
+    ) -> None:
+        for name in (CLEAR_UNIT, RESTART_STACK):
+            task = self.by_name[name]
+            conditions = _conditions(task)
+            self.assertIn("control_plane_start_units | ansible.builtin.bool", conditions, name)
+            self.assertIn("control_plane_kept_stack_copies | length > 0", conditions, name)
+            # A failed start here must not stop the rescue: the message below says it.
+            self.assertIs(task.get("failed_when"), False, name)
+        self.assertEqual(
+            _argv(self.by_name[CLEAR_UNIT]),
+            ["systemctl", "reset-failed", "{{ control_plane_stack_unit }}"],
+        )
+        self.assertEqual(
+            _argv(self.by_name[RESTART_STACK]),
+            ["systemctl", "restart", "{{ control_plane_stack_unit }}"],
+        )
+        self.assertEqual(self.by_name[RESTART_STACK].get("register"), "control_plane_stack_restart")
+
+    def test_the_kept_files_are_dropped_last_on_success_and_after_the_restore_on_failure(
+        self,
+    ) -> None:
+        self.assertEqual(_names(self.block["block"])[-2:], [DROP_KEPT, DROP_KEPT_STACK])
+        for name in (DROP_KEPT_STACK, DROP_RESTORED_STACK):
+            task = self.by_name[name]
+            self.assertEqual(_section(task, "ansible.builtin.file")["state"], "absent")
+            self.assertEqual(
+                _section(task, "ansible.builtin.file")["path"], "{{ item.backup_file }}"
+            )
+            self.assertEqual(task.get("loop"), "{{ control_plane_kept_stack_copies }}")
+
+    def test_the_refusal_says_what_was_put_back_and_whether_the_stack_started(self) -> None:
+        message = str(_section(self.by_name[REFUSE_UNDONE], "ansible.builtin.fail")["msg"])
+        self.assertTrue(message.lstrip().startswith("control_plane[delivery-undone]"))
+        self.assertIn("control_plane_stack_restart", message)
+
+    def test_only_a_file_that_was_replaced_is_a_kept_copy(self) -> None:
+        template = str(_vars()["control_plane_kept_stack_copies"])
+        environment = Environment(undefined=StrictUndefined)  # noqa: S701 (not HTML)
+        kept = {"dest": "/p/compose.yml", "backup_file": "/p/compose.yml.1~"}
+        unchanged = {"dest": "/p/compose.init.yml"}
+        env_kept = {"dest": "/p/.env", "backup_file": "/p/.env.2~"}
+        cases: tuple[tuple[dict[str, object], dict[str, str], list[dict[str, str]]], ...] = (
+            # Both compose files replaced, and the interpolation file too.
+            ({"results": [kept]}, env_kept, [kept, env_kept]),
+            # Nothing replaced: a second apply of one commit keeps nothing.
+            ({"results": [unchanged]}, unchanged, []),
+            # First deploy, or check mode: no file to keep, and the registers may be empty.
+            ({}, {}, []),
+        )
+        for compose, env, expected in cases:
+            rendered = environment.from_string(
+                "{{ (" + template.strip().removeprefix("{{").removesuffix("}}") + ") | tojson }}"
+            ).render(control_plane_compose_delivery=compose, control_plane_env_delivery=env)
+            self.assertEqual(json.loads(rendered), expected, (compose, env))
 
 
 if __name__ == "__main__":
