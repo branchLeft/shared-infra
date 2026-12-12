@@ -40,6 +40,9 @@ provisioner:
     # through all of the run's output for a secret. It lives in the scenario's
     # ephemeral directory, which destroy removes.
     ANSIBLE_LOG_PATH: '${MOLECULE_EPHEMERAL_DIRECTORY}/ansible.log'
+    # -v prints a command's stdout and stderr in the log. At the default verbosity an ok result
+    # prints none, so a scan of the log could not find the token even if the role printed it.
+    ANSIBLE_VERBOSITY: '1'
   inventory:
     group_vars:
       all:

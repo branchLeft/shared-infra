@@ -134,8 +134,8 @@ class TokenTests(unittest.TestCase):
 
     def test_the_run_task_hides_its_result_and_prints_only_status_lines(self) -> None:
         run = _by_name()[RUN]
-        self.assertIs(run["no_log"], True)
-        self.assertIs(run["failed_when"], False)
+        self.assertIs(run.get("no_log"), True)
+        self.assertIs(run.get("failed_when"), False)
         shown = str(_by_name()["Show what the reconciler did to each object"])
         self.assertIn("control_plane_identity_status_lines", shown)
         self.assertNotIn("stdout", shown)
@@ -211,6 +211,21 @@ class DriftAndFailureTests(unittest.TestCase):
         self.assertEqual(install["mode"], "0640")
         self.assertIs(install["remote_src"], True)
         self.assertEqual(install["dest"], "{{ control_plane_identity_outputs_file }}")
+
+    def test_the_two_refusals_judge_the_drift_lines_and_the_exit_status(self) -> None:
+        by_name = _by_name()
+        drift = by_name[DRIFT]["ansible.builtin.assert"]
+        failed = by_name[FAILED]["ansible.builtin.assert"]
+        assert isinstance(drift, Mapping)  # noqa: S101
+        assert isinstance(failed, Mapping)  # noqa: S101
+        self.assertEqual(
+            drift["that"],
+            [
+                "control_plane_identity_run.stdout_lines | default([]) "
+                "| select('match', control_plane_identity_drift_pattern) | list | length == 0"
+            ],
+        )
+        self.assertEqual(failed["that"], ["control_plane_identity_run.rc | default(-1) == 0"])
 
     def test_the_drift_refusal_names_its_code_and_has_no_no_log(self) -> None:
         drift = _by_name()[DRIFT]
