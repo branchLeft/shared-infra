@@ -34,9 +34,11 @@
 # typing guards in a public inventory file. The diff is left on because an approver
 # must see a key or a step added to an allowlist.
 #
-# The `source` key is written for a host that takes bundles and for no other: a host that pulls
-# keeps a file byte for byte as it was, so a program rolled back to before the key existed still
-# parses it. The key is chosen by the host's name in the play and a constant list in vars/main.yml.
+# The `source` key is written for a host that takes bundles and for no other, and the
+# `return_enabled` key for a host that sets pull_trigger_return_enabled and for no other: a host
+# that does neither keeps a file byte for byte as it was, so a program rolled back to before the
+# keys existed still parses it. The source key is chosen by the host's name in the play and a
+# constant list in vars/main.yml.
 - name: Write the configuration
   ansible.builtin.copy:
     content: "{{ pull_trigger_config | ansible.builtin.combine(pull_trigger_config_source) | ansible.builtin.to_nice_json }}\n"
@@ -45,7 +47,9 @@
     group: root
     mode: '0644'
   vars:
-    pull_trigger_config_source: "{{ {'source': 'bundle'} if (enrolled_host | default('')) in pull_trigger_bundle_hosts else {} }}"
+    pull_trigger_config_source: >-
+      {{ ({'source': 'bundle'} if (enrolled_host | default('')) in pull_trigger_bundle_hosts else {})
+      | ansible.builtin.combine({'return_enabled': true} if pull_trigger_return_enabled | bool else {}) }}
     pull_trigger_config:
       remote_url: '{{ pull_trigger_remote_url }}'
       signers: '{{ pull_trigger_signers }}'

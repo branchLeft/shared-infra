@@ -49,3 +49,38 @@ ci_jump_owned_accounts:
 ci_jump_spool_key_file: /etc/ssh/authorized_keys.d/branchleft-jump-spool
 ci_jump_spool_sshd_dropin: /etc/ssh/sshd_config.d/41-branchleft-jump-spool.conf
 ci_jump_spool_reload_marker: /run/branchleft-jump-spool-reload-owed
+
+# What the role records of itself with the owned_paths module (ansible/patterns/owned_paths), so
+# that a release which no longer manages the keys removes the files an earlier one delivered, and
+# only those. The record is /var/lib/branchleft/owned_paths/ci_jump.json, root-only. Each root is
+# limited to the names this role gives its files: the sshd drop-ins directory is shared with
+# host_baseline (01-, 02-) and the earlier hand-made layout (50-), none of which start with these.
+# The key directory is a root and so is never removed by the module; the directory step in
+# _retire.yml removes it on its own proof (ci_jump_key_dir_mark).
+ci_jump_owner: ci_jump
+ci_jump_roots:
+  - path: '{{ ci_jump_key_dir }}'
+    name_prefixes: [branchleft-jump]
+  - path: '{{ ci_jump_sshd_config_dir }}'
+    name_prefixes: [40-branchleft-jump, 41-branchleft-jump-spool]
+# The paths a release delivers, by the flag of the account they belong to. The write steps place
+# these and no others, and the sweep removes any other path the record lists: a flag turned off
+# takes its two files out of this list, which is the whole of how a release stops delivering them.
+# tests/unit holds this list equal to the paths the write steps use.
+ci_jump_declared: >-
+  {{ ([{'path': ci_jump_sshd_dropin, 'kind': 'file'}, {'path': ci_jump_key_file, 'kind': 'file'}]
+  if (ci_jump_manage_keys | bool) else [])
+  + ([{'path': ci_jump_spool_sshd_dropin, 'kind': 'file'}, {'path': ci_jump_spool_key_file, 'kind': 'file'}]
+  if (ci_jump_spool_manage_keys | bool) else []) }}
+# Every path either account's files can have, whatever the flags say: a path in this list that is
+# on the host after the sweep, and that this release does not declare, is named in a warning.
+ci_jump_delivery_paths:
+  - '{{ ci_jump_sshd_dropin }}'
+  - '{{ ci_jump_key_file }}'
+  - '{{ ci_jump_spool_sshd_dropin }}'
+  - '{{ ci_jump_spool_key_file }}'
+# Written inside the key directory when a run of the write steps makes the directory, and never
+# otherwise. Its presence is the role's proof that it made the directory, which no other record
+# can show (the directory is a root of the record, not a path in it). A directory that was there
+# before the role made one is never claimed: with no mark it stays.
+ci_jump_key_dir_mark: '{{ ci_jump_key_dir }}/.branchleft-jump-made-this-directory'

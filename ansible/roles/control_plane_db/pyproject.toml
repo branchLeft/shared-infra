@@ -32,3 +32,8 @@ target-version = "py313"
   "subprocess-without-shell-equals-true",
   "hardcoded-sql-expression",
 ]
+"tests/unit/test_control_plane_db_new_login_server.py" = [
+  "start-process-with-partial-path",
+  "subprocess-without-shell-equals-true",
+  "hardcoded-sql-expression",
+]

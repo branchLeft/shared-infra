@@ -13,9 +13,10 @@ mypy_path = "$MYPY_CONFIG_FILE_DIR/library"
 disallow_any_explicit = true
 
 # ANS-2: Ansible's own imports are untyped, so the override names the ansible.*
-# modules and nothing else. A blanket ignore_missing_imports is not the override.
+# modules and nothing else. PyYAML ships no type information either; it is named too, not ignored
+# in bulk. A blanket ignore_missing_imports is not the override.
 [[tool.mypy.overrides]]
-module = ["ansible.*"]
+module = ["ansible.*", "yaml"]
 ignore_missing_imports = true
 
 [tool.ruff]

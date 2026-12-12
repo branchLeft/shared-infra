@@ -129,3 +129,18 @@ an odd number of quote marks or a backslash in a double-quoted string, and a pla
 continuation after a blank or comment line may carry a ``#`` line or a blank line as content,
 so the comparison is refused.
 ```
+
+## Block 12 (above `PROOF_WORKFLOWS`)
+
+```text
+The workflows whose finished run on main vouches for a commit's checks, with the events that
+count. The push delivery counts on a push. The release counts on a schedule or a manual run, and
+only when the run is of main: a manual run of another branch or of a tag has that name as its
+head branch and is no evidence. A commit that no delivery tested but a release did is a base all
+the same, since both run the one reusable workflow's lint and shards.
+
+The release's run list is read second, and an error reading it (the workflow may not exist yet,
+which GitHub answers with a 404) is no evidence, never a failure. Less evidence can only give an
+older base and so a larger diff, so more shards. An error reading the delivery's own list still
+raises, as before.
+```

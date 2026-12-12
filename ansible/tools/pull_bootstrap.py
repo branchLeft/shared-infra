@@ -129,10 +129,15 @@ SOURCE_VARIABLE: Final = "pull_trigger_config_source"
 # the host is given without this tool seeing it; it is refused instead.
 TASK_VARS_READ: Final = frozenset({CONFIG_VARIABLE, SOURCE_VARIABLE})
 SOURCE_EXPRESSION: Final = (
-    "{{ {'source': 'bundle'} if (enrolled_host | default('')) in pull_trigger_bundle_hosts"
-    " else {} }}"
+    "{{ ({'source': 'bundle'} if (enrolled_host | default('')) in pull_trigger_bundle_hosts"
+    " else {}) | ansible.builtin.combine({'return_enabled': true}"
+    " if pull_trigger_return_enabled | bool else {}) }}"
 )
 BUNDLE_HOSTS: Final = "pull_trigger_bundle_hosts"
+# The role's variable that makes a host take return requests. A new host is bootstrapped with it
+# off, so the file this tool renders never carries the key; a role default that turns it on is
+# refused rather than rendered.
+RETURN_ENABLED: Final = "pull_trigger_return_enabled"
 VALUE_EXPRESSION: Final = re.compile(r"\{\{ (?P<name>pull_trigger_[a-z_]+)(?P<int> \| int)? \}\}")
 REFERENCE: Final = re.compile(r"\{\{ (?P<name>[a-z_]+) \}\}")
 # Any text Ansible would template: an expression, a statement or a comment.
@@ -277,10 +282,11 @@ def source_of(expression: object, variables: Mapping[str, object]) -> dict[str, 
 
     Only the role's own expression is read: a host in the bundle list gets a ``source`` key, which
     ``check_config`` refuses. Raises BootstrapError if the expression is not the role's, or the
-    bundle list is not a list of names.
+    bundle list is not a list of names, or the returns variable is anything but false.
 
     Raises:
-        BootstrapError: The expression is not the role's, or the bundle list is not a list of names.
+        BootstrapError: The expression is not the role's, the bundle list is not a list of names,
+        or the returns variable is not false.
     """
     if expression != SOURCE_EXPRESSION:
         message = f"{SOURCE_VARIABLE} is not the expression this tool reads"
@@ -288,6 +294,9 @@ def source_of(expression: object, variables: Mapping[str, object]) -> dict[str, 
     hosts = variables.get(BUNDLE_HOSTS)
     if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
         message = f"{BUNDLE_HOSTS} is not a list of host names"
+        raise BootstrapError(message)
+    if variables.get(RETURN_ENABLED) is not False:
+        message = f"{RETURN_ENABLED} is not false: a new host is bootstrapped with returns off"
         raise BootstrapError(message)
     return {"source": "bundle"} if ENROLLED_HOST in hosts else {}
 

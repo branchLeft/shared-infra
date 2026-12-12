@@ -69,6 +69,15 @@ argument_specs:
           only when the host has none, and never over one. Empty writes nothing. A host that
           takes bundles with no floor refuses every request.
         default: ''
+      pull_trigger_return_enabled:
+        type: bool
+        description: >-
+          Whether this host takes return requests (the program's return mode) and keeps the records
+          that make a return possible. Off everywhere by default: a host that is not told keeps a
+          configuration byte for byte as it was and the program does nothing new on it. Turning it on
+          is a host decision of the owner. It never makes a host accept a return by itself: the key and
+          the account that send one are separate, and no host's inventory file sets this today.
+        default: false
       pull_trigger_steps:
         type: list
         elements: dict

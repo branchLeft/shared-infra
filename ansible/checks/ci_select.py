@@ -776,6 +776,17 @@ def direct_selection(
     return [shard for shard in shards if shard["path"] in wanted]
 
 
+def gate_shards(
+    event: str, changed: Sequence[str] | None, shards: list[dict[str, str]], root: Path
+) -> list[dict[str, str]]:
+    """Return the shards the gate's shard job runs for ``event``.
+
+    See ci_select.comments.md, block 19.
+    """
+    own = direct_selection(event, changed, shards, root)
+    return select(event, changed, shards, root) if own is None else own
+
+
 def parse_matrix(text: str) -> list[dict[str, str]] | None:
     """Return the shards of the matrix list_shards.py prints, or None when it is malformed."""
     try:
@@ -820,7 +831,7 @@ def main(argv: Sequence[str]) -> int:
         )
         return 1
     changed = read_changed(args.changed_file)
-    chosen = select(args.event, changed, every, args.root)
+    chosen = gate_shards(args.event, changed, every, args.root)
     unresolved = unresolved_references(args.root) if changed is not None else []
     if unresolved and args.event in (PULL_REQUEST, MERGE_GROUP):
         print(
@@ -830,19 +841,18 @@ def main(argv: Sequence[str]) -> int:
         )
         for where, text in unresolved[:5]:
             print(f"  {where}: {text}", file=sys.stderr)
+    triggers = run_everything_files(changed) if changed is not None else []
+    if triggers and args.event == PULL_REQUEST:
+        print(
+            f"{', '.join(triggers[:5])} would run every shard; on a pull request only the "
+            "shards of the pull request's own files run, and the nightly run does the rest.",
+            file=sys.stderr,
+        )
     print(f"{args.event}: {len(chosen)} of {len(every)} shard(s) selected.", file=sys.stderr)
     for shard in chosen:
         print(f"  {shard['name']}", file=sys.stderr)
     print(f"shards={'true' if chosen else 'false'}")
     print("matrix=" + json.dumps({"include": chosen or [NO_SHARD]}, separators=(",", ":")))
-    direct = direct_selection(args.event, changed, every, args.root)
-    if direct is not None and changed is not None:
-        # Printed only when a run-everything file made every shard run on a pull request:
-        # blocking_shards.py leaves the advisory shards not named here to the nightly run.
-        names = [shard["name"] for shard in direct]
-        print("direct=" + json.dumps(names, separators=(",", ":")))
-        triggers = run_everything_files(changed)
-        print("run_everything_files=" + json.dumps(triggers, separators=(",", ":")))
     return 0
 
 

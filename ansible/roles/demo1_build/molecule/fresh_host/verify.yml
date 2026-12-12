@@ -1,0 +1,74 @@
+---
+# What a first build must leave: the fourteen flags the broker did not make, the marker, the directory
+# the broker's, and the broker still running. The expected values are written out here, not read from the
+# role, so a role that left something else is a failure and not a test that agrees with it.
+- name: Verify the first build
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_flag_dir: /var/lib/branchleft-broker/drain-flags
+    verify_slots: ['0', '1', '2', '3', '4', '5', '6']
+  tasks:
+    - name: List the flags
+      ansible.builtin.find:
+        paths: '{{ verify_flag_dir }}'
+        file_type: any
+        hidden: true
+      register: demo1_build_verify_flags
+
+    - name: Look at the flag directory, the marker and the staging directory
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      loop:
+        - '{{ verify_flag_dir }}'
+        - /etc/branchleft/demo1-drain-flags-preseeded
+        - /var/lib/branchleft/demo-drain-flags-staging
+      register: demo1_build_verify_paths
+
+    - name: Assert one flag per slot and colour, root's and empty, in the broker's directory, with the marker
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_flags.files | map(attribute='path') | map('basename') | sort
+            == (verify_slots | product(['a', 'b']) | map('join', '-') | map('regex_replace', '$', '.drain') | sort)
+          - demo1_build_verify_flags.files | map(attribute='uid') | unique | list == [0]
+          - demo1_build_verify_flags.files | map(attribute='size') | unique | list == [0]
+          - demo1_build_verify_paths.results[0].stat.pw_name == 'broker'
+          - demo1_build_verify_paths.results[0].stat.gr_name == 'broker'
+          - demo1_build_verify_paths.results[0].stat.mode == '0755'
+          - demo1_build_verify_paths.results[1].stat.isreg
+          - demo1_build_verify_paths.results[1].stat.pw_name == 'root'
+          - demo1_build_verify_paths.results[1].stat.mode == '0644'
+          - not demo1_build_verify_paths.results[2].stat.exists
+        quiet: true
+        fail_msg: >-
+          The first build did not leave fourteen root-owned empty flags in the broker's directory with the
+          marker, or left the staging directory. Flags found: {{ demo1_build_verify_flags.files | map(attribute='path') | list }}.
+
+    - name: Ask systemd about the broker
+      ansible.builtin.systemd_service:
+        name: branchleft-broker.service
+      register: demo1_build_verify_broker
+      changed_when: false
+
+    - name: Ask the broker for the status of slot 0
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8090/status/0
+        status_code: 200
+      register: demo1_build_verify_status
+      changed_when: false
+
+    - name: Assert the running broker was left running and answering
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_broker.status.ActiveState == 'active'
+          - demo1_build_verify_status.status == 200
+        quiet: true
+        fail_msg: The broker is not active, or does not answer, after the role moved the flag directory into place.
+
+    - name: Assert no colour unit is active
+      ansible.builtin.systemd_service:
+        name: 'branchleft-compose@demo-0-a.service'
+      register: demo1_build_verify_colour
+      changed_when: false
+      failed_when: demo1_build_verify_colour.status.ActiveState != 'inactive'

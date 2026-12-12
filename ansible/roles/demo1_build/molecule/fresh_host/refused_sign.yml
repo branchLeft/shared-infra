@@ -1,0 +1,154 @@
+---
+# One case of the fresh-host proof, imported by converge.yml: the broker's empty drain-flag directory
+# on a host that shows one sign of an earlier build. The role's directory step must refuse it with the
+# same message as any empty, unmarked directory, naming both remedies, before it creates anything, and
+# must seed nothing and write no marker. The sign is planted on the host the real broker started, and
+# removed in every outcome.
+#
+# converge_case.kind is the sign: state_file and lease_file are written into the real broker's own
+# directories; active_unit is a colour instance started from a unit file under /run, so that the unit is
+# the only sign (a file under /etc/systemd/system would be a sign of its own); slot_dir, dropin_dir and
+# other_release are directories at the paths a built host holds.
+- name: Refuse a broker-made empty directory with a sign of an earlier build
+  hosts: all
+  gather_facts: false
+  tags: [molecule-idempotence-notest]
+  vars:
+    converge_flag_dir: /var/lib/branchleft-broker/drain-flags
+    converge_marker: /etc/branchleft/demo1-drain-flags-preseeded
+    converge_slot: '0'
+    converge_unit: branchleft-compose@demo-0-a.service
+    converge_unit_file: /run/systemd/system/branchleft-compose@demo-0-a.service
+    converge_sign_paths:
+      state_file: /var/lib/branchleft-broker/state/0.json
+      lease_file: /var/lib/branchleft-broker/lease/0.json
+      slot_dir: '/opt/branchleft/demo-{{ converge_slot }}'
+      dropin_dir: /etc/systemd/system/branchleft-compose@demo-0-a.service.d
+      other_release: /opt/branchleft/demo-host/releases/0000000000000000000000000000000000000000
+  tasks:
+    - name: Prove the sign is refused and nothing is created
+      when: not ansible_check_mode
+      block:
+        - name: Plant a file the broker would have written
+          ansible.builtin.copy:
+            content: ''
+            dest: '{{ converge_sign_paths[converge_case.kind] }}'
+            owner: broker
+            group: broker
+            mode: '0644'
+          changed_when: false
+          when: converge_case.kind in ['state_file', 'lease_file']
+
+        - name: Plant a directory a built host holds
+          ansible.builtin.file:
+            path: '{{ converge_sign_paths[converge_case.kind] }}'
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+          changed_when: false
+          when: converge_case.kind in ['slot_dir', 'dropin_dir', 'other_release']
+
+        - name: Make the directory of transient units
+          ansible.builtin.file:
+            path: /run/systemd/system
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+          changed_when: false
+          when: converge_case.kind == 'active_unit'
+
+        - name: Write a colour instance that stays active once started
+          ansible.builtin.copy:
+            dest: '{{ converge_unit_file }}'
+            owner: root
+            group: root
+            mode: '0644'
+            content: |
+              [Unit]
+              Description=Test stand-in for a running colour, removed by the case
+
+              [Service]
+              Type=oneshot
+              ExecStart=/bin/true
+              RemainAfterExit=yes
+          changed_when: false
+          when: converge_case.kind == 'active_unit'
+
+        - name: Start the colour instance
+          ansible.builtin.systemd_service:
+            name: '{{ converge_unit }}'
+            state: started
+            daemon_reload: true
+          changed_when: false
+          when: converge_case.kind == 'active_unit'
+
+        - name: Run the role's directory step
+          ansible.builtin.include_role:
+            name: branchleft.demo1_build
+            tasks_from: _dirs.yml
+
+        - name: Fail if a host with a sign of an earlier build was accepted
+          ansible.builtin.fail:
+            msg: The role accepted an empty drain-flag directory on a host with {{ converge_case.name }}.
+      rescue:
+        - name: Assert the refusal was the empty-directory refusal, naming both remedies
+          ansible.builtin.assert:
+            that:
+              - "'exists, holds no drain flag and there is no marker' in (ansible_failed_result.msg | default(''))"
+              - "'install -m 0644 -o root -g root /dev/null ' ~ converge_marker in (ansible_failed_result.msg | default(''))"
+              - "'rmdir ' ~ converge_flag_dir in (ansible_failed_result.msg | default(''))"
+            quiet: true
+            fail_msg: >-
+              The role failed on {{ converge_case.name }} for a reason other than the refusal of an empty
+              flag directory, or accepted it: {{ ansible_failed_result.msg | default('') }}
+
+        - name: Look at what the refused step left
+          ansible.builtin.find:
+            paths:
+              - /var/lib/branchleft-broker/drain-flags
+              - /var/lib/branchleft
+            patterns: '*.drain,demo-router,demo-drain-flags-staging'
+            file_type: any
+            recurse: true
+          register: demo1_build_fresh_refused_left
+
+        - name: Look at the marker after the refusal
+          ansible.builtin.stat:
+            path: '{{ converge_marker }}'
+            follow: false
+          register: demo1_build_fresh_refused_marker
+
+        - name: Assert the refusal seeded nothing, wrote no marker and made no directory the role declares
+          ansible.builtin.assert:
+            that:
+              - demo1_build_fresh_refused_left.files | length == 0
+              - not demo1_build_fresh_refused_marker.stat.exists
+            quiet: true
+            fail_msg: >-
+              The refused step seeded a flag, wrote the marker, created the socket tree or made the staging
+              directory. It must stop before it creates anything.
+      always:
+        - name: Stop the colour instance
+          ansible.builtin.systemd_service:
+            name: '{{ converge_unit }}'
+            state: stopped
+          changed_when: false
+          failed_when: false
+          when: converge_case.kind == 'active_unit'
+
+        - name: Remove everything the case made
+          ansible.builtin.file:
+            path: '{{ item }}'
+            state: absent
+          loop:
+            - '{{ converge_sign_paths[converge_case.kind] | default(converge_unit_file) }}'
+            - '{{ converge_unit_file }}'
+          changed_when: false
+
+        - name: Reload systemd, so the removed instance is forgotten
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+          changed_when: false
+          when: converge_case.kind == 'active_unit'

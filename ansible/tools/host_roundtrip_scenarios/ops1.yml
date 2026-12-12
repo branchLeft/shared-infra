@@ -1,0 +1,82 @@
+---
+# ops1 is the operations host: the control plane, its database, Nextcloud, monitoring of the estate
+# and the backups run on it. The scenario applies twenty-two of its twenty-seven roles in a
+# container; the five it skips are named below, each with its reason. A round trip of it describes
+# the playbook applied in a container, not the machine: no database, Nextcloud data, backup or
+# mail collector behaviour is exercised.
+#
+# The keys. Three applied roles make a key on the host from the system's random source the first
+# time they run, and the backup worker's pinned prerequisite installer makes gpg's keyring there.
+# Two equal hosts hold different ones, so their content cannot be compared. They are listed under
+# names_only_trees, not excluded: for each one the round trip proves that the file is present and
+# that its mode and owner are the older release's, after a release and its return. It does NOT
+# prove anything about the content of those eight files: a return that left a different key, or a
+# release that replaced one, would not show. The roles' units, directories and other files are
+# compared in full.
+host: ops1
+skip_roles:
+  egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
+  control_plane_db: >-
+    it holds the control plane's database (a data role) and needs the portal's running stack and its pinned
+    application image; no stack runs in this container
+  nextcloud_stack: >-
+    it adopts a hand-installed Nextcloud copy with its file store and database (a data role); no such copy
+    exists in this container
+  control_plane: >-
+    it holds the control plane's stack and database (a data role) and refuses to run unless the stack's image
+    record is there and every Nextcloud container is healthy; neither exists in this container
+  status_page: >-
+    it reads the DOCKER-USER firewall chain and refuses to bind its port unless the control plane has loaded
+    the drop rule; a container cannot exercise the firewall and the control plane is skipped
+# A test address that is no host of the estate's address plan. No applied ops1 role needs the
+# host's own address (only status_page, which is skipped, binds it), so the address is one that is
+# in the container network and in no plan row.
+address: 10.20.1.60
+# The container runs the Docker daemon the host baseline installs, so it is given the
+# capabilities that daemon needs to run its own storage and network namespaces, without
+# --privileged. Rules load into the container's own network namespace only.
+capabilities:
+  NET_ADMIN: the firewall roles' own tests add it; rules load into the container's own network namespace only
+  SYS_ADMIN: the Docker daemon mounts its own storage and namespaces inside the container
+  NET_RAW: the Docker daemon opens raw sockets for its bridge network inside the container
+  MKNOD: the Docker daemon creates device nodes its storage driver needs, inside the container
+  SYS_RESOURCE: the Docker daemon raises its own limits, inside the container
+docker_expected: >-
+  the host runs a Docker daemon (installed by host_baseline); the break-glass role pulls its image through it,
+  so the daemon must answer, or the capture is not proven
+nested_docker: the container runs its own dockerd; the host baseline installs Docker and the break-glass role needs a daemon that answers
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+excludes:
+  'file:/etc/hostname': Docker writes it per container; no ops1 role manages the host name
+  'file:/etc/hosts': Docker writes it per container; no ops1 role manages it
+  'file:/etc/resolv.conf': Docker writes it per container; no ops1 role manages the resolver
+  # The test daemon's own bookkeeping, as in the other nested-daemon scenarios. Each of the seven
+  # was measured to differ between two equal hosts with none of them excluded.
+  'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own random id, measured to differ between two equal hosts
+  'file:/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db': the test daemon's own metadata database, measured to differ between two equal hosts
+  'file:/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/metadata.db': >-
+    the test daemon's own snapshot database, measured to differ between two equal hosts
+  'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own random worker id, measured to differ between two equal hosts
+  'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
+  'file:/var/lib/docker/image/identity-cache.db': the test daemon's own image bookkeeping, measured to differ between two equal hosts
+  'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts
+# Files whose content differs between two equal hosts but whose presence, mode and owner are
+# compared. Each was measured to differ between two containers that ran the same older commit.
+names_only_trees:
+  /etc/branchleft/content-safety/channel-signing.key: >-
+    the channel signing key safety_channel_key makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/content-safety/channel-signing.pub: >-
+    the public half of the random channel signing key; the content differs between two equal hosts
+  /etc/branchleft/provisioning-controller/ssh/id_ed25519: >-
+    the key provisioning_controller_host makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/provisioning-controller/ssh.pub: >-
+    the public half of the random key of provisioning_controller_host; the content differs between two equal hosts
+  /etc/branchleft/ring-controller/record-signing/record-signing.key: >-
+    the record-signing key ring_controller_host makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/ring-controller/record-signing.pub: >-
+    the public half of the random record-signing key; the content differs between two equal hosts
+  /root/.gnupg/pubring.kbx: >-
+    gpg's own keyring, made on first use by the backup worker's pinned prerequisite installer; the content differs between two equal hosts
+  /root/.gnupg/trustdb.gpg: >-
+    gpg's own trust database, made on first use by the backup worker's pinned prerequisite installer; the content differs between two equal hosts

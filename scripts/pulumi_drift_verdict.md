@@ -16,7 +16,8 @@ The decision is the pure function `guard_decision`:
   may still reach it). The overview names the run.
 - `unreadable`: any read failed, or a page was not whole (fewer items than `total_count`), for a
   workflow the stack watches. A failed read is never `skipped`, even when another workflow shows a
-  run.
+  run. The guard's log line names the failed read's HTTP status and message (`reading ci.yml runs
+failed: HTTP 403: ...`); the outputs carry only `unreadable`.
 
 `check` judges one stack. It reads the `pulumi preview --refresh --json` output and four values from
 the environment (never from arguments, so nothing the preview produced is parsed as a flag):

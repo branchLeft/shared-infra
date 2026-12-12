@@ -25,6 +25,11 @@ demo1_build_broker_slots_dir: /var/lib/branchleft/broker-slots
 demo1_build_socket_root: /var/lib/branchleft/demo-router
 demo1_build_broker_state_dir: /var/lib/branchleft-broker
 demo1_build_flag_dir: /var/lib/branchleft-broker/drain-flags
+# Where the broker keeps a slot's state and its lease, as its environment file names them
+# (BROKER_STATE_DIR, BROKER_LEASE_DIR). _flag_fresh.yml reads both, and reads them only while the
+# environment file names these same paths.
+demo1_build_broker_slot_state_dir: /var/lib/branchleft-broker/state
+demo1_build_broker_lease_dir: /var/lib/branchleft-broker/lease
 # Where the flags are written before the drain-flag directory is moved to its place.
 # Its parent, the state root, is root's and closed to group and others (the
 # preconditions require it), so the broker cannot rename or replace the staging
@@ -334,6 +339,13 @@ demo1_build_colour_instances: |-
   {%- endfor -%}
   {%- endfor -%}
   {{ out }}
+
+# The places a host that was ever built holds and a fresh one does not: each is written by this
+# role after _dirs.yml has run (or by the pinned programs that built the host before this role
+# did), so on the run that first builds a host none exists when _flag_fresh.yml reads them.
+# Colour drop-ins, the shared compose template and the router unit are found by pattern there.
+demo1_build_earlier_build_paths: >-
+  {{ [demo1_build_socket_root, demo1_build_candidate_dir, demo1_build_sidecar_image_env_path] + demo1_build_slot_dirs }}
 
 # How the colour renderer prints its drop-ins: "## <unit instance>", the drop-in
 # text, and a blank line, for each colour. The command module strips the output's

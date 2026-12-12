@@ -1318,6 +1318,33 @@ class PrincipalsTests(unittest.TestCase):
             _vars()["control_plane_db_documents_reader_login"], "portal_documents_reader_login"
         )
 
+    def test_only_the_logins_nothing_holds_the_password_of_are_reissued_when_their_file_is_absent(
+        self,
+    ) -> None:
+        keep = (
+            "Keep the credential of each login the database lacks "
+            "and stage its password for the program"
+        )
+        module = cast(dict[str, str], self._task(keep)["control_plane_db_new_login"])
+        # An entry that does not say so is never reissued.
+        self.assertEqual(
+            module["reissue_without_file"], "{{ item.reissue_without_file | default(false) }}"
+        )
+        logins = cast(list[dict[str, object]], _vars()["control_plane_db_new_logins"])
+        reissued = sorted(str(e["login"]) for e in logins if e.get("reissue_without_file") is True)
+        # The provisioner login is created by a full provision with the password the owner placed
+        # and saved, and no URL file is written for it: a login of it with no file is held by them.
+        self.assertEqual(
+            reissued,
+            [
+                "{{ control_plane_db_documents_reader_login }}",
+                "{{ control_plane_db_prospect_login }}",
+            ],
+        )
+        for entry in logins:
+            if "provisioner" in str(entry["login"]):
+                self.assertNotIn("reissue_without_file", entry)
+
     def test_the_staged_passwords_are_taken_off_the_disk_on_every_way_out(self) -> None:
         deliver = _text("_deliver.yml")
         cleanup = deliver.index("Remove the staged passwords of the logins")

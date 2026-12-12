@@ -67,3 +67,14 @@ project's own marker (`projectGuard.ts`'s `assertProject` with
 message names no server: a preview's output gets pasted into issues, and
 a project's inventory does not belong there.
 ```
+
+## Block 7 (above `// See dnsZone.comments.md, block 7: false until the import has landed.`)
+
+```text
+The demo zone was made by hand in the Hetzner Console, so it is imported, not
+created: Pulumi refuses an import whose declared inputs differ from what the
+zone holds, which is what keeps the first plan to imports only and the live
+records untouched. The Console leaves Hetzner's own delete protection off, so
+the import must declare it off; turning it on is a second, ordinary update
+once the import has landed. Pulumi's own `protect` is on from the start.
+```

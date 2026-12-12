@@ -21,7 +21,6 @@ from urllib.error import HTTPError
 API = "https://api.github.com"
 WORKFLOW_FILE = "ansible.yml"
 BLOCKING_PREFIX = "Harness: "
-ADVISORY_PREFIX = "Advisory harness: "
 PAGE = 30
 MAX_PAGES = 100
 # One request and up to three retries of a 5xx or a connection error, backing off 2, 4, 8 seconds.
@@ -44,10 +43,9 @@ class ApiError(Exception):
 
 @dataclass(frozen=True)
 class ShardResult:
-    """One shard job of a run: which shard, whether the check waits for it, how it ended."""
+    """One shard job of a run: which shard, how it ended, where its log is."""
 
     shard: str
-    blocking: bool
     conclusion: str
     url: str
 
@@ -103,49 +101,36 @@ def shard_results(jobs: Iterable[Mapping[str, object]]) -> list[ShardResult]:
     found: list[ShardResult] = []
     for job in jobs:
         name = str(job.get("name") or "")
-        for prefix, blocking in ((BLOCKING_PREFIX, True), (ADVISORY_PREFIX, False)):
-            if name.startswith(prefix) and "${{" not in name:
-                found.append(
-                    ShardResult(
-                        shard=name.removeprefix(prefix),
-                        blocking=blocking,
-                        conclusion=str(job.get("conclusion") or ""),
-                        url=str(job.get("html_url") or ""),
-                    )
+        if name.startswith(BLOCKING_PREFIX) and "${{" not in name:
+            found.append(
+                ShardResult(
+                    shard=name.removeprefix(BLOCKING_PREFIX),
+                    conclusion=str(job.get("conclusion") or ""),
+                    url=str(job.get("html_url") or ""),
                 )
+            )
     return found
 
 
-def count(results: Sequence[ShardResult], *, blocking: bool) -> tuple[int, int, int]:
-    """Return (passed, failed, other) for the blocking or the advisory shards."""
-    kind = [result for result in results if result.blocking == blocking]
-    passed = sum(result.passed for result in kind)
-    failed = sum(result.failed for result in kind)
-    return passed, failed, len(kind) - passed - failed
+def count(results: Sequence[ShardResult]) -> tuple[int, int, int]:
+    """Return (passed, failed, other) for the shards."""
+    passed = sum(result.passed for result in results)
+    failed = sum(result.failed for result in results)
+    return passed, failed, len(results) - passed - failed
 
 
 def summary(results: Sequence[ShardResult]) -> str:
-    """Return the step summary: both counts, and every red shard in one table."""
+    """Return the step summary: the counts, and every red shard in one table."""
+    passed, failed, other = count(results)
     lines = ["## Container tests", ""]
-    lines += ["| Kind | Passed | Failed | Not run or running |", "| --- | --- | --- | --- |"]
-    for label, blocking in (
-        ("Blocking (the required check fails with these)", True),
-        ("Advisory (the required check does not wait for these)", False),
-    ):
-        passed, failed, other = count(results, blocking=blocking)
-        lines.append(f"| {label} | {passed} | {failed} | {other} |")
-    red = [result for result in results if result.failed]
+    lines += ["| Passed | Failed | Not run or running |", "| --- | --- | --- |"]
+    lines.append(f"| {passed} | {failed} | {other} |")
+    red = sorted((result for result in results if result.failed), key=lambda item: item.shard)
     lines.append("")
     if red:
-        lines += [
-            "### Red shards: the approver records each red advisory shard on the pull request"
-        ]
-        lines += ["", "| Shard | Kind | Result | Job |", "| --- | --- | --- | --- |"]
-        for result in sorted(red, key=lambda item: (item.blocking is False, item.shard)):
-            kind = "blocking" if result.blocking else "advisory"
-            lines.append(
-                f"| `{result.shard}` | {kind} | {result.conclusion} | [job]({result.url}) |"
-            )
+        lines += ["### Red shards", "", "| Shard | Result | Job |", "| --- | --- | --- |"]
+        for result in red:
+            lines.append(f"| `{result.shard}` | {result.conclusion} | [job]({result.url}) |")
     else:
         lines.append("No container test is red.")
     return "\n".join(lines) + "\n"

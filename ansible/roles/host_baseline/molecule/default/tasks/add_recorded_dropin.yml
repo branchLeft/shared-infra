@@ -1,0 +1,45 @@
+---
+# Stands in for an earlier release of the role: a drop-in on the host and an entry for it in the
+# record, with the sha256 it has, as the role's own record would hold it. The record is read from
+# the host and written back with the one entry added, so the role's other entries are untouched.
+- name: Put the drop-in on the host
+  ansible.builtin.copy:
+    content: "Port 22\n"
+    dest: /etc/ssh/sshd_config.d/02-branchleft-extra.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Read its hash
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config.d/02-branchleft-extra.conf
+    checksum_algorithm: sha256
+  register: host_baseline_add_recorded_stat
+
+- name: Read the record
+  ansible.builtin.slurp:
+    src: /var/lib/branchleft/owned_paths/host_baseline.json
+  register: host_baseline_add_recorded_record
+
+- name: Write the record with the drop-in listed
+  ansible.builtin.copy:
+    content: |
+      {{ host_baseline_add_recorded_document | ansible.builtin.to_nice_json(indent=2, sort_keys=true) }}
+    dest: /var/lib/branchleft/owned_paths/host_baseline.json
+    owner: root
+    group: root
+    mode: '0600'
+  vars:
+    host_baseline_add_recorded_old: '{{ host_baseline_add_recorded_record.content | ansible.builtin.b64decode | ansible.builtin.from_json }}'
+    host_baseline_add_recorded_path: /etc/ssh/sshd_config.d/02-branchleft-extra.conf
+    host_baseline_add_recorded_kept: >-
+      {{ host_baseline_add_recorded_old.entries
+      | ansible.builtin.rejectattr('path', 'equalto', host_baseline_add_recorded_path) | ansible.builtin.list }}
+    host_baseline_add_recorded_new:
+      kind: file
+      path: '{{ host_baseline_add_recorded_path }}'
+      sha256: '{{ host_baseline_add_recorded_stat.stat.checksum }}'
+    host_baseline_add_recorded_document:
+      format: 1
+      owner: host_baseline
+      entries: '{{ host_baseline_add_recorded_kept | ansible.builtin.union([host_baseline_add_recorded_new]) | ansible.builtin.sort(attribute="path") }}'

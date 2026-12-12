@@ -96,6 +96,13 @@ control_plane_db_migrator_login: portal_migrator_login
 # The documents reader's credential is the exception: the provisioning service's documents gate reads it by
 # file, through a compose secret, as the applications image's user, so it is root:1000 0640 like the
 # console's and portal's URL files. Its login can read two tables and nothing else.
+#
+# reissue_without_file: a login that exists with no credential file is given a new password and the file
+# (control_plane_db_new_login). Only for a login that only this step makes, so a login with no file is one an
+# older image made with a password no one holds: the prospect login and the documents reader. The provisioner
+# login is not in this set: a full provision creates it with the password the owner placed and saved in the
+# password manager and writes no URL file for it, so an existing provisioner login with no file is one the owner
+# holds, and a new password would take that copy from them.
 control_plane_db_prospect_login: portal_prospect_login
 control_plane_db_documents_reader_login: portal_documents_reader_login
 control_plane_db_new_logins:
@@ -109,6 +116,7 @@ control_plane_db_new_logins:
     staged_name: prospect-new-password
     staged: '{{ control_plane_db_input_dir }}/prospect-new-password'
     env: PORTAL_PROSPECT_PASSWORD_FILE
+    reissue_without_file: true
   - login: '{{ control_plane_db_documents_reader_login }}'
     credential: '{{ control_plane_db_config_dir }}/documents-reader-database-url'
     credential_group: '{{ control_plane_db_input_gid }}'
@@ -116,6 +124,7 @@ control_plane_db_new_logins:
     staged_name: documents-reader-new-password
     staged: '{{ control_plane_db_input_dir }}/documents-reader-new-password'
     env: PORTAL_DOCUMENTS_READER_PASSWORD_FILE
+    reissue_without_file: true
 control_plane_db_database_host: db
 control_plane_db_database_name: portal
 

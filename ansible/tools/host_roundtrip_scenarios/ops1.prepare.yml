@@ -1,0 +1,123 @@
+---
+# The host as it is provisioned, before its playbook runs. Everything here is a stand-in or a
+# fixture, and the round trip lists it in its result. The base packages, accounts and directories
+# are what the host's first boot and hand installers leave; the fixture inputs are invented
+# placeholders with no meaning outside this file (the hosts are from the ranges reserved for
+# documentation or the .invalid domain, the keys and passwords are made-up text, the account names
+# are made up). They stand in for the owner's private inputs, which no round trip may hold. Both
+# containers of a run get the same file.
+#
+# The two jump account names are optional host inputs of ops1. They are given here because the
+# owner's values file sets the provisioning controller's other four route inputs, and that role
+# refuses a route with some of its six inputs set. The other optional inputs are left out, so the
+# broker tunnel, the ring controller's ledger key, the support mail password and the demo tenant's
+# owner address stay unset, as they are until the owner seeds them.
+#
+# The break-glass signing key is made by hand and escrowed by hand on the real host; the break-glass
+# role only looks at its owner and mode. The file here holds made-up text, never a key.
+#
+# The host's earlier delivery of the host baseline is applied here as a real role, as the host's
+# history applied it before the rest: it installs Docker, and the nested test daemon has to be
+# running before the first capture. It comes from the older commit, as the stand-in play always
+# does. The deploy tooling is not applied here: on this host class (internal) it installs no policy
+# program and needs no daemon, so the playbook applies it for real.
+- name: Provision the container as a host would be
+  hosts: all
+  gather_facts: false
+  vars:
+    prepare_fixture_inputs:
+      backup_worker_db_host: 192.0.2.20
+      backup_worker_db_user: fixture_backup
+      backup_worker_db_password: fixture-not-a-password
+      backup_worker_db_ca_pem: "-----BEGIN CERTIFICATE-----\nZml4dHVyZS1ub3QtYS1jZXJ0aWZpY2F0ZQ==\n-----END CERTIFICATE-----\n"
+      backup_worker_bucket: fixture-backups
+      backup_worker_s3_endpoint: objects.fixture.invalid
+      backup_worker_s3_region: fixture-region-1
+      backup_worker_s3_access_key_id: FIXTUREKEYID0001
+      backup_worker_s3_secret_access_key: fixture-not-a-secret
+      backup_worker_tenants:
+        - slug: fixture-tenant
+          recipient: age10123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijkl
+      backup_restore_state_copy_recipient: age1zyxwvutsrqponmlkjihgfedcba9876543210zyxwvutsrqponmlkjihgfe
+      backup_restore_state_copy_dest_access_key_id: FIXTUREDEST0001
+      backup_restore_state_copy_estate_bucket: fixture-state-estate
+      backup_restore_state_copy_estate_endpoint: objects.fixture.invalid
+      backup_restore_state_copy_estate_region: fixture-region-1
+      backup_restore_state_copy_estate_access_key_id: FIXTUREESTATE0001
+      backup_restore_state_copy_tenant_bucket: fixture-state-tenant
+      backup_restore_state_copy_tenant_endpoint: objects.fixture.invalid
+      backup_restore_state_copy_tenant_region: fixture-region-1
+      backup_restore_state_copy_tenant_access_key_id: FIXTURETENANT0001
+      provisioning_controller_host_edge1_jump_user: fixture-jump-one
+      provisioning_controller_host_edget_jump_user: fixture-jump-two
+  tasks:
+    - name: Refresh the apt index, which the image ships empty
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install the packages every provisioned host already has
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - sudo
+          - acl
+          - iptables
+          - iproute2
+        state: present
+
+    - name: Make the CI deploy account, as the host's first boot does
+      ansible.builtin.user:
+        name: deploy
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Put the deploy sudoers drop-in in place, as the host's first boot does
+      ansible.builtin.copy:
+        content: "deploy ALL=(root) NOPASSWD: /usr/local/sbin/branchleft-deploy\n"
+        dest: /etc/sudoers.d/50-branchleft-deploy
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Make the directories the host's provisioning leaves and the roles assert but never make
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /etc/branchleft
+        - /opt/branchleft
+        - /var/lib/branchleft
+
+    - name: Make the directory of the break-glass signing key, root's only
+      ansible.builtin.file:
+        path: /etc/branchleft/break-glass
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Put made-up text where the owner's break-glass signing key would be
+      ansible.builtin.copy:
+        content: "FIXTURE PLACEHOLDER, NOT A KEY\n"
+        dest: /etc/branchleft/break-glass/signing-key.pem
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Place the fixture inputs file, root-only
+      ansible.builtin.copy:
+        content: '{{ prepare_fixture_inputs | to_json }}'
+        dest: /etc/branchleft/host-inputs.json
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Apply the host baseline, as the host's earlier delivery did
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline

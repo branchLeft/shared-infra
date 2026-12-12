@@ -1,0 +1,61 @@
+{
+  "schema": 6,
+  "proof_role_dirs": [
+    "templates",
+    "files",
+    "defaults",
+    "vars",
+    "tasks",
+    "handlers",
+    "meta",
+    "library"
+  ],
+  "installed_tools": [
+    "ansible/tools/host_look.py",
+    "ansible/tools/look_known_hosts",
+    "ansible/tools/look/facts.json",
+    "ansible/tools/seed_host_inputs.py"
+  ],
+  "proof_prefixes": [
+    {
+      "prefix": "ansible/playbooks/",
+      "rule": "playbook"
+    },
+    {
+      "prefix": "ansible/inventories/",
+      "rule": "host inventory"
+    },
+    {
+      "prefix": "ansible/patterns/",
+      "rule": "pattern"
+    },
+    {
+      "prefix": "ansible/owner_vars/",
+      "rule": "host owner values"
+    }
+  ],
+  "not_host_reaching": {
+    "prefixes": [
+      "docs/",
+      "ansible/checks/",
+      "ansible/tools/",
+      ".github/",
+      "ansible/harness/",
+      "ansible/role_skeleton/"
+    ],
+    "suffixes": [".md"],
+    "directory_names": ["molecule", "tests"],
+    "name_prefixes": ["test_"],
+    "keep": [
+      "ansible/checks/risk_class.json",
+      "ansible/checks/risk_class.py",
+      ".github/workflows/ansible-delivery.yml",
+      ".github/workflows/ci.yml",
+      ".github/workflows/publish-edge-caddy.yml",
+      ".github/workflows/publish-hetzner-host.yml",
+      "ansible/checks/return_never.json",
+      "ansible/checks/return_never.py"
+    ]
+  },
+  "never_list": "ansible/checks/return_never.json"
+}

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import blocking_shards
 from ci_select import NO_SHARD
-from test_ci_gate_order import ANSIBLE_WORKFLOW, get, run_gate, script
+from test_ci_gate_order import ANSIBLE_WORKFLOW, get, items, keys, run_gate, script
 
 ROOT = Path(__file__).resolve().parents[2]
 LIST_SHARDS = ROOT / "ansible" / "harness" / "list_shards.py"
@@ -66,35 +66,28 @@ def real_shards() -> list[dict[str, str]]:
     return listed
 
 
-def expected_to_pass(event: str, listed: bool, result: str) -> bool:
+def expected_to_pass(event: str, result: str) -> bool:
     """Say whether the required check passes, written out by rule and not by the code's route.
 
-    A full run needs every shard to pass. An unlisted shard never decides; the queue may skip.
+    A selected shard decides on every event. Only the merge queue may skip it.
     """
-    if event in FULL_RUN_EVENTS:
-        return result == "success"
-    if not listed:
-        return True
     if event == "merge_group":
         return result in ("success", "skipped")
     return result == "success"
 
 
-def gate_exit(event: str, listed: bool, result: str) -> int:
-    """Return the exit status of the workflow's gate script for one shard in one situation.
-
-    The gate sees only the blocking job; an advisory job's result never reaches it.
-    """
-    blocking, _ = blocking_shards.partition(
-        event, [ONE_SHARD], frozenset({ONE_SHARD["name"]} if listed else ())
+def gate_exit(event: str, result: str) -> int:
+    """Return the exit status of the workflow's gate script for one selected shard."""
+    selected = blocking_shards.selected_from(
+        "matrix=" + json.dumps({"include": [ONE_SHARD]}, separators=(",", ":"))
     )
     gate_script = str(get(ANSIBLE_WORKFLOW, "jobs", "roles", "steps", 0, "run"))
     return run_gate(
         gate_script,
         {
             "EVENT": event,
-            "BLOCKING": "true" if blocking else "false",
-            "BLOCKING_RESULT": result if blocking else "skipped",
+            "BLOCKING": "true" if selected else "false",
+            "BLOCKING_RESULT": result,
         },
     )
 
@@ -134,10 +127,6 @@ class TheListTest(unittest.TestCase):
         present = {shard["path"] for shard in self.shards} & set(LOCKOUT_PATHS)
         self.assertEqual(8, len(present))
         self.assertEqual(8, len(LOCKOUT_PATHS))
-
-    def test_the_list_is_not_the_whole_tree(self) -> None:
-        # A list naming every shard would make advisory mean nothing.
-        self.assertLess(len(self.listed), len(self.names) // 2)
 
 
 class ProblemsTest(unittest.TestCase):
@@ -196,23 +185,9 @@ class SplitTest(unittest.TestCase):
     def names(self, shards: Sequence[Mapping[str, str]]) -> list[str]:
         return [shard["name"] for shard in shards]
 
-    def test_a_pull_request_splits_by_the_list(self) -> None:
-        blocking, advisory = blocking_shards.partition(
-            "pull_request", self.SELECTED, frozenset({"x"})
-        )
-        self.assertEqual(["x"], self.names(blocking))
-        self.assertEqual(["y"], self.names(advisory))
-
-    def test_a_full_run_makes_every_shard_blocking(self) -> None:
-        for event in (*FULL_RUN_EVENTS, "", "something_new"):
-            with self.subTest(event=event):
-                blocking, advisory = blocking_shards.partition(event, self.SELECTED, frozenset())
-                self.assertEqual(["x", "y"], self.names(blocking))
-                self.assertEqual([], advisory)
-
     def test_an_empty_side_is_one_entry_that_stands_for_no_shard(self) -> None:
-        lines = blocking_shards.matrix_lines("advisory", [])
-        self.assertEqual("advisory=false", lines[0])
+        lines = blocking_shards.matrix_lines("blocking", [])
+        self.assertEqual("blocking=false", lines[0])
         self.assertEqual({"include": [NO_SHARD]}, json.loads(lines[1].split("=", 1)[1]))
 
     def test_the_selection_is_read_without_the_no_shard_entry(self) -> None:
@@ -250,13 +225,21 @@ class SplitTest(unittest.TestCase):
                 )
             return code, out.getvalue()
 
-    def test_the_command_prints_the_four_outputs(self) -> None:
-        code, out = self.run_split(["x"], "pull_request")
-        self.assertEqual(0, code)
-        keys = [line.split("=", 1)[0] for line in out.splitlines()]
-        self.assertEqual(["blocking", "blocking_matrix", "advisory", "advisory_matrix"], keys)
+    def test_every_selected_shard_is_blocking_on_every_event_and_none_is_advisory(self) -> None:
+        for event in EVENTS:
+            with self.subTest(event=event):
+                code, out = self.run_split(["x"], event)
+                self.assertEqual(0, code)
+                lines = dict(line.split("=", 1) for line in out.splitlines())
+                names = [e["name"] for e in json.loads(lines["blocking_matrix"])["include"]]
+                self.assertEqual(["x", "y"], names)
+                self.assertEqual("true", lines["blocking"])
+                self.assertEqual({"blocking", "blocking_matrix"}, set(lines))
+
+    def test_a_shard_off_the_list_is_blocking_all_the_same(self) -> None:
+        _, out = self.run_split([], "pull_request")
         self.assertIn("blocking=true", out)
-        self.assertIn("advisory=true", out)
+        self.assertNotIn("advisory", out)
 
     def test_the_command_refuses_a_list_that_names_an_unknown_shard(self) -> None:
         code, out = self.run_split(["x", "zzz"], "pull_request")
@@ -264,150 +247,40 @@ class SplitTest(unittest.TestCase):
         self.assertEqual("", out, "a refused list must print no output for the job to use")
 
 
-class DeferralTest(unittest.TestCase):
-    """On a pull request that changed a run-everything file, own-file shards run, the rest wait."""
+class LockoutGapTest(unittest.TestCase):
+    """A selected lock-out role runs every one of its listed scenarios, or the split fails."""
 
-    ADVISORY = [
-        {"name": "x", "path": "p/x", "scenario": "default", "kind": "role"},
-        {"name": "y", "path": "p/y", "scenario": "default", "kind": "role"},
-        {"name": "z", "path": "p/z", "scenario": "default", "kind": "role"},
+    EVERY = [
+        {"name": "r", "path": "ansible/roles/r", "scenario": "default", "kind": "role"},
+        {"name": "r (a)", "path": "ansible/roles/r", "scenario": "a", "kind": "role"},
+        {"name": "s", "path": "ansible/roles/s", "scenario": "default", "kind": "role"},
+        {"name": "t", "path": "ansible/roles/t", "scenario": "default", "kind": "role"},
     ]
+    LISTED = ["r", "r (a)", "s"]
 
-    def names(self, shards: Sequence[Mapping[str, str]]) -> list[str]:
-        return [shard["name"] for shard in shards]
+    def gaps(self, *chosen: str) -> list[str]:
+        selected = [shard for shard in self.EVERY if shard["name"] in chosen]
+        return blocking_shards.lockout_gaps(self.LISTED, self.EVERY, selected)
 
-    def test_the_advisory_shards_the_pull_request_does_not_select_are_deferred(self) -> None:
-        run, left = blocking_shards.defer_advisory("pull_request", self.ADVISORY, ["y"])
-        self.assertEqual(["y"], self.names(run))
-        self.assertEqual(["x", "z"], self.names(left))
+    def test_a_selected_role_with_a_listed_scenario_left_out_is_a_gap(self) -> None:
+        self.assertEqual(["r (a)"], self.gaps("r"))
+        self.assertEqual(["r"], self.gaps("r (a)"))
 
-    def test_no_direct_line_defers_nothing(self) -> None:
-        run, left = blocking_shards.defer_advisory("pull_request", self.ADVISORY, None)
-        self.assertEqual(["x", "y", "z"], self.names(run))
-        self.assertEqual([], left)
+    def test_the_whole_role_selected_is_no_gap(self) -> None:
+        self.assertEqual([], self.gaps("r", "r (a)"))
+        self.assertEqual([], self.gaps("s"))
 
-    def test_an_empty_direct_list_defers_every_advisory_shard(self) -> None:
-        run, left = blocking_shards.defer_advisory("pull_request", self.ADVISORY, [])
-        self.assertEqual([], run)
-        self.assertEqual(["x", "y", "z"], self.names(left))
+    def test_a_role_that_is_not_selected_is_no_gap(self) -> None:
+        self.assertEqual([], self.gaps("t"))
+        self.assertEqual([], self.gaps())
 
-    def test_no_other_event_defers_anything(self) -> None:
-        for event in ("merge_group", *FULL_RUN_EVENTS, "", "something_new"):
-            with self.subTest(event=event):
-                run, left = blocking_shards.defer_advisory(event, self.ADVISORY, [])
-                self.assertEqual(["x", "y", "z"], self.names(run))
-                self.assertEqual([], left)
-
-    def test_a_line_that_is_not_a_list_of_strings_reads_as_absent(self) -> None:
-        for text in ("direct=", "direct=not json", 'direct={"a": 1}', "direct=[1]", "other=[]"):
-            with self.subTest(text=text):
-                self.assertIsNone(blocking_shards.listed_in(text, "direct"))
-        self.assertEqual(["a"], blocking_shards.listed_in('x=1\ndirect=["a"]\n', "direct"))
-        self.assertEqual([], blocking_shards.listed_in("direct=[]", "direct"))
-
-    def test_the_note_says_which_shards_wait_why_and_for_what(self) -> None:
-        note = blocking_shards.deferral_note(self.ADVISORY[:2], [".yamllint"])
-        self.assertIn("2 advisory shard(s) left to the nightly run", note)
-        self.assertIn("`.yamllint`", note)
-        self.assertIn("cron 41 2 * * *", note)
-        self.assertIn("- x\n- y\n", note)
-        self.assertEqual("", blocking_shards.deferral_note([], [".yamllint"]))
-
-    def test_a_long_list_is_cut_and_says_how_many_more(self) -> None:
-        many = [{"name": f"s{n}", "path": "", "scenario": "", "kind": "role"} for n in range(50)]
-        note = blocking_shards.deferral_note(many, [f"f{n}" for n in range(9)])
-        self.assertIn("- and 10 more", note)
-        self.assertNotIn("`f5`", note)
-
-    def test_the_nightly_name_is_the_schedule_the_workflow_has(self) -> None:
-        cron = str(get(ANSIBLE_WORKFLOW, "on", "schedule", 0, "cron"))
-        self.assertEqual(blocking_shards.NIGHTLY, f"cron {cron}")
-
-
-class DeferralCommandTest(unittest.TestCase):
-    SELECTED = SplitTest.SELECTED + [
-        {"name": "w", "path": "p/w", "scenario": "default", "kind": "role"},
-    ]
-
-    def run_split(
-        self, event: str, extra: list[str], listed: list[str] | None = None
-    ) -> tuple[int, str, str, str]:
+    def test_the_command_fails_and_names_the_shard_left_out(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
-            (base / "list.json").write_text(
-                json.dumps({"blocking": listed if listed is not None else ["x"]}), encoding="utf-8"
-            )
-            (base / "all.json").write_text(json.dumps({"include": self.SELECTED}), encoding="utf-8")
-            lines = ["shards=true", "matrix=" + json.dumps({"include": self.SELECTED}), *extra]
-            (base / "sel.txt").write_text("\n".join(lines), encoding="utf-8")
-            summary = base / "summary.md"
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = blocking_shards.main(
-                    [
-                        "split",
-                        "--event",
-                        event,
-                        "--all-file",
-                        str(base / "all.json"),
-                        "--selection-file",
-                        str(base / "sel.txt"),
-                        "--list-file",
-                        str(base / "list.json"),
-                        "--summary-file",
-                        str(summary),
-                    ]
-                )
-            written = summary.read_text(encoding="utf-8") if summary.exists() else ""
-            return code, out.getvalue(), err.getvalue(), written
-
-    def advisory_names(self, out: str) -> list[str]:
-        line = next(line for line in out.splitlines() if line.startswith("advisory_matrix="))
-        return [entry["name"] for entry in json.loads(line.split("=", 1)[1])["include"]]
-
-    def test_a_run_everything_pull_request_runs_blocking_and_own_shards_only(self) -> None:
-        extra = ['direct=["y"]', 'run_everything_files=[".yamllint"]']
-        code, out, err, summary = self.run_split("pull_request", extra)
-        self.assertEqual(0, code)
-        self.assertEqual(["y"], self.advisory_names(out))
-        self.assertIn("blocking=true", out)
-        self.assertIn("1 blocking and 1 advisory shard(s)", err)
-        for text in (err, summary):
-            self.assertIn("1 advisory shard(s) left to the nightly run", text)
-            self.assertIn("- w", text)
-            self.assertIn("`.yamllint`", text)
-        self.assertNotIn("- y", summary)
-
-    def test_every_advisory_shard_deferred_leaves_the_advisory_job_with_nothing(self) -> None:
-        extra = ["direct=[]", 'run_everything_files=["ansible/requirements.txt"]']
-        _, out, _, _ = self.run_split("pull_request", extra)
-        self.assertIn("advisory=false", out)
-
-    def test_without_the_direct_line_every_advisory_shard_runs_and_nothing_is_written(self) -> None:
-        _, out, err, summary = self.run_split("pull_request", [])
-        self.assertEqual(["y", "w"], self.advisory_names(out))
-        self.assertEqual("", summary)
-        self.assertNotIn("nightly", err)
-
-    def test_the_sweep_ignores_a_direct_line_and_runs_every_shard_blocking(self) -> None:
-        _, out, _, summary = self.run_split("schedule", ["direct=[]"])
-        self.assertIn("advisory=false", out)
-        self.assertIn("blocking=true", out)
-        self.assertEqual("", summary)
-
-    def test_a_blocking_shard_is_never_deferred(self) -> None:
-        _, out, _, _ = self.run_split("pull_request", ["direct=[]"], listed=["w", "x", "y"])
-        blocking = next(line for line in out.splitlines() if line.startswith("blocking_matrix="))
-        names = [e["name"] for e in json.loads(blocking.split("=", 1)[1])["include"]]
-        self.assertEqual(["x", "y", "w"], names)
-
-    def test_a_summary_file_that_cannot_be_written_does_not_fail_the_split(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            base = Path(folder)
-            (base / "list.json").write_text('{"blocking": ["x"]}', encoding="utf-8")
-            (base / "all.json").write_text(json.dumps({"include": self.SELECTED}), encoding="utf-8")
-            lines = ["matrix=" + json.dumps({"include": self.SELECTED}), "direct=[]"]
-            (base / "sel.txt").write_text("\n".join(lines), encoding="utf-8")
+            (base / "list.json").write_text(json.dumps({"blocking": self.LISTED}), "utf-8")
+            (base / "all.json").write_text(json.dumps({"include": self.EVERY}), "utf-8")
+            only_r = [self.EVERY[0]]
+            (base / "sel.txt").write_text("matrix=" + json.dumps({"include": only_r}), "utf-8")
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = blocking_shards.main(
@@ -421,50 +294,60 @@ class DeferralCommandTest(unittest.TestCase):
                         str(base / "sel.txt"),
                         "--list-file",
                         str(base / "list.json"),
-                        "--summary-file",
-                        str(base / "no-such-folder" / "summary.md"),
                     ]
                 )
-        self.assertEqual(0, code)
-        self.assertIn("the step summary cannot be written", err.getvalue())
-        self.assertIn("advisory=false", out.getvalue())
-
-    def test_the_workflow_passes_the_step_summary_to_the_split(self) -> None:
-        step = str(get(ANSIBLE_WORKFLOW, "jobs", "discover", "steps", 3, "run"))
-        self.assertIn('--summary-file "$GITHUB_STEP_SUMMARY"', step)
+        self.assertEqual(1, code)
+        self.assertEqual("", out.getvalue(), "a refused split must print no output")
+        self.assertIn("r (a) is a lock-out shard of a role that is selected", err.getvalue())
 
 
 class TruthTableTest(unittest.TestCase):
-    def test_the_required_check_follows_the_list_for_every_event_and_result(self) -> None:
-        # event x listed/unlisted x the shard's result, through the split and the real gate.
+    def test_the_required_check_follows_the_selection_for_every_event_and_result(self) -> None:
+        # event x the selected shard's result, through the real gate.
         for event in EVENTS:
-            for listed in (True, False):
-                for result in RESULTS:
-                    with self.subTest(event=event, listed=listed, result=result):
-                        want = 0 if expected_to_pass(event, listed, result) else 1
-                        self.assertEqual(want, gate_exit(event, listed, result))
+            for result in RESULTS:
+                with self.subTest(event=event, result=result):
+                    want = 0 if expected_to_pass(event, result) else 1
+                    self.assertEqual(want, gate_exit(event, result))
 
-    def test_the_table_has_a_row_that_fails_and_a_row_that_passes_for_each_listed_state(
-        self,
-    ) -> None:
+    def test_the_table_has_a_row_that_fails_and_a_row_that_passes(self) -> None:
         # A control: a gate that always passes, or always fails, would not be told apart above.
-        outcomes = {
-            (listed, gate_exit("pull_request", listed, result) == 0)
-            for listed in (True, False)
-            for result in RESULTS
-        }
-        self.assertEqual({(True, True), (True, False), (False, True)}, outcomes)
+        outcomes = {gate_exit("pull_request", result) == 0 for result in RESULTS}
+        self.assertEqual({True, False}, outcomes)
 
-    def test_an_unlisted_failure_on_a_pull_request_passes_and_a_listed_one_fails(self) -> None:
-        self.assertEqual(0, gate_exit("pull_request", False, "failure"))
-        self.assertEqual(1, gate_exit("pull_request", True, "failure"))
+    def test_a_failed_selected_shard_fails_the_gate_on_a_pull_request(self) -> None:
+        self.assertEqual(1, gate_exit("pull_request", "failure"))
+        self.assertEqual(1, gate_exit("pull_request", "cancelled"))
 
-    def test_an_unlisted_failure_in_a_full_run_fails(self) -> None:
+    def test_a_failure_in_a_full_run_fails(self) -> None:
         for event in FULL_RUN_EVENTS:
-            self.assertEqual(1, gate_exit(event, False, "failure"), event)
+            self.assertEqual(1, gate_exit(event, "failure"), event)
 
 
-class TheWorkflowSplitsByTheListTest(unittest.TestCase):
+class TheWorkflowHasNoAdvisoryTierTest(unittest.TestCase):
+    def test_no_job_of_the_workflow_is_an_advisory_job(self) -> None:
+        for name in sorted(keys(get(ANSIBLE_WORKFLOW, "jobs"))):
+            with self.subTest(job=name):
+                self.assertNotIn("advisory", str(name).lower())
+                self.assertNotIn(
+                    "advisory", str(get(ANSIBLE_WORKFLOW, "jobs", name, "name")).lower()
+                )
+
+    def test_discover_passes_on_no_advisory_output(self) -> None:
+        outputs = get(ANSIBLE_WORKFLOW, "jobs", "discover", "outputs")
+        self.assertEqual([], [key for key in keys(outputs) if "advisory" in key])
+
+    def test_the_split_step_runs_the_register_check_on_the_selection(self) -> None:
+        step = next(
+            step
+            for step in items(get(ANSIBLE_WORKFLOW, "jobs", "discover", "steps"))
+            if get(step, "id") == "split"
+        )
+        run = str(get(step, "run"))
+        self.assertIn("blocking_shards.py split", run)
+        self.assertIn('--selection-file "$RUNNER_TEMP/selection.txt"', run)
+        self.assertNotIn("summary", run)
+
     def test_the_gate_reads_no_advisory_result(self) -> None:
         gate = get(ANSIBLE_WORKFLOW, "jobs", "roles")
         self.assertNotIn("advisory", script(gate).lower().replace("no blocking shard", ""))

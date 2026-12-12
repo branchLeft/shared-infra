@@ -1,0 +1,22 @@
+---
+# What a caller must not move (a play variable beats a default, not this file): the owner's
+# name, the directories it owns and the names its units carry.
+owned_paths_owner: owned_paths_example
+owned_paths_files_root: /opt/owned_paths_example/files
+owned_paths_unit_dir: /etc/systemd/system
+owned_paths_roots:
+  - path: /opt/owned_paths_example/files
+  - path: /etc/systemd/system
+    name_prefixes: [owned_paths_example]
+# Release A. Each path is delivered from templates/<its file name>.j2.
+owned_paths_items_a:
+  - { path: /opt/owned_paths_example/files/base.conf, kind: file }
+  - { path: /etc/systemd/system/owned_paths_example_base.service, kind: unit }
+# What release B adds: a file, a directory with a file in it, a unit and a timer.
+owned_paths_items_b:
+  - { path: /opt/owned_paths_example/files/extra.conf, kind: file }
+  - { path: /opt/owned_paths_example/files/extra.d, kind: directory }
+  - { path: /opt/owned_paths_example/files/extra.d/inner.conf, kind: file }
+  - { path: /etc/systemd/system/owned_paths_example_extra.service, kind: unit }
+  - { path: /etc/systemd/system/owned_paths_example_extra.timer, kind: unit }
+owned_paths_items: "{{ owned_paths_items_a + (owned_paths_items_b if owned_paths_release == 'B' else []) }}"

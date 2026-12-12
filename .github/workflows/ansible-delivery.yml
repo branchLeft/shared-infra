@@ -77,7 +77,7 @@ jobs:
   # more and never less. The plan starts beside the lint and the shards, and the apply waits for
   # all three.
   delivery:
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.4.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.7.0
     with:
       environment: ansible-hosts
       plan-environment: ansible-plan

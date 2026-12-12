@@ -20,13 +20,22 @@ run needs, from the event and the files it changed. The rules, in the order they
   and diffed from it; if the earlier entry leaves the queue, the later one is tested again.
   The selection is still made for a queue entry, but the shard job's condition skips the
   shards in the queue (the pull request already ran them), so only the lint runs there;
-- a changed file that is part of the harness, the lock, the lint config, or one of the three
-  checks files the shards read (`ci_select.py`, `check_pins.py`, `pip-requirements.txt`)
-  executes every shard, because it decides what every role is held to;
+- a changed file that is part of the harness, the lock, the lint config, the workflow, or one
+  of the three checks files the shards read (`ci_select.py`, `check_pins.py`,
+  `pip-requirements.txt`) decides what every role is held to, so `select()` executes every
+  shard for it. The merge queue (whose shard job is skipped) and the delivery workflow
+  (`delivery_select.py`) read that answer. The shard job of a pull request does not: it reads
+  `gate_shards()`, which leaves such a file out and runs only the shards the pull request's
+  other files select. The lint job and the unit tests run on it, and the nightly run executes
+  every shard, so a fault such a file lets into a role the pull request did not touch is found
+  there, not on the pull request;
+- every shard `gate_shards()` selects fails the required check when it fails: the pull request
+  has one kind of shard and no advisory one (`blocking_shards.md`);
 - any other file in `ansible/checks/` runs the lint job only, because lint runs its tests and
   no shard reads it;
-- a changed file under `ansible/` that nothing here recognises executes every shard,
-  because a new kind of file must be named in the program before it may skip a shard;
+- a changed file under `ansible/` that nothing here recognises executes every shard, on a
+  pull request too, because a new kind of file must be named in the program before it may skip
+  a shard;
 - a changed file in a role or pattern executes that role's or pattern's shards, and the
   shards of every role or pattern that reaches it, followed to the end (a cycle ends). A
   role reaches another when a file of it names it textually (`branchleft.name`, `../name`,

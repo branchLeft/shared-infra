@@ -1,9 +1,187 @@
 ---
+# The first converge on an instance runs the role's own removal rules before it settles, then every
+# converge runs the role as a host gets it. prepare.yml left three strangers in the role's two
+# directories, the three paths of an older copy of the program, and a canary outside them.
+#
+#   1. The first apply on an instance that has no manifest removes nothing.
+#   2. A release that stops declaring the timer removes the timer and nothing else.
+#   3. A release that declares a path outside the role's roots stops the run, and touches nothing.
+#   4. A manifest that lists a path outside the roots, or under them with another name, has the
+#      path refused and left alone.
+#   5. The present release is applied again and the instance is as a fresh one is.
+#
+# A check-mode converge changes nothing, so there is nothing to assert about the steps then, and a
+# second converge on an instance that has a manifest runs the present release alone and reports no
+# change.
 - name: Converge
   hosts: all
   gather_facts: false
+  vars:
+    converge_manifest_path: /var/lib/branchleft/owned_paths/slot_image_textfile.json
+    converge_program: /usr/local/sbin/branchleft-slot-image-textfile
+    converge_service: /etc/systemd/system/branchleft-slot-image-textfile.service
+    converge_timer: /etc/systemd/system/branchleft-slot-image-textfile.timer
+    converge_canary: /etc/branchleft/outside-canary
+    converge_stranger_other: /usr/local/sbin/other-tool-stranger
+    converge_strangers:
+      - /usr/local/sbin/branchleft-slot-image-textfile-stranger
+      - /etc/systemd/system/branchleft-slot-image-textfile-stranger.service
+      - /usr/local/sbin/other-tool-stranger
+    # What an older release declared: the program and the service, without the timer.
+    converge_without_timer:
+      - { path: /usr/local/sbin/branchleft-slot-image-textfile, kind: file }
+      - { path: /etc/systemd/system/branchleft-slot-image-textfile.service, kind: unit }
   tasks:
-    - name: Apply the role
+    - name: Read whether the instance has run the role already
+      ansible.builtin.stat:
+        path: '{{ converge_manifest_path }}'
+        get_checksum: false
+      register: slot_image_textfile_converge_manifest
+
+    - name: Prove the removal rules, once, on an instance that has no manifest
+      when: not slot_image_textfile_converge_manifest.stat.exists and not ansible_check_mode
+      block:
+        - name: Apply the present release on an instance that has run none
+          ansible.builtin.include_role:
+            # Molecule links the role under its namespace and name, from meta/main.yml.
+            name: branchleft.slot_image_textfile
+
+        - name: Read the strangers and the first manifest
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop: '{{ converge_strangers + [converge_manifest_path] }}'
+          register: slot_image_textfile_converge_first
+
+        - name: Assert the first apply removed nothing and left the strangers alone
+          ansible.builtin.assert:
+            that:
+              - slot_image_textfile_plan.first_run
+              - slot_image_textfile_apply.first_run
+              - slot_image_textfile_plan.to_remove == []
+              - slot_image_textfile_apply.to_remove == []
+              - slot_image_textfile_apply.to_quarantine == []
+              - slot_image_textfile_apply.refused == []
+              - slot_image_textfile_converge_first.results | map(attribute='stat.exists') | min
+            quiet: true
+            fail_msg: The first apply on an instance with no manifest removed something or refused something.
+
+        - name: Apply a release that no longer declares the timer
+          ansible.builtin.include_role:
+            name: branchleft.slot_image_textfile
+          vars:
+            slot_image_textfile_declared: '{{ converge_without_timer }}'
+
+        - name: Read the paths after the timer was dropped
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop: '{{ [converge_program, converge_service, converge_timer] + converge_strangers }}'
+          register: slot_image_textfile_converge_dropped
+
+        - name: Ask systemd about the timer that was dropped
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - --property=LoadState
+              - --property=ActiveState
+              - branchleft-slot-image-textfile.timer
+          register: slot_image_textfile_converge_timer_state
+          changed_when: false
+
+        - name: Assert exactly the timer was stopped and removed
+          ansible.builtin.assert:
+            that:
+              - slot_image_textfile_plan.units_to_stop == ['branchleft-slot-image-textfile.timer']
+              - slot_image_textfile_apply.to_remove == [converge_timer]
+              - slot_image_textfile_apply.to_quarantine == []
+              - slot_image_textfile_apply.refused == []
+              - slot_image_textfile_converge_dropped.results | map(attribute='stat.exists') | list == [true, true, false, true, true, true]
+              - slot_image_textfile_converge_timer_state.stdout_lines | sort == ['ActiveState=inactive', 'LoadState=not-found']
+            quiet: true
+            fail_msg: Dropping the timer from the declared list did not remove that file alone.
+
+        - name: Apply a release that declares a path outside the role's roots
+          block:
+            - name: Apply it
+              ansible.builtin.include_role:
+                name: branchleft.slot_image_textfile
+              vars:
+                slot_image_textfile_declared: >-
+                  {{ converge_without_timer + [{'path': converge_canary, 'kind': 'file'}] }}
+            - name: Fail if the run was not stopped
+              ansible.builtin.fail:
+                msg: A declared path outside the roots did not stop the run.
+          rescue:
+            - name: Read the canary after the refusal
+              ansible.builtin.stat:
+                path: '{{ converge_canary }}'
+                get_checksum: false
+              register: slot_image_textfile_converge_canary_after_refusal
+
+            - name: Assert the refusal named the path and the canary is where it was
+              ansible.builtin.assert:
+                that:
+                  - converge_canary in ansible_failed_result.msg
+                  - slot_image_textfile_converge_canary_after_refusal.stat.exists
+                quiet: true
+                fail_msg: The refusal did not name the path outside the roots, or the canary moved.
+
+        - name: Read the manifest the earlier runs left
+          ansible.builtin.slurp:
+            src: '{{ converge_manifest_path }}'
+          register: slot_image_textfile_converge_manifest_before
+
+        - name: List a path outside the roots and one under them with another name in the manifest
+          ansible.builtin.copy:
+            dest: '{{ converge_manifest_path }}'
+            content: |
+              {{ converge_tampered | to_nice_json(indent=2, sort_keys=true) }}
+            owner: root
+            group: root
+            mode: '0600'
+          vars:
+            converge_listed:
+              - { kind: file, path: '{{ converge_canary }}', sha256: '{{ "a" * 64 }}' }
+              - { kind: file, path: '{{ converge_stranger_other }}', sha256: '{{ "b" * 64 }}' }
+            converge_old: '{{ slot_image_textfile_converge_manifest_before.content | b64decode | from_json }}'
+            converge_tampered: '{{ converge_old | combine({"entries": (converge_old.entries + converge_listed) | sort(attribute="path")}) }}'
+
+        - name: Apply the present release over the tampered manifest
+          ansible.builtin.include_role:
+            name: branchleft.slot_image_textfile
+
+        - name: Read the canary and the other stranger
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop: ['{{ converge_canary }}', '{{ converge_stranger_other }}']
+          register: slot_image_textfile_converge_refused
+
+        - name: Assert both were refused with their reasons and neither was touched
+          ansible.builtin.assert:
+            that:
+              - slot_image_textfile_apply.to_remove == []
+              - slot_image_textfile_apply.to_quarantine == []
+              - >-
+                slot_image_textfile_apply.refused | sort(attribute='path') ==
+                [{'path': converge_canary, 'reason': 'outside_roots'},
+                 {'path': converge_stranger_other, 'reason': 'name_not_allowed'}]
+              - slot_image_textfile_converge_refused.results | map(attribute='stat.exists') | min
+            quiet: true
+            fail_msg: A listed path outside the roots, or with a name the roots do not allow, was not refused and kept.
+
+        - name: Take the canary and the other stranger away, so the record can forget them
+          ansible.builtin.file:
+            path: '{{ item }}'
+            state: absent
+          loop: ['{{ converge_canary }}', '{{ converge_stranger_other }}']
+
+- name: Converge every instance at the present release
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the present release
       ansible.builtin.include_role:
-        # Molecule links the role under its namespace and name, from meta/main.yml.
         name: branchleft.slot_image_textfile

@@ -1,6 +1,42 @@
 ---
+# The order is the owned_paths pattern's: plan, stop and disable, apply, deliver, reload, start,
+# record. A path an earlier release of this role recorded and this release no longer declares is
+# removed in the apply; the first run on a host with no record removes nothing. No handler is
+# used: a notification is lost when a later task fails (ANS-11), and the record must come last.
+- name: Plan what the present release no longer delivers
+  owned_paths:
+    state: plan
+    owner: '{{ slot_image_textfile_owner }}'
+    roots: '{{ slot_image_textfile_roots }}'
+    declared: '{{ slot_image_textfile_declared }}'
+  register: slot_image_textfile_plan
+
+# systemd stops only a unit it has read. A unit file placed by a run that died before its reload
+# is on disk and unknown, and stopping it would fail.
+- name: Load unit files before systemd is asked to stop any
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: slot_image_textfile_plan.units_to_stop | length > 0
+
+- name: Stop and disable each unit the present release no longer declares
+  ansible.builtin.systemd_service:
+    name: '{{ item }}'
+    state: stopped
+    enabled: false
+  loop: '{{ slot_image_textfile_plan.units_to_stop }}'
+
+- name: Remove what the present release no longer declares
+  owned_paths:
+    state: apply
+    owner: '{{ slot_image_textfile_owner }}'
+    roots: '{{ slot_image_textfile_roots }}'
+    declared: '{{ slot_image_textfile_declared }}'
+    stopped_units: '{{ slot_image_textfile_plan.units_to_stop }}'
+  register: slot_image_textfile_apply
+
 # The output directory is node_exporter's. It is made here too, with the same owner and mode,
-# so the writer never fails on a missing directory whichever role runs first.
+# so the writer never fails on a missing directory whichever role runs first. It is not declared:
+# the other role owns it, and this one never removes it.
 - name: Create the textfile directory the exporter reads
   ansible.builtin.file:
     path: '{{ slot_image_textfile_dir }}'
@@ -9,7 +45,8 @@
     group: root
     mode: '0755'
 
-# The program reads each pin file as root, so it runs as root and is owned by root.
+# The program reads each pin file as root, so it runs as root and is owned by root. Each placement
+# runs only for a path the declared list names, so a release cannot place what it does not declare.
 - name: Install the program that writes the slot image digest gauge
   ansible.builtin.copy:
     src: branchleft_slot_image_textfile.py
@@ -17,27 +54,54 @@
     owner: root
     group: root
     mode: '0755'
+  when: slot_image_textfile_program in (slot_image_textfile_declared | map(attribute="path") | list)
 
 - name: Install the service and timer units
   ansible.builtin.copy:
     src: '{{ item }}'
-    dest: '/etc/systemd/system/{{ item }}'
+    dest: '{{ slot_image_textfile_unit_dir }}/{{ item }}'
     owner: root
     group: root
     mode: '0644'
-  loop:
-    - branchleft-slot-image-textfile.service
-    - branchleft-slot-image-textfile.timer
-  notify: Reload systemd manager
+  loop: '{{ slot_image_textfile_unit_names }}'
+  when: (slot_image_textfile_unit_dir ~ "/" ~ item) in (slot_image_textfile_declared | map(attribute="path") | list)
+  register: slot_image_textfile_units
 
-- name: Load the units before the timer is started
-  ansible.builtin.meta: flush_handlers
+# One reload after both the removals and the placements, read from results and not from a
+# notification, so a run that failed in between asks again on the next run (reload_needed).
+- name: Reload systemd after a unit file was placed or removed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: >-
+    slot_image_textfile_plan.reload_needed or
+    (slot_image_textfile_units.results | selectattr("changed") | list | length > 0)
 
-# Check mode does not write the unit, so it cannot enable one: the enable is skipped there with
-# this stated reason (ANS-10). A real run always enables and starts the timer.
+# Check mode places no unit file, so on a fresh host systemd cannot know the timer and the enable
+# below would fail. stat runs in check mode as in a real run, so the enable is skipped for the
+# file that is not there and not for the mode.
+- name: Read back the unit files
+  ansible.builtin.stat:
+    path: '{{ item.path }}'
+    get_checksum: false
+  loop: '{{ slot_image_textfile_declared | selectattr("kind", "equalto", "unit") | list }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: slot_image_textfile_unit_files
+
+# Only a timer is enabled: the service is a oneshot the timer starts, and has no [Install].
 - name: Enable and start the timer
   ansible.builtin.systemd_service:
-    name: branchleft-slot-image-textfile.timer
+    name: '{{ item.item.path | basename }}'
     enabled: true
     state: started
-  when: not ansible_check_mode
+  loop: '{{ slot_image_textfile_unit_files.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'
+  when: item.stat.exists and item.item.path.endswith('.timer')
+
+- name: Record what the present release delivered
+  owned_paths:
+    state: record
+    owner: '{{ slot_image_textfile_owner }}'
+    roots: '{{ slot_image_textfile_roots }}'
+    declared: '{{ slot_image_textfile_declared }}'

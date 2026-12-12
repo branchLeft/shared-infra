@@ -16,6 +16,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import blocking_shards
 import ci_select
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -578,35 +579,135 @@ class DirectSelectionTest(unittest.TestCase):
         self.assertEqual([], ci_select.run_everything_files(["ansible/roles/x/tasks/main.yml"]))
 
 
-class DirectOutputTest(CommandFixture):
-    """The extra output lines of the command, which blocking_shards.py reads."""
+class GateCommandTest(CommandFixture):
+    """What the command prints for the shard job: a pull request runs its own files' shards."""
 
-    def run_lines(self, *args: str) -> dict[str, str]:
-        return self.run_main("--event", "pull_request", *args)[1]
+    def names(self, *files: str, event: str = "pull_request") -> tuple[str, list[str]]:
+        changed = self.changed(*files)
+        _, outputs = self.run_main("--event", event, "--changed-file", str(changed))
+        included = [s["name"] for s in json.loads(outputs["matrix"])["include"]]
+        return outputs["shards"], included
 
-    def test_a_run_everything_file_prints_the_direct_shards_and_the_files(self) -> None:
-        changed = self.changed(".yamllint", "ansible/roles/a/tasks/main.yml")
-        outputs = self.run_lines("--changed-file", str(changed))
-        self.assertEqual(["a", "b"], [s["name"] for s in json.loads(outputs["matrix"])["include"]])
-        self.assertEqual(["a"], json.loads(outputs["direct"]))
-        self.assertEqual([".yamllint"], json.loads(outputs["run_everything_files"]))
+    def test_a_run_everything_file_beside_a_role_runs_that_role_alone(self) -> None:
+        shards, names = self.names(".yamllint", "ansible/roles/a/tasks/main.yml")
+        self.assertEqual("true", shards)
+        self.assertEqual(["a"], names)
 
-    def test_no_run_everything_file_prints_neither_line(self) -> None:
-        changed = self.changed("ansible/roles/a/tasks/main.yml")
-        outputs = self.run_lines("--changed-file", str(changed))
-        self.assertNotIn("direct", outputs)
-        self.assertNotIn("run_everything_files", outputs)
+    def test_a_run_everything_file_alone_runs_no_shard_on_a_pull_request(self) -> None:
+        for file in ci_select.EVERY_SHARD:
+            if file.endswith("/"):
+                file += "x"
+            with self.subTest(file=file):
+                shards, names = self.names(file)
+                self.assertEqual("false", shards)
+                self.assertEqual([ci_select.NO_SHARD["name"]], names)
 
-    def test_unknown_changes_print_neither_line(self) -> None:
-        outputs = self.run_lines()
-        self.assertNotIn("direct", outputs)
-
-    def test_the_sweep_and_the_queue_print_neither_line(self) -> None:
-        changed = self.changed(".yamllint")
-        for event in ("schedule", "workflow_dispatch", "merge_group"):
+    def test_the_sweep_runs_every_shard_for_a_run_everything_file(self) -> None:
+        for event in ("schedule", "workflow_dispatch"):
             with self.subTest(event=event):
-                _, outputs = self.run_main("--event", event, "--changed-file", str(changed))
-                self.assertNotIn("direct", outputs)
+                self.assertEqual(("true", ["a", "b"]), self.names(".yamllint", event=event))
+
+    def test_the_merge_queue_still_selects_every_shard_for_a_run_everything_file(self) -> None:
+        # The shard job is skipped for the queue by its own condition, so this changes nothing
+        # there; delivery_select.py reads the same rule through select().
+        self.assertEqual(("true", ["a", "b"]), self.names(".yamllint", event="merge_group"))
+
+    def test_the_command_prints_no_line_for_the_advisory_tier(self) -> None:
+        changed = self.changed(".yamllint", "ansible/roles/a/tasks/main.yml")
+        _, outputs = self.run_main("--event", "pull_request", "--changed-file", str(changed))
+        self.assertEqual({"shards", "matrix"}, set(outputs))
+
+
+class GateShardsTest(unittest.TestCase):
+    """The gate's shard job, on the real tree: one role changed, that role's container tests run."""
+
+    def setUp(self) -> None:
+        self.shards = real_shards()
+
+    def gate(self, *changed: str, event: str = "pull_request") -> list[dict[str, str]]:
+        return ci_select.gate_shards(event, list(changed), self.shards, ROOT)
+
+    def test_a_run_everything_file_selects_no_container_test_on_a_pull_request(self) -> None:
+        for entry in ci_select.EVERY_SHARD:
+            path = entry + "x" if entry.endswith("/") else entry
+            with self.subTest(path=path):
+                self.assertEqual([], self.gate(path))
+
+    def test_a_run_everything_file_beside_a_role_selects_what_the_role_selects(self) -> None:
+        role = "ansible/roles/egress_nat/tasks/main.yml"
+        own = ci_select.select("pull_request", [role], self.shards, ROOT)
+        self.assertTrue(own)
+        self.assertEqual(own, self.gate(".yamllint", "ansible/requirements.txt", role))
+
+    def test_an_unrecognised_file_under_ansible_still_selects_every_shard(self) -> None:
+        # The one remaining fail-open: a new kind of file must be named before it may skip.
+        self.assertEqual(self.shards, self.gate("ansible/mystery/file.txt"))
+        self.assertEqual(self.shards, self.gate(".yamllint", "ansible/mystery/file.txt"))
+
+    def test_the_other_events_keep_the_rules_they_had(self) -> None:
+        self.assertEqual(self.shards, self.gate(".yamllint", event="schedule"))
+        self.assertEqual(self.shards, self.gate(".yamllint", event="merge_group"))
+        self.assertEqual(
+            self.shards, ci_select.gate_shards("pull_request", None, self.shards, ROOT)
+        )
+        self.assertEqual([], self.gate("ansible/harness/x.py", event="push"))
+
+    def test_the_delivery_still_reads_a_run_everything_file_as_every_shard(self) -> None:
+        # delivery_select.py asks select() with the pull request event and tests everything when
+        # a shared file changed: the pull request's narrower choice lives in gate_shards alone.
+        for entry in ("ansible/harness/run_harness.py", "ansible/requirements.txt", ".yamllint"):
+            with self.subTest(entry=entry):
+                chosen = ci_select.select("pull_request", [entry], self.shards, ROOT)
+                self.assertEqual(self.shards, chosen)
+
+    def test_a_change_to_a_lockout_role_selects_every_listed_scenario_of_it(self) -> None:
+        by_path: dict[str, set[str]] = {}
+        for shard in self.shards:
+            by_path.setdefault(shard["path"], set()).add(shard["name"])
+        listed = blocking_shards.read_list()
+        lockout = sorted({path for path, names in by_path.items() if names & set(listed)})
+        # A control: with no lock-out role found the loop below would prove nothing.
+        self.assertGreaterEqual(len(lockout), 8)
+        for path in lockout:
+            with self.subTest(role=path):
+                chosen = {shard["name"] for shard in self.gate(f"{path}/tasks/main.yml")}
+                missing = sorted((by_path[path] & set(listed)) - chosen)
+                self.assertEqual([], missing, f"a change to {path} must run all its lock-out tests")
+
+
+def unselected_own_shards(module: types.ModuleType) -> list[str]:
+    """Return the roles and patterns whose own change does not select all of their container tests.
+
+    The rule: a pull request that changes a file of a role or pattern runs every container test
+    of that role or pattern.
+    """
+    shards = real_shards()
+    found = []
+    for unit in sorted(paths_of(shards) - {ci_select.SKELETON}):
+        chosen = {
+            shard["name"]
+            for shard in module.gate_shards("pull_request", [f"{unit}/x"], shards, ROOT)
+        }
+        own = {shard["name"] for shard in shards if shard["path"] == unit}
+        if own - chosen:
+            found.append(unit)
+    return found
+
+
+class ChangedRoleRuleTest(unittest.TestCase):
+    """A change to role X selects X's container tests, for every role and pattern of the tree."""
+
+    def test_every_role_and_pattern_change_selects_its_own_container_tests(self) -> None:
+        unselected = unselected_own_shards(ci_select)
+        self.assertEqual(
+            [], unselected, "a change to these roles did not select their container tests"
+        )
+
+    def test_the_tree_has_roles_and_patterns_and_a_role_with_more_than_one_scenario(self) -> None:
+        # A control: an empty tree read would pass the test above.
+        shards = real_shards()
+        self.assertGreater(len(paths_of(shards)), 40)
+        self.assertGreater(len(shards), len(paths_of(shards)))
 
 
 @dataclass(frozen=True)
@@ -1164,6 +1265,53 @@ class SabotageTest(unittest.TestCase):
     def test_dropping_the_symlink_edge_narrows_the_case(self) -> None:
         marker = "            self.reach(unit, {owner}, relative, inside_root)\n"
         self.prove(marker, "            pass\n", LINK_CASE, ["a"])
+
+
+class ChangedRoleSabotageTest(unittest.TestCase):
+    """The rule above, broken in the source for one role, turns its test red naming that role."""
+
+    GATE_RETURN = "    return select(event, changed, shards, root) if own is None else own\n"
+
+    def mutant_for(self, unit: str) -> types.ModuleType:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        # A marker that matched nothing, or twice, would make the mutation a no-op or a mess.
+        self.assertEqual(1, source.count(self.GATE_RETURN))
+        dropped = (
+            "    chosen = select(event, changed, shards, root) if own is None else own\n"
+            f'    return [shard for shard in chosen if shard["path"] != "{unit}"]\n'
+        )
+        return load_variant(source.replace(self.GATE_RETURN, dropped))
+
+    def test_the_unbroken_selector_leaves_nothing_unselected(self) -> None:
+        self.assertEqual([], unselected_own_shards(load_variant(CI_SELECT.read_text("utf-8"))))
+
+    def test_a_selector_that_drops_one_role_is_found_whichever_role_it_is(self) -> None:
+        for unit in (
+            "ansible/roles/egress_nat",
+            "ansible/roles/pull_trigger",
+            "ansible/roles/host_baseline",
+            "ansible/roles/mx1_stack",
+            "ansible/patterns/typed_module",
+        ):
+            with self.subTest(unit=unit):
+                self.assertEqual([unit], unselected_own_shards(self.mutant_for(unit)))
+
+    def test_a_selector_that_drops_a_lockout_role_fails_the_lockout_test(self) -> None:
+        mutant = self.mutant_for("ansible/roles/ci_jump")
+        shards = real_shards()
+        chosen = mutant.gate_shards("pull_request", ["ansible/roles/ci_jump/x"], shards, ROOT)
+        names = {shard["name"] for shard in chosen}
+        listed = set(blocking_shards.read_list())
+        scenarios = {s["name"] for s in shards if s["path"] == "ansible/roles/ci_jump"}
+        self.assertTrue((scenarios & listed) - names)
+
+    def test_a_selector_that_selects_every_shard_for_a_shared_file_is_found(self) -> None:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        marker = "    own = direct_selection(event, changed, shards, root)\n"
+        self.assertEqual(1, source.count(marker))
+        mutant = load_variant(source.replace(marker, "    own = None\n"))
+        chosen = mutant.gate_shards("pull_request", [".yamllint"], real_shards(), ROOT)
+        self.assertNotEqual([], chosen, "a run-everything file must select no container test")
 
 
 if __name__ == "__main__":

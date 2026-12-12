@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import delivery_prepare
 import delivery_select
@@ -123,7 +124,11 @@ class MainTest(unittest.TestCase):
         return code, outputs_of(out.getvalue())
 
     def test_a_run_that_cannot_read_github_or_history_tests_everything(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        # The switch is on here: the fallback of the selection is what this test checks.
+        with (
+            mock.patch.object(delivery_select, "DELIVERY_RUNS_SHARDS", True),
+            tempfile.TemporaryDirectory() as directory,
+        ):
             code, found = self.run_main(
                 "--before", BEFORE, "--sha", SHA, "--repository", "", "--root", directory
             )
@@ -157,7 +162,7 @@ class MainTest(unittest.TestCase):
             )
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual(
-            {"tested": "false", "shards": "true", "directories": FULL}, outputs_of(done.stdout)
+            {"tested": "false", "shards": "false", "directories": FULL}, outputs_of(done.stdout)
         )
 
 

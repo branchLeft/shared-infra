@@ -42,7 +42,7 @@ def readme_clause() -> str:
         for line in README.read_text(encoding="utf-8").splitlines()
         if line.startswith("| pull request")
     )
-    return row[row.index("every shard if") :]
+    return row[row.index("a file that `EVERY_SHARD`") :]
 
 
 class EveryShardProse(unittest.TestCase):
