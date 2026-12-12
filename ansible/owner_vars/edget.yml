@@ -49,3 +49,13 @@ ci_jump_keys:
     destinations:
       - '10.20.1.201'
       - '10.20.1.200'
+# The edge_entry role (roles/edge_entry): the account and forced-command key line the provisioning
+# controller publishes and withdraws a tenant's hostname through. false removes the account, its
+# sudoers file and its key line if they are there. Turn it on (true) only once edge_stack_enabled is true and the stack has been
+# applied and seen (the enrolment check refuses it on while edge_stack_enabled is not); the
+# role refuses by name, changing nothing, while the entry program edge_stack installs is absent.
+edge_entry_enabled: false
+# The controller's public key, the same line as its ci_jump_keys entry above (test_edge_entry_wiring.py
+# holds the two equal). It is public text, so it is in this file and no hand step places it. The
+# role puts it in one authorized_keys line limited to the entry program's publish and withdraw.
+edge_entry_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU'

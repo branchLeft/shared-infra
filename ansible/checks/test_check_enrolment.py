@@ -152,6 +152,8 @@ class Sabotage(unittest.TestCase):
             "---\n"
             "edge_stack_enabled: false\n"
             "edge_stack_acme_email: ''\n"
+            "edge_entry_enabled: false\n"
+            "edge_entry_key: ''\n"
             "ci_jump_manage_keys: false\n"
             "ci_jump_own_address: ''\n"
             "ci_jump_destinations: []\n"
@@ -1877,6 +1879,57 @@ class Sabotage(unittest.TestCase):
     def test_r10_edget_switch_is_a_bool(self) -> None:
         self._edit("owner_vars/edget.yml", "edge_stack_enabled: false", "edge_stack_enabled: 'no'")
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_enabled must be a bool")
+
+    EDGE_ENTRY_KEY_TEXT = (
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU"
+    )
+
+    def test_r10_edget_must_hold_the_edge_entry_switch_and_key(self) -> None:
+        for line in (
+            "edge_entry_enabled: false\n",
+            f"edge_entry_key: '{self.EDGE_ENTRY_KEY_TEXT}'\n",
+        ):
+            with self.subTest(line=line[:20]):
+                self._edit("owner_vars/edget.yml", line, "")
+                self._assert_one("R10 owner_vars/edget.yml: must hold exactly")
+                self._reset()
+
+    def test_r10_edget_edge_entry_switch_is_a_bool(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_entry_enabled: false", "edge_entry_enabled: 'no'")
+        self._assert_one("R10 owner_vars/edget.yml: edge_entry_enabled must be a bool")
+
+    def test_r10_edget_edge_entry_key_is_text(self) -> None:
+        self._edit(
+            "owner_vars/edget.yml",
+            f"edge_entry_key: '{self.EDGE_ENTRY_KEY_TEXT}'",
+            "edge_entry_key: 7",
+        )
+        self._assert_one("R10 owner_vars/edget.yml: edge_entry_key must be text")
+
+    # The order is enforced, not only written down: the entry role refuses while edge_stack's
+    # program is absent, and a refusal stops the host's whole apply, so the entry switch may be on
+    # only where the stack's switch is.
+    def test_r10_edge_entry_on_while_edge_stack_is_off_is_refused(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_entry_enabled: false", "edge_entry_enabled: true")
+        self._assert_one(
+            "R10 owner_vars/edget.yml: edge_entry_enabled is true while edge_stack_enabled is not"
+        )
+
+    def test_r10_edge_entry_on_after_edge_stack_is_on_passes(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_stack_enabled: false", "edge_stack_enabled: true")
+        self._edit("owner_vars/edget.yml", "edge_entry_enabled: false", "edge_entry_enabled: true")
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_edge_stack_on_with_edge_entry_off_passes(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_stack_enabled: false", "edge_stack_enabled: true")
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_edge1_may_not_set_the_edge_entry_keys(self) -> None:
+        path = self.ansible / "owner_vars" / "edge1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "edge_entry_enabled: false\n", encoding="utf-8"
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     def test_r10_edge1_may_not_set_the_edge_stack_switch(self) -> None:
         path = self.ansible / "owner_vars" / "edge1.yml"
