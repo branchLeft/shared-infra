@@ -29,8 +29,14 @@
 # makes itself (the owner's ruling of 27 Nov 2026; the role's README, "The delivery's migration"). Move
 # them together: a control_plane_app_image that is not the migration image migrates nothing.
 #
-# control_plane_db_identity_hostnames is not set here. With it unset the identity step refuses
-# by name.
+# control_plane_db_identity_hostnames are the four public names the identity reconciler is configured
+# with: the staff console and the tenant portal and sign-in service (the owner's hostname rulings of
+# 24 Sep 2026) and the front door (start, chosen on workspace#4823). Zitadel fixes its external domain
+# when it is first initialised, so the portal and sign-in names never change after it. The control_plane
+# role runs the reconciler in the gated apply when control_plane_identity_enabled is true, and the
+# control_plane_db role's guarded identity step reads the same four names. A drift between the sign-in
+# service and this configuration stops the apply and is never overwritten (the role's README, "The
+# identity reconciler").
 #
 # The journey sign-in test user. These are agent-written test values, not the owner's, and the
 # email is on the reserved .invalid domain: no real mailbox is named here.
@@ -39,6 +45,12 @@ control_plane_db_identity_journey_user:
   givenName: Journey
   familyName: Test
   email: journey-test@example.invalid
+control_plane_identity_enabled: true
+control_plane_db_identity_hostnames:
+  console: console.branchleft.co.uk
+  portal: portal.publicpress.co.uk
+  frontdoor: start.publicpress.co.uk
+  identity: id.publicpress.co.uk
 pull_trigger_steps:
   - id: migrate
     tag: control_plane_db_migrate

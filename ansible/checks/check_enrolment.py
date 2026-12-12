@@ -143,6 +143,13 @@ HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
 # familyName and email, read by control_plane_db (its argument spec holds the shape). Optional, and
 # ops1's alone. The values are test values on a reserved domain, agent-written by ruling.
 JOURNEY_USER_KEY = "control_plane_db_identity_journey_user"
+# The owner's switch for the identity reconciler in the gated apply, and the four public hostnames
+# it is configured with (console, portal, frontdoor, identity), read by control_plane and by
+# control_plane_db. Optional, and ops1's alone: absent keeps the reconciler off. The roles hold
+# what a hostname may be (their patterns), so only the types and the four names are read here.
+IDENTITY_SWITCH_KEY = "control_plane_identity_enabled"
+IDENTITY_HOSTNAMES_KEY = "control_plane_db_identity_hostnames"
+IDENTITY_HOSTNAME_NAMES = frozenset(("console", "portal", "frontdoor", "identity"))
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
@@ -151,6 +158,8 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
             JOURNEY_USER_KEY,
+            IDENTITY_SWITCH_KEY,
+            IDENTITY_HOSTNAMES_KEY,
         )
     )
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
@@ -198,7 +207,9 @@ _BASE_OWNER_KEYS = {
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
     | MAIL_COLLECTOR_KEYS
-    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY, JOURNEY_USER_KEY)),
+    | frozenset(
+        (HEALTH_COLLECTOR_HOSTS_KEY, JOURNEY_USER_KEY, IDENTITY_SWITCH_KEY, IDENTITY_HOSTNAMES_KEY)
+    ),
 }
 OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())
@@ -1090,6 +1101,19 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         doc[CONTROL_PLANE_PROVISIONING_KEY], bool
     ):
         problems.append(f"{CONTROL_PLANE_PROVISIONING_KEY} must be a bool")
+    if IDENTITY_SWITCH_KEY in doc and not isinstance(doc[IDENTITY_SWITCH_KEY], bool):
+        problems.append(f"{IDENTITY_SWITCH_KEY} must be a bool")
+    if IDENTITY_HOSTNAMES_KEY in doc:
+        names = doc[IDENTITY_HOSTNAMES_KEY]
+        if (
+            not isinstance(names, dict)
+            or set(names) != IDENTITY_HOSTNAME_NAMES
+            or not all(isinstance(value, str) for value in names.values())
+        ):
+            problems.append(
+                f"{IDENTITY_HOSTNAMES_KEY} must be a mapping of "
+                f"{sorted(IDENTITY_HOSTNAME_NAMES)} to text"
+            )
     problems.extend(
         f"{key} must be text"
         for key in sorted(

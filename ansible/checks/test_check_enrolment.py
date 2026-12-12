@@ -20,6 +20,8 @@ from check_enrolment import (
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
+    IDENTITY_HOSTNAMES_KEY,
+    IDENTITY_SWITCH_KEY,
     JOURNEY_USER_KEY,
     JUMP_HOSTS,
     JUMP_VARS,
@@ -1702,6 +1704,8 @@ class Sabotage(unittest.TestCase):
                     "control_plane_db_apps_image",
                     CONTROL_PLANE_PROVISIONING_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
+                    IDENTITY_HOSTNAMES_KEY,
+                    IDENTITY_SWITCH_KEY,
                     JOURNEY_USER_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
@@ -1816,6 +1820,8 @@ class Sabotage(unittest.TestCase):
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
                         JOURNEY_USER_KEY,
+                        IDENTITY_SWITCH_KEY,
+                        IDENTITY_HOSTNAMES_KEY,
                     )
                 )
                 | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
@@ -2146,6 +2152,53 @@ class Sabotage(unittest.TestCase):
                     encoding="utf-8",
                 )
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    # The identity reconciler's switch and hostnames are optional on ops1 alone. The real file sets
+    # both, so the real tree must pass; a file that omits them must pass too.
+    def test_r10_ops1_may_set_the_identity_switch_and_hostnames_and_may_omit_them(self) -> None:
+        self.assertEqual(check(self.root), [])
+        for key in (IDENTITY_SWITCH_KEY, IDENTITY_HOSTNAMES_KEY):
+            self.assertIn(key, OWNER_VARS_KEYS["ops1"])
+            self.assertIn(key, OPTIONAL_OWNER_KEYS["ops1"])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n"
+            "control_plane_db_identity_hostnames:\n"
+            "  console: console.branchleft.co.uk\n"
+            "  portal: portal.publicpress.co.uk\n"
+            "  frontdoor: start.publicpress.co.uk\n"
+            "  identity: id.publicpress.co.uk\n",
+            "",
+        )
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_the_identity_switch_must_be_a_bool_and_the_hostnames_four_texts(self) -> None:
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            "control_plane_identity_enabled: 'yes'\n",
+        )
+        self._assert_one("R10 owner_vars/ops1.yml: control_plane_identity_enabled must be a bool")
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "  frontdoor: start.publicpress.co.uk\n",
+            "",
+        )
+        self._assert_one(f"R10 owner_vars/ops1.yml: {IDENTITY_HOSTNAMES_KEY} must be a mapping")
+
+    def test_r10_the_identity_keys_are_ops1s_alone(self) -> None:
+        for host in ("edge1", "edget"):
+            for key in (IDENTITY_SWITCH_KEY, IDENTITY_HOSTNAMES_KEY):
+                with self.subTest(host=host, key=key):
+                    self._reset()
+                    path = self.ansible / "owner_vars" / f"{host}.yml"
+                    path.write_text(
+                        path.read_text(encoding="utf-8") + f"{key}: {{}}\n",
+                        encoding="utf-8",
+                    )
+                    self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
 
     def test_r10_ops1_control_plane_pin_must_be_text(self) -> None:
         self._edit(
