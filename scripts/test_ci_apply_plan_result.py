@@ -48,7 +48,19 @@ def job_if(block: str) -> str:
             parts.append(line)
         elif capturing:
             break
-    return " ".join(" ".join(parts).split())
+    folded = " ".join(" ".join(parts).split())
+    return folded[len(">-") :].strip() if folded.startswith(">-") else folded
+
+
+def job_if_text(block: str) -> str:
+    """The `if:` value exactly as the block spells it, folded lines and all."""
+    lines = block.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("    if:"))
+    end = start + 1
+    while end < len(lines) and lines[end].startswith("      "):
+        end += 1
+    body = "\n".join(lines[start + 1 : end])
+    return body if body.strip() else lines[start][len("    if:") :]
 
 
 def job_needs(block: str) -> list[str]:
@@ -57,6 +69,13 @@ def job_needs(block: str) -> list[str]:
     if match is None:
         return []
     return [name.strip() for name in match.group(1).split(",") if name.strip()]
+
+
+def plain_operands(condition: str) -> list[str]:
+    """The condition split on `&&` and nothing else, whitespace folded. A condition that
+    names a status function is read this way and no other: a bracket, group or quote is
+    not modelled, so any of them leaves an operand that is not one of the required six."""
+    return [" ".join(part.split()) for part in condition.split("&&")]
 
 
 def has_status_function(condition: str) -> bool:
@@ -99,9 +118,9 @@ def violations(text: str) -> list[str]:
         condition = job_if(blocks[apply])
         if not has_status_function(condition):
             found.append(f"{apply}: plan {plan} can run after skipped jobs, but the apply has no status function")
-        for clause in required_clauses(plan):
-            if clause not in condition:
-                found.append(f"{apply}: its if lacks {clause!r}")
+        wanted = sorted(required_clauses(plan))
+        if sorted(plain_operands(condition)) != wanted:
+            found.append(f"{apply}: its if must be exactly these `&&` operands and nothing else: {wanted}")
     return found
 
 
@@ -132,8 +151,40 @@ class ApplyPlanResultTests(unittest.TestCase):
             plan = job_needs(blocks[apply])[0]
             condition = job_if(blocks[apply])
             self.assertTrue(has_status_function(condition), apply)
+            self.assertEqual(sorted(plain_operands(condition)), sorted(required_clauses(plan)), apply)
+
+    def test_an_or_or_a_longer_operand_cannot_stand_in_for_a_clause(self) -> None:
+        # A clause counts only as its own top-level `&&` operand, and an `||` outside
+        # quotes lets one operand start the job alone: `... != 'false' || true` held
+        # every required substring and was always true.
+        tails = (" || true", " || always()", " == true", " || needs.x.result == 'success'")
+        for apply in KNOWN_GATED_APPLIES:
+            plan = job_needs(jobs_text(self.text)[apply])[0]
             for clause in required_clauses(plan):
-                self.assertIn(clause, condition, apply)
+                for tail in tails:
+                    with self.subTest(apply=apply, clause=clause, tail=tail):
+                        block = jobs_text(self.text)[apply]
+                        self.assertIn(clause, block)
+                        changed = self.text.replace(block, block.replace(clause, clause + tail, 1), 1)
+                        self.assertNotEqual(violations(changed), [])
+
+    def test_a_bracket_cannot_hide_the_required_operands(self) -> None:
+        # GitHub reads `!github.event[0 && A && B && 0]` as one true operand. The three
+        # applies name a status function, so each condition must be exactly the required
+        # operands split on `&&` and nothing else.
+        for apply in KNOWN_GATED_APPLIES:
+            block = jobs_text(self.text)[apply]
+            plan = job_needs(block)[0]
+            clauses = list(required_clauses(plan))
+            for what, operands in (
+                ("an index around every clause", ["!github.event[0", *clauses, "0]"]),
+                ("an index around the plan result", [*[c for c in clauses if "result" not in c], "github.event[0", f"needs.{plan}.result == 'success'", "0]"]),
+                ("an extra operand", [*clauses, "github.actor == 'a'"]),
+                ("a repeated operand", [*clauses, "!failure()"]),
+            ):
+                with self.subTest(apply=apply, what=what):
+                    changed = self.text.replace(block, block.replace(job_if_text(block), "      " + " && ".join(operands), 1), 1)
+                    self.assertNotEqual(violations(changed), [])
 
 
 if __name__ == "__main__":

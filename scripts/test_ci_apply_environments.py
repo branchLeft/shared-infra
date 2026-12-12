@@ -1090,7 +1090,8 @@ class NoOpGateStructureTests(unittest.TestCase):
                 self.assertEqual(needs_of(job_block(self.text, job)), [PLAN_OF_APPLY[job]])
 
     def test_every_gated_apply_condition_is_the_push_and_main_operands(self):
-        # The has_changes operand is the shared check's to hold; this pins the rest.
+        # The has_changes operand is also the shared check's to hold; pinning it
+        # here too means an `||` appended to it cannot pass while that check is off.
         # The three applies whose plan can run after a skipped stack also carry
         # the plan-result and status operands (scripts/test_ci_apply_plan_result.py).
         for job in gated_apply_jobs(self.text):
@@ -1102,6 +1103,11 @@ class NoOpGateStructureTests(unittest.TestCase):
                     sorted(o for o in operands if "has_changes" not in o),
                     sorted(expected),
                     f"{job}: the apply condition is not push and main",
+                )
+                self.assertEqual(
+                    [o for o in operands if "has_changes" in o],
+                    [f"needs.{PLAN_OF_APPLY[job]}.outputs.has_changes != 'false'"],
+                    f"{job}: the has_changes operand is not exactly the plan's verdict",
                 )
 
     def test_each_plan_job_previews_to_preview_json_as_before(self):
