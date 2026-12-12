@@ -5,6 +5,8 @@ pull request records both). The relay is imported as a module and runs as the te
 the ownership it hands the ledger to is that user's, and the source's owner is passed in.
 """
 
+import contextlib
+import io
 import json
 import os
 import stat
@@ -92,6 +94,112 @@ class CopyTests(Case):
         self.write(self.source, {"approvals": [approval("a-1")]})
         self.assertEqual(self.run_relay().added, 1)
         self.assertEqual(self.ledger_ids(), ["a-1"])
+
+
+def departure(
+    approval_id: str, tenant: str = "tenant-a", at: str = "2026-11-02T10:00:00Z"
+) -> dict[str, object]:
+    """Return one departure approval as the API records it: the one scope `departure`, alone."""
+    return {
+        "approvalId": approval_id,
+        "tenantId": tenant,
+        "approvedAt": at,
+        "scopes": ["departure"],
+    }
+
+
+class DepartureTests(Case):
+    """A recorded departure is left out of the ledger and does not stop the other approvals."""
+
+    def test_a_departure_beside_an_onboarding_does_not_stop_the_onboarding(self) -> None:
+        self.write(self.source, {"approvals": [departure("d-1"), approval("a-1")]})
+        outcome = self.run_relay()
+        self.assertEqual((outcome.added, outcome.held, outcome.departures), (1, 0, 1))
+        self.assertEqual(self.ledger_ids(), ["a-1"])
+
+    def test_a_departure_is_never_written_to_the_ledger(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1"), departure("d-1")]})
+        self.run_relay()
+        text = self.ledger.read_text(encoding="utf-8")
+        self.assertNotIn("d-1", text)
+        self.assertNotIn("departure", text)
+
+    def test_a_source_of_departures_alone_writes_nothing_at_all(self) -> None:
+        self.write(self.source, {"approvals": [departure("d-1"), departure("d-2")]})
+        outcome = self.run_relay()
+        self.assertEqual((outcome.added, outcome.held, outcome.departures), (0, 0, 2))
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_departure_added_later_leaves_the_ledger_untouched(self) -> None:
+        """The ledger keeps its inode and bytes, so the controller's path unit does not fire."""
+        self.write(self.ledger, {"approvals": [approval("a-1")]})
+        self.write(self.source, {"approvals": [approval("a-1"), departure("d-1")]})
+        before = self.ledger.stat().st_ino
+        text = self.ledger.read_text(encoding="utf-8")
+        self.assertEqual(self.run_relay().added, 0)
+        self.assertEqual(self.ledger.stat().st_ino, before)
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), text)
+
+    def test_the_onboardings_around_a_departure_all_relay_in_order(self) -> None:
+        self.write(
+            self.source,
+            {"approvals": [approval("a-1"), departure("d-1"), approval("a-2"), departure("d-2")]},
+        )
+        self.assertEqual(self.run_relay().added, 2)
+        self.assertEqual(self.ledger_ids(), ["a-1", "a-2"])
+
+    def test_a_departure_is_held_to_the_shape_of_every_other_entry(self) -> None:
+        cases = [
+            {**departure("d-1"), "scopes": ["departure", "setup"]},
+            {**departure("d-1"), "scopes": ["setup", "departure"]},
+            {**departure("d-1"), "scopes": ["departure", "departure"]},
+            {**departure("../x")},
+            {**departure("d-1"), "tenantId": ""},
+            {**departure("d-1"), "approvedAt": None},
+        ]
+        for entry in cases:
+            with self.subTest(entry):
+                self.write(self.source, {"approvals": [approval("a-1"), entry]})
+                with self.assertRaises(relay.RefusalError) as caught:
+                    self.run_relay()
+                self.assertEqual(caught.exception.code, "E-ENTRY")
+                self.assertFalse(self.ledger.exists())
+
+    def test_a_departure_id_that_repeats_an_onboarding_id_is_refused(self) -> None:
+        self.write(self.source, {"approvals": [approval("x-1"), departure("x-1")]})
+        with self.assertRaises(relay.RefusalError) as caught:
+            self.run_relay()
+        self.assertEqual(caught.exception.code, "E-DUPLICATE")
+
+    def test_a_departure_in_the_ledger_is_still_refused(self) -> None:
+        """The ledger is the onboarding queue: the relay never writes a departure there."""
+        self.write(self.ledger, {"approvals": [departure("d-1")]})
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        with self.assertRaises(relay.RefusalError) as caught:
+            self.run_relay()
+        self.assertEqual(caught.exception.code, "E-ENTRY")
+
+    def test_the_run_says_how_many_departures_it_left_out_and_never_which(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1"), departure("d-secret")]})
+        out = io.StringIO()
+        with (
+            mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)),
+            contextlib.redirect_stdout(out),
+        ):
+            code = relay.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--ledger",
+                    str(self.ledger),
+                    "--source-uid",
+                    str(self.uid),
+                ]
+            )
+        self.assertEqual(code, relay.EXIT_OK)
+        self.assertIn("1 new approval(s) added", out.getvalue())
+        self.assertIn("1 departure(s) left out", out.getvalue())
+        self.assertNotIn("d-secret", out.getvalue())
 
 
 class WriteTests(Case):
