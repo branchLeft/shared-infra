@@ -1170,7 +1170,8 @@
         # fire, or the host could never be brought up, because the steps that make those files
         # need the database this role starts. The run goes on and replaces the compose file; it
         # then fails on the stand-in, which cannot bring a stack up, and that failure is not
-        # the refusal.
+        # the refusal. Where the role also puts the replaced files back after a failed start, the
+        # message of that undo ('undone]') shows the run got as far as the delivery.
         - name: Say that no stack runs
           ansible.builtin.copy:
             content: ''
@@ -1206,7 +1207,9 @@
           ansible.builtin.assert:
             that:
               - "not control_plane_verify_fresh_message.startswith('control_plane[secret-file-missing]')"
-              - (control_plane_verify_fresh_compose.content | ansible.builtin.b64decode) != verify_sentinel_compose
+              - >-
+                (control_plane_verify_fresh_compose.content | ansible.builtin.b64decode) != verify_sentinel_compose
+                or 'undone]' in control_plane_verify_fresh_message
             quiet: true
             fail_msg: >-
               A first install was refused by the secret-file refusal, or went nowhere:
