@@ -12,6 +12,7 @@ import contextlib
 import io
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -270,16 +271,150 @@ def held(decision: rg.HostDecision) -> rg.HostDecision:
     return replace(decision, place=rg.HELD, reason="forced for the test")
 
 
-def tag_cut_after_wait(world: World, tmp: Path) -> str | None:
-    copy = world.copy_to(Path(tempfile.mkdtemp(dir=tmp)) / "after")
-    first = run_split(copy)
-    held_tags = first.held_tags()
-    copy.repo.tag("app1/2026.12.02.1", copy.c3, annotated=True)
+def ancestry_status(world: World, target: str, tip: str) -> str:
+    """What GitHub's compare answers for ``target...tip``."""
+    if target == tip:
+        return "identical"
     try:
-        rg.recheck(copy.root, DELIVERED, copy.c4, rc.MAIN_REF, held_tags)
-    except rg.GateRefused:
-        return None
-    return "recheck: a held host's tag changed and the recheck did not refuse"
+        world.repo.git("merge-base", "--is-ancestor", target, tip)
+    except subprocess.CalledProcessError:
+        return "diverged"
+    return "ahead"
+
+
+def remote_answers(
+    world: World,
+    *,
+    target: str | None = None,
+    tip: str | None = None,
+    broken: Sequence[str] = (),
+) -> FakeAnswers:
+    """What GitHub says of main and of the host tags: the world's own tags, and a tip."""
+    repo = rg.REPOSITORY
+    target = target or world.c4
+    tip = tip or world.repo.git("rev-parse", rc.MAIN_TIP_REF)
+    payloads: dict[str, object] = {
+        rg.main_ref_path(repo): {"object": {"sha": tip, "type": "commit"}},
+        rg.compare_path(repo, target, tip): {"status": ancestry_status(world, target, tip)},
+    }
+    listing = world.repo.git(
+        "for-each-ref",
+        "--format=%(refname) %(objecttype) %(objectname) %(*objectname)",
+        "refs/tags/",
+    )
+    by_host: dict[str, list[object]] = {host: [] for host in DELIVERED.routes}
+    for host, entries in by_host.items():
+        payloads[rg.matching_tags_path(repo, host)] = entries
+    for line in listing.splitlines():
+        ref, kind, sha, *peeled = line.split(" ")
+        host = ref.removeprefix("refs/tags/").split("/", 1)[0]
+        by_host[host].append({"ref": ref, "object": {"sha": sha, "type": kind}})
+        if kind == "tag":
+            payloads[rg.tag_object_path(repo, sha)] = {
+                "object": {"sha": peeled[0], "type": "commit"}
+            }
+    return FakeAnswers(payloads, broken)
+
+
+@dataclass(frozen=True)
+class After:
+    """What a recheck is given after a wait: what the remote says, and what split printed."""
+
+    answers: FakeAnswers
+    held_tags: str | None = None
+    held_hosts: str | None = None
+    ref: str = rc.MAIN_REF
+    target: str | None = None
+
+
+def recheck_case(
+    label: str, tmp: Path, mutate: Callable[[World], After | None], *, refused: bool
+) -> Scenario:
+    """A recheck after a wait: ``mutate`` changes the world and says what the recheck is given."""
+
+    def run(world: World) -> str | None:
+        copy = world.copy_to(Path(tempfile.mkdtemp(dir=tmp)) / "after")
+        first = run_split(copy)
+        after = mutate(copy) or After(remote_answers(copy))
+        try:
+            rg.recheck(
+                DELIVERED,
+                after.target or copy.c4,
+                after.ref,
+                after.held_tags if after.held_tags is not None else first.held_tags(),
+                after.held_hosts
+                if after.held_hosts is not None
+                else rg.render_list(first.held_hosts),
+                after.answers,
+            )
+        except rg.GateRefused:
+            return None if refused else f"{label}: refused, and it should have passed"
+        return f"{label}: passed, and it should have been refused" if refused else None
+
+    return Scenario(label, run)
+
+
+def tag_cut(copy: World) -> After:
+    copy.repo.tag("app1/2026.12.02.1", copy.c3, annotated=True)
+    return After(remote_answers(copy))
+
+
+def main_moved_on(copy: World) -> After:
+    copy.repo.git("update-ref", rc.MAIN_TIP_REF, copy.repo.commit({"f.txt": "5\n"}, T5))
+    return After(remote_answers(copy))
+
+
+def main_rewritten(copy: World) -> After:
+    return After(remote_answers(copy, tip=copy.side))
+
+
+def remote_unreadable(copy: World) -> After:
+    broken = [rg.main_ref_path(rg.REPOSITORY)]
+    return After(remote_answers(copy, broken=broken), held_tags=rg.NONE, held_hosts=rg.NONE)
+
+
+def held_tags_dropped(copy: World) -> After:
+    return After(remote_answers(copy), held_tags=rg.NONE)
+
+
+def not_main_ref(copy: World) -> After:
+    return After(remote_answers(copy), ref="refs/heads/other")
+
+
+def recheck_cases(tmp: Path) -> dict[str, Scenario]:
+    return {
+        "tag": recheck_case("a tag cut on a held host during the wait", tmp, tag_cut, refused=True),
+        "moved": recheck_case(
+            "main moved on; the target is still on it", tmp, main_moved_on, refused=False
+        ),
+        "rewritten": recheck_case(
+            "main was rewritten; the target is off it", tmp, main_rewritten, refused=True
+        ),
+        "unreadable": recheck_case(
+            "the remote cannot be read", tmp, remote_unreadable, refused=True
+        ),
+        "dropped": recheck_case(
+            "held_tags is none while hosts are held", tmp, held_tags_dropped, refused=True
+        ),
+        "ref": recheck_case("the ref is not main", tmp, not_main_ref, refused=True),
+    }
+
+
+def agent(edit: Edit) -> Edit:
+    """Make the pull request the agent App's merge, so an approval is what it needs."""
+    return lambda spec: edit(replace(spec, merged_by=person(rg.AGENT_APP)))
+
+
+def expect_routine_with(
+    label: str, edit: Edit, commit: str = "c3", host: str = "edge1"
+) -> Scenario:
+    def run(world: World) -> str | None:
+        done = run_split(world, answers_for(world, {commit: edit}))
+        if host in done.routine_hosts:
+            return None
+        return f"{label}: {host} was held ({done.render_hosts()})"
+
+    return Scenario(label, run)
 
 
 def merger_cases() -> list[Scenario]:
@@ -301,39 +436,124 @@ def merger_cases() -> list[Scenario]:
 
 
 def approver_cases() -> list[Scenario]:
+    """A pull request the agent App merged needs an approval; an owner's merge needs none."""
     return [
-        expect_held("no review at all", lambda s: replace(s, reviews=())),
+        expect_held("no review at all", agent(lambda s: replace(s, reviews=()))),
         expect_held(
             "approved only by github-actions[bot]",
-            lambda s: replace(s, reviews=(Review(ACTIONS_BOT),)),
+            agent(lambda s: replace(s, reviews=(Review(ACTIONS_BOT),))),
         ),
         expect_held(
-            "approved only by a stranger", lambda s: replace(s, reviews=(Review(STRANGER),))
+            "approved only by a stranger", agent(lambda s: replace(s, reviews=(Review(STRANGER),)))
         ),
         expect_held(
             "reviewer App's login with another id",
-            lambda s: replace(s, reviews=(Review(replace(rg.REVIEWER_APP, id=7)),)),
+            agent(lambda s: replace(s, reviews=(Review(replace(rg.REVIEWER_APP, id=7)),))),
         ),
         expect_held(
             "reviewer App approved an older head",
-            lambda s: replace(s, reviews=(Review(rg.REVIEWER_APP, commit="older"),)),
+            agent(lambda s: replace(s, reviews=(Review(rg.REVIEWER_APP, commit="older"),))),
         ),
         expect_held(
             "approval dismissed afterwards",
-            lambda s: replace(
-                s,
-                reviews=(Review(rg.REVIEWER_APP), Review(rg.REVIEWER_APP, state="DISMISSED")),
+            agent(
+                lambda s: replace(
+                    s,
+                    reviews=(Review(rg.REVIEWER_APP), Review(rg.REVIEWER_APP, state="DISMISSED")),
+                )
             ),
         ),
         expect_held(
             "approval withdrawn by a later change request",
-            lambda s: replace(
-                s,
-                reviews=(
-                    Review(rg.REVIEWER_APP),
-                    Review(rg.REVIEWER_APP, state="CHANGES_REQUESTED"),
-                ),
+            agent(
+                lambda s: replace(
+                    s,
+                    reviews=(
+                        Review(rg.REVIEWER_APP),
+                        Review(rg.REVIEWER_APP, state="CHANGES_REQUESTED"),
+                    ),
+                )
             ),
+        ),
+    ]
+
+
+def owner_merge_cases() -> list[Scenario]:
+    """The owner's merge is the approval: nothing more is read for an owner's pull request."""
+    return [
+        expect_routine_with(
+            "an owner's merge with no review at all", lambda s: replace(s, reviews=())
+        ),
+        expect_routine_with(
+            "an owner's merge with only a stranger's review",
+            lambda s: replace(s, reviews=(Review(STRANGER),)),
+        ),
+        expect_routine_with(
+            "an owner's merge whose reviews cannot be read",
+            lambda s: replace(s, reviews=(), unreadable=("reviews",)),
+        ),
+    ]
+
+
+def objection_cases() -> list[Scenario]:
+    owner_objects = Review(OTHER_OWNER, state="CHANGES_REQUESTED")
+    return [
+        expect_held(
+            "the owner's standing change request, with the App's approval",
+            agent(lambda s: replace(s, reviews=(Review(rg.REVIEWER_APP), owner_objects))),
+        ),
+        expect_routine_with(
+            "the owner's change request, then their approval",
+            agent(
+                lambda s: replace(
+                    s,
+                    reviews=(
+                        Review(rg.REVIEWER_APP),
+                        owner_objects,
+                        Review(OTHER_OWNER),
+                    ),
+                )
+            ),
+        ),
+    ]
+
+
+def review_state_cases() -> list[Scenario]:
+    return [
+        expect_held(
+            "a review in a state the gate does not know",
+            agent(
+                lambda s: replace(
+                    s, reviews=(Review(rg.REVIEWER_APP), Review(STRANGER, state="SOON"))
+                )
+            ),
+        ),
+        expect_routine_with(
+            "a comment beside the App's approval",
+            agent(
+                lambda s: replace(
+                    s, reviews=(Review(rg.REVIEWER_APP), Review(STRANGER, state="COMMENTED"))
+                )
+            ),
+        ),
+    ]
+
+
+def identity_cases() -> list[Scenario]:
+    renamed_owner = {**person(OWNER), "login": "a-new-name"}
+    renamed_app = replace(rg.REVIEWER_APP, login="renamed-reviewer[bot]")
+    return [
+        expect_routine_with(
+            "an owner who has changed their login still merges",
+            lambda s: replace(s, merged_by=renamed_owner),
+        ),
+        expect_routine_with(
+            "the reviewer App under another login still approves",
+            agent(lambda s: replace(s, reviews=(Review(renamed_app),))),
+        ),
+        expect_held(
+            "the owner's login with another id does not merge",
+            lambda s: replace(s, merged_by={**person(OWNER), "id": 5}),
         ),
     ]
 
@@ -360,13 +580,17 @@ def unreadable_cases() -> list[Scenario]:
             "the list of pull requests cannot be read", lambda s: replace(s, unreadable=("list",))
         ),
         expect_held("the pull request cannot be read", lambda s: replace(s, unreadable=("pull",))),
-        expect_held("the reviews cannot be read", lambda s: replace(s, unreadable=("reviews",))),
+        expect_held(
+            "the reviews cannot be read", agent(lambda s: replace(s, unreadable=("reviews",)))
+        ),
         expect_held("merged_by is a string", lambda s: replace(s, merged_by="the owner")),
         expect_held("no merger recorded", lambda s: replace(s, merged_by=None)),
         expect_held(
-            "the reviews are not a list", lambda s: replace(s, reviews={"state": "APPROVED"})
+            "the reviews are not a list", agent(lambda s: replace(s, reviews={"state": "APPROVED"}))
         ),
-        expect_held("a review has no user", lambda s: replace(s, reviews=[{"state": "APPROVED"}])),
+        expect_held(
+            "a review has no user", agent(lambda s: replace(s, reviews=[{"state": "APPROVED"}]))
+        ),
         expect_held(
             "the merger's id is a boolean",
             lambda s: replace(s, merged_by={**person(OWNER), "id": True}),
@@ -430,9 +654,7 @@ def forbidden_host_cases() -> list[Scenario]:
 def mechanism_table(
     world_tmp: Path,
 ) -> dict[str, tuple[list[Scenario], Callable[[], AbstractContextManager[None]]]]:
-    def tag_scenario(world: World) -> str | None:
-        return tag_cut_after_wait(world, world_tmp)
-
+    rechecks = recheck_cases(world_tmp)
     return {
         "the empty list is the word none": (
             [expect_no_empty_value("an empty list")],
@@ -442,11 +664,21 @@ def mechanism_table(
             [
                 expect_held(
                     "approved only by github-actions[bot]",
-                    lambda s: replace(s, reviews=(Review(ACTIONS_BOT),)),
+                    agent(lambda s: replace(s, reviews=(Review(ACTIONS_BOT),))),
                 )
             ],
             break_actions_bot,
         ),
+        "an owner's merge is the approval": (owner_merge_cases(), break_owner_merge),
+        "an owner's standing change request holds the host": (
+            objection_cases()[:1],
+            break_objection,
+        ),
+        "a review state the gate does not know holds the host": (
+            review_state_cases()[:1],
+            break_review_state,
+        ),
+        "actors are matched by numeric id, not login": (identity_cases(), break_login_match),
         "only the owner and the agent App merge": (merger_cases(), break_merger),
         "only the reviewer App and the owner approve": (
             [
@@ -477,10 +709,21 @@ def mechanism_table(
         ),
         "mx1 and micros1 never appear": (forbidden_host_cases(), break_forbidden),
         "the target must be main's tip": (target_cases(), break_target),
-        "a held host's tag change refuses the recheck": (
-            [Scenario("tag cut after the wait", tag_scenario)],
-            break_recheck,
+        "a held host's tag change refuses the recheck": ([rechecks["tag"]], break_recheck),
+        "main moving on does not refuse the recheck": ([rechecks["moved"]], break_tip_only),
+        "the target must still be on main at the recheck": (
+            [rechecks["rewritten"]],
+            break_any_target,
         ),
+        "a remote that cannot be read refuses the recheck": (
+            [rechecks["unreadable"]],
+            break_remote_unreadable,
+        ),
+        "held tags and held hosts must name the same hosts": (
+            [rechecks["dropped"]],
+            break_cross_check,
+        ),
+        "the recheck's ref must be main": ([rechecks["ref"]], break_ref),
     }
 
 
@@ -582,6 +825,71 @@ def break_recheck() -> Iterator[None]:
         yield
 
 
+@contextlib.contextmanager
+def break_owner_merge() -> Iterator[None]:
+    with mock.patch.object(rg, "merge_is_approval", lambda who: False):
+        yield
+
+
+@contextlib.contextmanager
+def break_objection() -> Iterator[None]:
+    with mock.patch.object(rg, "standing_objection", lambda latest: False):
+        yield
+
+
+@contextlib.contextmanager
+def break_review_state() -> Iterator[None]:
+    with mock.patch.object(rg, "read_state", lambda entry, what: str(entry.get("state"))):
+        yield
+
+
+@contextlib.contextmanager
+def break_login_match() -> Iterator[None]:
+    def by_login(a: rg.Identity, b: rg.Identity) -> bool:
+        return a.login == b.login and a.type == b.type
+
+    with mock.patch.object(rg, "same_actor", by_login):
+        yield
+
+
+@contextlib.contextmanager
+def break_tip_only() -> Iterator[None]:
+    with mock.patch.object(rg, "target_still_valid", lambda status: status == "identical"):
+        yield
+
+
+@contextlib.contextmanager
+def break_any_target() -> Iterator[None]:
+    with mock.patch.object(rg, "target_still_valid", lambda status: True):
+        yield
+
+
+@contextlib.contextmanager
+def break_remote_unreadable() -> Iterator[None]:
+    original = rg.remote_view
+
+    def lenient(answers: rg.Answers, repo: str, target: str, hosts: Sequence[str]) -> rg.RemoteView:
+        try:
+            return original(answers, repo, target, hosts)
+        except rg.Unreadable:
+            return rg.RemoteView("identical", {})
+
+    with mock.patch.object(rg, "remote_view", lenient):
+        yield
+
+
+@contextlib.contextmanager
+def break_cross_check() -> Iterator[None]:
+    with mock.patch.object(rg, "cross_check", lambda hosts, recorded: None):
+        yield
+
+
+@contextlib.contextmanager
+def break_ref() -> Iterator[None]:
+    with mock.patch.object(rg, "check_ref", lambda ref: None):
+        yield
+
+
 class WorldCase(unittest.TestCase):
     base: World
     _tmp: tempfile.TemporaryDirectory[str]
@@ -652,6 +960,11 @@ class Scenarios(WorldCase):
         every = [
             *merger_cases(),
             *approver_cases(),
+            *owner_merge_cases(),
+            *objection_cases()[:1],
+            *review_state_cases()[:1],
+            *identity_cases(),
+            *recheck_cases(self.scratch()).values(),
             *pull_request_cases(),
             *unreadable_cases(),
             *untagged_cases(),
@@ -764,40 +1077,109 @@ class Target(WorldCase):
 
 
 class Recheck(WorldCase):
-    def recorded(self, world: World) -> dict[str, str]:
-        return rg.parse_held_tags(run_split(world).held_tags())
+    """The recheck reads main and the tags from the remote, and takes no checkout."""
+
+    def check(
+        self,
+        world: World,
+        held: rg.Split | None = None,
+        *,
+        target: str | None = None,
+        answers: FakeAnswers | None = None,
+        held_tags: str | None = None,
+        held_hosts: str | None = None,
+    ) -> None:
+        done = held or run_split(world)
+        rg.recheck(
+            DELIVERED,
+            target or world.c4,
+            rc.MAIN_REF,
+            held_tags if held_tags is not None else done.held_tags(),
+            held_hosts if held_hosts is not None else rg.render_list(done.held_hosts),
+            answers or remote_answers(world),
+        )
 
     def test_unchanged_tags_and_the_same_tip_pass(self) -> None:
-        held_tags = run_split(self.base).held_tags()
-        rg.recheck(self.base.root, DELIVERED, self.base.c4, rc.MAIN_REF, held_tags)
-
-    def test_a_new_tag_on_a_held_host_refuses(self) -> None:
-        self.assertIsNone(tag_cut_after_wait(self.base, self.scratch()))
+        self.check(self.base)
 
     def test_a_tag_that_appears_on_an_untagged_held_host_refuses(self) -> None:
         world = self.base.copy_to(self.scratch() / "w")
-        held_tags = run_split(world).held_tags()
+        done = run_split(world)
         world.repo.tag("demo1/2026.12.04.1", world.c4, annotated=True)
         with self.assertRaises(rg.GateRefused):
-            rg.recheck(world.root, DELIVERED, world.c4, rc.MAIN_REF, held_tags)
+            self.check(world, done)
 
-    def test_a_target_that_is_no_longer_main_s_tip_refuses(self) -> None:
+    def test_a_tag_moved_to_another_commit_refuses(self) -> None:
         world = self.base.copy_to(self.scratch() / "w")
-        held_tags = run_split(world).held_tags()
-        newer = world.repo.commit({"f.txt": "5\n"}, T5)
-        world.repo.git("update-ref", rc.MAIN_TIP_REF, newer)
+        done = run_split(world)
+        world.repo.git("tag", "-f", "-a", "-m", "t", "app1/2026.12.01.1", world.c3)
         with self.assertRaises(rg.GateRefused):
-            rg.recheck(world.root, DELIVERED, world.c4, rc.MAIN_REF, held_tags)
+            self.check(world, done)
+
+    def test_the_recheck_never_reads_the_checkout(self) -> None:
+        world = self.base.copy_to(self.scratch() / "w")
+        done = run_split(world)
+        answers = remote_answers(world)
+        shutil.rmtree(world.root)
+        self.check(world, done, answers=answers)
+
+    def test_a_target_behind_main_is_still_good_and_one_off_main_is_not(self) -> None:
+        self.check(
+            self.base, target=self.base.c3, answers=remote_answers(self.base, target=self.base.c3)
+        )
+        with self.assertRaises(rg.GateRefused):
+            self.check(
+                self.base,
+                target=self.base.side,
+                answers=remote_answers(self.base, target=self.base.side),
+            )
+
+    def test_every_read_of_the_remote_that_fails_refuses(self) -> None:
+        repo = rg.REPOSITORY
+        tag_object = self.base.repo.git("rev-parse", "app1/2026.12.01.1")
+        reads = [
+            rg.main_ref_path(repo),
+            rg.compare_path(repo, self.base.c4, self.base.c4),
+            rg.matching_tags_path(repo, "app1"),
+            rg.matching_tags_path(repo, "demo1"),
+            rg.tag_object_path(repo, tag_object),
+        ]
+        for path in reads:
+            with self.subTest(path=path), self.assertRaises(rg.GateRefused):
+                self.check(self.base, answers=remote_answers(self.base, broken=[path]))
+
+    def test_a_malformed_remote_answer_refuses(self) -> None:
+        for path, bad in (
+            (rg.main_ref_path(rg.REPOSITORY), {"object": {}}),
+            (rg.compare_path(rg.REPOSITORY, self.base.c4, self.base.c4), {"status": "fine"}),
+            (rg.matching_tags_path(rg.REPOSITORY, "app1"), {"ref": "x"}),
+        ):
+            answers = remote_answers(self.base)
+            answers.payloads[path] = bad
+            with self.subTest(path=path), self.assertRaises(rg.GateRefused):
+                self.check(self.base, answers=answers)
 
     def test_a_held_tag_list_that_is_not_read_whole_refuses(self) -> None:
         for text in ("", "edge1", "edge1=", "mx1=none", "edge1=none,edge1=none", "nope=none"):
             with self.subTest(text=text), self.assertRaises(rg.GateRefused):
-                rg.recheck(self.base.root, DELIVERED, self.base.c4, rc.MAIN_REF, text)
+                self.check(self.base, held_tags=text, held_hosts=rg.NONE)
 
-    def test_no_held_host_still_checks_the_target(self) -> None:
-        rg.recheck(self.base.root, DELIVERED, self.base.c4, rc.MAIN_REF, rg.NONE)
+    def test_held_tags_none_while_hosts_are_held_refuses(self) -> None:
         with self.assertRaises(rg.GateRefused):
-            rg.recheck(self.base.root, DELIVERED, self.base.c3, rc.MAIN_REF, rg.NONE)
+            self.check(self.base, held_tags=rg.NONE)
+        with self.assertRaises(rg.GateRefused):
+            self.check(self.base, held_hosts="app1")
+
+    def test_no_held_host_passes_and_still_reads_main(self) -> None:
+        self.check(self.base, held_tags=rg.NONE, held_hosts=rg.NONE)
+        with self.assertRaises(rg.GateRefused):
+            self.check(
+                self.base,
+                held_tags=rg.NONE,
+                held_hosts=rg.NONE,
+                target=self.base.side,
+                answers=remote_answers(self.base, target=self.base.side),
+            )
 
 
 class Identities(unittest.TestCase):
@@ -811,6 +1193,17 @@ class Identities(unittest.TestCase):
         for who in (ACTIONS_BOT, STRANGER):
             self.assertFalse(rg.trusted_merger(who))
             self.assertFalse(rg.trusted_approver(who))
+
+    def test_only_an_owner_merge_is_an_approval_in_itself(self) -> None:
+        for who in rg.OWNER_ACCOUNTS:
+            self.assertTrue(rg.merge_is_approval(who))
+        for who in (rg.AGENT_APP, rg.REVIEWER_APP, ACTIONS_BOT, STRANGER):
+            self.assertFalse(rg.merge_is_approval(who))
+
+    def test_an_actor_is_the_same_by_id_and_type_whatever_the_login(self) -> None:
+        self.assertTrue(rg.same_actor(OWNER, replace(OWNER, login="renamed")))
+        self.assertFalse(rg.same_actor(OWNER, replace(OWNER, id=OWNER.id + 1)))
+        self.assertFalse(rg.same_actor(OWNER, replace(OWNER, type="Bot")))
 
     def test_github_actions_and_the_merge_queue_are_in_neither_set(self) -> None:
         queue = rg.Identity("github-merge-queue[bot]", 118344674, "Bot")
@@ -943,12 +1336,12 @@ class RealClassifier(unittest.TestCase):
 
 
 class CommandLine(WorldCase):
-    def run_main(self, *arguments: str) -> tuple[int, str, str]:
+    def run_main(self, *arguments: str, answers: FakeAnswers | None = None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = rg.main(
                 ["--root", str(self.base.root), *arguments],
-                answers=answers_for(self.base),
+                answers=answers or answers_for(self.base),
                 classify=fixed_classes(),
                 delivered=DELIVERED,
             )
@@ -970,18 +1363,38 @@ class CommandLine(WorldCase):
             )
 
     def test_recheck_passes_and_refuses(self) -> None:
-        held_tags = run_split(self.base).held_tags()
-        code, out, _ = self.run_main(
-            "recheck", "--target", self.base.c4, "--ref", rc.MAIN_REF, "--held-tags", held_tags
+        done = run_split(self.base)
+        arguments = (
+            "recheck",
+            "--target",
+            self.base.c4,
+            "--ref",
+            rc.MAIN_REF,
+            "--held-tags",
+            done.held_tags(),
+            "--held-hosts",
+            rg.render_list(done.held_hosts),
         )
+        code, out, _ = self.run_main(*arguments, answers=remote_answers(self.base))
         self.assertEqual(code, 0)
         self.assertIn("recheck=ok", out)
-        code, out, err = self.run_main(
-            "recheck", "--target", self.base.c3, "--ref", rc.MAIN_REF, "--held-tags", held_tags
-        )
+        moved = remote_answers(self.base, tip=self.base.side)
+        code, out, err = self.run_main(*arguments, answers=moved)
         self.assertNotEqual(code, 0)
         self.assertEqual(out, "")
         self.assertIn("refused", err)
+
+    def test_recheck_needs_the_held_hosts_as_well_as_the_held_tags(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.run_main(
+                "recheck",
+                "--target",
+                self.base.c4,
+                "--ref",
+                rc.MAIN_REF,
+                "--held-tags",
+                rg.NONE,
+            )
 
     def test_the_default_delivered_list_is_the_repository_s_own(self) -> None:
         delivered = rc.read_delivered()

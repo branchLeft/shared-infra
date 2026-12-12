@@ -50,8 +50,16 @@ RETURNABLE = frozenset({risk_class.EMPTY, risk_class.PROOF})
 MAX_RANGE_COMMITS = 1000
 # The review states that decide a reviewer's position; COMMENTED and PENDING decide nothing.
 DECIDING_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
+# Every review state GitHub documents. A state not here is one this gate has never read, so the
+# pull request is held rather than guessed at.
+KNOWN_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED", "PENDING"})
+# What GitHub's compare calls a base that is, or is behind, the head. Only these two leave the
+# target on main: a target that is behind main is still a commit a host accepts (see the recheck).
+ON_MAIN_STATUSES = frozenset({"identical", "ahead"})
 HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
 GH_TIMEOUT_SECONDS = 60
+# How many tag objects a remote tag may be wrapped in before it is read as unreadable.
+MAX_TAG_DEPTH = 5
 
 
 @dataclass(frozen=True)
@@ -64,9 +72,9 @@ class Identity:
 
 
 # The owner's two GitHub accounts. The owner's merge of a pull request is the approval of the
-# release that carries it, and the rulesets on main require code-owner review for any change the
-# owner owns, so a merge by either account stands for that approval. Matched by id and type, never
-# by login alone: a login can be taken over, a numeric id cannot.
+# release that carries it (the owner's ruling), so for a pull request one of them merged nothing
+# more is read, and an approval by either of them counts beside the reviewer App's. Matched by
+# numeric id and type, never by login: a login can be changed or taken over, an id cannot.
 OWNER_ACCOUNTS = (
     Identity("Rob-branchLeft", 311375434, "User"),
     Identity("RobMurray98", 20224212, "User"),
@@ -297,14 +305,54 @@ def read_identity(value: object, what: str) -> Identity:
     )
 
 
+def same_actor(one: Identity, other: Identity) -> bool:
+    """Whether two actors are the same account: the same numeric id and type, whatever the login."""
+    return one.id == other.id and one.type == other.type
+
+
+def _among(who: Identity, accounts: Sequence[Identity] | frozenset[Identity]) -> bool:
+    return any(same_actor(who, account) for account in accounts)
+
+
 def trusted_merger(who: Identity) -> bool:
-    """Whether a merge by this actor counts as the owner's approval of the release."""
-    return who in MERGERS
+    """Whether this actor may merge a pull request that rides a release unasked."""
+    return _among(who, MERGERS)
 
 
 def trusted_approver(who: Identity) -> bool:
     """Whether an approval by this actor counts."""
-    return who in APPROVERS
+    return _among(who, APPROVERS)
+
+
+def is_owner(who: Identity) -> bool:
+    """Whether this actor is one of the owner's two accounts."""
+    return _among(who, OWNER_ACCOUNTS)
+
+
+def merge_is_approval(who: Identity) -> bool:
+    """Whether a merge by this actor is itself the approval: the owner's is, the App's is not."""
+    return is_owner(who)
+
+
+def standing_objection(latest: Mapping[tuple[int, str], tuple[Identity, str, str]]) -> bool:
+    """Whether an owner's latest deciding review is a request for changes.
+
+    ``latest`` holds each reviewer's last deciding review, by (id, type), as (who, state, commit).
+    """
+    return any(state == "CHANGES_REQUESTED" and is_owner(who) for who, state, _ in latest.values())
+
+
+def read_state(entry: Mapping[str, object], what: str) -> str:
+    """Return the state of a review.
+
+    Raises:
+        Unreadable: it has none, or one that is not in KNOWN_STATES.
+    """
+    state = _text(entry, "state", what)
+    if state not in KNOWN_STATES:
+        message = f"{what} is in the state {state!r}, which this gate does not know"
+        raise Unreadable(message)
+    return state
 
 
 def approval_is_current(commit_id: str, head_sha: str) -> bool:
@@ -387,6 +435,8 @@ class MergeReader:
         if not trusted_merger(merger):
             message = f"{what} was merged by {merger.login}, not the owner or the agent App"
             raise Held(message)
+        if merge_is_approval(merger):
+            return
         head = _text(
             _object(entry.get("head"), f"the head of {what}"), "sha", f"the head of {what}"
         )
@@ -404,18 +454,23 @@ class MergeReader:
         """Whether a trusted reviewer's latest deciding review is an approval of ``head``.
 
         The API lists reviews in the order they were made, so the last one of a reviewer decides.
+        A reviewer is one account, by id and type. An owner whose latest deciding review asks for
+        changes holds the pull request whatever else approved it.
         """
-        latest: dict[Identity, tuple[str, str]] = {}
+        latest: dict[tuple[int, str], tuple[Identity, str, str]] = {}
         for item in reviews:
             entry = _object(item, f"a review of {what}")
-            state = _text(entry, "state", f"a review of {what}")
+            state = read_state(entry, f"a review of {what}")
             if state not in DECIDING_STATES:
                 continue
             who = read_identity(entry.get("user"), f"the reviewer of {what}")
-            latest[who] = (state, _text(entry, "commit_id", f"a review of {what}"))
+            commit = _text(entry, "commit_id", f"a review of {what}")
+            latest[(who.id, who.type)] = (who, state, commit)
+        if standing_objection(latest):
+            return False
         return any(
             state == "APPROVED" and trusted_approver(who) and approval_is_current(commit, head)
-            for who, (state, commit) in latest.items()
+            for who, state, commit in latest.values()
         )
 
 
@@ -428,15 +483,27 @@ def check_target(root: Path, target: str, ref: str) -> None:
     Raises:
         GateRefused: the ref is not main, the target is not a commit, or it is not the tip.
     """
+    check_ref(ref)
     try:
-        release_cut._check_ref(ref)  # noqa: SLF001 - the one reading of "the ref is main"
-        release_cut._check_commit(root, target)  # noqa: SLF001
+        release_cut._check_commit(root, target)  # noqa: SLF001 - the one reading of "a commit"
         tip = release_cut._rev_parse(root, f"{release_cut.MAIN_TIP_REF}^{{commit}}")  # noqa: SLF001
     except release_cut.CutRefused as error:
         raise GateRefused(str(error)) from error
     if target != tip:
         message = f"{target[:12]} is not the tip of main ({tip[:12]})"
         raise GateRefused(message)
+
+
+def check_ref(ref: str) -> None:
+    """Refuse unless the ref is main.
+
+    Raises:
+        GateRefused: it is any other ref.
+    """
+    try:
+        release_cut._check_ref(ref)  # noqa: SLF001 - the one reading of "the ref is main"
+    except release_cut.CutRefused as error:
+        raise GateRefused(str(error)) from error
 
 
 def refuse_forbidden_hosts(names: Sequence[str], delivered: release_cut.Delivered) -> None:
@@ -470,6 +537,11 @@ def tag_state(root: Path, host: str) -> str:
     except release_select.SelectionError as error:
         message = f"the tags of {host} cannot be read"
         raise Unreadable(message) from error
+    return newest_state(commits)
+
+
+def newest_state(commits: Mapping[str, str]) -> str:
+    """Return the newest canonical tag of ``commits`` as ``name@commit``, or ``none``."""
     named = [(parsed, name) for name in commits if (parsed := release_cut.parse_tag(name))]
     if not named:
         return NONE
@@ -649,25 +721,159 @@ def parse_held_tags(text: str) -> dict[str, str]:
     return found
 
 
-def recheck(
-    root: Path, delivered: release_cut.Delivered, target: str, ref: str, held_tags: str
-) -> None:
-    """Refuse unless the target is still main's tip and no held host's newest tag has changed.
+def parse_host_list(text: str) -> list[str]:
+    """Read a ``held_hosts`` value.
 
     Raises:
-        GateRefused: either of those, or a held host is not a delivered host.
+        GateRefused: it is empty, or holds a name that is not a host name, or a name twice.
     """
-    check_target(root, target, ref)
+    if text == NONE:
+        return []
+    names = text.split(",")
+    if any(HOST_NAME.fullmatch(name) is None for name in names) or len(set(names)) != len(names):
+        message = f"the held hosts {text!r} are not read whole"
+        raise GateRefused(message)
+    return names
+
+
+def cross_check(hosts: Sequence[str], recorded: Mapping[str, str]) -> None:
+    """Refuse unless the held hosts and the held tags name the very same hosts.
+
+    A ``none`` for the tags while hosts are held would let a recheck pass with nothing compared.
+
+    Raises:
+        GateRefused: the two do not name the same hosts.
+    """
+    if sorted(hosts) != sorted(recorded):
+        message = "the held hosts and the held tags do not name the same hosts"
+        raise GateRefused(message)
+
+
+def main_ref_path(repo: str) -> str:
+    return f"repos/{repo}/git/ref/heads/{MAIN_BRANCH}"
+
+
+def compare_path(repo: str, target: str, tip: str) -> str:
+    return f"repos/{repo}/compare/{target}...{tip}?per_page=1"
+
+
+def matching_tags_path(repo: str, host: str) -> str:
+    return f"repos/{repo}/git/matching-refs/tags/{host}/?per_page=100"
+
+
+def tag_object_path(repo: str, sha: str) -> str:
+    return f"repos/{repo}/git/tags/{sha}"
+
+
+@dataclass(frozen=True)
+class RemoteView:
+    """What GitHub says now: how the target stands to main, and each host's newest tag."""
+
+    status: str
+    tags: Mapping[str, str]
+
+
+def target_still_valid(status: str) -> bool:
+    """Whether the target is still on main, as the compare of target and main's tip says.
+
+    Behind main (``ahead``) is still on main: every host judges a commit by its own floor and by
+    ancestry of main, not by whether it is the tip (see release_gate.md, "The recheck").
+    """
+    return status in ON_MAIN_STATUSES
+
+
+def _commit_of(answers: Answers, repo: str, entry: Mapping[str, object], name: str) -> str | None:
+    """Return the commit a remote tag names, following tag objects; None when it names no commit.
+
+    Raises:
+        Unreadable: the tag is not shaped as expected, or is wrapped in too many tag objects.
+    """
+    target = _object(entry.get("object"), f"the tag {name}")
+    for _ in range(MAX_TAG_DEPTH):
+        kind = _text(target, "type", f"the tag {name}")
+        sha = _text(target, "sha", f"the tag {name}")
+        if kind == "commit":
+            return sha
+        if kind != "tag":
+            return None
+        target = _object(
+            _object(
+                answers.get_object(tag_object_path(repo, sha)), f"the tag object {sha[:12]}"
+            ).get("object"),
+            f"the tag {name}",
+        )
+    message = f"the tag {name} is a chain of tags that is too long to follow"
+    raise Unreadable(message)
+
+
+def remote_tag_state(answers: Answers, repo: str, host: str) -> str:
+    """Return the host's newest canonical tag on GitHub as ``name@commit``, or ``none``.
+
+    Raises:
+        Unreadable: the tags cannot be read or are not shaped as expected.
+    """
+    listed = _items(answers.get_list(matching_tags_path(repo, host)), f"the tags of {host}")
+    commits: dict[str, str] = {}
+    for item in listed:
+        entry = _object(item, f"a tag of {host}")
+        name = _text(entry, "ref", f"a tag of {host}").removeprefix("refs/tags/")
+        if not name.startswith(f"{host}/") or release_cut.parse_tag(name) is None:
+            continue
+        commit = _commit_of(answers, repo, entry, name)
+        if commit is not None:
+            commits[name] = commit
+    return newest_state(commits)
+
+
+def remote_view(answers: Answers, repo: str, target: str, hosts: Sequence[str]) -> RemoteView:
+    """Read main's tip, how the target stands to it, and the held hosts' tags, all from GitHub.
+
+    Raises:
+        Unreadable: any of them cannot be read or is not shaped as expected.
+    """
+    ref = _object(answers.get_object(main_ref_path(repo)), "main's ref")
+    tip = _text(_object(ref.get("object"), "main's ref"), "sha", "main's ref")
+    compared = _object(answers.get_object(compare_path(repo, target, tip)), "the compare of main")
+    status = _text(compared, "status", "the compare of main")
+    return RemoteView(status, {host: remote_tag_state(answers, repo, host) for host in hosts})
+
+
+def recheck(  # noqa: PLR0913 - the whole request, each part read from its own place
+    delivered: release_cut.Delivered,
+    target: str,
+    ref: str,
+    held_tags: str,
+    held_hosts: str,
+    answers: Answers,
+    repo: str = REPOSITORY,
+) -> None:
+    """Refuse unless the target is still on main and no held host's newest tag has changed.
+
+    It reads main and the tags from GitHub, never from the checkout, so a checkout that was not
+    fetched cannot pass it. Main having moved on does not refuse: only a target that is no longer
+    on main does.
+
+    Raises:
+        GateRefused: the ref is not main; the held lists are not read whole or do not agree; a host
+            is not a delivered one; GitHub cannot be read; the target is off main; or a held
+            host's newest tag changed.
+    """
+    check_ref(ref)
+    if not delivery_select.is_commit(target):
+        message = f"{target!r} is not a full commit id"
+        raise GateRefused(message)
     recorded = parse_held_tags(held_tags)
+    cross_check(parse_host_list(held_hosts), recorded)
     refuse_forbidden_hosts(sorted(recorded), delivered)
-    current: dict[str, str] = {}
-    for host in recorded:
-        try:
-            current[host] = tag_state(root, host)
-        except Held as stop:
-            message = f"the tags of {host} cannot be read again: {stop}"
-            raise GateRefused(message) from stop
-    changed = stale_hosts(recorded, current)
+    try:
+        view = remote_view(answers, repo, target, sorted(recorded))
+    except Held as stop:
+        message = f"GitHub could not be read again: {stop}"
+        raise GateRefused(message) from stop
+    if not target_still_valid(view.status):
+        message = f"the target {target[:12]} is no longer on main (compare: {view.status})"
+        raise GateRefused(message)
+    changed = stale_hosts(recorded, view.tags)
     if changed:
         message = f"the newest tag of {', '.join(changed)} changed while the release waited"
         raise GateRefused(message)
@@ -696,13 +902,22 @@ def main(
             command.add_argument("--window", choices=WINDOWS, required=True)
         else:
             command.add_argument("--held-tags", required=True)
+            command.add_argument("--held-hosts", required=True)
     args = parser.parse_args(argv)
     try:
         listed = delivered or release_cut.read_delivered(
             args.root / "ansible/checks/delivered_hosts.json"
         )
         if args.command == "recheck":
-            recheck(args.root, listed, args.target, args.ref, args.held_tags)
+            recheck(
+                listed,
+                args.target,
+                args.ref,
+                args.held_tags,
+                args.held_hosts,
+                answers or GhApi(),
+                args.repo,
+            )
             sys.stdout.write("recheck=ok\n")
             return 0
         result = split(
