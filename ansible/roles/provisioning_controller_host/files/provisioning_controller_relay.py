@@ -9,6 +9,11 @@ directory), reads the API's file without following a link, checks each entry's s
 the entries the ledger does not yet hold. The ledger is replaced by a temporary file renamed into
 place, owned by the controller's account with mode 0644, so the controller's pass accepts it.
 
+A departure approval (the one scope `departure`, alone) is not an onboarding. The API records it
+in the same file, and the controller's ledger is the onboarding queue, so the relay reads it, checks
+it as it checks every entry, counts it, and does not copy it: the other approvals still relay, and
+nothing here acts on the departure. Departures have their own route, which is not this program.
+
 The ledger only gains entries. An approval already in the ledger is never removed, and an approval
 id that comes back with different content is refused with nothing written. When no entry is new,
 nothing is written at all, so the controller's own path unit does not fire for nothing.
@@ -60,6 +65,8 @@ PLAIN_ADDRESS = re.compile(
 # the controller would refuse is refused here first.
 APPROVAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 SCOPES = frozenset({"setup", "web-address", "first-deploy"})
+# The scope of a departure approval, which is never combined with another.
+DEPARTURE_SCOPES = ["departure"]
 FIELDS = ("approvalId", "tenantId", "approvedAt", "scopes")
 MAX_FILE_BYTES = 4_194_304
 
@@ -76,10 +83,11 @@ class RefusalError(Exception):
 
 @dataclass(frozen=True)
 class Outcome:
-    """What one relay did: how many entries it added and how many the ledger already held."""
+    """What one relay did: entries added, entries the ledger already held, departures left out."""
 
     added: int
     held: int
+    departures: int = 0
 
 
 def account_ids(account: str) -> tuple[int, int]:
@@ -136,8 +144,13 @@ def read_document(path: str, owner_uid: int, forbidden_bits: int = 0) -> object 
     return document
 
 
-def parse_entries(document: object, path: str) -> list[dict[str, object]]:
-    """Return the approvals of a ledger, each checked for shape, in the file's order.
+def parse_entries(
+    document: object, path: str, departures: list[dict[str, object]] | None = None
+) -> list[dict[str, object]]:
+    """Return the onboarding approvals of a document, each checked for shape, in the file's order.
+
+    A departure approval is checked the same way, then set aside into `departures` when that list
+    is given and refused as an entry of the wrong shape when it is not (the ledger takes none).
 
     Raises:
         RefusalError: E-FORM when there is no `approvals` list, E-ENTRY for an entry of the wrong
@@ -163,13 +176,19 @@ def parse_entries(document: object, path: str) -> list[dict[str, object]]:
             and isinstance(approved_at, str)
             and approved_at
             and isinstance(scopes, list)
-            and all(isinstance(scope, str) and scope in SCOPES for scope in scopes)
+            and (
+                all(isinstance(scope, str) and scope in SCOPES for scope in scopes)
+                or (departures is not None and scopes == DEPARTURE_SCOPES)
+            )
         ):
             raise RefusalError("E-ENTRY", path)
         if approval_id in seen:
             raise RefusalError("E-DUPLICATE", path)
         seen.add(approval_id)
-        parsed.append(entry)
+        if departures is not None and scopes == DEPARTURE_SCOPES:
+            departures.append(entry)
+        else:
+            parsed.append(entry)
     return parsed
 
 
@@ -246,14 +265,15 @@ def relay(source: str, ledger: str, account: str, source_uid: int) -> Outcome:
     document = read_document(source, source_uid)
     if document is None:
         return Outcome(added=0, held=0)
-    incoming = parse_entries(document, source)
+    departures: list[dict[str, object]] = []
+    incoming = parse_entries(document, source, departures)
     existing_document = read_document(ledger, uid)
     existing = [] if existing_document is None else parse_entries(existing_document, ledger)
     merged = merge(existing, incoming, ledger)
     added = len(merged) - len(existing)
     if added:
         write_ledger(ledger, merged, uid, gid)
-    return Outcome(added=added, held=len(existing))
+    return Outcome(added=added, held=len(existing), departures=len(departures))
 
 
 def parse_owners(document: object, path: str) -> list[dict[str, str]]:
@@ -363,6 +383,8 @@ def main(argv: Sequence[str]) -> int:
         print(f"relay: ledger up to date, {outcome.held} approval(s) held")
     else:
         print(f"relay: {outcome.added} new approval(s) added, {outcome.held} already held")
+    if outcome.departures:
+        print(f"relay: {outcome.departures} departure(s) left out of the ledger")
     return EXIT_OK
 
 
