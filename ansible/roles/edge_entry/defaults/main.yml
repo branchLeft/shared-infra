@@ -1,0 +1,5 @@
+---
+# The owner's switch. false (the default) skips every task of the role, so a host that has not been
+# told to take the entry account has none planned or made. owner_vars/edget.yml says true when the
+# owner wants the controller able to publish (README, "Owner steps").
+edge_entry_enabled: false

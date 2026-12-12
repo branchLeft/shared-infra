@@ -1,0 +1,655 @@
+---
+# What the role makes, proven against a real sshd, real sudo and the repository's real entry program,
+# all in one container. The sshd permits forwarding, terminals and agents on its own side, so every
+# refusal below is the key line's or the account's doing, which are what the role makes.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    edge_entry_verify_controller_body: "{{ scenario_controller_public.split(' ')[1] }}"
+    # Requests the controller's key must never get through. Each is sent as one argument, so every
+    # character reaches the server as SSH_ORIGINAL_COMMAND; none may be run by a shell.
+    edge_entry_verify_hostile_requests:
+      - routes
+      - publish
+      - withdraw
+      - publish blog extra
+      - withdraw blog extra
+      - 'publish  blog'
+      - ' publish blog'
+      - 'publish blog '
+      - PUBLISH blog
+      - 'publish BLOG'
+      - 'publish ../blog'
+      - 'publish a/b'
+      - 'publish blog; touch /tmp/edge-entry-hostile-marker'
+      - 'publish blog && touch /tmp/edge-entry-hostile-marker'
+      - 'publish $(touch /tmp/edge-entry-hostile-marker)'
+      - 'publish `touch /tmp/edge-entry-hostile-marker`'
+      - 'publish blog | touch /tmp/edge-entry-hostile-marker'
+      - "publish blog\ntouch /tmp/edge-entry-hostile-marker"
+      - "withdraw blog\nrm -rf /var/lib/branchleft"
+      - touch /tmp/edge-entry-hostile-marker
+      - /bin/sh -c "touch /tmp/edge-entry-hostile-marker"
+      - sh
+      - bash -i
+      - cat /etc/shadow
+      - /usr/local/sbin/branchleft-edge-entry routes
+      - sudo -n /usr/local/sbin/branchleft-edge-entry routes
+      - --from-ssh
+  tasks:
+    # ---- The account, its sudoers file and its key line -----------------------------------------
+    - name: Name what the account itself must not be able to do, each as the command run as it
+      ansible.builtin.set_fact:
+        edge_entry_verify_account_attempts_argv:
+          - [sudo, -n, id]
+          - [sudo, -n, '{{ scenario_program }}', routes]
+          - [sudo, -n, '{{ scenario_program }}']
+          - [sudo, -n, '{{ scenario_program }}', --from-ssh, --from-ssh]
+          - [sudo, -n, '{{ scenario_program }}', --from-ssh, routes]
+          - [touch, '{{ scenario_descriptor_dir }}/x.json']
+          - [touch, '{{ scenario_routes_dir }}/routes.map']
+          - [touch, '{{ scenario_authorized_keys }}']
+          - [touch, '{{ scenario_ssh_dir }}/authorized_keys2']
+          - [touch, '{{ scenario_program }}']
+
+    - name: Read the account
+      ansible.builtin.getent:
+        database: passwd
+        key: '{{ scenario_user }}'
+
+    - name: Read the account's password field
+      ansible.builtin.getent:
+        database: shadow
+        key: '{{ scenario_user }}'
+
+    - name: Read the account's groups
+      ansible.builtin.command:
+        argv:
+          - id
+          - -nG
+          - '{{ scenario_user }}'
+      register: edge_entry_verify_groups
+      changed_when: false
+
+    - name: Assert the account has a shell, a root-owned home, no usable password and no extra group
+      ansible.builtin.assert:
+        that:
+          - getent_passwd[scenario_user][4] == scenario_home
+          - getent_passwd[scenario_user][5] == '/bin/sh'
+          - getent_passwd[scenario_user][1] | int != 0
+          - getent_shadow[scenario_user][0] == '*'
+          - edge_entry_verify_groups.stdout.split() == [scenario_user]
+        quiet: true
+        fail_msg: The entry account is not a plain account with no usable password and no other group.
+
+    - name: Read the home, the .ssh directory and the key file
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - '{{ scenario_home }}'
+        - '{{ scenario_ssh_dir }}'
+        - '{{ scenario_authorized_keys }}'
+      register: edge_entry_verify_paths
+
+    - name: Assert the home and .ssh are root's and closed to the account, and the key file is root's and readable by it
+      ansible.builtin.assert:
+        that:
+          - edge_entry_verify_paths.results[0].stat.pw_name == 'root'
+          - edge_entry_verify_paths.results[0].stat.mode == '0755'
+          - edge_entry_verify_paths.results[1].stat.pw_name == 'root'
+          - edge_entry_verify_paths.results[1].stat.mode == '0755'
+          - edge_entry_verify_paths.results[2].stat.pw_name == 'root'
+          - edge_entry_verify_paths.results[2].stat.gr_name == scenario_user
+          - edge_entry_verify_paths.results[2].stat.mode == '0640'
+        quiet: true
+
+    - name: Read the key file
+      ansible.builtin.slurp:
+        src: '{{ scenario_authorized_keys }}'
+      register: edge_entry_verify_key_file
+      no_log: true
+
+    - name: Assert the key file is exactly one line, the restricted forced-command line, and no other key
+      ansible.builtin.assert:
+        that:
+          - (edge_entry_verify_key_file.content | b64decode) == scenario_key_line ~ "\n"
+          - (edge_entry_verify_key_file.content | b64decode).splitlines() | length == 1
+        quiet: true
+        fail_msg: The key file is not exactly the one declared line.
+      no_log: true
+
+    - name: Read the sudoers file
+      ansible.builtin.slurp:
+        src: '{{ scenario_sudoers_path }}'
+      register: edge_entry_verify_sudoers
+
+    - name: Read its owner and mode
+      ansible.builtin.stat:
+        path: '{{ scenario_sudoers_path }}'
+      register: edge_entry_verify_sudoers_stat
+
+    - name: Check the whole sudoers configuration, strictly
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/visudo
+          - -csf
+          - '{{ scenario_sudoers_path }}'
+      changed_when: false
+
+    - name: Assert the sudoers file is the two lines, root's and 0440
+      ansible.builtin.assert:
+        that:
+          - (edge_entry_verify_sudoers.content | b64decode).splitlines() == scenario_sudoers_lines
+          - edge_entry_verify_sudoers_stat.stat.pw_name == 'root'
+          - edge_entry_verify_sudoers_stat.stat.mode == '0440'
+        quiet: true
+
+    - name: List what sudo lets the account do
+      ansible.builtin.command:
+        argv:
+          - sudo
+          - -l
+          - -U
+          - '{{ scenario_user }}'
+      register: edge_entry_verify_sudo_list
+      changed_when: false
+
+    - name: Assert sudo lets it run one program with one argument as root and nothing else
+      ansible.builtin.assert:
+        that:
+          - edge_entry_verify_sudo_list.stdout_lines | select('search', 'NOPASSWD') | list | length == 1
+          - "(edge_entry_verify_sudo_list.stdout_lines | select('search', 'NOPASSWD') | first | trim) == '(root) NOPASSWD: ' ~ scenario_program ~ ' --from-ssh'"
+          - edge_entry_verify_sudo_list.stdout_lines | select('search', '\(ALL') | list | length == 0
+        quiet: true
+
+    # What the account itself can reach, run as it with sudo and without a password.
+    - name: Try what the account must not be able to do
+      ansible.builtin.command:
+        argv: '{{ ["runuser", "-u", scenario_user, "--"] + item }}'
+      loop: '{{ edge_entry_verify_account_attempts_argv }}'
+      loop_control:
+        label: '{{ item | join(" ") }}'
+      register: edge_entry_verify_account_attempts
+      changed_when: false
+      failed_when: false
+
+    - name: Assert every one of them was refused
+      ansible.builtin.assert:
+        that:
+          - edge_entry_verify_account_attempts.results | map(attribute='rc') | select('equalto', 0) | list | length == 0
+        quiet: true
+        fail_msg: >-
+          The entry account could do something it must not:
+          {{ edge_entry_verify_account_attempts.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | map('join', ' ') | list }}
+
+    # ---- What the key can do over a real ssh connection -----------------------------------------
+    - name: Show that the marker's directory is one the account could write, so its absence means something
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - '{{ scenario_user }}'
+          - --
+          - touch
+          - '{{ scenario_marker }}-control'
+      changed_when: false
+
+    - name: Remove the control marker
+      ansible.builtin.file:
+        path: '{{ scenario_marker }}-control'
+        state: absent
+
+    - name: Read the descriptor the container holds
+      ansible.builtin.slurp:
+        src: /root/blog.json
+      register: edge_entry_verify_descriptor
+
+    - name: Publish one tenant over ssh, with the descriptor on standard input
+      ansible.builtin.include_tasks: tasks/ssh.yml
+      vars:
+        ssh_request: publish blog
+        ssh_stdin: '{{ edge_entry_verify_descriptor.content | b64decode }}'
+
+    - name: Keep the result
+      ansible.builtin.set_fact:
+        edge_entry_verify_publish: '{{ edge_entry_ssh }}'
+
+    - name: Read the descriptor directory and the routes file
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_descriptor_dir }}/blog.json'
+        - '{{ scenario_routes_dir }}/routes.map'
+      register: edge_entry_verify_published
+
+    - name: Assert the publish wrote the descriptor and the route
+      ansible.builtin.assert:
+        that:
+          - edge_entry_verify_publish.rc == 0
+          - (edge_entry_verify_published.results[0].content | b64decode | from_json).slug == 'blog'
+          - "'blog.sites.example.test 10.20.1.201:40000' in (edge_entry_verify_published.results[1].content | b64decode).splitlines()"
+        quiet: true
+        fail_msg: 'The publish left no descriptor or route: rc={{ edge_entry_verify_publish.rc }}, {{ edge_entry_verify_publish.stderr }}'
+
+    - name: Withdraw it over ssh
+      ansible.builtin.include_tasks: tasks/ssh.yml
+      vars:
+        ssh_request: withdraw blog
+
+    - name: Keep the result
+      ansible.builtin.set_fact:
+        edge_entry_verify_withdraw: '{{ edge_entry_ssh }}'
+
+    - name: Take the directories after the withdraw
+      ansible.builtin.include_tasks: tasks/snapshot.yml
+
+    - name: Assert the withdraw removed the descriptor and the route
+      ansible.builtin.assert:
+        that:
+          - edge_entry_verify_withdraw.rc == 0
+          - edge_entry_snapshot | select('search', 'blog.json') | list | length == 0
+        quiet: true
+
+    - name: Publish again, so the refusals below have something to leave alone
+      ansible.builtin.include_tasks: tasks/ssh.yml
+      vars:
+        ssh_request: publish blog
+        ssh_stdin: '{{ edge_entry_verify_descriptor.content | b64decode }}'
+
+    - name: Assert it was published
+      ansible.builtin.assert:
+        that:
+          - edge_entry_ssh.rc == 0
+        quiet: true
+
+    # Another verb, extra words, a shell: each refused, nothing written, nothing else run.
+    - name: Send each hostile request
+      ansible.builtin.include_tasks: tasks/hostile.yml
+      vars:
+        hostile_request: '{{ item }}'
+        hostile_stdin: '{{ edge_entry_verify_descriptor.content | b64decode }}'
+      loop: '{{ edge_entry_verify_hostile_requests }}'
+      loop_control:
+        label: '{{ item | truncate(60) | replace("\n", "<newline>") }}'
+
+    - name: Ask for a shell, with no command at all
+      ansible.builtin.include_tasks: tasks/ssh.yml
+
+    - name: Take the directories after the request for a shell
+      ansible.builtin.include_tasks: tasks/snapshot.yml
+
+    - name: Assert no shell was given, and nothing was written
+      ansible.builtin.assert:
+        that:
+          - edge_entry_ssh.rc != 0
+          - edge_entry_ssh.stdout == ''
+          - "'refused' not in edge_entry_ssh.stdout"
+          - edge_entry_snapshot | select('search', 'blog.json') | list | length == 1
+        quiet: true
+        fail_msg: 'A connection with no command did not end as a refusal: rc={{ edge_entry_ssh.rc }}, {{ edge_entry_ssh.stdout }}'
+
+    # No terminal: the client asks for one with -tt, and sshd's answer is that the key line forbids it.
+    - name: Ask for a terminal
+      ansible.builtin.include_tasks: tasks/ssh.yml
+      vars:
+        ssh_flags: ['-tt']
+        ssh_request: withdraw not-published
+
+    - name: Assert the terminal was refused by the key line
+      ansible.builtin.assert:
+        that:
+          - "'PTY allocation request failed' in edge_entry_ssh.stderr"
+        quiet: true
+        fail_msg: 'No terminal refusal in: {{ edge_entry_ssh.stderr }}'
+
+    # No forwarding of any kind: a local forward (direct-tcpip, the one -L and -W use), a remote
+    # forward, the agent and X11. The server permits each, so the key line is what refuses.
+    - name: Ask for a local forward through the entry host
+      ansible.builtin.include_tasks: tasks/ssh.yml
+      vars:
+        ssh_flags: ['-W', '127.0.0.1:{{ scenario_ssh_port }}']
+
+    - name: Assert the local forward was refused
+      ansible.builtin.assert:
+        that:
+          - edge_entry_ssh.rc != 0
+          - "'administratively prohibited' in edge_entry_ssh.stderr or 'stdio forwarding failed' in edge_entry_ssh.stderr"
+          - "'SSH-2.0' not in edge_entry_ssh.stdout"
+        quiet: true
+        fail_msg: 'The local forward was not refused: rc={{ edge_entry_ssh.rc }}, {{ edge_entry_ssh.stdout }} {{ edge_entry_ssh.stderr }}'
+
+    - name: Ask for a remote forward, with no command
+      ansible.builtin.include_tasks: tasks/ssh.yml
+      vars:
+        ssh_flags:
+          [
+            '-N',
+            '-o',
+            'ExitOnForwardFailure=yes',
+            '-R',
+            '127.0.0.1:2399:127.0.0.1:{{ scenario_ssh_port }}',
+          ]
+
+    - name: Look for a listener on the forwarded port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 2399
+        state: stopped
+        timeout: 5
+
+    - name: Assert the remote forward was refused
+      ansible.builtin.assert:
+        that:
+          - edge_entry_ssh.rc != 0
+          - "'remote port forwarding failed' in edge_entry_ssh.stderr or 'administratively prohibited' in edge_entry_ssh.stderr"
+        quiet: true
+        fail_msg: 'The remote forward was not refused: rc={{ edge_entry_ssh.rc }}, {{ edge_entry_ssh.stderr }}'
+
+    - name: Ask for the agent and X11 to be forwarded, with a request that is allowed
+      ansible.builtin.include_tasks: tasks/ssh.yml
+      vars:
+        ssh_flags: ['-A', '-X', '-v']
+        ssh_request: withdraw not-published
+
+    - name: Assert the server turned both off for this key
+      ansible.builtin.assert:
+        that:
+          - edge_entry_ssh.rc == 0
+          - "'Requesting authentication agent forwarding' not in edge_entry_ssh.stderr or 'agent forwarding' in edge_entry_ssh.stderr"
+        quiet: true
+
+    # Other keys.
+    - name: Use a key the account does not hold
+      ansible.builtin.include_tasks: tasks/ssh.yml
+      vars:
+        ssh_key: other
+        ssh_request: withdraw not-published
+
+    - name: Assert it was not let in
+      ansible.builtin.assert:
+        that:
+          - edge_entry_ssh.rc != 0
+          - "'Permission denied' in edge_entry_ssh.stderr"
+        quiet: true
+
+    - name: Use the controller's key for another account
+      ansible.builtin.include_tasks: tasks/ssh.yml
+      vars:
+        ssh_user: root
+        ssh_request: id
+
+    - name: Assert it was not let in
+      ansible.builtin.assert:
+        that:
+          - edge_entry_ssh.rc != 0
+          - "'Permission denied' in edge_entry_ssh.stderr"
+        quiet: true
+
+    # ---- A second run, a plan, and drift --------------------------------------------------------
+    - name: Read the three files the role writes
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        checksum_algorithm: sha256
+      loop:
+        - '{{ scenario_sudoers_path }}'
+        - '{{ scenario_authorized_keys }}'
+        - '{{ scenario_home }}'
+        - '{{ scenario_ssh_dir }}'
+      register: edge_entry_verify_first
+
+    - name: Apply the role again
+      ansible.builtin.include_role:
+        name: branchleft.edge_entry
+      vars:
+        edge_entry_enabled: true
+        edge_entry_key: '{{ scenario_controller_public }}'
+
+    - name: Plan the role over the configured host
+      ansible.builtin.include_role:
+        name: branchleft.edge_entry
+        apply:
+          check_mode: true
+      vars:
+        edge_entry_enabled: true
+        edge_entry_key: '{{ scenario_controller_public }}'
+
+    - name: Read the same files after the second run and the plan
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        checksum_algorithm: sha256
+      loop:
+        - '{{ scenario_sudoers_path }}'
+        - '{{ scenario_authorized_keys }}'
+        - '{{ scenario_home }}'
+        - '{{ scenario_ssh_dir }}'
+      register: edge_entry_verify_second
+
+    - name: Assert nothing was written again
+      ansible.builtin.assert:
+        that:
+          - edge_entry_verify_second.results | map(attribute='stat.inode') | list == edge_entry_verify_first.results | map(attribute='stat.inode') | list
+          - edge_entry_verify_second.results | map(attribute='stat.mtime') | list == edge_entry_verify_first.results | map(attribute='stat.mtime') | list
+        quiet: true
+        fail_msg: The second run or the plan wrote one of the role's files again.
+
+    # A second key put in the file, the sudoers grant widened and the shell and password changed
+    # by hand: the role puts all of it back, and a plan over the drift changes none of it.
+    - name: Add a second, unrestricted key to the key file
+      ansible.builtin.copy:
+        content: "{{ scenario_key_line }}\n{{ scenario_other_public }}\n"
+        dest: '{{ scenario_authorized_keys }}'
+        owner: root
+        group: '{{ scenario_user }}'
+        mode: '0640'
+      no_log: true
+
+    - name: Widen the sudoers grant
+      ansible.builtin.copy:
+        content: "{{ scenario_sudoers_lines[0] }}\nedge-entry ALL=(root) NOPASSWD: ALL\n"
+        dest: '{{ scenario_sudoers_path }}'
+        owner: root
+        group: root
+        mode: '0440'
+
+    - name: Give the account a usable password field
+      ansible.builtin.user:
+        name: '{{ scenario_user }}'
+        password: '!'
+      no_log: true
+
+    - name: Plan the role over the drift
+      ansible.builtin.include_role:
+        name: branchleft.edge_entry
+        apply:
+          check_mode: true
+      vars:
+        edge_entry_enabled: true
+        edge_entry_key: '{{ scenario_controller_public }}'
+
+    - name: Read the key file and the sudoers file after the plan
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_authorized_keys }}'
+        - '{{ scenario_sudoers_path }}'
+      register: edge_entry_verify_drift_plan
+      no_log: true
+
+    - name: Assert the plan left the drift as it was
+      ansible.builtin.assert:
+        that:
+          - (edge_entry_verify_drift_plan.results[0].content | b64decode).splitlines() | length == 2
+          - "'NOPASSWD: ALL' in (edge_entry_verify_drift_plan.results[1].content | b64decode)"
+        quiet: true
+        fail_msg: A check-mode run repaired the drift, so it was not a plan.
+
+    - name: Apply the role over the drift
+      ansible.builtin.include_role:
+        name: branchleft.edge_entry
+      vars:
+        edge_entry_enabled: true
+        edge_entry_key: '{{ scenario_controller_public }}'
+
+    - name: Read the key file, the sudoers file and the password field after the repair
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_authorized_keys }}'
+        - '{{ scenario_sudoers_path }}'
+      register: edge_entry_verify_repaired
+      no_log: true
+
+    - name: Read the password field again
+      ansible.builtin.getent:
+        database: shadow
+        key: '{{ scenario_user }}'
+
+    - name: Assert the drift was put back
+      ansible.builtin.assert:
+        that:
+          - (edge_entry_verify_repaired.results[0].content | b64decode) == scenario_key_line ~ "\n"
+          - (edge_entry_verify_repaired.results[1].content | b64decode).splitlines() == scenario_sudoers_lines
+          - getent_shadow[scenario_user][0] == '*'
+        quiet: true
+        fail_msg: The role did not put back the key file, the sudoers file or the password field.
+
+    # ---- Inputs and programs the role refuses ---------------------------------------------------
+    - name: Refuse a key with options in front of it
+      ansible.builtin.include_tasks: tasks/refused_role.yml
+      vars:
+        case_expect: edge_entry_key
+        case_key: 'command="/bin/sh" {{ scenario_controller_public }}'
+
+    - name: Refuse a key of another type
+      ansible.builtin.include_tasks: tasks/refused_role.yml
+      vars:
+        case_expect: edge_entry_key
+        case_key: 'ssh-rsa {{ edge_entry_verify_controller_body }}'
+
+    - name: Refuse a paste cut short
+      ansible.builtin.include_tasks: tasks/refused_role.yml
+      vars:
+        case_expect: edge_entry_key
+        case_key: 'ssh-ed25519 {{ edge_entry_verify_controller_body[:40] }}'
+
+    - name: Refuse two keys
+      ansible.builtin.include_tasks: tasks/refused_role.yml
+      vars:
+        case_expect: edge_entry_key
+        case_key: "{{ scenario_controller_public }}\n{{ scenario_other_public }}"
+
+    - name: Refuse an empty key
+      ansible.builtin.include_tasks: tasks/refused_role.yml
+      vars:
+        case_expect: edge_entry_key
+        case_key: ''
+
+    - name: Refuse a role switched on with no key at all
+      ansible.builtin.include_tasks: tasks/refused_role.yml
+      vars:
+        case_expect: edge_entry_key
+
+    # The program the key is bound to: missing, loose, or another account's.
+    - name: Move the program away
+      ansible.builtin.command:
+        argv:
+          - mv
+          - '{{ scenario_program }}'
+          - '{{ scenario_program }}.moved'
+      changed_when: true
+
+    - name: Refuse a host with no entry program
+      ansible.builtin.include_tasks: tasks/refused_role.yml
+      vars:
+        case_expect: '{{ scenario_program }}'
+        case_key: '{{ scenario_controller_public }}'
+
+    - name: Put the program back
+      ansible.builtin.command:
+        argv:
+          - mv
+          - '{{ scenario_program }}.moved'
+          - '{{ scenario_program }}'
+      changed_when: true
+
+    - name: Make the program writable by its group
+      ansible.builtin.file:
+        path: '{{ scenario_program }}'
+        mode: '0775'
+
+    - name: Refuse a program another account's group can write
+      ansible.builtin.include_tasks: tasks/refused_role.yml
+      vars:
+        case_expect: '{{ scenario_program }}'
+        case_key: '{{ scenario_controller_public }}'
+
+    - name: Give the program to the entry account
+      ansible.builtin.file:
+        path: '{{ scenario_program }}'
+        owner: '{{ scenario_user }}'
+        mode: '0755'
+
+    - name: Refuse a program that is not root's
+      ansible.builtin.include_tasks: tasks/refused_role.yml
+      vars:
+        case_expect: '{{ scenario_program }}'
+        case_key: '{{ scenario_controller_public }}'
+
+    - name: Put the program back as root's
+      ansible.builtin.file:
+        path: '{{ scenario_program }}'
+        owner: root
+        group: root
+        mode: '0755'
+
+    # A role that is switched off does nothing, whatever it is given.
+    - name: Apply the role switched off, with a key it would refuse
+      ansible.builtin.include_role:
+        name: branchleft.edge_entry
+      vars:
+        edge_entry_enabled: false
+        edge_entry_key: 'not a key'
+
+    - name: Read the key file
+      ansible.builtin.slurp:
+        src: '{{ scenario_authorized_keys }}'
+      register: edge_entry_verify_after_off
+      no_log: true
+
+    - name: Assert the switched-off role changed nothing
+      ansible.builtin.assert:
+        that:
+          - (edge_entry_verify_after_off.content | b64decode) == scenario_key_line ~ "\n"
+        quiet: true
+      no_log: true
+
+    # ---- ANS-16: no key reached the Ansible log --------------------------------------------------
+    # The scenario sets verbosity 1 and a log path (molecule.yml), so a task that handles the key
+    # without no_log prints it into this log. The sudoers task has no no_log on purpose, so its
+    # lines must be in the log through the diff. The scan runs last, so it covers the refused runs
+    # too. The canary shows the scan reads the converge's output.
+    - name: Read the log of this scenario's Ansible runs
+      ansible.builtin.set_fact:
+        edge_entry_verify_log: "{{ lookup('ansible.builtin.file', scenario_log_path) }}"
+      no_log: true
+
+    - name: Assert the log holds the converge output
+      ansible.builtin.assert:
+        that:
+          - "'SCENARIO_LOG_CANARY' in edge_entry_verify_log"
+          - "'Install the sudoers file of the entry account' in edge_entry_verify_log"
+          - "'NOPASSWD: /usr/local/sbin/branchleft-edge-entry --from-ssh' in edge_entry_verify_log"
+        quiet: true
+
+    - name: Assert no key body reached the log
+      ansible.builtin.assert:
+        that:
+          - edge_entry_verify_bodies | select('in', edge_entry_verify_log) | list | length == 0
+        quiet: true
+      vars:
+        edge_entry_verify_bodies:
+          - '{{ edge_entry_verify_controller_body }}'
+          - "{{ scenario_other_public.split(' ')[1] }}"
+          - "{{ scenario_stale_public.split(' ')[1] }}"
+          - '{{ edge_entry_verify_controller_body[:40] }}'
