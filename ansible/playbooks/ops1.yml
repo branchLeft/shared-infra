@@ -136,3 +136,8 @@
     - role: ../roles/provisioning_controller_host # noqa: role-name[path]
     - role: ../roles/health_collector_host # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]
+  # The run ends here when a role recorded a problem and went on (the control plane's
+  # identity step does): every role has run, and the failure is seen.
+  post_tasks:
+    - name: End the run red when a role recorded a problem and went on
+      ansible.builtin.include_tasks: includes/end_run_on_recorded_problem.yml

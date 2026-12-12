@@ -34,10 +34,6 @@ EXTRA_PLAY_KEYS = {
     "tasks": (
         "  tasks:\n    - name: Apply\n      ansible.builtin.include_role:\n        name: made_up\n"
     ),
-    "post_tasks": (
-        "  post_tasks:\n    - name: Apply\n      ansible.builtin.import_role:\n"
-        "        name: made_up\n"
-    ),
     "handlers": (
         "  handlers:\n    - name: Apply\n      ansible.builtin.include_role:\n"
         "        name: made_up\n"
@@ -102,6 +98,20 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # spool_path_account. ops1 and db1 also apply
 # deploy_tooling (class internal) straight after deploy_verifier, before the deploy wrapper roles.
 # One test holds the real playbooks to exactly these; the fixtures start from the pull roles alone.
+# What ops1's play ends with, after its roles: the one pinned include (post_tasks), with the comment
+# above it. A role appended to the play goes before this, not after it.
+OPS1_ENDING = (
+    "  # The run ends here when a role recorded a problem and went on (the control plane's\n"
+    "  # identity step does): every role has run, and the failure is seen.\n"
+    "  post_tasks:\n"
+    "    - name: End the run red when a role recorded a problem and went on\n"
+    "      ansible.builtin.include_tasks: includes/end_run_on_recorded_problem.yml\n"
+)
+# A post_tasks that applies a role, which the check refuses: only the one pinned include is allowed.
+POST_TASKS_ROLE = (
+    "  post_tasks:\n    - name: Apply\n      ansible.builtin.import_role:\n        name: made_up\n"
+)
+
 APPLIED_ON_MAIN = {
     "edge1": [
         "host_inputs",
@@ -336,7 +346,7 @@ class HostRoleLists(unittest.TestCase):
             expected = "".join(
                 f"    - role: ../roles/{name} # noqa: role-name[path]\n"
                 for name in APPLIED_ON_MAIN.get(host, [])
-            )
+            ) + (OPS1_ENDING if host == "ops1" else "")
             with self.subTest(host=host):
                 self.assertEqual(after, expected)
 
@@ -939,7 +949,16 @@ class HostRoleLists(unittest.TestCase):
     def test_a_play_key_outside_the_allowed_set_is_refused(self) -> None:
         self.assertEqual(
             PLAY_KEYS,
-            {"name", "hosts", "gather_facts", "vars", "vars_files", "pre_tasks", "roles"},
+            {
+                "name",
+                "hosts",
+                "gather_facts",
+                "vars",
+                "vars_files",
+                "pre_tasks",
+                "roles",
+                "post_tasks",
+            },
         )
         for host in ENROLLED:
             for key, text in EXTRA_PLAY_KEYS.items():
@@ -947,6 +966,14 @@ class HostRoleLists(unittest.TestCase):
                     self.assertNotIn(key, PLAY_KEYS, "the case is an allowed key")
                     self._playbook(host, text)
                     self._assert_refused(host, f"play key {key} is not allowed")
+
+    # Rule: post_tasks, which could apply any role as root, is allowed as the one pinned include and
+    # nothing else, on each host.
+    def test_post_tasks_that_apply_a_role_are_refused(self) -> None:
+        for host in ENROLLED:
+            with self.subTest(host=host):
+                self._playbook(host, POST_TASKS_ROLE)
+                self._assert_refused(host, "post_tasks, when present, must be exactly")
 
     # Rule: the play's `vars` is exactly `enrolled_host: HOST`. Another variable is refused whether
     # it is plain, a templated lookup that runs a command on the controller, an `ansible_*`
@@ -982,9 +1009,9 @@ class HostRoleLists(unittest.TestCase):
 
     # Rule: every refused key in the play gets its own finding.
     def test_each_refused_play_key_gets_its_own_finding(self) -> None:
-        self._playbook("edge1", EXTRA_PLAY_KEYS["tasks"] + EXTRA_PLAY_KEYS["post_tasks"])
+        self._playbook("edge1", EXTRA_PLAY_KEYS["tasks"] + EXTRA_PLAY_KEYS["handlers"])
         findings = self._findings("R2 edge1.yml")
-        for key in ("tasks", "post_tasks"):
+        for key in ("tasks", "handlers"):
             self.assertTrue(
                 any(f"play key {key} is not allowed" in finding for finding in findings),
                 findings,
@@ -1038,7 +1065,13 @@ class HostRoleLists(unittest.TestCase):
                     (self.ansible / "playbooks" / f"{other}.yml").write_text(text, "utf-8")
                 self.assertEqual(check(self.root), [], "the real playbooks must pass first")
                 path = self.ansible / "playbooks" / f"{host}.yml"
-                path.write_text(self.real[host] + _entry(name), encoding="utf-8")
+                text = self.real[host]
+                text = (
+                    text.replace(OPS1_ENDING, _entry(name) + OPS1_ENDING)
+                    if OPS1_ENDING in text
+                    else text + _entry(name)
+                )
+                path.write_text(text, encoding="utf-8")
                 self._assert_refused(host, f"role {name} is not on {host}'s list")
 
     # Rule: a role is applied once. The pull roles are never listed, so they cannot be added back.

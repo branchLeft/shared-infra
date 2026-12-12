@@ -1,0 +1,8 @@
+---
+# The last task of a host's play. A role that chose to record a problem and let the roles after it
+# run (the control_plane role does, for its identity step) leaves it in this variable; the run
+# then ends red here, with the role's own plain message, after every role has run. Its single home.
+- name: End the run red when a role recorded a problem and went on
+  ansible.builtin.fail:
+    msg: '{{ control_plane_identity_problem }}'
+  when: control_plane_identity_problem | default('') | length > 0

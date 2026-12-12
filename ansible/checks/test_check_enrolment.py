@@ -333,6 +333,75 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_rule("R2 demo1.yml")
 
+    # R2: a host's play may end with the one pinned include, and with nothing else. ops1 carries it.
+    def test_r2_ops1_ends_with_the_pinned_include_on_the_real_tree(self) -> None:
+        text = (self.ansible / "playbooks" / "ops1.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "  post_tasks:\n"
+            "    - name: End the run red when a role recorded a problem and went on\n"
+            "      ansible.builtin.include_tasks: includes/end_run_on_recorded_problem.yml\n",
+            text,
+        )
+
+    # R2: the ending include is the only post_tasks a play may carry.
+    def test_r2_post_tasks_with_another_include_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            "      ansible.builtin.include_tasks: includes/end_run_on_recorded_problem.yml\n",
+            "      ansible.builtin.include_tasks: includes/refuse_other_hosts.yml\n",
+        )
+        self._assert_rule("R2 ops1.yml: post_tasks")
+
+    # R2: nor may it carry a second task after the include.
+    def test_r2_post_tasks_with_a_second_task_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            "      ansible.builtin.include_tasks: includes/end_run_on_recorded_problem.yml\n",
+            "      ansible.builtin.include_tasks: includes/end_run_on_recorded_problem.yml\n"
+            "    - name: Run anything\n"
+            "      ansible.builtin.command: id\n",
+        )
+        self._assert_rule("R2 ops1.yml: post_tasks")
+
+    # R2: nor an inline task of its own, which could do anything as root.
+    def test_r2_post_tasks_with_an_inline_task_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            "      ansible.builtin.include_tasks: includes/end_run_on_recorded_problem.yml\n",
+            "      ansible.builtin.command: id\n",
+        )
+        self._assert_rule("R2 ops1.yml: post_tasks")
+
+    # R0: the ending include holds one fail on the recorded problem, so it cannot be turned into
+    # a task that runs anything.
+    def test_r0_the_ending_include_with_another_module_is_refused(self) -> None:
+        self._write(
+            "playbooks/includes/end_run_on_recorded_problem.yml",
+            "---\n- name: x\n  ansible.builtin.command: id\n  when: true\n",
+        )
+        self._assert_rule("R0 playbooks/includes/end_run_on_recorded_problem.yml")
+
+    def test_r0_the_ending_include_with_another_message_is_refused(self) -> None:
+        self._edit(
+            "playbooks/includes/end_run_on_recorded_problem.yml",
+            "msg: '{{ control_plane_identity_problem }}'",
+            'msg: \'{{ lookup("ansible.builtin.file", "/etc/shadow") }}\'',
+        )
+        self._assert_rule("R0 playbooks/includes/end_run_on_recorded_problem.yml")
+
+    def test_r0_the_ending_include_with_another_condition_is_refused(self) -> None:
+        self._edit(
+            "playbooks/includes/end_run_on_recorded_problem.yml",
+            "when: control_plane_identity_problem | default('') | length > 0",
+            "when: true",
+        )
+        self._assert_rule("R0 playbooks/includes/end_run_on_recorded_problem.yml")
+
+    # R0: a play that ends with the include needs the include.
+    def test_r0_the_ending_include_missing_is_refused(self) -> None:
+        (self.ansible / "playbooks" / "includes" / "end_run_on_recorded_problem.yml").unlink()
+        self._assert_rule("R0 playbooks/includes/end_run_on_recorded_problem.yml is missing")
+
     # R2: demo1's play loads its own trust file, not another host's.
     def test_r2_demo1_vars_files_points_at_another_hosts_trust_file(self) -> None:
         self._edit(

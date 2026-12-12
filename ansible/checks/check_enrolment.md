@@ -46,8 +46,8 @@ logical name has no hyphen because `HOST_NAME` allows `[a-z][a-z0-9]*`); app1's
 `deploy_tooling_host_class` with `deploy_tooling_policy_variant`,
 which the role takes with no default for the class and which a host of class app must name; and mx1's `host_baseline_fail2ban_ignoreip_none: true`; no other variable: a
 templated `lookup`, an `ansible_*` setting or an override of a role's defaults is refused),
-and pins `vars_files`, `roles` and `pre_tasks`, and refuses any play key outside `name`, `hosts`, `gather_facts`, `vars`,
-`vars_files`, `pre_tasks` and `roles`. So a `tasks`, `post_tasks`, `handlers`,
+and pins `vars_files`, `roles`, `pre_tasks` and `post_tasks`, and refuses any play key outside `name`, `hosts`, `gather_facts`, `vars`,
+`vars_files`, `pre_tasks`, `roles` and `post_tasks`. So a `tasks`, `handlers`,
 `environment`, `module_defaults`, `collections`, `strategy`, `become`, `import_playbook`
 or `include_vars` key, or any key it does not know, is refused by name, and no role can be
 applied to a host by a path other than its `roles` list. A listed role is trusted by
@@ -96,14 +96,18 @@ is not loaded there.
   `.yml` at the top of `playbooks/` or in `playbooks/includes/`, at any depth. The pull
   runs only the derived `.yml` path, and `ansible-playbook` would run any other name, so
   R6 must read every file in the tree. Each enrolled `HOST.yml` has one play, with no key
-  but `name`, `hosts`, `gather_facts`, `vars`, `vars_files`, `pre_tasks` and `roles`, on
+  but `name`, `hosts`, `gather_facts`, `vars`, `vars_files`, `pre_tasks`, `roles` and `post_tasks`, on
   `hosts: all`, `vars` exactly `enrolled_host: HOST` plus that host's row in `HOST_PLAY_VARS`
   and nothing else, `vars_files` exactly the shared
   include and `../trust/HOST.yml`, then `../owner_vars/HOST.yml` if and only if that file
   exists (the playbook and the file must agree both ways), `roles` the runtime entry then the bare trigger as the
   first two entries and nothing attached to either, then only plain entries from that
   host's list in `host_roles/HOST.yml` (R9), and `pre_tasks` exactly the refusal include then
-  the signer include, each a task of only its name and include. A plain entry is a mapping
+  the signer include, each a task of only its name and include. `post_tasks`, when a play carries it,
+  is exactly one such task, `includes/end_run_on_recorded_problem.yml`, whose file (R0) holds one
+  `fail` with the message `{{ control_plane_identity_problem }}` and the condition that the variable
+  is not empty: it ends a run red, after every role has run, on a problem a role recorded rather than
+  stopped on. It runs nothing else. A plain entry is a mapping
   of one key, `role: ../roles/NAME`: no `vars`, `tags`, `when` or other key. A role is
   applied once, may be on its own host's list only, and is refused on any other host. A
   host with no list may apply the two pull roles and nothing else. An enrolled playbook is

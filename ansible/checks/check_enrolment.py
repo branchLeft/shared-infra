@@ -257,6 +257,11 @@ SHARED_INCLUDES = ("pull_trigger_common.yml", "refuse_other_hosts.yml", "require
 COMMON_INCLUDE = "{{ playbook_dir }}/includes/pull_trigger_common.yml"
 REFUSE_TASKS = "includes/refuse_other_hosts.yml"
 SIGNER_TASKS = "includes/require_signers.yml"
+# The one task a host's play may end with (post_tasks): it fails the run when a role recorded a
+# problem it chose not to stop on, so the roles after it ran and the run still ends red.
+END_TASKS = "includes/end_run_on_recorded_problem.yml"
+END_PROBLEM = "{{ control_plane_identity_problem }}"
+END_WHEN = "control_plane_identity_problem | default('') | length > 0"
 DERIVED_PLAYBOOK = "ansible/playbooks/{{ enrolled_host }}.yml"
 REMOTE_URL = "https://github.com/branchLeft/shared-infra.git"
 SIGNERS_EXPR = "{{ pull_trigger_signers }}"
@@ -308,7 +313,9 @@ HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
     # micros1, the private storage gateway host: no policy program, not the gateway.
     "micros1": {"deploy_tooling_host_class": "internal"},
 }
-PLAY_KEYS = frozenset(("name", "hosts", "gather_facts", "vars", "vars_files", "pre_tasks", "roles"))
+PLAY_KEYS = frozenset(
+    ("name", "hosts", "gather_facts", "vars", "vars_files", "pre_tasks", "roles", "post_tasks")
+)
 # R12: a bootstrap playbook, playbooks/bootstrap/HOST.yml, is the one entry for the owner's hand
 # bootstrap that installs the pull and nothing else. It is never pulled (the pull runs only
 # playbooks/HOST.yml, R3), so it is pinned here to the two pull roles, one level deeper than a host
@@ -529,6 +536,13 @@ def _check_enrolled(
         )
     ):
         findings.append(f"{label}: pre_tasks must be exactly {REFUSE_TASKS}, then {SIGNER_TASKS}")
+    post_tasks = play.get("post_tasks")
+    if "post_tasks" in play and not (
+        isinstance(post_tasks, list)
+        and len(post_tasks) == 1
+        and _exact_include(post_tasks[0], END_TASKS)
+    ):
+        findings.append(f"{label}: post_tasks, when present, must be exactly {END_TASKS}")
 
 
 def _check_bootstrap(
@@ -642,6 +656,30 @@ def _check_gate(path: Path, that: list[str], findings: list[str]) -> None:
         return
     if _mapping(task[module]).get("that") != that:
         findings.append(f"{label}: assert that must be exactly {that}")
+
+
+def _check_end_task(includes: Path, findings: list[str]) -> None:
+    """R0: the ending include holds one task, a fail on the recorded problem, and nothing else."""
+    path = includes / "end_run_on_recorded_problem.yml"
+    label = f"R0 playbooks/includes/{path.name}"
+    if not path.is_file():
+        return
+    doc = _load(path, findings, label)
+    tasks = doc if isinstance(doc, list) else []
+    if len(tasks) != 1 or not isinstance(tasks[0], dict):
+        findings.append(f"{label}: must hold exactly one task")
+        return
+    task = _mapping(tasks[0])
+    module = next((key for key in ("ansible.builtin.fail", "fail") if key in task), None)
+    if module is None or set(task) != {"name", module, "when"}:
+        findings.append(
+            f"{label}: the one task must be a name, its fail and its when, nothing else"
+        )
+        return
+    if _mapping(task[module]) != {"msg": END_PROBLEM}:
+        findings.append(f"{label}: fail must hold exactly the msg {END_PROBLEM}")
+    if task["when"] != END_WHEN:
+        findings.append(f"{label}: when must be exactly {END_WHEN}")
 
 
 def _check_gates(includes: Path, findings: list[str]) -> None:
@@ -1201,6 +1239,7 @@ def check(root: Path) -> list[str]:
         if not (includes / name).is_file():
             findings.append(f"R0 playbooks/includes/{name} is missing")
     _check_gates(includes, findings)
+    _check_end_task(includes, findings)
     _check_names(ansible, findings)
 
     enrolled: dict[str, list[dict[str, object]]] = {}
@@ -1221,6 +1260,11 @@ def check(root: Path) -> list[str]:
     owner_stems = {path.stem for path in _yml_files(owner_vars)}
     for stem, plays in sorted(enrolled.items()):
         _check_enrolled(stem, plays, host_roles.get(stem, []), stem in owner_stems, findings)
+        if (
+            any("post_tasks" in play for play in plays)
+            and not (includes / Path(END_TASKS).name).is_file()
+        ):
+            findings.append(f"R0 playbooks/{END_TASKS} is missing")
     for path in _yml_files(playbooks / BOOTSTRAP_DIR):
         if path.stem not in enrolled:
             findings.append(f"R12 bootstrap/{path.name}: no enrolled playbook {path.stem}.yml")
