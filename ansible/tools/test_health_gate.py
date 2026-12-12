@@ -558,6 +558,13 @@ class GateTests(unittest.TestCase):
         rig.manifest_path.unlink()
         self.assertEqual(rig.ask(COMMIT_B).out, "health=red count=1\n")
 
+    def test_a_record_that_cannot_be_written_is_red_and_stays_red_on_a_re_ask(self) -> None:
+        rig = Rig(self)
+        with mock.patch.object(tool.RecordStore, "save", side_effect=OSError("disk full")):
+            self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        self.assertIsNone(rig.record())
+
     def test_a_damaged_record_is_red_and_is_left_alone(self) -> None:
         rig = Rig(self)
         rig.go_green_record(COMMIT_A)

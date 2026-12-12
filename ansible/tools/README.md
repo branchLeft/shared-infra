@@ -687,7 +687,7 @@ Runs on the host, from the checkout being applied, after a release. Nothing call
 pull program is wired to it in a later change. Standard library only, no network.
 
 **The answer.** Standard output is exactly one line, `health=green|red|known-red count=N`, and
-nothing is written to standard error. Only `health=green` with exit status 0 is healthy: a missing
+nothing is written to standard error (a usage error prints argparse's usage there). Only `health=green` with exit status 0 is healthy: a missing
 line, a usage error, a timeout, a crash or an answer the gate cannot read is never green. Exit
 status: 0 green, 10 known-red, 30 red, 20 refused (`--mode check`: the gate never runs in a plan,
 prints nothing and touches nothing), 2 usage. `count` is the number of new reds for red, the number

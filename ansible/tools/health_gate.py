@@ -1060,7 +1060,13 @@ def _judge_and_store(
     journal.write(f"commit={commit[:12]} mode={request.mode} health={health} count={verdict.count}")
     verdicts.save(verdict)
     if health != RED and read is not None:
-        records.save(Record(commit, tuple(sorted(reported)), tuple(sorted(read.present))))
+        try:
+            records.save(Record(commit, tuple(sorted(reported)), tuple(sorted(read.present))))
+        except BaseException:
+            # The answer will be red (the caller turns the failure into one), so the stored
+            # verdict must say red too, or a re-ask would answer green for a commit never recorded.
+            verdicts.save(Verdict(commit, RED, 1))
+            raise
     return verdict
 
 
