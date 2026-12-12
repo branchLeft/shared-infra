@@ -1469,5 +1469,69 @@ class StackFilesKeptOnFailedStartTests(unittest.TestCase):
             self.assertEqual(json.loads(rendered), expected, (compose, env))
 
 
+class StackFilesUndoneOnlyForAFailedStartTests(unittest.TestCase):
+    """The rescue undoes a start that failed, never a start that went through.
+
+    If the deploy wrapper succeeds (the stack is up and healthy on the new compose files and
+    the new pin) and a later step fails, such as the access rules' reload, putting the old
+    compose files back under the new image pin would restart a healthy stack onto files it
+    was not written for. That run ends red and leaves the running stack alone.
+    """
+
+    def setUp(self) -> None:
+        self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
+
+    def _failed(self, **registers: object) -> bool:
+        template = str(_vars()["control_plane_stack_start_failed"])
+        environment = Environment(undefined=StrictUndefined)  # noqa: S701 (not HTML)
+        environment.filters["ansible.builtin.bool"] = lambda value: (
+            str(value).lower()
+            in {
+                "true",
+                "1",
+            }
+        )
+        return environment.from_string(template).render(**registers).strip() == "True"
+
+    def test_the_wrapper_result_is_registered(self) -> None:
+        self.assertEqual(self.by_name[WRAPPER].get("register"), "control_plane_wrapper_start")
+
+    def test_the_start_failed_only_when_the_wrapper_did_not_exit_clean(self) -> None:
+        # A failure before the wrapper ran (no register), a wrapper that was skipped and a
+        # wrapper that failed all leave the stack not started. Only an exit of 0 is a start.
+        self.assertTrue(self._failed())
+        self.assertTrue(self._failed(control_plane_wrapper_start={"skipped": True}))
+        self.assertTrue(self._failed(control_plane_wrapper_start={"rc": 1, "failed": True}))
+        self.assertFalse(self._failed(control_plane_wrapper_start={"rc": 0, "failed": False}))
+
+    def test_the_files_are_put_back_and_the_unit_restarted_only_for_a_failed_start(self) -> None:
+        for name in (RESTORE_STACK, CLEAR_UNIT, RESTART_STACK):
+            self.assertIn(
+                "control_plane_stack_start_failed | ansible.builtin.bool",
+                _conditions(self.by_name[name]),
+                name,
+            )
+
+    def test_the_kept_copies_are_removed_whatever_happened(self) -> None:
+        self.assertEqual(_conditions(self.by_name[DROP_RESTORED_STACK]), [])
+
+    def test_the_results_of_an_earlier_run_in_the_same_play_are_forgotten(self) -> None:
+        # A registered result outlives the role's run for the rest of the play, so a run that
+        # fails before the wrapper would read the last run's exit status and leave the
+        # old files where they are, or report the last run's restart.
+        name = "Forget the results of an earlier run of this role in the same play"
+        task = self.by_name[name]
+        facts = _section(task, "ansible.builtin.set_fact")
+        self.assertEqual(facts["control_plane_wrapper_start"], {})
+        self.assertEqual(facts["control_plane_stack_restart"], {})
+        names = [str(item.get("name")) for item in _flat_tasks(_tasks())]
+        self.assertLess(names.index(name), names.index(DELIVER_COMPOSE))
+        self.assertLess(names.index(name), names.index(WRAPPER))
+
+    def test_the_refusal_says_when_the_stack_had_started(self) -> None:
+        fail = _section(self.by_name[REFUSE_UNDONE], "ansible.builtin.fail")
+        self.assertIn("control_plane_stack_start_failed", str(fail["msg"]))
+
+
 if __name__ == "__main__":
     unittest.main()

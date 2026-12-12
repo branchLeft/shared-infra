@@ -214,6 +214,13 @@ control_plane_kept_stack_copies: >-
       + [control_plane_env_delivery | default({})])
      | selectattr('backup_file', 'defined') | list }}
 
+# True unless the deploy wrapper ran and exited 0: the start did not go through. The rescue puts the
+# kept stack files back and starts the unit again only then. A step that fails after a clean wrapper
+# leaves the healthy stack and its files alone. No register (a step before the wrapper failed) or a
+# skipped wrapper (units off) counts as a start that did not go through.
+control_plane_stack_start_failed: >-
+  {{ (control_plane_wrapper_start | default({})).rc | default(1) != 0 }}
+
 control_plane_stack_unit: branchleft-compose@control-plane.service
 control_plane_deploy_wrapper: /usr/local/sbin/branchleft-deploy
 

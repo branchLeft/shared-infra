@@ -106,8 +106,13 @@ hand step:
    accepted. Why: the deploy wrapper restores only the image pin when a start fails. On 8 Dec
    the new compose file named a secret file that was not on the host, the start failed, the
    previous pin went back, and the previous image failed to start on the new compose file too:
-   the console answered 502 for about four hours (8 Dec 2026). A failure after the wrapper
-   has gone through puts the compose files back under the new pin; the pin is the wrapper's.
+   the console answered 502 for about four hours (8 Dec 2026). Only a start that did not go
+   through is undone (`control_plane_stack_start_failed`: the wrapper did not exit 0, or did
+   not run). If the wrapper exited clean and a later step fails (the rules' reload, the unit
+   check), the stack is up on the delivered files and the new pin: the run ends red, the kept
+   copies are removed, and the running stack and its files are left alone. The results the
+   rescue reads are reset at the start of the run, because a registered result outlives a run of
+   the role for the rest of the play.
 
 The reload runs on every apply, not only when the file changed, so a run interrupted after
 the copy is finished by the next one. A run killed inside the block never reaches the rescue:

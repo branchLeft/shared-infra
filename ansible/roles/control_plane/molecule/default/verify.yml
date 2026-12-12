@@ -1237,6 +1237,109 @@
             - /etc/branchleft/control-plane/portal-database-url
             - /etc/branchleft/control-plane/console-database-url
 
+        # A step fails after the deploy wrapper exited clean. The wrapper is a stand-in that
+        # exits 0 and the unit a template that records each start; the stack's unit is then not
+        # active, which the role refuses. The stack is up as far as the wrapper says, so the run
+        # must end red and leave the delivered compose file and the unit alone: no old file put
+        # back under the new pin, no start of the unit.
+        - name: Put another compose file on disk, as the one in force before a run that replaces it
+          ansible.builtin.copy:
+            content: '{{ verify_sentinel_compose }}'
+            dest: '{{ verify_project_dir }}/compose.yml'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Install a stand-in for the deploy wrapper that exits clean, and a unit that records its starts
+          ansible.builtin.copy:
+            content: '{{ item.content }}'
+            dest: '{{ item.dest }}'
+            owner: root
+            group: root
+            mode: '{{ item.mode }}'
+          loop:
+            - dest: /usr/local/sbin/branchleft-deploy
+              mode: '0755'
+              content: "#!/bin/sh\nexit 0\n"
+            - dest: /etc/systemd/system/branchleft-compose@.service
+              mode: '0644'
+              content: |
+                [Unit]
+                Description=Stand-in for the stack's unit
+                [Service]
+                Type=oneshot
+                ExecStart=/bin/sh -c 'echo started >> /var/lib/docker-stub/unit-starts'
+                [Install]
+                WantedBy=multi-user.target
+          loop_control:
+            label: '{{ item.dest }}'
+
+        - name: Load the stand-in unit
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+        - name: Run the role with the units switched on, where a step fails after a clean wrapper
+          block:
+            - name: Apply the role
+              ansible.builtin.include_role:
+                name: branchleft.control_plane
+              vars:
+                control_plane_start_units: true
+                control_plane_preflight_reads_host: false
+            - name: Fail if the role went on
+              ansible.builtin.fail:
+                msg: The role went on although the stack's unit is not active.
+          rescue:
+            - name: Record the message the run stopped with
+              ansible.builtin.set_fact:
+                control_plane_verify_message: '{{ ansible_failed_result.msg | default("") }}'
+
+        - name: Read the compose file on disk after the run that failed after a clean wrapper
+          ansible.builtin.slurp:
+            src: '{{ verify_project_dir }}/compose.yml'
+          register: control_plane_verify_clean_compose
+          no_log: true
+
+        - name: Look for a kept copy of the stack files and for a start of the stand-in unit
+          ansible.builtin.find:
+            paths: '{{ item.path }}'
+            patterns: '{{ item.patterns }}'
+            hidden: true
+          loop:
+            - path: '{{ verify_project_dir }}'
+              patterns: ['compose.yml.*', '.env.*']
+            - path: /var/lib/docker-stub
+              patterns: ['unit-starts']
+          loop_control:
+            label: '{{ item.path }}'
+          register: control_plane_verify_clean_found
+
+        - name: Assert the run ended red, left the delivered compose file and did not start the unit
+          ansible.builtin.assert:
+            that:
+              - "control_plane_verify_message.startswith('control_plane[delivery-undone]: ')"
+              - "'left as they are' in control_plane_verify_message"
+              - (control_plane_verify_clean_compose.content | ansible.builtin.b64decode) != verify_sentinel_compose
+              - control_plane_verify_clean_found.results[0].matched == 0
+              - control_plane_verify_clean_found.results[1].matched == 0
+            quiet: true
+            fail_msg: >-
+              A failure after a clean wrapper put the old compose file back, started the unit again, or
+              left a kept copy: {{ control_plane_verify_message | truncate(400) }}
+
+        - name: Remove the stand-in for the deploy wrapper and the stand-in unit
+          ansible.builtin.file:
+            path: '{{ item }}'
+            state: absent
+          loop:
+            - /usr/local/sbin/branchleft-deploy
+            - /etc/systemd/system/branchleft-compose@.service
+            - /etc/systemd/system/multi-user.target.wants/branchleft-compose@control-plane.service
+
+        - name: Unload the stand-in unit
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
         # The compose file and the interpolation file too: other content on disk, as the files in
         # force before a run that replaces them. The failed run must put them back.
         - name: Put other stack files on disk, as the files in force before a run that replaces them
