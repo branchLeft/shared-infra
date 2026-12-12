@@ -15,14 +15,8 @@ nothing is written at all, so the controller's own path unit does not fire for n
 
 It holds no secret. It prints fixed codes and counts, never a file's content.
 
-With `--owners` the same program copies the API's owners file instead (`owners.json`, each
-approved Essentials tenant's Ghost owner address). That file holds an address, so the program
-never prints it and the copy is held to the controller's own rules: the API's source is owned by
-the API's uid and no other user may read or write it (mode 0600 by the API's own writer), each
-entry has exactly a tenant and one plain address, and a tenant appears once. The copy is a whole
-replacement, written only when its content differs from the file already there, and owned by the
-controller's account with mode 0600, the mode the controller's own rule accepts. An absent source
-writes nothing.
+With `--owners` it copies the API's owners file instead (an owner address per tenant): see the role
+README, "The owners file".
 
 Exit status: 0 when the ledger is up to date (or the API has written no ledger yet), 3 when an
 input is refused, 4 when the ledger cannot be written.

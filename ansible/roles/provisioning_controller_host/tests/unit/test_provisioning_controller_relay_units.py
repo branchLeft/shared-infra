@@ -208,3 +208,6 @@ class OwnersWiringTests(unittest.TestCase):
             handlers.index("Reload systemd manager"),
             handlers.index("Restart the approvals relay's path unit"),
         )
+        # The check-mode run never installs the unit, so the restart must not name it there.
+        restart = handlers[handlers.index("Restart the approvals relay's path unit") :]
+        self.assertIn("when: not ansible_check_mode", restart)
