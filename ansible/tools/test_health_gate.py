@@ -200,14 +200,6 @@ class Rig:
         assert answer.out == "health=green count=0\n", answer.out
 
 
-def fail_unit_after(index: int, name: str, bad: tool.UnitState) -> Callable[[int, FakeReader], None]:
-    def script(step: int, reader: FakeReader) -> None:
-        if step >= index:
-            reader.units[name] = bad
-
-    return script
-
-
 class ManifestTests(unittest.TestCase):
     def parse(self, **changes: object) -> tool.Manifest:
         body = dict(MANIFEST)
@@ -413,9 +405,7 @@ class GateTests(unittest.TestCase):
 
     def test_a_vanished_compose_instance_is_red_unless_a_removal_list_names_it(self) -> None:
         rig = Rig(self)
-        rig.seed(
-            tool.Record(COMMIT_A, (), ("compose:edge", "compose:old", "timer:backup.timer"))
-        )
+        rig.seed(tool.Record(COMMIT_A, (), ("compose:edge", "compose:old", "timer:backup.timer")))
         answer = rig.ask(COMMIT_B)
         self.assertEqual((answer.code, answer.out), (30, "health=red count=1\n"))
         self.assertIn("compose:old", rig.journal_text())
@@ -454,13 +444,14 @@ class GateTests(unittest.TestCase):
         self.assertEqual(other.ask(COMMIT_A).out, "health=red count=1\n")
 
     def test_a_closed_port_a_missing_service_and_an_unhealthy_service_are_red(self) -> None:
-        for change in (
+        changes: list[Callable[[FakeReader], object]] = [
             lambda r: r.ports.discard(443),
             lambda r: r.containers.update(edge=[]),
             lambda r: r.containers.update(edge=[container("caddy", health="unhealthy")]),
             lambda r: r.containers.update(edge=[container("caddy", state="exited", exit_code=0)]),
             lambda r: r.containers.update(edge=[container("caddy", state="restarting")]),
-        ):
+        ]
+        for change in changes:
             rig = Rig(self)
             change(rig.reader)
             self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
@@ -889,7 +880,7 @@ class SystemReaderTests(unittest.TestCase):
     def test_containers_are_read_with_two_commands(self) -> None:
         reader = self.reader(
             {
-                "ps -aq": "abc123\ndef456\n",
+                "ps -aq": "abc123def456\n0123456789ab\n",
                 "inspect": "caddy|running|healthy|0|0\nweb|exited|none|2|1\n",
             }
         )
