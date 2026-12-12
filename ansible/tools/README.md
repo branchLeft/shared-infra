@@ -1239,8 +1239,45 @@ minute limit and its own job summary; `fail-fast` is off, so one leg's leftover 
 others, and the run is red if any leg is. A dispatch covers every scenario when `host` is empty (the
 default, as the schedule does) and the one scenario it names otherwise; a name that is not a
 scenario is refused before any leg starts, and there is never a silent single default. `older` and
-`newer` name the pair; with no commits given the pair is the commit before the latest change under
-`ansible/` -> the tip of the branch the run is on, chosen in each leg.
+`newer` name the pair and are run as named (an empty `newer` is the tip, an empty `older` the commit
+before the latest change under `ansible/`). With neither given, each leg chooses its own pair, as
+below.
+
+#### Which pair a night runs: `host_roundtrip_pick.py`
+
+A pair is two adjacent commits of the first-parent history of the branch the run is on (the older
+is the newer's first parent). Each leg reads the newest `SCAN_LIMIT` (60) pairs, newest first, for
+its own host, and runs the first that is worth running:
+
+- `empty`: the newer release changes no role the host applies (and nothing it loads): passed over.
+  The test is the reach reader the round trip itself uses (`skipped_reach.py`), asked about the
+  roles the host applies as well as the roles its scenario skips, in one reading.
+- `refused`: the pair changes a role the scenario skips, or cannot be read, so the round trip would
+  end `not proven` before a container starts: passed over.
+- `too old`: the host playbook is missing at either commit, a role the scenario skips is in
+  neither playbook, or the older commit is before the commit that added the scenario file: passed
+  over.
+- `tested`: an earlier night proved this pair (below): passed over, for at most `CANDIDATE_LIMIT`
+  (5) pairs that would have run. If all of those are proven, or none exists in 60 pairs, the leg
+  has no pair: it says so in its summary, starts no container, writes the standing `no pair` and
+  proves nothing (a notice "Nothing proven tonight"; the leg is green).
+
+Successive nights therefore cover different releases: a pair that returned clean, or whose newer
+release changed nothing when it ran, is not run again; a leftover is, until it is fixed.
+
+How an earlier night's pair is known: a leg that returned clean, or whose pair changed nothing,
+prints a notice (title `Round trip pair tested`, message `standing=... older=ID newer=ID`) which
+GitHub keeps on the job. The next night's leg lists the last 10 completed scheduled runs of this
+workflow, reads its own host's successful legs and their notices through the run's own read-only
+token. These are public run records, so no permission, secret or action is added; the one use of
+`github.token` is that step's environment, and a pin test holds it there. Artifacts are not used:
+downloading one needs the `actions: read` permission. A date-derived rotation was not used either:
+it would repeat or miss releases as commits land. If the records cannot be read the leg runs the
+newest pair and its record says `not read`, so a repeat is visible rather than silent.
+
+The last job prints, for each host, the pair that ran and why: how many newer pairs were passed
+over and why, and whether the history was read. A host is named there by its scenario file's name,
+which is in this repository; no value is printed.
 
 Every run is its own concurrency group (`github.workflow` and the run id), and nothing is
 cancelled. A group shared by runs would let a newer pending run replace an older pending one,

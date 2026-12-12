@@ -5,8 +5,11 @@ Each leg writes one small proof file (host_roundtrip_summary.py --proof) and upl
 reads them all and prints "N of M legs proved something" where M is the number of legs the run
 started. A leg proves something only if it found a leftover or returned clean; a pair that
 changed nothing on the host, a result not proven, no result and a result not understood do not.
-A night where no leg proved anything is said in one prominent line. It never names a leg (the
-repository is public) and it never changes whether a run is red: that is each leg's own status.
+A night where no leg proved anything is said in one prominent line. It then says, for each host,
+which pair its leg ran and why that pair was chosen (host_roundtrip_pick.py's record, one file per
+leg). A host is named there by its scenario file's name, which is in this public repository, with
+commit ids and fixed words only; a leg is never named anywhere else, and the count never changes
+whether a run is red: that is each leg's own status.
 Exit 0 whatever it counted, 2 for the wrong arguments. Standard library only.
 Usage: host_roundtrip_tally.py PROOF_DIR LEGS_JSON   (LEGS_JSON is the list the matrix ran)
 """
@@ -20,6 +23,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
+import host_roundtrip_choice as choice
 import host_roundtrip_summary as summary
 
 HEADING: Final = "## Round trip of the host playbooks: what the legs proved tonight"
@@ -31,8 +35,10 @@ WORDS: Final = {
     summary.STAND_NOT_PROVEN: "ended not proven",
     summary.STAND_NO_RESULT: "left no result",
     summary.STAND_NOT_UNDERSTOOD: "left a result this summary did not understand",
+    summary.STAND_NO_PAIR: "had no pair that changes the host and is not proven already",
     UNREADABLE: "left a proof file that could not be read",
 }
+PAIRS_HEADING: Final = "### Which pair each host ran, and why"
 
 
 def legs_started(text: str) -> int | None:
@@ -62,13 +68,46 @@ def read_proof(path: Path) -> str:
 
 def tally(directory: Path, legs: int | None) -> tuple[int, Counter[str]]:
     """Return (legs that proved something, a count of every proof file by what it recorded)."""
-    standings = Counter(read_proof(path) for path in sorted(directory.glob("*.json")))
+    standings = Counter(read_proof(path) for path in sorted(directory.glob("proof-*.json")))
     proved = sum(standings[name] for name in summary.PROVING)
     return proved, standings
 
 
-def render(proved: int, standings: Counter[str], legs: int | None) -> str:
-    """The run's tally as Markdown: the headline, the warning if nothing was proven, the counts."""
+def read_picks(directory: Path) -> tuple[list[choice.Choice], int]:
+    """Return (the records the legs wrote, how many pick files could not be read), by host."""
+    picks: list[choice.Choice] = []
+    unreadable = 0
+    for path in sorted(directory.glob("pick-*.json")):
+        found = choice.read(path)
+        if found is None:
+            unreadable += 1
+        else:
+            picks.append(found)
+    return sorted(picks, key=lambda each: each.host), unreadable
+
+
+def pick_lines(picks: Sequence[choice.Choice], unreadable: int) -> list[str]:
+    """The section that says, for each host, which pair ran and why it was chosen."""
+    if not picks and not unreadable:
+        return []
+    lines = [PAIRS_HEADING, ""]
+    lines += [
+        f"- `{each.host}`: `{choice.pair_text(each)}`: {choice.describe(each)}" for each in picks
+    ]
+    if unreadable:
+        lines.append(f"- {unreadable} left a pick file that could not be read")
+    return [*lines, ""]
+
+
+def render(
+    proved: int,
+    standings: Counter[str],
+    legs: int | None,
+    picks: Sequence[choice.Choice] = (),
+    unreadable: int = 0,
+) -> str:
+    """The run's tally as Markdown: the headline, the warning if nothing was proven, the counts,
+    then which pair each host ran."""
     files = sum(standings.values())
     if legs is None:
         headline = f"**{proved} legs proved something** (the number of legs is not known)."
@@ -91,7 +130,9 @@ def render(proved: int, standings: Counter[str], legs: int | None) -> str:
         lines.append(f"- {files - legs} more proof files than legs (not counted twice)")
     if legs == 0:
         lines.append("- no leg ran, so nothing was proven")
-    return "\n".join([*lines, ""])
+    lines.append("")
+    lines += pick_lines(picks, unreadable)
+    return "\n".join(lines)
 
 
 def main(argv: Sequence[str]) -> int:
@@ -103,7 +144,8 @@ def main(argv: Sequence[str]) -> int:
     proved, standings = tally(Path(argv[0]), legs)
     if legs is not None:
         proved = min(proved, legs)
-    sys.stdout.write(render(proved, standings, legs))
+    picks, unreadable = read_picks(Path(argv[0]))
+    sys.stdout.write(render(proved, standings, legs, picks, unreadable))
     return 0
 
 

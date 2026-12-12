@@ -1,0 +1,400 @@
+# ruff: noqa: TRY003, DOC501
+"""Choose the commit pair a host's nightly round trip runs.
+
+A pair is two adjacent commits of the first-parent history (the older is the newer's first
+parent). For one host the newest pairs are read in turn, and the first one that is worth running
+and has not been proven already is chosen:
+
+- a pair whose newer release changes nothing the host applies is passed over (`empty`);
+- a pair the round trip would refuse before a container starts, because it changes a role the
+  scenario skips, is passed over (`refused`), by the reach reader the round trip itself uses;
+- a pair older than the scenario can apply (the host playbook is missing at a commit, a role the
+  scenario skips is in neither playbook, or the commit is older than the scenario file) is
+  passed over (`too old`);
+- a pair an earlier night proved is passed over (`tested`), for at most CANDIDATE_LIMIT pairs
+  that would have run. If those are all proven, or none exists in SCAN_LIMIT pairs, the leg has
+  no pair, says so, and proves nothing.
+
+An earlier night's pair is known from that night's own leg: a leg that returned clean, or whose
+pair changed nothing, prints a workflow notice naming its pair (`host_roundtrip_summary.py
+--annotate`), which GitHub keeps on the job. This reads the notices of the last HISTORY_RUNS
+completed scheduled runs through the job's own read-only token (public run data; no new
+permission, secret or action). A leftover is not "proven": that pair is run again until fixed.
+When the notices cannot be read the newest pair is chosen and the record says so.
+
+A dispatch that names a pair is run as named. Usage: host_roundtrip_pick.py --host H
+[--older ID] [--newer ID] [--repo DIR] [--tip REV] [--record PATH] [--proof PATH]
+Reads GITHUB_REPOSITORY, GITHUB_TOKEN; writes GITHUB_OUTPUT and GITHUB_STEP_SUMMARY when set.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import host_roundtrip as rt
+import host_roundtrip_choice as choice
+import host_roundtrip_summary as summary
+import skipped_reach as sr
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+
+SCAN_LIMIT: Final = 60
+CANDIDATE_LIMIT: Final = 5
+HISTORY_RUNS: Final = 10
+WORKFLOW_FILE: Final = "host-roundtrip.yml"
+API: Final = "https://api.github.com"
+API_SECONDS: Final = 30
+REPO_NAME: Final = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+REVISION: Final = re.compile(r"[0-9a-f]{7,40}\Z")
+LEG_NAME: Final = "Round trip of {host} in containers"
+SCENARIOS_PATH: Final = "ansible/tools/host_roundtrip_scenarios"
+TESTED_NOTICE: Final = re.compile(
+    r"standing=(?P<standing>[a-z ]+) older=(?P<older>[0-9a-f]{40}) newer=(?P<newer>[0-9a-f]{40})\Z"
+)
+SKIPS_PROOF: Final = (summary.STAND_CLEAN, summary.STAND_NOTHING_CHANGED)
+EXIT_REFUSED: Final = 2
+
+Fetch = Callable[[str], object]
+
+
+@dataclass(frozen=True)
+class Pair:
+    """Two adjacent commits: the host is returned to `older` after `newer` is applied."""
+
+    older: str
+    newer: str
+
+
+def git_lines(repo: Path, *argv: str) -> list[str]:
+    """The lines of a git command's output."""
+    return sr.git(repo, *argv).decode("utf-8").split()
+
+
+def first_parent_ids(repo: Path, tip: str, limit: int = SCAN_LIMIT) -> list[str]:
+    """The newest `limit` + 1 commits of the first-parent history of `tip`, newest first."""
+    return git_lines(repo, "rev-list", "--first-parent", f"--max-count={limit + 1}", tip)
+
+
+def scenario_floor(repo: Path, host: str, tip: str) -> str | None:
+    """The commit that first added the host's scenario file, or None when history has none."""
+    added = git_lines(
+        repo,
+        "log",
+        "--first-parent",
+        "--diff-filter=A",
+        "--format=%H",
+        tip,
+        "--",
+        f"{SCENARIOS_PATH}/{host}.yml",
+    )
+    return added[-1] if added else None
+
+
+def playbook_roles(repo: Path, commit: str, host: str) -> list[str] | None:
+    """The roles of the host playbook at a commit; None when it has none there.
+
+    Raises:
+        sr.ReachError: the playbook is there and is not one play with a roles list.
+    """
+    path = f"ansible/playbooks/{host}.yml"
+    if not git_lines(repo, "ls-tree", "--name-only", commit, "--", path):
+        return None
+    try:
+        play = YAML(typ="safe").load(sr.git(repo, "show", f"{commit}:{path}").decode("utf-8"))
+        if not isinstance(play, list) or len(play) != 1 or not isinstance(play[0], dict):
+            raise sr.ReachError(f"{path}: a host playbook is exactly one play")
+        return [rt.entry_name(entry) for entry in rt.role_entries(play[0])]
+    except (YAMLError, UnicodeDecodeError, rt.RoundTripError) as error:
+        raise sr.ReachError(f"{path}: cannot be read: {error}") from error
+
+
+def pair_status(repo: Path, host: str, skip: Collection[str], pair: Pair) -> str:
+    """What the pair is for the host: CHANGES, EMPTY, REFUSED or TOO_OLD (never TESTED)."""
+    names = git_lines(
+        repo, "diff", "--no-renames", "--name-only", pair.older, pair.newer, "--", "ansible"
+    )
+    if not names:
+        return choice.EMPTY
+    try:
+        older, newer = (playbook_roles(repo, c, host) for c in (pair.older, pair.newer))
+    except sr.ReachError:
+        return choice.REFUSED
+    if older is None or newer is None or set(skip) - set(older) - set(newer):
+        return choice.TOO_OLD
+    applied = (set(older) | set(newer)) - set(skip)
+    try:
+        reached = sr.skipped_reach(repo, host, sorted(set(skip) | applied), pair.older, pair.newer)
+    except sr.ReachError:
+        return choice.REFUSED
+    roles = {r.role for r in reached}
+    if roles & set(skip):
+        return choice.REFUSED
+    return choice.CHANGES if roles & applied else choice.EMPTY
+
+
+def walk(
+    host: str,
+    pairs: Sequence[Pair],
+    status_of: Callable[[int, Pair], str],
+    tested: Collection[Pair],
+    history: str,
+) -> choice.Choice:
+    """Read the pairs newest first and return the first one worth running, or none."""
+    passed: Counter[str] = Counter()
+    examined = 0
+    for index, pair in enumerate(pairs):
+        status = status_of(index, pair)
+        if status != choice.CHANGES:
+            passed[status] += 1
+            continue
+        examined += 1
+        if pair not in tested:
+            return choice.Choice(
+                host, choice.OUTCOME_PAIR, pair.older, pair.newer, dict(passed), index + 1, history
+            )
+        passed[choice.TESTED] += 1
+        if examined == CANDIDATE_LIMIT:
+            return choice.Choice(
+                host, choice.OUTCOME_NONE, "", "", dict(passed), index + 1, history
+            )
+    return choice.Choice(host, choice.OUTCOME_NONE, "", "", dict(passed), len(pairs), history)
+
+
+def select(
+    repo: Path,
+    host: str,
+    skip: Collection[str],
+    tip: str,
+    tested: Collection[Pair],
+    history: str,
+    status: Callable[[Path, str, Collection[str], Pair], str] | None = None,
+) -> choice.Choice:
+    """The pair the host runs tonight from the newest pairs of `tip`, or none. `skip` is the
+    roles the host's scenario skips."""
+    ids = first_parent_ids(repo, tip)
+    pairs = [Pair(older=ids[i + 1], newer=ids[i]) for i in range(len(ids) - 1)]
+    floor = scenario_floor(repo, host, tip)
+    floor_at = ids.index(floor) if floor in ids else None
+
+    def status_of(index: int, pair: Pair) -> str:
+        # Pair i is (ids[i + 1], ids[i]); a pair whose older commit precedes the scenario file
+        # was never one the scenario was written for.
+        if floor_at is not None and index + 1 > floor_at:
+            return choice.TOO_OLD
+        return (status or pair_status)(repo, host, skip, pair)
+
+    return walk(host, pairs, status_of, tested, history)
+
+
+def parse_tested(text: str) -> Pair | None:
+    """The pair a leg's notice says it proved, or None for any other message."""
+    found = TESTED_NOTICE.fullmatch(text)
+    if found is None or found["standing"] not in SKIPS_PROOF:
+        return None
+    return Pair(found["older"], found["newer"])
+
+
+def read_tested(
+    host: str, repository: str, fetch: Fetch, runs: int = HISTORY_RUNS
+) -> tuple[set[Pair], str]:
+    """The pairs the host's legs of earlier scheduled runs proved, and whether they were readable.
+
+    A failure ends the reading; what was read before it still counts, and the history is then
+    `partly read` (or `not read` when nothing was).
+    """
+    found: set[Pair] = set()
+    name = LEG_NAME.format(host=host)
+    try:
+        listed = fetch(
+            f"/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
+            f"?event=schedule&status=completed&per_page={runs}"
+        )
+        for run in as_list(as_map(listed).get("workflow_runs"))[:runs]:
+            run_id = as_map(run).get("id")
+            jobs = as_map(fetch(f"/repos/{repository}/actions/runs/{run_id}/jobs?per_page=100"))
+            for job in as_list(jobs.get("jobs")):
+                job = as_map(job)  # noqa: PLW2901 - narrowed in place
+                if job.get("name") != name or job.get("conclusion") != "success":
+                    continue
+                notes = fetch(
+                    f"/repos/{repository}/check-runs/{job.get('id')}/annotations?per_page=50"
+                )
+                for note in as_list(notes):
+                    note = as_map(note)  # noqa: PLW2901 - narrowed in place
+                    if note.get("title") != summary.TESTED_TITLE:
+                        continue
+                    pair = parse_tested(str(note.get("message", "")))
+                    if pair is not None:
+                        found.add(pair)
+    except (OSError, ValueError, TypeError) as error:
+        sys.stderr.write(f"the earlier nights' results could not be read: {type(error).__name__}\n")
+        return found, choice.HISTORY_PARTLY if found else choice.HISTORY_UNREAD
+    return found, choice.HISTORY_READ
+
+
+def as_map(value: object) -> Mapping[str, object]:
+    """A JSON object, or a ValueError."""
+    if not isinstance(value, dict):
+        raise ValueError("not an object")  # noqa: TRY004
+    return value
+
+
+def as_list(value: object) -> list[object]:
+    """A JSON list, or a ValueError."""
+    if not isinstance(value, list):
+        raise ValueError("not a list")  # noqa: TRY004
+    return value
+
+
+def github_fetch(token: str) -> Fetch:
+    """A reader of the public GitHub API: with the job's read-only token, else anonymously."""
+
+    def fetch(path: str) -> object:
+        for bearer in (token, "") if token else ("",):
+            request = urllib.request.Request(  # noqa: S310 - the host is the constant API
+                f"{API}{path}",
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    **({"Authorization": f"Bearer {bearer}"} if bearer else {}),
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=API_SECONDS) as reply:  # noqa: S310
+                    return json.loads(reply.read().decode("utf-8"))
+            except urllib.error.HTTPError as error:
+                if error.code not in (401, 403) or not bearer:
+                    raise
+        raise OSError("the API refused both the token and an anonymous read")
+
+    return fetch
+
+
+def resolve(repo: Path, revision: str) -> str:
+    """A revision named by a dispatch, as a full commit id.
+
+    Raises:
+        ValueError: it is not a commit id of this repository.
+    """
+    if REVISION.fullmatch(revision) is None:
+        raise ValueError(f"{revision!r} is not a commit id")
+    try:
+        return git_lines(repo, "rev-parse", "--verify", f"{revision}^{{commit}}")[0]
+    except (sr.ReachError, IndexError) as error:
+        raise ValueError(f"{revision} is not a commit of this repository") from error
+
+
+def named_pair(repo: Path, host: str, older: str, newer: str, tip: str) -> choice.Choice:
+    """The pair a dispatch named; an empty side is the tip, or the commit before the latest
+    change under ansible/, as the workflow has always read it.
+
+    Raises:
+        ValueError: a commit is not a commit id.
+    """
+    newer_id = resolve(repo, newer or tip)
+    if older:
+        older_id = resolve(repo, older)
+    else:
+        latest = git_lines(repo, "log", "-n", "1", "--format=%H", newer_id, "--", "ansible")
+        if not latest:
+            raise ValueError("no commit changes ansible/, so there is no older commit to name")
+        older_id = resolve(repo, git_lines(repo, "rev-parse", "--verify", f"{latest[0]}^")[0])
+    return choice.Choice(host, choice.OUTCOME_EXPLICIT, older_id, newer_id)
+
+
+def markdown(found: choice.Choice) -> str:
+    """The leg's job summary block for its pair."""
+    if found.has_pair:
+        return (
+            "## Which pair this leg ran\n\n"
+            f"`{found.older[:8]} -> {found.newer[:8]}`: {choice.describe(found)}.\n\n"
+        )
+    return (
+        f"{summary.HEADING_NOTHING}\n\n"
+        "Result: **no pair**. Proved that night: nothing.\n\n"
+        f"{choice.describe(found)}.\n\n"
+        "No container was started. The leg is green and proved nothing.\n"
+    )
+
+
+def emit(found: choice.Choice, env: Mapping[str, str]) -> None:
+    """Write the leg's outputs and summary where GitHub names them."""
+    target = env.get("GITHUB_OUTPUT")
+    lines = f"older={found.older}\nnewer={found.newer}\noutcome={found.outcome}\n"
+    if target:
+        with Path(target).open("a", encoding="utf-8") as handle:
+            handle.write(lines)
+    else:
+        sys.stdout.write(lines)
+    where = env.get("GITHUB_STEP_SUMMARY")
+    if where:
+        with Path(where).open("a", encoding="utf-8") as handle:
+            handle.write(markdown(found))
+    if not found.has_pair:
+        sys.stdout.write(
+            "::notice title=Nothing proven tonight::No pair for this host changes what it "
+            "applies and has not been proven already, so this leg proved nothing. The leg "
+            "stays green.\n"
+        )
+
+
+def parser() -> argparse.ArgumentParser:
+    """The command line."""
+    found = argparse.ArgumentParser(prog="host_roundtrip_pick.py")
+    found.add_argument("--host", required=True)
+    found.add_argument("--older", default="")
+    found.add_argument("--newer", default="")
+    found.add_argument("--repo", type=Path, default=rt.REPO_ROOT)
+    found.add_argument("--tip", default="HEAD")
+    found.add_argument("--record", type=Path)
+    found.add_argument("--proof", type=Path)
+    return found
+
+
+def main(
+    argv: Sequence[str], env: Mapping[str, str] | None = None, fetch: Fetch | None = None
+) -> int:
+    """Choose the pair and say so; return 0, or 2 for a pair or host that cannot be used."""
+    options = parser().parse_args(list(argv))
+    env = os.environ if env is None else env
+    host = str(options.host)
+    if choice.HOST_NAME.fullmatch(host) is None:
+        sys.stderr.write("::error::the host is not a host name\n")
+        return EXIT_REFUSED
+    repo = Path(options.repo)
+    try:
+        if options.older or options.newer:
+            found = named_pair(repo, host, options.older, options.newer, options.tip)
+        else:
+            repository = env.get("GITHUB_REPOSITORY", "")
+            if REPO_NAME.fullmatch(repository):
+                reader = fetch or github_fetch(env.get("GITHUB_TOKEN", ""))
+                tested, history = read_tested(host, repository, reader)
+            else:
+                tested, history = set(), choice.HISTORY_UNREAD
+            skip = sorted(rt.load_scenario(host).skip_roles)
+            found = select(repo, host, skip, options.tip, tested, history)
+    except (ValueError, rt.RoundTripError) as error:
+        sys.stderr.write(f"::error::{error}\n")
+        return EXIT_REFUSED
+    if options.record is not None:
+        choice.write(options.record, found)
+    if options.proof is not None and not found.has_pair:
+        summary.write_proof(options.proof, summary.STAND_NO_PAIR)
+    emit(found, env)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
