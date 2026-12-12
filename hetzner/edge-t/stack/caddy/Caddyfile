@@ -36,6 +36,7 @@
 			per_host
 		}
 	}
+	admin unix//run/caddy-admin/admin.sock|0600
 	on_demand_tls {
 		ask http://odask:9000/
 	}

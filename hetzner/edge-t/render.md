@@ -77,13 +77,16 @@ A request is admitted, and routed, in this order:
 these hold: the slug matches `^[a-z0-9-]{1,63}$` and the descriptor's `slug`; `kind` is `tenant`;
 the hostname is a plain name by render-core's own rules (`ours`: a label under the platform zone;
 `theirs`: a name outside every domain the estate owns, no upper case, no trailing dot, no
-numeric last label); `siteUrl` is exactly `https://` and that name; `appHostIp` is an RFC 1918
-address and `ports.a` a whole number from 1024 to 65535; and **no other tenant's descriptor
+numeric last label); `siteUrl` is exactly `https://` and that name; `appHostIp` is **the tenant
+address of an app host, one the host's addresses file (below) holds** and not merely a private one
+(this edge's own address answers with Caddy's metrics, under a customer's name), and `ports.a` a
+whole number from 1024 to 65535; and **no other tenant's descriptor
 already holds the name or the backend** (the estate renderer's two checks, one hostname and one
 backend per site, applied to data). It stores only what the edge reads (`kind`, `slug`, `siteUrl`,
 the hostname's own fields, `appHostIp`, `ports.a`, `version`): the file is world-readable, so an owner's
-address or a database setting in the descriptor it was given never lands. Exit codes: 0 done; 1 refused, permanent; 2 usage; 3 failed
-on the host (the zone file or a directory is missing, a write failed), which a retry heals.
+address or a database setting in the descriptor it was given never lands. Exit codes: 0 done, and
+**Caddy is serving the result**; 1 refused, permanent; 2 usage; 3 failed on the host (a host file or
+directory is missing, a write failed, Caddy is down or did not take the change), which a retry heals.
 
 Two descriptors that share a name or a backend despite that (a file placed by hand) are served
 to neither: the routes file leaves both out, and the certificate check, which has no such rule
@@ -91,10 +94,47 @@ today, still admits the name. Closing that is the check's own change.
 
 ### What the host supplies
 
-`/etc/branchleft/edge-zones.json`: `{"platformZone": "...", "ownedDomains": ["..."]}`, the two
-values the certificate check also takes. The directories above and the program's install, its
-account and its forced-command key line are the roles' (not in this change); the program
-refuses with exit 3 while the zone file is absent.
+- `/etc/branchleft/edge-zones.json`: `{"platformZone": "...", "ownedDomains": ["..."]}`, the two
+  values the certificate check also takes.
+- `/etc/branchleft/edge-targets.json`: `{"appHostIps": ["10.20.1.201", ...]}`, the tenant addresses of
+  the app hosts and nothing else. It is the one list of what a route may point at, so a new app host
+  is a line in the address plan (`TENANTS_HOST_IPS`) that the role renders here, and no code change.
+  It is root's: a regular file, not a link, owned by root, writable by no one else, each entry a
+  canonical RFC 1918 address. A file that is missing or unusable refuses every verb (exit 3) and
+  changes nothing, so a damaged file can never empty the routes.
+- `/var/lib/branchleft/edge-admin/`, root-owned, `0700`: where Caddy makes its admin socket.
+- `/opt/branchleft/edge/caddy/Caddyfile`: the file the container started from, which the program loads.
+
+The directories above and the program's install, its account and its forced-command key line are
+the roles'; the program refuses with exit 3 while either file is absent.
+
+### How a change is served
+
+Caddy reads the routes file only when its configuration is loaded, and nothing else loads it.
+So `publish`, `withdraw` and `routes` end the same way, under the one lock: write the descriptors
+and the routes file, ask Caddy (over its admin socket) which routes it is serving, and if they are
+not the file's, load the Caddyfile (which imports the file) and **read the running routes back**.
+Exit 0 means the read-back matched. Anything else is exit 3 and the files are put back as they were:
+
+| Case                                                                                          | What the program does                                                                                                                                              |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Caddy refuses the configuration (it validates as it loads, and keeps the old one if it fails) | exit 3; routes file and descriptors as before; Caddy still serves the old routes                                                                                   |
+| Caddy answers 200 and is not serving the routes                                               | exit 3; files put back; the next run reloads                                                                                                                       |
+| Caddy is down or the socket is not there                                                      | exit 3 before anything is written                                                                                                                                  |
+| Killed between the write and the load                                                         | The next run of any verb, for any tenant, finds Caddy not serving what the descriptors say and loads it. A run that finds Caddy already serving them loads nothing |
+| Withdraw of a name already gone                                                               | exit 0, no load, unless Caddy is behind, in which case it is repaired                                                                                              |
+| Two runs at once                                                                              | Served one after the other; the lock is held until Caddy has been read back                                                                                        |
+
+A load does not drop a response in flight: Caddy starts the new configuration before it stops the old,
+and the old servers finish what they are serving (a 6-second response that another name's customer
+was reading when a reload happened arrived whole, against stock Caddy; a hard stop in its place
+cuts it, and the live test holds that). Connections that are idle at that moment are closed by the old servers, as Caddy
+does for any reload; a client opens another. A run that changes nothing Caddy serves loads nothing.
+
+The admin interface is a unix socket (`admin unix//run/caddy-admin/admin.sock|0600`), in a directory
+mounted from the host's `edge-admin`, which only root can enter. It listens on no address, the Compose
+file publishes no port for it, and no other service mounts the directory, so no tenant, no other
+container and no one on the network can reach it. The program is the only client.
 
 ## What is held equal to the estate's, and how
 
