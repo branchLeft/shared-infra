@@ -11,16 +11,21 @@ and has not been proven already is chosen:
 - a pair older than the scenario can apply (the host playbook is missing at a commit, a role the
   scenario skips is in neither playbook, or the commit is older than the scenario file) is
   passed over (`too old`);
-- a pair an earlier night proved is passed over (`tested`), for at most CANDIDATE_LIMIT pairs
-  that would have run. If those are all proven, or none exists in SCAN_LIMIT pairs, the leg has
-  no pair, says so, and proves nothing.
+- a pair an earlier night proved clean (or that changed nothing when it ran) is passed over
+  (`tested`), for at most CANDIDATE_LIMIT pairs that would have run. If those are all proven, or
+  none exists in SCAN_LIMIT pairs, the leg has no pair, says so, and proves nothing;
+- a pair that left something behind is not proven. It is run again, ahead of the rest, on a night
+  when last night's leg did not leave something behind; on the night after one that did, every
+  such pair rests (`rest`) and the first pair not yet run is chosen. A red pair is therefore run
+  every second night until it is fixed, and the other nights cover other releases.
 
-An earlier night's pair is known from that night's own leg: a leg that returned clean, or whose
-pair changed nothing, prints a workflow notice naming its pair (`host_roundtrip_summary.py
---annotate`), which GitHub keeps on the job. This reads the notices of the last HISTORY_RUNS
-completed scheduled runs through the job's own read-only token (public run data; no new
-permission, secret or action). A leftover is not "proven": that pair is run again until fixed.
-When the notices cannot be read the newest pair is chosen and the record says so.
+An earlier night's pair is known from that night's own leg: a leg that returned clean, whose pair
+changed nothing, or that found a leftover prints a workflow notice naming its pair and standing
+(`host_roundtrip_summary.py --annotate`), which GitHub keeps on the job. This reads the notices of
+the last HISTORY_RUNS completed scheduled runs, green or red, through the job's own read-only
+token (public run data; no new permission, secret or action). A pair that later ran clean is
+proven, whatever it did before. When the notices cannot be read the newest pair is chosen and the
+record says so.
 
 A dispatch that names a pair is run as named. Usage: host_roundtrip_pick.py --host H
 [--older ID] [--newer ID] [--repo DIR] [--tip REV] [--record PATH] [--proof PATH]
@@ -62,7 +67,8 @@ SCENARIOS_PATH: Final = "ansible/tools/host_roundtrip_scenarios"
 TESTED_NOTICE: Final = re.compile(
     r"standing=(?P<standing>[a-z ]+) older=(?P<older>[0-9a-f]{40}) newer=(?P<newer>[0-9a-f]{40})\Z"
 )
-SKIPS_PROOF: Final = (summary.STAND_CLEAN, summary.STAND_NOTHING_CHANGED)
+NAMED_STANDINGS: Final = summary.TESTED_STANDINGS
+READ_CONCLUSIONS: Final = ("success", "failure")
 EXIT_REFUSED: Final = 2
 
 Fetch = Callable[[str], object]
@@ -143,14 +149,46 @@ def pair_status(repo: Path, host: str, skip: Collection[str], pair: Pair) -> str
     return choice.CHANGES if roles & applied else choice.EMPTY
 
 
+@dataclass(frozen=True)
+class Seen:
+    """What the earlier nights' legs of one host showed.
+
+    `proven` are the pairs that returned clean or changed nothing. `left` are the pairs that left
+    something behind and have not run clean since: not proven, so run again, but see `resting`.
+    `last` is the pair and standing of the newest completed run's leg, when it printed a notice.
+    """
+
+    proven: frozenset[Pair] = frozenset()
+    left: frozenset[Pair] = frozenset()
+    last: tuple[Pair, str] | None = None
+
+    @property
+    def resting(self) -> bool:
+        """Whether last night's leg left something behind: every such pair is given a night off,
+        so a pair that stays red cannot be the only one the host ever tests."""
+        return self.last is not None and self.last[1] == summary.STAND_LEFTOVER
+
+
 def walk(
     host: str,
     pairs: Sequence[Pair],
     status_of: Callable[[int, Pair], str],
-    tested: Collection[Pair],
+    seen: Seen,
     history: str,
 ) -> choice.Choice:
-    """Read the pairs newest first and return the first one worth running, or none."""
+    """Read the pairs newest first and return the first one worth running, or none.
+
+    A pair that left something behind is run again, ahead of the rest, on a night when last
+    night's leg did not leave something; on the night after one that did, it rests and the
+    first pair not yet run is chosen. So a red pair is run every second night until it is fixed
+    (a later night that returns clean proves it), and the other nights cover other releases.
+    """
+    if seen.left and not seen.resting:
+        for index, pair in enumerate(pairs):
+            if pair in seen.left and status_of(index, pair) == choice.CHANGES:
+                return choice.Choice(
+                    host, choice.OUTCOME_PAIR, pair.older, pair.newer, {}, index + 1, history, True
+                )
     passed: Counter[str] = Counter()
     examined = 0
     for index, pair in enumerate(pairs):
@@ -158,8 +196,11 @@ def walk(
         if status != choice.CHANGES:
             passed[status] += 1
             continue
+        if pair in seen.left and seen.resting:
+            passed[choice.REST] += 1
+            continue
         examined += 1
-        if pair not in tested:
+        if pair not in seen.proven:
             return choice.Choice(
                 host, choice.OUTCOME_PAIR, pair.older, pair.newer, dict(passed), index + 1, history
             )
@@ -176,7 +217,7 @@ def select(
     host: str,
     skip: Collection[str],
     tip: str,
-    tested: Collection[Pair],
+    seen: Seen,
     history: str,
     status: Callable[[Path, str, Collection[str], Pair], str] | None = None,
 ) -> choice.Choice:
@@ -194,53 +235,63 @@ def select(
             return choice.TOO_OLD
         return (status or pair_status)(repo, host, skip, pair)
 
-    return walk(host, pairs, status_of, tested, history)
+    return walk(host, pairs, status_of, seen, history)
 
 
-def parse_tested(text: str) -> Pair | None:
-    """The pair a leg's notice says it proved, or None for any other message."""
+def parse_tested(text: str) -> tuple[str, Pair] | None:
+    """The standing and pair a leg's notice names, or None for any other message."""
     found = TESTED_NOTICE.fullmatch(text)
-    if found is None or found["standing"] not in SKIPS_PROOF:
+    if found is None or found["standing"] not in NAMED_STANDINGS:
         return None
-    return Pair(found["older"], found["newer"])
+    return found["standing"], Pair(found["older"], found["newer"])
 
 
-def read_tested(
+def read_history(
     host: str, repository: str, fetch: Fetch, runs: int = HISTORY_RUNS
-) -> tuple[set[Pair], str]:
-    """The pairs the host's legs of earlier scheduled runs proved, and whether they were readable.
+) -> tuple[Seen, str]:
+    """What the host's legs of earlier scheduled runs showed, and whether they were readable.
 
-    A failure ends the reading; what was read before it still counts, and the history is then
-    `partly read` (or `not read` when nothing was).
+    A leg is read when it ended green or red (a leftover is red); a cancelled or skipped one
+    printed nothing to rely on. A failure ends the reading; what was read before it still counts,
+    and the history is then `partly read` (or `not read` when nothing was).
     """
-    found: set[Pair] = set()
+    proven: set[Pair] = set()
+    left: set[Pair] = set()
+    last: tuple[Pair, str] | None = None
     name = LEG_NAME.format(host=host)
     try:
         listed = fetch(
             f"/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
             f"?event=schedule&status=completed&per_page={runs}"
         )
-        for run in as_list(as_map(listed).get("workflow_runs"))[:runs]:
+        for position, run in enumerate(as_list(as_map(listed).get("workflow_runs"))[:runs]):
             run_id = as_map(run).get("id")
             jobs = as_map(fetch(f"/repos/{repository}/actions/runs/{run_id}/jobs?per_page=100"))
             for job in as_list(jobs.get("jobs")):
                 job = as_map(job)  # noqa: PLW2901 - narrowed in place
-                if job.get("name") != name or job.get("conclusion") != "success":
+                if job.get("name") != name or job.get("conclusion") not in READ_CONCLUSIONS:
                     continue
                 notes = fetch(
                     f"/repos/{repository}/check-runs/{job.get('id')}/annotations?per_page=50"
                 )
                 for note in as_list(notes):
                     note = as_map(note)  # noqa: PLW2901 - narrowed in place
-                    if note.get("title") != summary.TESTED_TITLE:
+                    named = (
+                        parse_tested(str(note.get("message", "")))
+                        if note.get("title") == summary.TESTED_TITLE
+                        else None
+                    )
+                    if named is None:
                         continue
-                    pair = parse_tested(str(note.get("message", "")))
-                    if pair is not None:
-                        found.add(pair)
+                    standing, pair = named
+                    (left if standing == summary.STAND_LEFTOVER else proven).add(pair)
+                    if position == 0:
+                        last = (pair, standing)
     except (OSError, ValueError, TypeError) as error:
         sys.stderr.write(f"the earlier nights' results could not be read: {type(error).__name__}\n")
-        return found, choice.HISTORY_PARTLY if found else choice.HISTORY_UNREAD
-    return found, choice.HISTORY_READ
+        seen = Seen(frozenset(proven), frozenset(left - proven), last)
+        return seen, choice.HISTORY_PARTLY if (proven or left) else choice.HISTORY_UNREAD
+    return Seen(frozenset(proven), frozenset(left - proven), last), choice.HISTORY_READ
 
 
 def as_map(value: object) -> Mapping[str, object]:
@@ -380,11 +431,11 @@ def main(
             repository = env.get("GITHUB_REPOSITORY", "")
             if REPO_NAME.fullmatch(repository):
                 reader = fetch or github_fetch(env.get("GITHUB_TOKEN", ""))
-                tested, history = read_tested(host, repository, reader)
+                seen, history = read_history(host, repository, reader)
             else:
-                tested, history = set(), choice.HISTORY_UNREAD
+                seen, history = Seen(), choice.HISTORY_UNREAD
             skip = sorted(rt.load_scenario(host).skip_roles)
-            found = select(repo, host, skip, options.tip, tested, history)
+            found = select(repo, host, skip, options.tip, seen, history)
     except (ValueError, rt.RoundTripError) as error:
         sys.stderr.write(f"::error::{error}\n")
         return EXIT_REFUSED

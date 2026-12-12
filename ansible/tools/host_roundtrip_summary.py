@@ -117,11 +117,12 @@ STANDINGS: Final = (
     STAND_NOT_UNDERSTOOD,
     STAND_NO_PAIR,
 )
-# A leg that returned clean, or whose pair changed nothing, names its pair in a notice that GitHub
-# keeps on the job; a later night's host_roundtrip_pick.py reads it so the same pair is not run
-# again. A leftover is not named: that pair is run again until it is fixed.
+# A leg that returned clean, whose pair changed nothing, or that found a leftover names its pair in
+# a notice that GitHub keeps on the job; a later night's host_roundtrip_pick.py reads it. A clean
+# or empty pair is not run again. A leftover pair is not proven: it is run again on every second
+# night until it is fixed (the next night it rests, so other releases are tested).
 TESTED_TITLE: Final = "Round trip pair tested"
-TESTED_STANDINGS: Final = (STAND_CLEAN, STAND_NOTHING_CHANGED)
+TESTED_STANDINGS: Final = (STAND_CLEAN, STAND_NOTHING_CHANGED, STAND_LEFTOVER)
 FULL_COMMIT: Final = re.compile(r"[0-9a-f]{40}\Z")
 # Only a clean return and a leftover the comparison named prove something.
 PROVING: Final = (STAND_CLEAN, STAND_LEFTOVER)

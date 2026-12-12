@@ -1263,13 +1263,17 @@ its own host, and runs the first that is worth running:
   proves nothing (a notice "Nothing proven tonight"; the leg is green).
 
 Successive nights therefore cover different releases: a pair that returned clean, or whose newer
-release changed nothing when it ran, is not run again; a leftover is, until it is fixed.
+release changed nothing when it ran, is not run again. A pair that left something behind is not
+proven either: it is run again, ahead of the rest, on a night when last night's leg did not leave
+something behind, and on the night after one that did it rests (`rest`) and the first pair not yet
+run is chosen. A red pair is therefore run every second night until it is fixed, and never the
+only pair the host tests; a later night that returns clean proves it.
 
 How an earlier night's pair is known: a leg that returned clean, or whose pair changed nothing,
-prints a notice (title `Round trip pair tested`, message `standing=... older=ID newer=ID`) which
-GitHub keeps on the job. The next night's leg lists the last 10 completed scheduled runs of this
-workflow, reads its own host's successful legs and their notices through the run's own read-only
-token. These are public run records, so no permission, secret or action is added; the one use of
+prints a notice (title `Round trip pair tested`, message `standing=... older=ID newer=ID`; a leg
+that found a leftover prints one with `standing=leftover`) which GitHub keeps on the job. The next
+night's leg lists the last 10 completed scheduled runs of this workflow, reads its own host's legs
+(green or red) and their notices through the run's own read-only token. These are public run records, so no permission, secret or action is added; the one use of
 `github.token` is that step's environment, and a pin test holds it there. Artifacts are not used:
 downloading one needs the `actions: read` permission. A date-derived rotation was not used either:
 it would repeat or miss releases as commits land. If the records cannot be read the leg runs the

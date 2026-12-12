@@ -88,8 +88,16 @@ def pair(ids: list[str], newer: int) -> pick.Pair:
     return pick.Pair(older=ids[newer - 1], newer=ids[newer])
 
 
-def select(repo: History, tested: set[pick.Pair] | None = None) -> choice.Choice:
-    return pick.select(repo.path, HOST, SKIP, "HEAD", tested or set(), choice.HISTORY_READ)
+def select(
+    repo: History,
+    tested: set[pick.Pair] | None = None,
+    left: set[pick.Pair] | None = None,
+    last: tuple[pick.Pair, str] | None = None,
+) -> choice.Choice:
+    """The night's pick, given the pairs proven earlier, those that left something behind, and
+    the pair and standing of last night's leg."""
+    seen = pick.Seen(frozenset(tested or ()), frozenset(left or ()), last)
+    return pick.select(repo.path, HOST, SKIP, "HEAD", seen, choice.HISTORY_READ)
 
 
 class SelectionTest(unittest.TestCase):
@@ -202,10 +210,10 @@ class SelectionTest(unittest.TestCase):
             host: str,
             pairs: list[pick.Pair],
             status_of: Callable[[int, pick.Pair], str],
-            tested: object,
+            seen: object,
             history: str,
         ) -> choice.Choice:
-            return original(host, pairs, status_of, set(), history)
+            return original(host, pairs, status_of, pick.Seen(), history)
 
         with (
             mock.patch.object(pick, "walk", forgetful),
@@ -223,6 +231,123 @@ class SelectionTest(unittest.TestCase):
         with (
             mock.patch.object(sr, "skipped_reach", return_value=[]),
             self.assertRaisesRegex(AssertionError, "fail-open: a pair that changes a skipped"),
+        ):
+            check()
+
+
+class RepeatTest(unittest.TestCase):
+    """What the night after a red leg does: a pair that left something behind is not proven, is
+    run again on every second night, and never stops the host testing other pairs."""
+
+    def test_a_pair_that_left_something_is_run_again_when_last_night_ran_another(self) -> None:
+        repo, ids = standard()
+        leftover = pair(ids, 4)
+        found = select(repo, left={leftover}, last=(pair(ids, 1), "clean"))
+        self.assertEqual((found.older, found.newer), (leftover.older, leftover.newer))
+        self.assertTrue(found.repeat)
+        self.assertIn("it left something behind", choice.describe(found))
+
+    def test_a_repeat_comes_before_a_newer_pair_not_yet_run(self) -> None:
+        repo, ids = standard()
+        older_pair = pair(ids, 1)
+        found = select(repo, left={older_pair}, last=(pair(ids, 4), "clean"))
+        self.assertEqual(found.newer, ids[1])
+        self.assertTrue(found.repeat)
+
+    def test_the_night_after_a_leftover_the_pair_rests_and_another_pair_runs(self) -> None:
+        repo, ids = standard()
+        leftover = pair(ids, 4)
+        found = select(repo, left={leftover}, last=(leftover, "leftover"))
+        self.assertFalse(found.repeat)
+        self.assertEqual(found.newer, ids[1])
+        self.assertEqual(found.passed_over[choice.REST], 1)
+
+    def test_a_leftover_pair_is_never_counted_as_proven(self) -> None:
+        repo, ids = standard()
+        leftover = pair(ids, 4)
+        found = select(repo, left={leftover}, last=None)
+        self.assertEqual(found.newer, ids[4])
+        self.assertNotIn(choice.TESTED, found.passed_over)
+
+    def test_a_pair_cannot_be_both_resting_and_the_only_one_a_host_ever_tests(self) -> None:
+        """Seven nights with the newest pair always leaving something: it runs on every second
+        night, and the other nights run each other pair once."""
+        repo, ids = standard()
+        leftover, other = pair(ids, 4), pair(ids, 1)
+        proven: set[pick.Pair] = set()
+        last: tuple[pick.Pair, str] | None = None
+        ran: list[pick.Pair | None] = []
+        for _ in range(7):
+            found = select(repo, proven, {leftover}, last)
+            if not found.has_pair:
+                ran.append(None)
+                last = None
+                continue
+            ran.append(pick.Pair(found.older, found.newer))
+            if ran[-1] == leftover:
+                last = (leftover, "leftover")
+            else:
+                proven.add(pick.Pair(found.older, found.newer))
+                last = (pick.Pair(found.older, found.newer), "clean")
+        self.assertEqual(ran[:3], [leftover, other, leftover])
+        self.assertEqual(ran, [leftover, other, leftover, None, leftover, None, leftover])
+        self.assertIn(other, ran)
+        self.assertGreaterEqual(ran.count(leftover), 3)
+        # No night ran the leftover pair twice running.
+        for first, second in zip(ran, ran[1:], strict=False):
+            self.assertFalse(first == second == leftover)
+
+    def test_sabotage_a_leftover_pair_that_never_rests_starves_the_host_and_is_red(self) -> None:
+        def check() -> None:
+            repo, ids = standard()
+            leftover = pair(ids, 4)
+            found = select(repo, left={leftover}, last=(leftover, "leftover"))
+            if found.newer == ids[4]:
+                self.fail("fail-open: a pair that left something ran two nights running")
+
+        check()
+        original = pick.walk
+
+        def never_rests(
+            host: str,
+            pairs: list[pick.Pair],
+            status_of: Callable[[int, pick.Pair], str],
+            seen: pick.Seen,
+            history: str,
+        ) -> choice.Choice:
+            return original(
+                host, pairs, status_of, pick.Seen(seen.proven, seen.left, None), history
+            )
+
+        with (
+            mock.patch.object(pick, "walk", never_rests),
+            self.assertRaisesRegex(AssertionError, "fail-open: a pair that left something ran"),
+        ):
+            check()
+
+    def test_sabotage_a_leftover_pair_treated_as_proven_vanishes_and_is_red(self) -> None:
+        def check() -> None:
+            repo, ids = standard()
+            leftover = pair(ids, 4)
+            found = select(repo, left={leftover}, last=(pair(ids, 1), "clean"))
+            if found.newer != ids[4]:
+                self.fail("fail-open: a pair that left something was never run again")
+
+        check()
+        original = pick.walk
+
+        def as_proven(
+            host: str,
+            pairs: list[pick.Pair],
+            status_of: Callable[[int, pick.Pair], str],
+            seen: pick.Seen,
+            history: str,
+        ) -> choice.Choice:
+            return original(host, pairs, status_of, pick.Seen(seen.proven | seen.left), history)
+
+        with (
+            mock.patch.object(pick, "walk", as_proven),
+            self.assertRaisesRegex(AssertionError, "fail-open: a pair that left something was"),
         ):
             check()
 
@@ -280,35 +405,56 @@ class HistoryTest(unittest.TestCase):
                 11: [notice("nothing changed", B, C)],
             },
         )
-        found, history = pick.read_tested(HOST, REPOSITORY, fetch)
-        self.assertEqual(found, {pick.Pair(A, B), pick.Pair(B, C)})
+        found, history = pick.read_history(HOST, REPOSITORY, fetch)
+        self.assertEqual(found.proven, {pick.Pair(A, B), pick.Pair(B, C)})
+        self.assertEqual(found.last, (pick.Pair(A, B), "clean"))
         self.assertEqual(history, choice.HISTORY_READ)
 
-    def test_a_leftover_or_a_red_leg_or_another_notice_is_not_a_proof(self) -> None:
+    def test_a_leftover_is_read_as_left_not_as_proven_and_other_notices_as_nothing(self) -> None:
         fetch = api(
-            {1: [leg(11), leg(12, conclusion="failure"), leg(13)]},
+            {1: [leg(11), leg(12, conclusion="failure"), leg(13), leg(14, conclusion="cancelled")]},
             {
                 11: [notice("leftover", A, B), {"title": "Other", "message": "standing=clean"}],
-                12: [notice("clean", B, C)],
+                12: [notice("leftover", B, C)],
                 13: [{"title": summary.TESTED_TITLE, "message": "standing=clean older=a newer=b"}],
+                14: [notice("clean", C, D)],
             },
         )
-        found, history = pick.read_tested(HOST, REPOSITORY, fetch)
-        self.assertEqual((found, history), (set(), choice.HISTORY_READ))
+        found, history = pick.read_history(HOST, REPOSITORY, fetch)
+        self.assertEqual(found.proven, frozenset())
+        self.assertEqual(found.left, {pick.Pair(A, B), pick.Pair(B, C)})
+        self.assertEqual(history, choice.HISTORY_READ)
+
+    def test_a_pair_that_later_ran_clean_is_proven_and_no_longer_left(self) -> None:
+        fetch = api(
+            {2: [leg(21)], 1: [leg(11, conclusion="failure")]},
+            {21: [notice("clean", A, B)], 11: [notice("leftover", A, B)]},
+        )
+        found, _ = pick.read_history(HOST, REPOSITORY, fetch)
+        self.assertEqual((found.proven, found.left), ({pick.Pair(A, B)}, frozenset()))
+
+    def test_last_night_is_the_newest_runs_leg_only(self) -> None:
+        fetch = api(
+            {2: [leg(21, conclusion="failure")], 1: [leg(11)]},
+            {21: [], 11: [notice("clean", A, B)]},
+        )
+        found, _ = pick.read_history(HOST, REPOSITORY, fetch)
+        self.assertIsNone(found.last)
+        self.assertEqual(found.proven, {pick.Pair(A, B)})
 
     def test_an_api_failure_is_said_and_keeps_what_was_read(self) -> None:
         jobs = {2: [leg(21)], 1: [leg(11)]}
         notes = {21: [notice("clean", A, B)], 11: [notice("clean", B, C)]}
         with redirect_stderr(io.StringIO()):
-            found, history = pick.read_tested(HOST, REPOSITORY, api(jobs, notes, "/runs/1/"))
-            self.assertEqual((found, history), ({pick.Pair(A, B)}, choice.HISTORY_PARTLY))
-            found, history = pick.read_tested(HOST, REPOSITORY, api(jobs, notes, "/workflows/"))
-        self.assertEqual((found, history), (set(), choice.HISTORY_UNREAD))
+            found, history = pick.read_history(HOST, REPOSITORY, api(jobs, notes, "/runs/1/"))
+            self.assertEqual((found.proven, history), ({pick.Pair(A, B)}, choice.HISTORY_PARTLY))
+            found, history = pick.read_history(HOST, REPOSITORY, api(jobs, notes, "/workflows/"))
+        self.assertEqual((found, history), (pick.Seen(), choice.HISTORY_UNREAD))
 
     def test_a_reply_of_the_wrong_shape_is_unreadable_not_a_crash(self) -> None:
         with redirect_stderr(io.StringIO()):
-            found, history = pick.read_tested(HOST, REPOSITORY, lambda _path: ["x"])
-        self.assertEqual((found, history), (set(), choice.HISTORY_UNREAD))
+            found, history = pick.read_history(HOST, REPOSITORY, lambda _path: ["x"])
+        self.assertEqual((found, history), (pick.Seen(), choice.HISTORY_UNREAD))
 
     def test_the_token_is_tried_then_an_anonymous_read(self) -> None:
         seen: list[str | None] = []
@@ -449,6 +595,13 @@ class RecordTest(unittest.TestCase):
             with self.subTest(edit):
                 self.assertIsNone(choice.parse({**found.record(), **edit}))
         self.assertIsNone(choice.parse(["x"]))
+
+    def test_a_repeat_is_kept_in_the_record_and_a_forged_flag_is_refused(self) -> None:
+        found = choice.Choice(
+            HOST, choice.OUTCOME_PAIR, A, B, {}, 1, choice.HISTORY_READ, repeat=True
+        )
+        self.assertEqual(choice.parse(json.loads(json.dumps(found.record()))), found)
+        self.assertIsNone(choice.parse({**found.record(), "repeat": "yes"}))
 
     def test_the_words_carry_no_value_and_name_what_was_passed_over(self) -> None:
         found = choice.Choice(

@@ -28,13 +28,16 @@ EMPTY: Final = "empty"
 REFUSED: Final = "refused"
 TOO_OLD: Final = "too old"
 TESTED: Final = "tested"
-STATUSES: Final = (CHANGES, EMPTY, REFUSED, TOO_OLD, TESTED)
+# Left something behind when it ran last night: given a night off so another pair is run.
+REST: Final = "rest"
+STATUSES: Final = (CHANGES, EMPTY, REFUSED, TOO_OLD, TESTED, REST)
 # Why a pair was passed over, in the words the summary uses.
 PASSED_OVER: Final = {
     EMPTY: "changed nothing the host applies",
     REFUSED: "refused by the reach reader before a container would start",
     TOO_OLD: "older than the scenario can apply",
     TESTED: "already proven on an earlier night",
+    REST: "left something behind last night, so given a night off",
 }
 
 # What the leg ran.
@@ -69,6 +72,9 @@ class Choice:
     passed_over: Mapping[str, int] = field(default_factory=dict)
     scanned: int = 0
     history: str = HISTORY_UNUSED
+    # Run again because it left something behind when it last ran (it alternates with a pair
+    # not yet run until it is fixed).
+    repeat: bool = False
 
     @property
     def has_pair(self) -> bool:
@@ -86,6 +92,7 @@ class Choice:
             "passed_over": {k: v for k, v in sorted(self.passed_over.items()) if v},
             "scanned": self.scanned,
             "history": self.history,
+            "repeat": self.repeat,
         }
 
 
@@ -100,6 +107,11 @@ def describe(choice: Choice) -> str:
     history = HISTORY_WORDS.get(choice.history, "")
     if choice.outcome == OUTCOME_EXPLICIT:
         text = "the pair was named by whoever started the run, so nothing was chosen"
+    elif choice.repeat:
+        text = (
+            "run again: it left something behind when it last ran, and last night ran another "
+            "pair; it alternates with a pair not yet run until it is fixed"
+        )
     elif choice.outcome == OUTCOME_PAIR:
         text = (
             "the newest pair whose newer commit changes a role this host applies, that the "
@@ -136,6 +148,7 @@ def parse(loaded: object) -> Choice | None:
     host, outcome, history = loaded.get("host"), loaded.get("outcome"), loaded.get("history")
     older, newer = loaded.get("older"), loaded.get("newer")
     passed, scanned = loaded.get("passed_over"), count(loaded.get("scanned"))
+    repeat = loaded.get("repeat", False)
     if (
         not isinstance(host, str)
         or HOST_NAME.fullmatch(host) is None
@@ -145,6 +158,7 @@ def parse(loaded: object) -> Choice | None:
         or not isinstance(passed, dict)
         or not isinstance(older, str)
         or not isinstance(newer, str)
+        or not isinstance(repeat, bool)
     ):
         return None
     counts: dict[str, int] = {}
@@ -156,7 +170,7 @@ def parse(loaded: object) -> Choice | None:
     ids_ok = all(COMMIT.fullmatch(v) for v in (older, newer))
     if (outcome == OUTCOME_NONE) == ids_ok or (outcome == OUTCOME_NONE and (older or newer)):
         return None
-    return Choice(host, outcome, older, newer, counts, scanned, history)
+    return Choice(host, outcome, older, newer, counts, scanned, history, repeat)
 
 
 def read(path: Path) -> Choice | None:
