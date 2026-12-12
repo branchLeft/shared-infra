@@ -1,0 +1,23 @@
+---
+# What the test expects of the instance before the role runs: python3 for the gate and a running
+# journal, because the gate writes every name to the journal and the test reads them back from it.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read whether the journal service is active
+      ansible.builtin.command: systemctl is-active systemd-journald
+      register: health_gate_prepare_journal
+      changed_when: false
+
+    - name: Read the interpreter version
+      ansible.builtin.command: python3 --version
+      register: health_gate_prepare_python
+      changed_when: false
+
+    - name: Assert the journal runs and the interpreter is there
+      ansible.builtin.assert:
+        that:
+          - health_gate_prepare_journal.stdout == 'active'
+          - health_gate_prepare_python.stdout is match('Python 3[.]')
+        quiet: true

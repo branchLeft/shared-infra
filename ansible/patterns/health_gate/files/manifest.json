@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "host": "lab",
+  "units": ["health_gate_ok.service"],
+  "timers": [{ "timer": "health_gate_job.timer", "service": "health_gate_job.service" }],
+  "compose": [],
+  "ports": [],
+  "tenants": false,
+  "removed": { "compose": [], "timers": [] },
+  "window_seconds": 20
+}

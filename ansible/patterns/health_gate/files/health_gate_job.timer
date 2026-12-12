@@ -1,0 +1,9 @@
+[Unit]
+Description=Health gate pattern: a timer that never comes due during a test
+
+[Timer]
+# A time that never comes during a test run, so the oneshot never runs unless a test starts it.
+OnCalendar=2099-12-31 23:59:59
+
+[Install]
+WantedBy=timers.target

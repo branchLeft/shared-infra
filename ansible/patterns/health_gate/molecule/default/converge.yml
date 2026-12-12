@@ -1,0 +1,27 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    # The gate is a program of the repository, not of this role, so the scenario puts it on the
+    # instance from the repository's own copy. The role under test delivers the units and the
+    # manifest the gate judges.
+    - name: Make the directory the gate program is put in
+      ansible.builtin.file:
+        path: /usr/local/lib/health_gate_pattern
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Put the gate program on the instance
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../../../../tools/health_gate.py'
+        dest: /usr/local/lib/health_gate_pattern/health_gate.py
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.health_gate

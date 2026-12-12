@@ -1,0 +1,249 @@
+---
+# The gate against a real systemd: a healthy unit and timer, a stopped unit, a unit that failed
+# before the release, a unit that fails differently, a unit that flaps. Each case asks the gate and
+# checks its exit status, its one line on standard output and its empty error stream; the names the
+# gate would not print are read back from the journal.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    hg_state: /var/lib/health_gate_pattern/state
+    hg_record: /var/lib/health_gate_pattern/state/health-record.json
+    hg_manifest: /etc/health_gate_pattern/manifest.json
+    hg_manifest_bad: /etc/health_gate_pattern/manifest_bad.json
+    hg_manifest_flap: /etc/health_gate_pattern/manifest_flap.json
+    hg_commit_a: "{{ 'a' * 40 }}"
+    hg_commit_b: "{{ 'b' * 40 }}"
+    hg_commit_c: "{{ 'c' * 40 }}"
+    hg_commit_d: "{{ 'd' * 40 }}"
+    hg_commit_e: "{{ 'e' * 40 }}"
+    hg_commit_f: "{{ 'f' * 40 }}"
+    hg_commit_1: "{{ '1' * 40 }}"
+  tasks:
+    # 1. A healthy host is green, and green is recorded as the last good.
+    - name: Ask the gate about a healthy host
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_commit: '{{ hg_commit_a }}'
+        ask_manifest: '{{ hg_manifest }}'
+        ask_rc: 0
+        ask_out: health=green count=0
+
+    - name: Read the record and its mode
+      ansible.builtin.slurp:
+        src: '{{ hg_record }}'
+      register: hg_record_a
+
+    - name: Read the record file's mode
+      ansible.builtin.stat:
+        path: '{{ hg_record }}'
+      register: hg_record_a_stat
+
+    - name: Assert the record names the commit and is root-only
+      ansible.builtin.assert:
+        that:
+          - (hg_record_a.content | b64decode | from_json).commit == hg_commit_a
+          - (hg_record_a.content | b64decode | from_json).red == []
+          - hg_record_a_stat.stat.mode == '0600'
+          - hg_record_a_stat.stat.pw_name == 'root'
+        quiet: true
+
+    # 2. A stopped unit is red, and asking again never turns it green.
+    - name: Stop the service the manifest names
+      ansible.builtin.systemd_service:
+        name: health_gate_ok.service
+        state: stopped
+
+    - name: Ask again about the commit already judged green, with the unit stopped
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_commit: '{{ hg_commit_a }}'
+        ask_manifest: '{{ hg_manifest }}'
+        ask_rc: 0
+        ask_out: health=green count=0
+
+    - name: Ask the gate about a new commit with the unit stopped
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_commit: '{{ hg_commit_b }}'
+        ask_manifest: '{{ hg_manifest }}'
+        ask_rc: 30
+        ask_out: health=red count=1
+
+    - name: Read the record after the red release
+      ansible.builtin.slurp:
+        src: '{{ hg_record }}'
+      register: hg_record_after_red
+
+    - name: Assert a red release did not become the last good
+      ansible.builtin.assert:
+        that:
+          - (hg_record_after_red.content | b64decode | from_json).commit == hg_commit_a
+        quiet: true
+
+    - name: Start the service again
+      ansible.builtin.systemd_service:
+        name: health_gate_ok.service
+        state: started
+
+    - name: Ask again about the red commit, with the host healthy again
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_commit: '{{ hg_commit_b }}'
+        ask_manifest: '{{ hg_manifest }}'
+        ask_rc: 30
+        ask_out: health=red count=1
+
+    - name: Ask the gate about the next commit, with the host healthy
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_commit: '{{ hg_commit_c }}'
+        ask_manifest: '{{ hg_manifest }}'
+        ask_rc: 0
+        ask_out: health=green count=0
+
+    # 3. The gate does not run in check mode.
+    - name: Ask the gate to run in check mode
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_mode: check
+        ask_commit: '{{ hg_commit_d }}'
+        ask_manifest: '{{ hg_manifest }}'
+        ask_rc: 20
+        ask_out: ''
+
+    # 4. A unit that failed before the release: red with no record, known-red with the same name
+    # and signature in the record, red again when the signature is not the recorded one.
+    - name: Put the failing service and its manifest on the instance
+      ansible.builtin.copy:
+        src: '{{ item.src }}'
+        dest: '{{ item.dest }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - { src: health_gate_bad.service, dest: /etc/systemd/system/health_gate_bad.service }
+        - { src: health_gate_flap.service, dest: /etc/systemd/system/health_gate_flap.service }
+        - { src: manifest_bad.json, dest: '{{ hg_manifest_bad }}' }
+        - { src: manifest_flap.json, dest: '{{ hg_manifest_flap }}' }
+      loop_control:
+        label: '{{ item.dest }}'
+
+    - name: Load the new unit files
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Start the failing service, which fails at once
+      ansible.builtin.command: systemctl start health_gate_bad.service
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the record, so the host has none
+      ansible.builtin.file:
+        path: '{{ hg_record }}'
+        state: absent
+
+    - name: Ask the gate with the failed unit and no record
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_commit: '{{ hg_commit_d }}'
+        ask_manifest: '{{ hg_manifest_bad }}'
+        ask_rc: 30
+        ask_out: health=red count=1
+
+    - name: Read what the gate wrote to the journal
+      ansible.builtin.command: journalctl -t health-gate --no-pager -o cat
+      register: hg_journal
+      changed_when: false
+
+    - name: Take the failure signature the gate saw
+      ansible.builtin.set_fact:
+        hg_signature: >-
+          {{ hg_journal.stdout
+             | regex_search('name=unit:health_gate_bad[.]service signature=([A-Za-z0-9_.=?-]+)', '\\1')
+             | default([], true) | first | default('') }}
+
+    - name: Assert the journal holds the name and a signature, which standard output did not
+      ansible.builtin.assert:
+        that:
+          - hg_signature != ''
+          - hg_signature is match('^failed[.]')
+        quiet: true
+
+    - name: Plant a record that holds this failure as the host's known red
+      ansible.builtin.copy:
+        content: >-
+          {{ {'schema': 1, 'commit': hg_commit_c,
+              'red': [{'name': 'unit:health_gate_bad.service', 'signature': hg_signature}],
+              'present': ['timer:health_gate_job.timer']} | to_json }}
+        dest: '{{ hg_record }}'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Ask the gate with the same failure the record holds
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_commit: '{{ hg_commit_e }}'
+        ask_manifest: '{{ hg_manifest_bad }}'
+        ask_rc: 10
+        ask_out: health=known-red count=1
+
+    - name: Plant a record that holds the same name with another signature
+      ansible.builtin.copy:
+        content: >-
+          {{ {'schema': 1, 'commit': hg_commit_c,
+              'red': [{'name': 'unit:health_gate_bad.service', 'signature': 'failed.failed.signal'}],
+              'present': ['timer:health_gate_job.timer']} | to_json }}
+        dest: '{{ hg_record }}'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Ask the gate when the failure is not the one the record holds
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_commit: '{{ hg_commit_f }}'
+        ask_manifest: '{{ hg_manifest_bad }}'
+        ask_rc: 30
+        ask_out: health=red count=1
+
+    # 5. A unit that keeps restarting is red, though it is "active" in some of the reads.
+    - name: Clear the failed service and start the flapping one
+      ansible.builtin.command: '{{ item }}'
+      loop:
+        - systemctl stop health_gate_bad.service
+        - systemctl reset-failed health_gate_bad.service
+        - systemctl start health_gate_flap.service
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the record before the flapping case
+      ansible.builtin.file:
+        path: '{{ hg_record }}'
+        state: absent
+
+    - name: Ask the gate about the flapping unit
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/ask_gate.yml'
+      vars:
+        ask_commit: '{{ hg_commit_1 }}'
+        ask_manifest: '{{ hg_manifest_flap }}'
+        ask_rc: 30
+        ask_out: health=red with a count of 1 or 2
+        ask_out_regex: '^health=red count=[12]$'
+
+    - name: Stop the flapping service
+      ansible.builtin.command: systemctl stop health_gate_flap.service
+      changed_when: false
+
+    # 6. Everything the gate keeps is root-only.
+    - name: Look for any file or directory under the gate's state that others can open
+      ansible.builtin.command: find /var/lib/health_gate_pattern -perm /077
+      register: hg_open_files
+      changed_when: false
+
+    - name: Assert nothing is open to group or others
+      ansible.builtin.assert:
+        that:
+          - hg_open_files.stdout == ''
+        quiet: true
