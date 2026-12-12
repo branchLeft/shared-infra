@@ -33,6 +33,10 @@ HOST_SELECTORS = re.compile(
 ROLE_PARTS = ("tasks", "templates", "vars", "defaults", "meta", "library", "handlers", "files")
 # Tenants private addresses are read from this block of the address plan.
 TENANTS_BLOCK = re.compile(r"export const TENANTS_HOST_IPS = \{(?P<body>.*?)\} as const;", re.S)
+# The tenants addresses held for a host that has a playbook and is not yet in TENANTS_HOST_IPS.
+RESERVED_BLOCK = re.compile(
+    r"export const TENANTS_RESERVED_HOST_IPS = \{(?P<body>.*?)\} as const;", re.S
+)
 TENANTS_ENTRY = re.compile(r"(?P<name>\w+):\s*'(?P<ip>\d{1,3}(?:\.\d{1,3}){3})'")
 TENANTS_NEEDED = ("edgeT", "dbT1")
 DESTINATIONS = "ci_jump_destinations"
@@ -60,6 +64,15 @@ def tenants_host_ips(root: Path) -> dict[str, str]:
     """TENANTS_HOST_IPS of the address plan under root, by name. Empty when it cannot be read."""
     path = root / ADDRESS_PLAN
     block = TENANTS_BLOCK.search(path.read_text(encoding="utf-8")) if path.is_file() else None
+    if block is None:
+        return {}
+    return {entry["name"]: entry["ip"] for entry in TENANTS_ENTRY.finditer(block["body"])}
+
+
+def reserved_host_ips(root: Path) -> dict[str, str]:
+    """TENANTS_RESERVED_HOST_IPS of the address plan under root, by name. Empty when unreadable."""
+    path = root / ADDRESS_PLAN
+    block = RESERVED_BLOCK.search(path.read_text(encoding="utf-8")) if path.is_file() else None
     if block is None:
         return {}
     return {entry["name"]: entry["ip"] for entry in TENANTS_ENTRY.finditer(block["body"])}
@@ -185,7 +198,7 @@ def _data_findings(root: Path) -> list[str]:
     for name in TENANTS_NEEDED:
         if name not in tenants:
             found.append(f"{ADDRESS_PLAN}: TENANTS_HOST_IPS has no {name}, so it cannot be read")
-    private = set(tenants.values())
+    private = {*tenants.values(), *reserved_host_ips(root).values()}
 
     edge1 = _owner_values(root, "edge1")
     listed = set(_text_list(edge1.get(DESTINATIONS)))
@@ -252,11 +265,14 @@ def _controller_key_findings(root: Path) -> list[str]:
 
 
 def _second_hop_findings(root: Path) -> list[str]:
-    """Each destination of edget but its own address is a TENANTS_HOST_IPS address, and its host
-    has an enrolled playbook. The logical name is the TENANTS_HOST_IPS name in lower case."""
+    """Each destination of edget but its own address is a TENANTS_HOST_IPS address, or one in
+    TENANTS_RESERVED_HOST_IPS (a host held back from the scrape and monitoring lists), and its
+    host has an enrolled playbook. The logical name is the address plan's name in lower case."""
     edget = _owner_values(root, "edget")
     own = str(edget.get(OWN_ADDRESS) or "")
-    names = {ip: name for name, ip in tenants_host_ips(root).items()}
+    names = {
+        ip: name for name, ip in {**reserved_host_ips(root), **tenants_host_ips(root)}.items()
+    }
     found: list[str] = []
     for address in [*_text_list(edget.get(DESTINATIONS)), *_key_destinations(edget)]:
         if address == own:
@@ -265,7 +281,7 @@ def _second_hop_findings(root: Path) -> list[str]:
         if name is None:
             found.append(
                 f"owner_vars/edget.yml: {DESTINATIONS} holds {address}, not a TENANTS_HOST_IPS "
-                "address"
+                "or TENANTS_RESERVED_HOST_IPS address"
             )
         elif not (root / PLAYBOOKS / f"{name.lower()}.yml").is_file():
             found.append(
@@ -460,6 +476,14 @@ class Sabotage(unittest.TestCase):
         )
         self._expect("a tenants private address")
 
+    def test_a_reserved_tenants_address_in_edge1s_list_is_red(self) -> None:
+        # micros1 takes two hops like the other tenants hosts: edge1's lock must never name it.
+        micros1 = reserved_host_ips(self.root)["micros1"]
+        self._edit(
+            f"{OWNER_VARS}/edge1.yml", f"{DESTINATIONS}:\n", f"{DESTINATIONS}:\n  - '{micros1}'\n"
+        )
+        self._expect("a tenants private address")
+
     def test_edge_ts_own_private_address_in_edge1s_list_is_red(self) -> None:
         tenants = tenants_host_ips(self.root)
         self._edit(
@@ -484,7 +508,7 @@ class Sabotage(unittest.TestCase):
             "ci_jump_keys:\n",
             "ci_jump_keys:\n  - key: ssh-ed25519 AAAA\n    destinations: ['192.0.2.7']\n",
         )
-        self._expect("not a TENANTS_HOST_IPS address")
+        self._expect("not a TENANTS_HOST_IPS or TENANTS_RESERVED_HOST_IPS")
 
     def test_a_tenants_host_in_a_key_s_own_list_on_edget_is_green(self) -> None:
         tenants = tenants_host_ips(self.root)
@@ -633,12 +657,27 @@ class Sabotage(unittest.TestCase):
     def test_a_destination_outside_the_address_plan_is_red(self) -> None:
         dbt1 = tenants_host_ips(self.root)["dbT1"]
         self._edit(f"{OWNER_VARS}/edget.yml", f"  - '{dbt1}'\n", f"  - '{dbt1}'\n  - '192.0.2.9'\n")
-        self._expect("192.0.2.9, not a TENANTS_HOST_IPS address")
+        self._expect("192.0.2.9, not a TENANTS_HOST_IPS or TENANTS_RESERVED_HOST_IPS address")
 
     def test_a_destination_whose_host_has_no_playbook_is_red(self) -> None:
         # db-t1 is dbt1 in the playbooks: take its playbook away and its address has no host.
         (self.root / PLAYBOOKS / "dbt1.yml").unlink()
         self._expect("playbooks/dbt1.yml is missing")
+
+    def test_a_reserved_host_is_a_destination_only_with_its_playbook(self) -> None:
+        # micros1 is in TENANTS_RESERVED_HOST_IPS, not TENANTS_HOST_IPS. Green with its playbook
+        # (the real tree holds it), red when the playbook goes, and red when its address is
+        # not in either block.
+        micros1 = reserved_host_ips(self.root)["micros1"]
+        self.assertNotIn("micros1", tenants_host_ips(self.root))
+        self.assertIn(micros1, _text_list(_owner_values(self.root, "edget").get(DESTINATIONS)))
+        self.assertEqual([], _second_hop_findings(self.root))
+        (self.root / PLAYBOOKS / "micros1.yml").unlink()
+        self._expect("playbooks/micros1.yml is missing")
+
+    def test_a_reserved_address_left_out_of_both_blocks_is_red(self) -> None:
+        self._edit(ADDRESS_PLAN, "  micros1: '10.20.1.202',\n", "")
+        self._expect("10.20.1.202, not a TENANTS_HOST_IPS or TENANTS_RESERVED_HOST_IPS address")
 
     def test_a_pushed_host_in_jump_hosts_is_red(self) -> None:
         # Sabotage: demo1 becomes a hop. The same tree is green with JUMP_HOSTS as it is.
