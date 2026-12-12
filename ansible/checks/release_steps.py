@@ -56,6 +56,24 @@ WINDOWS = (DAY, NIGHT)
 SWEEP_WORKFLOW = "ansible.yml"
 SWEEP_EVENTS = frozenset({SCHEDULE_EVENT, DISPATCH_EVENT})
 
+# The name each job of release.yml gives itself (check_delivery.py holds the workflow's `name:` of
+# each equal to these). decide reads the jobs of an older run of this workflow by these names: a
+# call of the gated apply lists its inner jobs as "<name> / <inner job>".
+RELEASE_WORKFLOW = "release.yml"
+JOB_NAMES = {
+    "decide": "Decide what this release does",
+    "deliver": "Plan every host, apply the routine hosts",
+    "approve": "Wait for the owner, then re-check the held hosts",
+    "deliver-held": "Plan again, apply the held hosts the owner approved",
+    "cut": "Tag the routine hosts that settled",
+    "cut-held": "Tag the held hosts the owner approved",
+}
+# The jobs that put a commit on a host or a tag on it. While an older run has one of these not
+# finished, a newer release delivers nothing: the older one may apply after the newer one planned.
+BLOCKING_JOBS = ("deliver", "deliver-held", "cut", "cut-held")
+FINISHED = "completed"
+WAITING = "waiting"
+
 NONE = "none"
 MAIN_REF = "refs/heads/main"
 EVENTS = (SCHEDULE_EVENT, DISPATCH_EVENT)
@@ -420,11 +438,11 @@ def decide(
         message = "the gate refused, so nothing is delivered"
         raise StepRefused(message)
     answer = parse_split(done.stdout)
-    waiting = (
-        night_problem(run, env, event, repository, target)
-        if DELIVERY_ENABLED and window == NIGHT
-        else None
-    )
+    waiting = None
+    if DELIVERY_ENABLED:
+        waiting = (
+            night_problem(run, env, event, repository, target) if window == NIGHT else None
+        ) or overlap_problem(run, env, repository)
     switch = "on" if DELIVERY_ENABLED and waiting is None else "off"
     summary = [
         f"## Release of {target[:12]}",
@@ -446,10 +464,8 @@ def decide(
         summary.append("Delivery is switched off: this run read and printed, and reached no host.")
     elif waiting is not None:
         summary.append(
-            f"There is no night release of this commit: {waiting}. A night release is made by "
-            "hand only, and only when the nightly sweep of this same commit has finished green; "
-            "this run read and printed, and reached no host. A day release does not wait for the "
-            "sweep."
+            f"Nothing is delivered by this run: {waiting}. This run read and printed, and reached "
+            "no host."
         )
     write_summary(env.get("GITHUB_STEP_SUMMARY"), summary)
     write_outputs(
@@ -535,12 +551,106 @@ def night_problem(
     only when the nightly sweep of this commit finished green.
     """
     if event == SCHEDULE:
-        return (
+        reason: str | None = (
             f"this scheduled start arrived outside the day window ({DAY_FROM_HOUR:02d}:00 to "
             f"{DAY_UNTIL_HOUR:02d}:00 UTC), and until the hosts return by themselves nothing is "
             "delivered at night; the next day start carries it"
         )
-    return sweep_problem(run, env, repository, target)
+    else:
+        reason = sweep_problem(run, env, repository, target)
+    if reason is None:
+        return None
+    return (
+        f"there is no night release of this commit: {reason}. A night release is made by hand "
+        "only, and only when the nightly sweep of this same commit has finished green (a day "
+        "release does not wait for the sweep)"
+    )
+
+
+def job_family(name: str) -> str | None:
+    """Return the key of the release job a listed job name belongs to, or None."""
+    for key, base in JOB_NAMES.items():
+        if name == base or name.startswith(f"{base} / "):
+            return key
+    return None
+
+
+def overlap_problem(run: Runner, env: Mapping[str, str], repository: str) -> str | None:
+    """Return why an older run of this workflow stops this one, or None when none does.
+
+    Two releases that overlap can leave a wrong tag: W has planned a host but not applied it; X
+    reverts W, plans the host clean and tags X; then W applies. So while an older run has a job that
+    puts a commit or a tag on a host (``BLOCKING_JOBS``) not finished, or is between jobs, this run
+    delivers nothing. An older run that only waits for the owner's click at ``approve`` does not
+    stop this one: its ``recheck`` refuses if a newer release tagged one of its held hosts.
+    Anything that cannot be read stops this run too.
+    """
+    unreadable = "the other runs of this workflow could not be read, so nothing is delivered"
+    current = env.get("GITHUB_RUN_ID", "")
+    if not current.isdecimal():
+        return unreadable
+    try:
+        answer = read_json(
+            run,
+            env,
+            f"repos/{repository}/actions/workflows/{RELEASE_WORKFLOW}/runs?branch=main&per_page=100",
+        )
+        listed = answer.get("workflow_runs") if isinstance(answer, dict) else None
+        if not isinstance(listed, list):
+            return unreadable
+        for item in listed:
+            if not isinstance(item, dict):
+                return unreadable
+            number, status = item.get("id"), item.get("status")
+            if not isinstance(number, int) or not isinstance(status, str):
+                return unreadable
+            if status == FINISHED or number >= int(current):
+                continue
+            problem = older_run_problem(run, env, repository, number)
+            if problem is not None:
+                return problem
+    except StepRefused:
+        return unreadable
+    return None
+
+
+def older_run_problem(
+    run: Runner, env: Mapping[str, str], repository: str, number: int
+) -> str | None:
+    """Return why the older, unfinished run ``number`` stops this one, or None when it does not.
+
+    Raises:
+        StepRefused: its jobs cannot be read.
+    """
+    answer = read_json(run, env, f"repos/{repository}/actions/runs/{number}/jobs?per_page=100")
+    rows = answer.get("jobs") if isinstance(answer, dict) else None
+    total = answer.get("total_count") if isinstance(answer, dict) else None
+    if not isinstance(rows, list) or not isinstance(total, int) or total > len(rows):
+        message = f"the jobs of run {number} are not read whole"
+        raise StepRefused(message)
+    waiting_for_the_owner = False
+    for row in rows:
+        if not isinstance(row, dict):
+            message = f"a job of run {number} is not read"
+            raise StepRefused(message)
+        name, status = row.get("name"), row.get("status")
+        if not isinstance(name, str) or not isinstance(status, str):
+            message = f"a job of run {number} is not read"
+            raise StepRefused(message)
+        family = job_family(name)
+        if family in BLOCKING_JOBS and status != FINISHED:
+            return (
+                f"an older release run {number} is still delivering: its {JOB_NAMES[family]!r} "
+                f"job is {one_line(status)}; the next start carries what is left"
+            )
+        if family == "approve" and status == WAITING:
+            waiting_for_the_owner = True
+    if waiting_for_the_owner:
+        return None
+    return (
+        f"an older release run {number} has not finished and is not waiting for the owner, so "
+        "it may be about to deliver; the next start carries what is left"
+    )
 
 
 def sweep_problem(run: Runner, env: Mapping[str, str], repository: str, target: str) -> str | None:
@@ -641,8 +751,9 @@ def cut(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROO
 def cut_held(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROOT) -> int:
     """Cut the tag of each held host that settled, after the owner approved it in this run.
 
-    The workflow runs this only when the approval job passed in the same run. A held host settles
-    here by the second call applying it, or by a plan that was clean.
+    The workflow runs this only when the approval job passed in the same run. The list is the
+    second call's alone (``SETTLED_HELD``): it plans every held host again, so a host that is clean
+    in the first call but whose apply then failed is not in it, and is not tagged.
 
     Raises:
         StepRefused: no host is held, a value cannot be read, or the rulesets cannot be listed.
@@ -651,10 +762,7 @@ def cut_held(env: Mapping[str, str], run: Runner = run_command, root: Path = REP
     if not held:
         message = "no host is held, so there is no held host to tag"
         raise StepRefused(message)
-    settled = {
-        *settled_names(env.get("SETTLED_ROUTINE", "")),
-        *settled_names(env.get("SETTLED_HELD", "")),
-    }
+    settled = set(settled_names(env.get("SETTLED_HELD", "")))
     return cut_hosts(tuple(sorted(settled & held)), env, run, root)
 
 

@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from unittest import mock
 
+import release_cut
 import release_gate
 import release_steps
 
@@ -84,6 +85,16 @@ def git(repository: Path, env: Mapping[str, str], argv: Sequence[str]) -> str:
     ).stdout
 
 
+def release_run(number: int, status: str) -> dict[str, object]:
+    """One run of the release workflow, as GitHub lists it."""
+    return {"id": number, "status": status, "html_url": f"https://example.invalid/runs/{number}"}
+
+
+def job_row(name: str, status: str) -> dict[str, object]:
+    """One job of a run, as GitHub lists it."""
+    return {"name": name, "status": status}
+
+
 class Quiet(unittest.TestCase):
     """A test case whose steps print their summary to nowhere."""
 
@@ -118,6 +129,11 @@ class FakeRunner:
         # The answer of the runs of the daily sweep, and whether the call that reads it works.
         self.sweep: object = {"workflow_runs": []}
         self.sweep_status = 0
+        # The other runs of the release workflow, and the jobs of each by run id.
+        self.release_runs: object = {"workflow_runs": []}
+        self.release_runs_status = 0
+        self.jobs: Mapping[str, object] = {}
+        self.jobs_status = 0
 
     def __call__(
         self, argv: Sequence[str], env: Mapping[str, str]
@@ -145,6 +161,13 @@ class FakeRunner:
         import json
 
         path = next(item for item in command if item.startswith("repos/"))
+        if "/actions/workflows/release.yml/runs" in path:
+            return done(json.dumps(self.release_runs), self.release_runs_status)
+        if "/actions/runs/" in path and "/jobs" in path:
+            run_id = path.split("/actions/runs/")[1].split("/")[0]
+            if run_id not in self.jobs:
+                return done("", 1)
+            return done(json.dumps(self.jobs[run_id]), self.jobs_status)
         if "/actions/workflows/" in path:
             return done(json.dumps(self.sweep), self.sweep_status)
         if path.endswith("/deployment-branch-policies"):
@@ -170,6 +193,7 @@ def schedule_env(**overrides: str) -> dict[str, str]:
         "TARGET": SHA,
         "REPOSITORY": REPOSITORY,
         "RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "1000",
     }
     env.update(overrides)
     return env
@@ -235,7 +259,7 @@ class DecideTests(Quiet):
     def test_the_environment_is_read_only_once_switched_on(self) -> None:
         with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
             fake, _ = self.decide()
-        paths = [c[-1] for c, _ in fake.calls if c[0] == "gh"]
+        paths = [c[-1] for c, _ in fake.calls if c[0] == "gh" and "/environments/" in c[-1]]
         self.assertEqual(
             [
                 f"repos/{REPOSITORY}/environments/release-approval",
@@ -415,7 +439,9 @@ class DecideTests(Quiet):
         fake.sweep = {"workflow_runs": [sweep_run()]}
         _, outputs = self.night(fake)
         self.assertEqual("on", outputs["switch"])
-        asked = [c[-1] for c, _ in fake.calls if c[0] == "gh" and "/actions/workflows/" in c[-1]]
+        asked = [
+            c[-1] for c, _ in fake.calls if c[0] == "gh" and "/workflows/ansible.yml/" in c[-1]
+        ]
         self.assertEqual(1, len(asked), asked)
         self.assertIn(f"repos/{REPOSITORY}/actions/workflows/ansible.yml/runs", asked[0])
         self.assertIn(f"head_sha={SHA}", asked[0])
@@ -502,7 +528,7 @@ class DecideTests(Quiet):
             _, outputs = self.decide(fake)
         self.assertEqual("on", outputs["switch"])
         self.assertEqual("day", outputs["window"])
-        self.assertEqual([], [c for c, _ in fake.calls if "/actions/workflows/" in c[-1]])
+        self.assertEqual([], [c for c, _ in fake.calls if "/workflows/ansible.yml/" in c[-1]])
 
     def test_the_sweep_is_not_read_while_delivery_is_off(self) -> None:
         fake = FakeRunner()
@@ -527,7 +553,7 @@ class DecideTests(Quiet):
                 self.assertIn("outside the day window", text)
                 self.assertIn("08:00 to 20:00 UTC", text)
                 self.assertEqual(
-                    [], [c for c, _ in fake.calls if "/actions/workflows/" in c[-1]], "no sweep"
+                    [], [c for c, _ in fake.calls if "/workflows/ansible.yml/" in c[-1]], "no sweep"
                 )
                 self.outputs.unlink()
                 self.summary.unlink()
@@ -539,6 +565,164 @@ class DecideTests(Quiet):
                 _, outputs = self.decide(now=now, EVENT_SCHEDULE=release_steps.DAY_CRONS[1])
             self.assertEqual("on", outputs["switch"], (hour, minute))
             self.outputs.unlink()
+
+    # ---- two releases that overlap -----------------------------------------------------------
+
+    def overlapped(
+        self, runs: list[dict[str, object]], jobs: Mapping[str, object]
+    ) -> tuple[FakeRunner, dict[str, str]]:
+        """Decide a day run (id 1000) with delivery on, beside the other runs and their jobs."""
+        fake = FakeRunner()
+        fake.release_runs = {"workflow_runs": runs}
+        fake.jobs = jobs
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            return fake, self.decide(fake)[1]
+
+    def test_with_no_other_run_the_release_goes_ahead(self) -> None:
+        fake, outputs = self.overlapped([release_run(1000, "in_progress")], {})
+        self.assertEqual("on", outputs["switch"])
+        paths = [c[-1] for c, _ in fake.calls if "/workflows/release.yml/runs" in c[-1]]
+        self.assertEqual(1, len(paths), paths)
+        self.assertIn("branch=main", paths[0])
+
+    def test_sabotage_an_older_run_still_working_on_a_host_blocks_this_one(self) -> None:
+        for family in release_steps.BLOCKING_JOBS:
+            for status in ("queued", "in_progress", "waiting", "pending"):
+                name = release_steps.JOB_NAMES[family]
+                jobs = {"900": {"total_count": 1, "jobs": [job_row(name + " / apply", status)]}}
+                _, outputs = self.overlapped([release_run(900, "in_progress")], jobs)
+                self.assertEqual("off", outputs["switch"], (family, status))
+                text = self.summary.read_text(encoding="utf-8")
+                self.assertIn("older release run 900", text)
+                self.assertIn(name, text)
+                self.outputs.unlink()
+                self.summary.unlink()
+
+    def test_an_older_run_that_only_waits_for_the_owners_click_does_not_block(self) -> None:
+        jobs = {
+            "900": {
+                "total_count": 3,
+                "jobs": [
+                    job_row(release_steps.JOB_NAMES["decide"], "completed"),
+                    job_row(release_steps.JOB_NAMES["deliver"] + " / apply", "completed"),
+                    job_row(release_steps.JOB_NAMES["approve"], "waiting"),
+                ],
+            }
+        }
+        _, outputs = self.overlapped([release_run(900, "waiting")], jobs)
+        self.assertEqual("on", outputs["switch"])
+
+    def test_sabotage_an_older_run_that_waits_but_is_also_cutting_blocks_this_one(self) -> None:
+        jobs = {
+            "900": {
+                "total_count": 3,
+                "jobs": [
+                    job_row(release_steps.JOB_NAMES["approve"], "waiting"),
+                    job_row(release_steps.JOB_NAMES["cut"], "in_progress"),
+                ],
+            }
+        }
+        _, outputs = self.overlapped([release_run(900, "waiting")], jobs)
+        self.assertEqual("off", outputs["switch"])
+
+    def test_sabotage_an_older_run_between_jobs_blocks_this_one(self) -> None:
+        # Nothing of the four is running yet (decide is, or the owner has just clicked and the next
+        # job is not made yet) and the run is not waiting for the owner: it is about to deliver.
+        for rows in (
+            [job_row(release_steps.JOB_NAMES["decide"], "in_progress")],
+            [
+                job_row(release_steps.JOB_NAMES["approve"], "completed"),
+                job_row(release_steps.JOB_NAMES["deliver"] + " / apply", "completed"),
+            ],
+            [],
+        ):
+            jobs = {"900": {"total_count": len(rows), "jobs": rows}}
+            _, outputs = self.overlapped([release_run(900, "in_progress")], jobs)
+            self.assertEqual("off", outputs["switch"], rows)
+            self.assertIn("older release run 900", self.summary.read_text(encoding="utf-8"))
+            self.outputs.unlink()
+            self.summary.unlink()
+
+    def test_a_finished_run_a_newer_run_and_this_run_do_not_block(self) -> None:
+        busy = {"total_count": 1, "jobs": [job_row(release_steps.JOB_NAMES["deliver"], "queued")]}
+        runs = [
+            release_run(900, "completed"),
+            release_run(1000, "in_progress"),
+            release_run(1100, "in_progress"),
+        ]
+        fake, outputs = self.overlapped(runs, {"900": busy, "1000": busy, "1100": busy})
+        self.assertEqual("on", outputs["switch"])
+        asked = [c[-1] for c, _ in fake.calls if "/actions/runs/" in c[-1]]
+        self.assertEqual([], asked, "only an older run that is not finished has its jobs read")
+
+    def test_sabotage_what_cannot_be_read_delivers_nothing(self) -> None:
+        busy_rows = {"total_count": 1, "jobs": [job_row("Something else", "completed")]}
+        cases: dict[str, tuple[object, int, dict[str, object], int]] = {
+            "the runs call fails": ({"workflow_runs": []}, 1, {}, 0),
+            "an answer of another shape": ([], 0, {}, 0),
+            "runs that are not a list": ({"workflow_runs": "x"}, 0, {}, 0),
+            "a run that is not an object": ({"workflow_runs": ["x"]}, 0, {}, 0),
+            "a run with no id": ({"workflow_runs": [{"status": "queued"}]}, 0, {}, 0),
+            "a run with no status": ({"workflow_runs": [{"id": 900}]}, 0, {}, 0),
+            "the jobs call fails": (
+                {"workflow_runs": [release_run(900, "in_progress")]},
+                0,
+                {"900": busy_rows},
+                1,
+            ),
+            "the jobs of the older run are not there": (
+                {"workflow_runs": [release_run(900, "in_progress")]},
+                0,
+                {},
+                0,
+            ),
+            "more jobs than were listed": (
+                {"workflow_runs": [release_run(900, "in_progress")]},
+                0,
+                {"900": {"total_count": 150, "jobs": busy_rows["jobs"]}},
+                0,
+            ),
+            "jobs that are not a list": (
+                {"workflow_runs": [release_run(900, "in_progress")]},
+                0,
+                {"900": {"total_count": 1, "jobs": "x"}},
+                0,
+            ),
+        }
+        for label, (runs, runs_status, jobs, jobs_status) in cases.items():
+            fake = FakeRunner()
+            fake.release_runs, fake.release_runs_status = runs, runs_status
+            fake.jobs, fake.jobs_status = jobs, jobs_status
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                _, outputs = self.decide(fake)
+            self.assertEqual("off", outputs["switch"], label)
+            self.assertIn("could not be read", self.summary.read_text(encoding="utf-8"), label)
+            self.outputs.unlink()
+            self.summary.unlink()
+
+    def test_a_run_id_that_is_not_known_delivers_nothing(self) -> None:
+        for value in ("", "x", "10 00"):
+            fake = FakeRunner()
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                _, outputs = self.decide(fake, GITHUB_RUN_ID=value)
+            self.assertEqual("off", outputs["switch"], value)
+            self.outputs.unlink()
+            self.summary.unlink()
+
+    def test_the_other_runs_are_not_read_while_delivery_is_off(self) -> None:
+        fake = FakeRunner()
+        self.decide(fake)
+        self.assertEqual([], [c for c, _ in fake.calls if c[0] == "gh"])
+
+    def test_the_job_names_are_the_ones_release_yml_gives_its_jobs(self) -> None:
+        import check_delivery
+        from check_pins import load_yaml
+
+        document, problem = load_yaml(release_steps.REPO_ROOT / check_delivery.RELEASE)
+        self.assertIsNone(problem)
+        jobs = document["jobs"] if isinstance(document, dict) else {}
+        for key, name in release_steps.JOB_NAMES.items():
+            self.assertEqual(name, jobs[key].get("name"), key)
 
     def test_the_sweep_is_the_workflow_the_repository_runs_nightly(self) -> None:
         self.assertEqual("ansible.yml", release_steps.SWEEP_WORKFLOW)
@@ -649,7 +833,69 @@ class RecheckTests(Quiet):
                 release_steps.recheck(self.env(HELD_HOSTS=held), FakeRunner())
 
 
-class CutTests(Quiet):
+class HeldHostTaggedByANewerReleaseTests(unittest.TestCase):
+    """A held host an older run waits on is refused once a newer release has tagged it.
+
+    The recheck of the older run reads the newest tag of each held host from GitHub and compares it
+    with what ``split`` recorded, so a tag the newer release cut, whichever way, is a refusal. This
+    runs the gate's own ``recheck``, not a fake of it.
+    """
+
+    COMMIT = "c" * 40
+
+    class Answers:
+        def __init__(self, tags: list[dict[str, object]], status: str = "identical") -> None:
+            self.tags = tags
+            self.status = status
+
+        def get_object(self, path: str) -> object:
+            if path.endswith("/git/ref/heads/main"):
+                return {"object": {"sha": "d" * 40}}
+            return {"status": self.status}
+
+        def get_list(self, path: str) -> object:
+            return self.tags
+
+    def recheck(self, tags: list[dict[str, object]], recorded: str) -> None:
+        release_gate.recheck(
+            release_cut.Delivered({"ops1": "pull"}, {}, {}),
+            SHA,
+            release_steps.MAIN_REF,
+            recorded,
+            "ops1",
+            self.Answers(tags),
+            REPOSITORY,
+        )
+
+    def tag(self, name: str) -> dict[str, object]:
+        return {"ref": f"refs/tags/{name}", "object": {"type": "commit", "sha": self.COMMIT}}
+
+    def test_an_untouched_held_host_passes_the_recheck(self) -> None:
+        self.recheck([], "ops1=none")
+        self.recheck([self.tag("ops1/2026.12.12.1")], f"ops1=ops1/2026.12.12.1@{self.COMMIT}")
+
+    def test_sabotage_a_tag_cut_by_a_newer_release_on_a_held_host_is_refused(self) -> None:
+        with self.assertRaises(release_gate.GateRefused) as caught:
+            self.recheck([self.tag("ops1/2026.12.12.1")], "ops1=none")
+        self.assertIn("changed while the release waited", str(caught.exception))
+        with self.assertRaises(release_gate.GateRefused):
+            self.recheck(
+                [self.tag("ops1/2026.12.12.1"), self.tag("ops1/2026.12.12.2")],
+                f"ops1=ops1/2026.12.12.1@{self.COMMIT}",
+            )
+
+    def test_the_step_that_runs_the_gate_turns_that_refusal_into_a_red_step(self) -> None:
+        fake = FakeRunner()
+        fake.recheck_output, fake.recheck_status = "", 1
+        env = {
+            "TARGET": SHA,
+            "REPOSITORY": REPOSITORY,
+            "HELD_HOSTS": "ops1",
+            "HELD_TAGS": "ops1=none",
+        }
+        with mock.patch("sys.stdout", io.StringIO()), self.assertRaises(release_steps.StepRefused):
+            release_steps.recheck(env, fake)
+
     """The routine cut: the hosts the plan settled, except the hosts held for the owner."""
 
     def env(self, **overrides: str) -> dict[str, str]:
@@ -845,14 +1091,13 @@ class CutHeldTests(Quiet):
             "REPOSITORY": REPOSITORY,
             "TAG_TOKEN": "app-token",
             "GH_TOKEN": "read-token",
-            "SETTLED_ROUTINE": "app1 ops1",
             "SETTLED_HELD": "ops1 dbx1",
             "HELD_HOSTS": "ops1,dbx1",
         }
         env.update(overrides)
         return env
 
-    def test_the_held_hosts_are_tagged_and_no_other_host(self) -> None:
+    def test_the_held_hosts_the_second_call_settled_are_tagged_and_no_other_host(self) -> None:
         fake = FakeRunner()
         self.assertEqual(0, release_steps.cut_held(self.env(), fake))
         self.assertEqual(
@@ -862,13 +1107,25 @@ class CutHeldTests(Quiet):
 
     def test_a_host_that_is_not_held_is_never_tagged_here(self) -> None:
         fake = FakeRunner()
-        release_steps.cut_held(self.env(SETTLED_HELD="app1"), fake)
+        release_steps.cut_held(self.env(SETTLED_HELD="app1 ops1"), fake)
         self.assertEqual(["ref=refs/tags/ops1/2026.12.12.1"], fake.created)
 
-    def test_a_held_host_whose_plan_was_clean_is_tagged_once_the_owner_approved(self) -> None:
+    def test_sabotage_a_host_clean_in_the_first_call_but_not_settled_by_the_second_is_not_tagged(
+        self,
+    ) -> None:
+        # ops1 was clean in the first call (so it is among that call's settled hosts); the second
+        # call planned it again and its apply failed, so it is missing from the second call's list.
+        # The second call plans every held host again, so its list alone says which are done.
+        for second in ("dbx1", "", "none"):
+            fake = FakeRunner()
+            env = self.env(SETTLED_ROUTINE="app1 ops1 dbx1", SETTLED_HELD=second)
+            self.assertEqual(0, release_steps.cut_held(env, fake), second)
+            self.assertNotIn("ref=refs/tags/ops1/2026.12.12.1", fake.created, second)
         fake = FakeRunner()
-        release_steps.cut_held(self.env(SETTLED_HELD="none"), fake)
-        self.assertEqual(["ref=refs/tags/ops1/2026.12.12.1"], fake.created)
+        self.assertEqual(
+            0, release_steps.cut_held(self.env(SETTLED_ROUTINE="ops1", SETTLED_HELD=""), fake)
+        )
+        self.assertEqual([], fake.calls, "nothing settled, so nothing is read or written")
 
     def test_no_token_touches_nothing(self) -> None:
         fake = FakeRunner()

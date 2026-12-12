@@ -32,6 +32,12 @@ name: Release
 # the lists of the attempt before it, so every job after decide stops on a later attempt (the call
 # jobs are skipped, the two cut jobs fail with a message saying to start a new run).
 #
+# Overlap: decide reads the older runs of this workflow on main (by the job names below, which
+# release_steps.py JOB_NAMES holds equal). While an older run has a deliver, deliver-held, cut or
+# cut-held job not finished, or is between jobs, this run delivers nothing and says which run;
+# an older run that only waits for the owner at approve does not block, and its recheck refuses
+# if a newer release tagged one of its held hosts. Anything unreadable delivers nothing.
+#
 # The push to main still delivers through ansible-delivery.yml while DELIVERY_ENABLED is False,
 # and only then: the switch is turned on in the same change that removes that workflow, and
 # check_delivery.py refuses a switch that is on beside it. Two deliveries that can both tag would
@@ -280,18 +286,18 @@ jobs:
           HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
         run: python3 ansible/checks/release_steps.py cut
 
-  # Each held host that settled gets its tag, and only when the owner approved the held hosts in
-  # this same run: approve passed. A held host whose plan was clean is among the hosts the first
-  # call settled; a clean plan is not the owner's click, so it waits here with the rest.
+  # Each held host the second call settled gets its tag, and only when the owner approved the held
+  # hosts in this same run: approve passed. The second call's list alone: it plans every held host
+  # again, so a host that was clean in the first call but whose apply then failed is not in it.
   cut-held:
     name: Tag the held hosts the owner approved
-    needs: [decide, deliver, approve, deliver-held]
+    needs: [decide, approve, deliver-held]
     if: >-
       !cancelled()
       && needs.decide.outputs.switch == 'on'
       && needs.decide.result == 'success'
       && needs.approve.result == 'success'
-      && (github.run_attempt != 1 || needs.deliver.outputs.settled_hosts != '' || needs.deliver-held.outputs.settled_hosts != '')
+      && (github.run_attempt != 1 || needs.deliver-held.outputs.settled_hosts != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-cut
@@ -337,7 +343,6 @@ jobs:
           TAG_TOKEN: ${{ steps.app-token.outputs.token }}
           TARGET: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
-          SETTLED_ROUTINE: ${{ needs.deliver.outputs.settled_hosts }}
           SETTLED_HELD: ${{ needs.deliver-held.outputs.settled_hosts }}
           HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
         run: python3 ansible/checks/release_steps.py cut-held

@@ -436,7 +436,7 @@ RELEASE_NEEDS = {
     "deliver-held": {"decide", "deliver", "approve"},
     # The routine cut never waits for the owner; the held cut needs the approval of this run.
     "cut": {"decide", "deliver"},
-    "cut-held": {"decide", "deliver", "approve", "deliver-held"},
+    "cut-held": {"decide", "approve", "deliver-held"},
 }
 CALL_JOBS = ("deliver", "deliver-held")
 CUT_JOBS = ("cut", "cut-held")
@@ -520,8 +520,7 @@ RELEASE_IF = {
     "cut-held": (
         f"!cancelled() && {SWITCH_ON} && needs.decide.result == 'success'"
         " && needs.approve.result == 'success'"
-        " && (github.run_attempt != 1 || needs.deliver.outputs.settled_hosts != ''"
-        " || needs.deliver-held.outputs.settled_hosts != '')"
+        " && (github.run_attempt != 1 || needs.deliver-held.outputs.settled_hosts != '')"
     ),
 }
 # A status function or an OR in these conditions could let the job run when an earlier one did not
@@ -595,8 +594,9 @@ STEP_ENVS: dict[tuple[str, str], dict[str, str]] = {
         "HELD_TAGS": "${{ needs.decide.outputs.held_tags }}",
     },
     ("cut", STEP_RUNS["cut"]): CUT_ENV,
+    # The held cut reads the second call's list alone, never the first call's.
     ("cut-held", STEP_RUNS["cut-held"]): {
-        **CUT_ENV,
+        **{key: value for key, value in CUT_ENV.items() if key != "SETTLED_ROUTINE"},
         "SETTLED_HELD": "${{ needs.deliver-held.outputs.settled_hosts }}",
     },
     **{(name, ATTEMPT_RUN): {"RUN_ATTEMPT": ATTEMPT_EXPRESSION} for name in CUT_JOBS},
@@ -858,6 +858,11 @@ def release_job_findings(name: str, job: dict[str, object]) -> list[str]:
         findings.extend(release_step_findings(name, job))
         if not isinstance(job.get("timeout-minutes"), int):
             findings.append(f"job {name} must set timeout-minutes")
+    if job.get("name") != release_steps.JOB_NAMES[name]:
+        findings.append(
+            f"job {name} must be named {release_steps.JOB_NAMES[name]!r}, got {job.get('name')!r}: "
+            "decide reads an older run's jobs by these names"
+        )
     findings.extend(release_environment_findings(name, job))
     findings.extend(release_secret_findings(name, job))
     if job.get("permissions") != RELEASE_PERMISSIONS[name]:

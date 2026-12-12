@@ -56,6 +56,25 @@ no night release, said plainly. A day release does not wait for the sweep (a fai
 would find is found by the next nightly sweep). Neither check reads anything while delivery is off.
 Night returns when automatic return is live on the hosts.
 
+### Two releases that overlap
+
+Two overlapping releases can leave a wrong tag: W has planned a host but not applied it; X reverts
+W, plans the host clean and tags X; then W applies. So, once delivery is on, `decide` reads the other
+runs of `release.yml` on main (`overlap_problem`) and the jobs of each older one that has not
+finished. While an older run has a `deliver`, `deliver-held`, `cut` or `cut-held` job not finished
+(queued, running, or waiting for the apply's own approval), or is between jobs and not waiting for
+the owner, this run delivers nothing: `switch` is `off`, the run is green, and the summary names
+the older run and the job. The jobs are found by the names in `JOB_NAMES` (a call lists its inner
+jobs as `<name> / <inner job>`), which `check_delivery.py release` holds equal to the `name:` of
+each job of `release.yml`. A run that was started after this one, this run, and finished runs are
+ignored. Anything that cannot be read (the run list, the jobs of an older run, this run's id, a
+list longer than one page) delivers nothing.
+
+An older run that only waits at `approve` for the owner's click does not block. Its `recheck` reads
+the newest tag of each held host from GitHub and refuses if one changed since `decide` recorded it,
+so a held host that a newer release tagged is refused (`test_release_gate.py` has the case, and
+`HeldHostTaggedByANewerReleaseTests` runs the gate's `recheck` on it).
+
 ## What `decide` hands on
 
 | output                    | meaning                                                                                            |
@@ -85,7 +104,9 @@ The hosts are those the calls report as `settled_hosts` (a host's plan was clean
 and the second run changed nothing). The plan covers every host, so a held host whose plan came
 back clean is among the settled ones; a clean plan is not the owner's click, so `cut` takes the
 settled routine hosts without the held ones (`HELD_HOSTS`), and `cut-held` takes the held hosts
-that settled, in a job that runs only when `approve` succeeded in this run. The names are read as
+that the second call (`deliver-held`) settled, in a job that runs only when `approve` succeeded in
+this run. The second call's list alone: it plans every held host again, so a host that was clean in
+the first call but whose apply then failed is not in it, and is not tagged. The names are read as
 host names and `mx1` and `micros1` are refused. A host whose newest tag already points at this
 commit (the first start of the day, when the second releases the same commit) is done: it is skipped with a
 line in the summary and the run stays green, because `release_cut.py` refuses a second tag on one

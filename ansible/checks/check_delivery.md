@@ -32,7 +32,9 @@ design. It starts on the two schedules of `release_steps.py` and a dispatch with
 the condition is held equal to the exact text (so a negated or ORed one is red), and it names the
 switch output, the first attempt (`github.run_attempt == 1`) and, for the two calls, a list that
 is not empty. `deliver-held` needs `needs.approve.result == 'success'`, and so does `cut-held`: a
-held host is tagged only after the owner approved in this same run; `cut` never tags a held host.
+held host is tagged only after the owner approved in this same run, from the second call's list
+alone (it reads nothing of the first call); `cut` never tags a held host. Each job's `name:` is
+held equal to `JOB_NAMES` of `release_steps.py`, because `decide` reads an older run's jobs by them.
 `decide` hands on exactly its six outputs, each its own value, and each step is given exactly the
 env named for it (a list wired to another list is red). `deliver` and `deliver-held` pass
 `only-hosts` from `decide`'s outputs alone, an empty one being every host. `decide` and `approve`

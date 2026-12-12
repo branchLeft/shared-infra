@@ -826,6 +826,43 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assert_red(waits_for_the_held_call, "job cut must need exactly")
         self.assertEqual([], self.findings())
 
+    def test_sabotage_the_held_cut_is_given_the_first_calls_list(self) -> None:
+        # The second call plans every held host again, so its list alone says which are done. A host
+        # clean in the first call whose apply then failed must not be tagged.
+        def env_gets_the_first_list(document: dict[str, object]) -> None:
+            step = step_running(document, "cut-held", release_steps_run("cut-held"))
+            mapping(step["env"])["SETTLED_ROUTINE"] = "${{ needs.deliver.outputs.settled_hosts }}"
+
+        def needs_the_first_call(document: dict[str, object]) -> None:
+            set_key("cut-held", "needs", ["decide", "deliver", "approve", "deliver-held"])(document)
+
+        def condition_reads_the_first_list(document: dict[str, object]) -> None:
+            condition = folded(job(document, "cut-held")["if"])
+            job(document, "cut-held")["if"] = condition.replace(
+                "needs.deliver-held.outputs.settled_hosts != ''",
+                "needs.deliver.outputs.settled_hosts != ''",
+            )
+
+        self.assert_red(env_gets_the_first_list, "the step running")
+        self.assert_red(needs_the_first_call, "job cut-held must need exactly")
+        self.assert_red(condition_reads_the_first_list, "the condition of job cut-held must be")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_a_job_is_renamed_so_an_older_run_is_read_by_the_wrong_name(self) -> None:
+        for name in check_delivery.RELEASE_JOBS:
+            for renamed in ("Something else", ""):
+                with self.subTest(f"{name} -> {renamed!r}"):
+                    self.assert_red(set_key(name, "name", renamed), f"job {name} must be named")
+            self.assert_red(remove_key(name, "name"), f"job {name} must be named")
+        self.assertEqual([], self.findings())
+
+    def test_decide_may_read_the_runs_of_this_workflow(self) -> None:
+        # The overlap check reads other runs and their jobs: decide needs actions: read, no more.
+        self.assertEqual(
+            {"contents": "read", "actions": "read", "pull-requests": "read"},
+            mapping(job(committed(), "decide")["permissions"]),
+        )
+
     def test_sabotage_the_two_cuts_share_a_queue_that_may_drop_one(self) -> None:
         def same_group(document: dict[str, object]) -> None:
             mapping(job(document, "cut-held")["concurrency"])["group"] = (
