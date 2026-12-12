@@ -2044,6 +2044,30 @@ class NewFieldTests(unittest.TestCase):
             self.assertIn(unit, look.UNITS)
             self.assertRegex(unit, look.UNIT_NAME)
 
+    def test_the_demo_tenant_slot_unit_is_in_the_unit_checks_and_reads_its_three_states(self) -> None:
+        unit = "branchleft-compose@demo-tenant.service"
+        self.assertIn(unit, look.UNITS)
+        self.assertRegex(unit, look.UNIT_NAME)
+        got = _fields("unit-status")
+        slug = look._slug(unit)
+        self.assertEqual(got[f"unit_{slug}_load"], "loaded")
+        self.assertEqual(got[f"unit_{slug}_active"], "active")
+        self.assertEqual(got[f"unit_{slug}_sub"], "running")
+
+    def test_a_host_without_the_demo_tenant_unit_reads_not_found_and_inactive(self) -> None:
+        unit = "branchleft-compose@demo-tenant.service"
+        absent = "LoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n"
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[-1] == unit and look.SYSTEMCTL in argv and "show" in argv:
+                return 0, absent
+            return hostile_runner(argv, timeout)
+
+        got = _fields("unit-status", runner=runner)
+        slug = look._slug(unit)
+        self.assertEqual(got[f"unit_{slug}_load"], "not-found")
+        self.assertEqual(got[f"unit_{slug}_active"], "inactive")
+
     def test_the_broker_sandbox_is_counts_and_two_facts_never_a_path(self) -> None:
         got = _fields("unit-status")
         self.assertEqual(got["broker_sandbox_protect_system"], "strict")

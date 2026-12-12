@@ -114,6 +114,9 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-control-plane-backup-failed.service",
     "warmup-controller.service",
     "warmup-controller.timer",
+    # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
+    # "not-found" and "inactive", as any absent unit does.
+    "branchleft-compose@demo-tenant.service",
 )
 BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
