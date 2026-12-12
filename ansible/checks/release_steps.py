@@ -60,6 +60,11 @@ RUN_TIMEOUT_SECONDS = 900
 # The environment that holds the wait for the owner. It holds no secret. The environment is judged
 # the same way by decide (once delivery is on) and by the daily probe.
 APPROVAL_ENVIRONMENT = "release-approval"
+# The tag App (branchleft-host-tagger). Its id is public, so it is a reviewed constant here and
+# not a secret; its key is the one secret of the release-cut environment, RELEASE_APP_PRIVATE_KEY.
+# check_delivery.py holds release.yml's app-id equal to this.
+TAG_APP_ID = "6125341"
+KEY_SECRET = "RELEASE_APP_PRIVATE_KEY"  # noqa: S105 - the name of a secret, not its value
 APPROVAL_REVIEWERS = frozenset({("Team", "branchleft-admin")})
 APPROVAL_BRANCH = "main"
 
@@ -488,6 +493,23 @@ def settled_names(value: str) -> tuple[str, ...]:
     return tuple(sorted(set(names)))
 
 
+def check_key(env: Mapping[str, str]) -> int:
+    """Refuse, in plain words and before any tag is touched, when the App key is not set.
+
+    The workflow passes only whether the secret is set (``true`` or ``false``), never its value.
+
+    Raises:
+        StepRefused: the key is not set, or the workflow did not say.
+    """
+    if env.get("KEY_SET") != "true":
+        message = (
+            f"the secret {KEY_SECRET} is not set in the release-cut environment, so no tag can be "
+            "written: the owner sets it there"
+        )
+        raise StepRefused(message)
+    return 0
+
+
 def tag_message(host: str, target: str) -> str:
     """Return the message of a host's tag: the host and the commit, nothing else."""
     return f"release of {host} at {target}"
@@ -515,7 +537,10 @@ def cut(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROO
     if not names:
         write_summary(env.get("GITHUB_STEP_SUMMARY"), ["No host settled, so no tag is cut."])
         return 0
-    tag_token = required(env, "TAG_TOKEN")
+    if not env.get("TAG_TOKEN"):
+        message = f"no token to write a tag was minted: is {KEY_SECRET} set in release-cut?"
+        raise StepRefused(message)
+    tag_token = env["TAG_TOKEN"]
     cut_program = str(CHECKS / "release_cut.py")
     failures: list[str] = []
     with tempfile.TemporaryDirectory() as directory:
@@ -618,12 +643,14 @@ def cut_one(  # noqa: PLR0913 - one tag needs the host, the commit, the token an
 def main(argv: Sequence[str]) -> int:
     """Run one step. Exit 0 on success, 1 on a refusal."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", maxsplit=1)[0])
-    parser.add_argument("command", choices=("switch", "decide", "recheck", "cut"))
+    parser.add_argument("command", choices=("switch", "check-key", "decide", "recheck", "cut"))
     args = parser.parse_args(argv)
     if args.command == "switch":
         sys.stdout.write(f"switch={'on' if DELIVERY_ENABLED else 'off'}\n")
         return 0
     try:
+        if args.command == "check-key":
+            return check_key(os.environ)
         if args.command == "decide":
             return decide(os.environ)
         if args.command == "recheck":

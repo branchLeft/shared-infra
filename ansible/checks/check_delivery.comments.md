@@ -118,7 +118,7 @@ The rules .github/workflows/release.yml is held to. They read the file, never Gi
 condition of each (the switch, and for approve and deliver-held the exact results they wait on),
 the environment of each (approve in release-approval, cut in release-cut, the two calls in
 ansible-hosts and ansible-plan, decide in none), the secrets each names (decide and approve none,
-the calls their twelve, cut its two), the pinned actions, the only commands a step may run, and
+the calls their twelve, cut its one key), the pinned actions, the only commands a step may run, and
 that TARGET is always the commit of the run. The environment names are claimed: no workflow but the
 callers of the gated apply may name ansible-hosts, release-approval or release-cut.
 ```

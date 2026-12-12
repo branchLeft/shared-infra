@@ -32,7 +32,9 @@ design: it starts on the two schedules of `release_steps.py` and a dispatch with
 function or `||` in the three that must wait; `deliver-held` needs `needs.approve.result == 'success'`);
 every job but `cut` runs with the switch output on; `deliver` and `deliver-held` pass `only-hosts` from
 `decide`'s outputs alone, an empty one being every host; `decide` and `approve` name no secret, the
-two calls name exactly the twelve of the delivery caller, and `cut` names its two App secrets alone;
+two calls name exactly the twelve of the delivery caller, and `cut` names its one App key alone (`RELEASE_APP_PRIVATE_KEY`; the App's id is the plain
+constant `TAG_APP_ID` of `release_steps.py`, never a secret) and says plainly, before it mints a token
+or cuts, when that key is not set;
 no environment but `ansible-hosts` and `ansible-plan` (the calls), `release-approval` (approve) and
 `release-cut` (cut) is named; every action is pinned to a commit; a step runs only one of four
 fixed commands, never an expression; `TARGET` is `${{ github.sha }}` wherever it is set; no

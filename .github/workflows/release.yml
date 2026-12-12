@@ -222,12 +222,21 @@ jobs:
       - name: Fetch main and every host tag
         run: git fetch --force --tags origin '+refs/heads/main:refs/remotes/origin/main'
 
+      # A secret's presence cannot be read by an agent token, so say plainly here, before any token
+      # is minted or any tag touched, when the key is not set. Only whether it is set is passed on.
+      - name: Check the App key is set
+        env:
+          KEY_SET: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: python3 ansible/checks/release_steps.py check-key
+
+      # The App's id is not a secret: it is the constant TAG_APP_ID of release_steps.py, which
+      # check_delivery.py holds this literal equal to. The key is the one secret of this environment.
       - name: Mint the token that can write a tag
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.RELEASE_CUT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_CUT_APP_PRIVATE_KEY }}
+          app-id: '6125341'
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write

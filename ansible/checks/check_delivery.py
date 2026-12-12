@@ -497,15 +497,17 @@ STEP_RUNS = {
     "approve": "python3 ansible/checks/release_steps.py recheck",
     "cut": "python3 ansible/checks/release_steps.py cut",
 }
-ALLOWED_RUNS = frozenset({FETCH_RUN, *STEP_RUNS.values()})
+KEY_RUN = "python3 ansible/checks/release_steps.py check-key"
+KEY_SET_EXPRESSION = "${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}"
+ALLOWED_RUNS = frozenset({FETCH_RUN, KEY_RUN, *STEP_RUNS.values()})
 TARGET_EXPRESSION = "${{ github.sha }}"
 # The actions the release workflow may use, each pinned to a full commit.
 ACTION_PIN = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9a-f]{40}", re.ASCII)
 RELEASE_ACTIONS = frozenset({"actions/checkout", "actions/create-github-app-token"})
-CUT_SECRETS = {
-    "app-id": "${{ secrets.RELEASE_CUT_APP_ID }}",
-    "private-key": "${{ secrets.RELEASE_CUT_APP_PRIVATE_KEY }}",
-}
+# The App's id is a plain constant (release_steps.TAG_APP_ID), never a secret; the one secret the
+# cut job names is the key.
+CUT_APP_ID = release_steps.TAG_APP_ID
+CUT_KEY = "${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
 CUT_TOKEN_KEYS = frozenset(
     {"app-id", "private-key", "owner", "repositories", "permission-contents"}
 )
@@ -563,12 +565,12 @@ def release_trigger_findings(on: object) -> list[str]:
 
 
 def release_secret_findings(name: str, job: dict[str, object]) -> list[str]:
-    """Check which secrets a job names: the call jobs their twelve, cut its two, the rest none."""
-    permitted = {f"secrets.{key}" for key in ("RELEASE_CUT_APP_ID", "RELEASE_CUT_APP_PRIVATE_KEY")}
+    """Check which secrets a job names: the calls their twelve, cut its key, the rest none."""
+    permitted = {f"secrets.{release_steps.KEY_SECRET}"}
     findings: list[str] = []
     searched = {key: value for key, value in job.items() if key != "secrets"}
     why = (
-        "only the two App secrets of release-cut may be named, by cut"
+        "only the App key of release-cut may be named, by cut"
         if name == "cut"
         else "this job holds no secret, use github.token for a read"
     )
@@ -743,8 +745,35 @@ def release_job_findings(name: str, job: dict[str, object]) -> list[str]:
     return findings
 
 
+def key_check_findings(job: dict[str, object]) -> list[str]:
+    """Check the cut job says plainly that the key is unset, before it mints a token or cuts."""
+    steps = steps_of(job)
+    position = {
+        "key": next((i for i, s in enumerate(steps) if s.get("run") == KEY_RUN), None),
+        "mint": next(
+            (
+                i
+                for i, s in enumerate(steps)
+                if str(s.get("uses", "")).startswith("actions/create-github-app-token@")
+            ),
+            None,
+        ),
+        "cut": next((i for i, s in enumerate(steps) if s.get("run") == STEP_RUNS["cut"]), None),
+    }
+    key, mint, cut = position["key"], position["mint"], position["cut"]
+    if key is None or mint is None or cut is None or not key < mint < cut:
+        return [
+            f"job cut must run {KEY_RUN!r} before it mints its token and before it cuts: an "
+            "unset key must be refused in plain words before any tag is touched"
+        ]
+    env = as_mapping(steps[key].get("env")) or {}
+    if env.get("KEY_SET") != KEY_SET_EXPRESSION:
+        return [f"the key check of job cut must pass KEY_SET: {KEY_SET_EXPRESSION}"]
+    return []
+
+
 def cut_token_findings(job: dict[str, object]) -> list[str]:
-    """Check the cut job mints its token from the two secrets and may write contents only."""
+    """Check the cut job mints its token from the key and the constant id, contents write only."""
     minting = [
         step
         for step in steps_of(job)
@@ -755,11 +784,14 @@ def cut_token_findings(job: dict[str, object]) -> list[str]:
         return ["job cut must mint its token with the one actions/create-github-app-token step"]
     given = as_mapping(minting[0].get("with")) or {}
     findings = unexpected(given, CUT_TOKEN_KEYS, "the token step of job cut")
-    findings.extend(
-        f"the token step of job cut must pass {key}: {value}"
-        for key, value in CUT_SECRETS.items()
-        if given.get(key) != value
-    )
+    if given.get("app-id") != CUT_APP_ID:
+        findings.append(
+            f"the token step of job cut must pass app-id: {CUT_APP_ID!r}, the plain constant "
+            f"of release_steps.py, never a secret, got {given.get('app-id')!r}"
+        )
+    if given.get("private-key") != CUT_KEY:
+        findings.append(f"the token step of job cut must pass private-key: {CUT_KEY}")
+    findings.extend(key_check_findings(job))
     if given.get("permission-contents") != "write":
         findings.append("the token step of job cut must ask for permission-contents: write alone")
     return findings

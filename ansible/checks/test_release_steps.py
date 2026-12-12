@@ -529,6 +529,40 @@ class CutTests(Quiet):
         self.assertEqual(f"release of app1 at {SHA}", release_steps.tag_message("app1", SHA))
 
 
+class KeyCheckTests(Quiet):
+    def test_a_key_that_is_set_passes(self) -> None:
+        self.assertEqual(0, release_steps.check_key({"KEY_SET": "true"}))
+
+    def test_sabotage_a_key_that_is_not_set_is_refused_in_plain_words(self) -> None:
+        for value in ("false", "", "1", "True", " true"):
+            with self.assertRaises(release_steps.StepRefused) as caught:
+                release_steps.check_key({"KEY_SET": value})
+            self.assertIn(
+                "RELEASE_APP_PRIVATE_KEY is not set in the release-cut", str(caught.exception)
+            )
+        with self.assertRaises(release_steps.StepRefused):
+            release_steps.check_key({})
+        self.assertEqual(0, release_steps.check_key({"KEY_SET": "true"}))
+
+    def test_cut_with_no_token_touches_no_tag(self) -> None:
+        for token in ("", None):
+            fake = FakeRunner()
+            env = {
+                "TARGET": SHA,
+                "REPOSITORY": REPOSITORY,
+                "SETTLED_ROUTINE": "app1",
+            }
+            if token is not None:
+                env["TAG_TOKEN"] = token
+            with self.assertRaises(release_steps.StepRefused) as caught:
+                release_steps.cut(env, fake)
+            self.assertIn("RELEASE_APP_PRIVATE_KEY", str(caught.exception))
+            self.assertEqual([], fake.calls, "no tag, ruleset or program is touched")
+
+    def test_the_app_id_is_the_plain_constant(self) -> None:
+        self.assertEqual("6125341", release_steps.TAG_APP_ID)
+
+
 class MainTests(unittest.TestCase):
     def test_the_switch_command_prints_the_switch(self) -> None:
         import contextlib

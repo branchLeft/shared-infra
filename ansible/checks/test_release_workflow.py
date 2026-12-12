@@ -269,6 +269,45 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assert_red(another_key, "the token step of job cut must pass private-key")
         self.assertEqual([], self.findings())
 
+    def test_sabotage_the_app_id_is_a_secret_or_another_number(self) -> None:
+        for value in (
+            "${{ secrets.RELEASE_APP_ID }}",
+            "${{ vars.RELEASE_APP_ID }}",
+            "6125342",
+            "",
+        ):
+
+            def change(document: dict[str, object], value: str = value) -> None:
+                for step in listing(job(document, "cut")["steps"]):
+                    if str(mapping(step).get("uses", "")).startswith(
+                        "actions/create-github-app-token@"
+                    ):
+                        mapping(mapping(step)["with"])["app-id"] = value
+
+            self.assert_red(change, "the token step of job cut must pass app-id")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_no_plain_refusal_when_the_key_is_not_set(self) -> None:
+        def remove_check(document: dict[str, object]) -> None:
+            steps = listing(job(document, "cut")["steps"])
+            steps[:] = [s for s in steps if mapping(s).get("run") != check_delivery.KEY_RUN]
+
+        def check_after_mint(document: dict[str, object]) -> None:
+            steps = listing(job(document, "cut")["steps"])
+            index = next(
+                i for i, s in enumerate(steps) if mapping(s).get("run") == check_delivery.KEY_RUN
+            )
+            steps.append(steps.pop(index))
+
+        def key_value_passed(document: dict[str, object]) -> None:
+            step = step_running(document, "cut", check_delivery.KEY_RUN)
+            mapping(step["env"])["KEY_SET"] = "${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
+
+        self.assert_red(remove_check, "job cut must run")
+        self.assert_red(check_after_mint, "job cut must run")
+        self.assert_red(key_value_passed, "the key check of job cut must pass KEY_SET")
+        self.assertEqual([], self.findings())
+
     def test_sabotage_a_call_passes_a_secret_it_should_not(self) -> None:
         def inherit(document: dict[str, object]) -> None:
             job(document, "deliver")["secrets"] = "inherit"

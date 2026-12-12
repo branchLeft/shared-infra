@@ -9,6 +9,9 @@ cannot read is a refusal, the step exits 1, and nothing after it runs.
   only) and hands the lists on as job outputs.
 - `release_steps.py recheck` is the first step of `approve`, after the owner's wait. It asks
   `release_gate.py recheck`.
+- `release_steps.py check-key` is the first step of `cut`. It refuses in plain words, before a
+  token is minted or a tag touched, when the key `RELEASE_APP_PRIVATE_KEY` of `release-cut` is not
+  set (the workflow passes only whether it is set; an agent token cannot read that).
 - `release_steps.py cut` is the `cut` job. For each host a gated apply settled it asks
   `release_cut.py next-tag` and `check`, and only then writes the tag.
 
@@ -55,8 +58,9 @@ run summary with the actor and the account that started the run.
 The hosts are those `deliver` and `deliver-held` report as `settled_hosts` (a host's plan was clean,
 or it was applied and the second run changed nothing). The names are read as host names and `mx1`
 and `micros1` are refused. For each host: `release_cut.py next-tag`, then `release_cut.py check`
-(every rule of `release_cut.md`), then two writes with the token of the `release-cut` environment's
-App, which is the only token in the program that writes: the tag object, then the tag. A host that
+(every rule of `release_cut.md`), then two writes with the token of the tag App
+(`branchleft-host-tagger`, id `TAG_APP_ID`, a public constant; its key is the one secret of
+`release-cut`), which is the only token in the program that writes: the tag object, then the tag. A host that
 is refused or fails does not stop the others; the job ends red and the host heals on the next run.
 Nothing here deletes or moves a tag.
 
