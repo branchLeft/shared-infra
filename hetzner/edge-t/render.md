@@ -80,7 +80,9 @@ the hostname is a plain name by render-core's own rules (`ours`: a label under t
 numeric last label); `siteUrl` is exactly `https://` and that name; `appHostIp` is **the tenant
 address of an app host, one the host's addresses file (below) holds** and not merely a private one
 (this edge's own address answers with Caddy's metrics, under a customer's name), and `ports.a` a
-whole number from 1024 to 65535; and **no other tenant's descriptor
+whole number from 40000 to 40999, the ports the app host's claim gives to customer sites (250
+blocks of four from 40000; colour a and colour b of any block are inside it), so no name is
+routed to an exporter, a database or a service of the host's own; and **no other tenant's descriptor
 already holds the name or the backend** (the estate renderer's two checks, one hostname and one
 backend per site, applied to data). It stores only what the edge reads (`kind`, `slug`, `siteUrl`,
 the hostname's own fields, `appHostIp`, `ports.a`, `version`): the file is world-readable, so an owner's
