@@ -1,18 +1,13 @@
 #!/usr/bin/python3
 """Relay the provisioning API's recorded approvals into the controller's ledger on ops1.
 
-The provisioning API writes `approvals.json` into its own state directory, which is owned by its
-container's uid and closed to everyone else. The controller reads its ledger from its own state
-directory, owned by the controller's account, and refuses a ledger another user owns. Nothing
-moved one to the other until this program: it runs as root (the only user who may read the API's
-directory), reads the API's file without following a link, checks each entry's shape, and adds
-the entries the ledger does not yet hold. The ledger is replaced by a temporary file renamed into
-place, owned by the controller's account with mode 0644, so the controller's pass accepts it.
+The provisioning API writes `approvals.json` into its own state directory, closed to everyone but
+its container's uid. The controller refuses a ledger another user owns. This program runs as root,
+reads the API's file without following a link, checks each entry's shape, and adds the entries the
+ledger lacks. The ledger is replaced by a rename, owned by the controller's account, mode 0644.
 
-A departure approval (the one scope `departure`, alone) is not an onboarding. The API records it
-in the same file, and the controller's ledger is the onboarding queue, so the relay reads it, checks
-it as it checks every entry, counts it, and does not copy it: the other approvals still relay, and
-nothing here acts on the departure. Departures have their own route, which is not this program.
+A departure approval (the one scope `departure`, alone) is not an onboarding: it is read, checked
+and counted, and not copied, so the other approvals still relay. Departures have their own route.
 
 The ledger only gains entries. An approval already in the ledger is never removed, and an approval
 id that comes back with different content is refused with nothing written. When no entry is new,
