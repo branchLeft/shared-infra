@@ -1000,6 +1000,10 @@
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_reconciler is ansible.builtin.changed or control_plane_isolation_unit_file is ansible.builtin.changed
 
+# The identity reconciler (its own file holds every rule) runs with the stack up, only where enabled.
+- name: Run the identity reconciler
+  ansible.builtin.import_tasks: _identity.yml
+
 # ----- Nextcloud after the deploy -----
 # Last of all, so that everything the role did is inside the comparison. It fails the run when a
 # container, a volume or the Compose project of Nextcloud's differs from the record taken first.
