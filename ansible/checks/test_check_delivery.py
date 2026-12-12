@@ -595,6 +595,25 @@ class CallerTests(unittest.TestCase):
                 self.weakened(set_prepare), f"with.{check_delivery.PREPARE_INPUT} must be"
             )
 
+    def test_run_shards_on_delivery_must_be_the_boolean_false(self) -> None:
+        # A delivery runs no container test; this input is what says so. Only the boolean false
+        # passes: absent means the reusable workflow's default, true, so absent is named too.
+        for value in (True, "false", 0, None, "${{ inputs.run-shards }}"):
+
+            def set_shards(document: dict[str, object], value: object = value) -> None:
+                section(job_of(document), "with")["run-shards-on-delivery"] = value
+
+            self.assert_names(
+                self.weakened(set_shards), "with.run-shards-on-delivery must be the boolean false"
+            )
+
+        def drop(document: dict[str, object]) -> None:
+            del section(job_of(document), "with")["run-shards-on-delivery"]
+
+        self.assert_names(
+            self.weakened(drop), "with.run-shards-on-delivery must be the boolean false"
+        )
+
     def test_a_wrong_check_name_is_named(self) -> None:
         for value in ("Ansible checks passed", "Lint and test the Ansible roles ", "", None):
 
