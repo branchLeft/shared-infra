@@ -22,16 +22,22 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKS = REPO_ROOT / "ansible" / "checks"
+SCHEDULE_EVENT = "schedule"
+DISPATCH_EVENT = "workflow_dispatch"
 
 # The one switch. While it is False every run of the release workflow only reads and prints what it
 # would do: no job after ``decide`` starts, so no host is asked and no tag is cut. Turning delivery
 # on is changing this one constant (and the line of test_release_steps.py that pins it off) in a
 # pull request the owner merges, after the owner has made the ``release-approval`` environment.
+# That same pull request removes ansible-delivery.yml, the push delivery: while it still delivers a
+# push, a release can tag a commit whose apply a waiting push delivery then replaces, so
+# check_delivery.py refuses a switch that is on beside it. The switch and the removal are one
+# change.
 DELIVERY_ENABLED = False
 
 # The two times a release is started by the clock, UTC, as release.yml's schedule lists them.
 # check_delivery.py holds the workflow's schedule equal to these two.
-NIGHT_CRON = "30 4 * * *"
+NIGHT_CRON = "30 5 * * *"
 DAY_CRON = "0 10 * * *"
 # A manual release has no cron to read, so its window is read from the clock: the day window is
 # from DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. A
@@ -42,11 +48,21 @@ DAY = "day"
 NIGHT = "night"
 WINDOWS = (DAY, NIGHT)
 
+# The nightly sweep a night release waits for: the workflow that runs lint and every container shard
+# on a schedule (and on request), which night delivery is only allowed to follow. A night release is
+# made only when the newest such run of this same commit finished green. The sweep's start, UTC, and
+# the longest it has taken are read from GitHub's record of its runs (14 runs to 12 Dec: 45 minutes
+# to 2 h 17); check_delivery.py's tests hold the night schedule later than the two added together.
+SWEEP_WORKFLOW = "ansible.yml"
+SWEEP_EVENTS = frozenset({SCHEDULE_EVENT, DISPATCH_EVENT})
+SWEEP_CRON = "41 2 * * *"
+SWEEP_LONGEST_MINUTES = 140
+
 NONE = "none"
 MAIN_REF = "refs/heads/main"
-SCHEDULE = "schedule"
-DISPATCH = "workflow_dispatch"
-EVENTS = (SCHEDULE, DISPATCH)
+EVENTS = (SCHEDULE_EVENT, DISPATCH_EVENT)
+SCHEDULE = SCHEDULE_EVENT
+DISPATCH = DISPATCH_EVENT
 COMMIT = re.compile(r"[0-9a-f]{40}", re.ASCII)
 HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
 # What a held host's newest tag may look like inside the held_tags value that split printed and
@@ -56,6 +72,8 @@ HELD_TAGS = re.compile(r"[A-Za-z0-9=@,./_+-]+", re.ASCII)
 NEVER_HOSTS = frozenset({"mx1", "micros1"})
 EXPEDITE_MAX = 300
 RUN_TIMEOUT_SECONDS = 900
+# One tag of a host, as `git tag --points-at` prints it: the whole form release_cut.py reads.
+TAG_AT_TARGET = re.compile(r"(?P<host>[a-z0-9]+)/\d{4}\.\d{2}\.\d{2}\.[1-9][0-9]*", re.ASCII)
 
 # The environment that holds the wait for the owner. It holds no secret. The environment is judged
 # the same way by decide (once delivery is on) and by the daily probe.
@@ -381,6 +399,7 @@ def decide(
     Raises:
         StepRefused: a value cannot be read, the environment is not as ruled, or the gate refuses.
     """
+    check_attempt(env)
     event = required(env, "EVENT_NAME")
     if event not in EVENTS:
         message = f"the event {event!r} may not start a release"
@@ -407,7 +426,12 @@ def decide(
         message = "the gate refused, so nothing is delivered"
         raise StepRefused(message)
     answer = parse_split(done.stdout)
-    switch = "on" if DELIVERY_ENABLED else "off"
+    waiting = (
+        sweep_problem(run, env, repository, target)
+        if DELIVERY_ENABLED and window == NIGHT
+        else None
+    )
+    switch = "on" if DELIVERY_ENABLED and waiting is None else "off"
     summary = [
         f"## Release of {target[:12]}",
         f"- window: {window}",
@@ -426,6 +450,12 @@ def decide(
     )
     if not DELIVERY_ENABLED:
         summary.append("Delivery is switched off: this run read and printed, and reached no host.")
+    elif waiting is not None:
+        summary.append(
+            f"There is no night release of this commit: {waiting}. A night release is made only "
+            "when the nightly sweep of this same commit has finished green; this run read and "
+            "printed, and reached no host. The day release does not wait for the sweep."
+        )
     write_summary(env.get("GITHUB_STEP_SUMMARY"), summary)
     write_outputs(
         env.get("GITHUB_OUTPUT"),
@@ -480,6 +510,69 @@ def recheck(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO
     return 0
 
 
+def check_attempt(env: Mapping[str, str]) -> int:
+    """Refuse a run that was started again: only the first attempt of a run may release.
+
+    A re-run of failed jobs keeps the outputs and the approvals of the attempt before it, so a
+    second attempt could apply what an earlier attempt's owner approved, or tag from old lists.
+
+    Raises:
+        StepRefused: the attempt is not exactly 1, or the workflow did not say.
+    """
+    attempt = env.get("RUN_ATTEMPT", "")
+    if attempt != "1":
+        message = (
+            f"this is attempt {one_line(attempt) or 'unknown'} of the run, and only the first "
+            "attempt may release: a re-run would reuse the earlier approvals and lists, so "
+            "start a new run of the Release workflow instead"
+        )
+        raise StepRefused(message)
+    return 0
+
+
+def sweep_problem(run: Runner, env: Mapping[str, str], repository: str, target: str) -> str | None:
+    """Return why the nightly sweep of ``target`` is not green, or None when it finished green.
+
+    The sweep is the newest run of the sweep workflow on main at this same commit that was started
+    by its schedule or by hand. A run that is missing, queued, running, red, or cannot be read is a
+    reason, and each says so plainly; nothing here raises, because a night with no green sweep is
+    a night with no release, not a red run.
+    """
+    path = (
+        f"repos/{repository}/actions/workflows/{SWEEP_WORKFLOW}/runs"
+        f"?head_sha={target}&branch=main&per_page=100"
+    )
+    try:
+        answer = read_json(run, env, path)
+    except StepRefused:
+        return f"the runs of {SWEEP_WORKFLOW} could not be read"
+    listed = answer.get("workflow_runs") if isinstance(answer, dict) else None
+    if not isinstance(listed, list):
+        return f"the runs of {SWEEP_WORKFLOW} could not be read (an answer of another shape)"
+    mine: list[tuple[str, dict[str, object]]] = []
+    for item in listed:
+        if (
+            isinstance(item, dict)
+            and item.get("head_sha") == target
+            and item.get("head_branch") == "main"
+            and item.get("event") in SWEEP_EVENTS
+        ):
+            started = item.get("created_at")
+            if not isinstance(started, str):
+                return f"a run of {SWEEP_WORKFLOW} could not be read (no start time)"
+            mine.append((started, item))
+        elif not isinstance(item, dict):
+            return f"the runs of {SWEEP_WORKFLOW} could not be read (a run that is not an object)"
+    if not mine:
+        return f"no nightly sweep ({SWEEP_WORKFLOW}) has run on this commit"
+    newest = max(mine, key=lambda pair: pair[0])[1]
+    if newest.get("status") != "completed":
+        return f"the nightly sweep of this commit has not finished ({newest.get('status')})"
+    if newest.get("conclusion") != "success":
+        return f"the nightly sweep of this commit ended {one_line(str(newest.get('conclusion')))}"
+    return None
+
+
 def settled_names(value: str) -> tuple[str, ...]:
     """Read the space-separated host names a gated apply reports as settled.
 
@@ -516,26 +609,52 @@ def tag_message(host: str, target: str) -> str:
 
 
 def cut(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROOT) -> int:
-    """Cut the tag of each settled host, after ``release_cut.py`` says it may be cut.
+    """Cut the tag of each routine host the plan settled, except the hosts held for the owner.
 
-    Returns 0 when every settled host was tagged or none was settled, and 1 when any was refused or
-    failed; the others are still tagged.
+    A held host whose plan came back clean is among the settled ones, and is not tagged here: its
+    tag follows the owner's approval in this run, which is ``cut_held``.
+
+    Returns 0 when every such host was tagged (or was already) or none was settled, and 1 when any
+    was refused or failed; the others are still tagged.
 
     Raises:
         StepRefused: a name or a value cannot be read, or the rulesets cannot be listed.
     """
+    held = set(parse_list(required(env, "HELD_HOSTS"), "held hosts"))
+    names = tuple(sorted(set(settled_names(env.get("SETTLED_ROUTINE", ""))) - held))
+    return cut_hosts(names, env, run, root)
+
+
+def cut_held(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROOT) -> int:
+    """Cut the tag of each held host that settled, after the owner approved it in this run.
+
+    The workflow runs this only when the approval job passed in the same run. A held host settles
+    here by the second call applying it, or by a plan that was clean.
+
+    Raises:
+        StepRefused: no host is held, a value cannot be read, or the rulesets cannot be listed.
+    """
+    held = set(parse_list(required(env, "HELD_HOSTS"), "held hosts"))
+    if not held:
+        message = "no host is held, so there is no held host to tag"
+        raise StepRefused(message)
+    settled = {
+        *settled_names(env.get("SETTLED_ROUTINE", "")),
+        *settled_names(env.get("SETTLED_HELD", "")),
+    }
+    return cut_hosts(tuple(sorted(settled & held)), env, run, root)
+
+
+def cut_hosts(names: Sequence[str], env: Mapping[str, str], run: Runner, root: Path) -> int:
+    """Cut the tag of each host in ``names`` through ``release_cut.py``; see ``cut``.
+
+    Raises:
+        StepRefused: a value cannot be read, there is no token, or the rulesets cannot be listed.
+    """
     target = required(env, "TARGET")
     repository = required(env, "REPOSITORY")
-    names = tuple(
-        sorted(
-            {
-                *settled_names(env.get("SETTLED_ROUTINE", "")),
-                *settled_names(env.get("SETTLED_HELD", "")),
-            }
-        )
-    )
     if not names:
-        write_summary(env.get("GITHUB_STEP_SUMMARY"), ["No host settled, so no tag is cut."])
+        write_summary(env.get("GITHUB_STEP_SUMMARY"), ["No host to tag, so no tag is cut."])
         return 0
     if not env.get("TAG_TOKEN"):
         message = f"no token to write a tag was minted: is {KEY_SECRET} set in release-cut?"
@@ -543,6 +662,7 @@ def cut(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROO
     tag_token = env["TAG_TOKEN"]
     cut_program = str(CHECKS / "release_cut.py")
     failures: list[str] = []
+    notes: list[str] = []
     with tempfile.TemporaryDirectory() as directory:
         rulesets = Path(directory) / "rulesets.json"
         listed = run(["gh", "api", f"repos/{repository}/rulesets"], env)
@@ -551,14 +671,45 @@ def cut(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROO
             raise StepRefused(message)
         rulesets.write_text(listed.stdout, encoding="utf-8")
         for host in names:
+            try:
+                existing = tags_at_target(host, target, run, env, root)
+            except StepRefused as error:
+                failures.append(f"{host}: {error}")
+                continue
+            if existing:
+                notes.append(f"{host}: already tagged {existing[-1]} at this commit, nothing to do")
+                continue
             problem = cut_one(
                 host, target, repository, rulesets, tag_token, env, run, root, cut_program
             )
             if problem is not None:
                 failures.append(f"{host}: {problem}")
-    lines = [f"- {line}" for line in failures] or ["Every settled host was tagged."]
+    lines = [f"- {line}" for line in [*failures, *notes]] or ["Every host was tagged."]
     write_summary(env.get("GITHUB_STEP_SUMMARY"), ["## Tags", *lines])
     return 1 if failures else 0
+
+
+def tags_at_target(
+    host: str, target: str, run: Runner, env: Mapping[str, str], root: Path
+) -> tuple[str, ...]:
+    """Return the tags of ``host`` that already point at ``target``, from the local checkout.
+
+    ``git tag --points-at`` reads through an annotated tag to the commit it names. A name that is
+    not the whole form of one of this host's tags is not counted.
+
+    Raises:
+        StepRefused: the tags cannot be listed.
+    """
+    listed = run(["git", "-C", str(root), "tag", "--points-at", target, "--list", f"{host}/*"], env)
+    if listed.returncode != 0:
+        message = "the tags at this commit could not be listed"
+        raise StepRefused(message)
+    found = []
+    for name in listed.stdout.split():
+        parsed = TAG_AT_TARGET.fullmatch(name)
+        if parsed is not None and parsed["host"] == host:
+            found.append(name)
+    return tuple(sorted(found))
 
 
 def cut_one(  # noqa: PLR0913 - one tag needs the host, the commit, the token and the tools
@@ -643,18 +794,25 @@ def cut_one(  # noqa: PLR0913 - one tag needs the host, the commit, the token an
 def main(argv: Sequence[str]) -> int:
     """Run one step. Exit 0 on success, 1 on a refusal."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", maxsplit=1)[0])
-    parser.add_argument("command", choices=("switch", "check-key", "decide", "recheck", "cut"))
+    parser.add_argument(
+        "command",
+        choices=("switch", "attempt", "check-key", "decide", "recheck", "cut", "cut-held"),
+    )
     args = parser.parse_args(argv)
     if args.command == "switch":
         sys.stdout.write(f"switch={'on' if DELIVERY_ENABLED else 'off'}\n")
         return 0
     try:
+        if args.command == "attempt":
+            return check_attempt(os.environ)
         if args.command == "check-key":
             return check_key(os.environ)
         if args.command == "decide":
             return decide(os.environ)
         if args.command == "recheck":
             return recheck(os.environ)
+        if args.command == "cut-held":
+            return cut_held(os.environ)
         return cut(os.environ)
     except StepRefused as error:
         print(f"release_steps: refused: {error}", file=sys.stderr)

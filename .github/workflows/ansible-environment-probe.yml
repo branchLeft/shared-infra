@@ -23,6 +23,10 @@ name: Ansible environment probe
 # checked. That read happens only once delivery is switched on (the switch is DELIVERY_ENABLED in
 # release_steps.py): until the owner has made the environment, a read would only be red.
 #
+# `release-cut`, the environment that holds the tag App's key, exists already: it is read every day
+# and judged with `check_delivery.py main-only` to deploy from the branch main alone. Its key is a
+# secret the workflow's token cannot list, so only the branch policy is checked.
+#
 # Named limits:
 #   - the workflow's token cannot list environment secrets, so `ssh_apply_key` is not
 #     checked here (the command prints a note saying so);
@@ -65,6 +69,14 @@ jobs:
           gh api "repos/$REPOSITORY/environments/ansible-hosts/deployment-branch-policies" > "$RUNNER_TEMP/policies.json"
           gh api "repos/$REPOSITORY/environments/ansible-hosts/deployment_protection_rules" > "$RUNNER_TEMP/protection-rules.json"
 
+      - name: Read the release-cut branch policies
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPOSITORY/environments/release-cut/deployment-branch-policies" > "$RUNNER_TEMP/cut-policies.json"
+
       - name: Is delivery switched on
         id: switch
         run: python3 ansible/checks/release_steps.py switch >> "$GITHUB_OUTPUT"
@@ -105,3 +117,9 @@ jobs:
           "$RUNNER_TEMP/ansible-venv/bin/python" ansible/checks/check_delivery.py approval
           --environment "$RUNNER_TEMP/approval-environment.json"
           --policies "$RUNNER_TEMP/approval-policies.json"
+
+      - name: Judge that release-cut deploys from main alone
+        run: >-
+          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/checks/check_delivery.py main-only
+          --name release-cut
+          --policies "$RUNNER_TEMP/cut-policies.json"

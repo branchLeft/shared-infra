@@ -1,6 +1,6 @@
 # release_steps.py: the steps of the release workflow
 
-`release.yml` runs four commands of this program and nothing else of its own. Each reads its values
+`release.yml` runs the commands of this program and nothing else of its own. Each reads its values
 from the environment (no expression is ever expanded inside a script) and fails closed: a value it
 cannot read is a refusal, the step exits 1, and nothing after it runs.
 
@@ -9,11 +9,18 @@ cannot read is a refusal, the step exits 1, and nothing after it runs.
   only) and hands the lists on as job outputs.
 - `release_steps.py recheck` is the first step of `approve`, after the owner's wait. It asks
   `release_gate.py recheck`.
-- `release_steps.py check-key` is the first step of `cut`. It refuses in plain words, before a
+- `release_steps.py attempt` is the first step of both cut jobs, and `decide` makes the same
+  check. Only the first attempt of a run may release: a re-run of failed jobs reuses the
+  approval and the lists of the attempt before it, so a later attempt is refused with a message
+  saying to start a new run of the Release workflow. The call jobs and `approve` are skipped on a
+  later attempt, before the owner could be asked again.
+- `release_steps.py check-key` is the next step of both cut jobs. It refuses in plain words, before a
   token is minted or a tag touched, when the key `RELEASE_APP_PRIVATE_KEY` of `release-cut` is not
   set (the workflow passes only whether it is set; an agent token cannot read that).
-- `release_steps.py cut` is the `cut` job. For each host a gated apply settled it asks
-  `release_cut.py next-tag` and `check`, and only then writes the tag.
+- `release_steps.py cut` is the `cut` job: the routine hosts a gated apply settled, never a held
+  host. `release_steps.py cut-held` is the `cut-held` job: the held hosts, and only when `approve`
+  passed in the same run. For each host: `release_cut.py next-tag` and `check`, and only then the
+  tag is written.
 
 ## The switch
 
@@ -25,10 +32,26 @@ text), so none starts: no host is asked and no tag is cut. `test_release_steps.p
 constant off, and a sabotage test shows it going red when it is on.
 
 Turning delivery on is one change: `DELIVERY_ENABLED = True`, with the matching line of the pin in
-`test_release_steps.py`, in a pull request the owner merges (the whole of `ansible/checks/` is
-owned). The owner's steps come first; see the pull request that added this file. Once on, `decide`
-also reads `release-approval` and refuses unless it exists with a reviewer (`approval_findings`,
-which the daily probe uses too).
+`test_release_steps.py`, **and the removal of `ansible-delivery.yml`**, in a pull request the owner
+merges (the whole of `ansible/checks/` is owned). While the push delivery still delivers, a
+release of X that reverts a waiting push W plans clean and tags X without applying, and then W
+applies: the host runs W under X's tag. `check_delivery.py release` therefore refuses a switch
+that is on while `ansible-delivery.yml` still has a `push` trigger, and `check_delivery.py caller`
+accepts the file's absence once the switch is on. The owner's steps come first; see the pull
+request that added this file. Once on, `decide` also reads `release-approval` and refuses unless
+it exists with a reviewer (`approval_findings`, which the daily probe uses too).
+
+### The nightly sweep
+
+By night `decide` sets `switch` to `on` only when the newest run of the sweep (`ansible.yml`, by
+its schedule or by hand) on main at this same commit finished with success. A sweep that is
+missing, queued, running, red, of another commit, or cannot be read means no night release: the
+run stays green, the summary says so plainly, and no host is asked. A day release does not wait
+for the sweep (a failure the sweep would find is found by the next nightly sweep). The sweep is
+read only when delivery is on. `NIGHT_CRON` (`30 5 * * *`) is held later than `SWEEP_CRON`
+(`41 2 * * *`, the schedule of `ansible.yml`) plus `SWEEP_LONGEST_MINUTES`, the longest the sweep
+has taken, by `check_delivery.py release`; the sweep's real start has run hours after its cron, so
+a night release will often find no green sweep of its commit and wait for the day one.
 
 ## What `decide` hands on
 
@@ -53,11 +76,17 @@ never gives it a branch name or a fresh read of main (`check_delivery.py release
 A manual run needs `expedite`, one printable line of at most 300 characters. It is written to the
 run summary with the actor and the account that started the run.
 
-## `cut`
+## `cut` and `cut-held`
 
-The hosts are those `deliver` and `deliver-held` report as `settled_hosts` (a host's plan was clean,
-or it was applied and the second run changed nothing). The names are read as host names and `mx1`
-and `micros1` are refused. For each host: `release_cut.py next-tag`, then `release_cut.py check`
+The hosts are those the calls report as `settled_hosts` (a host's plan was clean, or it was applied
+and the second run changed nothing). The plan covers every host, so a held host whose plan came
+back clean is among the settled ones; a clean plan is not the owner's click, so `cut` takes the
+settled routine hosts without the held ones (`HELD_HOSTS`), and `cut-held` takes the held hosts
+that settled, in a job that runs only when `approve` succeeded in this run. The names are read as
+host names and `mx1` and `micros1` are refused. A host whose newest tag already points at this
+commit (the night's tag, when the day run releases the same commit) is done: it is skipped with a
+line in the summary and the run stays green, because `release_cut.py` refuses a second tag on one
+commit. For each other host: `release_cut.py next-tag`, then `release_cut.py check`
 (every rule of `release_cut.md`), then two writes with the token of the tag App
 (`branchleft-host-tagger`, id `TAG_APP_ID`, a public constant; its key is the one secret of
 `release-cut`), which is the only token in the program that writes: the tag object, then the tag. A host that
@@ -75,4 +104,4 @@ Nothing here deletes or moves a tag.
 
 `test_release_steps.py` runs every step against a fake runner: the switch, the environment read,
 the target, the window, the justification, the lists (the gate's own rendering is read too), the
-recheck and the cut. `test_release_workflow.py` holds `release.yml` to `check_delivery.py release`.
+attempt, the sweep, the recheck and the two cuts (a real repository is read for the tag listing). `test_release_workflow.py` holds `release.yml` to `check_delivery.py release`.

@@ -15,8 +15,10 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 import check_delivery
+import release_steps
 from check_pins import load_yaml
 
 ROOT = check_delivery.REPO_ROOT
@@ -156,7 +158,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "job deliver-held must need exactly",
         )
         self.assert_red(
-            set_key("cut", "needs", ["decide", "deliver"]),
+            set_key("cut", "needs", ["decide"]),
             "job cut must need exactly",
         )
         self.assertEqual([], self.findings())
@@ -373,7 +375,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     # ---- sabotage: the switch and the target -----------------------------------------------
 
     def test_sabotage_a_job_that_runs_with_the_switch_off(self) -> None:
-        for name in ("deliver", "approve", "deliver-held", "cut"):
+        for name in ("deliver", "approve", "deliver-held", "cut", "cut-held"):
 
             def change(document: dict[str, object], name: str = name) -> None:
                 condition = job(document, name)["if"]
@@ -384,7 +386,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual([], self.findings())
 
     def test_sabotage_the_target_is_not_the_commit_of_the_run(self) -> None:
-        for name, run in (("decide", "decide"), ("approve", "approve"), ("cut", "cut")):
+        for name, run in (
+            ("decide", "decide"),
+            ("approve", "approve"),
+            ("cut", "cut"),
+            ("cut-held", "cut-held"),
+        ):
             for target in (
                 "main",
                 "${{ github.ref }}",
@@ -410,7 +417,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual([], self.findings())
 
     def test_sabotage_no_fetch_of_main_and_the_tags(self) -> None:
-        for name in ("decide", "cut"):
+        for name in ("decide", "cut", "cut-held"):
 
             def change(document: dict[str, object], name: str = name) -> None:
                 steps = mapping(job(document, name))["steps"]
@@ -603,6 +610,266 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assert_red(change, "the token step of job cut has permission-workflows")
         self.assertEqual([], self.findings())
 
+    # ---- sabotage: what decide hands on and what each step is given ------------------------
+
+    def test_sabotage_the_outputs_of_decide_are_the_six_and_each_its_own(self) -> None:
+        def output(name: str) -> str:
+            return "${{ steps.decide.outputs." + name + " }}"
+
+        wrong: dict[str, dict[str, str] | None] = {
+            "a dropped routine_only": {
+                key: output(key)
+                for key in ("switch", "window", "held_only", "held_hosts", "held_tags")
+            },
+            "a mistyped routine_only": {
+                key: output("routine_onyl" if key == "routine_only" else key)
+                for key in check_delivery.DECIDE_OUTPUTS
+            },
+            "routine_only mapped to held_only": {
+                key: output("held_only" if key == "routine_only" else key)
+                for key in check_delivery.DECIDE_OUTPUTS
+            },
+            "held_only mapped to routine_only": {
+                key: output("routine_only" if key == "held_only" else key)
+                for key in check_delivery.DECIDE_OUTPUTS
+            },
+            "held_hosts rewired to held_only": {
+                key: output("held_only" if key == "held_hosts" else key)
+                for key in check_delivery.DECIDE_OUTPUTS
+            },
+            "the switch mapped to the window": {
+                key: output("window" if key == "switch" else key)
+                for key in check_delivery.DECIDE_OUTPUTS
+            },
+            "an extra output": {
+                **{key: output(key) for key in check_delivery.DECIDE_OUTPUTS},
+                "extra": output("extra"),
+            },
+            "no outputs": None,
+        }
+        for label, outputs in wrong.items():
+
+            def change(document: dict[str, object], outputs: object = outputs) -> None:
+                if outputs is None:
+                    job(document, "decide").pop("outputs")
+                else:
+                    job(document, "decide")["outputs"] = outputs
+
+            with self.subTest(label):
+                self.assert_red(change, "job decide must hand on exactly these outputs")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_another_job_has_outputs(self) -> None:
+        def change(document: dict[str, object]) -> None:
+            job(document, "approve")["outputs"] = {"held": "${{ steps.x.outputs.y }}"}
+
+        self.assert_red(change, "job approve has outputs, which is not allowed")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_a_step_is_given_a_value_that_is_not_its_own(self) -> None:
+        held = "${{ needs.decide.outputs.held_hosts }}"
+        settled = "${{ needs.deliver-held.outputs.settled_hosts }}"
+        rewired: list[tuple[str, str, object]] = [
+            ("approve", "HELD_HOSTS", "${{ needs.decide.outputs.held_only }}"),
+            ("approve", "HELD_TAGS", held),
+            ("approve", "HELD_HOSTS", "none"),
+            ("cut", "SETTLED_ROUTINE", settled),
+            ("cut", "SETTLED_ROUTINE", "${{ needs.deliver.outputs.unnamed_changing_hosts }}"),
+            ("cut", "HELD_HOSTS", "${{ needs.decide.outputs.routine_only }}"),
+            ("cut", "HELD_HOSTS", "none"),
+            ("cut", "TAG_TOKEN", "${{ github.token }}"),
+            ("cut", "GH_TOKEN", "${{ steps.app-token.outputs.token }}"),
+            ("cut-held", "SETTLED_HELD", "${{ needs.deliver.outputs.settled_hosts }}"),
+            ("cut-held", "HELD_HOSTS", "${{ needs.decide.outputs.held_only }}"),
+            ("decide", "EVENT_NAME", "workflow_dispatch"),
+            ("decide", "EXPEDITE", "scheduled"),
+            ("decide", "RUN_ATTEMPT", "1"),
+            ("decide", "GH_TOKEN", "${{ secrets.SSH_CHECK_KEY }}"),
+        ]
+        for name, key, value in rewired:
+
+            def change(
+                document: dict[str, object], name: str = name, key: str = key, value: object = value
+            ) -> None:
+                mapping(step_running(document, name, release_steps_run(name))["env"])[key] = value
+
+            with self.subTest(f"{name} {key} -> {value}"):
+                self.assert_red(change, f"the step running {release_steps_run(name)!r}")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_a_step_loses_or_gains_a_value(self) -> None:
+        for name, key in (
+            ("approve", "HELD_TAGS"),
+            ("cut", "HELD_HOSTS"),
+            ("cut-held", "HELD_HOSTS"),
+            ("decide", "RUN_ATTEMPT"),
+        ):
+
+            def drop(document: dict[str, object], name: str = name, key: str = key) -> None:
+                mapping(step_running(document, name, release_steps_run(name))["env"]).pop(key)
+
+            def add(document: dict[str, object], name: str = name) -> None:
+                mapping(step_running(document, name, release_steps_run(name))["env"])["EXTRA"] = "x"
+
+            self.assert_red(drop, f"the step running {release_steps_run(name)!r}")
+            self.assert_red(add, f"the step running {release_steps_run(name)!r}")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_the_token_step_is_given_another_owner_or_repository(self) -> None:
+        for key, value in (
+            ("owner", "someone-else"),
+            ("repositories", "other-repo"),
+            ("repositories", "${{ github.repository }}"),
+        ):
+
+            def change(document: dict[str, object], key: str = key, value: str = value) -> None:
+                for name in ("cut", "cut-held"):
+                    for step in listing(job(document, name)["steps"]):
+                        if str(mapping(step).get("uses", "")).startswith(
+                            "actions/create-github-app-token@"
+                        ):
+                            mapping(mapping(step)["with"])[key] = value
+
+            self.assert_red(change, f"the token step of job cut must pass {key}")
+        self.assertEqual([], self.findings())
+
+    # ---- sabotage: the conditions are exact ------------------------------------------------
+
+    def test_sabotage_a_condition_is_negated_or_rewritten(self) -> None:
+        for name in ("deliver", "approve", "deliver-held", "cut", "cut-held"):
+            wanted = check_delivery.RELEASE_IF[name]
+            for label, rewritten in (
+                ("negated", f"!({wanted})"),
+                ("or true", f"({wanted}) || true"),
+                ("switch only", check_delivery.SWITCH_ON),
+                ("true", "true"),
+                ("extra clause", f"{wanted} && needs.decide.outputs.window == 'night'"),
+            ):
+                with self.subTest(f"{name} {label}"):
+                    self.assert_red(
+                        set_key(name, "if", rewritten),
+                        f"the condition of job {name} must be exactly",
+                    )
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_a_list_that_may_be_empty_reaches_a_call(self) -> None:
+        for name, empty in (
+            ("deliver", "needs.decide.outputs.routine_only != ''"),
+            ("deliver-held", "needs.decide.outputs.held_only != ''"),
+        ):
+
+            def change(document: dict[str, object], name: str = name, empty: str = empty) -> None:
+                condition = folded(job(document, name)["if"])
+                job(document, name)["if"] = condition.replace(f"&& {empty}", "")
+
+            self.assert_red(change, f"the condition of job {name} must say {empty!r}")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_a_rerun_is_not_stopped(self) -> None:
+        attempt = "github.run_attempt == 1"
+        for name in ("deliver", "approve", "deliver-held"):
+
+            def change(document: dict[str, object], name: str = name) -> None:
+                condition = folded(job(document, name)["if"])
+                job(document, name)["if"] = condition.replace(f"&& {attempt}", "")
+
+            self.assert_red(change, f"the condition of job {name} must say {attempt!r}")
+        for name in ("cut", "cut-held"):
+
+            def drop_attempt_step(document: dict[str, object], name: str = name) -> None:
+                steps = listing(job(document, name)["steps"])
+                steps[:] = [s for s in steps if mapping(s).get("run") != check_delivery.ATTEMPT_RUN]
+
+            def attempt_last(document: dict[str, object], name: str = name) -> None:
+                steps = listing(job(document, name)["steps"])
+                index = next(
+                    i
+                    for i, s in enumerate(steps)
+                    if mapping(s).get("run") == check_delivery.ATTEMPT_RUN
+                )
+                steps.append(steps.pop(index))
+
+            def start_only_if_settled(document: dict[str, object], name: str = name) -> None:
+                condition = folded(job(document, name)["if"])
+                job(document, name)["if"] = condition.replace("github.run_attempt != 1 || ", "")
+
+            self.assert_red(drop_attempt_step, f"job {name} must run")
+            self.assert_red(attempt_last, f"job {name} must run")
+            self.assert_red(start_only_if_settled, f"the condition of job {name} must")
+        self.assertEqual([], self.findings())
+
+    # ---- sabotage: a held host is tagged only after the owner approved it ------------------
+
+    def test_sabotage_the_held_cut_runs_without_the_approval_of_this_run(self) -> None:
+        def no_approval_in_if(document: dict[str, object]) -> None:
+            condition = folded(job(document, "cut-held")["if"])
+            job(document, "cut-held")["if"] = condition.replace(
+                "&& needs.approve.result == 'success'", ""
+            )
+
+        def no_approval_need(document: dict[str, object]) -> None:
+            set_key("cut-held", "needs", ["decide", "deliver", "deliver-held"])(document)
+
+        self.assert_red(no_approval_in_if, "the condition of job cut-held must say")
+        self.assert_red(no_approval_need, "job cut-held must need exactly")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_the_routine_cut_is_given_what_the_held_call_settled(self) -> None:
+        def change(document: dict[str, object]) -> None:
+            env = mapping(step_running(document, "cut", release_steps_run("cut"))["env"])
+            env["SETTLED_HELD"] = "${{ needs.deliver-held.outputs.settled_hosts }}"
+
+        def waits_for_the_held_call(document: dict[str, object]) -> None:
+            set_key("cut", "needs", ["decide", "deliver", "approve", "deliver-held"])(document)
+
+        self.assert_red(change, "the step running")
+        self.assert_red(waits_for_the_held_call, "job cut must need exactly")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_the_two_cuts_share_a_queue_that_may_drop_one(self) -> None:
+        def same_group(document: dict[str, object]) -> None:
+            mapping(job(document, "cut-held")["concurrency"])["group"] = (
+                "release-cut-${{ github.repository }}"
+            )
+
+        def held_cancels(document: dict[str, object]) -> None:
+            mapping(job(document, "cut-held")["concurrency"])["cancel-in-progress"] = True
+
+        self.assert_red(same_group, "job cut-held must hold the group")
+        self.assert_red(held_cancels, "job cut-held must hold the group")
+        self.assertEqual([], self.findings())
+
+    # ---- sabotage: a secret named in another case ------------------------------------------
+
+    def test_sabotage_a_secret_named_in_another_case_is_still_a_secret(self) -> None:
+        def upper(document: dict[str, object]) -> None:
+            step = step_running(document, "approve", release_steps_run("approve"))
+            mapping(step["env"])["EXTRA"] = "${{ SECRETS.SSH_APPLY_KEY }}"
+
+        def lower(document: dict[str, object]) -> None:
+            step = step_running(document, "decide", release_steps_run("decide"))
+            mapping(step["env"])["EXTRA"] = "${{ secrets.ssh_check_key }}"
+
+        def mixed_in_cut(document: dict[str, object]) -> None:
+            step = step_running(document, "cut", release_steps_run("cut"))
+            mapping(step["env"])["EXTRA"] = "${{ SeCrEtS.SSH_APPLY_KEY }}"
+
+        self.assert_red(upper, "job approve names 'SECRETS.SSH_APPLY_KEY'")
+        self.assert_red(lower, "job decide names 'secrets.ssh_check_key'")
+        self.assert_red(mixed_in_cut, "job cut names 'SeCrEtS.SSH_APPLY_KEY'")
+        self.assertEqual([], self.findings())
+
+    def test_the_key_of_the_cut_jobs_is_the_same_secret_in_any_case(self) -> None:
+        def lower(document: dict[str, object]) -> None:
+            for step in listing(job(document, "cut")["steps"]):
+                if mapping(step).get("run") == check_delivery.KEY_RUN:
+                    mapping(step)["env"] = {
+                        "KEY_SET": "${{ secrets.release_app_private_key != '' }}"
+                    }
+
+        found = self.findings(lower)
+        self.assertEqual([], [item for item in found if "names" in item], found)
+
 
 def release_steps_run(name: str) -> str:
     """Return the command the job ``name`` must run, as check_delivery.py holds it."""
@@ -683,6 +950,120 @@ class ReleaseApprovalEnvironmentTests(unittest.TestCase):
         status, output = self.run_main(loose, self.GOOD_POLICIES)
         self.assertEqual(1, status)
         self.assertIn("has no custom branch policy", output)
+
+
+class SwitchBesidePushDeliveryTests(unittest.TestCase):
+    """The switch and the removal of the push delivery are one change."""
+
+    def caller(self) -> object:
+        document, problem = load_yaml(ROOT / check_delivery.CALLER)
+        if problem is not None:
+            raise OSError(problem)
+        return document
+
+    def test_the_committed_tree_is_green_with_the_switch_off(self) -> None:
+        self.assertEqual([], check_delivery.switch_findings(enabled=False, caller=self.caller()))
+
+    def test_sabotage_a_switch_that_is_on_beside_the_push_delivery_is_red(self) -> None:
+        found = check_delivery.switch_findings(enabled=True, caller=self.caller())
+        self.assertEqual(1, len(found), found)
+        self.assertIn("push", found[0])
+        self.assertIn("one change", found[0])
+
+    def test_a_switch_that_is_on_with_the_push_delivery_removed_is_green(self) -> None:
+        self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=None))
+        scheduled = {"on": {"schedule": [{"cron": "0 0 * * *"}]}, "jobs": {}}
+        self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=scheduled))
+
+    def test_the_committed_check_reads_the_switch_and_the_caller(self) -> None:
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            found = check_delivery.check_release(ROOT)
+        self.assertTrue(any("push" in item and "one change" in item for item in found), found)
+
+    def test_the_delivery_caller_may_be_absent_once_the_switch_is_on(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".github" / "workflows").mkdir(parents=True)
+            self.assertNotEqual([], check_delivery.check_caller(root))
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                self.assertEqual([], check_delivery.check_caller(root))
+
+
+class NightScheduleTests(unittest.TestCase):
+    """The night release starts after the nightly sweep has had time to finish."""
+
+    def test_the_committed_schedules_leave_the_sweep_its_time(self) -> None:
+        self.assertEqual([], check_delivery.sweep_schedule_findings(ROOT))
+
+    def test_the_sweeps_cron_is_the_one_of_the_workflow_it_names(self) -> None:
+        document, problem = load_yaml(WORKFLOWS / release_steps.SWEEP_WORKFLOW)
+        self.assertIsNone(problem)
+        schedule = listing(mapping(mapping(document)["on"])["schedule"])
+        self.assertEqual(
+            [release_steps.SWEEP_CRON], [mapping(item).get("cron") for item in schedule]
+        )
+
+    def test_sabotage_a_night_release_that_starts_before_the_sweep_can_finish(self) -> None:
+        for night in ("30 4 * * *", "41 2 * * *", "0 0 * * *", "59 4 * * *"):
+            found = check_delivery.night_after_sweep_findings(
+                night, release_steps.SWEEP_CRON, release_steps.SWEEP_LONGEST_MINUTES
+            )
+            self.assertTrue(any("sweep" in item for item in found), (night, found))
+        self.assertEqual(
+            [],
+            check_delivery.night_after_sweep_findings(
+                release_steps.NIGHT_CRON,
+                release_steps.SWEEP_CRON,
+                release_steps.SWEEP_LONGEST_MINUTES,
+            ),
+        )
+
+    def test_a_cron_that_is_not_one_fixed_time_is_a_finding(self) -> None:
+        for night in ("*/5 * * * *", "30 4 * * 1", "x y * * *", "30 25 * * *", ""):
+            found = check_delivery.night_after_sweep_findings(
+                night, release_steps.SWEEP_CRON, release_steps.SWEEP_LONGEST_MINUTES
+            )
+            self.assertNotEqual([], found, night)
+
+    def test_the_night_release_stays_in_the_night_window(self) -> None:
+        hour = int(release_steps.NIGHT_CRON.split()[1])
+        self.assertLess(hour, release_steps.DAY_FROM_HOUR)
+
+
+class ReleaseCutBranchTests(unittest.TestCase):
+    """The probe reads the release-cut environment and judges that it deploys from main alone."""
+
+    def run_main(self, policies: object) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "p.json"
+            path.write_text(json.dumps(policies), encoding="utf-8")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = check_delivery.main(
+                    ["main-only", "--name", "release-cut", "--policies", str(path)]
+                )
+        return status, output.getvalue()
+
+    def test_main_alone_passes(self) -> None:
+        status, output = self.run_main({"branch_policies": [{"name": "main", "type": "branch"}]})
+        self.assertEqual(0, status)
+        self.assertIn("0 finding(s)", output)
+
+    def test_sabotage_an_environment_that_deploys_from_another_branch_fails(self) -> None:
+        for names in (["main", "dev"], ["dev"], []):
+            policies = {"branch_policies": [{"name": name, "type": "branch"} for name in names]}
+            status, output = self.run_main(policies)
+            self.assertEqual(1, status, names)
+            self.assertIn("must deploy from the branch main alone", output)
+        status, _ = self.run_main({"message": "Not Found"})
+        self.assertEqual(1, status)
+
+    def test_the_probe_reads_and_judges_the_release_cut_environment(self) -> None:
+        text = (WORKFLOWS / "ansible-environment-probe.yml").read_text(encoding="utf-8")
+        self.assertIn("environments/release-cut/deployment-branch-policies", text)
+        self.assertIn("check_delivery.py main-only", text)
+        self.assertIn("--name release-cut", text)
+        self.assertIn("cut-policies.json", text)
 
 
 if __name__ == "__main__":

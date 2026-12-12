@@ -5,11 +5,12 @@ name: Release
 # an environment that holds no key. Rules: ansible/checks/check_delivery.py `release` (which reads
 # this file), ansible/checks/release_steps.py and release_gate.py (which the steps call).
 #
-# DELIVERY IS OFF. Until the owner has made the release-approval and release-cut environments and
-# turned the switch on, every run does only the first job: it reads, prints what it would do in
-# the run summary, and stops. The one switch is DELIVERY_ENABLED in ansible/checks/release_steps.py
-# (default False, pinned by test_release_steps.py): the decide job prints it as the output
-# `switch`, and every later job runs only when that output is `on`.
+# DELIVERY IS OFF. Until the owner has made the release-approval environment and turned the switch
+# on, every run does only the first job: it reads, prints what it would do in the run summary, and
+# stops. The one switch is DELIVERY_ENABLED in ansible/checks/release_steps.py (default False,
+# pinned by test_release_steps.py): the decide job prints it as the output `switch`, and every later
+# job runs only when that output is `on`. At night the switch is `on` only when the nightly sweep
+# (ansible.yml) finished green at this same commit; a day release does not wait for the sweep.
 #
 # The jobs, in order:
 #   decide        reads main and every host tag, holds no secret, and prints the host lists. A list
@@ -20,14 +21,24 @@ name: Release
 #                 only when a host that is held would change. Its first step re-reads the held
 #                 hosts' tags and refuses if any moved.
 #   deliver-held  runs only when approve passed: plans again and applies only the held hosts.
-#   cut           writes each settled host's tag, through release_cut.py, in release-cut.
+#   cut           writes the tag of each routine host that settled, never a held host's, through
+#                 release_cut.py, in release-cut.
+#   cut-held      writes the tag of each held host that settled, only when approve passed in this
+#                 same run: a clean plan alone never clears a hold.
 #
-# The push to main still delivers through ansible-delivery.yml for now (a later change removes
-# it). Both callers run the same reusable workflow at the same environment, whose concurrency
-# groups are named by repository and environment alone (ansible-plan-<repo>, ansible-apply-<repo>-
-# ansible-hosts), so a push delivery and a release never plan or apply at once, in either order.
-# A host already at the commit plans clean, so the second of the two applies nothing. This file
-# sets no workflow-level concurrency group: a newer run's plan must stay readable.
+# Only the first attempt of a run may release. A re-run of failed jobs would reuse the approval and
+# the lists of the attempt before it, so every job after decide stops on a later attempt (the call
+# jobs are skipped, the two cut jobs fail with a message saying to start a new run).
+#
+# The push to main still delivers through ansible-delivery.yml while DELIVERY_ENABLED is False,
+# and only then: the switch is turned on in the same change that removes that workflow, and
+# check_delivery.py refuses a switch that is on beside it. Two deliveries that can both tag would
+# let a push delivery apply a commit a release had already tagged, so a host would run one commit
+# and carry the tag of another. While both exist, the release only reads and prints.
+# This file sets no workflow-level concurrency group: a newer run's plan must stay readable. The
+# reusable workflow's own groups (ansible-plan-<repo>, ansible-apply-<repo>-ansible-hosts) queue one
+# plan and one apply per repository, and a queued plan is replaced by a newer queued plan, so a
+# release's plan can be replaced by a later one and the run then ends red with nothing applied.
 #
 # Every job's token is the least it needs, every action is pinned to a commit, and no `run:` holds
 # an expression: values reach a script only through `env:`. TARGET is always github.sha, the
@@ -35,7 +46,7 @@ name: Release
 
 on:
   schedule:
-    - cron: '30 4 * * *'
+    - cron: '30 5 * * *'
     - cron: '0 10 * * *'
   workflow_dispatch:
     inputs:
@@ -89,12 +100,17 @@ jobs:
           EXPEDITE: ${{ inputs.expedite }}
           ACTOR: ${{ github.actor }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: python3 ansible/checks/release_steps.py decide
 
   deliver:
     name: Plan every host, apply the routine hosts
     needs: [decide]
-    if: needs.decide.outputs.switch == 'on'
+    # An empty list is never passed on: only-hosts empty means every host.
+    if: >-
+      needs.decide.outputs.switch == 'on'
+      && github.run_attempt == 1
+      && needs.decide.outputs.routine_only != ''
     permissions:
       contents: read
       actions: read
@@ -131,6 +147,7 @@ jobs:
     needs: [decide, deliver]
     if: >-
       needs.decide.outputs.switch == 'on'
+      && github.run_attempt == 1
       && needs.decide.outputs.window == 'day'
       && needs.decide.outputs.held_hosts != 'none'
       && needs.deliver.result == 'success'
@@ -161,7 +178,9 @@ jobs:
     needs: [decide, deliver, approve]
     if: >-
       needs.decide.outputs.switch == 'on'
+      && github.run_attempt == 1
       && needs.approve.result == 'success'
+      && needs.decide.outputs.held_only != ''
     permissions:
       contents: read
       actions: read
@@ -193,16 +212,17 @@ jobs:
       ssh_apply_key: ${{ secrets.SSH_APPLY_KEY }}
       ssh_host_apply_keys: ${{ secrets.SSH_HOST_APPLY_KEYS }}
 
-  # Each host a call settled gets its tag: its plan was clean, or it was applied and the second
-  # run changed nothing. A call that ended red still names the hosts that individually passed.
+  # Each routine host a call settled gets its tag: its plan was clean, or it was applied and the
+  # second run changed nothing. A call that ended red still names the hosts that individually
+  # passed. A host held for the owner is not tagged here, whatever its plan said.
   cut:
-    name: Tag the hosts that settled
-    needs: [decide, deliver, approve, deliver-held]
+    name: Tag the routine hosts that settled
+    needs: [decide, deliver]
     if: >-
       !cancelled()
       && needs.decide.outputs.switch == 'on'
       && needs.decide.result == 'success'
-      && (needs.deliver.outputs.settled_hosts != '' || needs.deliver-held.outputs.settled_hosts != '')
+      && (github.run_attempt != 1 || needs.deliver.outputs.settled_hosts != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-cut
@@ -221,6 +241,12 @@ jobs:
 
       - name: Fetch main and every host tag
         run: git fetch --force --tags origin '+refs/heads/main:refs/remotes/origin/main'
+
+      # A later attempt would tag from the first attempt's lists: refuse it, say to start a new run.
+      - name: Refuse a run started again
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 ansible/checks/release_steps.py attempt
 
       # A secret's presence cannot be read by an agent token, so say plainly here, before any token
       # is minted or any tag touched, when the key is not set. Only whether it is set is passed on.
@@ -248,5 +274,67 @@ jobs:
           TARGET: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
           SETTLED_ROUTINE: ${{ needs.deliver.outputs.settled_hosts }}
-          SETTLED_HELD: ${{ needs.deliver-held.outputs.settled_hosts }}
+          HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
         run: python3 ansible/checks/release_steps.py cut
+
+  # Each held host that settled gets its tag, and only when the owner approved the held hosts in
+  # this same run: approve passed. A held host whose plan was clean is among the hosts the first
+  # call settled; a clean plan is not the owner's click, so it waits here with the rest.
+  cut-held:
+    name: Tag the held hosts the owner approved
+    needs: [decide, deliver, approve, deliver-held]
+    if: >-
+      !cancelled()
+      && needs.decide.outputs.switch == 'on'
+      && needs.decide.result == 'success'
+      && needs.approve.result == 'success'
+      && (github.run_attempt != 1 || needs.deliver.outputs.settled_hosts != '' || needs.deliver-held.outputs.settled_hosts != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-cut
+    concurrency:
+      group: release-cut-held-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Fetch main and every host tag
+        run: git fetch --force --tags origin '+refs/heads/main:refs/remotes/origin/main'
+
+      - name: Refuse a run started again
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 ansible/checks/release_steps.py attempt
+
+      - name: Check the App key is set
+        env:
+          KEY_SET: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: python3 ansible/checks/release_steps.py check-key
+
+      - name: Mint the token that can write a tag
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: '6125341'
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Cut the held hosts' tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_TOKEN: ${{ steps.app-token.outputs.token }}
+          TARGET: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          SETTLED_ROUTINE: ${{ needs.deliver.outputs.settled_hosts }}
+          SETTLED_HELD: ${{ needs.deliver-held.outputs.settled_hosts }}
+          HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
+        run: python3 ansible/checks/release_steps.py cut-held
