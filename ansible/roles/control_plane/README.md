@@ -106,7 +106,7 @@ hand step:
    accepted. Why: the deploy wrapper restores only the image pin when a start fails. On 8 Dec
    the new compose file named a secret file that was not on the host, the start failed, the
    previous pin went back, and the previous image failed to start on the new compose file too:
-   the console answered 502 for about four hours (workspace#4893). A failure after the wrapper
+   the console answered 502 for about four hours (8 Dec 2026). A failure after the wrapper
    has gone through puts the compose files back under the new pin; the pin is the wrapper's.
 
 The reload runs on every apply, not only when the file changed, so a run interrupted after

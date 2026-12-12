@@ -1196,9 +1196,9 @@ class StackFilesKeptOnFailedStartTests(unittest.TestCase):
 
     On 8 Dec the compose file was delivered before the deploy wrapper ran. The start failed,
     the wrapper put the previous image pin back, and the previous image then failed too on the
-    new compose file: the console answered 502 for about four hours (workspace#4893, follow-up
-    3). The compose files and the interpolation file are therefore kept when they replace
-    others, and the block's rescue puts them back and starts the stack on them.
+    new compose file: the console answered 502 for about four hours. The compose files and the
+    interpolation file are therefore kept when they replace others, and the block's rescue puts
+    them back and starts the stack on them.
     """
 
     def setUp(self) -> None:

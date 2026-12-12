@@ -361,7 +361,7 @@
 # Each file it replaces is kept beside it (Ansible's backup, made only when the new file differs),
 # so that the block below, which holds the deploy wrapper, can put the stack back as it was if the
 # start fails: the wrapper restores only the image pin, and the previous image does not start on a
-# compose file it was not written for (8 Dec, workspace#4893). The block removes the copies when
+# compose file it was not written for (8 Dec 2026). The block removes the copies when
 # the deploy went through, so a second apply of one commit makes none.
 - name: Deliver the stack's compose files
   ansible.builtin.copy:
