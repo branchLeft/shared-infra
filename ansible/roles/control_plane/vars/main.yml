@@ -201,6 +201,15 @@ control_plane_stack_files_hidden:
   - compose.yml
   - compose.init.yml
 
+# The copies this run kept of the files it replaced (the compose files and the interpolation file),
+# each with its path and its copy. A file that was not replaced has no copy and is not listed, and
+# nothing is listed on a first deploy, in check mode or when a second apply changes nothing. The
+# registers are the two delivery tasks'; the loops of the block and its rescue read this list.
+control_plane_kept_stack_copies: >-
+  {{ ((control_plane_compose_delivery | default({})).results | default([])
+      + [control_plane_env_delivery | default({})])
+     | selectattr('backup_file', 'defined') | list }}
+
 control_plane_stack_unit: branchleft-compose@control-plane.service
 control_plane_deploy_wrapper: /usr/local/sbin/branchleft-deploy
 

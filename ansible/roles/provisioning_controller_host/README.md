@@ -141,7 +141,12 @@ changes, and the service also runs once at boot. The service runs the relay prog
 reads the API's file without following a link, refuses a file another uid owns or a malformed entry,
 and adds the entries the controller's ledger does not yet hold. The ledger is replaced by a temporary
 file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger only gains
-entries; an id held with different content is refused and nothing is written. The relay is on whatever
+entries; an id held with different content is refused and nothing is written. The API records a
+departure approval (the one scope `departure`, alone) in the same file. The ledger is the onboarding
+queue, so the relay checks a departure as it checks every entry, counts it in its log line
+(`N departure(s) left out of the ledger`, never which), and does not copy it: the other approvals
+still relay, and a departure alone writes nothing. Departures have their own route, which is not this
+program. A departure found in the ledger itself is refused as an entry of the wrong shape. The relay is on whatever
 the controller's digest says, because it only copies; the controller's pass stays held until the digest
 is set. Its tests are `tests/unit/test_provisioning_controller_relay.py` and
 `test_provisioning_controller_relay_units.py`.
