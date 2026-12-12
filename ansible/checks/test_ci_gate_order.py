@@ -741,9 +741,7 @@ class CrowdsecPinCheckTest(unittest.TestCase):
         self.assertRegex(str(get(step, "uses")), r"@[0-9a-f]{40}$")
         self.assertEqual("steps.check.outputs.status == '1'", get(step, "if"))
         self.assertEqual("${{ vars.RELEASE_APP_ID }}", get(step, "with", "app-id"))
-        self.assertEqual(
-            "${{ secrets.RELEASE_APP_PRIVATE_KEY }}", get(step, "with", "private-key")
-        )
+        self.assertEqual("${{ secrets.RELEASE_APP_PRIVATE_KEY }}", get(step, "with", "private-key"))
         self.assertEqual("write", get(step, "with", "permission-contents"))
         self.assertEqual("write", get(step, "with", "permission-pull-requests"))
         self.assertIsNone(get(step, "with", "repositories"), "defaults to this repository only")
