@@ -41,27 +41,30 @@ accepts the file's absence once the switch is on. The owner's steps come first; 
 request that added this file. Once on, `decide` also reads `release-approval` and refuses unless
 it exists with a reviewer (`approval_findings`, which the daily probe uses too).
 
-### The nightly sweep
+### Day starts only, and a late start
 
-By night `decide` sets `switch` to `on` only when the newest run of the sweep (`ansible.yml`, by
-its schedule or by hand) on main at this same commit finished with success. A sweep that is
-missing, queued, running, red, of another commit, or cannot be read means no night release: the
-run stays green, the summary says so plainly, and no host is asked. A day release does not wait
-for the sweep (a failure the sweep would find is found by the next nightly sweep). The sweep is
-read only when delivery is on. `NIGHT_CRON` (`30 5 * * *`) is held later than `SWEEP_CRON`
-(`41 2 * * *`, the schedule of `ansible.yml`) plus `SWEEP_LONGEST_MINUTES`, the longest the sweep
-has taken, by `check_delivery.py release`; the sweep's real start has run hours after its cron, so
-a night release will often find no green sweep of its commit and wait for the day one.
+`release.yml` starts twice a day, `30 8 * * *` and `30 13 * * *` UTC (`DAY_CRONS`), and has no
+night schedule: GitHub starts scheduled runs hours late, and a night release has no automatic
+return behind it yet, so a failure would page the owner at night. Two starts, so one late or lost
+start does not cost the day. The window of a run is the clock's when it starts (`DAY_FROM_HOUR` to
+`DAY_UNTIL_HOUR`, 08:00 to 20:00 UTC), scheduled or manual. A scheduled start that arrives outside
+it is judged night by the gate and delivers nothing: `switch` is `off`, the run stays green, and
+the summary says why. Only a manual run may release at night, and then only when the newest run of
+the sweep (`ansible.yml`, by its schedule or by hand) on main at this same commit finished with
+success; a sweep that is missing, queued, running, red, of another commit, or cannot be read means
+no night release, said plainly. A day release does not wait for the sweep (a failure the sweep
+would find is found by the next nightly sweep). Neither check reads anything while delivery is off.
+Night returns when automatic return is live on the hosts.
 
 ## What `decide` hands on
 
-| output                    | meaning                                                                                                                                        |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `switch`                  | `on` or `off`                                                                                                                                  |
-| `window`                  | `day` or `night`: a schedule's window is its cron's; a manual run's is the clock's, UTC, read in the run (`DAY_FROM_HOUR` to `DAY_UNTIL_HOUR`) |
-| `routine_only`            | the `only-hosts` value of `deliver`: routine hosts, spaces between, or `none`                                                                  |
-| `held_only`               | the `only-hosts` value of `deliver-held`: held hosts, or `none`                                                                                |
-| `held_hosts`, `held_tags` | the gate's own values, handed back to `recheck` unchanged                                                                                      |
+| output                    | meaning                                                                                            |
+| ------------------------- | -------------------------------------------------------------------------------------------------- |
+| `switch`                  | `on` or `off`                                                                                      |
+| `window`                  | `day` or `night`: the clock's, UTC, read when the run starts (`DAY_FROM_HOUR` to `DAY_UNTIL_HOUR`) |
+| `routine_only`            | the `only-hosts` value of `deliver`: routine hosts, spaces between, or `none`                      |
+| `held_only`               | the `only-hosts` value of `deliver-held`: held hosts, or `none`                                    |
+| `held_hosts`, `held_tags` | the gate's own values, handed back to `recheck` unchanged                                          |
 
 No output is ever empty: an empty `only-hosts` means every host in the reusable workflow, so a list
 with no host is the word `none`, which names no host and selects nothing. The gate's answer is read
@@ -84,7 +87,7 @@ back clean is among the settled ones; a clean plan is not the owner's click, so 
 settled routine hosts without the held ones (`HELD_HOSTS`), and `cut-held` takes the held hosts
 that settled, in a job that runs only when `approve` succeeded in this run. The names are read as
 host names and `mx1` and `micros1` are refused. A host whose newest tag already points at this
-commit (the night's tag, when the day run releases the same commit) is done: it is skipped with a
+commit (the first start of the day, when the second releases the same commit) is done: it is skipped with a
 line in the summary and the run stays green, because `release_cut.py` refuses a second tag on one
 commit. For each other host: `release_cut.py next-tag`, then `release_cut.py check`
 (every rule of `release_cut.md`), then two writes with the token of the tag App

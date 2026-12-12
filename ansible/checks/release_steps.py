@@ -35,28 +35,26 @@ DISPATCH_EVENT = "workflow_dispatch"
 # change.
 DELIVERY_ENABLED = False
 
-# The two times a release is started by the clock, UTC, as release.yml's schedule lists them.
-# check_delivery.py holds the workflow's schedule equal to these two.
-NIGHT_CRON = "30 5 * * *"
-DAY_CRON = "0 10 * * *"
-# A manual release has no cron to read, so its window is read from the clock: the day window is
-# from DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. A
-# manual release at night therefore carries only what a night release may carry.
+# The two day starts of the clock, UTC, as release.yml's schedule lists them (check_delivery.py
+# holds the workflow's schedule equal to these two). There is no night schedule: GitHub starts our
+# scheduled runs hours late, and a night release has no automatic return behind it yet, so a failure
+# would page the owner at night. Two starts in the day, so one late or lost start does not cost it.
+DAY_CRONS = ("30 8 * * *", "30 13 * * *")
+# The window of every run is read from the clock when it starts, scheduled or manual: the day window
+# is from DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. A
+# scheduled start that arrives late, outside the day window, is judged night by the gate and
+# delivers nothing (see night_problem); a manual one at night carries only what a night release may.
 DAY_FROM_HOUR = 8
 DAY_UNTIL_HOUR = 20
 DAY = "day"
 NIGHT = "night"
 WINDOWS = (DAY, NIGHT)
 
-# The nightly sweep a night release waits for: the workflow that runs lint and every container shard
-# on a schedule (and on request), which night delivery is only allowed to follow. A night release is
-# made only when the newest such run of this same commit finished green. The sweep's start, UTC, and
-# the longest it has taken are read from GitHub's record of its runs (14 runs to 12 Dec: 45 minutes
-# to 2 h 17); check_delivery.py's tests hold the night schedule later than the two added together.
+# The nightly sweep a manual night release waits for: the workflow that runs lint and every
+# container shard on a schedule (and on request). A manual night release is made only when the
+# newest such run of this same commit finished green.
 SWEEP_WORKFLOW = "ansible.yml"
 SWEEP_EVENTS = frozenset({SCHEDULE_EVENT, DISPATCH_EVENT})
-SWEEP_CRON = "41 2 * * *"
-SWEEP_LONGEST_MINUTES = 140
 
 NONE = "none"
 MAIN_REF = "refs/heads/main"
@@ -214,22 +212,18 @@ def only_hosts_value(names: Sequence[str]) -> str:
 
 
 def choose_window(event: str, schedule: str, now: datetime.datetime) -> str:
-    """Return ``day`` or ``night`` for a run.
+    """Return ``day`` or ``night`` for a run: the window of the clock, read in UTC when it starts.
 
-    A scheduled run is the window of the cron that started it. A manual run is the window of the
-    clock, read in UTC.
+    A scheduled run must come from one of the two day crons; a start that arrives late, outside the
+    day window, is night.
 
     Raises:
-        StepRefused: the event is neither of the two, or a schedule is neither of the two crons.
+        StepRefused: the event is neither of the two, or a schedule is not one of the day crons.
     """
-    if event == SCHEDULE:
-        if schedule == NIGHT_CRON:
-            return NIGHT
-        if schedule == DAY_CRON:
-            return DAY
-        message = f"the schedule {schedule!r} is neither the night nor the day schedule"
+    if event == SCHEDULE and schedule not in DAY_CRONS:
+        message = f"the schedule {schedule!r} is not one of the day schedules {DAY_CRONS!r}"
         raise StepRefused(message)
-    if event == DISPATCH:
+    if event in EVENTS:
         hour = now.astimezone(datetime.UTC).hour
         return DAY if DAY_FROM_HOUR <= hour < DAY_UNTIL_HOUR else NIGHT
     message = f"the event {event!r} may not start a release"
@@ -427,7 +421,7 @@ def decide(
         raise StepRefused(message)
     answer = parse_split(done.stdout)
     waiting = (
-        sweep_problem(run, env, repository, target)
+        night_problem(run, env, event, repository, target)
         if DELIVERY_ENABLED and window == NIGHT
         else None
     )
@@ -452,9 +446,10 @@ def decide(
         summary.append("Delivery is switched off: this run read and printed, and reached no host.")
     elif waiting is not None:
         summary.append(
-            f"There is no night release of this commit: {waiting}. A night release is made only "
-            "when the nightly sweep of this same commit has finished green; this run read and "
-            "printed, and reached no host. The day release does not wait for the sweep."
+            f"There is no night release of this commit: {waiting}. A night release is made by "
+            "hand only, and only when the nightly sweep of this same commit has finished green; "
+            "this run read and printed, and reached no host. A day release does not wait for the "
+            "sweep."
         )
     write_summary(env.get("GITHUB_STEP_SUMMARY"), summary)
     write_outputs(
@@ -528,6 +523,24 @@ def check_attempt(env: Mapping[str, str]) -> int:
         )
         raise StepRefused(message)
     return 0
+
+
+def night_problem(
+    run: Runner, env: Mapping[str, str], event: str, repository: str, target: str
+) -> str | None:
+    """Return why a night run delivers nothing, or None when it may go ahead.
+
+    Until the hosts return by themselves, a night failure would page the owner at night, so a
+    scheduled start that arrives outside the day window delivers nothing. A manual one goes ahead
+    only when the nightly sweep of this commit finished green.
+    """
+    if event == SCHEDULE:
+        return (
+            f"this scheduled start arrived outside the day window ({DAY_FROM_HOUR:02d}:00 to "
+            f"{DAY_UNTIL_HOUR:02d}:00 UTC), and until the hosts return by themselves nothing is "
+            "delivered at night; the next day start carries it"
+        )
+    return sweep_problem(run, env, repository, target)
 
 
 def sweep_problem(run: Runner, env: Mapping[str, str], repository: str, target: str) -> str | None:

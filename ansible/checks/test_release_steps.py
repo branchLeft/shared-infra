@@ -165,7 +165,7 @@ class FakeRunner:
 def schedule_env(**overrides: str) -> dict[str, str]:
     env = {
         "EVENT_NAME": "schedule",
-        "EVENT_SCHEDULE": release_steps.DAY_CRON,
+        "EVENT_SCHEDULE": release_steps.DAY_CRONS[0],
         "REF": release_steps.MAIN_REF,
         "TARGET": SHA,
         "REPOSITORY": REPOSITORY,
@@ -300,17 +300,22 @@ class DecideTests(Quiet):
 
     # ---- the window and the justification -------------------------------------------------
 
-    def test_a_schedule_is_the_window_of_its_cron(self) -> None:
-        for cron, window in ((release_steps.NIGHT_CRON, "night"), (release_steps.DAY_CRON, "day")):
-            fake, outputs = self.decide(EVENT_SCHEDULE=cron)
-            self.assertEqual(window, outputs["window"])
-            (call,) = fake.gate_calls()
-            self.assertEqual(window, call[call.index("--window") + 1])
-            self.outputs.unlink()
+    def test_a_schedule_takes_the_window_of_the_clock_when_it_starts(self) -> None:
+        # A start can arrive hours after its cron: the hour it starts judges what it may carry.
+        for cron in release_steps.DAY_CRONS:
+            for hour, window in ((8, "day"), (14, "day"), (19, "day"), (20, "night"), (3, "night")):
+                now = datetime.datetime(2026, 12, 12, hour, 40, tzinfo=datetime.UTC)
+                fake, outputs = self.decide(now=now, EVENT_SCHEDULE=cron)
+                self.assertEqual(window, outputs["window"], (cron, hour))
+                (call,) = fake.gate_calls()
+                self.assertEqual(window, call[call.index("--window") + 1])
+                self.outputs.unlink()
 
-    def test_a_schedule_that_is_neither_cron_is_refused(self) -> None:
-        for cron in ("", "5 5 * * *", release_steps.DAY_CRON + " "):
+    def test_a_schedule_that_is_not_one_of_the_two_day_crons_is_refused(self) -> None:
+        # The old ten o'clock and the old night start are among them: there is no night schedule.
+        for cron in ("", "5 5 * * *", "0 10 * * *", "30 5 * * *", release_steps.DAY_CRONS[0] + " "):
             self.refused(EVENT_SCHEDULE=cron)
+        self.assertEqual(("30 8 * * *", "30 13 * * *"), release_steps.DAY_CRONS)
 
     def test_a_manual_run_takes_the_window_of_the_clock(self) -> None:
         for hour, window in ((3, "night"), (7, "night"), (8, "day"), (19, "day"), (20, "night")):
@@ -398,10 +403,12 @@ class DecideTests(Quiet):
     # ---- the nightly sweep -----------------------------------------------------------------
 
     def night(self, runner: FakeRunner | None = None) -> tuple[FakeRunner, dict[str, str]]:
-        """Decide a night run with delivery switched on, as the night schedule starts it."""
+        """Decide a manual run at night with delivery on: the one way to a night release."""
         fake = runner or FakeRunner()
         with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
-            return self.decide(fake, now=NIGHT, EVENT_SCHEDULE=release_steps.NIGHT_CRON)
+            return self.decide(
+                fake, now=NIGHT, EVENT_NAME="workflow_dispatch", EXPEDITE="the fix must go out"
+            )
 
     def test_a_night_release_goes_ahead_when_the_sweep_of_this_commit_finished_green(self) -> None:
         fake = FakeRunner()
@@ -499,8 +506,39 @@ class DecideTests(Quiet):
 
     def test_the_sweep_is_not_read_while_delivery_is_off(self) -> None:
         fake = FakeRunner()
-        self.decide(fake, now=NIGHT, EVENT_SCHEDULE=release_steps.NIGHT_CRON)
+        self.decide(fake, now=NIGHT)
         self.assertEqual([], [c for c, _ in fake.calls if c[0] == "gh"])
+
+    # ---- a start that arrives outside the day window ---------------------------------------
+
+    def test_sabotage_a_scheduled_start_outside_the_day_window_delivers_nothing(self) -> None:
+        # GitHub starts scheduled runs hours late. Until the hosts return by themselves a night
+        # release would page the owner at night, so a late start is read, printed and green: every
+        # job after decide is off, the sweep is not asked, and the summary says why.
+        for cron in release_steps.DAY_CRONS:
+            for hour, minute in ((20, 0), (21, 15), (23, 59), (0, 5), (4, 30), (7, 59)):
+                now = datetime.datetime(2026, 12, 12, hour, minute, tzinfo=datetime.UTC)
+                fake = green_sweep_runner()
+                with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                    _, outputs = self.decide(fake, now=now, EVENT_SCHEDULE=cron)
+                self.assertEqual("off", outputs["switch"], (cron, hour, minute))
+                self.assertEqual("night", outputs["window"])
+                text = self.summary.read_text(encoding="utf-8")
+                self.assertIn("outside the day window", text)
+                self.assertIn("08:00 to 20:00 UTC", text)
+                self.assertEqual(
+                    [], [c for c, _ in fake.calls if "/actions/workflows/" in c[-1]], "no sweep"
+                )
+                self.outputs.unlink()
+                self.summary.unlink()
+
+    def test_a_late_start_that_is_still_in_the_day_window_goes_ahead(self) -> None:
+        for hour, minute in ((8, 0), (9, 50), (14, 10), (19, 59)):
+            now = datetime.datetime(2026, 12, 12, hour, minute, tzinfo=datetime.UTC)
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                _, outputs = self.decide(now=now, EVENT_SCHEDULE=release_steps.DAY_CRONS[1])
+            self.assertEqual("on", outputs["switch"], (hour, minute))
+            self.outputs.unlink()
 
     def test_the_sweep_is_the_workflow_the_repository_runs_nightly(self) -> None:
         self.assertEqual("ansible.yml", release_steps.SWEEP_WORKFLOW)
@@ -877,6 +915,66 @@ class AttemptTests(Quiet):
                 self.assertEqual(status, release_steps.main(["attempt"]))
             if status:
                 self.assertIn("start a new run", err.getvalue())
+
+
+class SecondRunOfADayTests(Quiet):
+    """A second start of a day, on a commit already tagged everywhere, does nothing and is green."""
+
+    HOSTS = "app1 edge1 ops1"
+
+    def test_sabotage_the_second_run_on_a_tagged_commit_changes_nothing_and_stays_green(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = Path(directory) / "output"
+            summary = Path(directory) / "summary"
+            fake = FakeRunner()
+            fake.split = GOOD_SPLIT.replace("later_hosts=db1", "later_hosts=none").replace(
+                "reason_db1=later: not returnable at night\n", ""
+            )
+            base = schedule_env(GITHUB_OUTPUT=str(outputs), GITHUB_STEP_SUMMARY=str(summary))
+            run_env = {
+                "TARGET": SHA,
+                "REPOSITORY": REPOSITORY,
+                "TAG_TOKEN": "app-token",
+                "GH_TOKEN": "read-token",
+                "SETTLED_ROUTINE": self.HOSTS,
+                "SETTLED_HELD": "ops1",
+                "HELD_HOSTS": "ops1",
+                "GITHUB_STEP_SUMMARY": str(summary),
+            }
+
+            # The first start of the day: the plan settles every host and the tags are cut.
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                self.assertEqual(0, release_steps.decide(base, fake, DAY))
+            self.assertEqual(0, release_steps.cut(run_env, fake))
+            self.assertEqual(0, release_steps.cut_held(run_env, fake))
+            self.assertEqual(
+                [
+                    "ref=refs/tags/app1/2026.12.12.1",
+                    "ref=refs/tags/edge1/2026.12.12.1",
+                    "ref=refs/tags/ops1/2026.12.12.1",
+                ],
+                sorted(fake.created),
+            )
+
+            # The second start, hours later, on the same commit: every host is tagged at it.
+            fake.created.clear()
+            fake.calls.clear()
+            fake.tagged_at_target = {host: f"{host}/2026.12.12.1\n" for host in self.HOSTS.split()}
+            summary.unlink()
+            outputs.unlink()
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                self.assertEqual(0, release_steps.decide(base, fake, DAY))
+            self.assertEqual(0, release_steps.cut(run_env, fake), "the routine cut stays green")
+            self.assertEqual(0, release_steps.cut_held(run_env, fake), "the held cut stays green")
+            self.assertEqual([], fake.created, "no tag is written")
+            asked = [c for c, _ in fake.calls if len(c) > 1 and Path(c[1]).name == "release_cut.py"]
+            self.assertEqual([], asked, "release_cut.py is not even asked")
+            writes = [c for c, _ in fake.calls if c[0] == "gh" and "-X" in c]
+            self.assertEqual([], writes)
+            text = summary.read_text(encoding="utf-8")
+            self.assertEqual(3, text.count("already tagged"), text)
 
 
 class KeyCheckTests(Quiet):

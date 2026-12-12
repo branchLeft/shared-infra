@@ -1,7 +1,7 @@
 name: Release
 
-# Releases the tip of main to the delivered hosts on a night and a day schedule, and on request
-# with a justification. It checks, then delivers; only a host that waits for the owner waits, at
+# Releases the tip of main to the delivered hosts on two day schedules, and on request with a
+# justification. It checks, then delivers; only a host that waits for the owner waits, at
 # an environment that holds no key. Rules: ansible/checks/check_delivery.py `release` (which reads
 # this file), ansible/checks/release_steps.py and release_gate.py (which the steps call).
 #
@@ -9,8 +9,10 @@ name: Release
 # on, every run does only the first job: it reads, prints what it would do in the run summary, and
 # stops. The one switch is DELIVERY_ENABLED in ansible/checks/release_steps.py (default False,
 # pinned by test_release_steps.py): the decide job prints it as the output `switch`, and every later
-# job runs only when that output is `on`. At night the switch is `on` only when the nightly sweep
-# (ansible.yml) finished green at this same commit; a day release does not wait for the sweep.
+# job runs only when that output is `on`. A start that arrives outside the day window (08:00 to
+# 20:00 UTC) is night and delivers nothing, and says why; only a manual run may release at night,
+# and only when the nightly sweep (ansible.yml) finished green at this same commit. A day release
+# does not wait for the sweep.
 #
 # The jobs, in order:
 #   decide        reads main and every host tag, holds no secret, and prints the host lists. A list
@@ -46,8 +48,9 @@ name: Release
 
 on:
   schedule:
-    - cron: '30 5 * * *'
-    - cron: '0 10 * * *'
+    # Day starts only until automatic return is live (GitHub starts runs hours late, a night failure pages the owner); two, so one lost start is not a lost day.
+    - cron: '30 8 * * *'
+    - cron: '30 13 * * *'
   workflow_dispatch:
     inputs:
       expedite:

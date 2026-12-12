@@ -48,10 +48,9 @@ workflow-level concurrency group. The delivery caller and the release workflow m
 
 Two rules read more than the file. The switch (`DELIVERY_ENABLED` of `release_steps.py`) may not be
 on while `ansible-delivery.yml` still has a `push` trigger: the switch and the removal of the push
-delivery are one change (`caller` accepts the file's absence once the switch is on). And the night
-cron must come after `ansible.yml`'s own cron (`SWEEP_CRON`, read from that file) plus the longest
-the sweep has taken (`SWEEP_LONGEST_MINUTES`), so a night release does not start before the sweep it
-waits for could have finished.
+delivery are one change (`caller` accepts the file's absence once the switch is on). The
+schedule is the two day crons of `release_steps.py` and no night one, until the hosts return by
+themselves.
 
 `check_delivery.py main-only --name N --policies P` judges that environment N deploys from `main`
 alone. The daily probe runs it for `release-cut`.

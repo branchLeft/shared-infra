@@ -654,7 +654,7 @@ def steps_of(job: dict[str, object]) -> list[dict[str, object]]:
 
 
 def release_trigger_findings(on: object) -> list[str]:
-    """Check the workflow starts on the two schedules and a manual run with a justification."""
+    """Check the workflow starts on the two day schedules and a manual run with a justification."""
     events = as_mapping(on)
     if events is None or sorted(events) != ["schedule", "workflow_dispatch"]:
         return [
@@ -664,12 +664,12 @@ def release_trigger_findings(on: object) -> list[str]:
     findings: list[str] = []
     schedule = events.get("schedule")
     crons = [as_mapping(item) for item in schedule] if isinstance(schedule, list) else [None]
-    wanted = {release_steps.NIGHT_CRON, release_steps.DAY_CRON}
-    if len(crons) != 2 or {(item or {}).get("cron") for item in crons} != wanted:
+    wanted = set(release_steps.DAY_CRONS)
+    if len(crons) != len(wanted) or {(item or {}).get("cron") for item in crons} != wanted:
         findings.append(
-            "on.schedule must be the night and the day cron of release_steps.py, "
-            f"{sorted(wanted)}, "
-            f"and no other, got {schedule!r}"
+            "on.schedule must be the two day crons of release_steps.py, "
+            f"{sorted(wanted)}, and no other (there is no night schedule until the hosts return "
+            f"by themselves), got {schedule!r}"
         )
     dispatch = as_mapping(events.get("workflow_dispatch"))
     inputs = as_mapping(dispatch.get("inputs")) if dispatch is not None else None
@@ -1047,54 +1047,6 @@ def switch_findings(*, enabled: bool, caller: object) -> list[str]:
     return []
 
 
-def night_after_sweep_findings(night: str, sweep: str, longest: int) -> list[str]:
-    """Check the night release starts after the sweep's start plus the longest it has taken."""
-    found = []
-    for label, cron in (("night", night), ("sweep", sweep)):
-        parts = cron.split()
-        fixed = len(parts) == 5 and parts[2:] == ["*", "*", "*"]  # noqa: PLR2004
-        if not (fixed and parts[0].isdecimal() and parts[1].isdecimal()):
-            found.append(f"the {label} cron {cron!r} is not one fixed time of every day")
-            continue
-        minute, hour = int(parts[0]), int(parts[1])
-        if minute > 59 or hour > 23:  # noqa: PLR2004
-            found.append(f"the {label} cron {cron!r} is not a time of day")
-    if found:
-        return found
-    wake = [int(item) for item in night.split()[:2]]
-    start = [int(item) for item in sweep.split()[:2]]
-    night_minutes, sweep_minutes = wake[1] * 60 + wake[0], start[1] * 60 + start[0]
-    if night_minutes < sweep_minutes + longest:
-        return [
-            f"the night release ({night}) starts before the nightly sweep ({sweep}, the longest "
-            f"run {longest} minutes) can have finished, so a night release would wait for a "
-            "sweep that is still running"
-        ]
-    return []
-
-
-def sweep_schedule_findings(root: Path) -> list[str]:
-    """Check the sweep's cron is the one release_steps.py names and the night release follows it."""
-    document, problem = load_yaml(root / ".github" / "workflows" / release_steps.SWEEP_WORKFLOW)
-    if problem is not None:
-        return [problem]
-    on = as_mapping((as_mapping(document) or {}).get("on"))
-    schedule = on.get("schedule") if on is not None else None
-    crons = [
-        (as_mapping(item) or {}).get("cron")
-        for item in (schedule if isinstance(schedule, list) else [])
-    ]
-    if crons != [release_steps.SWEEP_CRON]:
-        return [
-            f"{release_steps.SWEEP_WORKFLOW} must run on the one schedule "
-            f"{release_steps.SWEEP_CRON!r} that release_steps.py waits for the sweep after, "
-            f"got {crons!r}"
-        ]
-    return night_after_sweep_findings(
-        release_steps.NIGHT_CRON, release_steps.SWEEP_CRON, release_steps.SWEEP_LONGEST_MINUTES
-    )
-
-
 def check_release(root: Path) -> list[str]:
     """Read the release workflow under ``root`` and return its findings."""
     workflows = root / ".github" / "workflows"
@@ -1109,7 +1061,6 @@ def check_release(root: Path) -> list[str]:
         *findings,
         *release_findings(document, others),
         *switch_findings(enabled=release_steps.DELIVERY_ENABLED, caller=caller),
-        *sweep_schedule_findings(root),
     ]
 
 

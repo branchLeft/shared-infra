@@ -459,8 +459,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         self.assert_red(push, "on must be the schedule and workflow_dispatch alone")
         self.assert_red(pull_request, "on must be the schedule and workflow_dispatch alone")
-        self.assert_red(third_cron, "on.schedule must be the night and the day cron")
-        self.assert_red(other_cron, "on.schedule must be the night and the day cron")
+        self.assert_red(third_cron, "on.schedule must be the two day crons")
+        self.assert_red(other_cron, "on.schedule must be the two day crons")
         self.assert_red(optional_expedite, "the expedite input must be a required string")
         self.assert_red(no_expedite, "on.workflow_dispatch must take the one input expedite")
         self.assert_red(extra_input, "on.workflow_dispatch must take the one input expedite")
@@ -989,45 +989,38 @@ class SwitchBesidePushDeliveryTests(unittest.TestCase):
                 self.assertEqual([], check_delivery.check_caller(root))
 
 
-class NightScheduleTests(unittest.TestCase):
-    """The night release starts after the nightly sweep has had time to finish."""
+class DayScheduleTests(unittest.TestCase):
+    """The workflow has day starts only until the hosts return by themselves."""
 
-    def test_the_committed_schedules_leave_the_sweep_its_time(self) -> None:
-        self.assertEqual([], check_delivery.sweep_schedule_findings(ROOT))
+    def starts(self) -> list[object]:
+        document = committed()
+        schedule = listing(mapping(document["on"])["schedule"])
+        return [mapping(item).get("cron") for item in schedule]
 
-    def test_the_sweeps_cron_is_the_one_of_the_workflow_it_names(self) -> None:
-        document, problem = load_yaml(WORKFLOWS / release_steps.SWEEP_WORKFLOW)
-        self.assertIsNone(problem)
-        schedule = listing(mapping(mapping(document)["on"])["schedule"])
-        self.assertEqual(
-            [release_steps.SWEEP_CRON], [mapping(item).get("cron") for item in schedule]
-        )
+    def test_the_committed_starts_are_the_two_day_starts(self) -> None:
+        self.assertEqual(["30 8 * * *", "30 13 * * *"], self.starts())
 
-    def test_sabotage_a_night_release_that_starts_before_the_sweep_can_finish(self) -> None:
-        for night in ("30 4 * * *", "41 2 * * *", "0 0 * * *", "59 4 * * *"):
-            found = check_delivery.night_after_sweep_findings(
-                night, release_steps.SWEEP_CRON, release_steps.SWEEP_LONGEST_MINUTES
-            )
-            self.assertTrue(any("sweep" in item for item in found), (night, found))
-        self.assertEqual(
-            [],
-            check_delivery.night_after_sweep_findings(
-                release_steps.NIGHT_CRON,
-                release_steps.SWEEP_CRON,
-                release_steps.SWEEP_LONGEST_MINUTES,
-            ),
-        )
+    def test_both_starts_are_inside_the_day_window(self) -> None:
+        for cron in self.starts():
+            hour = int(str(cron).split()[1])
+            self.assertTrue(release_steps.DAY_FROM_HOUR <= hour < release_steps.DAY_UNTIL_HOUR)
 
-    def test_a_cron_that_is_not_one_fixed_time_is_a_finding(self) -> None:
-        for night in ("*/5 * * * *", "30 4 * * 1", "x y * * *", "30 25 * * *", ""):
-            found = check_delivery.night_after_sweep_findings(
-                night, release_steps.SWEEP_CRON, release_steps.SWEEP_LONGEST_MINUTES
-            )
-            self.assertNotEqual([], found, night)
+    def test_sabotage_a_night_start_or_a_single_start_is_red(self) -> None:
+        checker = ReleaseWorkflowTests("test_the_workflow_as_committed_has_no_finding")
+        checker.setUp()
+        for label, crons in (
+            ("the old night start", ["30 5 * * *", "30 13 * * *"]),
+            ("a third start", ["30 8 * * *", "30 13 * * *", "30 5 * * *"]),
+            ("one start only", ["30 8 * * *"]),
+            ("the old day start", ["0 10 * * *", "30 13 * * *"]),
+        ):
 
-    def test_the_night_release_stays_in_the_night_window(self) -> None:
-        hour = int(release_steps.NIGHT_CRON.split()[1])
-        self.assertLess(hour, release_steps.DAY_FROM_HOUR)
+            def change(document: dict[str, object], crons: list[str] = crons) -> None:
+                mapping(document["on"])["schedule"] = [{"cron": cron} for cron in crons]
+
+            with self.subTest(label):
+                checker.assert_red(change, "on.schedule must be the two day crons")
+        self.assertEqual([], checker.findings())
 
 
 class ReleaseCutBranchTests(unittest.TestCase):
