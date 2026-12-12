@@ -135,7 +135,7 @@ class CallerTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.others, problems = check_delivery.environments_used(
-            WORKFLOWS, Path(check_delivery.CALLER).name
+            WORKFLOWS, check_delivery.CALLERS
         )
         self.assertEqual([], problems)
 

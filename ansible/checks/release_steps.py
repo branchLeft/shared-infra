@@ -1,0 +1,638 @@
+"""The steps of the release workflow that read, wait-check and tag: decide, recheck, cut, switch.
+
+``release.yml`` runs these as plain commands and passes them everything through the environment, so
+no expression is ever expanded inside a script. Each step fails closed: a value it cannot read is a
+refusal, and the host lists it hands on are never empty (the word ``none`` stands for no host,
+because an empty ``only-hosts`` means every host downstream). The rules are in release_steps.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CHECKS = REPO_ROOT / "ansible" / "checks"
+
+# The one switch. While it is False every run of the release workflow only reads and prints what it
+# would do: no job after ``decide`` starts, so no host is asked and no tag is cut. Turning delivery
+# on is changing this one constant (and the line of test_release_steps.py that pins it off) in a
+# pull request the owner merges, after the owner has made the ``release-approval`` environment.
+DELIVERY_ENABLED = False
+
+# The two times a release is started by the clock, UTC, as release.yml's schedule lists them.
+# check_delivery.py holds the workflow's schedule equal to these two.
+NIGHT_CRON = "30 4 * * *"
+DAY_CRON = "0 10 * * *"
+# A manual release has no cron to read, so its window is read from the clock: the day window is
+# from DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. A
+# manual release at night therefore carries only what a night release may carry.
+DAY_FROM_HOUR = 8
+DAY_UNTIL_HOUR = 20
+DAY = "day"
+NIGHT = "night"
+WINDOWS = (DAY, NIGHT)
+
+NONE = "none"
+MAIN_REF = "refs/heads/main"
+SCHEDULE = "schedule"
+DISPATCH = "workflow_dispatch"
+EVENTS = (SCHEDULE, DISPATCH)
+COMMIT = re.compile(r"[0-9a-f]{40}", re.ASCII)
+HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
+# What a held host's newest tag may look like inside the held_tags value that split printed and
+# recheck reads back: a host, an equals sign, then ``none`` or ``name@commit``.
+HELD_TAGS = re.compile(r"[A-Za-z0-9=@,./_+-]+", re.ASCII)
+# Hosts that can never be named in any list, a second lock beside the gate's own.
+NEVER_HOSTS = frozenset({"mx1", "micros1"})
+EXPEDITE_MAX = 300
+RUN_TIMEOUT_SECONDS = 900
+
+# The environment that holds the wait for the owner. It holds no secret. The environment is judged
+# the same way by decide (once delivery is on) and by the daily probe.
+APPROVAL_ENVIRONMENT = "release-approval"
+APPROVAL_REVIEWERS = frozenset({("Team", "branchleft-admin")})
+APPROVAL_BRANCH = "main"
+
+Runner = Callable[[Sequence[str], Mapping[str, str]], "subprocess.CompletedProcess[str]"]
+
+
+class StepRefused(Exception):  # noqa: N818 - a refusal, named for what the workflow reads
+    """A step that cannot continue: the run is red and nothing is delivered."""
+
+
+@dataclass(frozen=True)
+class SplitAnswer:
+    """What ``release_gate.py split`` printed, read whole and checked."""
+
+    routine: tuple[str, ...]
+    later: tuple[str, ...]
+    held: tuple[str, ...]
+    held_hosts: str
+    held_tags: str
+    reasons: dict[str, str]
+
+
+def run_command(argv: Sequence[str], env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run ``argv`` with ``env``, capturing both streams; a timeout is a failed run."""
+    try:
+        return subprocess.run(  # noqa: S603 - argv is built here, never from a shell string
+            list(argv),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=RUN_TIMEOUT_SECONDS,
+            env=dict(env),
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(list(argv), 124, "", "timed out")
+
+
+def required(env: Mapping[str, str], name: str) -> str:
+    """Return the non-empty environment value ``name``.
+
+    Raises:
+        StepRefused: it is missing or empty.
+    """
+    value = env.get(name, "")
+    if not value:
+        message = f"the environment value {name} is missing or empty"
+        raise StepRefused(message)
+    return value
+
+
+def one_line(text: str) -> str:
+    """Return ``text`` as one printable line with the characters Markdown reads removed."""
+    return re.sub(r"[^\x20-\x7e]+|[<>&`|]", " ", text).strip()
+
+
+def parse_list(value: str, what: str) -> tuple[str, ...]:
+    """Read one list of host names as the gate prints it: names joined by commas, or ``none``.
+
+    Raises:
+        StepRefused: it is empty, repeats a name, or holds anything but host names.
+    """
+    if value == NONE:
+        return ()
+    names = value.split(",")
+    if any(HOST_NAME.fullmatch(name) is None for name in names) or len(set(names)) != len(names):
+        message = f"the gate's {what} {value!r} is not a list of host names or none"
+        raise StepRefused(message)
+    return tuple(sorted(names))
+
+
+def parse_split(text: str) -> SplitAnswer:
+    """Read the gate's answer whole: each list once, a reason for every host, no host twice.
+
+    Raises:
+        StepRefused: a line is not ``key=value``, a key is missing or repeated or unknown, a list
+            is unreadable, a host is in two lists, a host has no reason, or a never-host appears.
+    """
+    values: dict[str, str] = {}
+    reasons: dict[str, str] = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition("=")
+        if separator != "=" or not key:
+            message = "the gate printed a line that is not key=value"
+            raise StepRefused(message)
+        if key.startswith("reason_"):
+            host = key[len("reason_") :]
+            if HOST_NAME.fullmatch(host) is None or host in reasons:
+                message = f"the gate's reason line {key!r} is not one reason for one host"
+                raise StepRefused(message)
+            reasons[host] = value
+        elif key in {"routine_hosts", "later_hosts", "held_hosts", "held_tags"}:
+            if key in values:
+                message = f"the gate printed {key} twice"
+                raise StepRefused(message)
+            values[key] = value
+        else:
+            message = f"the gate printed a key it was not asked for: {key!r}"
+            raise StepRefused(message)
+    for key in ("routine_hosts", "later_hosts", "held_hosts", "held_tags"):
+        if key not in values:
+            message = f"the gate printed no {key}"
+            raise StepRefused(message)
+    routine = parse_list(values["routine_hosts"], "routine_hosts")
+    later = parse_list(values["later_hosts"], "later_hosts")
+    held = parse_list(values["held_hosts"], "held_hosts")
+    tags = values["held_tags"]
+    if tags != NONE and HELD_TAGS.fullmatch(tags) is None:
+        message = f"the gate's held_tags {tags!r} is not read whole"
+        raise StepRefused(message)
+    placed = [*routine, *later, *held]
+    if len(set(placed)) != len(placed):
+        message = "a host is in more than one of the gate's lists"
+        raise StepRefused(message)
+    if set(placed) != set(reasons):
+        message = "the gate's lists and its reasons do not name the same hosts"
+        raise StepRefused(message)
+    if NEVER_HOSTS & set(placed):
+        message = "the gate named a host that no release may name"
+        raise StepRefused(message)
+    return SplitAnswer(routine, later, held, values["held_hosts"], tags, reasons)
+
+
+def only_hosts_value(names: Sequence[str]) -> str:
+    """Return the ``only-hosts`` value for ``names``: one line, spaces between, ``none`` for none.
+
+    An empty value there means every host, so this never returns an empty string.
+    """
+    return " ".join(names) if names else NONE
+
+
+def choose_window(event: str, schedule: str, now: datetime.datetime) -> str:
+    """Return ``day`` or ``night`` for a run.
+
+    A scheduled run is the window of the cron that started it. A manual run is the window of the
+    clock, read in UTC.
+
+    Raises:
+        StepRefused: the event is neither of the two, or a schedule is neither of the two crons.
+    """
+    if event == SCHEDULE:
+        if schedule == NIGHT_CRON:
+            return NIGHT
+        if schedule == DAY_CRON:
+            return DAY
+        message = f"the schedule {schedule!r} is neither the night nor the day schedule"
+        raise StepRefused(message)
+    if event == DISPATCH:
+        hour = now.astimezone(datetime.UTC).hour
+        return DAY if DAY_FROM_HOUR <= hour < DAY_UNTIL_HOUR else NIGHT
+    message = f"the event {event!r} may not start a release"
+    raise StepRefused(message)
+
+
+def check_expedite(event: str, text: str) -> str:
+    """Return the justification of a manual release, or an empty string for a scheduled one.
+
+    Raises:
+        StepRefused: a manual release has none, or one that is too long or has a line break.
+    """
+    if event != DISPATCH:
+        return ""
+    justification = text.strip()
+    if not justification:
+        message = "a manual release needs a justification in the expedite input"
+        raise StepRefused(message)
+    if len(justification) > EXPEDITE_MAX or not justification.isprintable():
+        message = f"the expedite justification is over {EXPEDITE_MAX} characters or not one line"
+        raise StepRefused(message)
+    return justification
+
+
+def approval_findings(environment: object, policies: object) -> list[str]:
+    """Judge the two read-only answers about the ``release-approval`` environment.
+
+    The environment must exist (a missing one answers with no name, and the first run that names it
+    would create it unprotected), have a required-reviewers rule with at least one reviewer, every
+    reviewer the owner's team, and deploy from the branch main alone.
+    """
+    described = environment if isinstance(environment, dict) else None
+    if described is None or described.get("name") != APPROVAL_ENVIRONMENT:
+        return [
+            f"environment {APPROVAL_ENVIRONMENT} was not returned (a missing one answers 404), and "
+            "the first run that names a missing environment creates it with no protection"
+        ]
+    findings: list[str] = []
+    rules = described.get("protection_rules")
+    reviewer_rules = [
+        rule
+        for rule in (rules if isinstance(rules, list) else [])
+        if isinstance(rule, dict) and rule.get("type") == "required_reviewers"
+    ]
+    reviewers: list[object] = []
+    for rule in reviewer_rules:
+        listed = rule.get("reviewers")
+        reviewers.extend(listed if isinstance(listed, list) else [])
+    if not reviewers:
+        findings.append(
+            f"environment {APPROVAL_ENVIRONMENT} has no reviewer: nobody would be asked"
+        )
+    for entry in reviewers:
+        who = _reviewer(entry)
+        if who not in APPROVAL_REVIEWERS:
+            findings.append(
+                f"environment {APPROVAL_ENVIRONMENT} lets {who[0]} {who[1]} approve: only the "
+                "branchleft-admin team may"
+            )
+    policy = described.get("deployment_branch_policy")
+    if not isinstance(policy, dict) or policy.get("custom_branch_policies") is not True:
+        findings.append(f"environment {APPROVAL_ENVIRONMENT} has no custom branch policy")
+    entries = policies.get("branch_policies") if isinstance(policies, dict) else None
+    pairs = (
+        [(item.get("name"), item.get("type")) for item in entries if isinstance(item, dict)]
+        if isinstance(entries, list)
+        else None
+    )
+    if pairs != [(APPROVAL_BRANCH, "branch")]:
+        findings.append(
+            f"environment {APPROVAL_ENVIRONMENT} must deploy from the branch {APPROVAL_BRANCH} "
+            f"alone, got {pairs!r}"
+        )
+    return findings
+
+
+def _reviewer(entry: object) -> tuple[str, str]:
+    """Return (type, login or slug) of one reviewer entry, or ('unreadable', '')."""
+    if not isinstance(entry, dict):
+        return ("unreadable", "")
+    person = entry.get("reviewer")
+    kind = entry.get("type")
+    if not isinstance(person, dict) or not isinstance(kind, str):
+        return ("unreadable", "")
+    label = person.get("login") if kind == "User" else person.get("slug")
+    return (kind, label) if isinstance(label, str) else ("unreadable", "")
+
+
+def read_json(run: Runner, env: Mapping[str, str], path: str) -> object:
+    """Return the JSON ``gh api path`` prints.
+
+    Raises:
+        StepRefused: the call fails or prints something that is not JSON.
+    """
+    done = run(["gh", "api", path], env)
+    if done.returncode != 0:
+        message = f"gh api {path} failed"
+        raise StepRefused(message)
+    try:
+        return json.loads(done.stdout)
+    except ValueError as error:
+        message = f"gh api {path} did not print JSON"
+        raise StepRefused(message) from error
+
+
+def check_approval_environment(run: Runner, env: Mapping[str, str], repository: str) -> None:
+    """Refuse unless the ``release-approval`` environment exists with a reviewer.
+
+    Raises:
+        StepRefused: a read fails or the environment is not as ruled.
+    """
+    base = f"repos/{repository}/environments/{APPROVAL_ENVIRONMENT}"
+    findings = approval_findings(
+        read_json(run, env, base), read_json(run, env, f"{base}/deployment-branch-policies")
+    )
+    if findings:
+        message = "; ".join(findings)
+        raise StepRefused(message)
+
+
+def gate_command(root: Path, repository: str, subcommand: Sequence[str]) -> list[str]:
+    """Return the command line of ``release_gate.py``, the only way this module calls it."""
+    return [
+        sys.executable,
+        str(CHECKS / "release_gate.py"),
+        "--root",
+        str(root),
+        "--repo",
+        repository,
+        *subcommand,
+    ]
+
+
+def write_outputs(path: str | None, values: Mapping[str, str]) -> None:
+    """Append ``key=value`` lines to the step output file; a value with a line break is refused.
+
+    Raises:
+        StepRefused: a value holds a line break.
+    """
+    if any("\n" in value or "\r" in value for value in values.values()):
+        message = "an output value holds a line break"
+        raise StepRefused(message)
+    if path:
+        with Path(path).open("a", encoding="utf-8") as handle:
+            handle.writelines(f"{key}={value}\n" for key, value in values.items())
+
+
+def write_summary(path: str | None, lines: Sequence[str]) -> None:
+    """Append lines to the run's summary page, and print them."""
+    text = "\n".join(lines) + "\n"
+    sys.stdout.write(text)
+    if path:
+        with Path(path).open("a", encoding="utf-8") as handle:
+            handle.write(text)
+
+
+def decide(
+    env: Mapping[str, str],
+    run: Runner = run_command,
+    now: datetime.datetime | None = None,
+    root: Path = REPO_ROOT,
+) -> int:
+    """Read the run, ask the gate, print what would be done, and hand on the lists.
+
+    Returns 0 on an answer.
+
+    Raises:
+        StepRefused: a value cannot be read, the environment is not as ruled, or the gate refuses.
+    """
+    event = required(env, "EVENT_NAME")
+    if event not in EVENTS:
+        message = f"the event {event!r} may not start a release"
+        raise StepRefused(message)
+    if required(env, "REF") != MAIN_REF:
+        message = f"a release runs only on {MAIN_REF}"
+        raise StepRefused(message)
+    target = required(env, "TARGET")
+    if COMMIT.fullmatch(target) is None:
+        message = "the target is not a full commit id"
+        raise StepRefused(message)
+    repository = required(env, "REPOSITORY")
+    window = choose_window(
+        event, env.get("EVENT_SCHEDULE", ""), now or datetime.datetime.now(datetime.UTC)
+    )
+    justification = check_expedite(event, env.get("EXPEDITE", ""))
+    if DELIVERY_ENABLED:
+        check_approval_environment(run, env, repository)
+    command = gate_command(
+        root, repository, ["split", "--target", target, "--ref", MAIN_REF, "--window", window]
+    )
+    done = run(command, env)
+    if done.returncode != 0:
+        message = "the gate refused, so nothing is delivered"
+        raise StepRefused(message)
+    answer = parse_split(done.stdout)
+    switch = "on" if DELIVERY_ENABLED else "off"
+    summary = [
+        f"## Release of {target[:12]}",
+        f"- window: {window}",
+        f"- delivery switch: {switch}",
+        f"- routine hosts, applied now: {only_hosts_value(answer.routine)}",
+        f"- later hosts, left for the day run: {only_hosts_value(answer.later)}",
+        f"- held hosts, waiting for the owner: {only_hosts_value(answer.held)}",
+    ]
+    if justification:
+        summary.append(
+            f"- expedited by {one_line(env.get('ACTOR', ''))}"
+            f" (started by {one_line(env.get('TRIGGERING_ACTOR', ''))}): {one_line(justification)}"
+        )
+    summary.extend(
+        f"- {host}: {one_line(reason)}" for host, reason in sorted(answer.reasons.items())
+    )
+    if not DELIVERY_ENABLED:
+        summary.append("Delivery is switched off: this run read and printed, and reached no host.")
+    write_summary(env.get("GITHUB_STEP_SUMMARY"), summary)
+    write_outputs(
+        env.get("GITHUB_OUTPUT"),
+        {
+            "switch": switch,
+            "window": window,
+            "routine_only": only_hosts_value(answer.routine),
+            "held_only": only_hosts_value(answer.held),
+            "held_hosts": answer.held_hosts,
+            "held_tags": answer.held_tags,
+        },
+    )
+    return 0
+
+
+def recheck(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROOT) -> int:
+    """Run the gate's recheck on the hosts that waited for the owner.
+
+    Raises:
+        StepRefused: there is no held host, or the gate does not answer ``recheck=ok``.
+    """
+    target = required(env, "TARGET")
+    if COMMIT.fullmatch(target) is None:
+        message = "the target is not a full commit id"
+        raise StepRefused(message)
+    held_hosts = required(env, "HELD_HOSTS")
+    if not parse_list(held_hosts, "held_hosts"):
+        message = "no host is held, so there is nothing to approve"
+        raise StepRefused(message)
+    command = gate_command(
+        root,
+        required(env, "REPOSITORY"),
+        [
+            "recheck",
+            "--target",
+            target,
+            "--ref",
+            MAIN_REF,
+            "--held-tags",
+            required(env, "HELD_TAGS"),
+            "--held-hosts",
+            held_hosts,
+        ],
+    )
+    done = run(command, env)
+    if done.returncode != 0 or "recheck=ok" not in done.stdout.splitlines():
+        message = "the gate's recheck did not pass, so the held hosts are not applied"
+        raise StepRefused(message)
+    write_summary(
+        env.get("GITHUB_STEP_SUMMARY"), ["The held hosts were re-checked and are as they were."]
+    )
+    return 0
+
+
+def settled_names(value: str) -> tuple[str, ...]:
+    """Read the space-separated host names a gated apply reports as settled.
+
+    Raises:
+        StepRefused: one is not a host name.
+    """
+    names = value.split()
+    if any(HOST_NAME.fullmatch(name) is None or name in NEVER_HOSTS for name in names):
+        message = "a settled host name is not a name a release may tag"
+        raise StepRefused(message)
+    return tuple(sorted(set(names)))
+
+
+def tag_message(host: str, target: str) -> str:
+    """Return the message of a host's tag: the host and the commit, nothing else."""
+    return f"release of {host} at {target}"
+
+
+def cut(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROOT) -> int:
+    """Cut the tag of each settled host, after ``release_cut.py`` says it may be cut.
+
+    Returns 0 when every settled host was tagged or none was settled, and 1 when any was refused or
+    failed; the others are still tagged.
+
+    Raises:
+        StepRefused: a name or a value cannot be read, or the rulesets cannot be listed.
+    """
+    target = required(env, "TARGET")
+    repository = required(env, "REPOSITORY")
+    names = tuple(
+        sorted(
+            {
+                *settled_names(env.get("SETTLED_ROUTINE", "")),
+                *settled_names(env.get("SETTLED_HELD", "")),
+            }
+        )
+    )
+    if not names:
+        write_summary(env.get("GITHUB_STEP_SUMMARY"), ["No host settled, so no tag is cut."])
+        return 0
+    tag_token = required(env, "TAG_TOKEN")
+    cut_program = str(CHECKS / "release_cut.py")
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory() as directory:
+        rulesets = Path(directory) / "rulesets.json"
+        listed = run(["gh", "api", f"repos/{repository}/rulesets"], env)
+        if listed.returncode != 0:
+            message = "the list of rulesets was not read"
+            raise StepRefused(message)
+        rulesets.write_text(listed.stdout, encoding="utf-8")
+        for host in names:
+            problem = cut_one(
+                host, target, repository, rulesets, tag_token, env, run, root, cut_program
+            )
+            if problem is not None:
+                failures.append(f"{host}: {problem}")
+    lines = [f"- {line}" for line in failures] or ["Every settled host was tagged."]
+    write_summary(env.get("GITHUB_STEP_SUMMARY"), ["## Tags", *lines])
+    return 1 if failures else 0
+
+
+def cut_one(  # noqa: PLR0913 - one tag needs the host, the commit, the token and the tools
+    host: str,
+    target: str,
+    repository: str,
+    rulesets: Path,
+    tag_token: str,
+    env: Mapping[str, str],
+    run: Runner,
+    root: Path,
+    cut_program: str,
+) -> str | None:
+    """Cut one host's tag. Return why it was not, or None when it was."""
+    base = [sys.executable, cut_program, "--root", str(root)]
+    named = run([*base, "next-tag", "--host", host], env)
+    tag = named.stdout.strip()
+    if named.returncode != 0 or not tag:
+        return "no next tag name"
+    checked = run(
+        [
+            *base,
+            "check",
+            "--host",
+            host,
+            "--tag",
+            tag,
+            "--commit",
+            target,
+            "--ref",
+            MAIN_REF,
+            "--rulesets",
+            str(rulesets),
+        ],
+        env,
+    )
+    if checked.returncode != 0:
+        return f"{tag} refused: {one_line(checked.stderr or checked.stdout)}"
+    writing = {**env, "GH_TOKEN": tag_token}
+    made = run(
+        [
+            "gh",
+            "api",
+            "-X",
+            "POST",
+            f"repos/{repository}/git/tags",
+            "-f",
+            f"tag={tag}",
+            "-f",
+            f"message={tag_message(host, target)}",
+            "-f",
+            f"object={target}",
+            "-f",
+            "type=commit",
+            "--jq",
+            ".sha",
+        ],
+        writing,
+    )
+    tag_object = made.stdout.strip()
+    if made.returncode != 0 or COMMIT.fullmatch(tag_object) is None:
+        return f"{tag} was not created as a tag object"
+    placed = run(
+        [
+            "gh",
+            "api",
+            "-X",
+            "POST",
+            f"repos/{repository}/git/refs",
+            "-f",
+            f"ref=refs/tags/{tag}",
+            "-f",
+            f"sha={tag_object}",
+        ],
+        writing,
+    )
+    if placed.returncode != 0:
+        return f"{tag} was not placed"
+    return None
+
+
+def main(argv: Sequence[str]) -> int:
+    """Run one step. Exit 0 on success, 1 on a refusal."""
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", maxsplit=1)[0])
+    parser.add_argument("command", choices=("switch", "decide", "recheck", "cut"))
+    args = parser.parse_args(argv)
+    if args.command == "switch":
+        sys.stdout.write(f"switch={'on' if DELIVERY_ENABLED else 'off'}\n")
+        return 0
+    try:
+        if args.command == "decide":
+            return decide(os.environ)
+        if args.command == "recheck":
+            return recheck(os.environ)
+        return cut(os.environ)
+    except StepRefused as error:
+        print(f"release_steps: refused: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
