@@ -1251,7 +1251,13 @@ its own host, and runs the first that is worth running:
 
 - `empty`: the newer release changes no role the host applies (and nothing it loads): passed over.
   The test is the reach reader the round trip itself uses (`skipped_reach.py`), asked about the
-  roles the host applies as well as the roles its scenario skips, in one reading.
+  roles the host applies as well as the roles its scenario skips, in one reading. It is not the
+  whole of what the round trip reads: first, a pre-filter (`git diff -- ansible`) drops at once, as
+  `empty`, any pair that changes no path under `ansible/`. The reach reader also credits a role
+  with a file outside `ansible/` that the role names (the `deploy_verifier` role names this
+  workflow file), so a pair that changes only such a file is `empty` here though the round trip
+  would see a change. The pick can therefore under-count the pairs that change a host, and never
+  runs a pair the harness would refuse for what the pre-filter dropped.
 - `refused`: the pair changes a role the scenario skips, or cannot be read, so the round trip would
   end `not proven` before a container starts: passed over.
 - `too old`: the host playbook is missing at either commit, a role the scenario skips is in
@@ -1292,6 +1298,22 @@ quiet stretch the legs say "Nothing proven tonight" rather than reach back to ol
 the pace of the last 30 days (24 first-parent commits a day on average; 120 in the quietest 10
 days) the 60 pairs scanned span about two and a half days, so the horizon seldom binds; it is what
 keeps this true on a quiet week.
+
+Coverage is said per host, because one pair is tested a night and most are not. The pick step's
+summary and the last job each print, for every host, how many pairs that change it were seen since
+last night's run (the pairs after the tip of the newest completed scheduled run; when that tip is not
+among the 60 pairs scanned, the newest 60 are counted and the line says so) and how many of those
+are not tested, counting the pair run tonight as tested. On ops1 at the time of writing, 57 of the
+newest 240 pairs change the host, about 5.7 a day against one test a night, so about four in five are
+never tested; nothing here changes that, it is now stated each night.
+
+A cancelled leg is never read as a verdict, but a leg that printed the `picked` notice and ended
+`cancelled` (a pair that hangs until `timeout-minutes` ends so) counts as one try, so a hanging
+pair is passed over after two nights. Only completed scheduled runs of this workflow on `main` are
+read: the query asks for them, and each run listed is checked for its event, status, branch and
+workflow path again. A reply cut short or malformed is treated as unreadable history: the leg runs
+the newest pair and its record says `not read`. The link on a leftover line must be a run of this
+repository, or the record is not read.
 
 For every leftover notice in the runs it reads, a leg records the host, pair and run, and the last
 job prints one line for each: `left something behind; not re-run, the commits are fixed`. That line

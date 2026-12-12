@@ -17,6 +17,7 @@ Usage: host_roundtrip_tally.py PROOF_DIR LEGS_JSON   (LEGS_JSON is the list the 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -74,12 +75,13 @@ def tally(directory: Path, legs: int | None) -> tuple[int, Counter[str]]:
     return proved, standings
 
 
-def read_picks(directory: Path) -> tuple[list[choice.Choice], int]:
-    """Return (the records the legs wrote, how many pick files could not be read), by host."""
+def read_picks(directory: Path, repository: str) -> tuple[list[choice.Choice], int]:
+    """Return (the records the legs wrote, how many pick files could not be read), by host. A
+    record that links a run of any other repository is one that could not be read."""
     picks: list[choice.Choice] = []
     unreadable = 0
     for path in sorted(directory.glob("pick-*.json")):
-        found = choice.read(path)
+        found = choice.read(path, repository)
         if found is None:
             unreadable += 1
         else:
@@ -164,7 +166,7 @@ def main(argv: Sequence[str]) -> int:
     proved, standings = tally(Path(argv[0]), legs)
     if legs is not None:
         proved = min(proved, legs)
-    picks, unreadable = read_picks(Path(argv[0]))
+    picks, unreadable = read_picks(Path(argv[0]), os.environ.get("GITHUB_REPOSITORY", ""))
     sys.stdout.write(render(proved, standings, legs, picks, unreadable))
     return 0
 

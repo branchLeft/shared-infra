@@ -16,6 +16,7 @@ GITHUB_STEP_SUMMARY when set.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -53,7 +54,14 @@ TESTED_NOTICE: Final = re.compile(
 PICKED_NOTICE: Final = re.compile(r"older=(?P<older>[0-9a-f]{40}) newer=(?P<newer>[0-9a-f]{40})\Z")
 NAMED_STANDINGS: Final = summary.TESTED_STANDINGS
 COMMIT_ID: Final = re.compile(r"[0-9a-f]{40}\Z")
+# A leg that ended green or red may have given a verdict; one that ended `cancelled` (a hang that
+# reached timeout-minutes ends so) is never read as a verdict, but it did pick its pair.
 READ_CONCLUSIONS: Final = ("success", "failure")
+TRY_CONCLUSIONS: Final = (*READ_CONCLUSIONS, "cancelled")
+RUNS_QUERY: Final = "event=schedule&status=completed&branch=main&per_page={runs}"
+THIS_WORKFLOW: Final = f".github/workflows/{WORKFLOW_FILE}"
+# A reply that is cut short or malformed is unreadable history, not a crash.
+READ_ERRORS: Final = (OSError, ValueError, TypeError, http.client.HTTPException)
 EXIT_REFUSED: Final = 2
 
 Fetch = Callable[[str], object]
@@ -149,6 +157,8 @@ class Seen:
     tries: Mapping[Pair, int] = field(default_factory=dict)
     leftovers: tuple[choice.Leftover, ...] = ()
     horizon: str | None = None
+    # The tip of the newest run read, for the coverage count.
+    last_head: str | None = None
 
 
 def walk(
@@ -186,6 +196,25 @@ def walk(
     return choice.Choice(host, choice.OUTCOME_NONE, "", "", dict(passed), len(pairs), history)
 
 
+def coverage_of(
+    ids: Sequence[str],
+    pairs: Sequence[Pair],
+    status_of: Callable[[int, Pair], str],
+    seen: Seen,
+    found: choice.Choice,
+) -> choice.Coverage:
+    """How many pairs that change the host were seen since last night's run (or, when its tip is
+    not among the pairs, in the newest ones) and how many of them are not tested, counting the
+    pair run tonight as tested."""
+    since = seen.last_head in ids
+    span = ids.index(seen.last_head) if since and seen.last_head else len(pairs)
+    span = min(span, len(pairs))
+    chosen = Pair(found.older, found.newer) if found.has_pair else None
+    changing = [p for i, p in enumerate(pairs[:span]) if status_of(i, p) == choice.CHANGES]
+    untested = [p for p in changing if p not in seen.tested and p != chosen]
+    return choice.Coverage(len(changing), len(untested), since, span)
+
+
 def select(
     repo: Path,
     host: str,
@@ -205,7 +234,14 @@ def select(
     # run read: an older one may have been tested before the nights read, and be forgotten.
     horizon_at = ids.index(seen.horizon) if seen.horizon in ids else None
 
+    known: dict[int, str] = {}
+
     def status_of(index: int, pair: Pair) -> str:
+        if index not in known:
+            known[index] = status_at(index, pair)
+        return known[index]
+
+    def status_at(index: int, pair: Pair) -> str:
         # Pair i is (ids[i + 1], ids[i]); a pair whose older commit precedes the scenario file
         # was never one the scenario was written for.
         if floor_at is not None and index + 1 > floor_at:
@@ -214,7 +250,12 @@ def select(
             return choice.BEYOND
         return (status or pair_status)(repo, host, skip, pair)
 
-    return replace(walk(host, pairs, status_of, seen, history), leftovers=seen.leftovers)
+    found = walk(host, pairs, status_of, seen, history)
+    return replace(
+        found,
+        leftovers=seen.leftovers,
+        coverage=coverage_of(ids, pairs, status_of, seen, found),
+    )
 
 
 def parse_tested(text: str) -> tuple[str, Pair] | None:
@@ -244,20 +285,23 @@ def read_history(
     picked: Counter[Pair] = Counter()
     leftovers: list[choice.Leftover] = []
     horizon: str | None = None
+    last_head: str | None = None
     name = LEG_NAME.format(host=host)
     try:
         listed = fetch(
             f"/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
-            f"?event=schedule&status=completed&per_page={runs}"
+            f"?{RUNS_QUERY.format(runs=runs)}"
         )
-        read = [as_map(run) for run in as_list(as_map(listed).get("workflow_runs"))[:runs]]
+        returned = [as_map(run) for run in as_list(as_map(listed).get("workflow_runs"))[:runs]]
+        read = [run for run in returned if is_scheduled_run(run)]
         for run in read:
             run_id = as_number(run.get("id"))
             link = f"https://github.com/{repository}/actions/runs/{run_id}"
             jobs = as_map(fetch(f"/repos/{repository}/actions/runs/{run_id}/jobs?per_page=100"))
             for job in as_list(jobs.get("jobs")):
                 job = as_map(job)  # noqa: PLW2901 - narrowed in place
-                if job.get("name") != name or job.get("conclusion") not in READ_CONCLUSIONS:
+                conclusion = job.get("conclusion")
+                if job.get("name") != name or conclusion not in TRY_CONCLUSIONS:
                     continue
                 notes = fetch(
                     f"/repos/{repository}/check-runs/{job.get('id')}/annotations?per_page=50"
@@ -269,7 +313,9 @@ def read_history(
                     if note.get("title") == PICKED_TITLE:
                         if (chose := parse_picked(message)) is not None:
                             picks.add(chose)
-                    elif note.get("title") == summary.TESTED_TITLE:
+                    elif (
+                        note.get("title") == summary.TESTED_TITLE and conclusion in READ_CONCLUSIONS
+                    ):
                         named = parse_tested(message)
                         if named is None:
                             continue
@@ -278,15 +324,32 @@ def read_history(
                         if standing == summary.STAND_LEFTOVER:
                             leftovers.append(choice.Leftover(pair.older, pair.newer, link))
                 picked.update(picks)
-        if len(read) >= runs:
-            oldest = read[-1].get("head_sha")
-            horizon = oldest if isinstance(oldest, str) and COMMIT_ID.fullmatch(oldest) else None
-    except (OSError, ValueError, TypeError) as error:
+        if read:
+            last_head = head_of(read[0])
+        if len(returned) >= runs and read:
+            horizon = head_of(read[-1])
+    except READ_ERRORS as error:
         sys.stderr.write(f"the earlier nights' results could not be read: {type(error).__name__}\n")
         seen = Seen(frozenset(tested), tries_of(picked, tested), tuple(leftovers))
         return seen, choice.HISTORY_PARTLY if (tested or picked) else choice.HISTORY_UNREAD
-    seen = Seen(frozenset(tested), tries_of(picked, tested), tuple(leftovers), horizon)
+    seen = Seen(frozenset(tested), tries_of(picked, tested), tuple(leftovers), horizon, last_head)
     return seen, choice.HISTORY_READ
+
+
+def is_scheduled_run(run: Mapping[str, object]) -> bool:
+    """Whether a listed run is a completed scheduled run of this workflow on main."""
+    return (
+        run.get("event") == "schedule"
+        and run.get("status") == "completed"
+        and run.get("head_branch") == "main"
+        and run.get("path") == THIS_WORKFLOW
+    )
+
+
+def head_of(run: Mapping[str, object]) -> str | None:
+    """The commit a run ran on, or None when the listing does not name one."""
+    head = run.get("head_sha")
+    return head if isinstance(head, str) and COMMIT_ID.fullmatch(head) else None
 
 
 def tries_of(picked: Counter[Pair], tested: set[Pair]) -> dict[Pair, int]:

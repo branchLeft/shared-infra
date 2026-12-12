@@ -6,7 +6,8 @@ and has not been tested already is chosen:
 
 - a pair whose newer release changes nothing the host applies is passed over (`empty`);
 - a pair the round trip would refuse before a container starts, because it changes a role the
-  scenario skips, is passed over (`refused`), by the reach reader the round trip itself uses;
+  scenario skips, is passed over (`refused`), by the reach reader the round trip itself uses (after
+  a pre-filter that passes over, as `empty`, any pair that changes no path under `ansible/`);
 - a pair older than the scenario can apply (the host playbook is missing at a commit, a role the
   scenario skips is in neither playbook, or the commit is older than the scenario file) is
   passed over (`too old`);
@@ -36,6 +37,13 @@ longer than that, so a leftover pair would be picked again as if new. The leg th
 pairs whose newer commit is after the tip the oldest run read ran on: no run before that one could
 have picked them. The limit this sets is that on a quiet stretch the nights say `Nothing proven
 tonight` rather than reach back to releases older than the nights read.
+
+A leg that printed the pick notice and ended `cancelled` (a hang that reached timeout-minutes)
+counts as one try; its verdict notices are never read. Only completed scheduled runs of this
+workflow on main are read, checked again in the listing, and a truncated reply is `not read`.
+
+Coverage: one pair is tested a night, so the leg also counts the pairs that change the host since
+last night's run, and how many of them are not tested, and says so in its summary and in the tally.
 
 The leg also records every leftover the runs it read named, with the run, for the job that counts
 the legs to print.
