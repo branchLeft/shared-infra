@@ -31,7 +31,7 @@
 #
 # control_plane_db_identity_hostnames are the four public names the identity reconciler is configured
 # with: the staff console and the tenant portal and sign-in service (the owner's hostname rulings of
-# 24 Sep 2026) and the front door (start, chosen on workspace#4823). Zitadel fixes its external domain
+# 24 Sep 2026) and the front door (start, the owner's answer of 7 Dec 2026). Zitadel fixes its external domain
 # when it is first initialised, so the portal and sign-in names never change after it. The control_plane
 # role runs the reconciler in the gated apply when control_plane_identity_enabled is true, and the
 # control_plane_db role's guarded identity step reads the same four names. A drift between the sign-in
