@@ -270,9 +270,7 @@ def _second_hop_findings(root: Path) -> list[str]:
     host has an enrolled playbook. The logical name is the address plan's name in lower case."""
     edget = _owner_values(root, "edget")
     own = str(edget.get(OWN_ADDRESS) or "")
-    names = {
-        ip: name for name, ip in {**reserved_host_ips(root), **tenants_host_ips(root)}.items()
-    }
+    names = {ip: name for name, ip in {**reserved_host_ips(root), **tenants_host_ips(root)}.items()}
     found: list[str] = []
     for address in [*_text_list(edget.get(DESTINATIONS)), *_key_destinations(edget)]:
         if address == own:
@@ -664,20 +662,32 @@ class Sabotage(unittest.TestCase):
         (self.root / PLAYBOOKS / "dbt1.yml").unlink()
         self._expect("playbooks/dbt1.yml is missing")
 
-    def test_a_reserved_host_is_a_destination_only_with_its_playbook(self) -> None:
-        # micros1 is in TENANTS_RESERVED_HOST_IPS, not TENANTS_HOST_IPS. Green with its playbook
-        # (the real tree holds it), red when the playbook goes, and red when its address is
-        # not in either block.
+    def _list_micros1_on_edget(self) -> str:
+        """Put micros1's reserved address in edget's list when the copy lacks it, and return it."""
         micros1 = reserved_host_ips(self.root)["micros1"]
+        path = self.root / OWNER_VARS / "edget.yml"
+        text = path.read_text(encoding="utf-8")
+        if f"'{micros1}'" not in text:
+            self._edit(
+                f"{OWNER_VARS}/edget.yml",
+                f"{DESTINATIONS}:\n",
+                f"{DESTINATIONS}:\n  - '{micros1}'\n",
+            )
+        return micros1
+
+    def test_a_reserved_host_is_a_destination_only_with_its_playbook(self) -> None:
+        # micros1 is in TENANTS_RESERVED_HOST_IPS, not TENANTS_HOST_IPS. Green with its playbook,
+        # red when the playbook goes.
+        self._list_micros1_on_edget()
         self.assertNotIn("micros1", tenants_host_ips(self.root))
-        self.assertIn(micros1, _text_list(_owner_values(self.root, "edget").get(DESTINATIONS)))
         self.assertEqual([], _second_hop_findings(self.root))
         (self.root / PLAYBOOKS / "micros1.yml").unlink()
         self._expect("playbooks/micros1.yml is missing")
 
     def test_a_reserved_address_left_out_of_both_blocks_is_red(self) -> None:
-        self._edit(ADDRESS_PLAN, "  micros1: '10.20.1.202',\n", "")
-        self._expect("10.20.1.202, not a TENANTS_HOST_IPS or TENANTS_RESERVED_HOST_IPS address")
+        micros1 = self._list_micros1_on_edget()
+        self._edit(ADDRESS_PLAN, f"  micros1: '{micros1}',\n", "")
+        self._expect(f"{micros1}, not a TENANTS_HOST_IPS or TENANTS_RESERVED_HOST_IPS address")
 
     def test_a_pushed_host_in_jump_hosts_is_red(self) -> None:
         # Sabotage: demo1 becomes a hop. The same tree is green with JUMP_HOSTS as it is.
