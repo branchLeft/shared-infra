@@ -38,6 +38,17 @@ provisioning_controller_host_run_state_file: /var/lib/branchleft/provisioning-co
 provisioning_controller_host_inputs_dir: /var/lib/branchleft/provisioning-controller/inputs
 provisioning_controller_host_secrets_file: /var/lib/branchleft/provisioning-controller/inputs/secrets.json
 provisioning_controller_host_stack_file: /var/lib/branchleft/provisioning-controller/inputs/stack.json
+# The controller's copy of the provisioning API's owners file: each approved Essentials tenant's owner
+# address, in the shape the controller reads (sshEntry.inputs.ownersFile). The relay program writes it,
+# as the controller's account, mode 0600 (files/provisioning_controller_relay.py --owners); this role
+# never reads, copies or templates it. The key that names it is gated (defaults, owners_key_enabled).
+provisioning_controller_host_owners_file: /var/lib/branchleft/provisioning-controller/inputs/owners.json
+# sshEntry.inputs.ownersFile is written to the controller's config only when this is true. An older
+# controller refuses the whole run configuration on an unknown key in sshEntry.inputs (its parser's
+# "sshEntry.inputs has unknown keys"), so the key goes on only with a bundle that reads it. This is
+# code, not an owner input: it is flipped in the same change that moves the bundle digest to a release
+# that reads the key. False until then.
+provisioning_controller_host_owners_key_enabled: false
 # Where the stack passphrase of each tenant waits, one file each, for the escrow bucket's step.
 provisioning_controller_host_escrow_dir: /var/lib/branchleft/provisioning-controller/escrow
 # Where the database password minted on db-t1 waits, one file per slot, until render-host-secrets
@@ -114,6 +125,10 @@ provisioning_controller_host_units:
   - '{{ provisioning_controller_host_timer_unit }}'
   - '{{ provisioning_controller_host_relay_path_unit }}'
   - '{{ provisioning_controller_host_relay_service_unit }}'
+# The unit the role copies in its own task, so a change to it restarts it (tasks/main.yml). Named here
+# so the plan-diff scan can resolve the loop that leaves it out.
+provisioning_controller_host_units_own:
+  - '{{ provisioning_controller_host_relay_path_unit }}'
 # The units whose diff the plan does not show: the service unit names the ssh key to systemd with a
 # directive whose name the plan's secret scan reads as a credential assignment, and the directive
 # cannot be reworded (ANS-16, owner ruling: choice A). The other two units are delivered by a task

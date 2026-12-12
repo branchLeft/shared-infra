@@ -15,6 +15,15 @@ nothing is written at all, so the controller's own path unit does not fire for n
 
 It holds no secret. It prints fixed codes and counts, never a file's content.
 
+With `--owners` the same program copies the API's owners file instead (`owners.json`, each
+approved Essentials tenant's Ghost owner address). That file holds an address, so the program
+never prints it and the copy is held to the controller's own rules: the API's source is owned by
+the API's uid and no other user may read or write it (mode 0600 by the API's own writer), each
+entry has exactly a tenant and one plain address, and a tenant appears once. The copy is a whole
+replacement, written only when its content differs from the file already there, and owned by the
+controller's account with mode 0600, the mode the controller's own rule accepts. An absent source
+writes nothing.
+
 Exit status: 0 when the ledger is up to date (or the API has written no ledger yet), 3 when an
 input is refused, 4 when the ledger cannot be written.
 """
@@ -38,11 +47,21 @@ EXIT_WRITE_FAILED = 4
 
 API_SOURCE = "/var/lib/branchleft/control-plane/provisioning/approvals.json"
 LEDGER = "/var/lib/branchleft/provisioning-controller/approvals.json"
+OWNERS_SOURCE = "/var/lib/branchleft/control-plane/provisioning/owners.json"
+OWNERS_TARGET = "/var/lib/branchleft/provisioning-controller/inputs/owners.json"
 ACCOUNT = "provisioning-controller"
 # The API's container runs as this uid, and the directory it writes is 1000:1000 mode 0700
 # (hetzner/control-plane/stack/compose.yml). A source another uid owns is refused.
 SOURCE_OWNER_UID = 1000
 LEDGER_MODE = 0o644
+# The owners file: the API writes it 0600, and the controller refuses it unless it is 0600 or
+# tighter in the group and other bits (its own rule: no group or other write, no other read).
+OWNERS_MODE = 0o600
+OWNERS_FORBIDDEN_BITS = 0o077
+# The controller's own pattern for a Ghost owner address (ownerAddresses.ts), held the same.
+PLAIN_ADDRESS = re.compile(
+    r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,}\Z"
+)
 # The controller's own pattern for an approval id (provisioning_controller_pass.py): a relayed id
 # the controller would refuse is refused here first.
 APPROVAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
@@ -82,15 +101,16 @@ def account_ids(account: str) -> tuple[int, int]:
     return entry.pw_uid, entry.pw_gid
 
 
-def read_document(path: str, owner_uid: int) -> object | None:
+def read_document(path: str, owner_uid: int, forbidden_bits: int = 0) -> object | None:
     """Return the parsed JSON of a file the given uid owns, or None when the file does not exist.
 
     The checks are made on the open descriptor, so nothing swapped in afterwards is read.
+    `forbidden_bits` are mode bits the file must not have set (0 checks nothing).
 
     Raises:
         RefusalError: E-SYMLINK for a link, E-OPEN when it cannot be opened, E-NOT-REGULAR for a
-            file that is not regular, E-OWNER for one another uid owns, E-SIZE for one too big,
-            E-FORM for text that is not JSON.
+            file that is not regular, E-OWNER for one another uid owns, E-MODE for one with a
+            forbidden mode bit, E-SIZE for one too big, E-FORM for text that is not JSON.
     """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -105,6 +125,8 @@ def read_document(path: str, owner_uid: int) -> object | None:
             raise RefusalError("E-NOT-REGULAR", path)
         if info.st_uid != owner_uid:
             raise RefusalError("E-OWNER", path)
+        if info.st_mode & forbidden_bits:
+            raise RefusalError("E-MODE", path)
         if info.st_size > MAX_FILE_BYTES:
             raise RefusalError("E-SIZE", path)
         data = os.read(fd, MAX_FILE_BYTES + 1)
@@ -188,13 +210,22 @@ def write_ledger(path: str, entries: list[dict[str, object]], uid: int, gid: int
         RefusalError: E-WRITE when any step fails. The ledger is then unchanged.
     """
     body = (json.dumps({"approvals": entries}, indent=2) + "\n").encode("utf-8")
+    write_file(path, body, uid, gid, LEDGER_MODE)
+
+
+def write_file(path: str, body: bytes, uid: int, gid: int, mode: int) -> None:
+    """Replace a file atomically: a temporary file in its directory, owned and moded, renamed.
+
+    Raises:
+        RefusalError: E-WRITE when any step fails. The file is then unchanged.
+    """
     try:
-        fd, temp = tempfile.mkstemp(prefix=".approvals-", suffix=".tmp", dir=os.path.dirname(path))
+        fd, temp = tempfile.mkstemp(prefix=".relay-", suffix=".tmp", dir=os.path.dirname(path))
     except OSError as error:
         raise RefusalError("E-WRITE", path) from error
     try:
         os.fchown(fd, uid, gid)
-        os.fchmod(fd, LEDGER_MODE)
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as handle:
             handle.write(body)
             handle.flush()
@@ -231,16 +262,106 @@ def relay(source: str, ledger: str, account: str, source_uid: int) -> Outcome:
     return Outcome(added=added, held=len(existing))
 
 
+def parse_owners(document: object, path: str) -> list[dict[str, str]]:
+    """Return the owners file's entries, each checked for shape, in the file's order.
+
+    The file is `{ "owners": [ { "tenantId", "address" } ] }`: exactly those keys, a tenant once,
+    and one plain address per entry. Nothing here quotes an address in an error.
+
+    Raises:
+        RefusalError: E-FORM when the document is not that shape, E-ENTRY for an entry of the wrong
+            shape or an address that is not one plain address, E-DUPLICATE when a tenant appears
+            twice.
+    """
+    if not (isinstance(document, dict) and set(document) == {"owners"}):
+        raise RefusalError("E-FORM", path)
+    entries = document["owners"]
+    if not isinstance(entries, list):
+        raise RefusalError("E-FORM", path)
+    seen: set[str] = set()
+    parsed: list[dict[str, str]] = []
+    for entry in entries:
+        if not (
+            isinstance(entry, dict)
+            and set(entry) == {"tenantId", "address"}
+            and isinstance(entry["tenantId"], str)
+            and entry["tenantId"]
+            and isinstance(entry["address"], str)
+            and PLAIN_ADDRESS.match(entry["address"])
+        ):
+            raise RefusalError("E-ENTRY", path)
+        if entry["tenantId"] in seen:
+            raise RefusalError("E-DUPLICATE", path)
+        seen.add(entry["tenantId"])
+        parsed.append({"tenantId": entry["tenantId"], "address": entry["address"]})
+    return parsed
+
+
+def owners_current(target: str, uid: int, gid: int, body: bytes) -> bool:
+    """Return whether the target already holds these bytes, owned by the account, mode 0600.
+
+    Only then is the target left alone; any other state is rewritten, so a wrong owner or mode on
+    the copy is put right by the next run rather than left for the controller to refuse.
+    """
+    try:
+        info = os.stat(target, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_gid != gid:
+        return False
+    if stat.S_IMODE(info.st_mode) != OWNERS_MODE:
+        return False
+    try:
+        with open(target, "rb") as handle:
+            return handle.read(MAX_FILE_BYTES + 1) == body
+    except OSError:
+        return False
+
+
+def relay_owners(source: str, target: str, account: str, source_uid: int) -> int:
+    """Copy the API's owners file to the controller's inputs, whole, when it differs.
+
+    Returns the number of entries the target holds after the run. An absent source writes nothing
+    and returns 0. A refused source leaves the target as it was.
+
+    Raises:
+        RefusalError: for any refused input or a target that cannot be written.
+    """
+    uid, gid = account_ids(account)
+    document = read_document(source, source_uid, OWNERS_FORBIDDEN_BITS)
+    if document is None:
+        return 0
+    entries = parse_owners(document, source)
+    body = (json.dumps({"owners": entries}, indent=2) + "\n").encode("utf-8")
+    if not owners_current(target, uid, gid, body):
+        write_file(target, body, uid, gid, OWNERS_MODE)
+    return len(entries)
+
+
 def main(argv: Sequence[str]) -> int:
     """Run one relay and print a fixed line: its counts, or the refusal's code and path."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("--source", default=API_SOURCE)
+    parser.add_argument(
+        "--owners", action="store_true", help="copy the owners file, not the ledger"
+    )
+    parser.add_argument("--source")
     parser.add_argument("--ledger", default=LEDGER)
+    parser.add_argument("--target", default=OWNERS_TARGET)
     parser.add_argument("--account", default=ACCOUNT)
     parser.add_argument("--source-uid", type=int, default=SOURCE_OWNER_UID)
     args = parser.parse_args(list(argv))
+    if args.owners:
+        try:
+            count = relay_owners(
+                args.source or OWNERS_SOURCE, args.target, args.account, args.source_uid
+            )
+        except RefusalError as error:
+            print(f"relay refused: {error}", file=sys.stderr)
+            return EXIT_WRITE_FAILED if error.code == "E-WRITE" else EXIT_REFUSED
+        print(f"owners relay: {count} owner entr(ies) held in the controller's copy")
+        return EXIT_OK
     try:
-        outcome = relay(args.source, args.ledger, args.account, args.source_uid)
+        outcome = relay(args.source or API_SOURCE, args.ledger, args.account, args.source_uid)
     except RefusalError as error:
         print(f"relay refused: {error}", file=sys.stderr)
         return EXIT_WRITE_FAILED if error.code == "E-WRITE" else EXIT_REFUSED
