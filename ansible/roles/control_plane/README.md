@@ -92,12 +92,22 @@ hand step:
    check and the reload) form one block. The copy is made with Ansible's own backup, which
    keeps the file it replaces, beside it in `postgres/`, only when the new file differs. If
    any step of the block fails, the rescue copies that file back, reloads the database on
-   it, removes the kept copy and then fails the apply with `control_plane[hba-undone]`. So
+   it, removes the kept copy and then fails the apply with `control_plane[delivery-undone]`. So
    the file on disk is the one the server holds, and the next start of the database reads a
    file that loads. When the block goes through, its last task removes the kept copy. A run
    that changes nothing makes no kept copy, so a second apply of one commit reports zero
    changes. A first deploy has no file to keep: nothing is put back there, and the apply
    still fails.
+
+   The compose files and the interpolation file (`.env`) are kept the same way, in the
+   project directory, and the block removes those copies as its last task. The rescue puts
+   them back first, then clears the stack unit's failed state and start limit and starts the
+   unit on them, with `failed_when: false`, and the refusal says whether the start was
+   accepted. Why: the deploy wrapper restores only the image pin when a start fails. On 8 Dec
+   the new compose file named a secret file that was not on the host, the start failed, the
+   previous pin went back, and the previous image failed to start on the new compose file too:
+   the console answered 502 for about four hours (8 Dec 2026). A failure after the wrapper
+   has gone through puts the compose files back under the new pin; the pin is the wrapper's.
 
 The reload runs on every apply, not only when the file changed, so a run interrupted after
 the copy is finished by the next one. A run killed inside the block never reaches the rescue:
