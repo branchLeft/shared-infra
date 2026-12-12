@@ -1,0 +1,31 @@
+---
+# Order matters. The inputs and the program are read first and nothing changes on a refusal. The
+# account and the sudoers file come next, and the key goes last: a key must never be live while the
+# program it is bound to is absent, and a run that stops half way leaves no way in rather than one
+# that runs less than it should.
+#
+# The owner's switch gates every task: true makes the account; false (the default) removes it
+# if it is there and changes nothing if it is not.
+- name: Make the entry account, its sudoers file and its one key line
+  when: edge_entry_enabled | bool
+  block:
+    - name: Refuse an input that is not the shape the key line needs
+      ansible.builtin.import_tasks: _inputs.yml
+
+    - name: Refuse a host that has no entry program of the right owner and mode
+      ansible.builtin.import_tasks: _program.yml
+
+    - name: Make the account the controller's key logs in as
+      ansible.builtin.import_tasks: _account.yml
+
+    - name: Install the sudoers file of the entry account
+      ansible.builtin.import_tasks: _sudoers.yml
+
+    - name: Keep the one key line of the entry account
+      ansible.builtin.import_tasks: _keys.yml
+
+# Off means off (_remove.yml): a host that had the account, the sudoers file or the key line loses
+# them, and a host that never had them changes nothing.
+- name: Remove the entry account, its sudoers file and its key line
+  when: not (edge_entry_enabled | bool)
+  ansible.builtin.import_tasks: _remove.yml

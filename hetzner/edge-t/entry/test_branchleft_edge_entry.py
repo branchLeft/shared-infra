@@ -818,6 +818,104 @@ class HostFaultTests(Base):
         self.assertEqual(self.routes(), ["blog.sites.example.test 10.20.1.201:40000"])
 
 
+class SshRequestTests(Base):
+    """What the controller's forced-command key can ask for: `--from-ssh` reads one request from sshd.
+
+    sshd puts what the client sent in SSH_ORIGINAL_COMMAND. The only requests that get past the
+    program's own reading of it are `publish SLUG` and `withdraw SLUG`, each one space apart and
+    nothing else; `routes` and the programs' other forms are root's, never the key's.
+    """
+
+    def ask(self, request: Optional[str], body: bytes = b"", argv: Optional[list] = None) -> Tuple[int, str]:
+        err = io.StringIO()
+        environ = {} if request is None else {"SSH_ORIGINAL_COMMAND": request}
+        with contextlib.redirect_stderr(err), mock.patch.object(bee.syslog, "syslog") as log:
+            code = bee.main(
+                ["x", *(argv if argv is not None else ["--from-ssh"])],
+                stdin=io.BytesIO(body),
+                directory=self.dir,
+                routes_dir=self.routes_dir,
+                zones_file=self.zones_file,
+                environ=environ,
+            )
+        self.logged = [call.args[-1] for call in log.call_args_list]
+        return code, err.getvalue()
+
+    def test_publish_and_withdraw_are_served(self) -> None:
+        code, _ = self.ask("publish blog", encode(descriptor("blog")))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.listing(), ["blog.json"])
+        self.assertEqual(self.routes(), ["blog.sites.example.test 10.20.1.201:40000"])
+        code, _ = self.ask("withdraw blog")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.listing(), [])
+        self.assertEqual(self.routes(), [])
+
+    def test_anything_else_is_a_usage_error_and_changes_nothing(self) -> None:
+        self.publish("keep", descriptor("keep", port=40010))
+        before = (self.listing(), self.routes())
+        requests: list = [
+            None,
+            "",
+            "routes",
+            "publish",
+            "withdraw",
+            "publish blog extra",
+            "withdraw blog extra",
+            "publish  blog",
+            " publish blog",
+            "publish blog ",
+            "publish blog\n",
+            "publish blog\nwithdraw keep",
+            "publish\tblog",
+            "publish blog;id",
+            "publish blog && id",
+            "publish $(id)",
+            "publish `id`",
+            "publish ../blog",
+            "publish a/b",
+            "publish BLOG",
+            "publish " + "a" * 64,
+            "Publish blog",
+            "sh",
+            "/bin/sh -c id",
+            "cat /etc/shadow",
+            "publish blog\x00",
+        ]
+        for request in requests:
+            with self.subTest(request=request):
+                code, _ = self.ask(request, encode(descriptor("blog")))
+                self.assertEqual(code, 2)
+                self.assertEqual((self.listing(), self.routes()), before)
+
+    def test_the_flag_takes_no_other_argument(self) -> None:
+        for argv in (["--from-ssh", "publish", "blog"], ["--from-ssh", "--from-ssh"], ["--from-ssh", "routes"]):
+            with self.subTest(argv=argv):
+                code, _ = self.ask("publish blog", encode(descriptor("blog")), argv=argv)
+                self.assertEqual(code, 2)
+                self.assertEqual(self.listing(), [])
+
+    def test_a_refusal_of_the_program_still_comes_through(self) -> None:
+        code, message = self.ask("publish blog", b"not json")
+        self.assertEqual(code, 1)
+        self.assertIn("refused", message)
+        self.assertEqual(self.listing(), [])
+
+    def test_each_request_leaves_one_log_line_with_no_payload(self) -> None:
+        self.ask("publish blog", encode(descriptor("blog", ownerEmail="owner@example.test")))
+        self.assertEqual(len(self.logged), 1)
+        self.assertEqual(self.logged[0], "publish blog result=0")
+        self.ask("routes")
+        self.assertEqual(len(self.logged), 1)
+        self.assertEqual(self.logged[0], "refused request result=2")
+        self.assertNotIn("owner@example.test", " ".join(self.logged))
+
+    def test_the_direct_form_still_works_for_root(self) -> None:
+        code, _ = self.run_entry(["routes"])
+        self.assertEqual(code, 0)
+        self.assertEqual(bee.SERVE_FLAG, "--from-ssh")
+
+
 class UsageTests(Base):
     def test_unknown_verb_or_wrong_arity_is_a_usage_error(self) -> None:
         for argv in (

@@ -1,0 +1,18 @@
+---
+# What is in the two directories the program writes, by name and sha256, in edge_entry_snapshot.
+- name: List both directories, hidden files included
+  ansible.builtin.find:
+    paths:
+      - '{{ scenario_descriptor_dir }}'
+      - '{{ scenario_routes_dir }}'
+    hidden: true
+    file_type: any
+    get_checksum: true
+  register: edge_entry_snapshot_find
+  check_mode: false
+
+- name: Keep the listing as one sorted list
+  ansible.builtin.set_fact:
+    edge_entry_snapshot: >-
+      {{ edge_entry_snapshot_find.files | map(attribute='path')
+      | zip(edge_entry_snapshot_find.files | map(attribute='checksum')) | map('join', ' ') | sort | list }}

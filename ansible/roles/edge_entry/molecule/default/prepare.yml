@@ -1,0 +1,245 @@
+---
+# Test setup only, never part of the role. It makes the host look as the tenant edge does once the
+# edge_stack role has run: the entry program (the repository's real file), the two directories it
+# writes and the zone file it reads. Then it starts a real OpenSSH server on a loopback port with
+# nothing restricted on the server's side (forwarding, terminals and agents all permitted), so what
+# stops a request is the key line and the account, which are what the role makes.
+- name: Make the throwaway keys on the controller
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Make the directory for this run's throwaway keys
+      ansible.builtin.file:
+        path: '{{ scenario_key_dir }}'
+        state: directory
+        mode: '0700'
+
+    # No module in the pinned collections makes an SSH key pair, so the command is used (ANS-9).
+    - name: Make one throwaway key pair for each key the scenario uses
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -t
+          - ed25519
+          - -N
+          - ''
+          - -C
+          - 'PLACEHOLDER_{{ item }}'
+          - -f
+          - '{{ scenario_key_dir }}/{{ item }}'
+        creates: '{{ scenario_key_dir }}/{{ item }}.pub'
+      loop:
+        - controller
+        - other
+        - stale
+
+- name: Prepare the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install the SSH server and its client
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - openssh-client
+          - procps
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Make the directory sshd separates its privileges in
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Make the SSH server's host keys
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -A
+        creates: /etc/ssh/ssh_host_ed25519_key
+
+    # Close to the Debian defaults: key authentication only, StrictModes on. Nothing is switched off
+    # here that the key line must switch off: forwarding, a terminal and the agent are all allowed
+    # by the server, so a refusal is the key line's doing.
+    - name: Put the test SSH server's configuration in place
+      ansible.builtin.copy:
+        content: |
+          Port {{ scenario_ssh_port }}
+          ListenAddress 127.0.0.1
+          UsePAM no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PubkeyAuthentication yes
+          StrictModes yes
+          AllowTcpForwarding yes
+          GatewayPorts no
+          PermitTTY yes
+          AllowAgentForwarding yes
+          X11Forwarding yes
+          PermitUserRC yes
+          PermitRootLogin prohibit-password
+          # OpenSSH 9.8 and later penalise a source after refused attempts and reset its next
+          # connections. Each key's verdict must be its own; the production role does not set this.
+          PerSourcePenalties no
+        dest: /etc/ssh/sshd_config.d/10-sshd-test.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Check the whole SSH server configuration
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -t
+      changed_when: false
+
+    # sshd detaches itself, so the command returns with the server running as a child of the
+    # container's own init.
+    - name: Start the SSH server
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+        creates: /run/sshd.pid
+
+    - name: Wait for the SSH server to listen
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: '{{ scenario_ssh_port }}'
+        search_regex: '^SSH-2\.0-'
+        timeout: 60
+
+    # What the edge_stack role leaves on a tenant edge. The program is the repository's own file,
+    # so what is proven here is what would run.
+    - name: Make the directories the program writes, as edge_stack makes them
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /etc/branchleft
+        - /var/lib/branchleft
+        - '{{ scenario_descriptor_dir }}'
+        - '{{ scenario_routes_dir }}'
+
+    - name: Put the repository's entry program in place, as edge_stack installs it
+      ansible.builtin.copy:
+        src: '{{ scenario_program_source }}'
+        dest: '{{ scenario_program }}'
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Put the zone file in place, as edge_stack installs it
+      ansible.builtin.copy:
+        content: |
+          {"platformZone": "sites.example.test", "ownedDomains": ["example.test"]}
+        dest: '{{ scenario_zones_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Put the targets file in place, as edge_stack installs it
+      ansible.builtin.copy:
+        content: |
+          {"appHostIps": ["10.20.1.201"]}
+        dest: /etc/branchleft/edge-targets.json
+        owner: root
+        group: root
+        mode: '0644'
+
+    # The program ends a publish or a withdraw by asking Caddy to load the Caddyfile and reading the
+    # configuration back, so the container has the Caddyfile and something answering on the admin
+    # socket. The stand-in is a test file; the real Caddy is proven by the program's own live test.
+    - name: Make the directory of Caddy's admin socket, as edge_stack makes it
+      ansible.builtin.file:
+        path: /var/lib/branchleft/edge-admin
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Make the directory of the Caddyfile
+      ansible.builtin.file:
+        path: /opt/branchleft/edge/caddy
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Put a Caddyfile in place
+      ansible.builtin.copy:
+        content: |
+          # the edge's Caddyfile, as the scenario holds it
+        dest: /opt/branchleft/edge/caddy/Caddyfile
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Put the stand-in for Caddy's admin socket in the container
+      ansible.builtin.copy:
+        src: fake_caddy.py
+        dest: /usr/local/lib/fake_caddy.py
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Start the stand-in
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - /usr/local/lib/fake_caddy.py
+        creates: /var/lib/branchleft/edge-admin/admin.sock
+
+    - name: Wait for the stand-in to answer
+      ansible.builtin.wait_for:
+        path: /var/lib/branchleft/edge-admin/admin.sock
+        state: present
+        timeout: 30
+
+    # The private halves are put where the ssh client runs, in this container.
+    - name: Make the directory for the client's private keys
+      ansible.builtin.file:
+        path: '{{ scenario_container_key_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Put each throwaway key pair in the container
+      ansible.builtin.copy:
+        src: '{{ scenario_key_dir }}/{{ item }}'
+        dest: '{{ scenario_container_key_dir }}/{{ item }}'
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - controller
+        - other
+        - stale
+      no_log: true
+
+    # A tenant descriptor the program accepts, for the publish requests.
+    - name: Put a tenant descriptor in the container
+      ansible.builtin.copy:
+        content: |
+          {"version": 1, "kind": "tenant", "slug": "blog", "siteUrl": "https://blog.sites.example.test",
+           "hostname": {"kind": "ours", "sub": "blog", "gated": false},
+           "appHostIp": "10.20.1.201", "ports": {"a": 40000, "b": 40001, "health": 40003}}
+        dest: /root/blog.json
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Keep a copy of the main sudoers file as the image ships it
+      ansible.builtin.copy:
+        src: /etc/sudoers
+        dest: /var/tmp/sudoers.before
+        remote_src: true
+        mode: preserve

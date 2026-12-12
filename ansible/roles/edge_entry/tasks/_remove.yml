@@ -1,0 +1,177 @@
+---
+# Off means off. The owner's switch turns the role off to take the controller's way in away, so a
+# host that has the account, its sudoers file or its key line has them removed, in the reverse of the
+# order they are made: the key line first (nothing can log in as the account), then the sudoers
+# grant, then any process still running as the account, then the account and its root-owned home. A
+# host that never had them changes nothing: each task below is a no-op when its path or account is
+# absent, and none reads the key, the entry program or the stack, so a switched-off role also runs on
+# a host where edge_stack is off.
+#
+# Nothing is removed until the account of that name is shown to be the one this role made (its
+# comment, its home path and a system account's uid) and its home to be root's: an account of a person
+# who happens to have that name, with their files, is refused by name and left whole. Once past that
+# check, the key line and the sudoers file go first, so a later refusal (a process that will not end)
+# leaves the way in already closed.
+#
+# What is not touched, on purpose: the descriptor directory, the routes directory, the published
+# descriptors and the entry program itself. They belong to edge_stack, and switching this role off must
+# not take a published site down.
+- name: Look for the entry account
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ edge_entry_user }}'
+    fail_key: false
+
+- name: Look at the entry account's home directory
+  ansible.builtin.stat:
+    path: '{{ edge_entry_home }}'
+  register: edge_entry_remove_home
+
+- name: Refuse an account or a home that this role did not make, before anything is removed
+  ansible.builtin.assert:
+    that:
+      - >-
+        getent_passwd[edge_entry_user] is none or
+        (getent_passwd[edge_entry_user][1] | int <= edge_entry_system_uid_max
+        and getent_passwd[edge_entry_user][3] == edge_entry_comment
+        and getent_passwd[edge_entry_user][4] == edge_entry_home)
+      - not edge_entry_remove_home.stat.exists or edge_entry_remove_home.stat.pw_name == 'root'
+    quiet: true
+    fail_msg: >-
+      The account {{ edge_entry_user }} or its home {{ edge_entry_home }} is not the one this role makes
+      (a system account with the comment "{{ edge_entry_comment }}", the home {{ edge_entry_home }}, the
+      home root's), so nothing has been removed. Look at it, and remove it by hand if it is not a
+      person's.
+
+- name: Remove the entry account's key line, so its key can no longer log in
+  ansible.builtin.file:
+    path: '{{ edge_entry_authorized_keys }}'
+    state: absent
+
+- name: Remove the entry account's sudoers file
+  ansible.builtin.file:
+    path: '/etc/sudoers.d/{{ edge_entry_sudoers_name }}'
+    state: absent
+
+# A session or a command that started before the key line went is still running as the account, and
+# a uid with a process left on it must not be freed for another account to be given. The processes
+# are found by the account's uid, asked to end, then made to end, and the role refuses if one is left.
+# A process that has ended and is waiting for its parent to collect it (state Z) runs nothing and is
+# not counted. Reading is allowed in check mode; ending is not done there.
+- name: Look for processes running as the entry account
+  ansible.builtin.command:
+    argv:
+      - ps
+      - -U
+      - '{{ getent_passwd[edge_entry_user][1] }}'
+      - -o
+      - stat=
+  register: edge_entry_remove_running
+  changed_when: false
+  failed_when: edge_entry_remove_running.rc not in [0, 1]
+  check_mode: false
+  when: getent_passwd[edge_entry_user] is not none
+
+- name: Ask them to end
+  ansible.builtin.command:
+    argv:
+      - pkill
+      - -TERM
+      - -U
+      - '{{ getent_passwd[edge_entry_user][1] }}'
+  register: edge_entry_remove_asked
+  changed_when: edge_entry_remove_asked.rc == 0
+  failed_when: edge_entry_remove_asked.rc not in [0, 1]
+  when: >-
+    getent_passwd[edge_entry_user] is not none
+    and (edge_entry_remove_running.stdout_lines | reject('match', '^\s*Z') | list | length) > 0
+
+- name: Wait for them to end
+  ansible.builtin.command:
+    argv:
+      - ps
+      - -U
+      - '{{ getent_passwd[edge_entry_user][1] }}'
+      - -o
+      - stat=
+  register: edge_entry_remove_waiting
+  until: (edge_entry_remove_waiting.stdout_lines | reject('match', '^\s*Z') | list | length) == 0
+  retries: 10
+  delay: 1
+  changed_when: false
+  failed_when: edge_entry_remove_waiting.rc not in [0, 1]
+  ignore_errors: true
+  when: >-
+    getent_passwd[edge_entry_user] is not none
+    and not ansible_check_mode
+    and (edge_entry_remove_running.stdout_lines | reject('match', '^\s*Z') | list | length) > 0
+
+- name: Make any that did not end, end
+  ansible.builtin.command:
+    argv:
+      - pkill
+      - -KILL
+      - -U
+      - '{{ getent_passwd[edge_entry_user][1] }}'
+  register: edge_entry_remove_killed
+  changed_when: edge_entry_remove_killed.rc == 0
+  failed_when: edge_entry_remove_killed.rc not in [0, 1]
+  when: >-
+    getent_passwd[edge_entry_user] is not none
+    and not ansible_check_mode
+    and (edge_entry_remove_running.stdout_lines | reject('match', '^\s*Z') | list | length) > 0
+    and (edge_entry_remove_waiting.stdout_lines | default(['x']) | reject('match', '^\s*Z') | list | length) > 0
+
+- name: Wait for the last of them
+  ansible.builtin.command:
+    argv:
+      - ps
+      - -U
+      - '{{ getent_passwd[edge_entry_user][1] }}'
+      - -o
+      - stat=
+  register: edge_entry_remove_last
+  until: (edge_entry_remove_last.stdout_lines | reject('match', '^\s*Z') | list | length) == 0
+  retries: 10
+  delay: 1
+  changed_when: false
+  failed_when: edge_entry_remove_last.rc not in [0, 1]
+  ignore_errors: true
+  when: >-
+    getent_passwd[edge_entry_user] is not none
+    and not ansible_check_mode
+    and (edge_entry_remove_running.stdout_lines | reject('match', '^\s*Z') | list | length) > 0
+    and (edge_entry_remove_waiting.stdout_lines | default(['x']) | reject('match', '^\s*Z') | list | length) > 0
+
+- name: Refuse to free the account while a process still runs as it
+  ansible.builtin.assert:
+    that:
+      - >-
+        (edge_entry_remove_last.stdout_lines | default(edge_entry_remove_waiting.stdout_lines)
+        | reject('match', '^\s*Z') | list | length) == 0
+    quiet: true
+    fail_msg: >-
+      A process still runs as {{ edge_entry_user }} and would not end, so the account was not removed.
+      Its key line and sudoers file are already gone. End the process, then apply again.
+  when: >-
+    getent_passwd[edge_entry_user] is not none
+    and not ansible_check_mode
+    and (edge_entry_remove_running.stdout_lines | reject('match', '^\s*Z') | list | length) > 0
+
+# After the key line and the grant, so there is never an account with a key and no grant to run.
+- name: Remove the entry account
+  ansible.builtin.user:
+    name: '{{ edge_entry_user }}'
+    state: absent
+    remove: false
+  no_log: true
+
+- name: Remove the account's .ssh directory
+  ansible.builtin.file:
+    path: '{{ edge_entry_ssh_dir }}'
+    state: absent
+
+- name: Remove the account's home directory
+  ansible.builtin.file:
+    path: '{{ edge_entry_home }}'
+    state: absent
