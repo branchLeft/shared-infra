@@ -2044,7 +2044,7 @@ class NewFieldTests(unittest.TestCase):
             self.assertIn(unit, look.UNITS)
             self.assertRegex(unit, look.UNIT_NAME)
 
-    def test_the_demo_tenant_slot_unit_is_in_the_unit_checks_and_reads_its_three_states(self) -> None:
+    def test_the_demo_tenant_slot_unit_is_read_for_its_three_states(self) -> None:
         unit = "branchleft-compose@demo-tenant.service"
         self.assertIn(unit, look.UNITS)
         self.assertRegex(unit, look.UNIT_NAME)
