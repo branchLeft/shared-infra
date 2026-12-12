@@ -1,0 +1,24 @@
+---
+# The directory of Caddy's admin socket on the tenant edge, made before anything of the stack can
+# start (README, "The tenant edge's entry files"). The stack's Compose file mounts it into the Caddy
+# container, and the entry program reaches the socket in it to make Caddy load a changed route list.
+# If it were absent when the stack first started, Docker would make it for the mount as a 0755 root
+# directory, which any local user could enter and reach the admin interface through. So it is made
+# here, root's and 0700, after the run's refusals and before the first delivery or any apply.
+# /var/lib/branchleft is made first, in the mode monitoring_stack and the stamps task make it, so a
+# first run on a host that has none does not leave it to the default.
+- name: Make the state directory the admin and descriptor directories live in
+  ansible.builtin.file:
+    path: '{{ edge_stack_stamp_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Make the directory of Caddy's admin socket, closed to everyone but root
+  ansible.builtin.file:
+    path: '{{ edge_stack_entry_admin_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'

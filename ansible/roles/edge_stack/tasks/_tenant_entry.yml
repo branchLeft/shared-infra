@@ -1,0 +1,57 @@
+---
+# The tenant edge's entry files: the two directories the entry program writes (root's, 0755), the
+# program, the zone file and the targets file it reads (README, "The tenant edge's entry files"). Included for the
+# tenant profile only, after the stack has been delivered, so a refusal that leaves the stack as it
+# was leaves these as they were. Nothing here starts, enables or calls the program: no account or
+# key can run it until the edge_entry role gives them one.
+#
+# The two directories are made root-owned and 0755 so that the certificate check and Caddy, which
+# run as other users in their containers, can read what the program writes and cannot write it.
+# The state directory and Caddy's admin directory are made earlier, after the refusals and before the stack starts (_tenant_admin.yml),
+# because the stack must not start without the admin directory.
+
+- name: Make the descriptor directory the entry program writes and the certificate check reads
+  ansible.builtin.file:
+    path: '{{ edge_stack_entry_descriptor_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Make the routes directory the entry program writes and Caddy reads
+  ansible.builtin.file:
+    path: '{{ edge_stack_entry_routes_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Root's and executable, so the account that will run it through sudo cannot replace it. The diff
+# is shown: an approver reads what changes in a program that runs as root.
+- name: Install the entry program
+  ansible.builtin.copy:
+    src: branchleft_edge_entry.py
+    dest: '{{ edge_stack_entry_program }}'
+    owner: root
+    group: root
+    mode: '0755'
+
+# Public values. The program refuses (exit 3) while this file is absent.
+- name: Install the zone file the entry program reads
+  ansible.builtin.copy:
+    content: "{{ edge_stack_entry_zones | to_nice_json(indent=2, sort_keys=true) }}\n"
+    dest: '{{ edge_stack_entry_zones_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+
+# The tenant addresses of the app hosts, the only addresses a route may point at. Public values,
+# held equal to the address plan's by tests/unit/test_tenant_entry_files.py. The program refuses
+# every verb (exit 3) while this file is absent or unusable.
+- name: Install the targets file the entry program reads
+  ansible.builtin.copy:
+    content: "{{ edge_stack_entry_targets | to_nice_json(indent=2, sort_keys=true) }}\n"
+    dest: '{{ edge_stack_entry_targets_file }}'
+    owner: root
+    group: root
+    mode: '0644'

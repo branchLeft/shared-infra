@@ -272,7 +272,7 @@ class TargetTests(Base):
                         json.dump(value, handle)
                     os.chmod(self.targets_file, 0o644)
                 for argv in (["publish", "other"], ["withdraw", "blog"], ["routes"]):
-                    code, err = self.run_entry(argv, encode(descriptor("other", port=40010)))
+                    code, err = self.run_entry(argv, encode(descriptor("other", port=40012)))
                     self.assertEqual(code, 3, err)
                     self.assertIn("failed", err)
                 self.assertEqual(self.listing(), ["blog.json"])
@@ -296,7 +296,7 @@ class TargetTests(Base):
 
     def test_an_address_taken_out_of_the_file_stops_being_served_at_the_next_run(self) -> None:
         self.write_targets([APP_HOST, "10.20.1.202"])
-        self.assertEqual(self.publish("a", descriptor("a", ip="10.20.1.202", port=40010))[0], 0)
+        self.assertEqual(self.publish("a", descriptor("a", ip="10.20.1.202", port=40012))[0], 0)
         self.assertEqual(self.publish("b", descriptor("b"))[0], 0)
         self.write_targets([APP_HOST])
         self.assertEqual(self.run_entry(["routes"])[0], 0)
@@ -317,9 +317,9 @@ class ServingTests(Base):
 
     def test_withdraw_ends_with_the_name_no_longer_served(self) -> None:
         self.publish("blog", descriptor("blog"))
-        self.publish("shop", descriptor("shop", port=40010))
+        self.publish("shop", descriptor("shop", port=40012))
         self.assertEqual(self.run_entry(["withdraw", "blog"])[0], 0)
-        self.assertEqual(self.caddy.running, {"shop.sites.example.test": "10.20.1.201:40010"})
+        self.assertEqual(self.caddy.running, {"shop.sites.example.test": "10.20.1.201:40012"})
 
     def test_a_withdraw_of_a_name_already_gone_is_done_and_reloads_nothing(self) -> None:
         self.publish("blog", descriptor("blog"))
@@ -347,7 +347,7 @@ class ServingTests(Base):
         self.publish("blog", descriptor("blog"))
         on_disk, serving, listed = self.routes_bytes(), dict(self.caddy.running), self.listing()
         self.caddy.reject = True
-        code, err = self.publish("shop", descriptor("shop", port=40010))
+        code, err = self.publish("shop", descriptor("shop", port=40012))
         self.assertEqual(code, 3, err)
         self.assertIn("failed", err)
         self.assertEqual(self.routes_bytes(), on_disk)
@@ -369,18 +369,18 @@ class ServingTests(Base):
         self.publish("blog", descriptor("blog"))
         on_disk = self.routes_bytes()
         self.caddy.ignore = True
-        self.assertEqual(self.publish("shop", descriptor("shop", port=40010))[0], 3)
+        self.assertEqual(self.publish("shop", descriptor("shop", port=40012))[0], 3)
         self.assertEqual(self.routes_bytes(), on_disk)
         self.assertEqual(self.listing(), ["blog.json"])
         self.caddy.ignore = False
-        self.assertEqual(self.publish("shop", descriptor("shop", port=40010))[0], 0)
+        self.assertEqual(self.publish("shop", descriptor("shop", port=40012))[0], 0)
         self.assertEqual(len(self.caddy.running), 2)
 
     def test_caddy_down_is_a_failure_that_changes_nothing_and_the_next_run_completes_it(self) -> None:
         self.publish("blog", descriptor("blog"))
         on_disk, listed = self.routes_bytes(), self.listing()
         self.caddy.stop()
-        code, err = self.publish("shop", descriptor("shop", port=40010))
+        code, err = self.publish("shop", descriptor("shop", port=40012))
         self.assertEqual(code, 3, err)
         self.assertIn("failed", err)
         self.assertEqual(self.run_entry(["withdraw", "blog"])[0], 3)
@@ -388,7 +388,7 @@ class ServingTests(Base):
         self.assertEqual(self.routes_bytes(), on_disk)
         self.assertEqual(self.listing(), listed)
         self.caddy.start()
-        self.assertEqual(self.publish("shop", descriptor("shop", port=40010))[0], 0)
+        self.assertEqual(self.publish("shop", descriptor("shop", port=40012))[0], 0)
         self.assertEqual(len(self.caddy.running), 2)
 
     def test_a_run_killed_between_the_write_and_the_reload_is_repaired_by_the_next_run(self) -> None:
@@ -404,7 +404,7 @@ class ServingTests(Base):
             return real(method, path, *args, **kwargs)
 
         with mock.patch.object(bee, "admin_request", die_at_the_load), self.assertRaises(Killed):
-            self.publish("shop", descriptor("shop", port=40010))
+            self.publish("shop", descriptor("shop", port=40012))
         self.assertEqual(self.listing(), ["blog.json", "shop.json"])
         self.assertIn(b"shop.sites.example.test", self.routes_bytes())
         self.assertEqual(self.caddy.running, {"blog.sites.example.test": "10.20.1.201:40000"})
@@ -416,7 +416,7 @@ class ServingTests(Base):
         self.publish("blog", descriptor("blog"))
         os.unlink(os.path.join(self.routes_dir, bee.ROUTES_NAME))
         self.caddy.running = {}
-        self.assertEqual(self.publish("shop", descriptor("shop", port=40010))[0], 0)
+        self.assertEqual(self.publish("shop", descriptor("shop", port=40012))[0], 0)
         self.assertEqual(len(self.caddy.running), 2)
 
     def test_two_runs_at_once_are_served_one_after_the_other_and_both_end_served(self) -> None:
@@ -434,7 +434,7 @@ class ServingTests(Base):
                     zones_file=self.zones_file,
                 )
 
-        threads = [threading.Thread(target=run, args=(slug, 40000 + 10 * i)) for i, slug in enumerate(("a", "b", "c"))]
+        threads = [threading.Thread(target=run, args=(slug, 40000 + 8 * i)) for i, slug in enumerate(("a", "b", "c"))]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -486,10 +486,10 @@ class PublishTests(Base):
 
     def test_publish_replaces_the_tenants_own_file_and_its_route(self) -> None:
         self.publish("blog", descriptor("blog"))
-        code, _ = self.publish("blog", descriptor("blog", sub="news", port=40010))
+        code, _ = self.publish("blog", descriptor("blog", sub="news", port=40012))
         self.assertEqual(code, 0)
         self.assertEqual(self.listing(), ["blog.json"])
-        self.assertEqual(self.routes(), ["news.sites.example.test 10.20.1.201:40010"])
+        self.assertEqual(self.routes(), ["news.sites.example.test 10.20.1.201:40012"])
         self.assertEqual([n for n in os.listdir(self.dir) if n.endswith(".tmp")], [])
 
     def test_republishing_the_same_descriptor_changes_nothing(self) -> None:
@@ -500,13 +500,13 @@ class PublishTests(Base):
         self.assertEqual(self.routes(), before)
 
     def test_two_tenants_get_one_route_each_in_a_fixed_order(self) -> None:
-        self.publish("shop", descriptor("shop", port=40010))
+        self.publish("shop", descriptor("shop", port=40012))
         self.publish("blog", descriptor("blog"))
         self.assertEqual(
             self.routes(),
             [
                 "blog.sites.example.test 10.20.1.201:40000",
-                "shop.sites.example.test 10.20.1.201:40010",
+                "shop.sites.example.test 10.20.1.201:40012",
             ],
         )
 
@@ -552,11 +552,11 @@ class PublishTests(Base):
 class WithdrawTests(Base):
     def test_withdraw_removes_the_file_and_its_route(self) -> None:
         self.publish("blog", descriptor("blog"))
-        self.publish("shop", descriptor("shop", port=40010))
+        self.publish("shop", descriptor("shop", port=40012))
         code, _ = self.run_entry(["withdraw", "blog"])
         self.assertEqual(code, 0)
         self.assertEqual(self.listing(), ["shop.json"])
-        self.assertEqual(self.routes(), ["shop.sites.example.test 10.20.1.201:40010"])
+        self.assertEqual(self.routes(), ["shop.sites.example.test 10.20.1.201:40012"])
 
     def test_withdraw_of_an_absent_file_succeeds(self) -> None:
         code, _ = self.run_entry(["withdraw", "blog"])
@@ -566,9 +566,9 @@ class WithdrawTests(Base):
     def test_a_withdrawn_name_can_be_published_by_another_tenant(self) -> None:
         self.publish("blog", descriptor("blog", sub="news"))
         self.run_entry(["withdraw", "blog"])
-        code, _ = self.publish("shop", descriptor("shop", sub="news", port=40010))
+        code, _ = self.publish("shop", descriptor("shop", sub="news", port=40012))
         self.assertEqual(code, 0)
-        self.assertEqual(self.routes(), ["news.sites.example.test 10.20.1.201:40010"])
+        self.assertEqual(self.routes(), ["news.sites.example.test 10.20.1.201:40012"])
 
     def test_a_bad_slug_on_withdraw_is_refused(self) -> None:
         self.publish("blog", descriptor("blog"))
@@ -589,7 +589,7 @@ class IsolationTests(Base):
     def test_another_tenant_cannot_take_a_hostname_that_is_held(self) -> None:
         self.publish("blog", descriptor("blog"))
         before = self.routes()
-        code, err = self.publish("shop", descriptor("shop", sub="blog", port=40010))
+        code, err = self.publish("shop", descriptor("shop", sub="blog", port=40012))
         self.assertEqual(code, 1)
         self.assertIn("another tenant", err)
         self.assertEqual(self.listing(), ["blog.json"])
@@ -597,7 +597,7 @@ class IsolationTests(Base):
 
     def test_another_tenant_cannot_take_a_held_custom_domain(self) -> None:
         self.publish("blog", descriptor("blog", fqdn="www.customer.test"))
-        code, err = self.publish("shop", descriptor("shop", fqdn="www.customer.test", port=40010))
+        code, err = self.publish("shop", descriptor("shop", fqdn="www.customer.test", port=40012))
         self.assertEqual(code, 1)
         self.assertIn("another tenant", err)
         self.assertEqual(self.listing(), ["blog.json"])
@@ -618,7 +618,7 @@ class IsolationTests(Base):
 
     def test_a_contested_name_planted_by_hand_is_served_to_nobody(self) -> None:
         self.publish("blog", descriptor("blog"))
-        planted = encode(descriptor("shop", sub="blog", port=40010))
+        planted = encode(descriptor("shop", sub="blog", port=40012))
         with open(os.path.join(self.dir, "shop.json"), "wb") as handle:
             handle.write(planted)
         self.assertEqual(self.run_entry(["routes"])[0], 0)
@@ -651,7 +651,7 @@ class IsolationTests(Base):
 
     def test_the_routes_file_holds_only_names_and_addresses(self) -> None:
         self.publish("blog", descriptor("blog"))
-        self.publish("shop", descriptor("shop", fqdn="shop.customer.test", port=40010))
+        self.publish("shop", descriptor("shop", fqdn="shop.customer.test", port=40012))
         for line in self.routes():
             self.assertRegex(line, r"\A[a-z0-9.-]+ [0-9.]+:[0-9]+\Z")
 
@@ -716,7 +716,19 @@ class RefusalTests(Base):
             with self.subTest(port=port):
                 value = descriptor("blog", port=port)
                 self.refused("blog", value, "ports.a")
-        for port in (40000, 40999):
+        for port in (40000, 40996):
+            with self.subTest(port=port):
+                self.assertEqual(self.publish("blog", descriptor("blog", port=port))[0], 0)
+                self.assertEqual(self.caddy.running, {"blog.sites.example.test": f"10.20.1.201:{port}"})
+
+    def test_only_the_first_port_of_a_block_is_routed(self) -> None:
+        # The allocator gives each site a block of four ports, colour a at the first, so a port that is
+        # inside the range and not a block's first belongs to a block's other colour or its health
+        # check, and no name may be routed to it.
+        for port in (40001, 40002, 40003, 40005, 40010, 40997, 40998, 40999):
+            with self.subTest(port=port):
+                self.refused("blog", descriptor("blog", port=port), "ports.a")
+        for port in (40000, 40004, 40008, 40996):
             with self.subTest(port=port):
                 self.assertEqual(self.publish("blog", descriptor("blog", port=port))[0], 0)
                 self.assertEqual(self.caddy.running, {"blog.sites.example.test": f"10.20.1.201:{port}"})
@@ -739,6 +751,7 @@ class RefusalTests(Base):
             for name in ("PORT_BASE", "PORT_BLOCKS", "PORT_BLOCK_SIZE")
         }
         self.assertEqual(bee.MIN_PORT, found["PORT_BASE"])
+        self.assertEqual(bee.PORT_BLOCK_SIZE, found["PORT_BLOCK_SIZE"])
         self.assertEqual(bee.MAX_PORT, found["PORT_BASE"] + found["PORT_BLOCKS"] * found["PORT_BLOCK_SIZE"] - 1)
 
     def test_missing_or_misshapen_fields_are_refused(self) -> None:
@@ -819,6 +832,14 @@ class UsageTests(Base):
                 code, _ = self.run_entry(argv, encode(descriptor("blog")))
                 self.assertEqual(code, 2)
                 self.assertEqual(self.listing(), [])
+
+
+class InstalledProgramTests(unittest.TestCase):
+    """The role installs this file as an executable and sudo runs it by path, so it names its own interpreter."""
+
+    def test_the_first_line_names_the_systems_python(self) -> None:
+        with open(bee.__file__, encoding="utf-8") as handle:
+            self.assertEqual(handle.readline().rstrip("\n"), "#!/usr/bin/python3")
 
 
 if __name__ == "__main__":

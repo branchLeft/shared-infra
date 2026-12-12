@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """Publish or withdraw one tenant's hostname descriptor on edge-t, and keep the edge's routes in step.
 
 It is the only writer of the descriptor directory the certificate check reads and of the routes
@@ -49,6 +50,9 @@ MAX_FQDN = 253
 # exporter, a database or a service of the host's own, and no name may be routed to it.
 MIN_PORT = 40000
 MAX_PORT = 40999
+# Each site has a block of four: colour a at the block's first port, colour b next, then the health
+# check. A name is routed to colour a's port only, so only a block's first port is accepted.
+PORT_BLOCK_SIZE = 4
 # RFC 1918 only: Python's is_private also admits 0.0.0.0, loopback and link-local ranges.
 PRIVATE_NETWORKS = tuple(
     ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -231,8 +235,13 @@ def backend_of(descriptor: Dict[str, Any], zones: Zones) -> str:
         raise EntryError("appHostIp is not the tenant address of an app host")
     ports = descriptor.get("ports")
     port = ports.get("a") if isinstance(ports, dict) else None
-    if not isinstance(port, int) or isinstance(port, bool) or not MIN_PORT <= port <= MAX_PORT:
-        raise EntryError("ports.a must be a whole number from 40000 to 40999")
+    if (
+        not isinstance(port, int)
+        or isinstance(port, bool)
+        or not MIN_PORT <= port <= MAX_PORT
+        or (port - MIN_PORT) % PORT_BLOCK_SIZE != 0
+    ):
+        raise EntryError("ports.a must be the first port of a block of four, from 40000 to 40999")
     return f"{address}:{port}"
 
 

@@ -50,7 +50,8 @@ const CADDY_IP = '10.199.37.10';
 const BACKEND_IP = '10.199.37.201';
 const LETTERS = ['a', 'b', 'c', 'd', 'e', 'f'];
 const host = (letter: string) => `${letter}.tenants.test`;
-const portOf = (letter: string) => 40000 + LETTERS.indexOf(letter);
+// A block of four per site, as the allocator gives them: the program accepts only a block's first port.
+const portOf = (letter: string) => 40000 + 4 * LETTERS.indexOf(letter);
 
 const engine = probeEngineSync();
 if (!engine.up && process.env.CI) {
@@ -125,7 +126,7 @@ class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
 for i, letter in enumerate("abcdef"):
-    server = Server(("0.0.0.0", 40000 + i), Handler)
+    server = Server(("0.0.0.0", 40000 + 4 * i), Handler)
     server.letter = letter
     threading.Thread(target=server.serve_forever, daemon=True).start()
 while True:
