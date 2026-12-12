@@ -247,13 +247,30 @@ def locked(directory: str) -> Iterator[None]:
         os.close(fd)
 
 
+def stored_form(descriptor: Dict[str, Any]) -> Dict[str, Any]:
+    """Only what the edge reads. The file is world-readable, so the rest of a descriptor never lands."""
+    spec = descriptor["hostname"]
+    kept_host = {key: spec[key] for key in ("kind", "sub", "fqdn") if key in spec}
+    out: Dict[str, Any] = {
+        "kind": descriptor["kind"],
+        "slug": descriptor["slug"],
+        "siteUrl": descriptor["siteUrl"],
+        "hostname": kept_host,
+        "appHostIp": descriptor["appHostIp"],
+        "ports": {"a": descriptor["ports"]["a"]},
+    }
+    if isinstance(descriptor.get("version"), int) and not isinstance(descriptor.get("version"), bool):
+        out["version"] = descriptor["version"]
+    return out
+
+
 def publish(slug: str, descriptor: Dict[str, Any], directory: str, zones: Zones) -> None:
     claim = claim_of(slug, descriptor, zones)
     for other in stored_claims(directory, zones, skip=slug):
         if other.hostname == claim.hostname or other.upstream == claim.upstream:
             raise EntryError("hostname or backend is held by another tenant")
-    body = json.dumps(descriptor, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    write_atomic(directory, f"{slug}.json", body)
+    body = json.dumps(stored_form(descriptor), separators=(",", ":"), sort_keys=True)
+    write_atomic(directory, f"{slug}.json", body.encode("utf-8"))
 
 
 def withdraw(slug: str, directory: str) -> None:

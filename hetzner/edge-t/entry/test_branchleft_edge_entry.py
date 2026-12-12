@@ -110,6 +110,19 @@ class PublishTests(Base):
         self.assertEqual(self.listing(), ["blog.json"])
         self.assertEqual(self.routes(), ["blog.sites.example.test 10.20.1.201:40000"])
 
+    def test_only_what_the_edge_reads_is_stored(self) -> None:
+        secret = descriptor("blog", ownerEmail="owner@example.test", database={"password": "x"})
+        code, _ = self.publish("blog", secret)
+        self.assertEqual(code, 0)
+        with open(os.path.join(self.dir, "blog.json"), encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual(
+            sorted(stored),
+            ["appHostIp", "hostname", "kind", "ports", "siteUrl", "slug", "version"],
+        )
+        self.assertEqual(stored["ports"], {"a": 40000})
+        self.assertEqual(stored["hostname"], {"kind": "ours", "sub": "blog"})
+
     def test_the_routes_file_is_world_readable_and_starts_with_its_header(self) -> None:
         self.publish("blog", descriptor("blog"))
         path = os.path.join(self.routes_dir, bee.ROUTES_NAME)

@@ -80,7 +80,9 @@ the hostname is a plain name by render-core's own rules (`ours`: a label under t
 numeric last label); `siteUrl` is exactly `https://` and that name; `appHostIp` is an RFC 1918
 address and `ports.a` a whole number from 1024 to 65535; and **no other tenant's descriptor
 already holds the name or the backend** (the estate renderer's two checks, one hostname and one
-backend per site, applied to data). Exit codes: 0 done; 1 refused, permanent; 2 usage; 3 failed
+backend per site, applied to data). It stores only what the edge reads (`kind`, `slug`, `siteUrl`,
+the hostname's own fields, `appHostIp`, `ports.a`, `version`): the file is world-readable, so an owner's
+address or a database setting in the descriptor it was given never lands. Exit codes: 0 done; 1 refused, permanent; 2 usage; 3 failed
 on the host (the zone file or a directory is missing, a write failed), which a retry heals.
 
 Two descriptors that share a name or a backend despite that (a file placed by hand) are served
