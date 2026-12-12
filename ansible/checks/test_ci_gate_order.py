@@ -723,10 +723,30 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
 class CrowdsecPinCheckTest(unittest.TestCase):
     workflow = load(WORKFLOWS / "crowdsec-hub-pin-check.yml")
 
-    def test_the_job_can_open_a_pull_request_with_its_own_token(self) -> None:
+    def test_the_workflow_token_only_reads(self) -> None:
         job = only_job(self.workflow)
-        self.assertEqual("write", get(job, "permissions", "pull-requests"))
-        self.assertEqual("write", get(job, "permissions", "contents"))
+        self.assertEqual({"contents": "read"}, get(job, "permissions"))
+
+    def test_the_job_runs_in_the_environment_that_holds_the_app_key(self) -> None:
+        self.assertEqual("release-pr", get(only_job(self.workflow), "environment"))
+
+    def test_the_app_token_is_minted_for_a_stale_pin_only_with_two_write_permissions(self) -> None:
+        steps = [
+            step
+            for step in items(get(only_job(self.workflow), "steps"))
+            if str(get(step, "uses")).startswith("actions/create-github-app-token@")
+        ]
+        self.assertEqual(1, len(steps))
+        step = steps[0]
+        self.assertRegex(str(get(step, "uses")), r"@[0-9a-f]{40}$")
+        self.assertEqual("steps.check.outputs.status == '1'", get(step, "if"))
+        self.assertEqual("${{ vars.RELEASE_APP_ID }}", get(step, "with", "app-id"))
+        self.assertEqual(
+            "${{ secrets.RELEASE_APP_PRIVATE_KEY }}", get(step, "with", "private-key")
+        )
+        self.assertEqual("write", get(step, "with", "permission-contents"))
+        self.assertEqual("write", get(step, "with", "permission-pull-requests"))
+        self.assertIsNone(get(step, "with", "repositories"), "defaults to this repository only")
 
     def test_the_pull_request_step_runs_only_for_a_stale_pin(self) -> None:
         steps = [
@@ -736,7 +756,7 @@ class CrowdsecPinCheckTest(unittest.TestCase):
         ]
         self.assertEqual(1, len(steps))
         self.assertEqual("steps.check.outputs.status == '1'", get(steps[0], "if"))
-        self.assertEqual("${{ secrets.GITHUB_TOKEN }}", get(steps[0], "env", "GH_TOKEN"))
+        self.assertEqual("${{ steps.token.outputs.token }}", get(steps[0], "env", "GH_TOKEN"))
 
     def test_a_check_that_could_not_run_still_goes_red(self) -> None:
         text = script(only_job(self.workflow))

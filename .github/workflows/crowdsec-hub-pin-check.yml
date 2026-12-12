@@ -25,13 +25,22 @@ name: crowdsec-hub-pin-check
 #      edited the `cron` line).
 # It is not a required check and cannot block anything.
 #
-# The pull request is opened with the workflow's own token (`contents: write` to
-# make the branch and the commit through the API, which GitHub signs, and
-# `pull-requests: write`); no personal token and no App key is involved. A pull
-# request opened by that token does not start the pull-request workflows, so its
-# required checks are not reported until a person closes and reopens it; merging
-# it restarts the edge container and briefly interrupts TLS for branchleft.co.uk,
-# so the merge stays the owner's decision.
+# The pull request is opened with a GitHub App installation token, not
+# GITHUB_TOKEN: the repository setting "Allow GitHub Actions to create and
+# approve pull requests" is off, so GITHUB_TOKEN cannot open one; and a pull
+# request opened by GITHUB_TOKEN starts no pull-request workflow, so its
+# required checks were never reported until a person closed and reopened it. One
+# opened by an App starts them. The token (`contents: write` to make the branch
+# and the commit through the API, which GitHub signs, and `pull-requests:
+# write`, for this repository only) is minted from the `release-pr`
+# environment's variable RELEASE_APP_ID and secret RELEASE_APP_PRIVATE_KEY, the
+# App standards and github-workflows already use for their release pull
+# requests. The environment is limited to `main` and has no reviewer, so a pull
+# request's code never holds the key and the run needs no approval. The owner
+# creates the environment, places the values and installs the App on this
+# repository. The workflow's own GITHUB_TOKEN only reads. Merging the pull
+# request restarts the edge container and briefly interrupts TLS for
+# branchleft.co.uk, so the merge stays the owner's decision.
 
 on:
   schedule:
@@ -51,9 +60,10 @@ jobs:
     # small sample (daily schedule), but very consistent. The pull request
     # path adds three short API calls.
     timeout-minutes: 10
+    # Nothing here writes with GITHUB_TOKEN; every write uses the App token.
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+    environment: release-pr
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,14 +83,26 @@ jobs:
             exit "$status"
           fi
 
-      # Only a stale pin gets here. The new tag is upstream's latest release, the
-      # digest is the registry's own answer for that tag (the same index digest the
-      # current pin holds), and the commit is made through the contents API on a
-      # branch named for the release, so a second run for the same release finds it.
+      # Only a stale pin gets here. Scoped to this repository alone (no owner or
+      # repositories input), and to the two permissions the step below uses.
+      - name: Mint the App token
+        if: steps.check.outputs.status == '1'
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # The new tag is upstream's latest release, the digest is the registry's own
+      # answer for that tag (the same index digest the current pin holds), and the
+      # commit is made through the contents API on a branch named for the release,
+      # so a second run for the same release finds it.
       - name: Open a pull request with the new pin
         if: steps.check.outputs.status == '1'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -139,7 +161,7 @@ jobs:
             echo
             echo "Merging restarts the edge container and briefly interrupts TLS for branchleft.co.uk, so read the release notes first and merge deliberately."
             echo
-            echo "Opened by the \`crowdsec-hub-pin-check\` workflow with its own token. A pull request opened that way does not start the pull-request checks: close and reopen it to run them."
+            echo "Opened by the \`crowdsec-hub-pin-check\` workflow with a GitHub App token, so the pull-request checks start on their own."
           } > "$RUNNER_TEMP/body.md"
           gh pr create --repo "$REPOSITORY" --base main --head "$branch" \
             --title "Move the CrowdSec image pin to $latest" \
