@@ -25,7 +25,7 @@ name: host-roundtrip
 # the one it uses, for one short job and one leg of about 10 to 20 minutes per scenario a night.
 #
 # Without inputs each leg chooses its own pair (ansible/tools/host_roundtrip_pick.py): the newest
-# one that changes a role the host applies and no earlier night proved. Inputs name the pair and
+# one that changes a role the host applies and no earlier night tested. Inputs name the pair and
 # are run as named. How it is chosen and read back: ansible/tools/README.md, "Which pair a night runs".
 
 on:

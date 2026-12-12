@@ -4,8 +4,9 @@
 `host_roundtrip_pick.py` chooses one commit pair for a host and writes this record; the job that
 counts the legs reads it back and prints, for each host, which pair ran and why it was chosen.
 Both sides share this module so the words are in one place. The record carries only a host name
-(the scenario file's name, which is in this public repository), full commit ids, small counts and
-fixed words, so the printed text can never carry a value. Standard library only, because the
+(the scenario file's name, which is in this public repository), full commit ids, small counts,
+fixed words and GitHub run links that match one exact shape, so the printed text can never carry a
+value. Standard library only, because the
 counting job runs without the tool environment.
 """
 
@@ -28,16 +29,20 @@ EMPTY: Final = "empty"
 REFUSED: Final = "refused"
 TOO_OLD: Final = "too old"
 TESTED: Final = "tested"
-# Left something behind when it ran last night: given a night off so another pair is run.
-REST: Final = "rest"
-STATUSES: Final = (CHANGES, EMPTY, REFUSED, TOO_OLD, TESTED, REST)
+# Gave a verdict on an earlier night (clean, changed nothing or left something behind).
+# Two earlier tries gave none.
+TRIED: Final = "tried"
+# Landed before the oldest night read, so whether an earlier night tested it is not known.
+BEYOND: Final = "beyond"
+STATUSES: Final = (CHANGES, EMPTY, REFUSED, TOO_OLD, TESTED, TRIED, BEYOND)
 # Why a pair was passed over, in the words the summary uses.
 PASSED_OVER: Final = {
     EMPTY: "changed nothing the host applies",
     REFUSED: "refused by the reach reader before a container would start",
     TOO_OLD: "older than the scenario can apply",
-    TESTED: "already proven on an earlier night",
-    REST: "left something behind last night, so given a night off",
+    TESTED: "already tested on an earlier night",
+    TRIED: "tried twice before without a verdict",
+    BEYOND: "landed before the nights read, so not known to be untested",
 }
 
 # What the leg ran.
@@ -54,11 +59,28 @@ HISTORY_UNUSED: Final = "not used"
 HISTORIES: Final = (HISTORY_READ, HISTORY_PARTLY, HISTORY_UNREAD, HISTORY_UNUSED)
 HISTORY_WORDS: Final = {
     HISTORY_PARTLY: (
-        "earlier nights' results were only partly readable, so a pair proven then may repeat"
+        "earlier nights' results were only partly readable, so a pair tested then may repeat"
     ),
-    HISTORY_UNREAD: "earlier nights' results could not be read, so a pair proven then may repeat",
+    HISTORY_UNREAD: "earlier nights' results could not be read, so a pair tested then may repeat",
 }
 MAX_COUNT: Final = 100_000
+MAX_LEFTOVERS: Final = 100
+RUN_URL: Final = re.compile(
+    r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+\Z"
+)
+
+
+@dataclass(frozen=True)
+class Leftover:
+    """A pair an earlier night's leg found it left something behind, and the run that found it."""
+
+    older: str
+    newer: str
+    run: str
+
+    def record(self) -> dict[str, str]:
+        """The record the counting job reads."""
+        return {"older": self.older, "newer": self.newer, "run": self.run}
 
 
 @dataclass(frozen=True)
@@ -72,9 +94,8 @@ class Choice:
     passed_over: Mapping[str, int] = field(default_factory=dict)
     scanned: int = 0
     history: str = HISTORY_UNUSED
-    # Run again because it left something behind when it last ran (it alternates with a pair
-    # not yet run until it is fixed).
-    repeat: bool = False
+    # Every leftover the earlier nights read named, for the counting job to print.
+    leftovers: tuple[Leftover, ...] = ()
 
     @property
     def has_pair(self) -> bool:
@@ -92,7 +113,7 @@ class Choice:
             "passed_over": {k: v for k, v in sorted(self.passed_over.items()) if v},
             "scanned": self.scanned,
             "history": self.history,
-            "repeat": self.repeat,
+            "leftovers": [each.record() for each in self.leftovers],
         }
 
 
@@ -107,15 +128,10 @@ def describe(choice: Choice) -> str:
     history = HISTORY_WORDS.get(choice.history, "")
     if choice.outcome == OUTCOME_EXPLICIT:
         text = "the pair was named by whoever started the run, so nothing was chosen"
-    elif choice.repeat:
-        text = (
-            "run again: it left something behind when it last ran, and last night ran another "
-            "pair; it alternates with a pair not yet run until it is fixed"
-        )
     elif choice.outcome == OUTCOME_PAIR:
         text = (
             "the newest pair whose newer commit changes a role this host applies, that the "
-            "round trip can run, and that no earlier night proved"
+            "round trip can run, and that no earlier night tested"
         )
         if passed:
             text += f"; passed over {sum(choice.passed_over.values())} newer: {passed}"
@@ -141,6 +157,26 @@ def count(value: object) -> int | None:
     return value
 
 
+def parse_leftovers(value: object) -> tuple[Leftover, ...] | None:
+    """The leftovers a record names, or None when they are not exactly what `record` writes."""
+    if not isinstance(value, list) or len(value) > MAX_LEFTOVERS:
+        return None
+    found: list[Leftover] = []
+    for each in value:
+        if not isinstance(each, dict) or set(each) != {"older", "newer", "run"}:
+            return None
+        older, newer, run = each["older"], each["newer"], each["run"]
+        if (
+            not all(isinstance(v, str) for v in (older, newer, run))
+            or COMMIT.fullmatch(older) is None
+            or COMMIT.fullmatch(newer) is None
+            or RUN_URL.fullmatch(run) is None
+        ):
+            return None
+        found.append(Leftover(older, newer, run))
+    return tuple(found)
+
+
 def parse(loaded: object) -> Choice | None:
     """Read a record back; anything that is not exactly what `record` writes is None."""
     if not isinstance(loaded, dict) or loaded.get("schema") != SCHEMA:
@@ -148,7 +184,7 @@ def parse(loaded: object) -> Choice | None:
     host, outcome, history = loaded.get("host"), loaded.get("outcome"), loaded.get("history")
     older, newer = loaded.get("older"), loaded.get("newer")
     passed, scanned = loaded.get("passed_over"), count(loaded.get("scanned"))
-    repeat = loaded.get("repeat", False)
+    leftovers = parse_leftovers(loaded.get("leftovers", []))
     if (
         not isinstance(host, str)
         or HOST_NAME.fullmatch(host) is None
@@ -158,7 +194,7 @@ def parse(loaded: object) -> Choice | None:
         or not isinstance(passed, dict)
         or not isinstance(older, str)
         or not isinstance(newer, str)
-        or not isinstance(repeat, bool)
+        or leftovers is None
     ):
         return None
     counts: dict[str, int] = {}
@@ -170,7 +206,7 @@ def parse(loaded: object) -> Choice | None:
     ids_ok = all(COMMIT.fullmatch(v) for v in (older, newer))
     if (outcome == OUTCOME_NONE) == ids_ok or (outcome == OUTCOME_NONE and (older or newer)):
         return None
-    return Choice(host, outcome, older, newer, counts, scanned, history, repeat)
+    return Choice(host, outcome, older, newer, counts, scanned, history, leftovers)
 
 
 def read(path: Path) -> Choice | None:

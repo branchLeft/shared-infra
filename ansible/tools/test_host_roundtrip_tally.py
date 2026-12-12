@@ -33,6 +33,10 @@ def run(argv: Sequence[str]) -> tuple[int, str]:
     return code, out.getvalue()
 
 
+def run_tally(root: Path, legs: list[str]) -> tuple[int, str]:
+    return run([str(root), json.dumps(legs)])
+
+
 LEGS = json.dumps(["a1", "b1", "c1", "d1"])
 
 
@@ -145,6 +149,67 @@ class TallyTest(unittest.TestCase):
         self.assertIn("- `b1`: `no pair`: no pair to run: of the 9 newest pairs read", text)
         self.assertIn("- 1 had no pair that changes the host", text)
         self.assertIn("**1 of 2 legs proved something.**", text)
+
+    def test_each_leftover_the_legs_read_is_named_with_its_run_and_leaves_a_green_run_green(
+        self,
+    ) -> None:
+        root = proofs("clean", "clean")
+        run = "https://github.com/o/r/actions/runs/7"
+        for name, host, lefts in (
+            ("pick-0.json", "a1", (choice.Leftover("c" * 40, "d" * 40, run),)),
+            ("pick-1.json", "b1", ()),
+        ):
+            choice.write(
+                root / name,
+                choice.Choice(
+                    host,
+                    choice.OUTCOME_PAIR,
+                    "a" * 40,
+                    "b" * 40,
+                    {},
+                    1,
+                    choice.HISTORY_READ,
+                    leftovers=lefts,
+                ),  # fmt: skip
+            )
+        code, text = run_tally(root, ["a1", "b1"])
+        self.assertEqual(code, 0)
+        self.assertIn(
+            f"- `a1`: `cccccccc -> dddddddd` [run]({run}): left something behind; not re-run, "
+            "the commits are fixed",
+            text,
+        )
+        self.assertEqual(text.count("left something behind"), 1)
+        self.assertIn("**2 of 2 legs proved something.**", text)
+        self.assertNotIn("No leg proved anything", text)
+
+    def test_sabotage_a_leftover_that_vanishes_from_the_tally_is_red(self) -> None:
+        def check() -> None:
+            root = proofs("clean")
+            run = "https://github.com/o/r/actions/runs/7"
+            choice.write(
+                root / "pick-0.json",
+                choice.Choice(
+                    "a1",
+                    choice.OUTCOME_PAIR,
+                    "a" * 40,
+                    "b" * 40,
+                    {},
+                    1,
+                    choice.HISTORY_READ,
+                    leftovers=(choice.Leftover("c" * 40, "d" * 40, run),),
+                ),  # fmt: skip
+            )
+            _, text = run_tally(root, ["a1"])
+            if "left something behind" not in text:
+                self.fail("fail-open: a leftover was dropped from the tally")
+
+        check()
+        with (
+            mock.patch.object(tally, "leftover_lines", return_value=[]),
+            self.assertRaisesRegex(AssertionError, "fail-open: a leftover was dropped"),
+        ):
+            check()
 
     def test_nothing_proven_tonight_still_fires_when_every_leg_chose_a_pair_that_changed_nothing(
         self,

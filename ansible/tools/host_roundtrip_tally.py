@@ -35,10 +35,11 @@ WORDS: Final = {
     summary.STAND_NOT_PROVEN: "ended not proven",
     summary.STAND_NO_RESULT: "left no result",
     summary.STAND_NOT_UNDERSTOOD: "left a result this summary did not understand",
-    summary.STAND_NO_PAIR: "had no pair that changes the host and is not proven already",
+    summary.STAND_NO_PAIR: "had no pair that changes the host and is not tested already",
     UNREADABLE: "left a proof file that could not be read",
 }
 PAIRS_HEADING: Final = "### Which pair each host ran, and why"
+LEFTOVER_HEADING: Final = "### Left something behind on an earlier night"
 
 
 def legs_started(text: str) -> int | None:
@@ -99,6 +100,24 @@ def pick_lines(picks: Sequence[choice.Choice], unreadable: int) -> list[str]:
     return [*lines, ""]
 
 
+def leftover_lines(picks: Sequence[choice.Choice]) -> list[str]:
+    """One line for each leftover the legs read in the earlier nights' runs. The line only says
+    what was found: it does not change a leg's result or the run's."""
+    found = [(each.host, left) for each in picks for left in each.leftovers]
+    if not found:
+        return []
+    return [
+        LEFTOVER_HEADING,
+        "",
+        *(
+            f"- `{host}`: `{left.older[:8]} -> {left.newer[:8]}` [run]({left.run}): "
+            "left something behind; not re-run, the commits are fixed"
+            for host, left in found
+        ),
+        "",
+    ]
+
+
 def render(
     proved: int,
     standings: Counter[str],
@@ -132,6 +151,7 @@ def render(
         lines.append("- no leg ran, so nothing was proven")
     lines.append("")
     lines += pick_lines(picks, unreadable)
+    lines += leftover_lines(picks)
     return "\n".join(lines)
 
 
