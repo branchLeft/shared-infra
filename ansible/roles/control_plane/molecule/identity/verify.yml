@@ -1,0 +1,378 @@
+---
+# The identity reconciler, as the role runs it in the gated apply. By the time this play starts the
+# role has been applied twice (converge, then the idempotence step), so the first run created every
+# object and the second found them unchanged. The cases below then break one rule at a time.
+- name: Verify the instance
+  hosts: all
+  gather_facts: false
+  vars:
+    control_plane_verify_run: "{{ lookup('ansible.builtin.env', 'ROLE_TEST_RUN_ID') }}"
+    control_plane_verify_token: 'THROWAWAY-TOKEN-{{ control_plane_verify_run }}'
+    control_plane_verify_pat: /var/lib/branchleft/control-plane/zitadel-state/reconciler.pat
+    control_plane_verify_outputs: /etc/branchleft/control-plane/identity-outputs.json
+    control_plane_verify_work: /var/lib/branchleft/control-plane/identity-work
+    control_plane_verify_journey_password: /var/lib/branchleft/control-plane/journey/test-password
+    control_plane_verify_mode_file: /var/tmp/fake-docker/mode
+    control_plane_verify_hostnames:
+      console: console.example.invalid
+      portal: portal.example.invalid
+      frontdoor: start.example.invalid
+      identity: identity.example.invalid
+    control_plane_verify_expected_config:
+      hostnames: '{{ control_plane_verify_hostnames }}'
+      tenants:
+        - slug: demo-tenant
+          displayName: Demo Tenant
+      journeyTestUser:
+        username: journey-test
+        givenName: Journey
+        familyName: Test
+        email: journey-test@example.invalid
+    control_plane_verify_expected_outputs:
+      console: { clientId: id-console }
+      portal: { clientId: id-portal }
+  tasks:
+    - name: Read what the stand-in recorded and what is on the host
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    # ----- The two applies of the harness -----
+    - name: Assert the reconciler ran once for each apply, through the one call the role makes
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_calls | length == 2
+          - control_plane_case_calls | selectattr('other', 'defined') | list | length == 0
+        quiet: true
+        fail_msg: The reconciler did not run exactly once for each of the two applies.
+
+    - name: Assert the first apply created every object and the second found them unchanged
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_calls[0].printed | reject('match', '^created ') | list | length == 0
+          - control_plane_case_calls[0].printed | select('search', 'user journey-test') | list | length == 1
+          - control_plane_case_calls[1].printed | reject('match', '^unchanged ') | list | length == 0
+          - control_plane_case_calls[1].printed | length == control_plane_case_calls[0].printed | length
+        quiet: true
+        fail_msg: The second run of one commit did not report unchanged for every object the first created.
+
+    # ----- Every call: the token is a mounted file and nothing else -----
+    - name: Assert each call mounts the token file read-only, names its path alone and passes no value
+      ansible.builtin.assert:
+        that:
+          - (control_plane_verify_pat ~ ':/state/reconciler.pat:ro') in item.argv
+          - "'ZITADEL_TOKEN_FILE=/state/reconciler.pat' in item.argv"
+          - item.token_read_only
+          - item.token_mount.mode == '0600'
+          - item.token_mount.uid == 1000
+          - "'--pull' in item.argv and 'never' in item.argv"
+          - "'--cap-drop' in item.argv and 'ALL' in item.argv"
+          - item.docker_config == '/etc/branchleft/registry/docker'
+          - item.work_mount.mode == '0700'
+          - item.work_mount.uid == 1000
+          - control_plane_verify_token not in (item.argv | join(' '))
+          - item.env_names | sort == ['ZITADEL_JOURNEY_PASSWORD_FILE', 'ZITADEL_TOKEN_FILE', 'ZITADEL_URL']
+          - item.config | ansible.builtin.from_json == control_plane_verify_expected_config
+        quiet: true
+        fail_msg: A call gave the reconciler its token or its configuration in the wrong way.
+      loop: '{{ control_plane_case_calls }}'
+      loop_control:
+        label: call {{ ansible_loop.index }}
+        extended: true
+
+    # ----- The identifiers the stack reads -----
+    - name: Read the identifiers file
+      ansible.builtin.slurp:
+        src: '{{ control_plane_verify_outputs }}'
+      register: control_plane_verify_outputs_read
+
+    - name: Assert the identifiers file is root:1000 mode 0640 and holds what the reconciler wrote
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_stats.results[0].stat.exists
+          - control_plane_case_stats.results[0].stat.pw_name == 'root'
+          - control_plane_case_stats.results[0].stat.gid == 1000
+          - control_plane_case_stats.results[0].stat.mode == '0640'
+          - control_plane_verify_outputs_read.content | ansible.builtin.b64decode | ansible.builtin.from_json == control_plane_verify_expected_outputs
+          - not control_plane_case_stats.results[1].stat.exists
+        quiet: true
+        fail_msg: The identifiers file is not root:1000 0640 with the reconciler's identifiers, or the scratch directory is left.
+
+    - name: Look at the journey password the reconciler wrote
+      ansible.builtin.stat:
+        path: '{{ control_plane_verify_journey_password }}'
+        get_checksum: false
+      register: control_plane_verify_journey_stat
+
+    - name: Assert the journey password is installed root-only
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_journey_stat.stat.exists
+          - control_plane_verify_journey_stat.stat.pw_name == 'root'
+          - control_plane_verify_journey_stat.stat.mode == '0400'
+        quiet: true
+        fail_msg: The journey password is absent or not root:root 0400.
+
+    # ----- Drift stops the run and is never overwritten -----
+    - name: Put the stand-in in the drift behaviour
+      ansible.builtin.copy:
+        content: drift
+        dest: '{{ control_plane_verify_mode_file }}'
+        mode: '0644'
+
+    - name: Apply the role while the reconciler reports drift
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read what the stand-in recorded and what is on the host after the drift
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Read the identifiers file after the drift
+      ansible.builtin.slurp:
+        src: '{{ control_plane_verify_outputs }}'
+      register: control_plane_verify_outputs_after_drift
+
+    - name: Assert drift stopped the apply by name and left the identifiers as they were
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_failed
+          - "'control_plane[identity-drift]' in control_plane_case_msg"
+          - "'application portal' in control_plane_case_msg"
+          - control_plane_case_calls | length == 3
+          - control_plane_verify_outputs_after_drift.content | ansible.builtin.b64decode | ansible.builtin.from_json == control_plane_verify_expected_outputs
+          - not control_plane_case_stats.results[1].stat.exists
+        quiet: true
+        fail_msg: Drift did not stop the apply, or the identifiers were overwritten, or the scratch directory is left.
+
+    # ----- A failure shows no text of the reconciler's, and the token is not in it -----
+    - name: Put the stand-in in the failing behaviour, where its error text quotes the token
+      ansible.builtin.copy:
+        content: fail
+        dest: '{{ control_plane_verify_mode_file }}'
+        mode: '0644'
+
+    - name: Apply the role while the reconciler fails
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read the identifiers file after the failure
+      ansible.builtin.slurp:
+        src: '{{ control_plane_verify_outputs }}'
+      register: control_plane_verify_outputs_after_fail
+
+    - name: Assert the failure stopped the apply by name, with no text of the reconciler's
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_failed
+          - "'control_plane[identity-failed]' in control_plane_case_msg"
+          - control_plane_verify_token not in control_plane_case_msg
+          - "'Bearer' not in control_plane_case_msg"
+          - control_plane_verify_outputs_after_fail.content | ansible.builtin.b64decode | ansible.builtin.from_json == control_plane_verify_expected_outputs
+        quiet: true
+        fail_msg: A failed reconciler did not stop the apply cleanly, or its text reached the refusal.
+
+    # ----- A clean run that prints the token still shows it nowhere -----
+    - name: Put the stand-in in the leaking behaviour, where a clean run prints a line quoting the token
+      ansible.builtin.copy:
+        content: leak
+        dest: '{{ control_plane_verify_mode_file }}'
+        mode: '0644'
+
+    - name: Apply the role while the reconciler prints the token
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Assert that run ended clean
+      ansible.builtin.assert:
+        that:
+          - not control_plane_case_failed
+        quiet: true
+        fail_msg: A clean reconciler run was refused.
+
+    # ----- A plan changes nothing and starts nothing -----
+    - name: Put the stand-in back in its normal behaviour
+      ansible.builtin.copy:
+        content: ok
+        dest: '{{ control_plane_verify_mode_file }}'
+        mode: '0644'
+
+    - name: Remove the identifiers file, as on a host the reconciler has not reached
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_outputs }}'
+        state: absent
+
+    - name: Read what the stand-in recorded before the plan
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Count the calls before the plan
+      ansible.builtin.set_fact:
+        control_plane_verify_calls_before_plan: '{{ control_plane_case_calls | length }}'
+
+    # A real check-mode run of the converge playbook, as an approver's plan is: the task keyword
+    # check_mode does not set ansible_check_mode, which the role's gate reads. Molecule exports the
+    # inventory and the run's roles path to its verifier, and the nested run appends to the same log.
+    - name: Plan the role as the gated plan runs it
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --check
+          - --diff
+          - --inventory
+          - '{{ lookup("ansible.builtin.env", "MOLECULE_INVENTORY_FILE") }}'
+          - '{{ playbook_dir }}/converge.yml'
+      register: control_plane_verify_plan
+      changed_when: false
+      delegate_to: localhost
+      no_log: true
+
+    - name: Read what the stand-in recorded and what is on the host after the plan
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the plan ran nothing and wrote nothing
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_plan.rc == 0
+          - "'would run here, after the stack is up' in control_plane_verify_plan.stdout"
+          - control_plane_case_calls | length == control_plane_verify_calls_before_plan | int
+          - not control_plane_case_stats.results[0].stat.exists
+          - not control_plane_case_stats.results[1].stat.exists
+        quiet: true
+        fail_msg: A plan did not say it would run the reconciler, or ran it, or wrote the identifiers file.
+
+    # ----- Refusals before anything runs -----
+    - name: Open the token file to others
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_pat }}'
+        mode: '0644'
+
+    - name: Apply the role with a token file open to others
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read what the stand-in recorded after the token refusal
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the open token file stopped the apply before the reconciler ran
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_failed
+          - "'control_plane[identity-token]' in control_plane_case_msg"
+          - control_plane_case_calls | length == control_plane_verify_calls_before_plan | int
+        quiet: true
+        fail_msg: A token file open to others did not stop the apply before the reconciler ran.
+
+    - name: Close the token file again
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_pat }}'
+        mode: '0600'
+
+    - name: Apply the role with a hostname missing
+      ansible.builtin.include_tasks: tasks/run_role.yml
+      vars:
+        control_plane_case_hostnames:
+          console: console.example.invalid
+          portal: portal.example.invalid
+          frontdoor: ''
+          identity: identity.example.invalid
+
+    - name: Assert the missing hostname stopped the apply by name
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_failed
+          - "'control_plane[identity-hostname]' in control_plane_case_msg"
+          - "'frontdoor' in control_plane_case_msg"
+        quiet: true
+        fail_msg: A missing hostname did not stop the apply by name.
+
+    - name: Apply the role with the reconciler switched off
+      ansible.builtin.include_tasks: tasks/run_role.yml
+      vars:
+        control_plane_case_enabled: false
+
+    - name: Read what the stand-in recorded with the reconciler off
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert a host that does not enable it never starts the reconciler
+      ansible.builtin.assert:
+        that:
+          - not control_plane_case_failed
+          - control_plane_case_calls | length == control_plane_verify_calls_before_plan | int
+          - not control_plane_case_stats.results[0].stat.exists
+        quiet: true
+        fail_msg: A host that did not enable the reconciler ran it.
+
+    # ----- A scratch directory a killed run left holds the only copy of a journey password -----
+    - name: Remove the installed journey password, as if the killed run was the first
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_journey_password }}'
+        state: absent
+
+    - name: Leave a scratch directory, as a killed run does
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_work }}'
+        state: directory
+        owner: '1000'
+        group: '1000'
+        mode: '0700'
+
+    - name: Leave the journey password in the scratch directory
+      ansible.builtin.copy:
+        content: "SALVAGED-{{ control_plane_verify_run }}\n"
+        dest: '{{ control_plane_verify_work }}/test-password'
+        owner: '1000'
+        group: '1000'
+        mode: '0600'
+      no_log: true
+
+    - name: Apply the role over the left scratch directory
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read the journey password the apply installed
+      ansible.builtin.slurp:
+        src: '{{ control_plane_verify_journey_password }}'
+      register: control_plane_verify_salvaged
+      no_log: true
+
+    - name: Look at the installed password and the scratch directory
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ control_plane_verify_journey_password }}'
+        - '{{ control_plane_verify_work }}'
+      register: control_plane_verify_salvage_stats
+
+    - name: Assert the left password was installed root-only, the directory removed and the apply went on
+      ansible.builtin.assert:
+        that:
+          - not control_plane_case_failed
+          - (control_plane_verify_salvaged.content | ansible.builtin.b64decode).startswith('SALVAGED-')
+          - control_plane_verify_salvage_stats.results[0].stat.pw_name == 'root'
+          - control_plane_verify_salvage_stats.results[0].stat.mode == '0400'
+          - not control_plane_verify_salvage_stats.results[1].stat.exists
+        quiet: true
+        fail_msg: A scratch directory left by a killed run stopped the apply or lost the journey password it held.
+      no_log: true
+
+    # ----- The log -----
+    # Last, so the log holds every apply above. The positive check first: the log holds the
+    # reconciler's own status lines, so the scan below can find a line of the reconciler's output.
+    - name: Read the run's log on the controller
+      ansible.builtin.slurp:
+        src: '{{ lookup("ansible.builtin.env", "ANSIBLE_LOG_PATH") }}'
+      register: control_plane_verify_log
+      delegate_to: localhost
+      no_log: true
+
+    - name: Read the calls the stand-in recorded
+      ansible.builtin.slurp:
+        src: /var/tmp/fake-docker/calls.jsonl
+      register: control_plane_verify_calls_file
+      no_log: true
+
+    - name: Assert the log shows what was done to each object, and never the token or a password
+      ansible.builtin.assert:
+        that:
+          - "'organisation owner' in (control_plane_verify_log.content | ansible.builtin.b64decode)"
+          - "'application portal' in (control_plane_verify_log.content | ansible.builtin.b64decode)"
+          - "'THROWAWAY-' not in (control_plane_verify_log.content | ansible.builtin.b64decode)"
+          - "'JOURNEYPW-' not in (control_plane_verify_log.content | ansible.builtin.b64decode)"
+          - "'SALVAGED-' not in (control_plane_verify_log.content | ansible.builtin.b64decode)"
+          - "'THROWAWAY-' not in (control_plane_verify_calls_file.content | ansible.builtin.b64decode)"
+        quiet: true
+        fail_msg: The log lacks the reconciler's status lines, or a token or password appears in the log or the calls.
+      no_log: true

@@ -1,0 +1,22 @@
+---
+# Apply the role once and keep how it ended, so a case can assert on a refusal. The outcome is
+# reset first: a case that reads a fact left by the one before it passes without testing anything.
+# control_plane_case_hostnames and control_plane_case_enabled change the role's parameters for this run.
+- name: Forget the last outcome
+  ansible.builtin.set_fact:
+    control_plane_case_failed: false
+    control_plane_case_msg: ''
+
+- name: Apply the role and keep how it ended
+  block:
+    - name: Apply the role
+      ansible.builtin.import_role:
+        name: branchleft.control_plane
+      vars:
+        control_plane_identity_enabled: '{{ control_plane_case_enabled | default(true) }}'
+        control_plane_db_identity_hostnames: '{{ control_plane_case_hostnames | default(control_plane_verify_hostnames) }}'
+  rescue:
+    - name: Keep the refusal's text
+      ansible.builtin.set_fact:
+        control_plane_case_failed: true
+        control_plane_case_msg: '{{ ansible_failed_result.msg | default("") }}'
