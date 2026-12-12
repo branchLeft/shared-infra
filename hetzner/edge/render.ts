@@ -295,7 +295,7 @@ function defaultLogDirective(): string[] {
   return ['log {', '\toutput stderr', ...redactingFormat().map((line) => `\t${line}`), '}'];
 }
 
-function tlsDirective(): string[] {
+export function tlsDirective(): string[] {
   return ['tls {', `\tprotocols ${TLS_PROTOCOLS.join(' ')}`, '}'];
 }
 
@@ -304,7 +304,7 @@ const HSTS_VALUE = 'max-age=31536000; includeSubDomains';
 
 // Why: first in route (before reverse_proxy) to survive 429/403 responses; only
 // control that emitted response headers before this fix. See render.md §"hstsDirective".
-function hstsDirective(): string[] {
+export function hstsDirective(): string[] {
   return [`header Strict-Transport-Security "${HSTS_VALUE}"`];
 }
 
@@ -365,7 +365,7 @@ function rateLimitDirective(zone: string, events: number = RATE_LIMIT_EVENTS): s
 }
 
 /** Named matcher for the members magic-link route, defined at site-block scope. */
-function membersMagicLinkMatcher(): string[] {
+export function membersMagicLinkMatcher(): string[] {
   return [
     '@members_magic_link {',
     '\tmethod POST',
@@ -375,7 +375,7 @@ function membersMagicLinkMatcher(): string[] {
 }
 
 /** Named matcher for Ghost's first-run owner setup, defined at site-block scope. */
-function ghostSetupMatcher(): string[] {
+export function ghostSetupMatcher(): string[] {
   return [
     '@ghost_setup {',
     `\tmethod ${GHOST_SETUP_METHODS.join(' ')}`,
@@ -385,12 +385,12 @@ function ghostSetupMatcher(): string[] {
 }
 
 /** See render.comments.md, block 31. */
-function ghostSetupRefusal(): string {
+export function ghostSetupRefusal(): string {
   return `respond @ghost_setup ${GHOST_SETUP_REFUSAL_STATUS}`;
 }
 
 /** See render.comments.md, block 32. */
-function uploadGuard(): string[] {
+export function uploadGuard(): string[] {
   const prefixes = UPLOAD_PATH_PREFIXES.map((prefix) => `${prefix}*`).join(' ');
   const extensions = ACTIVE_CONTENT_EXTENSIONS.map((extension) => `*.${extension}`).join(' ');
   return [
@@ -513,7 +513,7 @@ function tenantMedia(media: SiteMedia, ghostAddress: string): string[] {
 }
 
 /** See render.comments.md, block 36. */
-function nosniffDirective(): string[] {
+export function nosniffDirective(): string[] {
   return ['header >X-Content-Type-Options "nosniff"'];
 }
 
@@ -526,7 +526,7 @@ function nosniffDirective(): string[] {
 // any other handler. The gate reads the raw request target (Caddy's path matcher
 // decodes and cleans, Express does not). See render.md §"logDirective: break-glass
 // token redaction and strip".
-function breakGlassStripMatcher(): string[] {
+export function breakGlassStripMatcher(): string[] {
   const target = '{http.request.orig_uri}';
   const hasToken = `^[^?]*[?](?:[^&]*&)*${paramNamePattern()}(?:=|&|$)`;
   const onGhost = '^/ghost(?:[/?]|$)';
@@ -535,7 +535,7 @@ function breakGlassStripMatcher(): string[] {
   return [`@break_glass_strip expression \`${fires}\``];
 }
 
-function breakGlassStrip(): string {
+export function breakGlassStrip(): string {
   return `uri @break_glass_strip query -${BREAK_GLASS_PARAM}`;
 }
 
