@@ -441,5 +441,13 @@ class UsageTests(Base):
                 self.assertEqual(self.listing(), [])
 
 
+class InstalledProgramTests(unittest.TestCase):
+    """The role installs this file as an executable and sudo runs it by path, so it names its own interpreter."""
+
+    def test_the_first_line_names_the_systems_python(self) -> None:
+        with open(bee.__file__, encoding="utf-8") as handle:
+            self.assertEqual(handle.readline().rstrip("\n"), "#!/usr/bin/python3")
+
+
 if __name__ == "__main__":
     unittest.main()

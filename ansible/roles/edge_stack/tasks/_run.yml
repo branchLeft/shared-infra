@@ -34,3 +34,11 @@
 - name: Validate, deliver, apply and record
   ansible.builtin.include_tasks: _deliver.yml
   when: not ((edge_stack_first_due | bool or edge_stack_env_generate_due | default(false) | bool) and ansible_check_mode)
+
+# The tenant edge also needs what its entry program runs on (README, "The tenant edge's entry
+# files"). It comes last, so a refusal above (no pin, no secrets file) stops the role before these
+# tasks, and the estate profile never reaches them. main.yml reaches this file only when the role
+# is switched on, so the switch gates these tasks too.
+- name: Place the tenant edge's entry files
+  ansible.builtin.include_tasks: _tenant_entry.yml
+  when: edge_stack_profile == 'tenant'

@@ -108,3 +108,22 @@ edge_stack_dirs:
 # image. A copy of deploy_verifier_registry_docker_dir (a role imports no role):
 # test_registry_key_callers.py holds it.
 edge_stack_registry_docker_config: /etc/branchleft/registry/docker
+
+# What the tenant profile places for the edge entry program (README, "The tenant edge's entry
+# files"). Constants, not inputs: the program holds its own copies of the three paths, the Compose
+# file mounts the routes directory, and the zone values are the demo broker's. Tests hold each
+# pair equal: tests/unit/test_tenant_entry_files.py.
+# Where the program is installed. The only writer of the two directories below.
+edge_stack_entry_program: /usr/local/sbin/branchleft-edge-entry
+# One <slug>.json per published tenant. The certificate check reads it; the program writes it.
+edge_stack_entry_descriptor_dir: /var/lib/branchleft/edge-descriptors
+# routes.map, written by the program and read by Caddy through a read-only mount of this directory.
+edge_stack_entry_routes_dir: /etc/branchleft/edge-tenants
+# The two values the program reads to tell a name under the platform's zone from a customer's own.
+# Public: the same values as BROKER_PLATFORM_ZONE and BROKER_OWNED_DOMAINS of the demo broker.
+edge_stack_entry_zones_file: /etc/branchleft/edge-zones.json
+edge_stack_entry_zones:
+  platformZone: sites.publicpress.co.uk
+  ownedDomains:
+    - demo.trypublicpress.co.uk
+    - publicpress.co.uk

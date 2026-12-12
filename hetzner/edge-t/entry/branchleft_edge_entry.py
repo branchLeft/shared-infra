@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """Publish or withdraw one tenant's hostname descriptor on edge-t, and keep the edge's routes in step.
 
 It is the only writer of the descriptor directory the certificate check reads and of the routes
