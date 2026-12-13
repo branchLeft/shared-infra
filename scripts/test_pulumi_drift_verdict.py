@@ -38,6 +38,62 @@ def decide(
     return verdict.decide(outcome, text, has_changes, before, after)
 
 
+def refresh_step(urn: str, old: dict[str, object] | None, new: dict[str, object] | None) -> dict[str, object]:
+    """A made-up refresh step, with the states a `pulumi preview --json` step carries."""
+    step: dict[str, object] = {"op": "refresh", "urn": urn}
+    if old is not None:
+        step["oldState"] = old
+    if new is not None:
+        step["newState"] = new
+    return step
+
+
+NETWORK_URN = "urn:pulumi:production::proj::hcloud:index/network:Network::net-main"
+STACK_URN = "urn:pulumi:production::proj::pulumi:pulumi:Stack::proj-production"
+
+
+def refresh_plan(*steps: dict[str, object]) -> str:
+    return json.dumps({"steps": [{"op": "same", "urn": STACK_URN}, *steps]})
+
+
+class RefreshDecisionTests(unittest.TestCase):
+    def test_refresh_steps_whose_states_match_are_clean(self) -> None:
+        same = {"inputs": {"ip_range": "10.0.0.0/16"}, "outputs": {"id": "1"}}
+        text = refresh_plan(refresh_step(NETWORK_URN, same, dict(same)), refresh_step(NETWORK_URN, same, dict(same)))
+        result = decide(text=text, has_changes="true")
+        self.assertEqual(result.verdict, verdict.CLEAN)
+        self.assertEqual(result.reason, verdict.REASON_REFRESH_SAME)
+
+    def test_a_refresh_step_whose_outputs_differ_is_drift_and_names_type_and_name_only(self) -> None:
+        old = {"inputs": {"ip_range": "10.0.0.0/16"}, "outputs": {"id": "1", "labels": {"owner": "old-value"}}}
+        new = {"inputs": {"ip_range": "10.0.0.0/16"}, "outputs": {"id": "1", "labels": {"owner": "new-value"}}}
+        text = refresh_plan(refresh_step(NETWORK_URN, old, new), refresh_step(NETWORK_URN, old, old))
+        result = decide(text=text, has_changes="true")
+        self.assertEqual(result.verdict, verdict.DRIFT)
+        self.assertEqual(result.counts, {"refresh": 2})
+        self.assertIn("hcloud:index/network:Network net-main", result.reason)
+        for value in ("old-value", "new-value", "10.0.0.0", "owner"):
+            self.assertNotIn(value, result.reason)
+
+    def test_a_refresh_step_whose_inputs_differ_is_drift(self) -> None:
+        old = {"inputs": {"ip_range": "10.0.0.0/16"}, "outputs": {"id": "1"}}
+        new = {"inputs": {"ip_range": "10.1.0.0/16"}, "outputs": {"id": "1"}}
+        result = decide(text=refresh_plan(refresh_step(NETWORK_URN, old, new)), has_changes="true")
+        self.assertEqual(result.verdict, verdict.DRIFT)
+        self.assertIn("net-main", result.reason)
+
+    def test_refresh_steps_without_states_are_unreadable_not_guessed(self) -> None:
+        text = refresh_plan(refresh_step(NETWORK_URN, None, None))
+        result = decide(text=text, has_changes="true")
+        self.assertEqual(result.verdict, verdict.UNREADABLE)
+        self.assertEqual(result.reason, verdict.REASON_REFRESH_UNKNOWN)
+
+    def test_a_changing_step_still_decides_drift_whatever_the_refresh_steps_say(self) -> None:
+        same = {"inputs": {}, "outputs": {}}
+        text = refresh_plan(refresh_step(NETWORK_URN, same, dict(same)), {"op": "update", "urn": NETWORK_URN})
+        self.assertEqual(decide(text=text, has_changes="true").verdict, verdict.DRIFT)
+
+
 class DecideTests(unittest.TestCase):
     def test_the_one_clean_combination_is_clean(self) -> None:
         self.assertEqual(decide().verdict, verdict.CLEAN)
@@ -222,11 +278,19 @@ class GuardDecisionTests(unittest.TestCase):
             with self.subTest(stack=stack):
                 self.assertEqual(verdict.guard_decision(stack, None), verdict.Guard(verdict.UNREAD))
 
-    def test_each_not_completed_status_of_the_stacks_apply_defers(self) -> None:
-        for status in ("queued", "in_progress", "waiting", "pending", "requested"):
+    def test_only_an_apply_in_progress_defers(self) -> None:
+        found = verdict.guard_decision("mail", [active("ci.yml", 7, MAIL_APPLY, "in_progress")])
+        self.assertEqual(found, verdict.Guard(verdict.DEFER, "ci.yml", 7))
+
+    def test_an_apply_queued_or_waiting_for_approval_does_not_defer(self) -> None:
+        for status in ("queued", "waiting", "pending", "requested"):
             with self.subTest(status=status):
                 found = verdict.guard_decision("mail", [active("ci.yml", 7, MAIL_APPLY, status)])
-                self.assertEqual(found, verdict.Guard(verdict.DEFER, "ci.yml", 7))
+                self.assertEqual(found.state, verdict.PROCEED)
+
+    def test_a_run_waiting_for_the_mail_approval_does_not_defer_the_mail_check(self) -> None:
+        waiting = active("ci.yml", 48013878897, MAIL_APPLY, "waiting")
+        self.assertEqual(verdict.guard_decision("mail", [waiting]), verdict.Guard(verdict.PROCEED))
 
     def test_a_completed_apply_does_not_defer(self) -> None:
         found = verdict.guard_decision("mail", [active("ci.yml", 7, MAIL_APPLY, "completed")])
@@ -234,17 +298,17 @@ class GuardDecisionTests(unittest.TestCase):
 
     def test_another_stacks_apply_in_flight_does_not_defer(self) -> None:
         other = verdict.APPLY_JOB_NAMES["dns"]
-        run_in_flight = verdict.ActiveRun("ci.yml", 7, ((other, "waiting"), (MAIL_APPLY, "completed")))
+        run_in_flight = verdict.ActiveRun("ci.yml", 7, ((other, "in_progress"), (MAIL_APPLY, "completed")))
         self.assertEqual(verdict.guard_decision("mail", [run_in_flight]).state, verdict.PROCEED)
         self.assertEqual(verdict.guard_decision("dns", [run_in_flight]).state, verdict.DEFER)
 
-    def test_an_active_run_with_no_listed_apply_job_defers_because_it_may_still_apply(self) -> None:
+    def test_an_active_run_with_no_apply_job_in_progress_does_not_defer(self) -> None:
         bare = verdict.ActiveRun("ci.yml", 9, (("Test (scripts)", "in_progress"),))
-        self.assertEqual(verdict.guard_decision("estate", [bare]), verdict.Guard(verdict.DEFER, "ci.yml", 9))
-        self.assertEqual(verdict.guard_decision("estate", [verdict.ActiveRun("ci.yml", 9, ())]).state, verdict.DEFER)
+        self.assertEqual(verdict.guard_decision("estate", [bare]).state, verdict.PROCEED)
+        self.assertEqual(verdict.guard_decision("estate", [verdict.ActiveRun("ci.yml", 9, ())]).state, verdict.PROCEED)
 
     def test_the_tenants_dispatch_workflows_defer_only_the_tenants_stack(self) -> None:
-        preview_run = active("tenants-preview.yml", 11, TENANTS_APPLY, "waiting")
+        preview_run = active("tenants-preview.yml", 11, TENANTS_APPLY, "in_progress")
         rewrap_run = active("tenants-state-rewrap.yml", 12, verdict.REWRAP_JOB_NAME, "in_progress")
         self.assertEqual(verdict.guard_decision("tenants", [preview_run]), verdict.Guard(verdict.DEFER, "tenants-preview.yml", 11))
         self.assertEqual(verdict.guard_decision("tenants", [rewrap_run]), verdict.Guard(verdict.DEFER, "tenants-state-rewrap.yml", 12))
@@ -259,7 +323,7 @@ class GuardDecisionTests(unittest.TestCase):
         self.assertEqual(verdict.guard_decision("tenants", [inspect]).state, verdict.PROCEED)
 
     def test_the_lowest_run_id_is_named_so_the_answer_does_not_depend_on_order(self) -> None:
-        runs = [active("ci.yml", 30, MAIL_APPLY, "waiting"), active("ci.yml", 20, MAIL_APPLY, "queued")]
+        runs = [active("ci.yml", 30, MAIL_APPLY, "in_progress"), active("ci.yml", 20, MAIL_APPLY, "in_progress")]
         self.assertEqual(verdict.guard_decision("mail", runs).run_id, 20)
         self.assertEqual(verdict.guard_decision("mail", list(reversed(runs))).run_id, 20)
 
@@ -322,7 +386,7 @@ class GuardFetchTests(unittest.TestCase):
         self.assertEqual({s: a.state for s, a in answers.items()}, {s: verdict.PROCEED for s in ALL_STACKS})
 
     def test_a_waiting_apply_found_defers_only_its_stack(self) -> None:
-        answers = with_run(quiet_answers(), "ci.yml", "waiting", 555, verdict.APPLY_JOB_NAMES["dns"], "waiting")
+        answers = with_run(quiet_answers(), "ci.yml", "in_progress", 555, verdict.APPLY_JOB_NAMES["dns"], "in_progress")
         found = verdict.guard_all(REPO, ALL_STACKS, FakeApi(answers))
         self.assertEqual(found["dns"], verdict.Guard(verdict.DEFER, "ci.yml", 555))
         self.assertEqual([s for s, a in found.items() if a.state != verdict.PROCEED], ["dns"])
@@ -334,7 +398,7 @@ class GuardFetchTests(unittest.TestCase):
         self.assertEqual(len(api.paths), 3)
 
     def test_a_tenants_dispatch_apply_found_defers_tenants(self) -> None:
-        answers = with_run(quiet_answers(), "tenants-preview.yml", "queued", 66, TENANTS_APPLY, "queued")
+        answers = with_run(quiet_answers(), "tenants-preview.yml", "in_progress", 66, TENANTS_APPLY, "in_progress")
         found = verdict.guard_all(REPO, ALL_STACKS, FakeApi(answers))
         self.assertEqual(found["tenants"], verdict.Guard(verdict.DEFER, "tenants-preview.yml", 66))
 
@@ -407,7 +471,7 @@ class GuardFetchTests(unittest.TestCase):
         self.assertEqual(api.paths.count(jobs_path(3)), 1)
 
     def test_the_guard_command_writes_one_state_and_one_run_per_stack(self) -> None:
-        answers = with_run(quiet_answers(), "ci.yml", "waiting", 555, verdict.APPLY_JOB_NAMES["dns"], "waiting")
+        answers = with_run(quiet_answers(), "ci.yml", "in_progress", 555, verdict.APPLY_JOB_NAMES["dns"], "in_progress")
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "output"
             output.touch()

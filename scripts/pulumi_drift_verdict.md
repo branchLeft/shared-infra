@@ -11,9 +11,9 @@ and for tenants also `tenants-preview.yml` and the re-key job of `tenants-state-
 writes, per stack, `<stack>=proceed|skipped|unreadable` and `<stack>_run=<workflow>:<run id>`.
 The decision is the pure function `guard_decision`:
 
-- `proceed`: no such run, or each such run lists the stack's apply job as completed.
-- `skipped`: a run lists the apply job as anything but completed, or does not list it yet (the run
-  may still reach it). The overview names the run.
+- `proceed`: no such run, or no such run has its apply job in progress. A run queued, or waiting
+  for the apply's approval, has changed nothing yet and does not defer the stack.
+- `skipped`: a run lists the stack's apply job as in progress. The overview names the run.
 - `unreadable`: any read failed, or a page was not whole (fewer items than `total_count`), for a
   workflow the stack watches. A failed read is never `skipped`, even when another workflow shows a
   run. The guard's log line names the failed read's HTTP status and message (`reading ci.yml runs
@@ -27,13 +27,16 @@ previews). It writes a one-row table to the job summary and `verdict`, `counts` 
 job output, and exits 1 unless the verdict is `CLEAN`.
 
 - `CLEAN`: the preview succeeded and parsed, it reports no error diagnostic, the state's fingerprint
-  is the same before and after, `plan-has-changes` says `false`, and no step is a change.
-- `DRIFT`: the preview lists a change, or `plan-has-changes` says there is one (an output-only
-  difference or a plan shape it does not understand counts, and its reason line in the job summary
-  says which).
+  is the same before and after, and no step is a change. Where `plan-has-changes` says `true` only
+  because of `refresh` steps, the steps decide: a `refresh` lists a resource whether or not it
+  differs, so the check is CLEAN when every refresh step's old and new inputs and outputs match.
+- `DRIFT`: the preview lists a change, or a `refresh` step changed a resource's recorded inputs or
+  outputs; the reason names those resources by type and name only. `plan-has-changes` saying `true`
+  with no resource step and no refresh is still DRIFT, and its reason says so.
 - `UNREADABLE`: the preview failed or is not a preview, it reports an `error` diagnostic (the reason
   carries that diagnostic's first line, cleaned), a fingerprint is missing, the state changed while
-  the check ran, or `plan-has-changes` gave no verdict. Never read as clean.
+  the check ran, a `refresh` step carries no old and new state to compare, or `plan-has-changes` gave
+  no verdict. Never read as clean.
 
 `overview` reads each stack's guard answer and job result from the environment (`<STACK>_GUARD`,
 `<STACK>_DEFERRED`, `<STACK>_VERDICT`, `<STACK>_COUNTS`, `<STACK>_RESULT`), prints one table, and

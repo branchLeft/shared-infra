@@ -58,6 +58,10 @@ REASON_STATE_CHANGED = "the state changed while the check ran, so its answer is 
 REASON_NO_VERDICT = "plan-has-changes gave no verdict"
 REASON_CLEAN = "the refreshed preview changes nothing"
 REASON_STEPS = "the refreshed preview lists changes"
+REASON_REFRESH_SAME = "the refresh lists every resource and none of them differs from its recorded state"
+REASON_REFRESH_DIFFERS = "the refresh changed the recorded state of"
+REASON_REFRESH_UNKNOWN = "the refresh steps carry no old and new state to compare"
+MAX_NAMED = 5
 REASON_NO_STEPS = (
     "plan-has-changes says changes, but no resource step changes: "
     "outputs differ or the plan shape was not understood"
@@ -156,6 +160,39 @@ def changing(counts: dict[str, int]) -> int:
     return sum(n for op, n in counts.items() if op not in UNCHANGING_OPS)
 
 
+def resource_label(urn: object) -> str:
+    """The type and name of a resource from its URN (urn:pulumi:<stack>::<project>::<type>::<name>),
+    cleaned to plain printable text. The values of a resource are never part of this."""
+    parts = urn.split("::") if isinstance(urn, str) else []
+    if len(parts) < 4:
+        return "unnamed resource"
+    cleaned = [
+        "".join(c if " " <= c <= "~" and c not in "|`<>[]\\$&" else "?" for c in part)[:80]
+        for part in parts[-2:]
+    ]
+    return f"{cleaned[0]} {cleaned[1]}"
+
+
+def refresh_differences(parsed: object) -> list[str] | None:
+    """The resources whose refresh changed their recorded inputs or outputs, by type and name.
+
+    None when a refresh step does not carry both its old and its new state: the check then
+    cannot tell whether anything changed, so it does not say.
+    """
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("steps"), list):
+        return None
+    differing: list[str] = []
+    for step in parsed["steps"]:
+        if not isinstance(step, dict) or step.get("op") != "refresh":
+            continue
+        old, new = step.get("oldState"), step.get("newState")
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return None
+        if old.get("inputs") != new.get("inputs") or old.get("outputs") != new.get("outputs"):
+            differing.append(resource_label(step.get("urn")))
+    return differing
+
+
 def format_counts(counts: dict[str, int]) -> str:
     if not counts:
         return "none"
@@ -201,7 +238,18 @@ def decide(
     if has_changes == "true":
         if changing(counts) > 0:
             return Verdict(DRIFT, REASON_STEPS, counts)
-        return Verdict(DRIFT, REASON_NO_STEPS, counts)
+        if counts.get("refresh", 0) == 0:
+            return Verdict(DRIFT, REASON_NO_STEPS, counts)
+        # A refresh lists a resource whether or not it differs, so the steps decide: only a
+        # refresh that changed a resource's recorded state is drift.
+        differing = refresh_differences(parsed)
+        if differing is None:
+            return Verdict(UNREADABLE, REASON_REFRESH_UNKNOWN, counts)
+        if not differing:
+            return Verdict(CLEAN, REASON_REFRESH_SAME, counts)
+        named = ", ".join(differing[:MAX_NAMED])
+        more = f" and {len(differing) - MAX_NAMED} more" if len(differing) > MAX_NAMED else ""
+        return Verdict(DRIFT, f"{REASON_REFRESH_DIFFERS}: {named}{more}", counts)
     return Verdict(UNREADABLE, REASON_NO_VERDICT, counts)
 
 
@@ -246,9 +294,9 @@ def guard_decision(stack: str, runs: list[ActiveRun] | None, reason: str = "") -
     """PROCEED, DEFER to a run, or UNREAD. `runs` is None when an API read failed, and
     `reason` then says what the failed read answered.
 
-    A run that is queued, waiting or in progress defers the stack unless the watched job of
-    that run is listed and completed. A watched job that is not listed yet (the run has not
-    reached it) defers too: the run may still apply.
+    Only an apply (or state change) that is in progress defers the stack. A run queued, or
+    waiting for an approval, has changed nothing yet and does not defer it: a change made
+    while the check runs is caught by the state fingerprint.
     """
     if runs is None:
         return Guard(UNREAD, reason=reason)
@@ -256,8 +304,7 @@ def guard_decision(stack: str, runs: list[ActiveRun] | None, reason: str = "") -
         for run in sorted(runs, key=lambda r: r.run_id):
             if run.workflow != watch.workflow:
                 continue
-            statuses = [status for name, status in run.jobs if name in watch.jobs]
-            if not statuses or any(status != "completed" for status in statuses):
+            if any(status == "in_progress" for name, status in run.jobs if name in watch.jobs):
                 return Guard(DEFER, run.workflow, run.run_id)
     return Guard(PROCEED)
 
