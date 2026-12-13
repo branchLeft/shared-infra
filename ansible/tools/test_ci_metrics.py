@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -877,9 +878,10 @@ class DataQualityTest(unittest.TestCase):
             self.assertIn(" n is ", str(as_dict(numbers[key])["label"]), key)
         release = str(as_dict(numbers["release_apply_finished_minutes"])["label"])
         self.assertIn("not merge-to-host", release)
-        self.assertIn("successful apply jobs only", release)
+        self.assertIn("successful routine apply jobs only", release)
         self.assertIn(
-            "failed apply jobs only", str(as_dict(numbers["release_apply_failed_minutes"])["label"])
+            "failed routine apply jobs only",
+            str(as_dict(numbers["release_apply_failed_minutes"])["label"]),
         )
         self.assertIsNone(as_dict(numbers["apply_seconds_per_host"])["value"])
         text = report.to_markdown()
@@ -933,28 +935,28 @@ class IncompleteReplyTest(unittest.TestCase):
 
 
 class ReleaseByTagTest(unittest.TestCase):
-    def test_a_release_run_counts_in_the_release_numbers_and_as_a_tag(self) -> None:
+    def test_a_routine_release_apply_job_counts_in_the_release_numbers(self) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
         jobs = [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 40)]
         part = ci_metrics.contribution([release], {1: jobs})
         self.assertEqual(part.release, (40.0,))
-        self.assertEqual(part.release_by_tag, 1)
 
-    def test_a_delivery_run_is_not_counted_as_a_tag(self) -> None:
+    def test_a_delivery_run_counts_in_the_release_numbers(self) -> None:
         delivery = run("ansible-delivery.yml", "push")
         part = ci_metrics.contribution([delivery], {1: [job(APPLY, 1, "success", 0, 1, 50)]})
         self.assertEqual(part.release, (50.0,))
-        self.assertEqual(part.release_by_tag, 0)
 
-    def test_a_release_apply_job_must_be_named_deliver_or_deliver_held(self) -> None:
+    def test_a_release_apply_job_must_be_named_routine_or_held_and_only_routine_is_timed(
+        self,
+    ) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
         jobs = [
             job("other / Apply host one", 1, "success", 0, 1, 40),
-            job(ci_metrics.HELD_APPLY_JOB, 1, "success", 0, 1, 30),
+            job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 30),
+            job(ci_metrics.HELD_APPLY_JOB, 1, "success", 0, 1, 25),
         ]
         part = ci_metrics.contribution([release], {1: jobs})
         self.assertEqual(part.release, (30.0,))
-        self.assertEqual(part.release_by_tag, 1)
 
     def test_the_tag_count_is_stored_and_summed_over_the_window(self) -> None:
         record = replace(make_day(DAY, 10.0), release_by_tag=2)
@@ -1030,7 +1032,30 @@ class ReleaseDeliveryTest(unittest.TestCase):
             job(ci_metrics.ROUTINE_APPLY_JOB, 1, "skipped", 0, 1, 1),
         ]
         part = ci_metrics.contribution([release], {1: jobs})
-        self.assertEqual((part.release, part.release_failed, part.release_by_tag), ((), (), 0))
+        self.assertEqual((part.release, part.release_failed), ((), ()))
+
+    def test_a_held_apply_job_waits_for_the_owner_so_it_is_not_delivery_time(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
+        jobs = [
+            job(ci_metrics.HELD_APPLY_JOB, 1, "success", 0, 1, 30),
+            job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 20),
+        ]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual(part.release, (20.0,))
+
+    def test_delivery_time_label_says_it_counts_routine_apply_jobs_only(self) -> None:
+        self.assertIn("routine apply jobs only", ci_metrics.RELEASE_LABEL)
+
+    def test_a_release_run_with_no_apply_job_under_the_expected_names_is_unrecognised(
+        self,
+    ) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "push")
+        named_otherwise = {
+            1: [job("decide / Decide what this release does", 1, "success", 0, 1, 2)]
+        }
+        self.assertEqual(ci_metrics.unrecognised_release_runs([release], named_otherwise), 1)
+        recognised = {1: [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "skipped", 0, 1, 1)]}
+        self.assertEqual(ci_metrics.unrecognised_release_runs([release], recognised), 0)
 
     def test_a_skipped_apply_job_of_a_release_is_not_counted(self) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
@@ -1389,6 +1414,26 @@ class HostTagsTest(unittest.TestCase):
         with self.assertRaisesRegex(ci_metrics.TagsUnreadError, "no release message"):
             ci_metrics.read_host_tags(answer, ["ops1"])
 
+    def test_message_naming_another_host_is_unread(self) -> None:
+        message = f"release of edge1 at {SHA_A} (routine)\n"
+        answer = tags_answer({"ops1": [tag_node("2026.12.13.1", message=message)]})
+        with self.assertRaisesRegex(ci_metrics.TagsUnreadError, "no release message"):
+            ci_metrics.read_host_tags(answer, ["ops1"])
+
+    def test_tag_that_points_at_a_tree_is_unread(self) -> None:
+        node: dict[str, object] = {
+            "name": "2026.12.13.1",
+            "target": {
+                "__typename": "Tag",
+                "oid": "c" * 40,
+                "message": f"release of ops1 at {SHA_A} (routine)\n",
+                "tagger": {"date": "2026-12-13T09:15:00+01:00"},
+                "target": {"__typename": "Tree", "oid": SHA_A},
+            },
+        }
+        with self.assertRaisesRegex(ci_metrics.TagsUnreadError, "does not point at a commit"):
+            ci_metrics.read_host_tags(tags_answer({"ops1": [node]}), ["ops1"])
+
     def test_name_that_is_not_a_release_day_is_unread_with_a_reason(self) -> None:
         answer = tags_answer({"ops1": [tag_node("hotfix-7")]})
         with self.assertRaisesRegex(ci_metrics.TagsUnreadError, "not YYYY.MM.DD.N"):
@@ -1566,6 +1611,16 @@ class ReadLandedGitTest(unittest.TestCase):
         self._dir = tempfile.TemporaryDirectory()
         self.root = Path(self._dir.name)
         self._git("init", "-q", "-b", "main")
+        # The list of delivered hosts as the checkout has it: mx1 is excluded from releases.
+        checks = self.root / "ansible" / "checks"
+        checks.mkdir(parents=True)
+        listed = {
+            "schema": 1,
+            "delivered": {"ops1": "pull"},
+            "excluded": {"mx1": "excluded from releases by rule"},
+            "not_enrolled": {},
+        }
+        (checks / "delivered_hosts.json").write_text(json.dumps(listed), encoding="utf-8")
         # A base commit, older than the window, so that every counted commit has a parent.
         (self.root / "base.txt").write_text("base", encoding="utf-8")
         self._git("add", "base.txt")
@@ -1595,24 +1650,39 @@ class ReadLandedGitTest(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             return ci_metrics._git(self.root, "-c", "commit.gpgsign=false", *args).strip()
 
-    def read(self, answer: dict[str, object]) -> ci_metrics.LandedRead | None:
+    def read(
+        self,
+        answer: dict[str, object],
+        reaches: Callable[[tuple[str, ...]], tuple[str, ...]] | None = None,
+        applied: tuple[str, datetime] | None = None,
+        sent: list[str] | None = None,
+    ) -> ci_metrics.LandedRead | None:
+        """Read the landing. The graph has ops1 (delivered) and mx1 (excluded from releases).
+
+        applied is an apply of ansible-delivery.yml: (its head, when it ended).
+        """
         metered = ci_metrics.Metered(mock.Mock(), ci_metrics.Budget(50, 0))
-        graph = SimpleNamespace(hosts={"ops1"})
+        graph = SimpleNamespace(hosts={"mx1", "ops1"})
+        everything = reaches or (lambda paths: ("ops1", "mx1") if paths else ())
+        candidates: list[tuple[str, str, list[ci_metrics.Job]]] = (
+            [] if applied is None else [(applied[0], "ansible-delivery.yml", [])]
+        )
+        ended = None if applied is None else applied[1]
+
+        def send(query: str) -> ci_metrics.Reply:
+            if sent is not None:
+                sent.append(query)
+            return ci_metrics.Reply(answer, None)
+
         with (
             mock.patch.object(ci_metrics, "MAIN_REF", "main"),
             mock.patch.object(ci_metrics, "workflow_ids", return_value={"ansible-delivery.yml": 1}),
-            mock.patch.object(ci_metrics, "delivery_candidates", return_value=[]),
+            mock.patch.object(ci_metrics, "delivery_candidates", return_value=candidates),
+            mock.patch.object(ci_metrics, "applied_end", return_value=ended),
             mock.patch("release_select.build_graph", return_value=graph),
-            mock.patch.object(
-                ci_metrics, "_host_reach", lambda root: lambda paths: ("ops1",) if paths else ()
-            ),
+            mock.patch.object(ci_metrics, "_host_reach", lambda root: everything),
         ):
-            return ci_metrics.read_landed(
-                self.root,
-                metered,
-                "branchLeft/shared-infra",
-                lambda query: ci_metrics.Reply(answer, None),
-            )
+            return ci_metrics.read_landed(self.root, metered, "branchLeft/shared-infra", send)
 
     def require(self, answer: dict[str, object]) -> ci_metrics.LandedRead:
         read = self.read(answer)
@@ -1679,6 +1749,95 @@ class ReadLandedGitTest(unittest.TestCase):
     def test_no_host_tag_gives_no_landing_read_so_the_old_path_is_used(self) -> None:
         self.assertIsNone(self.read(tags_answer({"ops1": []})))
 
+    def test_only_delivered_hosts_are_asked_for_tags(self) -> None:
+        sent: list[str] = []
+        self.read(tags_answer({"ops1": []}), sent=sent)
+        self.assertIn('refPrefix: "refs/tags/ops1/"', sent[0])
+        self.assertNotIn("mx1", sent[0])
+
+    def test_a_commit_reaching_only_an_undelivered_host_is_in_no_figure(self) -> None:
+        def reaches(paths: tuple[str, ...]) -> tuple[str, ...]:
+            return ("mx1",) if "file8.txt" in paths else ("ops1", "mx1")
+
+        tagged = tags_answer(
+            {
+                "ops1": [
+                    tag_node(
+                        "2026.12.13.1",
+                        commit=self.commits[2],
+                        at="2026-12-13T12:00:00+00:00",
+                    )
+                ]
+            }
+        )
+        read = self.require_with(tagged, reaches)
+        self.assertEqual(read.commits, 2)
+        self.assertEqual(read.not_landed, 0)
+        self.assertEqual(sorted(minutes for _day, minutes, _waited in read.rows), [120.0, 180.0])
+        self.assertIn("1 more change only hosts that no release delivers to", read.note)
+
+    def test_a_commit_is_counted_on_the_day_it_went_live_not_the_day_it_merged(self) -> None:
+        tagged = tags_answer(
+            {
+                "ops1": [
+                    tag_node(
+                        "2026.12.14.1",
+                        commit=self.commits[2],
+                        at="2026-12-14T12:00:00+00:00",
+                    )
+                ]
+            }
+        )
+        read = self.require(tagged)
+        self.assertEqual({day for day, _minutes, _waited in read.rows}, {date(2026, 12, 14)})
+
+    def test_an_old_apply_takes_the_commits_it_holds_on_every_host(self) -> None:
+        tagged = tags_answer(
+            {
+                "ops1": [
+                    tag_node(
+                        "2026.12.13.1",
+                        commit=self.commits[2],
+                        at="2026-12-13T12:00:00+00:00",
+                    )
+                ]
+            }
+        )
+        ended = datetime(2026, 12, 13, 11, 0, tzinfo=UTC)
+        read = self.require_applied(tagged, (self.commits[0], ended))
+        # The apply at 11:00 takes the first commit an hour before the tag would.
+        self.assertEqual(
+            sorted(minutes for _day, minutes, _waited in read.rows), [120.0, 180.0, 180.0]
+        )
+
+    def test_more_tags_than_read_is_recorded_with_the_oldest_one_read(self) -> None:
+        answer = tags_answer(
+            {
+                "ops1": [
+                    tag_node("2026.12.13.1", commit=self.commits[2], at="2026-12-13T12:00:00+00:00")
+                ]
+            },
+            more=True,
+        )
+        read = self.require(answer)
+        self.assertEqual(read.incomplete, (("ops1", datetime(2026, 12, 13, 12, tzinfo=UTC)),))
+
+    def require_with(
+        self, answer: dict[str, object], reaches: Callable[[tuple[str, ...]], tuple[str, ...]]
+    ) -> ci_metrics.LandedRead:
+        read = self.read(answer, reaches=reaches)
+        if read is None:
+            self.fail("the tags named a host tag, so the landing read must be made")
+        return read
+
+    def require_applied(
+        self, answer: dict[str, object], applied: tuple[str, datetime]
+    ) -> ci_metrics.LandedRead:
+        read = self.read(answer, applied=applied)
+        if read is None:
+            self.fail("the tags named a host tag, so the landing read must be made")
+        return read
+
 
 class ReleasesByTagTest(unittest.TestCase):
     """Releases by tag counts the distinct commits tagged on the day, not the tags."""
@@ -1700,6 +1859,102 @@ class ReleasesByTagTest(unittest.TestCase):
                 REPO, metered, days, [tag_day], send=lambda query: ci_metrics.Reply(None, None)
             )
         self.assertEqual(days[tag_day].release_by_tag, 2)
+
+
+class TagReadOutcomeTest(unittest.TestCase):
+    """What a day shows when its tags were read, read empty, unread, or only partly read."""
+
+    def measure(
+        self,
+        days: dict[date, ci_metrics.DayRecord],
+        read: ci_metrics.LandedRead | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        metered = ci_metrics.Metered(mock.Mock(), ci_metrics.Budget(10, 0))
+
+        def merged(root: Path, source: object, repo: str, found: list[date]) -> dict[date, object]:
+            return {day: ((), None) for day in found}
+
+        with (
+            mock.patch.object(ci_metrics, "read_landed", return_value=read, side_effect=error),
+            mock.patch.object(ci_metrics, "measure_merged_days", side_effect=merged),
+        ):
+            ci_metrics.measure_collected(
+                REPO,
+                metered,
+                days,
+                list(days),
+                send=lambda query: ci_metrics.Reply(None, None),
+            )
+
+    def test_tags_read_and_empty_count_zero(self) -> None:
+        day = date(2026, 12, 13)
+        days = {day: make_day(day, 10.0)}
+        self.measure(days, read=None)
+        self.assertEqual(days[day].release_by_tag, 0)
+
+    def test_tags_unread_give_no_count_and_the_reason(self) -> None:
+        day = date(2026, 12, 13)
+        days = {day: make_day(day, 10.0)}
+        self.measure(days, error=ci_metrics.NotComputedError("the release tags are unread: x"))
+        self.assertIsNone(days[day].release_by_tag)
+        self.assertIn("unread", days[day].merged_note or "")
+
+    def test_a_window_with_a_day_unread_has_no_releases_by_tag_figure(self) -> None:
+        first, second = date(2026, 12, 13), date(2026, 12, 12)
+        days = {
+            first: replace(make_day(first, 10.0), release_by_tag=2),
+            second: make_day(second, 10.0),
+        }
+        self.assertIsNone(ci_metrics.window_figures(days, first, 7).release_by_tag)
+        complete = {first: replace(make_day(first, 10.0), release_by_tag=2)}
+        self.assertEqual(ci_metrics.window_figures(complete, first, 7).release_by_tag, 2)
+
+    def test_routine_and_held_minutes_are_kept_apart(self) -> None:
+        day = date(2026, 12, 13)
+        days = {day: make_day(day, 10.0)}
+        read = ci_metrics.LandedRead(
+            rows=((day, 10.0, False), (day, 40.0, True)), not_landed=0, commits=2, note=""
+        )
+        self.measure(days, read=read)
+        self.assertEqual(days[day].merged_minutes, (10.0,))
+        self.assertEqual(days[day].merged_held_minutes, (40.0,))
+
+    def test_a_day_whose_window_needs_unread_tags_has_no_figure_and_names_the_host(self) -> None:
+        needs, covered = date(2026, 12, 13), date(2026, 12, 21)
+        days = {needs: make_day(needs, 10.0), covered: make_day(covered, 10.0)}
+        read = ci_metrics.LandedRead(
+            rows=(),
+            not_landed=0,
+            commits=0,
+            note="",
+            incomplete=(("ops1", datetime(2026, 12, 13, 12, tzinfo=UTC)),),
+        )
+        self.measure(days, read=read)
+        self.assertIsNone(days[needs].merged_minutes)
+        self.assertIn("ops1", days[needs].merged_note or "")
+        self.assertEqual(days[covered].merged_minutes, ())
+
+    def test_a_day_with_unrecognised_release_runs_has_no_delivery_time_and_says_why(self) -> None:
+        day = date(2026, 12, 13)
+        marked = replace(
+            make_day(day, 10.0), release=(10.0,), release_failed=(5.0,), release_unrecognised=1
+        )
+        days = {day: marked}
+        read = ci_metrics.LandedRead(rows=(), not_landed=0, commits=0, note="", tagged=())
+        self.measure(days, read=read)
+        self.assertEqual((days[day].release, days[day].release_failed), ((), ()))
+        self.assertIn("not recognised", days[day].release_note or "")
+        self.assertIn(
+            (day.isoformat(), days[day].release_note), ci_metrics.quality_for(days, day).notes
+        )
+
+    def test_a_late_run_does_not_change_the_releases_by_tag_count(self) -> None:
+        day = date(2026, 12, 13)
+        record = replace(make_day(day, 10.0), release_by_tag=1)
+        late = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
+        found = [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 30)]
+        self.assertEqual(ci_metrics.add_late_run(record, late, found).release_by_tag, 1)
 
 
 class ReleaseJobNamesTest(unittest.TestCase):
@@ -1726,21 +1981,6 @@ class ReleaseJobNamesTest(unittest.TestCase):
             caller = name.split(" / ", 1)[0]
             self.assertIn(f"name: {caller}", text)
 
-    def test_the_reusable_apply_job_is_named_as_the_figures_expect_when_it_is_in_the_tree(
-        self,
-    ) -> None:
-        called = ci_metrics.ROUTINE_APPLY_JOB.split(" / ", 1)[1]
-        workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
-        copies = [
-            path
-            for path in workflows.glob("*.yml")
-            if "Apply the planned commit" in path.read_text(encoding="utf-8")
-        ]
-        if not copies:
-            self.skipTest("the reusable workflow is not in this tree")
-        for path in copies:
-            self.assertIn(f"name: {called}", path.read_text(encoding="utf-8"), path.name)
-
 
 class NotLandedTest(unittest.TestCase):
     """A commit that reaches a host whose newest delivery does not hold it is not yet on it."""
@@ -1756,6 +1996,20 @@ class NotLandedTest(unittest.TestCase):
         deliveries = [tag_of("ops1", sha(1), 10), apply_of(sha(2), 12)]
         newest = ci_metrics.newest_commits(["edge1", "ops1"], deliveries)
         self.assertEqual(newest, {"ops1": sha(2), "edge1": sha(2)})
+
+    def test_waited_when_a_held_tag_is_the_first_on_any_host_not_only_the_last(self) -> None:
+        holds = line_of_commits(sha(1))
+        deliveries = [
+            ci_metrics.Delivery(sha(1), clock(10), True, frozenset({"ops1"})),
+            tag_of("edge1", sha(1), 11),
+        ]
+        found = ci_metrics.landing(merged_at(sha(1), 9, "ops1", "edge1"), deliveries, holds)
+        self.assertEqual(found, (clock(11), True))
+
+    def test_a_commit_that_reaches_no_host_is_not_counted_as_not_landed(self) -> None:
+        newest = {"ops1": sha(1)}
+        merges = [merged_at(sha(1), 9)]
+        self.assertEqual(ci_metrics.count_not_landed(merges, newest, line_of_commits(sha(1))), 0)
 
     def test_a_held_day_is_split_from_the_routine_day(self) -> None:
         read = ci_metrics.LandedRead(

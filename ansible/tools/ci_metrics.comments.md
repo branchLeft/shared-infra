@@ -109,14 +109,17 @@ Every label states what the number is counted over, and the summary shows n besi
   or never finished is not in it. n is runs. The clock starts at run creation, not at the pull
   request's opening.
 - **Delivery time to apply finished.** Over the delivery runs (push runs of `ansible-delivery.yml`,
-  and push, scheduled or hand-started runs of `release.yml`), the apply jobs that succeeded:
-  minutes from the run being created to the apply job finishing. A `release.yml` apply job is one
-  of the two named in `RELEASE_APPLY_JOBS`, by its full name as GitHub lists it (caller job, then
-  called job); a test reads `release.yml` and the reusable workflow and goes red when a name moves.
-  n is apply jobs. This is not merge-to-host time: the clock starts when the run is created, after
-  the merge, and stops when the apply job ends, not when a host last changed.
-- **Delivery time to apply failed.** The same, for apply jobs that failed. Cancelled apply jobs
-  are in neither number. No trend is kept for it.
+  and push, scheduled or hand-started runs of `release.yml`), the routine apply jobs that
+  succeeded: minutes from the run being created to the apply job finishing. A held apply job
+  (`HELD_APPLY_JOB`, the owner-approved hosts) is left out: its wait is the owner's, and it is in
+  the waited figure instead. A `release.yml` apply job is one of the two named in
+  `RELEASE_APPLY_JOBS`, by its full name as GitHub lists it (caller job, then called job); a test
+  reads `release.yml` and goes red when a name moves. n is routine apply jobs. This is not
+  merge-to-host time: the clock starts when the run is created, after the merge, and stops when
+  the apply job ends, not when a host last changed. A day whose `release.yml` runs have no apply
+  job under those names has no figure, and the day's note says the names were not recognised.
+- **Delivery time to apply failed.** The same, for routine apply jobs that failed. Cancelled apply
+  jobs are in neither number. No trend is kept for it.
 - **Queue minutes per work minute.** Over the jobs that succeeded or failed, each job counted
   once from its latest attempt (a job carried over to a re-run is not counted twice), the queue
   minutes summed over the work minutes summed. Cancelled, skipped and unfinished jobs are not
@@ -130,16 +133,23 @@ Every label states what the number is counted over, and the summary shows n besi
   A run is a drill by its workflow file, not by the words in its name. Null means none is stored.
 - **Releases by tag.** The distinct commits that a `release.yml` run tagged on the day, counted
   from the host tags (each tag's tagger date is its day). A commit tagged for two hosts is one
-  release. Held and routine tags both count. With no host tag at all, it is the count of
-  `release.yml` runs with a successful delivery apply, as before the tags were read.
+  release. Held and routine tags both count. Apply jobs are not counted here. Zero when the tags
+  were read and none exist; no figure, with the reason, when the tags could not be read. A
+  window's count is no figure when any day in it was unread.
 - **Merged changes not yet on a host.** Read once a day, from the tags (or the applies) and the
   checkout: a first-parent commit of `origin/main` that reaches a host, whose newest delivery to
   that host does not contain it. A host's newest delivery is its newest tag or its newest
   successful apply of `ansible-delivery.yml`, whichever is later; a host with none counts as not
-  on it. The hosts a change reaches come from `release_select.decide`. It counts the commits of
-  `origin/main` up to its tip, never the checked-out head, so a run on a branch does not count its
-  own commits. It needs the full history of `main`: a shallow checkout is reported as not
-  computed, never as a number. The workflow checks out with `fetch-depth: 0` for this.
+  on it. The hosts a change reaches come from `release_select.decide`, and only the hosts that a
+  release delivers to count: the delivered hosts of `ansible/checks/delivered_hosts.json`, read
+  through `release_cut.read_delivered`. Tags are asked for those hosts only. A commit that reaches
+  only other hosts (for example one excluded by rule) is in no figure; the note says how many
+  there were. It counts the commits of `origin/main` up to its tip, never the checked-out head,
+  so a run on a branch does not count its own commits. It needs the full history of `main`: a
+  shallow checkout is reported as not computed, never as a number. The workflow checks out with
+  `fetch-depth: 0` for this. When a host has more tags than one page holds, and its oldest tag
+  read is later than the start of the window a day needs (seven days before the day), that day
+  has no merged figure and the note names the host.
 - **Merged to running.** For each first-parent commit of `origin/main` that reaches a host, the
   minutes from the commit's merge (its committer time) to the moment the last of its hosts had
   it. A host's first delivery holding the commit is its first tag or apply that contains it, and
