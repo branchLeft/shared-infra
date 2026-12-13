@@ -20,7 +20,6 @@ import re
 import statistics
 import subprocess
 import sys
-import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -33,7 +32,6 @@ CHECKS_DIR = Path(__file__).resolve().parents[1] / "checks"
 if str(CHECKS_DIR) not in sys.path:
     sys.path.append(str(CHECKS_DIR))
 import release_select  # noqa: E402 - the reach rule, read from the checkout that runs this
-import risk_class  # noqa: E402 - the return class of a range, read from the same checkout
 
 API_ROOT = "https://api.github.com/"
 REPO_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -57,7 +55,11 @@ LONG_WINDOW = 14
 DRILL_LOOKBACK_DAYS = 30
 TREND_DAYS = 3
 TREND_POINTS = 4
-RETURN_SECONDS = 8 * 60
+# The merged-to-host number reads the delivery runs and their jobs, after the day's sample.
+# Its calls are kept back from the sample: a workflow list, two run lists, a job list per candidate.
+MERGED_RESERVE_CALLS = 2 * CANDIDATE_RUNS
+# Commits that are not yet on a host are counted from main's tip, never from the checked-out head.
+MAIN_REF = "origin/main"
 REFRESH_DAYS = 3
 REFRESH_CALLS = 60
 REFRESH_RUN_CALLS = 4
@@ -180,9 +182,10 @@ class GitHub:
                 raise RunStopError(message) from error
             message = f"GitHub answered {error.code} for {path}"
             raise ApiError(message, status=error.code) from error
-        except (OSError, http.client.HTTPException) as error:
+        except (OSError, http.client.HTTPException, ValueError) as error:
             # A reply cut short (IncompleteRead) is an HTTPException, not an OSError: it is the
-            # failure that stopped the run of 11 December, and it must end as an ApiError.
+            # failure that stopped the run of 11 December, and it must end as an ApiError. A body
+            # cut short inside its JSON raises ValueError from json.loads: the same failure.
             message = f"could not read GitHub's reply for {path}"
             raise ApiError(message) from error
 
@@ -263,22 +266,6 @@ class DayRecord:
     # that apply delivered on this day. None when the day could not be measured; note says why.
     merged_minutes: tuple[float, ...] | None = None
     merged_note: str | None = None
-    # Host-and-commit pairs of the commits merged on this day, and how many of them are proof.
-    returnable: int | None = None
-    pairs: int | None = None
-    returnable_note: str | None = None
-
-
-@dataclass(frozen=True)
-class Share:
-    """Returnable pairs over all pairs, summed over the days that have a count."""
-
-    returnable: int
-    pairs: int
-    days: int
-
-    def value(self) -> float | None:
-        return round(self.returnable / self.pairs, 3) if self.pairs > 0 else None
 
 
 @dataclass(frozen=True)
@@ -312,7 +299,6 @@ class Figures:
     nights: Nights
     release_by_tag: int = 0
     merged: Summary = Summary(0, None, None)
-    share: Share = Share(0, 0, 0)
 
 
 @dataclass(frozen=True)
@@ -587,11 +573,14 @@ def read_run_jobs(source: Source, repo: str, run_id: int) -> list[Job] | None:
         raise
 
 
-def collect_day(source: Source, repo: str, day: date, budget: Budget) -> DayRecord:
+def collect_day(
+    source: Source, repo: str, day: date, budget: Budget, reserve: int = MERGED_RESERVE_CALLS
+) -> DayRecord:
     """Read one day. A stop or an API error leaves a partial record that says why.
 
     A needed run that is not finished yet is recorded as open, so a later read can add it.
     A workflow whose run list hit GitHub's per-query cap makes the day partial, with its name.
+    The sample leaves `reserve` calls unspent, for the numbers that are measured after the day.
     """
     used_at_start = budget.used
     runs: list[Run] = []
@@ -629,22 +618,28 @@ def collect_day(source: Source, repo: str, day: date, budget: Budget) -> DayReco
             other_count = len(others)
             if others:
                 sample_state = "no budget left"
-                if budget.left() > 0:
-                    sample_every = max(1, math.ceil(len(others) / budget.left()))
+                spare = budget.left() - reserve
+                if spare > 0:
+                    sample_every = max(1, math.ceil(len(others) / spare))
                     sample_state = "taken"
-                    for index, run in enumerate(others):
-                        if index % sample_every:
-                            continue
-                        try:
+                    # The sample may spend only the spare calls: a run can cost more than one call,
+                    # so the cap is on the budget itself, and the reserve is never spent here.
+                    full_limit = budget.limit
+                    budget.limit = budget.used + spare
+                    try:
+                        for index, run in enumerate(others):
+                            if index % sample_every:
+                                continue
                             found = read_run_jobs(source, repo, run.run_id)
-                        except RunStopError:
-                            sample_state = "cut short"
-                            break
-                        if found is None:
-                            unreadable.append(run.run_id)
-                        else:
-                            jobs[run.run_id] = found
-                            sampled += 1
+                            if found is None:
+                                unreadable.append(run.run_id)
+                            else:
+                                jobs[run.run_id] = found
+                                sampled += 1
+                    except RunStopError:
+                        sample_state = "cut short"
+                    finally:
+                        budget.limit = full_limit
     except (RunStopError, ApiError) as stop:
         reason = str(stop)
     part = contribution(runs, jobs)
@@ -784,11 +779,6 @@ def day_to_json(record: DayRecord) -> dict[str, object]:
             "minutes": None if record.merged_minutes is None else list(record.merged_minutes),
             "note": record.merged_note,
         },
-        "returnable": {
-            "returnable": record.returnable,
-            "pairs": record.pairs,
-            "note": record.returnable_note,
-        },
         "refreshed_runs": record.refreshed_runs,
         "open_runs": [
             {
@@ -869,9 +859,6 @@ def day_from_json(document: dict[str, object]) -> DayRecord:
         release_by_tag=_number(document, "release_by_tag") if "release_by_tag" in document else 0,
         merged_minutes=_merged_minutes(document.get("merged_to_host")),
         merged_note=_note(document.get("merged_to_host")),
-        returnable=_count(document.get("returnable"), "returnable"),
-        pairs=_count(document.get("returnable"), "pairs"),
-        returnable_note=_note(document.get("returnable")),
     )
 
 
@@ -885,13 +872,6 @@ def _note(value: object) -> str | None:
     if not isinstance(value, dict) or not isinstance(value.get("note"), str):
         return None
     return str(value["note"])
-
-
-def _count(value: object, key: str) -> int | None:
-    if not isinstance(value, dict):
-        return None
-    found = value.get(key)
-    return found if isinstance(found, int) and not isinstance(found, bool) else None
 
 
 def _ints(value: object, what: str) -> tuple[int, ...]:
@@ -962,15 +942,6 @@ def window_figures(days: dict[date, DayRecord], as_of: date, length: int) -> Fig
                 if record.merged_minutes is not None
                 for value in record.merged_minutes
             ]
-        ),
-        share=Share(
-            returnable=sum(record.returnable or 0 for record in members),
-            pairs=sum(record.pairs or 0 for record in members),
-            days=sum(
-                1
-                for record in members
-                if record.returnable is not None and record.pairs is not None
-            ),
         ),
     )
 
@@ -1045,20 +1016,30 @@ def count_not_on_host(commits: Sequence[Commit], reaches: Reaches) -> int:
     return sum(1 for _sha, paths in commits if reaches(paths))
 
 
-def newest_applied_head(candidates: Sequence[tuple[str, list[Job]]]) -> str | None:
-    """The head commit of the newest delivery, newest first, whose apply job succeeded."""
-    for head, jobs in candidates:
-        if any(
-            is_apply_job(job.name) and job.conclusion == "success" for job in latest_attempt(jobs)
-        ):
+def applied_end(workflow: str, jobs: list[Job]) -> datetime | None:
+    """When a delivery reached every host: its last apply job to finish, if every apply succeeded.
+
+    A release by tag counts its deliver and deliver-held apply jobs and no others. A delivery
+    with one failed apply job has not reached every host, so it has no end.
+    """
+    applies: list[datetime] = []
+    for job in latest_attempt(jobs):
+        if not is_apply_job(job.name):
+            continue
+        if workflow == RELEASE_WORKFLOW and job.name.split(" / ", 1)[0] not in RELEASE_JOB_PREFIXES:
+            continue
+        if job.conclusion != "success" or job.completed is None:
+            return None
+        applies.append(job.completed)
+    return max(applies, default=None)
+
+
+def newest_applied_head(candidates: Sequence[tuple[str, str, list[Job]]]) -> str | None:
+    """The head commit of the newest delivery, newest first, that reached every host."""
+    for head, workflow, jobs in candidates:
+        if applied_end(workflow, jobs) is not None:
             return head
     return None
-
-
-def count_returnable(per_commit: Sequence[Mapping[str, str]]) -> tuple[int, int]:
-    """The pairs that risk_class judges proof, and all the pairs. Each pair counts once."""
-    verdicts = [verdict for pairs in per_commit for verdict in pairs.values()]
-    return sum(1 for verdict in verdicts if verdict == risk_class.PROOF), len(verdicts)
 
 
 @dataclass(frozen=True)
@@ -1146,12 +1127,12 @@ def workflow_ids(source: Source, repo: str) -> dict[str, int]:
 
 def delivery_candidates(
     source: Source, repo: str, ids: Mapping[str, int]
-) -> list[tuple[str, list[Job]]]:
-    """The head commit and jobs of the newest deliveries on main, both workflows, newest first.
+) -> list[tuple[str, str, list[Job]]]:
+    """The head commit, workflow and jobs of the newest deliveries on main, newest first.
 
     A delivery is a run is_delivery accepts. The jobs are read only for the newest ones.
     """
-    rows: list[tuple[datetime, str, int]] = []
+    rows: list[tuple[datetime, str, str, int]] = []
     for filename, workflow_id in ids.items():
         reply = source.get(
             f"repos/{repo}/actions/workflows/{workflow_id}/runs"
@@ -1161,11 +1142,20 @@ def delivery_candidates(
             found = parse_run(raw, filename)
             head = _text(raw, "head_sha")
             if head and is_delivery(found):
-                rows.append((found.created, head, found.run_id))
+                rows.append((found.created, head, filename, found.run_id))
     rows.sort(reverse=True)
     return [
-        (head, list_jobs(source, repo, run_id)) for _created, head, run_id in rows[:CANDIDATE_RUNS]
+        (head, filename, list_jobs(source, repo, run_id))
+        for _created, head, filename, run_id in rows[:CANDIDATE_RUNS]
     ]
+
+
+def unmerged_commits(root: Path, head: str) -> list[str]:
+    """The first-parent commits of main that are not yet on the applied head, newest first.
+
+    Counted from main's tip, so a run on a branch does not count the commits it is building.
+    """
+    return _git(root, "rev-list", "--first-parent", f"{head}..{MAIN_REF}").split()
 
 
 def measure_merged(root: Path, source: Source, repo: str) -> Outcome:
@@ -1182,17 +1172,17 @@ def measure_merged(root: Path, source: Source, repo: str) -> Outcome:
     if not _git_says_yes(root, "cat-file", "-e", f"{head}^{{commit}}"):
         message = "the commit of the newest applied delivery is not in this checkout"
         raise NotComputedError(message)
-    if not _git_says_yes(root, "merge-base", "--is-ancestor", head, "HEAD"):
+    if not _git_says_yes(root, "merge-base", "--is-ancestor", head, MAIN_REF):
         message = "the commit of the newest applied delivery is not on the history of main"
         raise NotComputedError(message)
     hosts = _host_reach(root)
-    shas = _git(root, "rev-list", "--first-parent", f"{head}..HEAD").split()
-    commits: list[Commit] = [(sha, _commit_paths(root, sha)) for sha in shas]
+    commits: list[Commit] = [
+        (sha, _commit_paths(root, sha)) for sha in unmerged_commits(root, head)
+    ]
     count = count_not_on_host(commits, lambda paths: bool(hosts(paths)))
     return Outcome(count, len(commits), f"Since delivered commit {head[:12]}.")
 
 
-OUT_OF_TIME = "Not computed: ran out of time"
 MEASURE_ERRORS = (
     NotComputedError,
     ApiError,
@@ -1201,86 +1191,7 @@ MEASURE_ERRORS = (
     TypeError,
     ValueError,
     release_select.SelectionError,
-    risk_class.GitError,
 )
-
-
-class OutOfTimeError(Exception):
-    """The returnable share reached its time limit before the day was judged."""
-
-
-def day_commits(root: Path, day: date) -> list[str]:
-    """The first-parent commits of main merged on a day (UTC), newest first."""
-    start = datetime(day.year, day.month, day.day, tzinfo=UTC)
-    end = start + timedelta(days=1) - timedelta(seconds=1)
-    listed = _git(
-        root,
-        "rev-list",
-        "--first-parent",
-        f"--since={start.isoformat()}",
-        f"--until={end.isoformat()}",
-        "HEAD",
-    )
-    return listed.split()
-
-
-def returnable_pairs(
-    commits: Sequence[Commit],
-    hosts_of: Callable[[tuple[str, ...]], tuple[str, ...]],
-    judge: Callable[[str, tuple[str, ...]], Mapping[str, str]],
-    out_of_time: Callable[[], bool],
-) -> tuple[int, int]:
-    """Judge each commit that reaches a host, for all its hosts at once.
-
-    Raises:
-        OutOfTimeError: the time limit passed before a commit that needed judging.
-    """
-    per_commit: list[Mapping[str, str]] = []
-    for sha, paths in commits:
-        hosts = hosts_of(paths)
-        if not hosts:
-            continue
-        if out_of_time():
-            raise OutOfTimeError(OUT_OF_TIME)
-        per_commit.append(judge(sha, hosts))
-    return count_returnable(per_commit)
-
-
-def returnable_for_day(root: Path, day: date, out_of_time: Callable[[], bool]) -> tuple[int, int]:
-    """The returnable and all pairs of the commits merged on a day.
-
-    Each commit is judged once, for every host it reaches, in one risk_class call: a call
-    reads the same trees whatever the host, so a call per host repeats the work.
-    """
-    _require_history(root)
-    hosts = _host_reach(root)
-    commits = [(sha, _commit_paths(root, sha)) for sha in day_commits(root, day)]
-
-    def judge(sha: str, reaching: tuple[str, ...]) -> Mapping[str, str]:
-        verdicts = risk_class.decide_hosts(root, reaching, f"{sha}^1", sha)
-        return {host: verdict.cls for host, verdict in verdicts.items()}
-
-    return returnable_pairs(commits, hosts, judge, out_of_time)
-
-
-def measure_returnable_days(
-    root: Path, days: Sequence[date], deadline_at: float
-) -> dict[date, tuple[int | None, int | None, str | None]]:
-    """Each day's counts, or the reason it has none. One time limit covers all of them."""
-
-    def out_of_time() -> bool:
-        return time.monotonic() >= deadline_at
-
-    found: dict[date, tuple[int | None, int | None, str | None]] = {}
-    for day in days:
-        try:
-            returnable, pairs = returnable_for_day(root, day, out_of_time)
-            found[day] = (returnable, pairs, None)
-        except OutOfTimeError:
-            found[day] = (None, None, OUT_OF_TIME)
-        except MEASURE_ERRORS as error:
-            found[day] = (None, None, f"Not computed: {error}")
-    return found
 
 
 def running_minutes(
@@ -1325,18 +1236,14 @@ def applied_on_main(root: Path, source: Source, repo: str) -> list[tuple[str, da
     """
     _require_history(root)
     found: list[tuple[str, datetime]] = []
-    for head, jobs in delivery_candidates(source, repo, workflow_ids(source, repo)):
-        ends = [
-            job.completed
-            for job in latest_attempt(jobs)
-            if is_apply_job(job.name) and job.conclusion == "success" and job.completed
-        ]
-        if not ends:
+    for head, workflow, jobs in delivery_candidates(source, repo, workflow_ids(source, repo)):
+        end = applied_end(workflow, jobs)
+        if end is None:
             continue
         if not _git_says_yes(root, "cat-file", "-e", f"{head}^{{commit}}"):
             message = "the commit of an applied delivery is not in this checkout"
             raise NotComputedError(message)
-        found.append((head, max(ends)))
+        found.append((head, end))
     found.sort(key=lambda item: item[1])
     return found
 
@@ -1398,7 +1305,6 @@ def _measured(action: Callable[[], Outcome]) -> Outcome:
         TypeError,
         ValueError,
         release_select.SelectionError,
-        risk_class.GitError,
     ) as error:
         return Outcome(None, None, f"Not computed: {error}")
 
@@ -1604,7 +1510,7 @@ def quality_for(days: dict[date, DayRecord], as_of: date) -> Quality:
         notes=tuple(
             (day.isoformat(), reason)
             for day, record in inside.items()
-            for reason in (record.merged_note, record.returnable_note)
+            for reason in (record.merged_note,)
             if reason is not None
         ),
     )
@@ -1623,13 +1529,11 @@ RELEASE_LABEL = (
 )
 MERGED_HOST_LABEL = (
     "Merged to running on the host: median minutes from a commit's merge to the end of the first "
-    "successful apply that contains it, for the commits that reach a host, counted on the day of "
-    "that apply. A commit not yet applied is not in it; see 'Merged changes not yet on a host'. "
-    "n is commits."
-)
-RETURNABLE_NOTE = (
-    "Returnable share: of the host-and-commit pairs of the commits merged on each day, the share "
-    "that risk_class judges proof. An upper limit: the container round trip must also pass."
+    "apply that contains it, for the commits that reach a host, counted on the day of that apply. "
+    "A delivery that reaches several hosts ends when the last of them has finished, and only a "
+    "delivery whose apply jobs all succeeded counts; a release by tag counts its deliver and "
+    "deliver-held jobs. A commit not yet applied is not in it; see 'Merged changes not yet on a "
+    "host'. n is commits."
 )
 RELEASE_FAILED_LABEL = (
     "Median minutes from a delivery run being created to its apply job failing, failed apply "
@@ -1725,14 +1629,6 @@ class Report:
                 None,
             ),
             "merged_not_on_host": _outcome_json(MERGED_LABEL, self.extras.merged),
-            "returnable_share": {
-                "label": RETURNABLE_NOTE,
-                "unit": "share",
-                "better": "higher",
-                "7d": _share_json(self.short.share),
-                "14d": _share_json(self.long.share),
-                "headline_basis": "14-day share",
-            },
             "last_return_drill_recorded": _outcome_json(DRILL_LABEL, self.extras.drill),
             "apply_seconds_per_host": {
                 "label": "Apply seconds for each host",
@@ -1831,12 +1727,6 @@ class Report:
                 self.trends["nights_sweep_red"],
             ),
             _row(MERGED_LABEL, _outcome_text(self.extras.merged, "commits"), "-", None),
-            _row(
-                RETURNABLE_LABEL,
-                _share_text(s.share),
-                _share_text(lo.share),
-                None,
-            ),
             _row(DRILL_LABEL, _outcome_text(self.extras.drill, "drills"), "-", None),
             _row(
                 "Releases by tag: apply jobs of release runs counted in the delivery time figures",
@@ -1880,15 +1770,10 @@ class Report:
             "newest delivery run whose apply job succeeded, counted when release_select says they "
             "change something a host applies. Needs the full history of main in the checkout; "
             "a shallow checkout gives the reason instead of a number. Lower is better.",
-            "- Returnable share: over the first-parent commits of main merged on each day that "
-            "reach a host, the share of host-and-commit pairs that risk_class judges `proof`, "
-            "which may go back by itself. It is an upper limit: the container round trip must also "
-            "pass. "
-            "Each day is judged once, within a time limit; a day that ran out of time says so. "
-            "Needs the full history too.",
             "- Merged to running on the host: for each commit of main that reaches a host, the "
-            "minutes from its merge to the end of the first successful apply whose commit contains "
-            "it. Each commit is counted on the day of that apply, so a commit not yet applied is "
+            "minutes from its merge to the end of the first apply whose commit contains it, where "
+            "a multi-host apply ends when its last host has finished. Each commit is counted on "
+            "the day of that apply, so a commit not yet applied is "
             "not in the median. This is the wait a change spends before a host runs it. It is not "
             "the same as delivery time, which starts when the delivery run is created. Lower is "
             "better.",
@@ -1929,10 +1814,6 @@ class Report:
 
 
 MERGED_LABEL = "Merged changes not yet on a host"
-RETURNABLE_LABEL = (
-    "Returnable share of the commits merged each day (upper limit: the container test must "
-    "also pass)"
-)
 DRILL_LABEL = "Last return drill (ansible/tools/return_drills.json)"
 
 LABELS = {
@@ -1979,22 +1860,6 @@ def _outcome_text(outcome: Outcome, unit: str) -> str:
     else:
         shown = str(outcome.value)
     return f"{shown} (n={outcome.n} {unit})"
-
-
-def _share_json(share: Share) -> dict[str, object]:
-    return {
-        "days": share.days,
-        "returnable": share.returnable,
-        "pairs": share.pairs,
-        "value": share.value(),
-    }
-
-
-def _share_text(share: Share) -> str:
-    value = share.value()
-    if value is None:
-        return "no data"
-    return f"{value:.0%} ({share.pairs} pairs over {share.days} days)"
 
 
 def _waited_json(figures: Figures) -> dict[str, object]:
@@ -2066,31 +1931,38 @@ def build_report(
 def measure_collected(
     repo: str, source: Source, days: dict[date, DayRecord], collected: Sequence[date]
 ) -> None:
-    """Add the two per-day numbers to the days read in this run. Each one is computed or says why.
-
-    The returnable share has its own time limit of RETURN_SECONDS, from the moment it starts.
-    """
+    """Add the per-day number to the days read in this run. It is computed or says why."""
     fresh = [day for day in collected if days[day].complete]
     if not fresh:
         return
     merged = measure_merged_days(CHECKOUT, source, repo, fresh)
-    returned = measure_returnable_days(CHECKOUT, fresh, time.monotonic() + RETURN_SECONDS)
     for day in fresh:
         minutes, merged_note = merged[day]
-        returnable, pairs, returnable_note = returned[day]
-        days[day] = replace(
-            days[day],
-            merged_minutes=minutes,
-            merged_note=merged_note,
-            returnable=returnable,
-            pairs=pairs,
-            returnable_note=returnable_note,
-        )
+        days[day] = replace(days[day], merged_minutes=minutes, merged_note=merged_note)
 
 
 def write_day(directory: Path, record: DayRecord) -> None:
     path = directory / f"ci-metrics-day-{record.day.isoformat()}.json"
     path.write_text(json.dumps(day_to_json(record), indent=2) + "\n", encoding="utf-8")
+
+
+def measure_and_store(
+    directory: Path,
+    repo: str,
+    source: Source,
+    days: dict[date, DayRecord],
+    collected: Sequence[date],
+) -> None:
+    """Store every day, add the numbers measured from git and GitHub, then store them again.
+
+    The first store keeps each day's own figures if a measurement fails with an error that is
+    not in MEASURE_ERRORS: the day is on disk, and the failure is raised to the run.
+    """
+    for record in days.values():
+        write_day(directory, record)
+    measure_collected(repo, source, days, collected)
+    for record in days.values():
+        write_day(directory, record)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2140,9 +2012,7 @@ def main(argv: list[str] | None = None) -> int:
         if not record.complete and not record.capped_workflows:
             stopped = f"{day.isoformat()}: {record.stopped_reason}"
             break
-    measure_collected(args.repo, source, days, collected)
-    for record in days.values():
-        write_day(args.out_dir, record)
+    measure_and_store(args.out_dir, args.repo, source, days, collected)
     if stopped is not None:
         print(f"ci_metrics stopped with a partial result: {stopped}", file=sys.stderr)
         print(f"calls used {budget.used} of {budget.limit}", file=sys.stderr)

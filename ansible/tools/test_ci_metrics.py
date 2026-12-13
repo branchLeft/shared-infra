@@ -107,11 +107,11 @@ def _list(value: object) -> list[object]:
 
 
 def collect(
-    budget_limit: int, floor: int = 50, remaining: int | None = 4000
+    budget_limit: int, floor: int = 50, remaining: int | None = 4000, reserve: int = 0
 ) -> ci_metrics.DayRecord:
     budget = ci_metrics.Budget(budget_limit, floor)
     source = ci_metrics.Metered(RecordedSource(remaining), budget)
-    return ci_metrics.collect_day(source, REPO, DAY, budget)
+    return ci_metrics.collect_day(source, REPO, DAY, budget, reserve=reserve)
 
 
 def make_day(
@@ -976,19 +976,14 @@ class MergedNotOnHostTest(unittest.TestCase):
         self.assertEqual(ci_metrics.count_not_on_host(commits, under_ansible), 2)
 
     def test_the_delivery_head_is_the_newest_run_whose_apply_succeeded(self) -> None:
+        delivery = ci_metrics.DELIVERY_WORKFLOW
         candidates = [
-            ("newest", [job(APPLY, 1, "failure", 0, 1, 5)]),
-            ("older", [job(APPLY, 1, "success", 0, 1, 5)]),
-            ("oldest", [job(APPLY, 1, "success", 0, 1, 5)]),
+            ("newest", delivery, [job(APPLY, 1, "failure", 0, 1, 5)]),
+            ("older", delivery, [job(APPLY, 1, "success", 0, 1, 5)]),
+            ("oldest", delivery, [job(APPLY, 1, "success", 0, 1, 5)]),
         ]
         self.assertEqual(ci_metrics.newest_applied_head(candidates), "older")
         self.assertIsNone(ci_metrics.newest_applied_head(candidates[:1]))
-
-
-class ReturnableShareTest(unittest.TestCase):
-    def test_each_host_and_commit_pair_counts_once_and_only_proof_is_returnable(self) -> None:
-        per_commit = [{"h1": "proof", "h2": "unprovable"}, {"h1": "proof"}]
-        self.assertEqual(ci_metrics.count_returnable(per_commit), (2, 3))
 
 
 class ReturnDrillFileTest(unittest.TestCase):
@@ -1183,82 +1178,131 @@ class MergedToHostTest(unittest.TestCase):
             ci_metrics.running_minutes(applied, date(2026, 12, 11), lambda _p, _h: [])
 
 
-class ReturnableDayTest(unittest.TestCase):
-    def test_a_commit_that_reaches_no_host_is_never_judged(self) -> None:
-        judged: list[str] = []
-
-        def judge(sha: str, hosts: tuple[str, ...]) -> dict[str, str]:
-            judged.append(sha)
-            return dict.fromkeys(hosts, "proof")
-
-        def hosts_of(paths: tuple[str, ...]) -> tuple[str, ...]:
-            return ("h1",) if paths[0].startswith("ansible/") else ()
-
-        commits = (("a", ("README.md",)), ("b", ("ansible/roles/x/tasks/main.yml",)))
-        result = ci_metrics.returnable_pairs(commits, hosts_of, judge, lambda: False)
-        self.assertEqual(result, (1, 1))
-        self.assertEqual(judged, ["b"])
-
-    def test_the_time_limit_stops_the_day_before_the_next_judged_commit(self) -> None:
-        commits = (("b", ("ansible/roles/x/tasks/main.yml",)),)
-        with self.assertRaises(ci_metrics.OutOfTimeError):
-            ci_metrics.returnable_pairs(
-                commits,
-                lambda paths: ("h1",),
-                lambda sha, hosts: dict.fromkeys(hosts, "proof"),
-                lambda: True,
-            )
-
-
 class DayNumbersTest(unittest.TestCase):
     def test_the_day_counts_round_trip_through_the_day_file(self) -> None:
-        record = replace(
-            make_day(DAY, 10.0),
-            merged_minutes=(60.0, 180.0),
-            returnable=2,
-            pairs=3,
-        )
+        record = replace(make_day(DAY, 10.0), merged_minutes=(60.0, 180.0))
         again = ci_metrics.day_from_json(ci_metrics.day_to_json(record))
-        self.assertEqual(
-            (again.merged_minutes, again.returnable, again.pairs), ((60.0, 180.0), 2, 3)
-        )
+        self.assertEqual(again.merged_minutes, (60.0, 180.0))
 
-    def test_the_share_over_a_window_sums_only_the_days_with_counts(self) -> None:
-        days = {
-            DAY: replace(make_day(DAY, 10.0), returnable=2, pairs=3),
-            DAY - timedelta(days=1): replace(
-                make_day(DAY - timedelta(days=1), 10.0), returnable=1, pairs=1
-            ),
-            DAY - timedelta(days=2): make_day(DAY - timedelta(days=2), 10.0),
-        }
-        share = ci_metrics.window_figures(days, DAY, 7).share
-        self.assertEqual((share.returnable, share.pairs, share.days), (3, 4, 2))
+    def test_a_day_file_that_holds_the_retired_returnable_field_still_loads(self) -> None:
+        document = ci_metrics.day_to_json(make_day(DAY, 10.0))
+        document["returnable"] = {"returnable": 2, "pairs": 3, "note": None}
+        self.assertEqual(ci_metrics.day_from_json(document).day, DAY)
+
+    def test_the_merged_label_says_a_multi_host_delivery_ends_with_its_last_host(self) -> None:
+        self.assertIn("last of them has finished", ci_metrics.MERGED_HOST_LABEL)
 
 
 class IndependentNumbersTest(unittest.TestCase):
     def test_a_number_that_cannot_be_computed_leaves_the_others_published(self) -> None:
-        record = replace(
-            make_day(DAY, 10.0),
-            merged_note="Not computed: no earlier delivery",
-            returnable_note="Not computed: ran out of time",
-        )
+        record = replace(make_day(DAY, 10.0), merged_note="Not computed: no earlier delivery")
         report = ci_metrics.build_report(REPO, DAY, NOW, {DAY: record})
         text = report.to_markdown()
-        self.assertIn("Not computed: ran out of time", text)
         self.assertIn("Not computed: no earlier delivery", text)
         self.assertIn("10.0 min", text)
         numbers = as_dict(as_dict(report.to_json())["numbers"])
         self.assertIn("merged_to_host_minutes", numbers)
-        self.assertIn("returnable_share", numbers)
+        self.assertNotIn("returnable_share", numbers)
 
-    def test_a_missing_checkout_says_why_and_stops_neither_number(self) -> None:
+    def test_a_missing_checkout_says_why_and_stops_no_number(self) -> None:
         missing = Path("/nonexistent-ci-metrics-checkout")
         merged = ci_metrics.measure_merged_days(missing, RecordedSource(), REPO, [DAY])
         self.assertIsNone(merged[DAY][0])
         self.assertTrue(str(merged[DAY][1]).startswith("Not computed:"))
-        returned = ci_metrics.measure_returnable_days(missing, [DAY], deadline_at=1e18)
-        self.assertIsNone(returned[DAY][0])
-        self.assertTrue(str(returned[DAY][2]).startswith("Not computed:"))
+
+    def test_an_unexpected_exception_still_leaves_the_day_stored(self) -> None:
+        days = {DAY: make_day(DAY, 10.0)}
+        with tempfile.TemporaryDirectory() as directory:
+            out_dir = Path(directory)
+            failing = mock.patch.object(
+                ci_metrics, "measure_merged_days", side_effect=RuntimeError("not published")
+            )
+            with failing, self.assertRaises(RuntimeError):
+                ci_metrics.measure_and_store(out_dir, REPO, RecordedSource(), days, [DAY])
+            stored = ci_metrics.load_history([out_dir])
+        self.assertEqual(stored[DAY].gate, (10.0,))
+        self.assertIsNone(stored[DAY].merged_minutes)
+
+
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "commit.gpgsign",
+    "GIT_CONFIG_VALUE_0": "false",
+}
+
+
+class MergedFromMainTest(unittest.TestCase):
+    def test_commits_are_counted_from_main_and_not_from_the_checked_out_branch(self) -> None:
+        git = ci_metrics._git
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, IDENTITY):
+            root = Path(directory)
+            git(root, "init", "-q", "-b", "main")
+            (root / "f").write_text("1", encoding="utf-8")
+            git(root, "add", "f")
+            git(root, "commit", "-q", "-m", "one")
+            applied = git(root, "rev-parse", "HEAD").strip()
+            (root / "f").write_text("2", encoding="utf-8")
+            git(root, "commit", "-q", "-am", "two")
+            main_tip = git(root, "rev-parse", "HEAD").strip()
+            git(root, "update-ref", "refs/remotes/origin/main", main_tip)
+            git(root, "checkout", "-q", "-b", "branch", applied)
+            (root / "f").write_text("3", encoding="utf-8")
+            git(root, "commit", "-q", "-am", "three on the branch")
+            self.assertEqual(ci_metrics.unmerged_commits(root, applied), [main_tip])
+
+
+class ApplyEndTest(unittest.TestCase):
+    def test_a_multi_host_delivery_ends_when_its_last_apply_finishes(self) -> None:
+        jobs = [
+            job("delivery / Apply host one", 1, "success", 0, 1, 10),
+            job("delivery / Apply host two", 1, "success", 0, 1, 20),
+        ]
+        self.assertEqual(ci_metrics.applied_end(ci_metrics.DELIVERY_WORKFLOW, jobs), at(20))
+
+    def test_a_delivery_with_one_failed_apply_has_not_reached_every_host(self) -> None:
+        jobs = [
+            job("delivery / Apply host one", 1, "success", 0, 1, 10),
+            job("delivery / Apply host two", 1, "failure", 0, 1, 20),
+        ]
+        self.assertIsNone(ci_metrics.applied_end(ci_metrics.DELIVERY_WORKFLOW, jobs))
+
+    def test_a_release_by_tag_counts_deliver_and_deliver_held_only(self) -> None:
+        jobs = [
+            job("deliver / Apply host one", 1, "success", 0, 1, 10),
+            job("deliver-held / Apply host two", 1, "success", 0, 1, 30),
+            job("other / Apply host three", 1, "success", 0, 1, 50),
+        ]
+        self.assertEqual(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, jobs), at(30))
+
+
+class GitReplyTest(unittest.TestCase):
+    def test_a_reply_cut_short_in_its_json_body_is_an_api_error(self) -> None:
+        response = mock.MagicMock()
+        response.read.return_value = b'{"jobs": ['
+        response.headers.get.return_value = None
+        opened = mock.MagicMock()
+        opened.__enter__.return_value = response
+        with mock.patch("urllib.request.urlopen", return_value=opened):
+            with self.assertRaises(ci_metrics.ApiError):
+                ci_metrics.GitHub("token").get("repos/branchLeft/shared-infra/actions/runs")
+
+
+class SamplingReserveTest(unittest.TestCase):
+    def test_the_sample_leaves_the_calls_the_merged_number_needs(self) -> None:
+        # The recorded day reads its two other runs at one call each: the needed reads cost
+        # the rest. The budget then leaves exactly one call above the reserve for the sample.
+        full = collect(600, reserve=0)
+        needed = full.calls_used - full.other_runs
+        budget = ci_metrics.Budget(needed + ci_metrics.MERGED_RESERVE_CALLS + 1, 0)
+        source = ci_metrics.Metered(RecordedSource(None), budget)
+        record = ci_metrics.collect_day(source, REPO, DAY, budget)
+        self.assertTrue(record.complete)
+        self.assertEqual(record.sampled_runs, 1)
+        self.assertGreaterEqual(budget.left(), ci_metrics.MERGED_RESERVE_CALLS)
 
 
 class WorkflowHistoryTest(unittest.TestCase):
