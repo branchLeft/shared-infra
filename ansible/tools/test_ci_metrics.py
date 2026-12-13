@@ -1046,22 +1046,16 @@ class ReleaseDeliveryTest(unittest.TestCase):
     def test_delivery_time_label_says_it_counts_routine_apply_jobs_only(self) -> None:
         self.assertIn("routine apply jobs only", ci_metrics.RELEASE_LABEL)
 
-    def test_a_release_run_with_no_apply_job_under_the_expected_names_is_unrecognised(
+    def test_a_release_run_is_recognised_only_by_an_apply_job_under_the_expected_names(
         self,
     ) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "push")
         named_otherwise = {
             1: [job("decide / Decide what this release does", 1, "success", 0, 1, 2)]
         }
-        self.assertEqual(ci_metrics.unrecognised_release_runs([release], named_otherwise), 1)
-        recognised = {1: [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "skipped", 0, 1, 1)]}
-        self.assertEqual(ci_metrics.unrecognised_release_runs([release], recognised), 0)
-
-    def test_a_skipped_apply_job_of_a_release_is_not_counted(self) -> None:
-        release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
-        jobs = [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "skipped", 0, 1, 30)]
-        part = ci_metrics.contribution([release], {1: jobs})
-        self.assertEqual((part.release, part.release_failed), ((), ()))
+        self.assertEqual(ci_metrics.recognised_release_runs([release], named_otherwise), 0)
+        recognised = {1: [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 1)]}
+        self.assertEqual(ci_metrics.recognised_release_runs([release], recognised), 1)
 
     def test_a_manual_release_whose_apply_failed_counts_as_a_failed_delivery(self) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
@@ -1935,26 +1929,136 @@ class TagReadOutcomeTest(unittest.TestCase):
         self.assertIn("ops1", days[needs].merged_note or "")
         self.assertEqual(days[covered].merged_minutes, ())
 
-    def test_a_day_with_unrecognised_release_runs_has_no_delivery_time_and_says_why(self) -> None:
-        day = date(2026, 12, 13)
-        marked = replace(
-            make_day(day, 10.0), release=(10.0,), release_failed=(5.0,), release_unrecognised=1
-        )
-        days = {day: marked}
-        read = ci_metrics.LandedRead(rows=(), not_landed=0, commits=0, note="", tagged=())
-        self.measure(days, read=read)
-        self.assertEqual((days[day].release, days[day].release_failed), ((), ()))
-        self.assertIn("not recognised", days[day].release_note or "")
-        self.assertIn(
-            (day.isoformat(), days[day].release_note), ci_metrics.quality_for(days, day).notes
-        )
-
     def test_a_late_run_does_not_change_the_releases_by_tag_count(self) -> None:
         day = date(2026, 12, 13)
         record = replace(make_day(day, 10.0), release_by_tag=1)
         late = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
         found = [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 30)]
         self.assertEqual(ci_metrics.add_late_run(record, late, found).release_by_tag, 1)
+
+
+def quiet_jobs() -> list[ci_metrics.Job]:
+    """The jobs of a quiet release, as GitHub lists them (run 49146322183): the caller jobs of
+    the held and routine hosts are skipped, and no apply job ran under them."""
+    return [
+        job("Decide what this release does", 1, "success", 0, 1, 2),
+        job("Plan every host, apply the routine hosts", 1, "skipped", 0, 2, 2),
+        job("Wait for the owner, then re-check the held hosts", 1, "skipped", 0, 2, 2),
+        job("Tag the routine hosts that settled", 1, "skipped", 0, 2, 2),
+        job("Plan again, apply the held hosts the owner approved", 1, "skipped", 0, 2, 2),
+        job("Tag the held hosts the owner approved", 1, "skipped", 0, 2, 2),
+    ]
+
+
+def release_run(run_id: int, event: str, conclusion: str = "success") -> ci_metrics.Run:
+    return ci_metrics.Run(
+        run_id=run_id,
+        workflow=ci_metrics.RELEASE_WORKFLOW,
+        name=ci_metrics.RELEASE_WORKFLOW,
+        event=event,
+        status="completed",
+        conclusion=conclusion,
+        created=at(0),
+    )
+
+
+class NoApplyJobNoteTest(unittest.TestCase):
+    """Nothing is blanked for job names. A day with a host tag and no recognised apply job keeps
+    its figures and says so, once, in its note. Any other day has no note."""
+
+    def measure(
+        self, pairs: list[tuple[ci_metrics.Run, list[ci_metrics.Job]]], tags: int
+    ) -> ci_metrics.DayRecord:
+        runs = [found for found, _ in pairs]
+        jobs = {found.run_id: listed for found, listed in pairs}
+        part = ci_metrics.contribution(runs, jobs)
+        record = replace(
+            make_day(DAY, 10.0),
+            release=part.release,
+            release_failed=part.release_failed,
+            release_recognised=ci_metrics.recognised_release_runs(runs, jobs),
+        )
+        days = {DAY: record}
+        read = ci_metrics.LandedRead(
+            rows=(),
+            not_landed=0,
+            commits=0,
+            note="",
+            tagged=tuple((DAY, sha(index)) for index in range(1, tags + 1)),
+        )
+        metered = ci_metrics.Metered(mock.Mock(), ci_metrics.Budget(10, 0))
+        with mock.patch.object(ci_metrics, "read_landed", return_value=read):
+            ci_metrics.measure_collected(
+                REPO, metered, days, [DAY], send=lambda query: ci_metrics.Reply(None, None)
+            )
+        return days[DAY]
+
+    def test_a_quiet_release_beside_a_real_apply_keeps_the_figure_and_no_note(self) -> None:
+        pairs = [
+            (release_run(1, "schedule"), quiet_jobs()),
+            (
+                release_run(2, "push"),
+                [
+                    job("Decide what this release does", 1, "success", 0, 1, 2),
+                    job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 40),
+                ],
+            ),
+        ]
+        day = self.measure(pairs, tags=1)
+        self.assertEqual(day.release, (40.0,))
+        self.assertIsNone(day.release_note)
+        self.assertEqual(day.release_by_tag, 1)
+
+    def test_four_quiet_runs_and_no_tag_have_no_note(self) -> None:
+        pairs = [(release_run(run_id, "schedule"), quiet_jobs()) for run_id in range(1, 5)]
+        day = self.measure(pairs, tags=0)
+        self.assertEqual((day.release, day.release_failed), ((), ()))
+        self.assertIsNone(day.release_note)
+
+    def test_a_day_with_tags_and_no_recognised_apply_keeps_its_figures_and_says_so(self) -> None:
+        delivery = ci_metrics.Run(
+            run_id=3,
+            workflow=ci_metrics.DELIVERY_WORKFLOW,
+            name=ci_metrics.DELIVERY_WORKFLOW,
+            event="push",
+            status="completed",
+            conclusion="success",
+            created=at(0),
+        )
+        pairs = [
+            (release_run(1, "schedule"), quiet_jobs()),
+            (delivery, [job(APPLY, 1, "success", 0, 1, 40)]),
+        ]
+        day = self.measure(pairs, tags=1)
+        self.assertEqual(day.release, (40.0,))
+        self.assertEqual(
+            day.release_note,
+            "Servers were marked as released that day but no apply job was seen: either every "
+            "server was already up to date, or the job names have changed.",
+        )
+
+    def test_a_cancelled_and_a_red_run_that_never_reached_the_apply_blank_nothing(self) -> None:
+        def reached_nothing(state: str) -> list[ci_metrics.Job]:
+            return [
+                job("Decide what this release does", 1, "success", 0, 1, 2),
+                job("Plan every host, apply the routine hosts", 1, state, 0, 2, 3),
+            ]
+
+        pairs = [
+            (release_run(1, "push", conclusion="cancelled"), reached_nothing("cancelled")),
+            (release_run(2, "schedule", conclusion="failure"), reached_nothing("failure")),
+            (
+                release_run(3, "push"),
+                [
+                    job("Decide what this release does", 1, "success", 0, 1, 2),
+                    job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 40),
+                ],
+            ),
+        ]
+        day = self.measure(pairs, tags=1)
+        self.assertEqual(day.release, (40.0,))
+        self.assertEqual(day.release_failed, ())
+        self.assertIsNone(day.release_note)
 
 
 class ReleaseJobNamesTest(unittest.TestCase):

@@ -116,8 +116,9 @@ Every label states what the number is counted over, and the summary shows n besi
   `RELEASE_APPLY_JOBS`, by its full name as GitHub lists it (caller job, then called job); a test
   reads `release.yml` and goes red when a name moves. n is routine apply jobs. This is not
   merge-to-host time: the clock starts when the run is created, after the merge, and stops when
-  the apply job ends, not when a host last changed. A day whose `release.yml` runs have no apply
-  job under those names has no figure, and the day's note says the names were not recognised.
+  the apply job ends, not when a host last changed. No figure is left out for job names. A day
+  with a host tag whose finished `release.yml` runs have no apply job under those names keeps
+  its figures, and its note says that no apply job was seen.
 - **Delivery time to apply failed.** The same, for routine apply jobs that failed. Cancelled apply
   jobs are in neither number. No trend is kept for it.
 - **Queue minutes per work minute.** Over the jobs that succeeded or failed, each job counted

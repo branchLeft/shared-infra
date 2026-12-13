@@ -447,9 +447,9 @@ class DayRecord:
     capped_workflows: tuple[str, ...] = ()
     # Distinct commits that a release tag was cut for on the day. None when the tags were not read.
     release_by_tag: int | None = None
-    # Finished release.yml runs of this read with no apply job under the expected names. Read in
-    # the run that measures the day; not stored.
-    release_unrecognised: int = 0
+    # Finished release.yml delivery runs of this read with an apply job under the expected names.
+    # Read in the run that measures the day; not stored.
+    release_recognised: int = 0
     # Why the day's delivery time is not given, when it is not. Stored.
     release_note: str | None = None
     # Minutes from each merge to the end of the first apply that contains it, for the commits
@@ -681,8 +681,12 @@ def is_routine_apply(run: Run, job: Job) -> bool:
     return counts_as_apply(run, job) and job.name != HELD_APPLY_JOB
 
 
-def unrecognised_release_runs(runs: list[Run], jobs: dict[int, list[Job]]) -> int:
-    """Finished release.yml delivery runs, read in full, with no apply job under the right names."""
+def recognised_release_runs(runs: list[Run], jobs: dict[int, list[Job]]) -> int:
+    """Finished release.yml delivery runs, read in full, with an apply job under the expected names.
+
+    A quiet release has no apply job that ran (its caller job is skipped), so it is not counted.
+    No figure is ever left out for its job names: this count only decides the day's note.
+    """
     return sum(
         1
         for run in runs
@@ -690,7 +694,7 @@ def unrecognised_release_runs(runs: list[Run], jobs: dict[int, list[Job]]) -> in
         and run.status == "completed"
         and is_delivery(run)
         and run.run_id in jobs
-        and not any(counts_as_apply(run, job) for job in latest_attempt(jobs[run.run_id]))
+        and any(counts_as_apply(run, job) for job in latest_attempt(jobs[run.run_id]))
     )
 
 
@@ -861,7 +865,7 @@ def collect_day(
         gate=part.gate,
         release=part.release,
         release_failed=part.release_failed,
-        release_unrecognised=unrecognised_release_runs(runs, jobs),
+        release_recognised=recognised_release_runs(runs, jobs),
         queued=round(part.queued, 4),
         worked=round(part.worked, 4),
         jobs=part.jobs,
@@ -893,8 +897,8 @@ def add_late_run(record: DayRecord, run: Run, found: list[Job]) -> DayRecord:
         gate=record.gate + part.gate,
         release=record.release + part.release,
         release_failed=record.release_failed + part.release_failed,
-        release_unrecognised=record.release_unrecognised
-        + unrecognised_release_runs([run], {run.run_id: found}),
+        release_recognised=record.release_recognised
+        + recognised_release_runs([run], {run.run_id: found}),
         queued=round(record.queued + part.queued, 4),
         worked=round(record.worked + part.worked, 4),
         jobs=record.jobs + part.jobs,
@@ -1974,6 +1978,10 @@ RELEASE_LABEL = (
     "run is created, after the merge, and stops when the apply job ends, not when a host last "
     "changed. n is routine apply jobs."
 )
+RELEASE_NO_APPLY_NOTE = (
+    "Servers were marked as released that day but no apply job was seen: either every server "
+    "was already up to date, or the job names have changed."
+)
 MERGED_HOST_LABEL = (
     "Merged to running: median minutes from a commit's merge to the moment it was on every host "
     "it reaches, for the commits whose first delivery to each host was not a held release. "
@@ -2471,14 +2479,11 @@ def measure_collected(
         # Releases by tag: the distinct commits a release tagged that day, held or not.
         tagged = len({commit for when, commit in read.tagged if when == day})
         release, failed = days[day].release, days[day].release_failed
+        # A host tag was made but no release.yml run had an apply job under the expected names:
+        # the figures stay as computed, and the note says why the apply was not seen.
         release_note: str | None = None
-        if days[day].release_unrecognised:
-            release, failed = (), ()
-            release_note = (
-                f"Delivery time not computed: {days[day].release_unrecognised} release.yml "
-                "run(s) had no apply job under the names the figures expect, so their job "
-                "names were not recognised."
-            )
+        if tagged and not days[day].release_recognised:
+            release_note = RELEASE_NO_APPLY_NOTE
         days[day] = replace(
             days[day],
             merged_minutes=routine,
