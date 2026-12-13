@@ -103,7 +103,7 @@
       "host": "db1",
       "kind": "unit",
       "name": "branchleft-nat.service",
-      "reason": "off on db1: egress_nat installs and starts branchleft-nat.service only when egress_nat_gateway_enabled is true (defaults/main.yml sets false); db1's playbook and owner file do not set it, so db1 is no gateway",
+      "reason": "off on db1: the egress_nat role starts branchleft-nat.service only on the one host that is the gateway, and db1 is not that host (its role default is off, and db1's playbook and owner file do not turn the gateway on)",
       "file": "ansible/roles/egress_nat/tasks/main.yml"
     },
     {
@@ -159,7 +159,7 @@
       "host": "ops1",
       "kind": "unit",
       "name": "branchleft-nat.service",
-      "reason": "off on ops1: egress_nat installs and starts branchleft-nat.service only when egress_nat_gateway_enabled is true (defaults/main.yml sets false); ops1's playbook and owner file do not set it, so ops1 is no gateway",
+      "reason": "off on ops1: the egress_nat role starts branchleft-nat.service only on the one host that is the gateway, and ops1 is not that host (its role default is off, and ops1's playbook and owner file do not turn the gateway on)",
       "file": "ansible/roles/egress_nat/tasks/main.yml"
     },
     {
@@ -362,7 +362,7 @@
       "host": "dbt1",
       "kind": "unit",
       "name": "branchleft-nat.service",
-      "reason": "off on dbt1: egress_nat installs and starts branchleft-nat.service only when egress_nat_gateway_enabled is true (defaults/main.yml sets false); dbt1's playbook does not set it, so dbt1 is no gateway",
+      "reason": "off on dbt1: the egress_nat role starts branchleft-nat.service only on the one host that is the gateway, and dbt1 is not that host (its role default is off, and dbt1's playbook does not turn the gateway on)",
       "file": "ansible/roles/egress_nat/tasks/main.yml"
     },
     {
@@ -397,7 +397,7 @@
       "host": "appt1",
       "kind": "unit",
       "name": "branchleft-nat.service",
-      "reason": "off on appt1: egress_nat installs and starts branchleft-nat.service only when egress_nat_gateway_enabled is true (defaults/main.yml sets false); appt1's playbook does not set it, so appt1 is no gateway",
+      "reason": "off on appt1: the egress_nat role starts branchleft-nat.service only on the one host that is the gateway, and appt1 is not that host (its role default is off, and appt1's playbook does not turn the gateway on)",
       "file": "ansible/roles/egress_nat/tasks/main.yml"
     },
     {
