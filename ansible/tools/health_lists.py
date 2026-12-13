@@ -1,9 +1,9 @@
 # ruff: noqa: TRY003, DOC501
 """Keep each host's health list in step with the roles that deliver the host's units.
 
-A list is ``ansible/health/HOST.json``, in the schema ``health_gate.py`` reads (the reader is
-imported, not copied). ``ansible/health/explained.json`` says why each delivered unit or compose
-stack is NOT in its list. This module reads the roles a host is given
+A list is ``ansible/tools/health/HOST.json``, in the schema ``health_gate.py`` reads (the reader
+is imported, not copied). ``ansible/tools/health/explained.json`` says why each delivered unit or
+compose stack is NOT in its list. This module reads the roles a host is given
 (``ansible/checks/host_roles``) and the unit and compose names those roles ship, then reports
 every disagreement.
 
@@ -28,7 +28,7 @@ ROOT: Final = Path(__file__).resolve().parents[2]
 HOSTS: Final = ("edge1", "db1", "ops1", "app1", "demo1", "edget", "dbt1", "appt1")
 HOST_ROLES_DIR: Final = Path("ansible/checks/host_roles")
 ROLES_DIR: Final = Path("ansible/roles")
-HEALTH_DIR: Final = Path("ansible/health")
+HEALTH_DIR: Final = Path("ansible/tools/health")
 EXPLAINED_NAME: Final = "explained.json"
 SCHEMA: Final = 1
 KIND_UNIT: Final = "unit"
