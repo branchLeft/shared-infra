@@ -851,6 +851,16 @@ nftables, ssh), `.path` units, because the gate's schema holds only services and
 Docker label key `com.docker.compose.service` (a label, not a unit). The stack template
 `branchleft-compose@.service` is not a delivery of any one role.
 
+### Timers whose last run is not read
+
+A timer in a host's list may carry `"last_run": "outside"` (any other value is a manifest error).
+For such a timer the gate reads its last run no further than its service being loaded. The check
+refuses the key unless this table names the timer and why. The check reads the timer names from it.
+
+| Timer                  | Why its last run is not read                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `snds-collector.timer` | Its service exits non-zero on any run where an outside SNDS feed is down, so a failed last run says nothing about the host. Its health file (`snds_collector_health.prom`) and the alerts `SNDSCollectorFailing` (last run failed for an hour) and `SNDSCollectorStale` (no success for 36 hours), in `hetzner/monitoring/stack/prometheus/alerts.yml`, report the feed. |
+
 Premises the lists rest on, read from the roles and owner inputs today:
 
 - `ops1`, `control-plane`: `portal`, `console` and `provisioning` carry `profiles: [apps]` in
@@ -858,18 +868,21 @@ Premises the lists rest on, read from the roles and owner inputs today:
   sets `COMPOSE_PROFILES`, so those three services start only where the stack's environment file
   carries it, which no role writes. Where it is absent they stay down and the gate reads them
   inactive. The list names them regardless.
-- `ops1`, `ports: [8303]`: the status page publishes `127.0.0.1:8303` (its compose file), and the gate
-  reads `ss -ltn`, which shows loopback listeners. The status page's compose project is started by its
-  role with no unit, so no list names it; the port stands in for it.
+- `ops1`, `ports: [8303]`: the status page publishes its port on the listen address its role sets
+  (`status_page_listen_address`). The gate reads `ss -ltn` and matches the port alone, whatever the
+  address. The status page's compose project is started by its role with no unit, so no list names
+  it; the port stands in for it.
 - `app1` and `appt1`, `"tenants": false`: nothing in the repository writes
   `/etc/branchleft/tenant-compose-desired.json`, and the gate reads a missing file as red. Set this to
-  `true` in the same change that makes a role write that file.
+  `true` in the same change that makes a role write that file. Until the file exists, the gate does
+  not see a stopped tenant stack on appt1.
 - `dbt1`, `exporter-account`: a long-running compose service (`restart: unless-stopped`, and its
   program ends in `sleep infinity`), so it is listed with the other two services.
 - `edge1`, `branchleft-firewall.service`: a oneshot with `RemainAfterExit=yes`, enabled by
   `edge_firewall` and wanted by `branchleft-nat.service`, which the role starts on this host.
-- `edge1`, `snds-collector.timer` and its service: explained, not listed. The service exits non-zero
-  whenever an outside SNDS feed is down, and a listed timer is read through that last run.
+- `edge1`, `snds-collector.timer`: listed with `"last_run": "outside"` and its service. The timer must
+  be loaded and active and its service loaded; that service's failed last run is not a finding,
+  because its row in the table below gives the reason.
 
 When a role gains or loses a service, change the host's list (a unit or timer, or a compose stack
 with its services) or add or remove an explained entry with its reason and file, then run the check.

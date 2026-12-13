@@ -18,20 +18,6 @@
     {
       "host": "edge1",
       "kind": "unit",
-      "name": "snds-collector.timer",
-      "reason": "the gate reads a listed timer through its service's last run, and that service is a oneshot which exits non-zero whenever an outside SNDS feed is down, so a listed timer would read red for as long as the feed is down; explained, not listed",
-      "file": "ansible/roles/exporters_and_collectors/files/snds-collector.service"
-    },
-    {
-      "host": "edge1",
-      "kind": "unit",
-      "name": "snds-collector.service",
-      "reason": "a oneshot that exits non-zero on a run where an outside SNDS feed is down; it is judged only through its timer, which is explained with it, so it is not listed",
-      "file": "ansible/roles/exporters_and_collectors/files/snds-collector.service"
-    },
-    {
-      "host": "edge1",
-      "kind": "unit",
       "name": "branchleft-docker-user-policy.service",
       "reason": "not delivered on edge1: deploy_tooling installs the policy program and its unit only for deploy_tooling_host_class app, and edge1 is class gateway (ansible/playbooks/edge1.yml)",
       "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"

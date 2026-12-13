@@ -23,12 +23,20 @@ def _listing(
     units: tuple[str, ...] = ("keep.service",),
     timers: tuple[tuple[str, str], ...] = (),
     compose: tuple[tuple[str, tuple[str, ...]], ...] = (),
+    outside: tuple[str, ...] = (),
 ) -> str:
     body = {
         "schema": 1,
         "host": HOST,
         "units": list(units),
-        "timers": [{"timer": timer, "service": service} for timer, service in timers],
+        "timers": [
+            {
+                "timer": timer,
+                "service": service,
+                **({"last_run": "outside"} if timer in outside else {}),
+            }
+            for timer, service in timers
+        ],
         "compose": [{"instance": name, "services": list(services)} for name, services in compose],
         "ports": [],
         "tenants": False,
@@ -75,6 +83,18 @@ class Fixture:
     def write_explained(self) -> None:
         body = {"schema": 1, "entries": self.explained}
         _write(self.root / "ansible/health/explained.json", json.dumps(body))
+
+    def readme(self, rows: Mapping[str, str]) -> None:
+        lines = [
+            "# Tools",
+            "",
+            "### Timers whose last run is not read",
+            "",
+            "| Timer | Why |",
+            "| --- | --- |",
+        ]
+        lines += [f"| `{name}` | {reason} |" for name, reason in rows.items()]
+        _write(self.root / "ansible/tools/README.md", "\n".join(lines) + "\n")
 
     def run(self, units_file: Path | None = None) -> list[str]:
         self.write_explained()
@@ -175,6 +195,33 @@ class HealthListsTests(unittest.TestCase):
     def test_listed_oneshot_with_remain_after_exit_passes(self) -> None:
         self.fixture.ship("job.service", "[Service]\nType=oneshot\nRemainAfterExit=yes\n")
         self.fixture.list_host(_listing(units=("keep.service", "job.service")))
+        self.assert_clean(self.fixture.run())
+
+    def test_oneshot_type_and_remain_after_exit_with_spaces_around_equals(self) -> None:
+        self.fixture.ship("job.service", "[Service]\nType = oneshot\nRemainAfterExit = yes\n")
+        self.fixture.list_host(_listing(units=("keep.service", "job.service")))
+        self.assert_clean(self.fixture.run())
+        self.fixture.ship("job.service", "[Service]\nType = oneshot\n")
+        problems = self.fixture.run()
+        self.assertTrue(any("name=job.service" in line for line in problems))
+
+    def test_last_run_timer_without_a_readme_row_is_red(self) -> None:
+        self.fixture.ship("snds.timer")
+        self.fixture.ship("snds.service")
+        self.fixture.list_host(
+            _listing(timers=(("snds.timer", "snds.service"),), outside=("snds.timer",))
+        )
+        self.fixture.readme({})
+        problems = self.fixture.run()
+        self.assertTrue(any("name=snds.timer" in line and "README" in line for line in problems))
+
+    def test_last_run_timer_with_a_readme_row_passes(self) -> None:
+        self.fixture.ship("snds.timer")
+        self.fixture.ship("snds.service")
+        self.fixture.list_host(
+            _listing(timers=(("snds.timer", "snds.service"),), outside=("snds.timer",))
+        )
+        self.fixture.readme({"snds.timer": "its result depends on an outside feed"})
         self.assert_clean(self.fixture.run())
 
     def test_off_reason_is_refused_when_a_role_starts_the_unit_unconditionally(self) -> None:

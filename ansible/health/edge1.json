@@ -15,6 +15,11 @@
     {
       "timer": "branchleft-docker-image-prune.timer",
       "service": "branchleft-docker-image-prune.service"
+    },
+    {
+      "timer": "snds-collector.timer",
+      "service": "snds-collector.service",
+      "last_run": "outside"
     }
   ],
   "compose": [

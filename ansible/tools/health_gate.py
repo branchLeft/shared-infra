@@ -29,6 +29,9 @@ from types import FrameType
 from typing import Final, Protocol
 
 SCHEMA: Final = 1
+# The one value an optional timer ``last_run`` key may carry: the timer's service is run from
+# outside the host (a feed it reads is outside), so its last run's result is not judged.
+LAST_RUN_OUTSIDE: Final = "outside"
 GATE_DEADLINE_SECONDS: Final = 300
 BACKSTOP_MARGIN_SECONDS: Final = 10
 SETTLE_SECONDS: Final = 15
@@ -140,6 +143,7 @@ class Finding:
 class TimerSpec:
     timer: str
     service: str
+    last_run: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -352,11 +356,17 @@ def parse_manifest(text: str) -> Manifest:
             raise ManifestError("schema")
         timers: list[TimerSpec] = []
         for entry in _list_of_mappings(root["timers"], "timers"):
-            body = _mapping(entry, frozenset({"timer", "service"}))
+            body = _mapping(entry, frozenset({"timer", "service"}), frozenset({"last_run"}))
+            last_run: str | None = None
+            if "last_run" in body:
+                if body["last_run"] != LAST_RUN_OUTSIDE:
+                    raise ManifestError("timer last_run is not outside")
+                last_run = LAST_RUN_OUTSIDE
             timers.append(
                 TimerSpec(
                     _one(body["timer"], TIMER_UNIT_PATTERN, "timer"),
                     _one(body["service"], SERVICE_UNIT_PATTERN, "timer service"),
+                    last_run,
                 )
             )
         compose: list[ComposeSpec] = []
@@ -1014,7 +1024,7 @@ def take_read(reader: Reader, manifest: Manifest, tenants: Sequence[str]) -> Rea
         service = reader.unit(spec.service)
         if service.load != "loaded":
             reading.add(key, "service-absent")
-        elif service.active == "failed" or service.result != "success":
+        elif spec.last_run is None and (service.active == "failed" or service.result != "success"):
             reading.add(key, f"last-run.{service.result}")
     declared: dict[str, tuple[str, tuple[str, ...] | None]] = {}
     for spec_compose in manifest.compose:

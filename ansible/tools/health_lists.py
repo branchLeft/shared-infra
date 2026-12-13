@@ -49,10 +49,13 @@ SHARED_TEMPLATES: Final = frozenset({"branchleft-compose@.service"})
 # Names that end in .service but are not units: a Docker label key a task filters containers by.
 NOT_UNITS: Final = frozenset({"com.docker.compose.service"})
 EXPLAINED_KEYS: Final = frozenset({"host", "kind", "name", "reason", "file"})
-ONESHOT_TYPE: Final = re.compile(r"^Type=oneshot\s*$", re.MULTILINE)
+ONESHOT_TYPE: Final = re.compile(r"^Type\s*=\s*oneshot\s*$", re.MULTILINE)
 REMAIN_AFTER_EXIT: Final = re.compile(
-    r"^RemainAfterExit=(?:yes|true|1)\s*$", re.MULTILINE | re.IGNORECASE
+    r"^RemainAfterExit\s*=\s*(?:yes|true|1)\s*$", re.MULTILINE | re.IGNORECASE
 )
+README_PATH: Final = Path("ansible/tools/README.md")
+LAST_RUN_HEADING: Final = "### Timers whose last run is not read"
+TABLE_HEADER_CELL: Final = "Timer"
 TASK_NAME_UNIT: Final = re.compile(
     r"""^\s*name:\s*['"]?([A-Za-z0-9_][A-Za-z0-9_.@-]*\.(?:service|timer))['"]?\s*$"""
 )
@@ -274,6 +277,32 @@ def load_explained(root: Path) -> list[Entry]:
     return entries
 
 
+def last_run_timers(root: Path) -> dict[str, str]:
+    """The timers the README's table names as read without their last run, each with its reason."""
+    try:
+        lines = (root / README_PATH).read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise CheckError(f"the README is unreadable: {error}") from None
+    if LAST_RUN_HEADING not in lines:
+        raise CheckError(f"the README has no table under {LAST_RUN_HEADING!r}")
+    named: dict[str, str] = {}
+    in_table = False
+    for line in lines[lines.index(LAST_RUN_HEADING) + 1 :]:
+        if not line.startswith("|"):
+            if in_table:
+                break
+            continue
+        in_table = True
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 2 or cells[0] == TABLE_HEADER_CELL or set(cells[0]) <= set("-: "):
+            continue
+        name = cells[0].strip("`")
+        if not name.endswith(".timer") or not cells[1]:
+            raise CheckError(f"the README row {name!r} is not a timer with a reason")
+        named[name] = cells[1]
+    return named
+
+
 def _listed_units(manifest: health_gate.Manifest) -> set[str]:
     """Units a list names: its units, and each timer with the service it starts."""
     names = set(manifest.units)
@@ -310,6 +339,20 @@ def check_host(
     for entry in mine:
         if not (root / entry.file).is_file():
             problems.append(_problem(host, "-", entry.kind, entry.name, "explained file missing"))
+    outside = sorted(spec.timer for spec in manifest.timers if spec.last_run is not None)
+    if outside:
+        named = last_run_timers(root)
+        for name in outside:
+            if name not in named:
+                problems.append(
+                    _problem(
+                        host,
+                        "-",
+                        KIND_UNIT,
+                        name,
+                        "last_run is set, but the README has no row for this timer and its reason",
+                    )
+                )
     listed = _listed_units(manifest)
     explained_units = {entry.name for entry in mine if entry.kind == KIND_UNIT}
     listed_compose = {spec.instance for spec in manifest.compose}
