@@ -4,7 +4,8 @@ name: crowdsec-hub-pin-check
 # longer upstream's newest release -- the point at which config.yaml.local's
 # `cscli.hub_branch: master` pin stops being what an unpinned agent would
 # choose, and instead starts pulling hub content built for a newer one -- and
-# then opens a pull request that moves the pin to that release.
+# then reports it in one open issue, so a person or an agent can move the pin
+# by pull request.
 #
 # Scheduled rather than a pull-request gate: the trigger is an upstream
 # release, an event no pull request against this repository can depend on,
@@ -13,11 +14,11 @@ name: crowdsec-hub-pin-check
 # remove from the container's own start path.
 #
 # What a run does, by the script's exit status:
-#   0  the pin is current: nothing happens;
-#   1  the pin is stale: a pull request with the new tag and digest is opened
-#      (once per release: a branch, or a pull request open, merged or closed,
-#      for the same release ends the run green with nothing new). The run is
-#      green, because the finding is now a pull request the owner can merge,
+#   0  the pin is current: any open issue this workflow filed is closed;
+#   1  the pin is stale: one issue, found by its label, is opened or, if one is
+#      already open, has its body rewritten to the current values. The issue
+#      names the file and line of the pin, the current tag and digest, and the
+#      new tag and digest. The run is green: the finding is an issue to act on,
 #      not a failure to read about;
 #   2  the check itself could not run (the pin or upstream's answer could not
 #      be read): the run goes red in the public Actions tab and GitHub emails
@@ -25,22 +26,12 @@ name: crowdsec-hub-pin-check
 #      edited the `cron` line).
 # It is not a required check and cannot block anything.
 #
-# The pull request is opened with a GitHub App installation token, not
-# GITHUB_TOKEN: the repository setting "Allow GitHub Actions to create and
-# approve pull requests" is off, so GITHUB_TOKEN cannot open one; and a pull
-# request opened by GITHUB_TOKEN starts no pull-request workflow, so its
-# required checks were never reported until a person closed and reopened it. One
-# opened by an App starts them. The token (`contents: write` to make the branch
-# and the commit through the API, which GitHub signs, and `pull-requests:
-# write`, for this repository only) is minted from the `release-pr`
-# environment's variable RELEASE_APP_ID and secret RELEASE_APP_PRIVATE_KEY, the
-# App standards and github-workflows already use for their release pull
-# requests. The environment is limited to `main` and has no reviewer, so a pull
-# request's code never holds the key and the run needs no approval. The owner
-# creates the environment, places the values and installs the App on this
-# repository. The workflow's own GITHUB_TOKEN only reads. Merging the pull
-# request restarts the edge container and briefly interrupts TLS for
-# branchleft.co.uk, so the merge stays the owner's decision.
+# The workflow's own GITHUB_TOKEN is the only credential. It needs `issues:
+# write` to file the report and nothing that writes to the repository's
+# contents or pull requests: a pull request that moves the pin is made by a
+# person or an agent through the ordinary route, which starts the checks on its
+# own. Merging such a pull request restarts the edge container and briefly
+# interrupts TLS for branchleft.co.uk, so the merge stays the owner's decision.
 
 on:
   schedule:
@@ -57,13 +48,12 @@ jobs:
     name: Compare the pinned crowdsec image against upstream latest
     runs-on: ubuntu-latest
     # Observed 0.07-0.12min over the last 5 successful runs (p95 0.12min) --
-    # small sample (daily schedule), but very consistent. The pull request
-    # path adds three short API calls.
+    # small sample (daily schedule), but very consistent. The issue path adds
+    # three short API calls.
     timeout-minutes: 10
-    # Nothing here writes with GITHUB_TOKEN; every write uses the App token.
     permissions:
       contents: read
-    environment: release-pr
+      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,86 +73,82 @@ jobs:
             exit "$status"
           fi
 
-      # Only a stale pin gets here. Scoped to this repository alone (no owner or
-      # repositories input), and to the two permissions the step below uses.
-      - name: Mint the App token
-        if: steps.check.outputs.status == '1'
-        id: token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-
-      # The new tag is upstream's latest release, the digest is the registry's own
-      # answer for that tag (the same index digest the current pin holds), and the
-      # commit is made through the contents API on a branch named for the release,
-      # so a second run for the same release finds it.
-      - name: Open a pull request with the new pin
+      # Only a stale pin gets here. The new tag is upstream's latest release, the
+      # digest is the registry's own answer for that tag (the same index digest
+      # the current pin holds). The pin's line and its current tag and digest are
+      # read from the file, so the issue can say exactly what to change.
+      - name: Report the stale pin in the issue
         if: steps.check.outputs.status == '1'
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          LABEL: crowdsec-pin-stale
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           compose=hetzner/edge/stack/compose.yml
+          title='CrowdSec image pin is behind upstream'
+          pattern='image: docker\.io/crowdsecurity/crowdsec:v[0-9][^@[:space:]]*@sha256:[0-9a-f]{64}'
           agent='branchleft-shared-infra-crowdsec-hub-pin-check'
+
+          if [ "$(grep -cE "$pattern" "$compose")" -ne 1 ]; then
+            echo "::error::$compose must hold exactly one crowdsec image pin; refusing to guess which to report."
+            exit 1
+          fi
+          current_line=$(grep -nE "$pattern" "$compose")
+          line_no=${current_line%%:*}
+          current=${current_line#*image: docker.io/crowdsecurity/crowdsec:}
+          current_tag=${current%%@*}
+          current_digest=${current#*@}
 
           latest=$(curl --fail --silent --show-error --max-time 20 -H "User-Agent: $agent" https://version.crowdsec.net/latest | jq -r '.name')
           if ! [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Upstream's latest release name '$latest' is not a plain vX.Y.Z tag, so no pin was proposed."
+            echo "::error::Upstream's latest release name '$latest' is not a plain vX.Y.Z tag, so no report was filed."
             exit 1
-          fi
-          branch="crowdsec-pin-$latest"
-
-          seen=$(gh pr list --repo "$REPOSITORY" --head "$branch" --state all --json number --jq '.[0].number // empty')
-          if [ -n "$seen" ]; then
-            echo "Pull request #$seen already proposes $latest (open, merged or closed), so nothing new is opened."
-            exit 0
           fi
 
           token=$(curl --fail --silent --show-error --max-time 20 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:crowdsecurity/crowdsec:pull' | jq -r '.token')
           accept='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
           digest=$(curl --fail --silent --show-error --head --max-time 20 -H "Authorization: Bearer $token" -H "Accept: $accept" "https://registry-1.docker.io/v2/crowdsecurity/crowdsec/manifests/$latest" | tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }')
           if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::The registry gave no digest for crowdsecurity/crowdsec:$latest ('$digest'), so no pin was proposed."
+            echo "::error::The registry gave no digest for crowdsecurity/crowdsec:$latest ('$digest'), so no report was filed."
             exit 1
           fi
 
-          pattern='image: docker\.io/crowdsecurity/crowdsec:v[0-9][^@[:space:]]*@sha256:[0-9a-f]{64}'
-          if [ "$(grep -cE "$pattern" "$compose")" -ne 1 ]; then
-            echo "::error::$compose must hold exactly one crowdsec image pin; refusing to guess which to move."
-            exit 1
-          fi
-          sed -E "s#(image: docker\.io/crowdsecurity/crowdsec:)v[0-9][^@[:space:]]*@sha256:[0-9a-f]{64}#\1${latest}@${digest}#" "$compose" > "$RUNNER_TEMP/compose.yml"
-          if cmp -s "$compose" "$RUNNER_TEMP/compose.yml"; then
-            echo "::error::The new pin is the same as the old one; refusing to open an empty pull request."
-            exit 1
-          fi
-
-          if ! gh api "repos/$REPOSITORY/git/ref/heads/$branch" > /dev/null 2>&1; then
-            gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/heads/$branch" -f "sha=$(git rev-parse HEAD)" > /dev/null
-          fi
-          blob=$(gh api "repos/$REPOSITORY/contents/$compose?ref=$branch" --jq '.sha')
-          gh api --method PUT "repos/$REPOSITORY/contents/$compose" \
-            -f "message=Move the CrowdSec image pin to $latest" \
-            -f "content=$(base64 --wrap=0 "$RUNNER_TEMP/compose.yml")" \
-            -f "sha=$blob" \
-            -f "branch=$branch" > /dev/null
-
+          body="$RUNNER_TEMP/pin-issue-body.md"
           {
-            echo "The pinned CrowdSec image in \`$compose\` is behind upstream's newest release, \`$latest\`."
+            echo "The pinned CrowdSec image is behind upstream's newest release."
             echo
-            echo "While it is behind, \`cscli.hub_branch: master\` in \`crowdsec/config.yaml.local\` is no longer what an unpinned agent would choose: the pinned agent pulls hub content built for a newer release. Moving the image to \`$latest\` makes that pin correct again."
+            echo "- File and line: \`$compose\`, line $line_no"
+            echo "- Current tag: \`$current_tag\`"
+            echo "- Current index digest: \`$current_digest\`"
+            echo "- New tag: \`$latest\`"
+            echo "- New index digest, from the registry: \`$digest\`"
             echo
-            echo "- tag: \`$latest\`"
-            echo "- index digest, from the registry: \`$digest\`"
+            echo "While it is behind, \`cscli.hub_branch: master\` in \`crowdsec/config.yaml.local\` is no longer what an unpinned agent would choose. Move the pin to the new tag and digest on that line by pull request. Read the release notes first: merging restarts the edge container and briefly interrupts TLS for branchleft.co.uk."
             echo
-            echo "Merging restarts the edge container and briefly interrupts TLS for branchleft.co.uk, so read the release notes first and merge deliberately."
-            echo
-            echo "Opened by the \`crowdsec-hub-pin-check\` workflow with a GitHub App token, so the pull-request checks start on their own."
-          } > "$RUNNER_TEMP/body.md"
-          gh pr create --repo "$REPOSITORY" --base main --head "$branch" \
-            --title "Move the CrowdSec image pin to $latest" \
-            --body-file "$RUNNER_TEMP/body.md"
+            echo "Reported by the \`crowdsec-hub-pin-check\` workflow: $RUN_URL"
+          } > "$body"
+
+          gh label create "$LABEL" --repo "$REPOSITORY" --force --color B60205 --description "Open while the CrowdSec image pin is behind upstream"
+          number=$(gh issue list --repo "$REPOSITORY" --state open --label "$LABEL" --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$REPOSITORY" --body-file "$body"
+          else
+            gh issue create --repo "$REPOSITORY" --title "$title" --label "$LABEL" --body-file "$body"
+          fi
+
+      # A current pin closes the issue this workflow filed, if one is open. Nothing
+      # else is written, and a run with no open issue does nothing.
+      - name: Close the pin issue once the pin is current
+        if: steps.check.outputs.status == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          LABEL: crowdsec-pin-stale
+        run: |
+          set -euo pipefail
+          number=$(gh issue list --repo "$REPOSITORY" --state open --label "$LABEL" --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue close "$number" --repo "$REPOSITORY" --comment "The CrowdSec image pin is current again."
+          fi
