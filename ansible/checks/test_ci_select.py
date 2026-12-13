@@ -192,7 +192,7 @@ class SelectionTest(unittest.TestCase):
             "ansible/playbooks/app1.yml",
             "ansible/tools/pull_bootstrap.py",
             "ansible/trust/app1.yml",
-            ".github/workflows/ansible-delivery.yml",
+            ".github/workflows/release.yml",
             "README.md",
         ):
             with self.subTest(path=path):
