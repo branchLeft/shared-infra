@@ -10,6 +10,14 @@
     fail_msg: the role wrote a health key for a host that did not ask for one
     success_msg: the installed configuration holds no health key
 
+- name: 'The report: a checkout with a gate and a list but no explained file is written down as none'
+  ansible.builtin.include_tasks: health_case.yml
+  vars:
+    case:
+      name: health-no-explained
+      commit: health_no_explained
+      line: 'health-report=none count=0 commit={{ pull_trigger_fixtures.commits.health_no_explained }} reason=no-list'
+
 - name: 'The report: a green gate is written down as green'
   ansible.builtin.include_tasks: health_case.yml
   vars:

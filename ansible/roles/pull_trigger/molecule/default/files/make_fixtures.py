@@ -77,6 +77,7 @@ def playbook(marker: str, fail: bool = False) -> str:
 
 GATE_PATH = "ansible/tools/health_gate.py"
 HEALTH_LIST_PATH = "ansible/tools/health/host.json"
+HEALTH_EXPLAINED_PATH = "ansible/tools/health/explained.json"
 # Where each stand-in gate records that it ran, and the checkout it ran from.
 GATE_MARK = "/var/tmp/ptt/health-marks.txt"  # noqa: S108 - a fixture of the test container only
 
@@ -253,22 +254,41 @@ def main(push: bool = False) -> int:
     ids["broken"] = commit(
         work, {PLAYBOOK: playbook("BROKEN", fail=True)}, ids["dir_link_outside"], "broken", a
     )
-    # The health report: three commits with a stand-in gate and a list for the host, a green, a red
-    # and a gate that hangs. They sit below the tip, so main still holds every earlier commit.
+    # The health report: a stand-in gate and a list for the host, then a commit with the list but no
+    # explained file, then a green, a red and a gate that hangs, each with the explained file. The
+    # commit with no explained file sits first, so the three that follow carry the file explicitly.
+    # They sit below the tip, so main still holds every earlier commit.
+    ids["health_no_explained"] = commit(
+        work,
+        {
+            PLAYBOOK: playbook("HEALTH_NO_EXPLAINED"),
+            GATE_PATH: gate("green", 0, 0),
+            HEALTH_LIST_PATH: "{}\n",
+        },
+        ids["broken"],
+        "health without explained",
+        a,
+    )
     ids["health_green"] = commit(
         work,
         {
             PLAYBOOK: playbook("HEALTH_GREEN"),
             GATE_PATH: gate("green", 0, 0),
             HEALTH_LIST_PATH: "{}\n",
+            HEALTH_EXPLAINED_PATH: "{}\n",
         },
-        ids["broken"],
+        ids["health_no_explained"],
         "health green",
         a,
     )
     ids["health_red"] = commit(
         work,
-        {PLAYBOOK: playbook("HEALTH_RED"), GATE_PATH: gate("red", 2, 30), HEALTH_LIST_PATH: "{}\n"},
+        {
+            PLAYBOOK: playbook("HEALTH_RED"),
+            GATE_PATH: gate("red", 2, 30),
+            HEALTH_LIST_PATH: "{}\n",
+            HEALTH_EXPLAINED_PATH: "{}\n",
+        },
         ids["health_green"],
         "health red",
         a,
@@ -279,6 +299,7 @@ def main(push: bool = False) -> int:
             PLAYBOOK: playbook("HEALTH_HANG"),
             GATE_PATH: gate("green", 0, 0, hang=True),
             HEALTH_LIST_PATH: "{}\n",
+            HEALTH_EXPLAINED_PATH: "{}\n",
         },
         ids["health_red"],
         "health hang",
