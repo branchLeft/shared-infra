@@ -95,6 +95,8 @@ JOB_KEYS = frozenset({"uses", "with", "secrets"})
 PLAN_ENVIRONMENT_INPUT = "plan-environment"
 SKIP_INPUT = "skip-rerun-after-merge-group"
 PREPARE_INPUT = "prepare-command"
+# Only the boolean false: a delivery runs no Molecule shard, and lint always runs on it.
+RUN_SHARDS_INPUT = "run-shards-on-delivery"
 CHECK_NAME_INPUT = "merge-group-check-name"
 PUSH_PLAYBOOK_INPUT = "push-playbook"
 # The one value this input may carry is the boolean true (owner's per-host apply, Desk answer
@@ -113,6 +115,7 @@ INPUT_KEYS = frozenset(
         "role-test-command",
         SKIP_INPUT,
         PREPARE_INPUT,
+        RUN_SHARDS_INPUT,
         CHECK_NAME_INPUT,
         "shard-timeout-minutes",
         PUSH_PLAYBOOK_INPUT,
@@ -243,6 +246,13 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
             f"with.{SKIP_INPUT} must be the boolean true, so the re-test is skipped only when "
             f"the preparation said no shard is called for and the merge queue passed this commit, "
             f"got {given.get(SKIP_INPUT)!r}"
+        )
+    # `is not False` also refuses 0 and "false", and an absent input: its default is true.
+    if given.get(RUN_SHARDS_INPUT) is not False:
+        findings.append(
+            f"with.{RUN_SHARDS_INPUT} must be the boolean false, so a delivery runs no Molecule "
+            f"shard (the container tests stay in the nightly sweep and the pull request), got "
+            f"{given.get(RUN_SHARDS_INPUT)!r}"
         )
     if given.get(CHECK_NAME_INPUT) != GATE_CHECK_NAME:
         findings.append(

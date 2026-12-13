@@ -3,12 +3,10 @@ name: Ansible delivery
 # Delivers the Ansible roles to the hosts by the gated pull (ANS-17). It calls the
 # reusable workflow of branchLeft/github-workflows, which lints, runs Molecule over
 # every role and pattern, asks each host in check mode what this commit would change,
-# and then waits on the deployment environment below before the apply. The merge queue runs
-# the lint and the unit tests only, and the container shards ran on the pull request, so this
-# is the run that tests the merged tree in containers before any host is asked. It tests the
-# roles and patterns the changes since the last tested delivery call for (the preparation,
-# ansible/checks/delivery_prepare.py, which uses delivery_select.py, with the rules of the pull request gate), and every role and
-# pattern whenever it cannot say which: a failed selection never runs fewer.
+# and then waits on the deployment environment below before the apply. A delivery runs lint
+# on every push, and no Molecule shard (run-shards-on-delivery: false): the owner accepted that a
+# container test which would fail only on the merged tree is found by the nightly sweep, not before
+# that delivery. The pull request and the nightly sweep still run every container test.
 #
 # It runs on a push to main and on nothing else. A pull request is gated by
 # ansible.yml, whose required check keeps its name. No pull request, schedule or
@@ -64,18 +62,11 @@ permissions:
 
 jobs:
   # One job, one call. The reusable workflow's first job (discover) runs delivery_prepare.py
-  # (prepare-command) before it lists the shards, so what the delivery used to find out in two
-  # jobs of its own, one runner wait each, is found out there:
-  #   - whether the merge queue ran the Ansible workflow, to a green result, on exactly this
-  #     commit (ansible/checks/merge_group_proof.py holds the rule); a queue run passes on the lint
-  #     alone, so it proves nothing about the containers;
-  #   - which Molecule shards this push calls for: the base of the diff is the nearest commit whose
-  #     delivery finished its lint and shards green, not the commit before the push, because the
-  #     next push cancels a delivery that has not reached a host (ansible/checks/delivery_select.py).
-  # The lint and the shards are skipped only when the queue proof is true and no shard is called
-  # for. Whatever fails there, the answer is every role and pattern and no proof, so a failure runs
-  # more and never less. The plan starts beside the lint and the shards, and the apply waits for
-  # all three.
+  # (prepare-command) before the gate decides what runs. With run-shards-on-delivery false the
+  # shard answer it prints is not used on a delivery, and the lint always runs. Its other
+  # answer, whether the merge queue ran the Ansible workflow to a green result on this commit
+  # (ansible/checks/merge_group_proof.py), still feeds the confirm step. The plan starts beside
+  # the lint, and the apply waits for both.
   delivery:
     uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.7.0
     with:
@@ -88,6 +79,7 @@ jobs:
       python-paths: harness checks
       role-test-command: harness/run_harness.py
       prepare-command: ansible/checks/delivery_prepare.py
+      run-shards-on-delivery: false
       skip-rerun-after-merge-group: true
       merge-group-check-name: Lint and test the Ansible roles
       shard-timeout-minutes: 45 # the edge_stack Molecule shard takes up to 39 minutes
