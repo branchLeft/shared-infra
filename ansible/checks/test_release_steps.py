@@ -8,6 +8,7 @@ refuse; then the unbroken code to pass: red, then green.
 
 from __future__ import annotations
 
+import copy
 import datetime
 import io
 import json
@@ -15,7 +16,7 @@ import os
 import subprocess
 import tempfile
 import unittest
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -222,10 +223,30 @@ class FakeRunner:
         return [c for c, _ in self.calls if len(c) > 1 and Path(c[1]).name == "release_gate.py"]
 
 
-def schedule_env(**overrides: str) -> dict[str, str]:
+class FakeClock:
+    """A pause that moves a fake clock forward instead of sleeping; ``on_sleep`` runs each time."""
+
+    def __init__(self, on_sleep: Callable[[], None] | None = None) -> None:
+        self.now = 0.0
+        self.sleeps = 0
+        self.on_sleep = on_sleep
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.sleeps += 1
+        if self.on_sleep is not None:
+            self.on_sleep()
+
+    def elapsed(self) -> float:
+        return self.now
+
+    def pause(self) -> release_steps.Pause:
+        return release_steps.Pause(sleep=self.sleep, elapsed=self.elapsed)
+
+
+def release_env(**overrides: str) -> dict[str, str]:
     env = {
-        "EVENT_NAME": "schedule",
-        "EVENT_SCHEDULE": release_steps.DAY_CRONS[0],
+        "EVENT_NAME": "push",
         "REF": release_steps.MAIN_REF,
         "TARGET": SHA,
         "REPOSITORY": REPOSITORY,
@@ -247,6 +268,7 @@ class DecideTests(Quiet):
         self.addCleanup(self.directory.cleanup)
         self.outputs = Path(self.directory.name) / "output"
         self.summary = Path(self.directory.name) / "summary"
+        self.clock = FakeClock()
 
     def decide(
         self,
@@ -255,16 +277,16 @@ class DecideTests(Quiet):
         **overrides: str,
     ) -> tuple[FakeRunner, dict[str, str]]:
         fake = runner or FakeRunner()
-        env = schedule_env(GITHUB_OUTPUT=str(self.outputs), GITHUB_STEP_SUMMARY=str(self.summary))
+        env = release_env(GITHUB_OUTPUT=str(self.outputs), GITHUB_STEP_SUMMARY=str(self.summary))
         env.update(overrides)
-        self.assertEqual(0, release_steps.decide(env, fake, now))
+        self.assertEqual(0, release_steps.decide(env, fake, now, pause=self.clock.pause()))
         return fake, read_outputs(self.outputs)
 
     def refused(self, runner: FakeRunner | None = None, **overrides: str) -> str:
-        env = schedule_env(GITHUB_OUTPUT=str(self.outputs), GITHUB_STEP_SUMMARY=str(self.summary))
+        env = release_env(GITHUB_OUTPUT=str(self.outputs), GITHUB_STEP_SUMMARY=str(self.summary))
         env.update(overrides)
         with self.assertRaises(release_steps.StepRefused) as caught:
-            release_steps.decide(env, runner or FakeRunner(), DAY)
+            release_steps.decide(env, runner or FakeRunner(), DAY, pause=self.clock.pause())
         self.assertFalse(self.outputs.exists(), "a refusal hands nothing on")
         return str(caught.exception)
 
@@ -283,7 +305,7 @@ class DecideTests(Quiet):
             self.assertEqual("off", outputs["switch"])
         self.assertEqual([], switch_pin_findings(release_steps.DELIVERY_ENABLED))
 
-    def test_a_scheduled_run_with_the_switch_off_only_prints_what_it_would_do(self) -> None:
+    def test_a_push_with_the_switch_off_only_prints_what_it_would_do(self) -> None:
         with mock.patch.object(release_steps, "DELIVERY_ENABLED", False):
             fake, outputs = self.decide()
         self.assertEqual("off", outputs["switch"])
@@ -352,7 +374,7 @@ class DecideTests(Quiet):
             {"REF": "refs/heads/feature"},
             {"REF": "refs/tags/v1"},
             {"REF": ""},
-            {"EVENT_NAME": "push"},
+            {"EVENT_NAME": "schedule"},
             {"EVENT_NAME": "pull_request"},
         ):
             fake = FakeRunner()
@@ -362,22 +384,18 @@ class DecideTests(Quiet):
 
     # ---- the window and the justification -------------------------------------------------
 
-    def test_a_schedule_takes_the_window_of_the_clock_when_it_starts(self) -> None:
-        # A start can arrive hours after its cron: the hour it starts judges what it may carry.
-        for cron in release_steps.DAY_CRONS:
-            for hour, window in ((8, "day"), (14, "day"), (19, "day"), (20, "night"), (3, "night")):
-                now = datetime.datetime(2026, 12, 12, hour, 40, tzinfo=datetime.UTC)
-                fake, outputs = self.decide(now=now, EVENT_SCHEDULE=cron)
-                self.assertEqual(window, outputs["window"], (cron, hour))
-                (call,) = fake.gate_calls()
-                self.assertEqual(window, call[call.index("--window") + 1])
-                self.outputs.unlink()
+    def test_a_push_takes_the_window_of_the_clock_when_it_starts(self) -> None:
+        for hour, window in ((8, "day"), (14, "day"), (19, "day"), (20, "night"), (3, "night")):
+            now = datetime.datetime(2026, 12, 12, hour, 40, tzinfo=datetime.UTC)
+            fake, outputs = self.decide(now=now)
+            self.assertEqual(window, outputs["window"], hour)
+            (call,) = fake.gate_calls()
+            self.assertEqual(window, call[call.index("--window") + 1])
+            self.outputs.unlink()
 
-    def test_a_schedule_that_is_not_one_of_the_two_day_crons_is_refused(self) -> None:
-        # The old ten o'clock and the old night start are among them: there is no night schedule.
-        for cron in ("", "5 5 * * *", "0 10 * * *", "30 5 * * *", release_steps.DAY_CRONS[0] + " "):
-            self.refused(EVENT_SCHEDULE=cron)
-        self.assertEqual(("30 8 * * *", "30 13 * * *"), release_steps.DAY_CRONS)
+    def test_a_schedule_is_refused_because_the_release_has_no_schedule(self) -> None:
+        # The release workflow starts on a push to main and by hand; a schedule may not start it.
+        self.refused(EVENT_NAME="schedule")
 
     def test_a_manual_run_takes_the_window_of_the_clock(self) -> None:
         for hour, window in ((3, "night"), (7, "night"), (8, "day"), (19, "day"), (20, "night")):
@@ -576,34 +594,78 @@ class DecideTests(Quiet):
 
     # ---- a start that arrives outside the day window ---------------------------------------
 
-    def test_sabotage_a_scheduled_start_outside_the_day_window_delivers_nothing(self) -> None:
-        # GitHub starts scheduled runs hours late. Until the hosts return by themselves a night
-        # release would page the owner at night, so a late start is read, printed and green: every
-        # job after decide is off, the sweep is not asked, and the summary says why.
-        for cron in release_steps.DAY_CRONS:
-            for hour, minute in ((20, 0), (21, 15), (23, 59), (0, 5), (4, 30), (7, 59)):
-                now = datetime.datetime(2026, 12, 12, hour, minute, tzinfo=datetime.UTC)
-                fake = green_sweep_runner()
-                with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
-                    _, outputs = self.decide(fake, now=now, EVENT_SCHEDULE=cron)
-                self.assertEqual("off", outputs["switch"], (cron, hour, minute))
-                self.assertEqual("night", outputs["window"])
-                text = self.summary.read_text(encoding="utf-8")
-                self.assertIn("outside the day window", text)
-                self.assertIn("08:00 to 20:00 UTC", text)
-                self.assertEqual(
-                    [], [c for c, _ in fake.calls if "/workflows/ansible.yml/" in c[-1]], "no sweep"
-                )
-                self.outputs.unlink()
-                self.summary.unlink()
+    def test_sabotage_a_push_outside_the_day_window_delivers_nothing(self) -> None:
+        # Until the hosts return by themselves a night release would page the owner at night, so a
+        # push at night is read, printed and green: every job after decide is off, the sweep is not
+        # asked, and the summary says why.
+        for hour, minute in ((20, 0), (21, 15), (23, 59), (0, 5), (4, 30), (7, 59)):
+            now = datetime.datetime(2026, 12, 12, hour, minute, tzinfo=datetime.UTC)
+            fake = green_sweep_runner()
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                _, outputs = self.decide(fake, now=now)
+            self.assertEqual("off", outputs["switch"], (hour, minute))
+            self.assertEqual("night", outputs["window"])
+            text = self.summary.read_text(encoding="utf-8")
+            self.assertIn("outside the day window", text)
+            self.assertIn("08:00 to 20:00 UTC", text)
+            self.assertEqual(
+                [], [c for c, _ in fake.calls if "/workflows/ansible.yml/" in c[-1]], "no sweep"
+            )
+            self.outputs.unlink()
+            self.summary.unlink()
 
-    def test_a_late_start_that_is_still_in_the_day_window_goes_ahead(self) -> None:
+    def test_a_push_inside_the_day_window_goes_ahead(self) -> None:
         for hour, minute in ((8, 0), (9, 50), (14, 10), (19, 59)):
             now = datetime.datetime(2026, 12, 12, hour, minute, tzinfo=datetime.UTC)
             with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
-                _, outputs = self.decide(now=now, EVENT_SCHEDULE=release_steps.DAY_CRONS[1])
+                _, outputs = self.decide(now=now)
             self.assertEqual("on", outputs["switch"], (hour, minute))
             self.outputs.unlink()
+
+    def test_a_follow_on_started_by_the_bot_never_takes_the_night_path(self) -> None:
+        # The bot's start is a follow-on: at night it delivers nothing, even with a green sweep and
+        # even when started by hand would have gone ahead.
+        for event, reason in (
+            ("workflow_dispatch", "follow-on delivers by day only"),
+            ("push", "outside the day window"),
+        ):
+            fake = green_sweep_runner()
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                _, outputs = self.decide(
+                    fake,
+                    now=NIGHT,
+                    EVENT_NAME=event,
+                    TRIGGERING_ACTOR="github-actions[bot]",
+                    EXPEDITE="follow-on of run 1000",
+                )
+            self.assertEqual("off", outputs["switch"], event)
+            text = self.summary.read_text(encoding="utf-8")
+            self.assertIn(reason, text, event)
+            self.assertEqual([], [c for c, _ in fake.calls if "/workflows/ansible.yml/" in c[-1]])
+            self.outputs.unlink()
+            self.summary.unlink()
+
+    def test_the_bot_by_day_goes_ahead_and_a_person_at_night_still_needs_the_sweep(
+        self,
+    ) -> None:
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            _, by_day = self.decide(
+                now=DAY,
+                EVENT_NAME="workflow_dispatch",
+                TRIGGERING_ACTOR="github-actions[bot]",
+                EXPEDITE="follow-on of run 1000",
+            )
+            self.outputs.unlink()
+            _, by_hand = self.decide(
+                green_sweep_runner(),
+                now=NIGHT,
+                EVENT_NAME="workflow_dispatch",
+                TRIGGERING_ACTOR="robert",
+                EXPEDITE="the fix must go out",
+            )
+        self.assertEqual("on", by_day["switch"])
+        self.assertEqual("on", by_hand["switch"])
+        self.assertEqual("night", by_hand["window"])
 
     # ---- the removed push workflow's unfinished runs --------------------------------------------
 
@@ -1485,7 +1547,7 @@ class SecondRunOfADayTests(Quiet):
             fake.split = GOOD_SPLIT.replace("later_hosts=db1", "later_hosts=none").replace(
                 "reason_db1=later: not returnable at night\n", ""
             )
-            base = schedule_env(GITHUB_OUTPUT=str(outputs), GITHUB_STEP_SUMMARY=str(summary))
+            base = release_env(GITHUB_OUTPUT=str(outputs), GITHUB_STEP_SUMMARY=str(summary))
             run_env = {
                 "TARGET": SHA,
                 "REPOSITORY": REPOSITORY,
@@ -1595,6 +1657,423 @@ class MainTests(unittest.TestCase):
             self.assertEqual(1, release_steps.main(["decide"]))
         self.assertEqual("", out.getvalue())
         self.assertIn("refused", err.getvalue())
+
+
+# ---- a fake GitHub for the runs of the release workflow ----------------------------------------
+# The steps' own functions run against this world: its runs, their jobs and main's tip are read and
+# written through the same ``gh`` commands the steps use. Each job is a state, so a run can be
+# caught between two jobs, half through a delivery, or waiting for the owner, and the scenarios
+# below stop it at exactly that point.
+
+STATE_ROWS: dict[str, dict[str, str]] = {
+    "queued": {"status": "queued"},
+    "running": {"status": "in_progress"},
+    "waiting": {"status": "waiting"},
+    "success": {"status": "completed", "conclusion": "success"},
+    "refused": {"status": "completed", "conclusion": "success"},
+    "skipped": {"status": "completed", "conclusion": "skipped"},
+    "cancelled": {"status": "completed", "conclusion": "cancelled"},
+}
+DONE = ("success", "skipped", "cancelled")
+
+
+class Release:
+    """One run of the release workflow. ``none`` is a job GitHub has not made a row for yet."""
+
+    def __init__(self, number: int, target: str, hold: bool) -> None:
+        self.number = number
+        self.target = target
+        self.hold = hold
+        self.decide = "queued"
+        self.deliver = "none"
+        self.cut = "none"
+        self.approve = "none"
+        self.follow = "none"
+        self.follow_held = "none"
+
+    def rows(self) -> list[dict[str, object]]:
+        named = (
+            ("decide", self.decide),
+            ("deliver", self.deliver),
+            ("approve", self.approve),
+            ("cut", self.cut),
+            ("follow-on", self.follow),
+            ("follow-on-held", self.follow_held),
+        )
+        return [
+            {"name": release_steps.JOB_NAMES[family], **STATE_ROWS[state]}
+            for family, state in named
+            if state != "none"
+        ]
+
+    def finished(self) -> bool:
+        if self.decide in ("refused", "cancelled"):
+            return True
+        if self.decide != "success":
+            return False
+        return all(
+            state in DONE
+            for state in (self.deliver, self.cut, self.approve, self.follow, self.follow_held)
+        )
+
+    def skip_rest(self) -> None:
+        for field in ("deliver", "cut", "approve", "follow", "follow_held"):
+            if getattr(self, field) == "none":
+                setattr(self, field, "skipped")
+
+
+class World:
+    """Main's tip, the runs, and each release step, each step a method the burst can order."""
+
+    def __init__(self) -> None:
+        self.tip = format(0, "040x")
+        self.merges = 0
+        self.runs: list[Release] = []
+        self.next_number = 1000
+        self.clock = FakeClock()
+        self.dispatched: list[dict[str, object]] = []
+        self.refuse_dispatch = False
+
+    def __call__(
+        self, argv: Sequence[str], env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        command = list(argv)
+        if command[0] != "gh":
+            return done("", 1, "the world answers only gh")
+        path = next(item for item in command if item.startswith("repos/"))
+        if "POST" in command:
+            body = json.loads(Path(command[command.index("--input") + 1]).read_text("utf-8"))
+            if not path.endswith("/dispatches") or self.refuse_dispatch:
+                return done("", 1, "HTTP 422")
+            self.dispatched.append(body)
+            self.start(self.tip, hold=False)
+            return done("{}")
+        if path == f"repos/{REPOSITORY}/branches/main":
+            return done(json.dumps({"commit": {"sha": self.tip}}))
+        if "/actions/workflows/release.yml/runs" in path:
+            return done(json.dumps(self.run_page(path)))
+        if "/actions/runs/" in path and "/jobs" in path:
+            number = int(path.split("/actions/runs/")[1].split("/")[0])
+            rows = self.run(number).rows()
+            return done(json.dumps({"total_count": len(rows), "jobs": rows}))
+        return done("", 1, "not answered by the world")
+
+    def run_page(self, path: str) -> dict[str, object]:
+        query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&"))
+        listed = [run for run in reversed(self.runs) if query.get("head_sha") in (None, run.target)]
+        per_page = int(query.get("per_page", "30"))
+        page = int(query.get("page", "1"))
+        shown = listed[(page - 1) * per_page : page * per_page]
+        return {
+            "total_count": len(listed),
+            "workflow_runs": [
+                {
+                    "id": run.number,
+                    "status": "completed" if run.finished() else "in_progress",
+                    "head_sha": run.target,
+                }
+                for run in shown
+            ],
+        }
+
+    def run(self, number: int) -> Release:
+        return next(run for run in self.runs if run.number == number)
+
+    def env(self, run: Release) -> dict[str, str]:
+        return {"REPOSITORY": REPOSITORY, "TARGET": run.target, "GITHUB_RUN_ID": str(run.number)}
+
+    def start(self, target: str, hold: bool) -> Release:
+        # GitHub drops the older waiting decide when a newer one queues: that run is cancelled.
+        for run in self.runs:
+            if run.decide == "queued":
+                run.decide = "cancelled"
+                run.skip_rest()
+        run = Release(self.next_number, target, hold)
+        self.next_number += 1
+        self.runs.append(run)
+        return run
+
+    def merge(self, hold: bool = False) -> Release:
+        self.merges += 1
+        self.tip = format(self.merges, "040x")
+        return self.start(self.tip, hold)
+
+    def decide(self, run: Release) -> None:
+        problem = release_steps.overlap_problem(
+            self, self.env(run), REPOSITORY, DAY, self.clock.pause()
+        )
+        if problem is None:
+            run.decide = "success"
+            run.deliver = "running"
+            run.approve = "waiting" if run.hold else "skipped"
+            run.follow_held = "none" if run.hold else "skipped"
+        else:
+            run.decide = "refused"
+            run.skip_rest()
+
+    def deliver_done(self, run: Release) -> None:
+        run.deliver = "success"
+
+    def cut(self, run: Release) -> None:
+        run.cut = "success"
+
+    def approve_owner(self, run: Release) -> None:
+        run.approve = "success"
+
+    def follow_begin(self, run: Release) -> None:
+        run.follow = "running"
+
+    def follow_end(self, run: Release) -> None:
+        release_steps.follow_on(self.env(run), self, DAY)
+        run.follow = "success"
+
+    def held_begin(self, run: Release) -> None:
+        run.follow_held = "running"
+
+    def held_end(self, run: Release) -> None:
+        release_steps.follow_on(self.env(run), self, DAY)
+        run.follow_held = "success"
+
+    def enabled(self) -> list[tuple[str, str, int]]:
+        """Each step that may happen now, as (label, method, run number); the merge is run 0."""
+        steps: list[tuple[str, str, int]] = []
+        if self.merges < BURST_MERGES:
+            steps.append((f"merge {self.merges + 1}", "merge", 0))
+        for run in self.runs:
+            number = run.number
+            if run.decide == "queued":
+                steps.append((f"decide {number}", "decide", number))
+            if run.deliver == "running":
+                steps.append((f"deliver {number} ends", "deliver_done", number))
+            if run.deliver == "success" and run.cut == "none":
+                steps.append((f"cut {number}", "cut", number))
+            if run.approve == "waiting" and run.deliver == "success":
+                steps.append((f"owner approves {number}", "approve_owner", number))
+            if run.decide == "success" and run.cut == "success" and run.follow == "none":
+                steps.append((f"follow-on {number} begins", "follow_begin", number))
+            if run.follow == "running":
+                steps.append((f"follow-on {number} reads main", "follow_end", number))
+            if run.approve == "success" and run.follow_held == "none":
+                steps.append((f"held follow-on {number} begins", "held_begin", number))
+            if run.follow_held == "running":
+                steps.append((f"held follow-on {number} reads main", "held_end", number))
+        return steps
+
+    def key(self) -> tuple[object, ...]:
+        """What the world is, for the walk: main's tip, and each run's target and job states."""
+        runs = tuple(
+            (run.number, run.target, run.hold, run.decide, run.deliver, run.cut, run.approve)
+            + (run.follow, run.follow_held)
+            for run in self.runs
+        )
+        return (self.tip, self.merges, runs)
+
+    def step(self, verb: str, number: int) -> None:
+        if verb == "merge":
+            self.merge()
+        else:
+            getattr(self, verb)(self.run(number))
+
+
+BURST_MERGES = 10
+
+
+def every_order(world: World) -> tuple[list[tuple[tuple[str, ...], World]], list[tuple[str, ...]]]:
+    """Walk every order the steps that remain may take, once per distinct world they reach.
+
+    Returns the orders that end, each with the world it ends in, and the orders that reached a world
+    with two deliveries running at once. Two orders that reach the same world are walked once: what
+    is checked is a property of each world, so the walk loses nothing that a check could see.
+    """
+    seen: set[tuple[object, ...]] = set()
+    ended: list[tuple[tuple[str, ...], World]] = []
+    broken: list[tuple[str, ...]] = []
+
+    def walk(state: World, order: tuple[str, ...]) -> None:
+        key = state.key()
+        if key in seen:
+            return
+        seen.add(key)
+        if sum(run.deliver == "running" for run in state.runs) > 1:
+            broken.append(order)
+        steps = state.enabled()
+        if not steps:
+            ended.append((order, state))
+            return
+        for label, verb, number in steps:
+            child = copy.deepcopy(state)
+            child.step(verb, number)
+            walk(child, (*order, label))
+
+    walk(world, ())
+    return ended, broken
+
+
+class FollowOnTests(Quiet):
+    """The follow-on: it starts the next release only when main moved on, by day, and only once."""
+
+    def start_world(self) -> tuple[World, Release]:
+        world = World()
+        first = world.merge()
+        world.decide(first)
+        world.deliver_done(first)
+        world.cut(first)
+        return world, first
+
+    def follow(self, world: World, first: Release, now: datetime.datetime = DAY) -> str:
+        summary = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary"
+            env = world.env(first) | {"GITHUB_STEP_SUMMARY": str(path)}
+            self.assertEqual(0, release_steps.follow_on(env, world, now))
+            summary.write(path.read_text(encoding="utf-8"))
+        return summary.getvalue()
+
+    def test_nothing_merged_since_the_run_read_main_starts_nothing(self) -> None:
+        world, first = self.start_world()
+        text = self.follow(world, first)
+        self.assertIn("Nothing has merged since this release began.", text)
+        self.assertEqual([], world.dispatched)
+
+    def test_main_moved_on_in_the_day_starts_the_next_release_once(self) -> None:
+        world, first = self.start_world()
+        world.merge()
+        text = self.follow(world, first)
+        # merge() queued a run for the new tip, which carries it: nothing else is started.
+        self.assertEqual([], world.dispatched)
+        self.assertIn("already carrying", text)
+
+    def test_a_refused_run_at_the_new_tip_is_carried_by_the_follow_on(self) -> None:
+        world, first = self.start_world()
+        refused = world.merge()
+        world.runs[-1].decide = "refused"
+        world.runs[-1].skip_rest()
+        self.assertEqual("refused", refused.decide)
+        text = self.follow(world, first)
+        self.assertEqual(1, len(world.dispatched), text)
+        body = world.dispatched[0]
+        self.assertEqual("main", body["ref"])
+        expedite = body["inputs"]["expedite"]  # type: ignore[index]
+        self.assertNotIn("\n", expedite)
+        self.assertIn(str(first.number), expedite)
+        self.assertIn(world.tip[:12], expedite)
+        self.assertIn("Started a release", text)
+
+    def test_outside_the_day_window_main_moving_on_starts_nothing(self) -> None:
+        world, first = self.start_world()
+        world.merge()
+        world.runs[-1].decide = "refused"
+        world.runs[-1].skip_rest()
+        night = datetime.datetime(2026, 12, 12, 3, 0, tzinfo=datetime.UTC)
+        text = self.follow(world, first, now=night)
+        self.assertEqual([], world.dispatched)
+        self.assertIn("outside the day window", text)
+
+    def test_a_refused_start_is_red(self) -> None:
+        world, first = self.start_world()
+        world.merge()
+        world.runs[-1].decide = "refused"
+        world.runs[-1].skip_rest()
+        world.refuse_dispatch = True
+        with tempfile.TemporaryDirectory() as directory:
+            env = world.env(first) | {"GITHUB_STEP_SUMMARY": str(Path(directory) / "s")}
+            with self.assertRaises(release_steps.StepRefused):
+                release_steps.follow_on(env, world, DAY)
+
+
+class BetweenJobsRetryTests(Quiet):
+    """An older run between jobs is read again for two minutes, and only then refuses."""
+
+    def test_a_between_jobs_older_run_is_read_again_before_refusing(self) -> None:
+        world = World()
+        older = world.merge()
+        world.decide(older)
+        older.deliver = "none"
+        older.cut = "none"
+        older.approve = "skipped"
+        newer = world.merge()
+        world.decide(newer)
+        self.assertEqual("refused", newer.decide)
+        self.assertGreaterEqual(world.clock.now, release_steps.BETWEEN_JOBS_SECONDS)
+        self.assertGreaterEqual(world.clock.sleeps, 12)
+
+    def test_an_older_run_that_finishes_during_the_wait_lets_the_later_run_deliver(self) -> None:
+        world = World()
+        older = world.merge()
+        world.decide(older)
+        older.deliver = "none"
+        older.cut = "none"
+        older.approve = "skipped"
+
+        def finish_older() -> None:
+            # The delivery and the cut have ended; the follow-on has its row, queued, and changes
+            # no host, so it never stops the newer run.
+            older.deliver = "success"
+            older.cut = "success"
+            older.follow = "queued"
+
+        world.clock.on_sleep = finish_older
+        newer = world.merge()
+        world.decide(newer)
+        self.assertEqual("success", newer.decide)
+        self.assertEqual("running", newer.deliver)
+        self.assertGreaterEqual(world.clock.sleeps, 1)
+
+    def test_an_older_run_with_only_a_follow_on_running_does_not_block(self) -> None:
+        # Rule 4: a follow-on that is queued or running changes no host, so it never stops a run.
+        world = World()
+        older = world.merge()
+        world.decide(older)
+        world.deliver_done(older)
+        world.cut(older)
+        world.follow_begin(older)
+        newer = world.merge()
+        world.decide(newer)
+        self.assertEqual("success", newer.decide)
+        self.assertEqual(0, world.clock.sleeps)
+
+    def test_an_older_run_blocked_while_its_cut_is_running_still_refuses(self) -> None:
+        world = World()
+        older = world.merge()
+        world.decide(older)
+        world.deliver_done(older)
+        older.cut = "running"
+        newer = world.merge()
+        world.decide(newer)
+        self.assertEqual("refused", newer.decide)
+
+
+class BurstTests(Quiet):
+    """A burst of ten merges during one delivery, in every order the remaining steps can take."""
+
+    def burst(self) -> World:
+        world = World()
+        held = world.merge(hold=True)
+        world.decide(held)
+        for _ in range(BURST_MERGES - 2):
+            world.merge()
+        return world
+
+    def test_every_interleaving_of_the_last_merge_with_the_decide_cut_follow_on_and_approve(
+        self,
+    ) -> None:
+        ended, broken = every_order(self.burst())
+        self.assertGreater(len(ended), 4, "the interleavings were not enumerated")
+        # The walk must reach the cases that matter: a merge refused for a busy older run, and a
+        # follow-on that starts the release that carries it.
+        self.assertTrue(any(run.decide == "refused" for _, end in ended for run in end.runs))
+        self.assertTrue(any(end.dispatched for _, end in ended))
+        # Never two deliveries running at once, in any world any order reaches.
+        self.assertEqual([], broken)
+        for order, end in ended:
+            with self.subTest(order=order):
+                # Main's final tip is carried by exactly one live release: one that delivered, or
+                # is still to decide, and none is left half-way.
+                carriers = [
+                    run for run in end.runs if run.target == end.tip and run.decide == "success"
+                ]
+                self.assertEqual(1, len(carriers), [(run.number, run.decide) for run in end.runs])
+                self.assertTrue(all(run.finished() for run in end.runs))
 
 
 if __name__ == "__main__":

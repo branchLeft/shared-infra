@@ -26,9 +26,11 @@ after the expression.
 ## The release workflow
 
 `check_delivery.py release` (also run by `caller`) holds `.github/workflows/release.yml` to its
-design. It starts on the two schedules of `release_steps.py` and a dispatch with a required
-`expedite` input, and on nothing else. It has the six jobs `decide`, `deliver`, `approve`,
-`deliver-held`, `cut` and `cut-held`, each with the `needs` and the condition the design gives it:
+design. It starts on a push to `main` alone (no path filter) and a dispatch with a required
+`expedite` input, and on nothing else. It has the eight jobs `decide`, `deliver`, `approve`,
+`deliver-held`, `cut`, `cut-held`, `follow-on` and `follow-on-held`, each with the `needs` and the
+condition the design gives it. Only the two follow-on jobs hold `actions: write`; neither names a
+secret or an environment, and no job sets a cancelling group:
 the condition is held equal to the exact text (so a negated or ORed one is red), and it names the
 switch output, the first attempt (`github.run_attempt == 1`) and, for the two calls, a list that
 is not empty. `deliver-held` needs `needs.approve.result == 'success'`, and so does `cut-held`: a
@@ -49,10 +51,10 @@ workflow-level concurrency group. The delivery caller and the release workflow m
 `ansible-hosts`; no other workflow may name it, `release-approval` or `release-cut` (C4).
 
 Two rules read more than the file. The switch (`DELIVERY_ENABLED` of `release_steps.py`) may not be
-on while `ansible-delivery.yml` still has a `push` trigger; that file is removed, and the rule stays
-as a guard against its return. `caller` accepts the file's absence once the switch is on. The
-schedule is the two day crons of `release_steps.py` and no night one, until the hosts return by
-themselves.
+on beside any other workflow that calls the gated apply and has a `push` trigger: only `release.yml`
+may deliver on a push (`other_delivering_callers`). `caller` accepts the absence of
+`ansible-delivery.yml` once the switch is on. `release.yml` has no schedule: a push or a manual run
+starts it, and the day window of `release_steps.py` judges each start.
 
 `check_delivery.py main-only --name N --policies P` judges that environment N deploys from `main`
 alone. The daily probe runs it for `release-cut`.

@@ -411,7 +411,16 @@ RELEASE_ENVIRONMENTS = {
 CLAIMED_ENVIRONMENTS = frozenset({ENVIRONMENT, APPROVAL_ENVIRONMENT, CUT_ENVIRONMENT})
 RELEASE_CALL_ENVIRONMENTS = frozenset({ENVIRONMENT, PLAN_ENVIRONMENT})
 RELEASE_WORKFLOW_KEYS = frozenset({"name", "on", "permissions", "jobs"})
-RELEASE_JOBS = ("decide", "deliver", "approve", "deliver-held", "cut", "cut-held")
+RELEASE_JOBS = (
+    "decide",
+    "deliver",
+    "approve",
+    "deliver-held",
+    "cut",
+    "cut-held",
+    "follow-on",
+    "follow-on-held",
+)
 RELEASE_NEEDS = {
     "decide": set(),
     "deliver": {"decide"},
@@ -420,6 +429,9 @@ RELEASE_NEEDS = {
     # The routine cut never waits for the owner; the held cut needs the approval of this run.
     "cut": {"decide", "deliver"},
     "cut-held": {"decide", "approve", "deliver-held"},
+    # A follow-on waits for the deliveries and the cuts, never for the owner.
+    "follow-on": {"decide", "deliver", "cut"},
+    "follow-on-held": {"decide", "approve", "deliver-held", "cut-held"},
 }
 CALL_JOBS = ("deliver", "deliver-held")
 CUT_JOBS = ("cut", "cut-held")
@@ -452,6 +464,9 @@ RELEASE_PERMISSIONS = {
     "approve": {"contents": "read", "actions": "read"},
     "cut": {"contents": "read"},
     "cut-held": {"contents": "read"},
+    # The only two jobs that may start a run: each holds actions: write and nothing else.
+    "follow-on": {"contents": "read", "actions": "write"},
+    "follow-on-held": {"contents": "read", "actions": "write"},
 }
 SWITCH_ON = "needs.decide.outputs.switch == 'on'"
 FIRST_ATTEMPT = "github.run_attempt == 1"
@@ -505,6 +520,8 @@ RELEASE_IF = {
         " && needs.approve.result == 'success'"
         " && (github.run_attempt != 1 || needs.deliver-held.outputs.settled_hosts != '')"
     ),
+    "follow-on": f"always() && {SWITCH_ON}",
+    "follow-on-held": f"always() && {SWITCH_ON} && needs.approve.result != 'skipped'",
 }
 # A status function or an OR in these conditions could let the job run when an earlier one did not
 # pass or was skipped. `cut` is the one job that runs after a red call, and says so.
@@ -536,6 +553,8 @@ STEP_RUNS = {
     "approve": "python3 ansible/checks/release_steps.py recheck",
     "cut": "python3 ansible/checks/release_steps.py cut",
     "cut-held": "python3 ansible/checks/release_steps.py cut-held",
+    "follow-on": "python3 ansible/checks/release_steps.py follow-on",
+    "follow-on-held": "python3 ansible/checks/release_steps.py follow-on",
 }
 ATTEMPT_RUN = "python3 ansible/checks/release_steps.py attempt"
 KEY_RUN = "python3 ansible/checks/release_steps.py check-key"
@@ -560,7 +579,6 @@ STEP_ENVS: dict[tuple[str, str], dict[str, str]] = {
     ("decide", STEP_RUNS["decide"]): {
         "GH_TOKEN": TOKEN_EXPRESSION,
         "EVENT_NAME": "${{ github.event_name }}",
-        "EVENT_SCHEDULE": "${{ github.event.schedule }}",
         "REF": "${{ github.ref }}",
         "TARGET": TARGET_EXPRESSION,
         "REPOSITORY": "${{ github.repository }}",
@@ -582,6 +600,16 @@ STEP_ENVS: dict[tuple[str, str], dict[str, str]] = {
         **{key: value for key, value in CUT_ENV.items() if key != "SETTLED_ROUTINE"},
         "SETTLED_HELD": "${{ needs.deliver-held.outputs.settled_hosts }}",
     },
+    # A follow-on reads main's tip and starts a run: it needs only the commit it started on and the
+    # repository, never a secret.
+    **{
+        (name, STEP_RUNS["follow-on"]): {
+            "GH_TOKEN": TOKEN_EXPRESSION,
+            "TARGET": TARGET_EXPRESSION,
+            "REPOSITORY": "${{ github.repository }}",
+        }
+        for name in ("follow-on", "follow-on-held")
+    },
     **{(name, ATTEMPT_RUN): {"RUN_ATTEMPT": ATTEMPT_EXPRESSION} for name in CUT_JOBS},
     **{(name, KEY_RUN): {"KEY_SET": KEY_SET_EXPRESSION} for name in CUT_JOBS},
 }
@@ -592,6 +620,8 @@ CHECKOUT_WITH = {
     "approve": {"persist-credentials": False},
     "cut": FULL_CHECKOUT,
     "cut-held": FULL_CHECKOUT,
+    "follow-on": {"persist-credentials": False},
+    "follow-on-held": {"persist-credentials": False},
 }
 # The one concurrency block each job of release.yml may hold, and no other job may hold one. decide
 # queues one run at a time and never cancels a running one (GitHub drops an older waiting one).
@@ -647,22 +677,19 @@ def steps_of(job: dict[str, object]) -> list[dict[str, object]]:
 
 
 def release_trigger_findings(on: object) -> list[str]:
-    """Check the workflow starts on the two day schedules and a manual run with a justification."""
+    """Check the workflow starts on a push to main alone, and on a manual run with a reason."""
     events = as_mapping(on)
-    if events is None or sorted(events) != ["schedule", "workflow_dispatch"]:
+    if events is None or sorted(events) != ["push", "workflow_dispatch"]:
         return [
-            "on must be the schedule and workflow_dispatch alone: a push or a pull request "
-            f"must not start a release, got {on!r}"
+            "on must be the push and workflow_dispatch alone: a schedule, a pull request or any "
+            f"other event must not start a release, got {on!r}"
         ]
     findings: list[str] = []
-    schedule = events.get("schedule")
-    crons = [as_mapping(item) for item in schedule] if isinstance(schedule, list) else [None]
-    wanted = set(release_steps.DAY_CRONS)
-    if len(crons) != len(wanted) or {(item or {}).get("cron") for item in crons} != wanted:
+    push = events.get("push")
+    if push != {"branches": ["main"]}:
         findings.append(
-            "on.schedule must be the two day crons of release_steps.py, "
-            f"{sorted(wanted)}, and no other (there is no night schedule until the hosts return "
-            f"by themselves), got {schedule!r}"
+            "on.push must name the branch main alone and no path filter (a path filter would skip "
+            f"a merge the release must carry), got {push!r}"
         )
     dispatch = as_mapping(events.get("workflow_dispatch"))
     inputs = as_mapping(dispatch.get("inputs")) if dispatch is not None else None
@@ -1058,23 +1085,39 @@ def named_environment_findings(jobs: dict[str, object]) -> list[str]:
     return findings
 
 
-def switch_findings(*, enabled: bool, caller: object) -> list[str]:
-    """Refuse a delivery switch that is on while the push delivery still has its push trigger.
+def switch_findings(*, enabled: bool, caller: object, where: str = CALLER) -> list[str]:
+    """Refuse a push trigger on any other workflow that delivers, while the switch is on.
 
     A release and a push delivery that can both tag would let the push apply a commit a release had
     already tagged (push W waits; a release of X reverts W, plans clean and tags X without applying;
-    then W applies and the host runs W under X's tag). So the switch and the removal of the push
-    delivery are one change. A caller that is absent (None) has no push trigger.
+    then W applies and the host runs W under X's tag). So only the release workflow may deliver on a
+    push: its own push trigger is the one allowed. A workflow that is absent (None) has no trigger.
     """
     top = as_mapping(caller) or {}
     events = as_mapping(top.get("on"))
     if enabled and events is not None and "push" in events:
         return [
-            f"the delivery switch is on while {CALLER} still has a push trigger: the switch and "
-            "the removal of the push delivery are one change, because a push delivery and a "
-            "release that can both tag can leave a host running one commit under another's tag"
+            f"the delivery switch is on while {where} still has a push trigger and delivers: only "
+            f"{RELEASE} may deliver on a push, because a push delivery and a release that can both "
+            "tag can leave a host running one commit under another's tag"
         ]
     return []
+
+
+def other_delivering_callers(root: Path) -> list[tuple[str, object]]:
+    """Return each workflow under ``root`` other than the release, that calls the gated apply.
+
+    The text is read first, so a workflow that does not call the gated apply is never parsed here.
+    """
+    listed: list[tuple[str, object]] = []
+    for path in sorted((root / ".github" / "workflows").glob("*.yml")):
+        if path.name == Path(RELEASE).name:
+            continue
+        if "ansible-gated-apply.yml@" not in path.read_text(encoding="utf-8"):
+            continue
+        document, _ = load_yaml(path)
+        listed.append((f".github/workflows/{path.name}", document))
+    return listed
 
 
 def check_release(root: Path) -> list[str]:
@@ -1084,14 +1127,12 @@ def check_release(root: Path) -> list[str]:
     document, problem = load_yaml(root / RELEASE)
     if problem is not None:
         return [*findings, problem]
-    caller: object = None
-    if (root / CALLER).exists():
-        caller, _ = load_yaml(root / CALLER)
-    return [
-        *findings,
-        *release_findings(document, others),
-        *switch_findings(enabled=release_steps.DELIVERY_ENABLED, caller=caller),
-    ]
+    switch: list[str] = []
+    for where, other in other_delivering_callers(root):
+        switch.extend(
+            switch_findings(enabled=release_steps.DELIVERY_ENABLED, caller=other, where=where)
+        )
+    return [*findings, *release_findings(document, others), *switch]
 
 
 def app_rule_present(protection_rules: object | None) -> bool:

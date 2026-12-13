@@ -430,22 +430,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     # ---- sabotage: what may start it and what it may run -----------------------------------
 
-    def test_sabotage_a_trigger_that_is_not_the_two_schedules_and_a_dispatch(self) -> None:
-        def push(document: dict[str, object]) -> None:
-            mapping(document["on"])["push"] = {"branches": ["main"]}
-
+    def test_sabotage_a_trigger_that_is_not_a_push_to_main_and_a_dispatch(self) -> None:
         def pull_request(document: dict[str, object]) -> None:
             mapping(document["on"])["pull_request"] = {}
 
-        def third_cron(document: dict[str, object]) -> None:
-            schedule = mapping(document["on"])["schedule"]
-            schedule = listing(schedule)
-            schedule.append({"cron": "5 5 * * *"})
+        def schedule(document: dict[str, object]) -> None:
+            mapping(document["on"])["schedule"] = [{"cron": "30 8 * * *"}]
 
-        def other_cron(document: dict[str, object]) -> None:
-            schedule = mapping(document["on"])["schedule"]
-            schedule = listing(schedule)
-            schedule[0] = {"cron": "0 0 * * *"}
+        def push_with_a_path(document: dict[str, object]) -> None:
+            mapping(document["on"])["push"] = {"branches": ["main"], "paths": ["ansible/**"]}
+
+        def push_to_another_branch(document: dict[str, object]) -> None:
+            mapping(document["on"])["push"] = {"branches": ["dev"]}
 
         def optional_expedite(document: dict[str, object]) -> None:
             dispatch = mapping(mapping(document["on"])["workflow_dispatch"])
@@ -458,10 +454,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
             dispatch = mapping(mapping(document["on"])["workflow_dispatch"])
             mapping(dispatch["inputs"])["hosts"] = {"type": "string"}
 
-        self.assert_red(push, "on must be the schedule and workflow_dispatch alone")
-        self.assert_red(pull_request, "on must be the schedule and workflow_dispatch alone")
-        self.assert_red(third_cron, "on.schedule must be the two day crons")
-        self.assert_red(other_cron, "on.schedule must be the two day crons")
+        self.assert_red(pull_request, "on must be the push and workflow_dispatch alone")
+        self.assert_red(schedule, "on must be the push and workflow_dispatch alone")
+        self.assert_red(push_with_a_path, "on.push must name the branch main alone")
+        self.assert_red(push_to_another_branch, "on.push must name the branch main alone")
         self.assert_red(optional_expedite, "the expedite input must be a required string")
         self.assert_red(no_expedite, "on.workflow_dispatch must take the one input expedite")
         self.assert_red(extra_input, "on.workflow_dispatch must take the one input expedite")
@@ -1062,20 +1058,27 @@ class SwitchBesidePushDeliveryTests(unittest.TestCase):
         self.assertTrue(release_steps.DELIVERY_ENABLED)
         self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=self.caller()))
 
-    def test_sabotage_a_switch_that_is_on_beside_the_push_delivery_is_red(self) -> None:
+    def test_sabotage_a_switch_that_is_on_beside_another_push_delivery_is_red(self) -> None:
         push = {"on": {"push": {"branches": ["main"]}}, "jobs": {}}
-        found = check_delivery.switch_findings(enabled=True, caller=push)
+        found = check_delivery.switch_findings(enabled=True, caller=push, where="ci-other.yml")
         self.assertEqual(1, len(found), found)
-        self.assertIn("push", found[0])
-        self.assertIn("one change", found[0])
+        self.assertIn("ci-other.yml", found[0])
+        self.assertIn("still has a push trigger and delivers", found[0])
+        self.assertIn("only .github/workflows/release.yml may deliver on a push", found[0])
 
     def test_a_switch_that_is_on_with_the_push_delivery_removed_is_green(self) -> None:
         self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=None))
         scheduled = {"on": {"schedule": [{"cron": "0 0 * * *"}]}, "jobs": {}}
         self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=scheduled))
 
-    def test_the_committed_check_reads_the_switch_and_the_caller(self) -> None:
-        # The committed release.yml beside a push caller that is still there: the switch is red.
+    def test_the_committed_check_reads_the_switch_and_every_other_delivering_caller(self) -> None:
+        # A second workflow that calls the gated apply on a push, beside the committed release.yml,
+        # is red with the switch on. The same push trigger in a workflow that delivers is not.
+        delivering = (
+            "on:\n  push:\n    branches: [main]\njobs:\n  deliver:\n    uses: "
+            "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.7.0\n"
+        )
+        quiet = "on:\n  push:\n    branches: [main]\njobs:\n  lint:\n    runs-on: x\n"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             workflows = root / ".github" / "workflows"
@@ -1083,12 +1086,12 @@ class SwitchBesidePushDeliveryTests(unittest.TestCase):
             shutil.copy(
                 ROOT / check_delivery.RELEASE, workflows / Path(check_delivery.RELEASE).name
             )
-            (workflows / Path(check_delivery.CALLER).name).write_text(
-                "on:\n  push:\n    branches: [main]\njobs: {}\n", encoding="utf-8"
-            )
+            (workflows / "ci-other.yml").write_text(delivering, encoding="utf-8")
+            (workflows / "ci-quiet.yml").write_text(quiet, encoding="utf-8")
             with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
                 found = check_delivery.check_release(root)
-        self.assertTrue(any("push" in item and "one change" in item for item in found), found)
+        self.assertTrue(any("ci-other.yml" in item for item in found), found)
+        self.assertFalse(any("ci-quiet.yml" in item for item in found), found)
         self.assertEqual([], check_delivery.check_release(ROOT))
 
     def test_the_delivery_caller_may_be_absent_once_the_switch_is_on(self) -> None:
@@ -1101,37 +1104,70 @@ class SwitchBesidePushDeliveryTests(unittest.TestCase):
                 self.assertEqual([], check_delivery.check_caller(root))
 
 
-class DayScheduleTests(unittest.TestCase):
-    """The workflow has day starts only until the hosts return by themselves."""
+class FollowOnCheckTests(unittest.TestCase):
+    """Only the two follow-on jobs may start a run: they alone hold actions write, and no secret."""
 
-    def starts(self) -> list[object]:
-        document = committed()
-        schedule = listing(mapping(document["on"])["schedule"])
-        return [mapping(item).get("cron") for item in schedule]
-
-    def test_the_committed_starts_are_the_two_day_starts(self) -> None:
-        self.assertEqual(["30 8 * * *", "30 13 * * *"], self.starts())
-
-    def test_both_starts_are_inside_the_day_window(self) -> None:
-        for cron in self.starts():
-            hour = int(str(cron).split()[1])
-            self.assertTrue(release_steps.DAY_FROM_HOUR <= hour < release_steps.DAY_UNTIL_HOUR)
-
-    def test_sabotage_a_night_start_or_a_single_start_is_red(self) -> None:
+    def checker(self) -> ReleaseWorkflowTests:
         checker = ReleaseWorkflowTests("test_the_workflow_as_committed_has_no_finding")
         checker.setUp()
-        for label, crons in (
-            ("the old night start", ["30 5 * * *", "30 13 * * *"]),
-            ("a third start", ["30 8 * * *", "30 13 * * *", "30 5 * * *"]),
-            ("one start only", ["30 8 * * *"]),
-            ("the old day start", ["0 10 * * *", "30 13 * * *"]),
-        ):
+        return checker
 
-            def change(document: dict[str, object], crons: list[str] = crons) -> None:
-                mapping(document["on"])["schedule"] = [{"cron": cron} for cron in crons]
+    def test_sabotage_actions_write_on_any_other_job_is_red(self) -> None:
+        checker = self.checker()
+        for name in ("deliver", "cut", "decide"):
 
-            with self.subTest(label):
-                checker.assert_red(change, "on.schedule must be the two day crons")
+            def grant(document: dict[str, object], name: str = name) -> None:
+                job = mapping(mapping(document["jobs"])[name])
+                job["permissions"] = {**mapping(job["permissions"]), "actions": "write"}
+
+            with self.subTest(name):
+                checker.assert_red(grant, f"job {name} must have exactly the permissions")
+        self.assertEqual([], checker.findings())
+
+    def test_sabotage_a_follow_on_that_names_a_secret_or_an_environment_is_red(self) -> None:
+        checker = self.checker()
+
+        def secret(document: dict[str, object]) -> None:
+            job = mapping(mapping(document["jobs"])["follow-on"])
+            job["env"] = {"TOKEN": "${{ secrets.SSH_HOSTS }}"}
+
+        def environment(document: dict[str, object]) -> None:
+            mapping(mapping(document["jobs"])["follow-on"])["environment"] = "ansible-hosts"
+
+        checker.assert_red(secret, "this job holds no secret")
+        checker.assert_red(environment, "it runs in none")
+        self.assertEqual([], checker.findings())
+
+    def test_sabotage_a_follow_on_that_cancels_a_run_is_red(self) -> None:
+        checker = self.checker()
+
+        def cancelling(document: dict[str, object]) -> None:
+            mapping(mapping(document["jobs"])["follow-on-held"])["concurrency"] = {
+                "group": "release-follow-on",
+                "cancel-in-progress": True,
+            }
+
+        checker.assert_red(cancelling, "job follow-on-held has a concurrency group")
+        self.assertEqual([], checker.findings())
+
+
+class PushStartTests(unittest.TestCase):
+    """The release starts on a push to main and by hand: it has no schedule, so no night start."""
+
+    def test_the_committed_push_names_main_alone(self) -> None:
+        self.assertEqual({"branches": ["main"]}, mapping(committed()["on"])["push"])
+
+    def test_the_committed_workflow_has_no_schedule(self) -> None:
+        self.assertNotIn("schedule", mapping(committed()["on"]))
+
+    def test_sabotage_a_schedule_added_beside_the_push_is_red(self) -> None:
+        checker = ReleaseWorkflowTests("test_the_workflow_as_committed_has_no_finding")
+        checker.setUp()
+
+        def schedule(document: dict[str, object]) -> None:
+            mapping(document["on"])["schedule"] = [{"cron": "30 8 * * *"}]
+
+        checker.assert_red(schedule, "on must be the push and workflow_dispatch alone")
         self.assertEqual([], checker.findings())
 
 
