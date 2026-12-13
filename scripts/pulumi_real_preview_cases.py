@@ -258,8 +258,14 @@ def reset_case(ctx: Context) -> None:
     (ctx.work / "probe" / "a.txt").write_text("alpha", encoding="utf-8")
 
 
-def run_tool(ctx: Context, script: Path, args: list[str], env: dict[str, str]) -> None:
-    subprocess.run([sys.executable, "-I", str(script), *args], cwd=ctx.run, env=env, capture_output=True, text=True, check=False)
+def run_tool(ctx: Context, name: str, script: Path, args: list[str], env: dict[str, str]) -> None:
+    """One judging step, its output kept as `<name>.log` beside the files it reads, and shown when it
+    fails to leave its answer (a missing answer is an error here, not a verdict)."""
+    result = subprocess.run(
+        [sys.executable, "-I", str(script), *args], cwd=ctx.run, env=env, capture_output=True, text=True, check=False
+    )
+    text = f"exit {result.returncode}\n--- stdout\n{result.stdout}\n--- stderr\n{result.stderr}\n"
+    (ctx.run / f"{name}.log").write_text(text, encoding="utf-8")
 
 
 def judge(ctx: Context, case: Case) -> dict[str, str]:
@@ -275,11 +281,18 @@ def judge(ctx: Context, case: Case) -> dict[str, str]:
     if saved.returncode != 0:
         cli(ctx, "preview", "--stack", STACK, "--save-plan", plan)
     after = fingerprint(ctx)
-    run_tool(ctx, ctx.verdict_script, ["filter", "--preview", str(run / PREVIEW_FILE), "--out", str(run / FILTERED_FILE)], ctx.env)
+    run_tool(
+        ctx,
+        "filter",
+        ctx.verdict_script,
+        ["filter", "--preview", str(run / PREVIEW_FILE), "--out", str(run / FILTERED_FILE)],
+        ctx.env,
+    )
     has_out = run / "has-changes.txt"
     summary = run / "plan-summary.md"
     run_tool(
         ctx,
+        "plan",
         ctx.plan_script,
         [str(run / FILTERED_FILE), plan, "--github-output", str(has_out), "--github-summary", str(summary)],
         ctx.env,
@@ -296,6 +309,7 @@ def judge(ctx: Context, case: Case) -> dict[str, str]:
     }
     run_tool(
         ctx,
+        "check",
         ctx.verdict_script,
         [
             "check",
@@ -326,9 +340,15 @@ def judge(ctx: Context, case: Case) -> dict[str, str]:
     }
     case_dir = ctx.record / case.name
     case_dir.mkdir(parents=True, exist_ok=True)
-    for name in (PREVIEW_FILE, FILTERED_FILE, PLAN_FILE):
+    for name in (PREVIEW_FILE, FILTERED_FILE, PLAN_FILE, "filter.log", "plan.log", "check.log"):
         if (run / name).exists():
             shutil.copyfile(run / name, case_dir / name)
+    if "verdict" not in verdict or not has_changes:
+        for step in ("plan", "check"):
+            text = (run / f"{step}.log").read_text(encoding="utf-8") if (run / f"{step}.log").exists() else ""
+            print(f"::group::{case.name}: the {step} step left no answer")
+            print("\n".join(text.splitlines()[-40:]))
+            print("::endgroup::")
     (case_dir / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
     reset_case(ctx)
     return result
