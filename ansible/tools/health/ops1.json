@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "host": "ops1",
+  "units": [
+    "node_exporter.service",
+    "branchleft-host-egress.service",
+    "branchleft-docker-user-policy.service"
+  ],
+  "timers": [
+    {
+      "timer": "branchleft-host-egress.timer",
+      "service": "branchleft-host-egress.service"
+    },
+    {
+      "timer": "branchleft-status-uptime-collect.timer",
+      "service": "branchleft-status-uptime-collect.service"
+    },
+    {
+      "timer": "branchleft-health-collect.timer",
+      "service": "branchleft-health-collect.service"
+    },
+    {
+      "timer": "provisioning-controller.timer",
+      "service": "provisioning-controller.service"
+    },
+    {
+      "timer": "branchleft-docker-image-prune.timer",
+      "service": "branchleft-docker-image-prune.service"
+    }
+  ],
+  "compose": [
+    {
+      "instance": "control-plane",
+      "services": ["db", "zitadel", "portal", "console", "provisioning"]
+    },
+    {
+      "instance": "nextcloud1",
+      "services": ["app", "db", "redis"]
+    }
+  ],
+  "ports": [8303],
+  "tenants": false,
+  "removed": {
+    "compose": [],
+    "timers": [],
+    "units": [],
+    "ports": []
+  }
+}

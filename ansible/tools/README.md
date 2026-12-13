@@ -825,6 +825,70 @@ Checks `ansible/service_register.yml` and prints each host's computed protection
 inventory, the playbooks and the workflows and changes nothing. The fields, the rules and the way a
 service goes live are in `docs/service-register.md`.
 
+## health_lists.py: do the health lists match what the roles deliver?
+
+    health_lists.py check [--units FILE]
+
+Each host has a list, `ansible/tools/health/HOST.json`, in the schema `health_gate.py` reads (the reader
+is imported, not copied). `ansible/tools/health/explained.json` says why a unit or compose stack that a
+role delivers is not in its host's list, with the file the reason rests on. The check reads each
+host's roles (`ansible/checks/host_roles`), the unit files those roles ship and the unit and compose
+names in their tasks, variables and handlers. It exits 1 and names the host, role and name for: a
+delivered name neither listed nor explained; a listed or explained name that no role delivers; a name
+both listed and explained; an explained file that is missing. With `--units FILE` (a container's
+`units.json`) it also goes red for a unit or timer the container shows active that the list does not
+name.
+
+It also refuses: a listed instance of a template (`X@N.service`) that no role of the host names
+literally or names as `X@{{ ... }}`; a oneshot listed under `units` whose shipped unit file lacks
+`RemainAfterExit=yes`; and an explained entry whose reason begins `off on HOST:` while a role of that
+host starts the unit in a task with no `when`. The third rule reads literal unit names only, so it
+does not see a start whose name is a variable; a role that starts an explained unit that way is not
+caught.
+
+What it does not read: names in comments, names a task computes, the system's own units (docker,
+nftables, ssh), `.path` units, because the gate's schema holds only services and timers, and the
+Docker label key `com.docker.compose.service` (a label, not a unit). The stack template
+`branchleft-compose@.service` is not a delivery of any one role.
+
+### Timers whose last run is not read
+
+A timer in a host's list may carry `"last_run": "outside"` (any other value is a manifest error).
+For such a timer the gate reads its last run no further than its service being loaded. The check
+refuses the key unless this table names the timer and why. The check reads the timer names from it.
+
+| Timer                  | Why its last run is not read                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `snds-collector.timer` | Its service exits non-zero on any run where an outside SNDS feed is down, so a failed last run says nothing about the host. Its health file (`snds_collector_health.prom`) and the alerts `SNDSCollectorFailing` (last run failed for an hour) and `SNDSCollectorStale` (no success for 36 hours), in `hetzner/monitoring/stack/prometheus/alerts.yml`, report the feed. |
+
+Premises the lists rest on, read from the roles and owner inputs today:
+
+- `ops1`, `control-plane`: `portal`, `console` and `provisioning` carry `profiles: [apps]` in
+  `ansible/roles/control_plane/files/stack/compose.yml`. No role or owner input in the repository
+  sets `COMPOSE_PROFILES`, so those three services start only where the stack's environment file
+  carries it, which no role writes. Where it is absent they stay down and the gate reads them
+  inactive. The list names them regardless.
+- `ops1`, `ports: [8303]`: the status page publishes its port on the listen address its role sets
+  (`status_page_listen_address`). The gate reads `ss -ltn` and matches the port alone, whatever the
+  address. The status page's compose project is started by its role with no unit, so no list names
+  it; the port stands in for it.
+- `app1` and `appt1`, `"tenants": false`: nothing in the repository writes
+  `/etc/branchleft/tenant-compose-desired.json`, and the gate reads a missing file as red. Set this to
+  `true` in the same change that makes a role write that file. Until the file exists, the gate does
+  not see a stopped tenant stack on appt1.
+- `dbt1`, `exporter-account`: a long-running compose service (`restart: unless-stopped`, and its
+  program ends in `sleep infinity`), so it is listed with the other two services.
+- `edge1`, `branchleft-firewall.service`: a oneshot with `RemainAfterExit=yes`, enabled by
+  `edge_firewall` and wanted by `branchleft-nat.service`, which the role starts on this host.
+- `edge1`, `snds-collector.timer`: listed with `"last_run": "outside"` and its service. The timer must
+  be loaded and active and its service loaded; that service's failed last run is not a finding,
+  because its row in the table below gives the reason.
+
+When a role gains or loses a service, change the host's list (a unit or timer, or a compose stack
+with its services) or add or remove an explained entry with its reason and file, then run the check.
+Both files change in the same pull request as the role. Nothing on a host reads these lists yet: no
+tool writes a host's manifest from them, and `health_gate.py` runs on no host.
+
 ## host_roundtrip.py: is a commit pair returnable for a host playbook?
 
 Applies one host playbook's whole role list in a container three times and compares the result

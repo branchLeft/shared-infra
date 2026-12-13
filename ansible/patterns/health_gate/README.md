@@ -40,14 +40,6 @@ and an empty standard error:
 A green answer takes about 75 seconds (a 15 second settle, then a quiet minute of reads), so the
 manifests set `window_seconds: 80`, and a red that never settles takes the whole window.
 
-## Not run yet
-
-These files were written without a container run (the CI runners were on hold). The cases above
-have not been seen to pass under Docker, and two assumptions of the scenario are untested: that the
-test image's journal accepts syslog from the gate and `journalctl -t health-gate` returns its
-lines, and that `/bin/false` and a restarting shell command give the states the gate reads
-(`failed`, then `restarts-rising` or `activating`). The first run decides.
-
 ## How to run its test
 
 `.venv/bin/python ansible/harness/run_harness.py ansible/patterns/health_gate`, as for every other role or pattern

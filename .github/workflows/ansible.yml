@@ -600,10 +600,10 @@ jobs:
       github.event_name != 'merge_group'
     strategy:
       fail-fast: false
-      # A pull request runs at most 6 shards at once, so one large PR cannot take the whole
-      # org-wide pool of CI runners. The schedule and a manual run keep every shard at once:
-      # 256 is GitHub's matrix ceiling.
-      max-parallel: ${{ github.event_name == 'pull_request' && 6 || 256 }}
+      # Every repository in the organisation shares one small pool of CI runners, so one run
+      # must not take all of it. A pull request runs at most 6 shards at once, and a scheduled
+      # or manual run at most 10: every shard still runs, but in batches, and the run is slower.
+      max-parallel: ${{ github.event_name == 'pull_request' && 6 || 10 }}
       matrix: ${{ fromJSON(needs.discover.outputs.blocking_matrix) }}
     # Pinned until the harness is verified on the next Ubuntu LTS image.
     runs-on: ubuntu-24.04

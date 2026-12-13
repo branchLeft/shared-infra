@@ -311,8 +311,10 @@ class SelectionTest(unittest.TestCase):
     def test_a_role_that_another_names_runs_with_it(self) -> None:
         chosen = self.pull_request("ansible/roles/backup_worker/tasks/main.yml")
         self.assertIn("ansible/roles/backup_restore", paths_of(chosen))
+        # program_and_timer names files_and_units only in its README, which is prose, so it
+        # does not run with files_and_units.
         chosen = self.pull_request("ansible/patterns/files_and_units/tasks/main.yml")
-        self.assertIn("ansible/patterns/program_and_timer", paths_of(chosen))
+        self.assertNotIn("ansible/patterns/program_and_timer", paths_of(chosen))
 
     def test_a_role_that_nothing_names_runs_alone(self) -> None:
         # The control of the test above: the closure does not widen a selection that has nothing
@@ -1204,6 +1206,209 @@ def _readable(path: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+README_CASE = Case(
+    {**PLAIN, role_file("b", "README.md"): "Uses branchleft.a for its files.\n"},
+    (role_file("a"),),
+    ["a"],
+)
+
+
+class TextReferenceTest(unittest.TestCase):
+    """A role reaches another by its text only where the text is code, never by prose."""
+
+    def selected(self, case: Case) -> list[str]:
+        return chosen_by(ci_select, case)
+
+    def test_a_readme_that_names_a_role_makes_no_link(self) -> None:
+        self.assertEqual(README_CASE.expected, self.selected(README_CASE))
+
+    def test_a_comment_that_names_a_role_makes_no_link(self) -> None:
+        for label, comment in (
+            ("a name", "# Copied from branchleft.a\n"),
+            ("a path", "# Copied from ../../a/files/x\n"),
+        ):
+            with self.subTest(comment=label):
+                case = Case({**PLAIN, role_file("b"): comment + QUIET}, (role_file("a"),), ["a"])
+                self.assertEqual(["a"], self.selected(case))
+
+    def test_a_path_to_another_role_in_a_task_is_a_link(self) -> None:
+        task = "- ansible.builtin.copy:\n    src: ../../a/files/x\n    dest: /tmp/x\n"
+        case = Case({**PLAIN, role_file("b"): task}, (role_file("a"),), ["a", "b"])
+        self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_a_path_to_another_role_in_a_test_is_a_link(self) -> None:
+        test = 'PATH = "../../a/files/x"\n'
+        case = Case(
+            {**PLAIN, role_file("b", "tests/test_x.py"): test}, (role_file("a"),), ["a", "b"]
+        )
+        self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_a_path_in_a_quoted_string_after_a_hash_is_a_link(self) -> None:
+        # The hash is inside a quote, so it is text, and the path after it is kept.
+        for label, text in (
+            ("yaml", 'msg: "# and ../../a/files/x"\n'),
+            ("python", 'LABEL = "#"; PATH = "../../a/files/x"\n'),
+        ):
+            with self.subTest(form=label):
+                case = Case(
+                    {**PLAIN, role_file("b", "tests/t.txt"): text}, (role_file("a"),), ["a", "b"]
+                )
+                self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_a_path_in_a_triple_quoted_string_after_a_hash_line_is_a_link(self) -> None:
+        # Quotes are read one line at a time, so a line that opens with a hash inside a
+        # multi-line string must not be taken for a comment and cut.
+        text = 'TEXT = """\n  # reads ../../a/files/x\n"""\n'
+        case = Case({**PLAIN, role_file("b", "tests/t.py"): text}, (role_file("a"),), ["a", "b"])
+        self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_the_caddyfile_selects_only_edge_stack_shards(self) -> None:
+        # The measured case of 12 December: a Caddyfile named in prose by 29 other roles.
+        shards = real_shards()
+        changed = "hetzner/edge-t/stack/caddy/Caddyfile"
+        chosen = ci_select.select("pull_request", [changed], shards, ROOT)
+        self.assertEqual({"ansible/roles/edge_stack"}, paths_of(chosen))
+        self.assertEqual(5, len(chosen))
+
+
+class TextReferenceSabotageTest(unittest.TestCase):
+    """The two rules of the text scan, broken in the source, each turn their case red."""
+
+    def mutant(self, marker: str, replacement: str) -> types.ModuleType:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        # A marker that matched nothing, or twice, would make the mutation a no-op or a mess.
+        self.assertEqual(1, source.count(marker), marker)
+        return load_variant(source.replace(marker, replacement))
+
+    def test_reading_the_markdown_again_links_a_readme(self) -> None:
+        mutant = self.mutant(' and path.suffix != ".md"', "")
+        self.assertEqual(["a", "b"], chosen_by(mutant, README_CASE))
+        self.assertNotEqual(README_CASE.expected, chosen_by(mutant, README_CASE))
+
+    def test_reading_the_comments_again_links_a_comment(self) -> None:
+        mutant = self.mutant(
+            'without_comments_for_links(path.read_text(encoding="utf-8", errors="ignore"))',
+            'path.read_text(encoding="utf-8", errors="ignore")',
+        )
+        case = Case(
+            {**PLAIN, role_file("b"): "# Copied from branchleft.a\n" + QUIET},
+            (role_file("a"),),
+            ["a"],
+        )
+        self.assertEqual(["a"], chosen_by(ci_select, case))
+        self.assertEqual(["a", "b"], chosen_by(mutant, case))
+
+    def test_dropping_the_triple_quote_guard_loses_a_path_in_a_string(self) -> None:
+        mutant = self.mutant(
+            "    if '\"\"\"' in text or \"'''\" in text:\n        return text\n", ""
+        )
+        text = 'TEXT = """\n  # reads ../../a/files/x\n"""\n'
+        case = Case({**PLAIN, role_file("b", "tests/t.py"): text}, (role_file("a"),), ["a", "b"])
+        self.assertEqual(["a", "b"], chosen_by(ci_select, case))
+        self.assertEqual(["a"], chosen_by(mutant, case))
+
+
+class UnitSuiteLinksNothingTest(unittest.TestCase):
+    """A unit's own tests/unit may name a sibling by path or by name and links nothing.
+
+    Every unit's tests/unit runs in the lint job's units leg on each change to Ansible, so a
+    link there would only widen a selection the leg already runs.
+    """
+
+    def selected(self, name: str, text: str) -> list[str]:
+        case = Case({**PLAIN, role_file("b", name): text}, (role_file("a"),), None)
+        return chosen_by(ci_select, case)
+
+    def test_a_unit_suite_that_names_a_sibling_by_path_makes_no_link(self) -> None:
+        self.assertEqual(["a"], self.selected("tests/unit/test_x.py", 'P = "../../a/files/x"\n'))
+
+    def test_a_unit_suite_that_names_a_sibling_by_name_makes_no_link(self) -> None:
+        for label, text in (
+            ("a variable", 'VARS = ROOT / "a" / "vars"\n'),
+            ("a role name", "ROLE = branchleft.a\n"),
+        ):
+            with self.subTest(form=label):
+                self.assertEqual(["a"], self.selected("tests/unit/test_x.py", text))
+
+
+class OtherFilesStillLinkTest(unittest.TestCase):
+    """A Molecule file, a task, vars and a program under files/ that name a sibling still link."""
+
+    def test_each_file_outside_the_unit_suite_that_names_a_sibling_links(self) -> None:
+        for name in (
+            "molecule/default/verify.yml",
+            "tasks/main.yml",
+            "vars/main.yml",
+            "files/program.py",
+        ):
+            with self.subTest(file=name):
+                text = 'SRC = "../../a/files/x"\nNAME = branchleft.a\n'
+                case = Case({**PLAIN, role_file("b", name): text}, (role_file("a"),), None)
+                self.assertEqual(["a", "b"], chosen_by(ci_select, case))
+
+
+class UnitSuiteSabotageTest(unittest.TestCase):
+    """The exclusion of a unit's tests/unit, broken in the source, turns its case red."""
+
+    def test_reading_the_unit_suite_again_links_a_sibling(self) -> None:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        marker = " and not in_unit_suite(path, unit)"
+        self.assertEqual(1, source.count(marker), marker)
+        mutant = load_variant(source.replace(marker, ""))
+        case = Case(
+            {**PLAIN, role_file("b", "tests/unit/test_x.py"): 'P = "../../a/files/x"\n'},
+            (role_file("a"),),
+            None,
+        )
+        self.assertEqual(["a"], chosen_by(ci_select, case))
+        self.assertEqual(["a", "b"], chosen_by(mutant, case))
+
+
+class UnitsLegTest(unittest.TestCase):
+    """Premise: the lint job's units leg runs every role's unit tests on every change to Ansible."""
+
+    def setUp(self) -> None:
+        self.lines = (
+            (ROOT / ".github" / "workflows" / "ansible.yml")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
+
+    def job(self, name: str) -> list[str]:
+        """The lines of the job named ``name``, from its key to the next job."""
+        start = self.lines.index(f"  {name}:")
+        end = next(
+            (i for i in range(start + 1, len(self.lines)) if re.match(r"  \S", self.lines[i])),
+            len(self.lines),
+        )
+        return self.lines[start:end]
+
+    def step(self, name: str) -> list[str]:
+        """The lines of the step whose ``- name:`` is ``name``, to the next step."""
+        lines = self.job("lint")
+        start = lines.index(f"      - name: {name}")
+        end = next(
+            (i for i in range(start + 1, len(lines)) if lines[i].startswith("      - ")),
+            len(lines),
+        )
+        return lines[start:end]
+
+    def test_the_lint_job_runs_on_every_change_to_ansible(self) -> None:
+        self.assertIn("    if: needs.discover.outputs.ansible == 'true'", self.job("lint"))
+
+    def test_every_role_test_step_runs_in_the_units_leg_whatever_changed(self) -> None:
+        step = self.step("Run every role's unit tests")
+        self.assertIn("        if: matrix.part == 'units'", step)
+        self.assertTrue(
+            any(line.endswith("run_role_unit_tests.py ansible'") for line in step),
+            "the step must give run_role_unit_tests.py the ansible directory and no list of roles",
+        )
+
+    def test_the_typed_module_steps_run_in_the_units_leg_whatever_changed(self) -> None:
+        step = self.step("Run the typed_module pattern's unit tests")
+        self.assertIn("        if: matrix.part == 'units'", step)
 
 
 class RealTreeScanTest(unittest.TestCase):

@@ -298,6 +298,16 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(tool.ManifestError):
                 self.parse(window_seconds=bad)
 
+    def test_last_run_is_only_outside_and_is_optional(self) -> None:
+        listed = [{"timer": "backup.timer", "service": "backup.service", "last_run": "outside"}]
+        self.assertEqual(self.parse(timers=listed).timers[0].last_run, "outside")
+        self.assertIsNone(self.parse().timers[0].last_run)
+        for bad in ("inside", "Outside", "", None, 1):
+            with self.subTest(bad=bad), self.assertRaises(tool.ManifestError):
+                self.parse(
+                    timers=[{"timer": "backup.timer", "service": "backup.service", "last_run": bad}]
+                )
+
 
 class FileTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -494,6 +504,57 @@ class GateTests(unittest.TestCase):
         other = Rig(self)
         other.reader.units["backup.timer"] = unit("inactive", "dead")
         self.assertEqual(other.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def outside_manifest(self) -> dict[str, object]:
+        body = dict(MANIFEST)
+        body["timers"] = [
+            {"timer": "backup.timer", "service": "backup.service", "last_run": "outside"}
+        ]
+        return body
+
+    def test_an_outside_timer_with_a_failed_last_run_is_green(self) -> None:
+        rig = Rig(self, self.outside_manifest())
+        rig.reader.units["backup.service"] = unit("failed", "failed", "exit-code")
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=green count=0\n")
+
+    def test_an_outside_timer_stopped_or_with_its_service_missing_is_red(self) -> None:
+        rig = Rig(self, self.outside_manifest())
+        rig.reader.units["backup.timer"] = unit("inactive", "dead")
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        other = Rig(self, self.outside_manifest())
+        other.reader.units["backup.service"] = MISSING
+        self.assertEqual(other.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_failed_unit_beside_an_outside_timer_is_still_red(self) -> None:
+        rig = Rig(self, self.outside_manifest())
+        rig.reader.units["backup.service"] = unit("failed", "failed", "exit-code")
+        rig.reader.failed.add("stray.service")
+        rig.reader.units["stray.service"] = unit("failed", "failed", "exit-code")
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        self.assertIn("stray.service", rig.journal_text())
+
+    def test_a_timer_without_the_key_with_a_failed_last_run_is_still_red(self) -> None:
+        rig = Rig(self)
+        rig.reader.units["backup.service"] = unit("failed", "failed", "exit-code")
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_the_real_edge1_list_with_the_feed_service_failed_is_green(self) -> None:
+        path = Path(__file__).resolve().parents[2] / "ansible" / "tools" / "health" / "edge1.json"
+        body = json.loads(path.read_text(encoding="utf-8"))
+        reader = FakeReader()
+        for spec in body["timers"]:
+            reader.units[spec["timer"]] = unit("active", "waiting")
+            reader.units[spec["service"]] = unit("inactive", "dead")
+        for name in body["units"]:
+            reader.units[name] = unit()
+        reader.units["snds-collector.timer"] = unit("active", "waiting")
+        reader.units["snds-collector.service"] = unit("failed", "failed", "exit-code")
+        reader.failed.add("snds-collector.service")
+        reader.add_stack("edge", ["caddy", "crowdsec"])
+        rig = Rig(self, body)
+        rig.reader = reader
+        answer = rig.ask(COMMIT_A)
+        self.assertEqual(answer.out, "health=green count=0\n", rig.journal_text())
 
     def test_a_closed_port_a_missing_service_and_an_unhealthy_service_are_red(self) -> None:
         changes: list[Callable[[FakeReader], object]] = [
