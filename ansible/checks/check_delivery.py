@@ -32,9 +32,6 @@ REUSABLE = re.compile(
 )
 # See check_delivery.comments.md, block 2.
 MIN_RELEASE = (1, 0, 23)
-# The first release that declares the prepare-command input and starts the plan beside the lint and
-# the shards. The delivery call is held to it; the drift caller is not.
-PREPARE_RELEASE = (1, 3, 0)
 # The first release whose plan job runs in the plan-environment input and whose drift check runs in
 # the environment input (and declares no secret required). The delivery call is held to it, and the
 # drift caller's test imports it. A call that passes an input the called workflow does not declare
@@ -99,7 +96,6 @@ WORKFLOW_KEYS = frozenset({"name", "on", "permissions", "jobs"})
 JOB_KEYS = frozenset({"uses", "with", "secrets"})
 PLAN_ENVIRONMENT_INPUT = "plan-environment"
 SKIP_INPUT = "skip-rerun-after-merge-group"
-PREPARE_INPUT = "prepare-command"
 CHECK_NAME_INPUT = "merge-group-check-name"
 PUSH_PLAYBOOK_INPUT = "push-playbook"
 # The one value this input may carry is the boolean true (owner's per-host apply, Desk answer
@@ -117,7 +113,6 @@ INPUT_KEYS = frozenset(
         "python-paths",
         "role-test-command",
         SKIP_INPUT,
-        PREPARE_INPUT,
         CHECK_NAME_INPUT,
         "shard-timeout-minutes",
         PUSH_PLAYBOOK_INPUT,
@@ -125,8 +120,6 @@ INPUT_KEYS = frozenset(
         CONTINUE_INPUT,
     }
 )
-# See check_delivery.comments.md, block 4.
-PREPARE_SCRIPT = "ansible/checks/delivery_prepare.py"
 # The check run the merge queue publishes for the gate: the name of the gate job of ansible.yml
 # (test_check_delivery.py reads it from there). The reusable workflow looks for it by this name.
 GATE_CHECK_NAME = "Lint and test the Ansible roles"
@@ -235,12 +228,6 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
             "request gate runs, so a delivery tests a role as the gate does, got "
             f"{given.get('role-test-command')!r}"
         )
-    if given.get(PREPARE_INPUT) != PREPARE_SCRIPT:
-        findings.append(
-            f"with.{PREPARE_INPUT} must be {PREPARE_SCRIPT!r}, the program that proves the merge "
-            "queue passed this commit and chooses the shards, so neither costs a job of its "
-            f"own, got {given.get(PREPARE_INPUT)!r}"
-        )
     # `is not True` also refuses 1 and "true": the reusable workflow skips the re-test only when its
     # preparation says no shard is called for and the merge queue passed this commit. An
     # expression here would let a job's answer stand in for that rule.
@@ -312,12 +299,8 @@ def job_findings(jobs: object, other_environments: frozenset[str]) -> list[str]:
             f"job {JOB} must call ansible-gated-apply.yml of branchLeft/github-workflows at an "
             f"exact tag vMAJOR.MINOR.PATCH (CI-5), got {uses!r}"
         )
-    elif tuple(int(part) for part in pinned.groups()) < max(
-        MIN_RELEASE, PREPARE_RELEASE, PLAN_ENVIRONMENT_RELEASE
-    ):
-        floor = ".".join(
-            str(part) for part in max(MIN_RELEASE, PREPARE_RELEASE, PLAN_ENVIRONMENT_RELEASE)
-        )
+    elif tuple(int(part) for part in pinned.groups()) < max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE):
+        floor = ".".join(str(part) for part in max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE))
         findings.append(
             f"job {JOB} calls {uses!r}, older than v{floor}, the first release that declares the "
             f"{PLAN_ENVIRONMENT_INPUT} input and runs the plan in it: a call that passes an input "

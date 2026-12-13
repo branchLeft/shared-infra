@@ -5,35 +5,20 @@ See delivery_select.comments.md, block 1.
 
 from __future__ import annotations
 
-import argparse
-import json
-import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import ci_select
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW_PATH = ".github/workflows/ansible-delivery.yml"
 RELEASE_PATH = ".github/workflows/release.yml"
 BRANCH = "main"
-EVENT = "push"
-RELEASE_EVENTS = ("schedule", "workflow_dispatch")
-# The workflows whose finished run on main vouches for a commit's checks, with the events that
-# count. See delivery_select.comments.md, block 12.
-PROOF_WORKFLOWS = ((WORKFLOW_PATH, (EVENT,)), (RELEASE_PATH, RELEASE_EVENTS))
-# Whether a delivery on main runs any Molecule shard. It does not: the delivery goes from its
-# checks to the plan, and the nightly sweep of ansible.yml runs every shard. With this
-# off, select_delivery answers shards=false, and the reusable workflow then skips lint and the
-# shards only when the merge queue passed this commit; a commit it did not pass still runs them.
-DELIVERY_RUNS_SHARDS = False
-NO_SHARD_REASON = "the delivery runs no Molecule shard; the nightly sweep runs every shard"
-# What the delivery tests when it tests everything: the globs ansible-delivery.yml passed before
-# it chose. check_delivery.ROLE_DIRECTORIES is the other home of the same two lines, and
+# What the delivery tests when it tests everything: the globs release.yml passes to the gated
+# apply. check_delivery.ROLE_DIRECTORIES is the other home of the same two lines, and
 # test_delivery_select.py holds them equal.
 FULL_DIRECTORIES = ("roles/*", "patterns/*")
 # The shard directories the reusable workflow tests. The fresh-role skeleton is also a shard of
@@ -42,10 +27,8 @@ ROLE_PARENTS = ("ansible/roles/", "ansible/patterns/")
 # A change to one of these runs every shard, on top of the rules of ci_select.py: the delivery
 # caller and these programs decide what the delivery tests, so an edit to either is tested in full.
 EVERY_SHARD = (
-    WORKFLOW_PATH,
     RELEASE_PATH,
     "ansible/checks/delivery_select.py",
-    "ansible/checks/delivery_prepare.py",
 )
 # The two lint settings every shard reads (ci_select.EVERY_SHARD names them). A change to one that
 # only adds, removes or edits full-line comments and blank lines changes no result of any shard,
@@ -62,19 +45,10 @@ HEX = frozenset("0123456789abcdef")
 # A role directory as it is passed on: the shape the reusable workflow accepts, and no more.
 DIRECTORY = re.compile(r"(?:roles|patterns)/[A-Za-z0-9._-]+", re.ASCII)
 # The job names of the reusable workflow, after the caller's job id and " / ".
-DISCOVER_JOB = "Discover the Ansible checks"
-LINT_JOB = "Lint the Ansible inputs"
-SHARD_JOB_PREFIX = "Molecule: "
 # The discover job's step that fails the job unless the merge queue passed the commit. It runs
 # only when the caller skips the lint and the shards, so on that path it is the proof.
-CONFIRM_STEP = "Confirm the merge queue passed this commit"
-JOB_SEPARATOR = " / "
-PAGE_SIZE = 100
-MAX_PAGES = 10
-DELIMITER = "DIRECTORIES_END"
 
 # Asks GitHub for one document: a path below ``repos/OWNER/REPO/`` and its query fields.
-Api = Callable[[str, dict[str, str]], object]
 
 
 class SelectionError(Exception):
@@ -141,151 +115,6 @@ def choose(changed: Sequence[str], shards: list[dict[str, str]], root: Path) -> 
     )
 
 
-def job_name(job: dict[str, object]) -> str:
-    """Return a job's name without the caller's job id in front of it."""
-    name = job.get("name")
-    if not isinstance(name, str):
-        return ""
-    return name.split(JOB_SEPARATOR, 1)[1] if JOB_SEPARATOR in name else name
-
-
-def confirm_succeeded(job: dict[str, object]) -> bool:
-    """Return whether the job lists its merge-queue confirm step exactly once, and it succeeded.
-
-    See delivery_select.comments.md, block 2.
-    """
-    steps = job.get("steps")
-    if not isinstance(steps, list):
-        return False
-    results: list[object] = []
-    for entry in steps:
-        step = as_mapping(entry)
-        if step is None:
-            return False
-        if step.get("name") == CONFIRM_STEP:
-            results.append(step.get("conclusion"))
-    return results == ["success"]
-
-
-def checks_passed(jobs: Sequence[object]) -> bool:
-    """Return whether the jobs of one delivery run show its lint and shards finished green.
-
-    See delivery_select.comments.md, block 3.
-    """
-    named: dict[str, list[str | None]] = {}
-    shard_results: list[str | None] = []
-    confirmed = False
-    for entry in jobs:
-        job = as_mapping(entry)
-        if job is None:
-            return False
-        name = job_name(job)
-        conclusion = job.get("conclusion")
-        result = conclusion if isinstance(conclusion, str) else None
-        if name.startswith(SHARD_JOB_PREFIX):
-            shard_results.append(result)
-        elif name in (DISCOVER_JOB, LINT_JOB):
-            named.setdefault(name, []).append(result)
-            if name == DISCOVER_JOB:
-                confirmed = confirm_succeeded(job)
-    if named.get(DISCOVER_JOB) != ["success"]:
-        return False
-    lint = named.get(LINT_JOB)
-    if lint == ["success"]:
-        return bool(shard_results) and all(result == "success" for result in shard_results)
-    if lint == ["skipped"]:
-        return confirmed and all(result in ("success", "skipped") for result in shard_results)
-    return False
-
-
-def read_jobs(api: Api, run_id: int) -> list[object]:
-    """Return every job of the latest attempt of a run, across pages.
-
-    See delivery_select.comments.md, block 4.
-
-    Raises:
-        SelectionError: the answer is not the list of jobs GitHub documents, or is too long to read.
-    """
-    jobs: list[object] = []
-    for page in range(1, MAX_PAGES + 1):
-        answer = as_mapping(
-            api(
-                f"actions/runs/{run_id}/jobs",
-                {"filter": "latest", "per_page": str(PAGE_SIZE), "page": str(page)},
-            )
-        )
-        listed = answer.get("jobs") if answer is not None else None
-        total = answer.get("total_count") if answer is not None else None
-        if not isinstance(listed, list) or isinstance(total, bool) or not isinstance(total, int):
-            message = f"the jobs of run {run_id} cannot be read"
-            raise SelectionError(message)
-        jobs.extend(listed)
-        if len(jobs) >= total:
-            return jobs
-        if not listed:
-            break
-    message = f"the jobs of run {run_id} are too many or truncated"
-    raise SelectionError(message)
-
-
-def workflow_run_tested(api: Api, sha: str, workflow: str, events: Sequence[str]) -> bool:
-    """Return whether a run of ``workflow`` for ``sha`` on main finished its lint and shards green.
-
-    Raises:
-        SelectionError: a run list or a job list cannot be read.
-    """
-    name = workflow.rsplit("/", 1)[-1]
-    answer = as_mapping(api(f"actions/workflows/{name}/runs", {"head_sha": sha, "per_page": "30"}))
-    runs = answer.get("workflow_runs") if answer is not None else None
-    if not isinstance(runs, list):
-        message = f"the runs of {name} for {sha} cannot be read"
-        raise SelectionError(message)
-    for entry in runs:
-        run = as_mapping(entry)
-        if run is None or run.get("head_sha") != sha or run.get("path") != workflow:
-            continue
-        if run.get("event") not in events or run.get("head_branch") != BRANCH:
-            continue
-        run_id = run.get("id")
-        if isinstance(run_id, bool) or not isinstance(run_id, int):
-            continue
-        if checks_passed(read_jobs(api, run_id)):
-            return True
-    return False
-
-
-def run_tested(api: Api, sha: str) -> bool:
-    """Return whether a delivery or release run of ``sha`` finished its lint and shards green.
-
-    See delivery_select.comments.md, block 5.
-
-    Raises:
-        SelectionError: the delivery's run list or a job list cannot be read.
-    """
-    for workflow, events in PROOF_WORKFLOWS:
-        try:
-            if workflow_run_tested(api, sha, workflow, events):
-                return True
-        except SelectionError:
-            if workflow == WORKFLOW_PATH:
-                raise
-    return False
-
-
-def tested_base(api: Api, history: Sequence[str]) -> str | None:
-    """Return the first commit of ``history`` whose delivery checks passed, else None.
-
-    See delivery_select.comments.md, block 6.
-
-    Raises:
-        SelectionError: a run list or a job list cannot be read.
-    """
-    for sha in history[:MAX_WALK]:
-        if is_commit(sha) and run_tested(api, sha):
-            return sha
-    return None
-
-
 def git(root: Path, *args: str) -> bytes:
     """Return the standard output of one git command in ``root``.
 
@@ -304,33 +133,6 @@ def git(root: Path, *args: str) -> bytes:
         message = f"git {args[0]} failed"
         raise SelectionError(message)
     return done.stdout
-
-
-def gh_api(repo: str) -> Api:
-    """Return the function that reads ``repos/<repo>/<path>`` with the ``gh`` program."""
-
-    def call(path: str, fields: dict[str, str]) -> object:
-        command = ["gh", "api", "-X", "GET", f"repos/{repo}/{path}"]
-        for key, value in fields.items():
-            command.extend(["-f", f"{key}={value}"])
-        done = subprocess.run(  # noqa: S603
-            command,  # noqa: S607
-            capture_output=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            text=True,
-        )
-        if done.returncode != 0:
-            message = f"gh api {path} failed"
-            raise SelectionError(message)
-        try:
-            document: object = json.loads(done.stdout)
-        except ValueError as error:
-            message = f"gh api {path} did not answer JSON"
-            raise SelectionError(message) from error
-        return document
-
-    return call
 
 
 def history_of(root: Path, before: str) -> list[str]:
@@ -444,67 +246,3 @@ def listed_shards(root: Path) -> list[dict[str, str]]:
         message = "the shard list is empty or malformed"
         raise SelectionError(message)
     return shards
-
-
-def select_delivery(root: Path, before: str, sha: str, api: Api) -> Selection:
-    """Return the selection for a push of ``sha`` over ``before``; any failure runs everything."""
-    if not DELIVERY_RUNS_SHARDS:
-        return Selection(run_shards=False, directories=FULL_DIRECTORIES, reason=NO_SHARD_REASON)
-    try:
-        if not is_commit(sha):
-            return full("the pushed commit is not a commit id")
-        base = tested_base(api, history_of(root, before))
-        if base is None:
-            return full(f"no delivery of the last {MAX_WALK} commits finished its checks green")
-        changed = without_comment_only_edits(root, base, sha, changed_since(root, base, sha))
-        selection = choose(changed, listed_shards(root), root)
-    except Exception as error:  # noqa: BLE001 - whatever goes wrong, the answer is everything
-        return full(f"the selection failed ({type(error).__name__}: {error})")
-    return Selection(
-        run_shards=selection.run_shards,
-        directories=selection.directories,
-        reason=f"changes since {base[:12]}: {selection.reason}",
-    )
-
-
-def render(selection: Selection) -> str:
-    """Return the selection as the ``name=value`` text a step appends to ``$GITHUB_OUTPUT``.
-
-    A selection whose directories are not all in the accepted shape is replaced by the full one.
-    """
-    if not selection.directories or not all(
-        name in FULL_DIRECTORIES or DIRECTORY.fullmatch(name) for name in selection.directories
-    ):
-        selection = full("a directory is not in the accepted shape")
-    lines = [
-        f"shards={'true' if selection.run_shards else 'false'}",
-        f"directories<<{DELIMITER}",
-        *selection.directories,
-        DELIMITER,
-    ]
-    return "\n".join(lines) + "\n"
-
-
-def main(argv: Sequence[str]) -> int:
-    """Print the outputs for a delivery of ``--sha`` over ``--before``; always return 0."""
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", maxsplit=1)[0])
-    parser.add_argument("--before", required=True)
-    parser.add_argument("--sha", required=True)
-    parser.add_argument("--repository", default=os.environ.get("REPO", ""))
-    parser.add_argument("--root", type=Path, default=REPO_ROOT)
-    try:
-        args = parser.parse_args(argv)
-        selection = select_delivery(args.root, args.before, args.sha, gh_api(args.repository))
-    except SystemExit:
-        selection = full("the arguments could not be read")
-    print(f"delivery selection: {selection.reason}", file=sys.stderr)
-    print(
-        f"  shards run: {selection.run_shards}; directories: {', '.join(selection.directories)}",
-        file=sys.stderr,
-    )
-    sys.stdout.write(render(selection))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
