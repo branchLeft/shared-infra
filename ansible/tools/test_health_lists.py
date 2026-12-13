@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -274,27 +276,203 @@ class HealthListsTests(unittest.TestCase):
         problems = self.fixture.run()
         self.assertTrue(any("has no role directory" in line for line in problems))
 
-    def test_active_container_unit_not_listed_is_red(self) -> None:
-        units = self._units_file({"unit": "stray.service", "active": "active"})
+    def test_active_delivered_unit_not_listed_is_red(self) -> None:
+        self.fixture.ship("other.service")
+        units = self._units_file({"unit": "other.service", "active": "active"})
         problems = self.fixture.run(units_file=units)
         self.assertTrue(
-            any("name=stray.service" in line and "not listed" in line for line in problems)
+            any(
+                "name=other.service" in line and "not listed" in line and "role=r" in line
+                for line in problems
+            )
         )
 
+    def test_active_unnamed_unit_is_red_and_its_name_is_withheld(self) -> None:
+        units = self._units_file({"unit": "stray.service", "active": "active"})
+        problems = self.fixture.run(units_file=units)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("1 active unit(s) the repository does not name", problems[0])
+        self.assertNotIn("stray", "\n".join(problems))
+
+    def test_active_unnamed_compose_slug_is_withheld(self) -> None:
+        units = self._units_file({"unit": "branchleft-compose@tenantx.service", "active": "active"})
+        problems = self.fixture.run(units_file=units)
+        self.assertNotIn("tenantx", "\n".join(problems))
+        self.assertEqual(len(problems), 1)
+
+    def test_active_instance_of_a_delivered_template_is_withheld_by_template(self) -> None:
+        self.fixture.ship("branchleft-spool-path@.service")
+        units = self._units_file(
+            {"unit": "branchleft-spool-path@tenantx.service", "active": "active"}
+        )
+        problems = self.fixture.run(units_file=units)
+        text = "\n".join(problems)
+        self.assertNotIn("tenantx", text)
+        self.assertTrue(
+            any(
+                "branchleft-spool-path@(withheld).service" in line and "1 instance(s)" in line
+                for line in problems
+            )
+        )
+
+    def test_host_with_no_list_is_not_compared_whatever_its_units_file_holds(self) -> None:
+        missing = self.fixture.root / "absent.json"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = health_lists.main(
+                [
+                    "check",
+                    "--host",
+                    "micros1",
+                    "--units",
+                    str(missing),
+                    "--if-present",
+                    "--round-trip",
+                    "success",
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("Not compared: host=micros1 has no health list", out.getvalue())
+
     def test_inactive_container_unit_not_listed_passes(self) -> None:
-        units = self._units_file({"unit": "stray.service", "active": "inactive"})
-        self.assert_clean(self.fixture.run(units_file=units))
+        path = self.fixture.root / "units.json"
+        _write(
+            path,
+            json.dumps(
+                {
+                    "host": HOST,
+                    "units": [
+                        {"unit": "keep.service", "active": "active", "load": "loaded"},
+                        {"unit": "stray.service", "active": "inactive", "load": "loaded"},
+                    ],
+                }
+            ),
+        )
+        self.assert_clean(self.fixture.run(units_file=path))
+
+    def test_container_with_no_active_unit_compared_nothing_is_red(self) -> None:
+        units = self._units_file({"unit": "keep.service", "active": "inactive"})
+        problems = self.fixture.run(units_file=units)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("compared nothing", problems[0])
+
+    def test_judged_line_counts_covered_and_new_without_names(self) -> None:
+        path = self.fixture.root / "units.json"
+        _write(
+            path,
+            json.dumps(
+                {
+                    "host": HOST,
+                    "units": [
+                        {"unit": "keep.service", "active": "active", "load": "loaded"},
+                        {"unit": "stray.service", "active": "active", "load": "loaded"},
+                    ],
+                }
+            ),
+        )
+        self.fixture.write_explained()
+        line = health_lists.judged_line(self.fixture.root, path)
+        self.assertEqual(
+            line,
+            f"judged: host={HOST}: the container shows 2 active unit(s) and timer(s); "
+            "the list or the explained file covers 1, and 1 are new",
+        )
+        self.assertNotIn("stray", line)
+
+    def test_judged_line_says_compared_nothing_for_zero_active(self) -> None:
+        units = self._units_file({"unit": "keep.service", "active": "inactive"})
+        self.fixture.write_explained()
+        line = health_lists.judged_line(self.fixture.root, units)
+        self.assertIn("0 active units or timers: compared nothing", line)
+
+    def test_missing_units_file_is_red_when_round_trip_succeeded(self) -> None:
+        missing = self.fixture.root / "absent.json"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = health_lists.main(
+                [
+                    "check",
+                    "--host",
+                    HOST,
+                    "--units",
+                    str(missing),
+                    "--if-present",
+                    "--round-trip",
+                    "success",
+                ]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("Red: the round trip succeeded but wrote no units.json", out.getvalue())
+
+    def test_missing_units_file_is_not_compared_when_round_trip_failed(self) -> None:
+        missing = self.fixture.root / "absent.json"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = health_lists.main(
+                [
+                    "check",
+                    "--host",
+                    HOST,
+                    "--units",
+                    str(missing),
+                    "--if-present",
+                    "--round-trip",
+                    "failure",
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("Not compared: the round trip wrote no units.json", out.getvalue())
+
+    def test_units_without_round_trip_outcome_is_refused(self) -> None:
+        missing = self.fixture.root / "absent.json"
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            health_lists.main(["check", "--host", HOST, "--units", str(missing)])
+
+    def test_listed_unit_the_container_does_not_run_is_not_red(self) -> None:
+        self.fixture.ship("gone.service")
+        self.fixture.list_host(_listing(units=("keep.service", "gone.service")))
+        units = self._units_file({"unit": "keep.service", "active": "active"})
+        self.fixture.write_explained()
+        problems, notes = health_lists.judge(self.fixture.root, hosts=(HOST,), units_file=units)
+        self.assertEqual(problems, [])
+        self.assertTrue(any("1 listed name(s) the container does not run" in n for n in notes))
+
+    def test_units_file_for_another_host_is_red(self) -> None:
+        units = self._units_file({"unit": "keep.service", "active": "active"}, host="ops1")
+        problems = self.fixture.run(units_file=units)
+        self.assertTrue(any("is for host=ops1" in line for line in problems))
+
+    def test_empty_units_file_is_red(self) -> None:
+        path = self.fixture.root / "units.json"
+        _write(path, "")
+        problems = self.fixture.run(units_file=path)
+        self.assertTrue(any("the units file is empty" in line for line in problems))
+
+    def test_units_file_without_units_list_is_red(self) -> None:
+        path = self.fixture.root / "units.json"
+        _write(path, json.dumps({"host": HOST}))
+        problems = self.fixture.run(units_file=path)
+        self.assertTrue(any("has no units list" in line for line in problems))
 
     def test_path_unit_in_container_is_not_judged(self) -> None:
-        units = self._units_file({"unit": "stray.path", "active": "active"})
-        self.assert_clean(self.fixture.run(units_file=units))
+        path = self.fixture.root / "units.json"
+        _write(
+            path,
+            json.dumps(
+                {
+                    "host": HOST,
+                    "units": [
+                        {"unit": "keep.service", "active": "active", "load": "loaded"},
+                        {"unit": "stray.path", "active": "active", "load": "loaded"},
+                    ],
+                }
+            ),
+        )
+        self.assert_clean(self.fixture.run(units_file=path))
 
     def test_real_tree_passes(self) -> None:
         self.assertEqual(health_lists.check(health_lists.ROOT), [])
 
-    def _units_file(self, entry: Mapping[str, str]) -> Path:
+    def _units_file(self, entry: Mapping[str, str], host: str = HOST) -> Path:
         path = self.fixture.root / "units.json"
-        _write(path, json.dumps({"host": HOST, "units": [dict(entry, load="loaded")]}))
+        _write(path, json.dumps({"host": host, "units": [dict(entry, load="loaded")]}))
         return path
 
 

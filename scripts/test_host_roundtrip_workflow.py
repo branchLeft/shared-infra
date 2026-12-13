@@ -188,6 +188,7 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
     if not any("host_roundtrip.py" in run and "--out" in run for run in runs):
         found.append("it does not run the round-trip tool with --out")
     found += leg_closing_problems(steps)
+    found += health_compare_problems(steps)
     if "GITHUB_STEP_SUMMARY" not in "".join(runs):
         found.append("nothing writes the job summary")
     return found
@@ -211,6 +212,7 @@ DOWNLOAD_WITH = {
     "path": "${{ runner.temp }}/proofs",
     "merge-multiple": True,
 }
+HEALTH_LOG_PIPE = '| tee -a "$GITHUB_STEP_SUMMARY"'
 TALLY_RUN = 'python3 ansible/tools/host_roundtrip_tally.py "$RUNNER_TEMP/proofs" "$LEGS" >> "$GITHUB_STEP_SUMMARY"'
 
 
@@ -270,6 +272,49 @@ def leg_closing_problems(steps: list[dict]) -> list[str]:
             found.append(
                 f"the closing steps do not follow the tool step in order: {names}"
             )
+    return found
+
+
+def health_compare_problems(steps: list[dict]) -> list[str]:
+    """The leg compares its host's health list with its container, after the round trip, always."""
+    found: list[str] = []
+    compare = [s for s in steps if "health_lists.py" in str(s.get("run", ""))]
+    if len(compare) != 1:
+        return ["the leg does not compare its host's health list in exactly one step"]
+    step = compare[0]
+    run = str(step.get("run", ""))
+    if "check" not in run.split() or "--if-present" not in run.split():
+        found.append("the health list step does not check with --if-present")
+    if "--units" not in run or '--host "$HOST"' not in run:
+        found.append("the health list step does not name its host and its units.json")
+    if step.get("if") != f"always() && {HAS_PAIR}":
+        found.append("the health list step does not run whatever the round trip found")
+    tool = [i for i, s in enumerate(steps) if "host_roundtrip.py" in str(s.get("run", ""))]
+    if not tool or steps.index(step) <= tool[0]:
+        found.append("the health list step does not follow the round trip")
+    rest = run
+    if "set -o pipefail\n" not in run:
+        found.append(
+            "the health list step does not set pipefail, so a red would not fail it"
+        )
+    else:
+        rest = rest.replace("set -o pipefail\n", "", 1)
+    if HEALTH_LOG_PIPE not in run:
+        found.append(
+            "the health list step's text does not also reach the job log (tee -a)"
+        )
+    else:
+        rest = rest.replace(HEALTH_LOG_PIPE, "", 1)
+    if "--round-trip" not in run.split() or "${{ steps.roundtrip.outcome }}" not in str(
+        step.get("env", {})
+    ):
+        found.append("the health list step is not given the round trip's outcome")
+    if tool and steps[tool[0]].get("id") != "roundtrip":
+        found.append(
+            "the round trip step has no id roundtrip for the health list step to read"
+        )
+    if MASKING.search(rest):
+        found.append("the health list step could mask its own exit")
     return found
 
 
@@ -458,6 +503,19 @@ class WorkflowShapeTest(unittest.TestCase):
                 '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"\n',
                 '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"; exit 0\n',
             ),
+            "the health list outcome not passed": (
+                "          ROUNDTRIP: ${{ steps.roundtrip.outcome }}\n",
+                "",
+            ),
+            "the round trip step without its id": ("        id: roundtrip\n", ""),
+            "pipefail gone from the health list step": (
+                "          set -o pipefail\n",
+                "",
+            ),
+            "the health list text kept from the job log": (
+                ' | tee -a "$GITHUB_STEP_SUMMARY"',
+                ' >> "$GITHUB_STEP_SUMMARY"',
+            ),
             "a schedule on the hour": ("'27 1 * * *'", "'0 1 * * *'"),
             "another workflow's time": ("'27 1 * * *'", "'41 2 * * *'"),
             "a second input missing": ("      newer:\n", "      newest:\n"),
@@ -493,9 +551,11 @@ class WorkflowShapeTest(unittest.TestCase):
                 '          --record "$RUNNER_TEMP/proof/pick-$LEG.json"\n', ""
             ),
             "the token given to the tool step": (
-                "      - name: Round trip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n",
-                "      - name: Round trip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n"
-                "          GITHUB_TOKEN: ${{ github.token }}\n",
+                "      - name: Round trip\n        id: roundtrip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n",
+                (
+                    "      - name: Round trip\n        id: roundtrip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n"
+                    "          GITHUB_TOKEN: ${{ github.token }}\n"
+                ),
             ),
             "a token anywhere but the pair step": (
                 "    timeout-minutes: 45\n",
