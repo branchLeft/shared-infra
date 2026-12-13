@@ -40,8 +40,7 @@ to spare.
 - The workflow list is read once, then the runs of each workflow for the day. Listing by
   workflow keeps it to a few calls.
 - Jobs are read for the runs a number needs: pull request and scheduled runs of `ansible.yml`,
-  push runs of `ansible-delivery.yml`, and push, scheduled and manual runs of `release.yml`. The
-  old delivery file may be gone from the repository; then only `release.yml` runs are deliveries.
+  and push runs of `ansible-delivery.yml`.
 - The other completed runs of the day are sampled for the waited ratio. The sample takes every
   Nth run, in run id order, where N is the smallest whole number that fits the calls left. The
   day file states N, the runs sampled, how many other runs there were, and whether the sample
@@ -89,9 +88,8 @@ Every label states what the number is counted over, and the summary shows n besi
   created to that job finishing, from the job's latest attempt. A pull request whose gate failed
   or never finished is not in it. n is runs. The clock starts at run creation, not at the pull
   request's opening.
-- **Delivery time to apply finished.** Over push runs of `ansible-delivery.yml` and runs of
-  `release.yml` (push, schedule, manual), the apply jobs that succeeded: minutes from the run being
-  created to the apply job finishing. The apply job is
+- **Delivery time to apply finished.** Over push runs of `ansible-delivery.yml`, the apply jobs
+  that succeeded: minutes from the run being created to the apply job finishing. The apply job is
   the one whose name, after the last `/`, starts with `apply`. n is apply jobs. This is not
   merge-to-host time: the clock starts when the run is created, after the merge, and stops when
   the apply job ends, not when a host last changed.
@@ -109,38 +107,25 @@ Every label states what the number is counted over, and the summary shows n besi
   in the program: `return-drill.yml` and `restore-drill.yml`) in the stored days within 30 days.
   A run is a drill by its workflow file, not by the words in its name. Null means none is stored.
 
-- **Releases by tag.** The number of runs of `release.yml` (push, schedule, manual) that had a
-  successful apply job whose name, before the first `/`, is `deliver` or `deliver-held`. A run
-  that reached two hosts is one release. Its apply jobs are in the delivery time figures; the run
-  is also counted on its own (`releases_by_tag`). A run that failed is not counted. A day whose
-  runs could not be read is reported as not computed, never as zero.
-- **Changes that waited for the owner.** Not measured. A host held for the owner is in
-  `deliver-held`; GitHub's run data does not say which commits a held host waited on, so no count
-  or time is published and the summary says so.
+- **Releases by tag.** The same apply jobs, from push runs of `release.yml` whose job name, before
+  the first `/`, is `deliver` or `deliver-held`. Each one is in the delivery time figures and
+  is also counted on its own (`releases_by_tag`). Until `release.yml` has runs, the count is 0.
 - **Merged changes not yet on a host.** Read once a day from GitHub and from the checkout: the
-  commits on `main` after the head commit of the newest delivery run (a push of
-  `ansible-delivery.yml`, or a `release.yml` run) whose routine apply jobs succeeded (the run's
-  `head_sha`), counted when `release_select.decide` says the commit's
+  commits on `main` after the head commit of the newest push run of `ansible-delivery.yml` whose
+  apply job succeeded (the run's `head_sha`), counted when `release_select.decide` says the commit's
   changed paths reach a host. It needs the full history of `main`, and it counts the commits of
   `origin/main` up to its tip, never the checked-out head, so a run on a branch does not count its
   own commits. A shallow checkout is reported as not computed, never as a number. The workflow
   checks out with `fetch-depth: 0` for this.
-  A release run is no delivery by its colour, so `release.yml` is listed without a conclusion
-  filter, 100 runs in one call. Its jobs are read newest first, and the read stops at the first
-  run whose routine apply succeeded. Runs that delivered nothing are read and skipped. If the list
-  or the call budget ends first, the figure says "not found within N runs" and gives no number.
-- **Merged to running on the routine hosts.** From `ansible-delivery.yml` and `release.yml`. For
-  each first-parent commit of `main` that reaches a routine host, the minutes from the commit's
-  merge (its committer time) to the end of the first delivery job whose commit contains it. A
-  delivery ends when its last routine host has finished, and only a delivery whose routine apply
-  jobs all succeeded counts. A release by tag counts its `deliver` apply jobs only; `deliver-held`
-  (hosts held for the owner) is not in it, and a release that delivered nothing to a routine host
-  counts for none. Each commit is counted once, on the UTC
+- **Merged to running on the host.** For each first-parent commit of `main` that reaches a host,
+  the minutes from the commit's merge (its committer time) to the end of the first apply whose
+  commit contains it. A delivery that reaches several hosts ends when the last of them has
+  finished, and only a delivery whose apply jobs all succeeded counts. A release by tag counts its
+  `deliver` and `deliver-held` apply jobs and no others. Each commit is counted once, on the UTC
   day of that apply: the day's stored figure is the minutes for the commits that apply delivered.
   The 7-day and 14-day figures are the median, p90 and count over those stored values. A commit
   not yet applied is not in the median; "Merged changes not yet on a host" counts it. The applies
-  are the newest ten applied deliveries among the listed release runs, so a day older than them is
-  reported as not computed.
+  are the newest ten successful deliveries, so a day older than them is reported as not computed.
   This is the wait a change spends before a host runs it. It is not delivery time, which starts
   when the delivery run is created. The sampled queue figure leaves 20 calls unspent for this
   number, so the sample cannot use them all first.
