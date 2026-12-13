@@ -282,7 +282,7 @@ repository.
 - The settings in `molecule.yml` are measured on two hosts: Docker Desktop (the
   owner's machine) and a GitHub `ubuntu-24.04` runner (cgroup v2, Docker 28.0.4), where
   the full harness passed with `cgroupns_mode: host` in place. The runner evidence is a
-  push run on `main` https://github.com/branchLeft/shared-infra/actions/runs/40191479010,
+  push run on `main` [40191479010](https://github.com/branchLeft/shared-infra/actions/runs/40191479010),
   whose job `Harness: ansible/patterns/files_and_units` passes with the host namespace in
   place.
 - The Ansible workflow's harness jobs run on `ubuntu-24.04`, not `ubuntu-latest`. The
@@ -298,7 +298,8 @@ repository.
 
 A role reaches a host only through the gated workflow (ANS-17). In shared-infra that
 workflow is [`.github/workflows/release.yml`](../../../.github/workflows/release.yml).
-It runs twice a day on a schedule (08:30 and 13:30 UTC) and on a manual request, and on
+It starts on a push to `main` (a release in the day window, 08:00 to 20:00 UTC), on four
+backstop schedules (00:30, 06:30, 12:30 and 18:30 UTC) and on a manual request, and on
 nothing else. It calls a reusable workflow, `ansible-gated-apply.yml` at tag `v1.7.0` of
 `branchLeft/github-workflows`, which lints the roles and patterns; a release runs no Molecule
 shard. Two of its jobs matter here:

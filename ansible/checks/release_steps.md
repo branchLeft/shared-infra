@@ -179,7 +179,7 @@ the newest tag of each held host from GitHub and refuses if one changed since `d
 so a held host that a newer release tagged is refused (`test_release_gate.py` has the case, and
 `HeldHostTaggedByANewerReleaseTests` runs the gate's `recheck` on it). `recheck` also refuses when
 a newer run of `release.yml` on main has a `deliver`, `deliver-held`, `cut` or `cut-held` job that
-is not skipped (it got past `decide`), or when the runs cannot be read (`newer_problem`): the owner
+is not skipped (it got past `decide`; a newer run whose decide is only queued does not count, and one whose decide is under way does), or when the runs cannot be read (`newer_problem`): the owner
 is told to start a new release, so a held commit is never applied over a newer release's tag.
 
 ## What `decide` hands on

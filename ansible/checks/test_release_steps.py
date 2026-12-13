@@ -802,6 +802,36 @@ class DecideTests(Quiet):
             self.outputs.unlink()
             self.summary.unlink()
 
+    def test_sabotage_an_approved_older_run_between_jobs_blocks_a_later_decide(self) -> None:
+        # The owner approved run 900 and its recheck passed: from then until its held hosts are
+        # applied and tagged, a later decide must not deliver. Each state is a moment in between.
+        done = release_steps.JOB_NAMES
+        moments = (
+            # approve is still finishing its recheck step
+            [
+                finished_row(done["decide"], "success"),
+                job_row(done["approve"], "in_progress"),
+            ],
+            # approve has passed; deliver-held is not listed yet
+            [
+                finished_row(done["decide"], "success"),
+                finished_row(done["approve"], "success"),
+            ],
+            # deliver-held applied; cut-held is not listed yet
+            [
+                finished_row(done["decide"], "success"),
+                finished_row(done["approve"], "success"),
+                finished_row(done["deliver-held"], "success"),
+            ],
+        )
+        for rows in moments:
+            jobs = {"900": {"total_count": len(rows), "jobs": rows}}
+            _, outputs = self.overlapped([release_run(900, "in_progress")], jobs)
+            self.assertEqual("off", outputs["switch"], [row["name"] for row in rows])
+            self.assertIn("older release run 900", self.summary.read_text(encoding="utf-8"))
+            self.outputs.unlink()
+            self.summary.unlink()
+
     def test_a_finished_run_a_newer_run_and_this_run_do_not_block(self) -> None:
         busy = {"total_count": 1, "jobs": [job_row(release_steps.JOB_NAMES["deliver"], "queued")]}
         runs = [
@@ -1155,6 +1185,32 @@ class RecheckTests(Quiet):
                 self.assertIn("1100", str(caught.exception), (family, status))
                 self.assertIn("start a new release", str(caught.exception))
                 self.assertEqual([], fake.gate_calls(), (family, status))
+
+    def test_a_newer_run_whose_decide_is_only_queued_does_not_refuse_the_approval(self) -> None:
+        # Queued behind the decide slot, it has read nothing: it will read this run when it starts,
+        # and the overlap read there refuses it while this run's held hosts are applied.
+        for status in ("queued", "waiting", "pending", "requested"):
+            rows = [
+                {"name": release_steps.JOB_NAMES["decide"], "status": status, "conclusion": None}
+            ]
+            fake = self.with_newer_run(rows)
+            self.assertEqual(0, release_steps.recheck(self.env(), fake), status)
+            self.assertEqual(1, len(fake.gate_calls()), status)
+
+    def test_a_newer_run_whose_decide_is_under_way_refuses_the_held_hosts(self) -> None:
+        # Its decide may already have read this run: it counts until its decide is finished.
+        rows = [
+            {
+                "name": release_steps.JOB_NAMES["decide"],
+                "status": "in_progress",
+                "conclusion": None,
+            }
+        ]
+        fake = self.with_newer_run(rows)
+        with self.assertRaises(release_steps.StepRefused) as caught:
+            release_steps.recheck(self.env(), fake)
+        self.assertIn("1100", str(caught.exception))
+        self.assertEqual([], fake.gate_calls())
 
     def test_a_newer_run_that_only_decided_and_skipped_its_deliveries_does_not_refuse(self) -> None:
         rows = [

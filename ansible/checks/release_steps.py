@@ -102,6 +102,9 @@ WAITING = "waiting"
 # status GitHub reports for an unfinished run is asked for in turn, one run a page.
 PUSH_WORKFLOW = "ansible-delivery.yml"
 UNFINISHED_STATUSES = ("queued", "in_progress", "waiting", "pending", "requested")
+# A job GitHub has not started: it has read nothing, so a newer run whose decide is in one of these
+# states does not count against a held approval (see past_decide).
+UNSTARTED_STATUSES = ("queued", "waiting", "pending", "requested")
 
 NONE = "none"
 MAIN_REF = "refs/heads/main"
@@ -922,9 +925,11 @@ def newer_problem(run: Runner, env: Mapping[str, str], repository: str) -> str |
 def past_decide(run: Runner, env: Mapping[str, str], repository: str, number: int) -> bool:
     """Return whether run ``number`` is past its decision, or still may deliver or cut.
 
-    A run that is still deciding or queued to decide counts (it will read and may deliver). A run
-    whose decide succeeded counts unless each of its delivering jobs is skipped. A run whose decide
-    failed or was cancelled does not count: nothing of it runs.
+    A run whose decide is under way counts (it may already have read this run). A run whose decide
+    is only queued does not count: it has read nothing, and when its decide starts it reads this run
+    (overlap_problem then sees this run's held jobs, or waits for them). A run whose decide
+    succeeded counts unless each of its delivering jobs is skipped. A run whose decide failed or was
+    cancelled does not count: nothing of it runs.
 
     Raises:
         StepRefused: its jobs are not read whole or are not shaped as expected.
@@ -948,8 +953,11 @@ def past_decide(run: Runner, env: Mapping[str, str], repository: str, number: in
         if family is not None:
             seen[family] = (status, row.get("conclusion"))
     decide = seen.get("decide")
+    if decide is not None and decide[0] in UNSTARTED_STATUSES:
+        # Queued to decide and not started: it has read nothing yet, so it does not count here.
+        return False
     if decide is None or decide[0] != FINISHED:
-        # Still deciding, or queued to decide: it may deliver, so it counts as past its decision.
+        # Under way (or not listed yet): it may already have read this run, so it counts.
         return True
     if decide[1] != "success":
         # Its decide failed, or was cancelled: nothing of it runs after that.
