@@ -135,6 +135,18 @@ def without_comments(text: str) -> str:
     return "\n".join(strip_comment(line) for line in text.splitlines())
 
 
+def without_comments_for_links(text: str) -> str:
+    """Return ``text`` for the textual scan: without its comments, unless it holds a triple quote.
+
+    ``strip_comment`` reads quotes one line at a time, so a line inside a multi-line string that
+    starts with a hash would be cut and a path in it lost. Such a file is read whole: a comment
+    kept by mistake is harmless, a reference lost is not.
+    """
+    if '"""' in text or "'''" in text:
+        return text
+    return without_comments(text)
+
+
 def unit_text(unit: Path, areas: tuple[str, ...]) -> str:
     """Return the text of every file in the named areas of a role or pattern."""
     chunks = []
@@ -627,6 +639,15 @@ def unresolved_references(root: Path) -> list[tuple[str, str]]:
     return scan_references(root).unresolved
 
 
+def in_unit_suite(path: Path, unit: Path) -> bool:
+    """Return whether ``path`` lies under the unit's own ``tests/unit`` suites.
+
+    Those run in the lint job's units leg on every pull request that changes Ansible, whatever
+    they name, so a name in one links nothing. See ci_select.comments.md, block 12.
+    """
+    return (unit / "tests" / "unit") in path.parents
+
+
 @functools.cache
 def text_references(root: Path) -> dict[str, set[str]]:
     """Map each role or pattern to the other ones whose files name it.
@@ -636,10 +657,15 @@ def text_references(root: Path) -> dict[str, set[str]]:
     paths = [unit_path(unit, root) for unit in units(root)]
     texts: dict[str, str] = {}
     for unit in units(root):
+        # A README names a role in prose, which links nothing; a comment is not code either;
+        # a unit's own unit suite is run on every change to Ansible.
         chunks = [
-            path.read_text(encoding="utf-8", errors="ignore")
+            without_comments_for_links(path.read_text(encoding="utf-8", errors="ignore"))
             for path in sorted(unit.rglob("*"))
-            if path.is_file() and not path.is_symlink()
+            if path.is_file()
+            and not path.is_symlink()
+            and path.suffix != ".md"
+            and not in_unit_suite(path, unit)
         ]
         texts[unit_path(unit, root)] = "\n".join(chunks)
     named_by: dict[str, set[str]] = {path: set() for path in paths}

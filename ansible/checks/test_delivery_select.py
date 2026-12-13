@@ -569,6 +569,8 @@ class SelectDeliveryTest(unittest.TestCase):
     def test_a_comment_only_edit_beside_a_role_runs_only_that_role(self) -> None:
         selection = self.selected([".yamllint", ROLE_FILE], comment_only=True)
         self.assertTrue(selection.run_shards)
+        # ci_jump's unit test holds "ci_login" as an owner key. A unit's own tests/unit links
+        # nothing: the lint job runs every unit's suite on each change to Ansible.
         self.assertEqual(("roles/ci_login",), selection.directories)
 
     def test_a_real_lint_setting_edit_still_runs_every_shard(self) -> None:
