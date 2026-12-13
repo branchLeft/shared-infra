@@ -1310,7 +1310,7 @@ class PruneTests(unittest.TestCase):
     def test_a_failure_to_prune_is_ignored_and_the_verdict_is_still_saved(self) -> None:
         store = tool.VerdictStore(self.root)
         verdict = tool.Verdict(COMMIT_A, tool.GREEN, 0)
-        with mock.patch.object(tool.os, "scandir", side_effect=OSError("denied")):
+        with mock.patch.object(os, "scandir", side_effect=OSError("denied")):
             store.save(verdict)
         self.assertIsNotNone(store.load(COMMIT_A))
 
@@ -1668,6 +1668,21 @@ class SabotageTests(unittest.TestCase):
                     name,
                     mock.patch.object(tool, "UNSTORED_NAMES", frozenset()),
                 )
+
+
+class GateLimitTests(unittest.TestCase):
+    """The gate ends its own run before the program stops it (both files are read as text)."""
+
+    def test_the_gate_ends_its_own_run_before_the_program_stops_it(self) -> None:
+        here = Path(__file__).resolve().parent
+        gate = (here / "health_gate.py").read_text(encoding="utf-8")
+        program = (here.parent / "roles" / "pull_trigger" / "files" / "pull_trigger.py").read_text(
+            encoding="utf-8"
+        )
+        deadline = int(re.findall(r"^GATE_DEADLINE_SECONDS: Final = (\d+)$", gate, re.M)[0])
+        margin = int(re.findall(r"^BACKSTOP_MARGIN_SECONDS: Final = (\d+)$", gate, re.M)[0])
+        limit = int(re.findall(r"^HEALTH_GATE_TIMEOUT_SECONDS: Final = (\d+)$", program, re.M)[0])
+        self.assertLess(deadline + margin, limit)
 
 
 if __name__ == "__main__":

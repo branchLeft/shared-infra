@@ -338,10 +338,13 @@ HEALTH_GATE_PATH: Final = "ansible/tools/health_gate.py"
 HEALTH_LIST_DIR: Final = "ansible/tools/health"
 HEALTH_STATE_NAME: Final = "health"
 # The gate's own deadline is 150 seconds (health_gate.py). This limit is above it, so a gate that
-# finishes is never cut short, and small enough that the worst case (an apply of 3600 seconds, its
-# kill of 30, this limit, the gate's kill of 30) is 3830 seconds: a minute under the delivery's
-# 3900-second cut.
+# finishes is never cut short.
 HEALTH_GATE_TIMEOUT_SECONDS: Final = 170
+# The report is not asked when more than this many seconds have passed since execute began (a
+# monotonic clock, so the lock wait and the git commands count). The gate then starts by 3500
+# seconds, and ends by 3500 + 170 + the gate's kill of 30 = 3700 seconds, inside the delivery's
+# 3900-second cut. The cut is not held by this: a delivery can pass it without a report.
+HEALTH_LATE_SECONDS: Final = 3500
 HEALTH_POLL_SECONDS: Final = 0.2
 # The valid answer is one line under 64 bytes; a gate that writes this many is malformed and killed.
 HEALTH_ANSWER_LIMIT: Final = 64
@@ -2946,25 +2949,12 @@ def run_health_gate(
     its standard error discarded. Its answer is read to a fixed size. It is stopped at ``timeout``
     or when ``stop`` is set, and killed at once if it writes more than an answer may be.
 
-    Only the health report is caught here: any fault in it is a ``none`` answer, and no fault
-    reaches the caller.
+    Only the health report is caught here: any fault in it, of any class, is a ``none`` answer
+    with the reason ``fault``, and no fault reaches the caller.
     """
     try:
         return _ask_gate(checkout, playbook, commit, state_dir, timeout, stop or threading.Event())
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        IndexError,
-        AttributeError,
-        RuntimeError,
-        MemoryError,
-        RecursionError,
-        subprocess.SubprocessError,
-        StateError,
-    ):
-        # The list is the exceptions this report can meet; one not on it is not caught.
+    except Exception:  # noqa: BLE001 - nothing the report does may change a verdict
         return none_answer("fault")
 
 
@@ -3397,6 +3387,7 @@ class Trigger:
         stop: threading.Event,
         clock: Clock = utc_now,
         receiving: Receiving | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         """Wire the pieces a run needs."""
         self._config = config
@@ -3404,6 +3395,9 @@ class Trigger:
         self._stop = stop
         self._caller = caller
         self._clock = clock
+        self._monotonic = monotonic
+        # When execute began, on the monotonic clock: the health report is late after a while.
+        self._begun = monotonic()
         self._receiving = receiving or Receiving()
         self._workspace = Workspace(config.state_dir)
         self._journal = Journal(config.log_dir, config.keep_runs)
@@ -3454,6 +3448,7 @@ class Trigger:
             The verdict.
         """
         started = self._clock()
+        self._begun = self._monotonic()
         commit = request.commit if isinstance(request, (Request, BundleRequest)) else "-"
         try:
             self._workspace.prepare()
@@ -3487,8 +3482,10 @@ class Trigger:
         except OSError as error:
             say(f"pull-trigger: the log could not be written: {error.strerror}\n")
         if self._health is not None:
-            # Its own line, after the run's line. A fault writing it changes nothing else.
-            with contextlib.suppress(OSError):
+            # Its own line, after the run's line. A fault in writing it, of any class, changes
+            # nothing else.
+            # Any class of fault: the line is not written, and nothing else changes.
+            with contextlib.suppress(Exception):
                 self._journal.append(self._health.line(commit))
         return verdict
 
@@ -3850,7 +3847,10 @@ class Trigger:
             self._print_look(declaration)
         verdict = self._verdict_of(result, mode, log_path)
         self._after_run(mode, commit, verdict)
-        # After the records: a kill during the gate loses the report and nothing else.
+        # After the records and the proven mark, and before the run's own log line. The gate waits
+        # for the lock, so the checkout is not swept while it reads. A SIGKILL during the gate
+        # loses the report, the run's log line and the summary line; the floor, the proven mark
+        # and the return records are already written. A SIGTERM loses none of them.
         self._health = self._health_answer(mode, checkout, commit, verdict)
         return verdict
 
@@ -3860,20 +3860,28 @@ class Trigger:
         """Ask the gate of the checkout, but only after an apply whose playbook ended with success.
 
         Never in check mode, never for a step or a return, never after a failure, a timeout or a
-        stop. The answer is returned for the log only; the verdict is what it was before.
+        stop. Not asked, and answered ``none`` with the reason ``late``, when more than
+        HEALTH_LATE_SECONDS have passed since execute began. The answer is returned for the log
+        only; the verdict is what it was before. Any fault here is ``none`` with the reason
+        ``fault``, whatever its class.
         """
-        if not self._config.health_report or mode is not Mode.APPLY:
-            return None
-        if verdict.exit_code not in (Exit.UNCHANGED, Exit.APPLIED):
-            return None
-        return run_health_gate(
-            checkout,
-            self._config.playbook,
-            commit,
-            self._workspace.root / HEALTH_STATE_NAME,
-            self._config.health_timeout_seconds,
-            self._stop,
-        )
+        try:
+            if not self._config.health_report or mode is not Mode.APPLY:
+                return None
+            if verdict.exit_code not in (Exit.UNCHANGED, Exit.APPLIED):
+                return None
+            if self._monotonic() - self._begun > HEALTH_LATE_SECONDS:
+                return none_answer("late")
+            return run_health_gate(
+                checkout,
+                self._config.playbook,
+                commit,
+                self._workspace.root / HEALTH_STATE_NAME,
+                self._config.health_timeout_seconds,
+                self._stop,
+            )
+        except Exception:  # noqa: BLE001 - nothing the report does may change a verdict
+            return none_answer("fault")
 
     @staticmethod
     def _verdict_of(result: PlaybookResult, mode: Mode, log_path: Path) -> Verdict:

@@ -711,20 +711,29 @@ health-report=green|red|known-red|none count=N commit=<40 hex> [reason=WORD]
   in the same checkout, where `HOST` is the playbook's own name (`ansible/playbooks/db1.yml` gives
   `db1`). Its state is a private directory `health` under the state directory. It is stopped at
   `health_timeout_seconds` (default 170, a little above the gate's own 150 seconds; the limit may
-  not be set above 170). The worst case of an apply of 3600 seconds, its kill of 30, this limit and
-  the gate's kill of 30 is 3830 seconds, a minute under the delivery's 3900-second cut.
+  not be set above 170). The report is not asked when more than 3500 seconds have passed since
+  the request began (a monotonic clock, started at the beginning of the request, so the lock wait
+  and the git commands count); the answer is then `none` with the reason `late`, and the gate is
+  not started. So the gate starts by 3500 seconds and ends by 3500 + 170 + its kill of 30 = 3700
+  seconds, inside the delivery's 3900-second cut. The cut is not held by this: a delivery can pass
+  it without a report, when what came before the gate took longer.
 - **Links.** The gate, the host's list and `explained.json` are each resolved and must be a regular
   file inside the resolved checkout; a link that leads out of it is `no-gate` or `no-list`.
-- **Order.** The gate is asked after the run's records and the proven mark are written, so a kill
-  during the gate loses the report and nothing else.
+- **Order.** The gate is asked after the run's records and the proven mark are written, and before
+  the run's own log line (the gate waits for the lock, so the checkout is not swept meanwhile). A
+  SIGKILL during the gate therefore also loses the run's log line and its summary line; the floor,
+  the proven mark and the return records are already written. A SIGTERM loses none of them: the
+  gate is stopped at once and the run's lines are written.
 - **What the answer is.** Only a line of the gate's shape whose word agrees with its exit status
   (0 green, 10 known-red, 30 red) is believed, read to a fixed 64 bytes. A gate that writes more is
   killed at once. `none` is written with a reason: `no-gate` (the commit has no gate), `no-list` (no
   list for the host or no explained file), `timeout` (stopped), `interrupted` (a stop was asked during
   the gate, which then ends at once with the apply's own status), `crash` (the status and the word
   disagree or the program could not run), `unreadable` (no answer of the shape or too much output)
-  or `fault` (any other exception in the health report; the list of exceptions is in the code).
-  The gate's exit ends the read, so a grandchild that keeps the pipe open does not hold the answer.
+  `late` (more than 3500 seconds had passed since the request began; the gate was not started) or
+  `fault` (any exception raised in asking the gate, of any class). A fault in writing the line
+  writes no line at all and changes nothing else. The gate's exit ends the read, so a grandchild
+  that keeps the pipe open does not hold the answer.
 - **What it changes.** Nothing else. The exit status, the one summary line on standard output, the
   rollback floor, the last-good and return records and the playbook's own output are exactly what
   they are without the report. The line is appended after the run's own line. A fault in writing it

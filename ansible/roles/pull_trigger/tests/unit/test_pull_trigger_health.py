@@ -8,16 +8,19 @@ the exit status and the one summary line of standard output are what they are wi
 """
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
 import re
 import shutil
+import signal
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 from unittest import mock
@@ -298,6 +301,44 @@ class HealthReportTests(unittest.TestCase):
         self.assertEqual(["tools", "ansible"], [p.name for p in path.parents][:2])
         self.assertEqual(scene.state / "work", path.parents[3])
 
+    def run_lines(self, scene: Scene) -> list[str]:
+        """Return the log lines the run itself wrote, with its times taken out."""
+        lines = [line for line in self.log_lines(scene) if not line.startswith("health-report=")]
+        return [re.sub(r"\d{4}-\d{2}-\d{2}[T ][\d:.]+\S*", "TIME", line) for line in lines]
+
+    def test_a_fault_of_any_class_in_asking_the_gate_changes_no_status_summary_or_run_line(
+        self,
+    ) -> None:
+        for fault in ANY_CLASS_FAULTS:
+            with self.subTest(fault=type(fault).__name__):
+                scene = self.scene()
+                with mock.patch.object(trigger, "_ask_gate", side_effect=fault):
+                    result = self.request(scene, self.commits["green"])
+                plain = self.scene(health=False)
+                without = self.request(plain, self.commits["green"])
+                self.assertEqual(without.code, result.code, result.errors)
+                self.assertEqual(without.summary, result.summary)
+                self.assertEqual(self.run_lines(plain), self.run_lines(scene))
+                self.assertEqual(
+                    [f"health-report=none count=0 commit={self.commits['green']} reason=fault"],
+                    self.health_lines(scene),
+                )
+
+    def test_a_fault_of_any_class_in_writing_the_line_changes_no_status_summary_or_run_line(
+        self,
+    ) -> None:
+        for fault in ANY_CLASS_FAULTS:
+            with self.subTest(fault=type(fault).__name__):
+                scene = self.scene()
+                with mock.patch.object(trigger.HealthAnswer, "line", side_effect=fault):
+                    result = self.request(scene, self.commits["green"])
+                plain = self.scene(health=False)
+                without = self.request(plain, self.commits["green"])
+                self.assertEqual(without.code, result.code, result.errors)
+                self.assertEqual(without.summary, result.summary)
+                self.assertEqual(self.run_lines(plain), self.run_lines(scene))
+                self.assertEqual([], self.health_lines(scene))
+
     def test_a_check_never_asks_the_gate(self) -> None:
         scene = self.scene()
         self.request(scene, self.commits["green"], mode="check")
@@ -412,9 +453,19 @@ class GateAnswerTests(unittest.TestCase):
         self.assertEqual(trigger.none_answer("no-gate"), answer)
 
 
-DELIVERY_APPLY_SECONDS = 3600  # the longest an apply may take (pull_trigger_timeout_seconds)
 DELIVERY_CUT_SECONDS = 3900  # the delivery's call to the host is cut here
 GREEN_GATE = "import sys\nprint('health=green count=0')\nsys.exit(0)\n"
+# Exceptions of classes the report used to let through; each must change nothing of the apply.
+ANY_CLASS_FAULTS: tuple[BaseException, ...] = (
+    OverflowError("fault"),
+    ZeroDivisionError("fault"),
+    AssertionError("fault"),
+    EOFError("fault"),
+    ImportError("fault"),
+    SystemError("fault"),
+    BufferError("fault"),
+    ExceptionGroup("fault", [ValueError("fault")]),
+)
 
 
 def make_checkout(root: Path, gate_source: str) -> Path:
@@ -503,6 +554,89 @@ class HealthGuardTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 15)
         self.assertEqual(trigger.none_answer("interrupted"), answer)
 
+    def test_a_child_of_the_gate_that_outlives_a_normal_exit_is_killed(self) -> None:
+        pid_file = self.root / "child.pid"
+        source = (
+            "import subprocess, sys\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(child.pid))\n"
+            "print('health=green count=0')\n"
+            "sys.exit(0)\n"
+        )
+        self.assertEqual(trigger.HealthAnswer("green", 0), self.ask(self.fresh(source)))
+        child = int(pid_file.read_text(encoding="utf-8"))
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                return
+            if time.monotonic() > deadline:
+                os.kill(child, signal.SIGKILL)
+                self.fail("a child of a gate that exited normally was left alive")
+            time.sleep(0.05)
+
+    def make_trigger(
+        self, stop: threading.Event, monotonic: Callable[[], float] = time.monotonic
+    ) -> trigger.Trigger:
+        """Make the program for one apply on a host that asks for the report, with a short limit."""
+        config = trigger.parse_config(
+            trigger_config_text(health_report=True, health_timeout_seconds=20)
+        )
+        config = dataclasses.replace(config, state_dir=self.root / "state-dir")
+        # The program makes its state directory in execute; these tests call the report directly.
+        config.state_dir.mkdir(parents=True, exist_ok=True)
+        return trigger.Trigger(config, trigger.Tools(), io.BytesIO(), stop, monotonic=monotonic)
+
+    def test_a_stop_during_the_gate_ends_the_gate_through_the_program_too(self) -> None:
+        stop = threading.Event()
+        timer = threading.Timer(1.0, stop.set)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        checkout = self.fresh("import time\ntime.sleep(60)\n")
+        started = time.monotonic()
+        answer = self.make_trigger(stop)._health_answer(
+            trigger.Mode.APPLY, checkout, "0" * 40, trigger.Verdict(trigger.Exit.APPLIED, "applied")
+        )
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(trigger.none_answer("interrupted"), answer)
+
+    def late_answer(self, elapsed: float) -> tuple[trigger.HealthAnswer | None, bool]:
+        """Ask the program at a given time after its request began; return the answer and whether
+        the gate ran."""
+        mark = self.root / "gate-ran"
+        source = (
+            f"import sys\nopen({str(mark)!r}, 'w', encoding='utf-8').write('ran')\n"
+            "print('health=green count=0')\nsys.exit(0)\n"
+        )
+        ticks = [0.0]
+        made = self.make_trigger(threading.Event(), monotonic=lambda: ticks[0])
+        ticks[0] = elapsed
+        answer = made._health_answer(
+            trigger.Mode.APPLY,
+            self.fresh(source),
+            "0" * 40,
+            trigger.Verdict(trigger.Exit.APPLIED, "applied"),
+        )
+        ran = mark.exists()
+        mark.unlink(missing_ok=True)
+        return answer, ran
+
+    def test_the_report_is_asked_just_under_the_late_limit(self) -> None:
+        answer, ran = self.late_answer(trigger.HEALTH_LATE_SECONDS - 0.1)
+        self.assertEqual(trigger.HealthAnswer("green", 0), answer)
+        self.assertTrue(ran)
+
+    def test_the_report_is_asked_at_exactly_the_late_limit(self) -> None:
+        answer, ran = self.late_answer(float(trigger.HEALTH_LATE_SECONDS))
+        self.assertEqual(trigger.HealthAnswer("green", 0), answer)
+        self.assertTrue(ran)
+
+    def test_the_report_is_late_just_over_the_limit_and_the_gate_is_not_started(self) -> None:
+        answer, ran = self.late_answer(trigger.HEALTH_LATE_SECONDS + 0.1)
+        self.assertEqual(trigger.none_answer("late"), answer)
+        self.assertFalse(ran)
+
     def test_a_checkout_whose_tools_directory_is_a_link_out_of_it_is_no_gate(self) -> None:
         outside = make_checkout(self.root / "outside", GREEN_GATE)
         checkout = self.root / "checkout"
@@ -528,11 +662,14 @@ class HealthGuardTests(unittest.TestCase):
         self.assertEqual(trigger.none_answer("no-list"), self.ask(checkout))
 
     def test_the_gate_limit_leaves_a_minute_under_the_delivery_cut_in_the_worst_case(self) -> None:
+        # The report starts by the late limit, from the start of the request; the gate then ends
+        # by its limit and its kill.
         worst = (
-            DELIVERY_APPLY_SECONDS
-            + 2 * trigger.TERMINATE_GRACE_SECONDS
+            trigger.HEALTH_LATE_SECONDS
             + trigger.HEALTH_GATE_TIMEOUT_SECONDS
+            + trigger.TERMINATE_GRACE_SECONDS
         )
+        self.assertEqual(3700, worst)
         self.assertLessEqual(worst, DELIVERY_CUT_SECONDS - 60)
         with self.assertRaises(trigger.ConfigError):
             trigger.parse_config(
@@ -541,12 +678,6 @@ class HealthGuardTests(unittest.TestCase):
                     health_timeout_seconds=trigger.HEALTH_GATE_TIMEOUT_SECONDS + 1,
                 )
             )
-
-    def test_the_gate_ends_its_own_run_before_the_program_stops_it(self) -> None:
-        gate = (ROLE.parents[1] / "tools" / "health_gate.py").read_text(encoding="utf-8")
-        deadline = int(re.findall(r"^GATE_DEADLINE_SECONDS: Final = (\d+)$", gate, re.M)[0])
-        margin = int(re.findall(r"^BACKSTOP_MARGIN_SECONDS: Final = (\d+)$", gate, re.M)[0])
-        self.assertLess(deadline + margin, trigger.HEALTH_GATE_TIMEOUT_SECONDS)
 
 
 if __name__ == "__main__":
