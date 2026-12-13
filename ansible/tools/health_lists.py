@@ -65,6 +65,12 @@ WHEN_KEY: Final = re.compile(r"^\s*when:")
 INSTANCE_PREFIX: Final = re.compile(r"([A-Za-z0-9_.-]+)@\{\{")
 OFF_REASON_PREFIX: Final = "off on {host}:"
 MAX_REASON_CHARS: Final = 400
+HEADING: Final = "### Health list of {host}, judged apart from the round trip\n\n"
+FIX_LINE: Final = (
+    "To fix: add each named unit to ansible/tools/health/HOST.json, or to "
+    "ansible/tools/health/explained.json with its reason. A name marked withheld is one the "
+    "repository does not name: name it in a role, or read the host's own journal.\n\n"
+)
 
 
 class CheckError(Exception):
@@ -461,18 +467,28 @@ def _unit_judgements(
     return problems
 
 
-def check_container(manifest: health_gate.Manifest, units_file: Path) -> list[str]:
-    """Each unit or timer a container shows active that the host's list does not name."""
+def check_container(root: Path, manifest: health_gate.Manifest, units_file: Path) -> list[str]:
+    """Each unit or timer a container shows active that the host's list does not name.
+
+    A name the repository does not name (no role delivers it, the list does not name it) is
+    never printed: the log is public, and such a name can be a tenant's. It is counted instead.
+    """
     try:
         body = health_gate.load_json(units_file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise CheckError(f"the units file is unreadable: {error}") from None
     if not isinstance(body, dict) or body.get("host") != manifest.host:
         raise CheckError(f"the units file is not for host={manifest.host}")
+    units = body.get("units")
+    if not isinstance(units, list):
+        raise CheckError(f"the units file for host={manifest.host} has no units list")
+    delivery = delivery_of(root, manifest.host)
     listed = _listed_units(manifest)
     listed_compose = {spec.instance for spec in manifest.compose}
+    delivered = _covered(delivery.units)
     problems: list[str] = []
-    for item in body.get("units", []):
+    unnamed = 0
+    for item in units:
         if not isinstance(item, dict) or item.get("active") != "active":
             continue
         name = item.get("unit")
@@ -480,18 +496,83 @@ def check_container(manifest: health_gate.Manifest, units_file: Path) -> list[st
             continue
         compose = COMPOSE_TOKEN.fullmatch(name)
         if compose is not None:
-            if compose.group(1) not in listed_compose:
+            instance = compose.group(1)
+            if instance in listed_compose:
+                continue
+            if instance in delivery.compose:
+                roles = _roles_of(delivery.compose[instance])
                 problems.append(
-                    _problem(
-                        manifest.host, "-", KIND_COMPOSE, compose.group(1), "active, not listed"
-                    )
+                    _problem(manifest.host, roles, KIND_COMPOSE, instance, "active, not listed")
                 )
+            else:
+                unnamed += 1
             continue
-        if name not in listed and template_key(name) not in _covered(listed):
+        if name in listed or template_key(name) in _covered(listed):
+            continue
+        if name in delivery.units or template_key(name) in delivered:
+            roles = _roles_of(delivery.units.get(name, frozenset()))
             problems.append(
-                _problem(manifest.host, "-", KIND_UNIT, name, "active in the container, not listed")
+                _problem(manifest.host, roles or "-", KIND_UNIT, name, "active, not listed")
             )
+        else:
+            unnamed += 1
+    if unnamed:
+        problems.append(
+            f"host={manifest.host} kind=unit: {unnamed} active unit(s) the repository does not "
+            "name, not listed; names withheld from this log (add the unit to a role, or to the "
+            "list or explained file with its reason)"
+        )
     return problems
+
+
+def not_running_count(manifest: health_gate.Manifest, units_file: Path) -> int:
+    """How many listed names the container does not show active (a note, never a problem)."""
+    body = health_gate.load_json(units_file.read_text(encoding="utf-8"))
+    if not isinstance(body, dict) or not isinstance(body.get("units"), list):
+        raise CheckError("the units file has no units list")
+    active = {
+        item.get("unit")
+        for item in body["units"]
+        if isinstance(item, dict) and item.get("active") == "active"
+    }
+    listed = _listed_units(manifest)
+    compose_names = {f"branchleft-compose@{spec.instance}.service" for spec in manifest.compose}
+    return len(listed - active) + len(compose_names - active)
+
+
+def judge(
+    root: Path = ROOT,
+    *,
+    hosts: Sequence[str] = HOSTS,
+    units_file: Path | None = None,
+) -> tuple[list[str], list[str]]:
+    """The problems in the tree at ``root`` (red), and the notes that are not red."""
+    problems: list[str] = []
+    notes: list[str] = []
+    file_host = units_file_host(units_file) if units_file is not None else None
+    try:
+        entries = load_explained(root)
+        for host in hosts:
+            manifest = load_list(root, host)
+            problems.extend(check_host(root, host, manifest, entries))
+            if units_file is not None and file_host == host:
+                problems.extend(check_container(root, manifest, units_file))
+                count = not_running_count(manifest, units_file)
+                notes.append(
+                    f"host={host}: {count} listed name(s) the container does not run: not red "
+                    "(the container starts no compose stack and skips some role and host pairs)"
+                )
+    except CheckError as error:
+        problems.append(f"health lists: {error}")
+    if units_file is not None:
+        if file_host is None:
+            problems.append("health lists: the units file is empty, unreadable or names no host")
+        elif file_host not in hosts:
+            problems.append(
+                f"health lists: the units file is for host={file_host}, which this check does not "
+                f"judge (judged: {', '.join(hosts)})"
+            )
+    return problems, notes
 
 
 def check(
@@ -501,17 +582,7 @@ def check(
     units_file: Path | None = None,
 ) -> list[str]:
     """All problems in the tree at ``root``, one line each, host by host."""
-    problems: list[str] = []
-    try:
-        entries = load_explained(root)
-        for host in hosts:
-            manifest = load_list(root, host)
-            problems.extend(check_host(root, host, manifest, entries))
-            if units_file is not None and units_file_host(units_file) == host:
-                problems.extend(check_container(manifest, units_file))
-    except CheckError as error:
-        problems.append(f"health lists: {error}")
-    return problems
+    return judge(root, hosts=hosts, units_file=units_file)[0]
 
 
 def units_file_host(path: Path) -> str | None:
@@ -530,17 +601,48 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("check", help="judge the lists against the roles")
     run.add_argument("--units", type=Path, default=None, help="a container's units.json")
+    run.add_argument("--host", default=None, help="judge only this host (default: every host)")
+    run.add_argument(
+        "--if-present",
+        action="store_true",
+        help="with --units: say so and exit 0 when the units file does not exist",
+    )
     return parser
 
 
 def main(argv: Sequence[str]) -> int:
     args = _parser().parse_args(argv)
-    problems = check(ROOT, units_file=args.units)
+    hosts: Sequence[str] = HOSTS if args.host is None else (args.host,)
+    if args.units is None:
+        problems, notes = judge(ROOT, hosts=hosts)
+    elif args.if_present and not args.units.is_file():
+        sys.stdout.write(HEADING.format(host=args.host or "all hosts"))
+        sys.stdout.write(
+            "Not compared: the round trip wrote no units.json, so no list was judged.\n"
+        )
+        return 0
+    elif args.if_present and args.host not in HOSTS:
+        sys.stdout.write(HEADING.format(host=args.host or "all hosts"))
+        sys.stdout.write(
+            f"Not compared: host={args.host} has no health list (not a delivered host).\n"
+        )
+        return 0
+    else:
+        problems, notes = judge(ROOT, hosts=hosts, units_file=args.units)
+        sys.stdout.write(HEADING.format(host=args.host or "all hosts"))
+    if args.units is not None:
+        sys.stdout.write("```text\n")
     for line in problems:
         sys.stdout.write(line + "\n")
+    for line in notes:
+        sys.stdout.write("note: " + line + "\n")
+    if args.units is not None:
+        sys.stdout.write("```\n\n")
     if problems:
+        if args.units is not None:
+            sys.stdout.write(FIX_LINE)
         return 1
-    sys.stdout.write(f"health lists: {len(HOSTS)} hosts consistent\n")
+    sys.stdout.write(f"health lists: {len(hosts)} host(s) consistent\n")
     return 0
 
 

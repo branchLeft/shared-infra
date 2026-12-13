@@ -188,6 +188,7 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
     if not any("host_roundtrip.py" in run and "--out" in run for run in runs):
         found.append("it does not run the round-trip tool with --out")
     found += leg_closing_problems(steps)
+    found += health_compare_problems(steps)
     if "GITHUB_STEP_SUMMARY" not in "".join(runs):
         found.append("nothing writes the job summary")
     return found
@@ -270,6 +271,28 @@ def leg_closing_problems(steps: list[dict]) -> list[str]:
             found.append(
                 f"the closing steps do not follow the tool step in order: {names}"
             )
+    return found
+
+
+def health_compare_problems(steps: list[dict]) -> list[str]:
+    """The leg compares its host's health list with its container, after the round trip, always."""
+    found: list[str] = []
+    compare = [s for s in steps if "health_lists.py" in str(s.get("run", ""))]
+    if len(compare) != 1:
+        return ["the leg does not compare its host's health list in exactly one step"]
+    step = compare[0]
+    run = str(step.get("run", ""))
+    if "check" not in run.split() or "--if-present" not in run.split():
+        found.append("the health list step does not check with --if-present")
+    if "--units" not in run or '--host "$HOST"' not in run:
+        found.append("the health list step does not name its host and its units.json")
+    if step.get("if") != f"always() && {HAS_PAIR}":
+        found.append("the health list step does not run whatever the round trip found")
+    if MASKING.search(run):
+        found.append("the health list step could mask its own exit")
+    tool = [i for i, s in enumerate(steps) if "host_roundtrip.py" in str(s.get("run", ""))]
+    if not tool or steps.index(step) <= tool[0]:
+        found.append("the health list step does not follow the round trip")
     return found
 
 

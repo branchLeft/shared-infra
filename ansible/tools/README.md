@@ -839,6 +839,21 @@ both listed and explained; an explained file that is missing. With `--units FILE
 `units.json`) it also goes red for a unit or timer the container shows active that the list does not
 name.
 
+In the nightly round trip, each leg of `.github/workflows/host-roundtrip.yml` runs
+`health_lists.py check --host HOST --units units.json --if-present` after its round trip, whatever the
+round trip found, since its red is about going back and this is about the list. Its summary is headed
+apart from the round trip's. With no `units.json` (the round trip wrote none) it says the comparison was
+not made and stays green. A host with no list (micros1) is said to be not compared. The units file is
+judged only for its own host: a file for another host, an empty file, or one with no `units` list goes red.
+
+The container's units are read as the round trip's `units.json` writes them: the units the newer release
+left that the prepared container did not have, or had in another state. A unit active before the first
+apply and still active after is not in the file, so it is not judged. A unit the container shows active
+that the list does not name is red and named only when a role of the host delivers it; otherwise its name
+is withheld, because the log is public and such a name can be a tenant's, and the summary says how many.
+A listed name the container does not show active is not red: the container starts no compose stack and
+skips some role and host pairs, so the run prints one note with the count.
+
 It also refuses: a listed instance of a template (`X@N.service`) that no role of the host names
 literally or names as `X@{{ ... }}`; a oneshot listed under `units` whose shipped unit file lacks
 `RemainAfterExit=yes`; and an explained entry whose reason begins `off on HOST:` while a role of that

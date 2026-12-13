@@ -145,6 +145,23 @@ jobs:
           "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py
           --host "$HOST" --older "$OLDER" --newer "$NEWER" --out "$RUNNER_TEMP/roundtrip-out"
 
+      # Runs whatever the round trip found: its red is about going back, and this is about the
+      # host's health list. It compares the list with the units the container shows active
+      # (ansible/tools/README.md, "health_lists.py"). Not compared when the round trip wrote no
+      # units.json, and the summary says so. Its own red is the list's and is headed as such.
+      # Runs whatever the round trip found: its red is about going back, and this is about the
+      # host's health list. It compares the list with the units the container shows active
+      # (ansible/tools/README.md, "health_lists.py"). Not compared when the round trip wrote no
+      # units.json, and the summary says so. Its own red is the list's and is headed as such.
+      - name: Compare the health list with the container
+        if: always() && steps.pair.outputs.outcome != 'none'
+        env:
+          HOST: ${{ matrix.host }}
+        run: >-
+          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/health_lists.py check
+          --host "$HOST" --units "$RUNNER_TEMP/roundtrip-out/units.json" --if-present
+          >> "$GITHUB_STEP_SUMMARY"
+
       # Always: a leftover or a stopped run is the case the summary is for. The step names paths
       # and units only, never a value or an address, because this repository is public.
       - name: Say what was left, in the job summary
