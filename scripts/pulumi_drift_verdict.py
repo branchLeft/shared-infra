@@ -34,8 +34,8 @@ CHANGING_OPS = frozenset({"create", "update", "delete", "replace", "create-repla
 # Every operation this check knows. A step of any other kind cannot be judged, so it is UNREADABLE.
 KNOWN_OPS = UNCHANGING_OPS | CHANGING_OPS
 # Stacks whose outputs another stack reads through a StackReference (test_pulumi_drift_verdict.py
-# pins each one to a reader in the sources). A difference in one of their outputs is a change the
-# next apply of the reading stack would make on a server, so it is drift.
+# pins each one to a reader in the sources). The preview cannot say which output differs, so for these
+# stacks plan-has-changes saying true with no changing step is drift, by stack, not by output.
 CONSUMED_OUTPUT_STACKS = frozenset({"network", "estate"})
 STACK_TYPE = "pulumi:pulumi:Stack"
 # Only these characters are printed from a resource's type or name, or a property's name, so none
@@ -43,6 +43,16 @@ STACK_TYPE = "pulumi:pulumi:Stack"
 NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._:/-]")
 # A run of letters and digits, 20 or more long, with a digit in it, reads as a token: never printed.
 TOKEN_RUN = re.compile(r"(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{20,}")
+# The operations changeSummary counts: the engine counts a step only when it is logical. Create and
+# delete are not logical while they replace a resource, so a replace is counted once, as `replace`.
+LOGICAL_OPS = frozenset({"create", "update", "delete", "replace"})
+# What an error line never prints: an IPv4 or IPv6 address, a mail address as a whole, and a run of 20 or
+# more characters that a secret is made of (letters, digits and the `/`, `+`, `=`, `_`, `-` a secret
+# carries). Applied to the whole message before its first line is taken.
+IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+IPV6 = re.compile(r"\b(?:[0-9A-Fa-f]{0,4}:){3,}[0-9A-Fa-f]{0,4}\b")
+MAIL_ADDRESS = re.compile(r"\S+@\S+")
+SECRET_RUN = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
 NAME_LIMIT = 80
 MAX_LISTED_STEPS = 10
 MAX_LISTED_PROPERTIES = 8
@@ -79,10 +89,15 @@ REASON_STEPS = "the refreshed preview lists changes"
 REASON_REFRESH_ONLY = "every step is a refresh, read or same: no update, replace, create or delete step"
 REASON_FILTER_UNREADABLE = "the preview without its refresh steps could not be built or read"
 REASON_NO_STEP_CHANGES = "no step changes a resource"
-REASON_OUTPUTS_ONLY = "no step changes a resource; only stack outputs differ, which is not drift"
-REASON_OUTPUTS_CONSUMED = "a stack output that another stack reads differs, so its next apply changes that stack"
+REASON_OUTPUTS_CONSUMED = (
+    "only stack outputs would change; the preview does not say which "
+    "(the rule is by stack: a stack other stacks read)"
+)
 REASON_UNKNOWN_STEP = "a step of a kind this check does not know, so the steps cannot be judged"
 REASON_COUNT_MISMATCH = "the change summary does not count the steps it lists"
+REASON_SUMMARY_UNKNOWN = "the change summary counts an operation this check does not know"
+REASON_NO_ROOT = "the preview does not list exactly one root stack step"
+REASON_CORRUPT = "the preview says it may be corrupt (maybeCorrupt)"
 REASON_CONTRADICTION = "plan-has-changes says clean, but the preview lists changes"
 REASON_JOB = "the drift job gave no verdict"
 REASON_GUARD_UNREADABLE = "the Actions API could not be read, so an apply in flight could not be ruled out"
@@ -147,8 +162,18 @@ def error_summary(preview: object) -> str | None:
         return None
     for diagnostic in diagnostics:
         if isinstance(diagnostic, dict) and diagnostic.get("severity") == "error":
-            return TOKEN_RUN.sub("?", summary_line(diagnostic.get("message")))
+            return TOKEN_RUN.sub("?", summary_line(redact(diagnostic.get("message"))))
     return None
+
+
+def redact(message: object) -> object:
+    """The message with every address, mail address and secret-shaped run replaced by `?`, before its
+    first line is taken (so a secret cut at the line's end is still whole when it is replaced)."""
+    if not isinstance(message, str):
+        return message
+    for pattern in (MAIL_ADDRESS, IPV4, IPV6, SECRET_RUN):
+        message = pattern.sub("?", message)
+    return message
 
 
 def name_text(value: str, limit: int = NAME_LIMIT) -> str:
@@ -244,20 +269,22 @@ def preview_steps(parsed: object) -> list[dict[str, object]]:
     return [step for step in parsed["steps"] if isinstance(step, dict)]
 
 
-def summary_matches(parsed: object, counts: dict[str, int]) -> bool:
-    """Whether changeSummary counts each changing operation as many times as the steps list it.
+def summary_problem(parsed: object, counts: dict[str, int]) -> str | None:
+    """Why changeSummary cannot be trusted to count the steps, or None if it can.
 
-    Only the changing operations are compared: changeSummary leaves `read` out, and `same` and
-    `refresh` are not what the verdict turns on. A preview with no changeSummary cannot be
-    checked, so it fails."""
+    It must be present; every operation it names must be one this check knows; and each logical
+    operation (LOGICAL_OPS) must count exactly the steps that list it. A count is an integer, and a
+    bool is not one. A preview with no changeSummary cannot be checked, so it fails."""
     summary = parsed.get("changeSummary") if isinstance(parsed, dict) else None
     if not isinstance(summary, dict):
-        return False
-    for op in CHANGING_OPS:
+        return REASON_COUNT_MISMATCH
+    if any(op not in KNOWN_OPS for op in summary):
+        return REASON_SUMMARY_UNKNOWN
+    for op in LOGICAL_OPS:
         value = summary.get(op, 0)
         if not isinstance(value, int) or isinstance(value, bool) or value != counts.get(op, 0):
-            return False
-    return True
+            return REASON_COUNT_MISMATCH
+    return None
 
 
 def state_section(state: object, section: str) -> dict[str, object]:
@@ -283,6 +310,10 @@ def differing_properties(step: dict[str, object]) -> list[str]:
     old, new = step.get("oldState"), step.get("newState")
     names: set[str] = set()
     for section in ("inputs", "outputs"):
+        # The engine's new state carries a section only when it has one (plan-has-changes says the same):
+        # a section the new state lacks is not a change, or every old key would read as changed.
+        if not isinstance(state_section_or_none(new, section), dict):
+            continue
         before, after = state_section(old, section), state_section(new, section)
         for key in set(before) | set(after):
             if before.get(key) != after.get(key):
@@ -307,19 +338,16 @@ def describe_steps(steps: list[dict[str, object]]) -> str:
     return "; ".join(items)
 
 
-def changed_outputs(steps: list[dict[str, object]]) -> list[str]:
-    """The names of the root stack's outputs that differ between its old and new state."""
-    names: set[str] = set()
-    for step in steps:
-        type_name, _ = urn_type_and_name(step.get("urn"))
-        if type_name != STACK_TYPE:
-            continue
-        before = state_section(step.get("oldState"), "outputs")
-        after = state_section(step.get("newState"), "outputs")
-        for key in set(before) | set(after):
-            if before.get(key) != after.get(key):
-                names.add(name_text(key))
-    return sorted(names)
+def state_section_or_none(state: object, section: str) -> object:
+    """The section of a state, or None when the state does not carry it."""
+    if not isinstance(state, dict):
+        return None
+    return state.get(section)
+
+
+def root_steps(steps: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The steps of the root stack. A preview has exactly one; the output rule reads no other step."""
+    return [step for step in steps if urn_type_and_name(step.get("urn"))[0] == STACK_TYPE]
 
 
 def plan_note(path: str) -> str:
@@ -347,8 +375,9 @@ def decide(
     """The verdict, read from the steps the engine lists. A preview that succeeded, parsed, reported
     no error, left the state as it found it, and lists no step that creates, updates, replaces or
     deletes a resource is CLEAN, whatever plan-has-changes says: its answer is a note (`note`).
-    Stack outputs that differ are a note too, unless another stack reads them (CONSUMED_OUTPUT_STACKS).
-    Every other path is red.
+    A stack another stack reads (CONSUMED_OUTPUT_STACKS) whose plan-has-changes says true with no
+    changing step is DRIFT: only its outputs would change, and the preview cannot say which. Every
+    other path is red.
 
     plan-has-changes is given the preview without its refresh steps (`filtered`, see
     without_refresh). Where the preview has refresh steps, that copy must be the one built
@@ -370,32 +399,31 @@ def decide(
         return Verdict(UNREADABLE, REASON_STATE_CHANGED, counts)
     if any(op not in KNOWN_OPS for op in counts):
         return Verdict(UNREADABLE, REASON_UNKNOWN_STEP, counts)
-    if not summary_matches(parsed, counts):
-        return Verdict(UNREADABLE, REASON_COUNT_MISMATCH, counts)
+    steps = preview_steps(parsed)
+    if len(root_steps(steps)) != 1:
+        return Verdict(UNREADABLE, REASON_NO_ROOT, counts)
+    if isinstance(parsed, dict) and parsed.get("maybeCorrupt", False) is not False:
+        return Verdict(UNREADABLE, REASON_CORRUPT, counts)
+    problem = summary_problem(parsed, counts)
+    if problem is not None:
+        return Verdict(UNREADABLE, problem, counts)
     refreshes = counts.get("refresh", 0)
     if refreshes and not filtered_matches(preview_text or "", filtered):
         return Verdict(UNREADABLE, REASON_FILTER_UNREADABLE, counts)
     if has_changes not in ("true", "false"):
         return Verdict(UNREADABLE, REASON_NO_VERDICT, counts)
-    steps = preview_steps(parsed)
     changed = [step for step in steps if step.get("op") in CHANGING_OPS]
     if changed:
         reason = REASON_CONTRADICTION if has_changes == "false" else REASON_STEPS
         return Verdict(DRIFT, reason, counts, describe_steps(changed))
-    outputs = changed_outputs(steps)
-    names = "outputs: " + ", ".join(outputs) if outputs else ""
-    if outputs and stack in CONSUMED_OUTPUT_STACKS:
-        return Verdict(DRIFT, REASON_OUTPUTS_CONSUMED, counts, names)
-    notes = [names] if names else []
-    if has_changes == "true" and note:
-        notes.append(f"plan-has-changes: {note}")
-    if outputs:
-        reason = REASON_OUTPUTS_ONLY
-    elif has_changes == "true":
-        reason = REASON_NO_STEP_CHANGES
-    else:
-        reason = REASON_REFRESH_ONLY if refreshes else REASON_CLEAN
-    return Verdict(CLEAN, reason, counts, "; ".join(notes))
+    # No step changes a resource. plan-has-changes' answer is the only word on outputs: it is said,
+    # never read. A stack other stacks read stays red on it, by stack (CONSUMED_OUTPUT_STACKS).
+    said = f"plan-has-changes: {note}" if has_changes == "true" and note else ""
+    if has_changes == "true" and stack in CONSUMED_OUTPUT_STACKS:
+        return Verdict(DRIFT, REASON_OUTPUTS_CONSUMED, counts, said)
+    if has_changes == "true":
+        return Verdict(CLEAN, REASON_NO_STEP_CHANGES, counts, said)
+    return Verdict(CLEAN, REASON_REFRESH_ONLY if refreshes else REASON_CLEAN, counts)
 
 
 # The guard: is an apply, or a change to a stack's state, queued, waiting or running?

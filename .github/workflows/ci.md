@@ -239,10 +239,12 @@ that began after the guard read, would be seen. The verdict of a stack, by
 - `CLEAN`: the preview succeeded, the state did not change, and the engine lists no step that
   creates, updates, replaces or deletes a resource. The shared `plan-has-changes` action's answer is
   then a note in the `Why` cell, not a verdict: a plan shape it does not understand is not drift.
-  An output-only difference is a note too, named by output.
+  The preview cannot say which output differs (a new state holds none), so an output difference is
+  seen only as that note.
 - `DRIFT`: a create, update, replace or delete is listed (the `Why` cell names the resource, its
-  type, and the names of the properties that differ), or a stack output that another stack reads
-  differs (`network` and `estate`): that stack's next apply would change a server.
+  type, and the names of the properties that differ), or, for `network` and `estate` only, which
+  other stacks read through a StackReference, `plan-has-changes` says a change and no step shows one:
+  the rule is by stack, so that stack's next apply may change a server. The reason says so.
 - `SKIPPED`: the guard found an apply or state change for the stack in flight. The overview names the
   run it deferred to. Not red.
 - `UNREADABLE`: the preview failed or reported an error diagnostic (its first line is shown), the state
@@ -253,9 +255,10 @@ The `overview` job prints one table (stack, verdict, changes by operation) and i
 stack is `CLEAN` or `SKIPPED`. A red scheduled run is the signal: the workflow files no issue and
 holds no write permission, as for the Ansible drift check. The tables hold operation names and
 counts only, and the `Why` column names what a drift lists: each resource's type and name, and the
-names (never the values) of the properties or outputs that differ. A resource name is printed only
+names (never the values) of the properties that differ. A resource name is printed only
 as plain characters; anything else is `?`. The first line of a preview error diagnostic is shown
-for a failed preview, cleaned and cut at 120 characters, with any token-shaped run replaced by `?`.
+for a failed preview, cleaned and cut at 120 characters, with an address, a mail address and a
+secret-shaped run replaced by `?`. The line is not value-free: other text of the error is printed.
 
 Reading a red run: open the stack's own job summary, or the overview's `Why` cell. A stack with a
 change merged and waiting for its apply approval is `SKIPPED` while that run waits, not `DRIFT`;
