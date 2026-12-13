@@ -1447,8 +1447,28 @@ class CutTests(Quiet):
         release_steps.cut(self.env(SETTLED_ROUTINE="app1 app1"), fake)
         self.assertEqual(["ref=refs/tags/app1/2026.12.12.1"], fake.created)
 
-    def test_the_tag_message_names_the_host_and_the_commit_only(self) -> None:
-        self.assertEqual(f"release of app1 at {SHA}", release_steps.tag_message("app1", SHA))
+    def test_the_tag_message_names_the_host_the_commit_and_the_kind(self) -> None:
+        self.assertEqual(
+            f"release of app1 at {SHA} (routine)", release_steps.tag_message("app1", SHA, "routine")
+        )
+        self.assertEqual(
+            f"release of app1 at {SHA} (held)", release_steps.tag_message("app1", SHA, "held")
+        )
+
+    def test_the_tag_message_refuses_a_kind_it_does_not_know(self) -> None:
+        with self.assertRaises(ValueError):
+            release_steps.tag_message("app1", SHA, "night")
+
+    def test_cut_writes_routine_and_cut_held_writes_held_into_the_tag_message(self) -> None:
+        def messages(calls: list[tuple[list[str], dict[str, str]]]) -> list[str]:
+            return [arg for argv, _ in calls for arg in argv if arg.startswith("message=")]
+
+        routine = FakeRunner()
+        release_steps.cut(self.env(SETTLED_ROUTINE="app1"), routine)
+        self.assertEqual([f"message=release of app1 at {SHA} (routine)"], messages(routine.calls))
+        held = FakeRunner()
+        release_steps.cut_held(self.env(SETTLED_HELD="ops1"), held)
+        self.assertEqual([f"message=release of ops1 at {SHA} (held)"], messages(held.calls))
 
     # ---- a host already tagged at this commit ---------------------------------------------
 

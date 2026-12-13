@@ -1120,9 +1120,22 @@ def check_key(env: Mapping[str, str]) -> int:
     return 0
 
 
-def tag_message(host: str, target: str) -> str:
-    """Return the message of a host's tag: the host and the commit, nothing else."""
-    return f"release of {host} at {target}"
+TAG_KINDS = ("routine", "held")
+
+
+def tag_message(host: str, target: str, kind: str) -> str:
+    """Return the message of a host's tag: the host, the commit, and the cut that made it.
+
+    ``kind`` is ``routine`` for a tag the routine cut makes and ``held`` for one the owner's
+    approval releases; the daily numbers read these two endings, so nothing else builds the message.
+
+    Raises:
+        ValueError: ``kind`` is neither ``routine`` nor ``held``.
+    """
+    if kind not in TAG_KINDS:
+        message = f"a tag is routine or held, not {kind!r}"
+        raise ValueError(message)
+    return f"release of {host} at {target} ({kind})"
 
 
 def cut(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROOT) -> int:
@@ -1139,7 +1152,7 @@ def cut(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROO
     """
     held = set(parse_list(required(env, "HELD_HOSTS"), "held hosts"))
     names = tuple(sorted(set(settled_names(env.get("SETTLED_ROUTINE", ""))) - held))
-    return cut_hosts(names, env, run, root)
+    return cut_hosts(names, env, run, root, "routine")
 
 
 def cut_held(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROOT) -> int:
@@ -1157,11 +1170,15 @@ def cut_held(env: Mapping[str, str], run: Runner = run_command, root: Path = REP
         message = "no host is held, so there is no held host to tag"
         raise StepRefused(message)
     settled = set(settled_names(env.get("SETTLED_HELD", "")))
-    return cut_hosts(tuple(sorted(settled & held)), env, run, root)
+    return cut_hosts(tuple(sorted(settled & held)), env, run, root, "held")
 
 
-def cut_hosts(names: Sequence[str], env: Mapping[str, str], run: Runner, root: Path) -> int:
+def cut_hosts(
+    names: Sequence[str], env: Mapping[str, str], run: Runner, root: Path, kind: str
+) -> int:
     """Cut the tag of each host in ``names`` through ``release_cut.py``; see ``cut``.
+
+    ``kind`` is the cut that asks: ``routine`` or ``held``, written into each tag's message.
 
     Raises:
         StepRefused: a value cannot be read, there is no token, or the rulesets cannot be listed.
@@ -1195,7 +1212,7 @@ def cut_hosts(names: Sequence[str], env: Mapping[str, str], run: Runner, root: P
                 notes.append(f"{host}: already tagged {existing[-1]} at this commit, nothing to do")
                 continue
             problem = cut_one(
-                host, target, repository, rulesets, tag_token, env, run, root, cut_program
+                host, target, repository, rulesets, tag_token, env, run, root, cut_program, kind
             )
             if problem is not None:
                 failures.append(f"{host}: {problem}")
@@ -1237,6 +1254,7 @@ def cut_one(  # noqa: PLR0913 - one tag needs the host, the commit, the token an
     run: Runner,
     root: Path,
     cut_program: str,
+    kind: str,
 ) -> str | None:
     """Cut one host's tag. Return why it was not, or None when it was."""
     base = [sys.executable, cut_program, "--root", str(root)]
@@ -1274,7 +1292,7 @@ def cut_one(  # noqa: PLR0913 - one tag needs the host, the commit, the token an
             "-f",
             f"tag={tag}",
             "-f",
-            f"message={tag_message(host, target)}",
+            f"message={tag_message(host, target, kind)}",
             "-f",
             f"object={target}",
             "-f",

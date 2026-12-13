@@ -337,10 +337,38 @@ def chosen_environments(expression: str) -> tuple[str, str] | None:
     return found["first"], found["second"]
 
 
+QUOTED = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+
+
+def guarded_names(document: object) -> set[str]:
+    """Return each guarded environment name that any value of ``document`` names.
+
+    A value counts when, trimmed and in any case, it is the name, or when the name is a quoted
+    literal inside an expression (``${{ 'ansible-hosts' }}``). Keys are not values and are not read,
+    so a run script that mentions a URL with the name in it is not a use of the environment.
+    """
+    folded = {name.casefold() for name in CLAIMED_ENVIRONMENTS}
+    found: set[str] = set()
+    for text in walk_strings(document):
+        trimmed = text.strip()
+        if trimmed.casefold() in folded:
+            found.add(trimmed)
+        if "${{" in text:
+            for single, double in QUOTED.findall(text):
+                literal = (single or double).strip()
+                if literal.casefold() in folded:
+                    found.add(literal)
+    return found
+
+
 def environments_used(
     workflows: Path, skip: str | Collection[str]
 ) -> tuple[frozenset[str], list[str]]:
     """Return the environments every other workflow's jobs run in, and what could not be read.
+
+    The skipped workflows are the callers of the gated apply: they name ansible-hosts on purpose,
+    and they are the only ones that may. Every other workflow is read in every value (see
+    guarded_names), not only in its job environments and with.environment.
 
     See check_delivery.comments.md, block 7.
     """
@@ -354,6 +382,7 @@ def environments_used(
         if problem is not None:
             findings.append(problem)
             continue
+        names.update(guarded_names(document))
         top = as_mapping(document)
         jobs = as_mapping(top.get("jobs")) if top is not None else None
         for job in (jobs or {}).values():
@@ -1216,6 +1245,12 @@ def no_wait_findings(name: str, rules: object, protection_rules: object | None) 
                     f"environment {name} still has a required reviewers rule: routine releases "
                     "would wait for nobody"
                 )
+            elif rule.get("type") == "wait_timer":
+                # A timer holds a release as a reviewer would, whatever its length.
+                findings.append(
+                    f"environment {name} still has a wait timer: routine releases would wait "
+                    "for nobody"
+                )
     listed = as_mapping(protection_rules)
     entries = listed.get("custom_deployment_protection_rules") if listed is not None else None
     if not isinstance(entries, list):
@@ -1317,6 +1352,11 @@ def environment_findings(
         for rule in (as_mapping(item) for item in (rules if isinstance(rules, list) else []))
         if rule is not None and rule.get("type") == "required_reviewers"
     ]
+    findings.extend(
+        page_findings(
+            name, protection_rules, "custom_deployment_protection_rules", "protection rules"
+        )
+    )
     if switched_on:
         findings.extend(no_wait_findings(name, rules, protection_rules))
     else:
@@ -1326,6 +1366,7 @@ def environment_findings(
         findings.append(f"environment {name} has no custom branch policy: any branch could deploy")
     findings.extend(branch_policy_findings(name, policies))
     if secrets is not None:
+        findings.extend(page_findings(name, secrets, "secrets", "secrets"))
         listed_secrets = as_mapping(secrets)
         entries = listed_secrets.get("secrets") if listed_secrets is not None else None
         held = {
@@ -1355,12 +1396,34 @@ def reviewer_identity(entry: dict[str, object] | None) -> tuple[str, str]:
     return (kind, label) if isinstance(label, str) else ("unreadable", "")
 
 
+def page_findings(name: str, answer: object, key: str, what: str) -> list[str]:
+    """Return a finding when an answer's total_count is not the length of the list it names.
+
+    A list that GitHub pages holds fewer items than its total: the rest are on a second page this
+    probe does not read, so the answer is not whole. An answer with no total_count is not judged.
+    """
+    listed = as_mapping(answer)
+    entries = listed.get(key) if listed is not None else None
+    total = listed.get("total_count") if listed is not None else None
+    if not isinstance(entries, list) or not isinstance(total, int) or isinstance(total, bool):
+        return []
+    if total != len(entries):
+        return [
+            f"environment {name} answers a total of {total} {what} but lists {len(entries)}: "
+            "the rest are on a second page, which this check did not read"
+        ]
+    return []
+
+
 def branch_policy_findings(name: str, policies: object) -> list[str]:
     """Check the environment deploys from the default branch only."""
     listed = as_mapping(policies)
     entries = listed.get("branch_policies") if listed is not None else None
     if not isinstance(entries, list):
         return [f"environment {name} has no branch policy list (a missing policy answers 404)"]
+    paged = page_findings(name, policies, "branch_policies", "branch policies")
+    if paged:
+        return paged
     pairs = [
         (entry.get("name"), entry.get("type"))
         for entry in (as_mapping(item) for item in entries)

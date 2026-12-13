@@ -488,6 +488,48 @@ class OtherEnvironmentNamesTests(unittest.TestCase):
         found = check_delivery.release_findings(release_document(), names)
         self.assertTrue(any("so one approval could release both" in item for item in found), found)
 
+    def test_the_name_in_any_value_of_another_workflow_is_read(self) -> None:
+        # Each spelling names the apply environment somewhere other than with.environment.
+        spellings = {
+            "plan-environment input": (
+                "jobs:\n  plan:\n    uses: a/b/.github/workflows/c.yml@v1.2.3\n"
+                "    with:\n      plan-environment: ' Ansible-Hosts '\n"
+            ),
+            "workflow env": "env:\n  TARGET: ansible-hosts\njobs:\n  x:\n    runs-on: u\n",
+            "matrix value": (
+                "jobs:\n  x:\n    runs-on: u\n    strategy:\n      matrix:\n"
+                "        target: [ansible-hosts]\n    steps:\n      - run: echo hi\n"
+            ),
+            "job environment mapping": (
+                "jobs:\n  x:\n    runs-on: u\n    environment:\n      name: ansible-hosts\n"
+            ),
+            "quoted inside an expression": (
+                "jobs:\n  x:\n    runs-on: u\n    steps:\n      - with:\n"
+                "          environment: ${{ 'ansible-hosts' }}\n"
+            ),
+        }
+        for label, text in spellings.items():
+            with self.subTest(spelling=label), tempfile.TemporaryDirectory() as directory:
+                workflows = Path(directory)
+                (workflows / "other.yml").write_text(text, encoding="utf-8")
+                names, _ = check_delivery.environments_used(workflows, "caller.yml")
+                self.assertIn(
+                    check_delivery.ENVIRONMENT, {name.strip().casefold() for name in names}
+                )
+
+    def test_a_run_script_that_mentions_the_environment_is_not_a_use(self) -> None:
+        # The probe reads the environment's URL in a run script: that is not a deployment.
+        with tempfile.TemporaryDirectory() as directory:
+            workflows = Path(directory)
+            (workflows / "probe.yml").write_text(
+                "jobs:\n  x:\n    runs-on: u\n    steps:\n"
+                "      - run: gh api repos/o/r/environments/ansible-hosts\n",
+                encoding="utf-8",
+            )
+            names, findings = check_delivery.environments_used(workflows, "caller.yml")
+        self.assertEqual([], findings)
+        self.assertNotIn(check_delivery.ENVIRONMENT, names)
+
 
 class ChosenEnvironmentTests(unittest.TestCase):
     """C4 reads the one closed expression for an environment name, and refuses every other."""
@@ -875,6 +917,34 @@ class SwitchedOnEnvironmentTests(unittest.TestCase):
 
     def test_a_disabled_custom_rule_is_ready(self) -> None:
         self.assertEqual([], self.judge(self.no_wait(), rules=protection_rules(enabled=False)))
+
+    def test_a_wait_timer_is_a_finding_whatever_its_length(self) -> None:
+        # A timer holds a routine release as a reviewer would, so a zero timer is no exception.
+        for minutes in (0, 5):
+            with self.subTest(minutes=minutes):
+                described = self.no_wait()
+                described["protection_rules"] = [
+                    {"id": 2, "type": "branch_policy"},
+                    {"id": 3, "type": "wait_timer", "wait_timer": minutes},
+                ]
+                self.assert_names(
+                    self.judge(described, rules=NO_PROTECTION_RULES),
+                    "still has a wait timer: routine releases would wait for nobody",
+                )
+
+    def test_a_second_page_of_any_answer_is_a_finding(self) -> None:
+        # total_count says more than the list holds: an entry on page two is unread.
+        more = {"total_count": 2, "branch_policies": MAIN_ONLY["branch_policies"]}
+        rules = protection_rules()
+        rules["total_count"] = 2
+        secrets = {"total_count": 3, "secrets": WITH_KEY["secrets"]}
+        self.assert_names(
+            self.judge(self.no_wait(), policies=more, rules=NO_PROTECTION_RULES), "a second page"
+        )
+        self.assert_names(self.judge(self.no_wait(), rules=rules), "a second page")
+        self.assert_names(
+            self.judge(self.no_wait(), secrets=secrets, rules=NO_PROTECTION_RULES), "a second page"
+        )
 
     def test_unreadable_protection_answers_are_findings_never_passes(self) -> None:
         odd_answers: list[object] = [

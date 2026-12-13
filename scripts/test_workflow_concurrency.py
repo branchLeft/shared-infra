@@ -10,6 +10,7 @@ import ast
 import pathlib
 import re
 import unittest
+from collections.abc import Iterator
 
 import yaml
 
@@ -1374,88 +1375,303 @@ def path_template(node: ast.expr) -> str | None:
     return "".join(parts)
 
 
-def gh_api_findings(source: str) -> list[str]:
-    """Return what the GitHub calls of ``source`` do that is not a known read or known write.
+# Modules that reach a host by themselves, and the calls that start a program or evaluate text.
+OUTSIDE_MODULES = frozenset(
+    {
+        "urllib",
+        "http",
+        "socket",
+        "ssl",
+        "ftplib",
+        "smtplib",
+        "requests",
+        "httpx",
+        "urllib3",
+        "aiohttp",
+        "pty",
+        "ctypes",
+    }
+)
+OUTSIDE_CALLS = frozenset(
+    {
+        "os.system",
+        "os.popen",
+        "os.posix_spawn",
+        "os.posix_spawnp",
+        "__import__",
+        "eval",
+        "exec",
+        "importlib.import_module",
+    }
+)
+# The one function that starts a program, and the calls that hand it an argument list.
+SUBPROCESS_HOME = "run_command"
+RUNNER_CALLS = frozenset({"run", "run_command"})
+ARGV_MUTATORS = frozenset({"append", "extend", "insert", "remove", "pop", "clear"})
+GIT_WRITE_SUBCOMMANDS = frozenset({"push"})
 
-    A gh call is found by its list literal. Its method and path must be readable: a literal, or an
-    f-string whose names are shown in braces. A call writes when it names a write method, or a field
-    or body flag (which gh sends as a write). Every write must be one of KNOWN_GH_WRITES, and each
-    must be found. A read may name its path through a variable, because a read names no method and
-    no field, so it cannot write; each unreadable method is refused.
-    """
+
+def dotted_name(node: ast.expr) -> str | None:
+    """Return a name or a dotted attribute chain (``os.path``), else None."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = dotted_name(node.value)
+        return None if base is None else f"{base}.{node.attr}"
+    return None
+
+
+def calls_in_functions(tree: ast.AST) -> Iterator[tuple[ast.Call, str]]:
+    """Yield each call with the name of the function it sits in ('' at module level)."""
+
+    def walk(node: ast.AST, where: str) -> Iterator[tuple[ast.Call, str]]:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Call):
+                yield child, where
+            inner = child.name if isinstance(child, ast.FunctionDef) else where
+            yield from walk(child, inner)
+
+    yield from walk(tree, "")
+
+
+def outside_findings(tree: ast.AST) -> list[str]:
+    """Return every way ``tree`` reaches a host or starts a program other than run_command."""
     findings: list[str] = []
-    found: list[tuple[str, str]] = []
-    for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.List) or not node.elts:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in OUTSIDE_MODULES:
+                    findings.append(f"imports {alias.name}, a way to reach a host outside gh")
+                elif root in {"os", "subprocess"} and alias.asname is not None:
+                    findings.append(f"imports {alias.name} as {alias.asname}, which hides its calls")
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".")[0]
+            if root in OUTSIDE_MODULES or root in {"os", "subprocess"}:
+                findings.append(f"imports from {node.module}, which this checker does not read")
+    for call, where in calls_in_functions(tree):
+        dotted = dotted_name(call.func)
+        if dotted is None:
             continue
-        if literal_text(node.elts[0]) != "gh":
+        if dotted in OUTSIDE_CALLS or dotted.startswith(("os.exec", "os.spawn")):
+            findings.append(f"calls {dotted}, a way to run a program outside gh: {ast.unparse(call)}")
+        elif dotted.startswith("subprocess.") and where != SUBPROCESS_HOME:
+            findings.append(
+                f"calls {dotted} outside {SUBPROCESS_HOME}, the one place a program is started: "
+                f"{ast.unparse(call)}"
+            )
+        elif dotted == "getattr":
+            findings.append(f"calls getattr, which hides the function it names: {ast.unparse(call)}")
+    return findings
+
+
+def is_interpreter(node: ast.expr) -> bool:
+    """Return True for ``sys.executable``, the interpreter the repository runs its own tools with."""
+    return dotted_name(node) == "sys.executable"
+
+
+class ArgvContext:
+    """What the checker reads once: each name's values by function, the names changed after, the functions."""
+
+    def __init__(self, tree: ast.AST) -> None:
+        # The values a name is given, by (function, name): a name means its own function's value.
+        self.values: dict[tuple[str, str], list[ast.expr]] = {}
+        self.mutated: set[str] = set()
+        self.functions: dict[str, ast.FunctionDef] = {}
+        self.judged: set[ast.AST] = set()
+        self.found: list[tuple[str, str]] = []
+        if isinstance(tree, ast.Module):
+            for statement in tree.body:
+                self.record_assignments("", statement)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                self.functions[node.name] = node
+                for inner in ast.walk(node):
+                    self.record_assignments(node.name, inner)
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                self.mutated.add(node.target.id)
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ARGV_MUTATORS
+                and isinstance(node.func.value, ast.Name)
+            ):
+                self.mutated.add(node.func.value.id)
+
+    def record_assignments(self, scope: str, node: ast.AST) -> None:
+        """Record ``node`` when it assigns a name, under the function (or '' at module level) it is in."""
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self.values.setdefault((scope, target.id), []).append(node.value)
+
+
+def argv_findings(node: ast.expr, context: ArgvContext, scope: str, depth: int = 0) -> list[str]:
+    """Return why the argument list ``node`` of a runner call in ``scope`` cannot be read, or nothing."""
+    where = ast.unparse(node)
+    if depth > 4:
+        return [f"the argument list is named through too many names: {where}"]
+    if isinstance(node, ast.List):
+        context.judged.add(node)
+        return list_findings(node, context, scope)
+    if isinstance(node, ast.Name):
+        if node.id in context.mutated:
+            return [f"{node.id} is changed after it is made, so its argument list cannot be read"]
+        assigned = context.values.get((scope, node.id), [])
+        if not assigned:
+            return [f"{node.id} is not made in its function, so its argument list cannot be read"]
+        findings: list[str] = []
+        for value in assigned:
+            findings.extend(argv_findings(value, context, scope, depth + 1))
+        return findings
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in context.functions:
+        # A returned list is made in the function that returns it.
+        returns = [
+            item.value
+            for item in ast.walk(context.functions[node.func.id])
+            if isinstance(item, ast.Return) and item.value is not None
+        ]
+        if not returns:
+            return [f"{node.func.id} returns no argument list: {where}"]
+        findings = []
+        for value in returns:
+            findings.extend(argv_findings(value, context, node.func.id, depth + 1))
+        return findings
+    return [f"the argument list cannot be read, so it is refused: {where}"]
+
+
+def list_findings(node: ast.List, context: ArgvContext, scope: str) -> list[str]:
+    """Return the findings of one argument list, by its program: gh, git, or the interpreter."""
+    where = ast.unparse(node)
+    first = node.elts[0]
+    if isinstance(first, ast.Starred):
+        values = (
+            context.values.get((scope, first.value.id), [])
+            if isinstance(first.value, ast.Name)
+            else []
+        )
+        if values and all(
+            isinstance(value, ast.List) and value.elts and is_interpreter(value.elts[0])
+            for value in values
+        ):
+            return []
+        return [f"the program of this argument list cannot be read: {where}"]
+    program = literal_text(first)
+    if program is None:
+        if is_interpreter(first):
+            if any(literal_text(element) == "-c" for element in node.elts):
+                return [f"runs an inline program (-c), which cannot be read: {where}"]
+            return []
+        return [f"the program of this argument list cannot be read: {where}"]
+    if program.casefold() == "gh":
+        return gh_findings(node, context.found)
+    if program == "git":
+        if any(literal_text(element) in GIT_WRITE_SUBCOMMANDS for element in node.elts):
+            return [f"git push writes to a remote, a way to GitHub outside gh: {where}"]
+        return []
+    return [f"runs another program, {program!r}, which is not gh or git: {where}"]
+
+
+def gh_findings(node: ast.List, found: list[tuple[str, str]]) -> list[str]:
+    """Return what one gh argument list does that is not a known read or known write.
+
+    Its method and path must be readable: a literal, or an f-string whose names are shown in braces.
+    A call writes when it names a write method, or a field or body flag (which gh sends as a write).
+    Every write must be one of KNOWN_GH_WRITES. A read may name its path through a variable, because
+    a read names no method and no field, so it cannot write; each unreadable method is refused.
+    A method is read in any case, so ``post`` is ``POST``.
+    """
+    where = ast.unparse(node)
+    elts = node.elts
+    if len(elts) < 2 or literal_text(elts[1]) != "api":
+        return [f"a gh call is not the literal api subcommand, so it cannot be read: {where}"]
+    method: ast.expr | None = None
+    path: ast.expr | None = None
+    write = False
+    index = 2
+    while index < len(elts):
+        item = elts[index]
+        if isinstance(item, ast.Starred):
+            return [f"a gh api call has an unpacked item, so it cannot be read: {where}"]
+        flag = literal_text(item)
+        if flag is None or not flag.startswith("-"):
+            if path is not None:
+                return [f"a gh api call names more than one path: {where}"]
+            path = item
+            index += 1
             continue
-        where = ast.unparse(node)
-        if len(node.elts) < 2 or literal_text(node.elts[1]) != "api":
-            findings.append(f"a gh call is not the literal api subcommand, so it cannot be read: {where}")
-            continue
-        elts = node.elts
-        method: ast.expr | None = None
-        path: ast.expr | None = None
-        write = False
-        index = 2
-        readable = True
-        while index < len(elts):
-            item = elts[index]
-            if isinstance(item, ast.Starred):
-                readable = False
-                break
-            flag = literal_text(item)
-            if flag is None or not flag.startswith("-"):
-                if path is not None:
-                    findings.append(f"a gh api call names more than one path: {where}")
-                    readable = False
-                    break
-                path = item
-                index += 1
-                continue
-            if flag in GH_METHOD_FLAGS:
-                if index + 1 >= len(elts):
-                    readable = False
-                    break
-                method = elts[index + 1]
-                index += 2
-            elif flag in GH_FIELD_FLAGS or flag == GH_BODY_FLAG:
-                write = True
-                index += 2
-            elif flag in GH_VALUE_FLAGS:
-                index += 2
-            elif flag in GH_NO_VALUE_FLAGS:
-                index += 1
-            else:
-                findings.append(f"a gh api call uses a flag that is not known, {flag!r}: {where}")
-                readable = False
-                break
-        if not readable:
-            findings.append(f"a gh api call cannot be read: {where}")
-            continue
-        verb = "POST" if write and method is None else None
-        if method is not None:
-            verb = literal_text(method)
-            if verb is None:
-                findings.append(f"the method of this gh api call cannot be read: {where}")
-                continue
-        if verb in GH_WRITE_METHODS:
+        if flag in GH_METHOD_FLAGS:
+            if index + 1 >= len(elts):
+                return [f"a gh api call names a method flag with no method: {where}"]
+            method = elts[index + 1]
+            index += 2
+        elif flag in GH_FIELD_FLAGS or flag == GH_BODY_FLAG:
             write = True
-        if path is None:
-            findings.append(f"a gh api call names no path: {where}")
+            index += 2
+        elif flag in GH_VALUE_FLAGS:
+            index += 2
+        elif flag in GH_NO_VALUE_FLAGS:
+            index += 1
+        else:
+            return [f"a gh api call uses a flag that is not known, {flag!r}: {where}"]
+    verb = "POST" if write and method is None else None
+    if method is not None:
+        spelled = literal_text(method)
+        if spelled is None:
+            return [f"the method of this gh api call cannot be read: {where}"]
+        verb = spelled.strip().upper()
+    if verb in GH_WRITE_METHODS:
+        write = True
+    if path is None:
+        return [f"a gh api call names no path: {where}"]
+    if not write:
+        return []
+    template = path_template(path)
+    if template is None:
+        return [f"the path of this gh write cannot be read: {where}"]
+    found.append((verb or "POST", template))
+    if (verb, template) not in KNOWN_GH_WRITES:
+        return [f"gh writes {verb} {template}, which is not a known write: {where}"]
+    return []
+
+
+def gh_api_findings(source: str) -> list[str]:
+    """Return what the GitHub calls and other outside reaches of ``source`` do that is not known.
+
+    Every argument list handed to a runner call is read: its program is gh, git, or the interpreter,
+    and a name or a returned list is followed to the list it was made from. Anything that cannot be
+    read is refused, never passed: a list joined with ``+``, grown after it is made, a tuple, a
+    starred item in the program, a variable program, a list that is not passed to a runner, and
+    a module that reaches a host or starts a program outside run_command. See gh_findings for
+    the gh calls themselves.
+    """
+    tree = ast.parse(source)
+    findings = outside_findings(tree)
+    context = ArgvContext(tree)
+    for call, scope in calls_in_functions(tree):
+        if dotted_name(call.func) not in RUNNER_CALLS:
             continue
-        if not write:
+        if not call.args:
+            findings.append(
+                f"a runner call has no argument list, so it cannot be read: {ast.unparse(call)}"
+            )
             continue
-        template = path_template(path)
-        if template is None:
-            findings.append(f"the path of this gh write cannot be read: {where}")
-            continue
-        found.append((verb or "POST", template))
-        if (verb, template) not in KNOWN_GH_WRITES:
-            findings.append(f"gh writes {verb} {template}, which is not a known write: {where}")
-    if sorted(set(found)) != sorted(KNOWN_GH_WRITES):
-        findings.append(f"the writes found are {sorted(set(found))}, not the known writes")
+        findings.extend(argv_findings(call.args[0], context, scope))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Tuple) and node.elts and literal_text(node.elts[0]) == "gh":
+            findings.append(f"a gh call is a tuple, which cannot be read: {ast.unparse(node)}")
+        elif (
+            isinstance(node, ast.List)
+            and node.elts
+            and (literal_text(node.elts[0]) or "").casefold() == "gh"
+            and node not in context.judged
+        ):
+            findings.append(
+                "a gh list is not passed to a runner straight, so it cannot be read: "
+                f"{ast.unparse(node)}"
+            )
+    if sorted(set(context.found)) != sorted(KNOWN_GH_WRITES):
+        findings.append(f"the writes found are {sorted(set(context.found))}, not the known writes")
     return findings
 
 
@@ -1508,6 +1724,66 @@ class ReleaseStepsActionsTests(unittest.TestCase):
                 findings = gh_api_findings(self.script() + appended)
                 self.assertTrue(findings, "a verb built from pieces was not refused")
         self.assertIn("cannot be read", gh_api_findings(self.script() + built_method)[0])
+
+    def test_sabotage_each_unreadable_gh_argument_form_is_refused(self):
+        # A list joined, grown, tupled, held in a variable or given a variable program, or with the
+        # method in lower case, must be refused: the checker cannot read what it is given.
+        forms = {
+            "joined with plus": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    return run(["gh", "api", "repos/x/git/tags"] + ["-X", "POST"], env)\n'
+            ),
+            "grown by extend": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    cmd = ["gh", "api", "repos/x/git/tags"]\n'
+                '    cmd.extend(["-X", "POST"])\n'
+                '    return run(cmd, env)\n'
+            ),
+            "a tuple": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    return run(("gh", "api", "-X", "POST", "repos/x/git/tags"), env)\n'
+            ),
+            "a variable argument list": (
+                '\n\ndef _sabotage(run, env, args):\n    return run(args, env)\n'
+            ),
+            "a variable program": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    prog = "gh"\n'
+                '    return run([prog, "api", "-X", "POST", "repos/x/git/tags"], env)\n'
+            ),
+            "a starred item": (
+                '\n\ndef _sabotage(run, env, args):\n    return run(["gh", "api", *args], env)\n'
+            ),
+            "a lower-case method": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    return run(["gh", "api", "-X", "post", "repos/x/git/tags"], env)\n'
+            ),
+        }
+        for label, appended in forms.items():
+            with self.subTest(form=label):
+                findings = gh_api_findings(self.script() + appended)
+                self.assertTrue(findings, f"{label} was not refused")
+
+    def test_sabotage_another_program_that_reaches_out_is_refused(self):
+        forms = {
+            "subprocess with curl": (
+                '\n\ndef _sabotage():\n    import subprocess\n'
+                '    return subprocess.run(["curl", "https://api.github.com/repos/x"])\n'
+            ),
+            "os.system": (
+                '\n\ndef _sabotage():\n    import os\n'
+                '    return os.system("gh api -X POST repos/x/git/tags")\n'
+            ),
+            "urllib": "\n\nimport urllib.request\n",
+            "git push": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    return run(["git", "push", "origin", "HEAD:main"], env)\n'
+            ),
+        }
+        for label, appended in forms.items():
+            with self.subTest(form=label):
+                findings = gh_api_findings(self.script() + appended)
+                self.assertTrue(findings, f"{label} was not refused")
 
 
 class ScriptsSuiteDependencyTests(unittest.TestCase):

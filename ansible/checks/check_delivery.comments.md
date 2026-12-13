@@ -81,8 +81,12 @@ included, re-runs the lint and the shards it selected, or all of them.
     Return the environments every other workflow's jobs run in, and what could not be read.
 
     A job names its environment as a job key or as ``with.environment`` of a call, as a string
-    or a mapping's ``name``. An expression cannot be read, so it is a finding, except the closed
-    shape of ``CHOSEN_ENVIRONMENT``, whose two literals are both judged (see the README).
+    or a mapping's ``name``. A guarded name (ansible-hosts, release-approval, release-cut) counts
+    wherever any value of another workflow spells it, trimmed and in any case, or quoted inside
+    an expression (``guarded_names``): ``plan-environment``, an env, a matrix. The two callers of
+    the gated apply are skipped, and they are the only places that may name it. An expression
+    cannot be read, so it is a finding, except the closed shape of ``CHOSEN_ENVIRONMENT``, whose
+    two literals are both judged (see the README).
 
     Named limit: a remote reusable workflow (``uses: org/repo/...@tag``) may run in an
     environment named inside it, and nothing here can see that.
@@ -110,9 +114,10 @@ included, re-runs the lint and the shards it selected, or all of them.
     the apply must wait: a required reviewers rule or an enabled custom protection rule of the
     reviewer App. ``protection_rules`` is None when that call was not made, and then only the
     reviewers rule counts. Switched on, the environment must make no routine release wait:
-    no required reviewers rule and no enabled custom protection rule of any app
-    (``no_wait_findings``); the wait for the owner is in release-approval alone, and every
-    answer that cannot be read is a finding.
+    no required reviewers rule, no wait timer (whatever its length) and no enabled custom
+    protection rule of any app (``no_wait_findings``); the wait for the owner is in
+    release-approval alone, and every answer that cannot be read is a finding. A list answer whose
+    total_count is more than the entries it holds is a finding too (a second page, ``page_findings``).
 ```
 
 ## Block 10 (the release workflow rules)
