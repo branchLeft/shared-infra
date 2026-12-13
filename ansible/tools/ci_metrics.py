@@ -69,6 +69,8 @@ TREND_POINTS = 4
 MERGED_RESERVE_CALLS = 2 * CANDIDATE_RUNS
 # Commits that are not yet on a host are counted from main's tip, never from the checked-out head.
 MAIN_REF = "origin/main"
+# The only branch whose runs deliver. A run's head branch is read from GitHub's run record.
+MAIN_BRANCH = "main"
 REFRESH_DAYS = 3
 REFRESH_CALLS = 60
 REFRESH_RUN_CALLS = 4
@@ -384,6 +386,8 @@ class Run:
     status: str
     conclusion: str | None
     created: datetime
+    # The branch the run ran on. None when GitHub's answer names none.
+    head_branch: str | None = None
 
 
 @dataclass(frozen=True)
@@ -561,6 +565,7 @@ def parse_run(raw: dict[str, object], workflow: str) -> Run:
         status=_text(raw, "status"),
         conclusion=_optional_text(raw, "conclusion"),
         created=created,
+        head_branch=_optional_text(raw, "head_branch"),
     )
 
 
@@ -648,11 +653,14 @@ def is_apply_job(name: str) -> bool:
 
 
 def is_delivery(run: Run) -> bool:
-    """A delivery: a push of ansible-delivery.yml, or a scheduled or manual run of release.yml.
+    """A delivery: a push of ansible-delivery.yml, or a scheduled or manual run of release.yml,
+    and only on main. A run on another branch, or whose answer names no branch, is not one.
 
     A run of either that decided and delivered nothing is still a run; whether it applied is
     what its apply jobs say, and the day figures count only those.
     """
+    if run.head_branch != MAIN_BRANCH:
+        return False
     if run.workflow == DELIVERY_WORKFLOW:
         return run.event == "push"
     if run.workflow == RELEASE_WORKFLOW:

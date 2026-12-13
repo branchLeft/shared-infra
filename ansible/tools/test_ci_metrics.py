@@ -52,6 +52,10 @@ class Api:
         self.runs = as_rows_by_key(document["runs_by_workflow"])
         self.jobs = as_rows_by_key(document["jobs_by_run"])
         self.total_counts: dict[str, int] = {}
+        # The recorded replies predate the branch field: every recorded run ran on main.
+        for rows in self.runs.values():
+            for row in rows:
+                row.setdefault("head_branch", "main")
 
     def add_run(self, workflow_id: str, run: dict[str, object]) -> None:
         self.runs.setdefault(workflow_id, []).append(run)
@@ -395,11 +399,17 @@ def run(workflow: str, event: str, created: int = 0) -> ci_metrics.Run:
         status="completed",
         conclusion="success",
         created=at(created),
+        head_branch="main",
     )
 
 
 def run_doc(
-    run_id: int, event: str, status: str, conclusion: str | None, created: str
+    run_id: int,
+    event: str,
+    status: str,
+    conclusion: str | None,
+    created: str,
+    branch: str = "main",
 ) -> dict[str, object]:
     return {
         "id": run_id,
@@ -408,6 +418,7 @@ def run_doc(
         "status": status,
         "conclusion": conclusion,
         "created_at": created,
+        "head_branch": branch,
     }
 
 
@@ -1959,6 +1970,7 @@ def release_run(run_id: int, event: str, conclusion: str = "success") -> ci_metr
         status="completed",
         conclusion=conclusion,
         created=at(0),
+        head_branch="main",
     )
 
 
@@ -2024,6 +2036,7 @@ class NoApplyJobNoteTest(unittest.TestCase):
             status="completed",
             conclusion="success",
             created=at(0),
+            head_branch="main",
         )
         pairs = [
             (release_run(1, "schedule"), quiet_jobs()),
@@ -2124,6 +2137,107 @@ class NotLandedTest(unittest.TestCase):
         )
         self.assertEqual(ci_metrics.landed_day(read, date(2026, 12, 13)), ((193.2,), (40.0,)))
         self.assertEqual(ci_metrics.landed_day(read, date(2026, 12, 12)), ((), ()))
+
+
+RELEASE_RUN_ID = 902
+
+
+def release_apply_jobs(run_id: int) -> list[dict[str, object]]:
+    return [
+        job_doc(
+            run_id,
+            ci_metrics.ROUTINE_APPLY_JOB,
+            "success",
+            "2026-12-07T12:00:00Z",
+            "2026-12-07T12:01:00Z",
+            "2026-12-07T12:40:00Z",
+        )
+    ]
+
+
+def add_release_workflow(api: Api) -> None:
+    api.workflows.append({"id": 5, "path": ".github/workflows/release.yml"})
+
+
+class MainOnlyTest(unittest.TestCase):
+    """Only a run on main delivers. A run started by hand on another branch is not a delivery, in
+    a day's figures or in a late re-read; a run whose answer names no branch is not one either."""
+
+    def test_a_release_started_by_hand_on_another_branch_is_not_counted(self) -> None:
+        raw = run_doc(
+            901, "workflow_dispatch", "completed", "success", "2026-12-07T12:00:00Z", "fix/x"
+        )
+        found = ci_metrics.parse_run(raw, ci_metrics.RELEASE_WORKFLOW)
+        jobs = {901: [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 40)]}
+        part = ci_metrics.contribution([found], jobs)
+        self.assertEqual((part.release, part.release_failed), ((), ()))
+        self.assertEqual(ci_metrics.recognised_release_runs([found], jobs), 0)
+
+    def test_the_same_release_started_by_hand_on_main_still_counts(self) -> None:
+        raw = run_doc(
+            901, "workflow_dispatch", "completed", "success", "2026-12-07T12:00:00Z", "main"
+        )
+        found = ci_metrics.parse_run(raw, ci_metrics.RELEASE_WORKFLOW)
+        jobs = {901: [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 40)]}
+        self.assertEqual(ci_metrics.contribution([found], jobs).release, (40.0,))
+
+    def test_a_delivery_push_on_another_branch_is_not_a_delivery(self) -> None:
+        raw = run_doc(903, "push", "completed", "success", "2026-12-07T12:00:00Z", "fix/x")
+        found = ci_metrics.parse_run(raw, ci_metrics.DELIVERY_WORKFLOW)
+        self.assertFalse(ci_metrics.is_delivery(found))
+
+    def test_a_run_whose_answer_names_no_branch_is_not_a_delivery(self) -> None:
+        raw = run_doc(904, "push", "completed", "success", "2026-12-07T12:00:00Z")
+        del raw["head_branch"]
+        found = ci_metrics.parse_run(raw, ci_metrics.DELIVERY_WORKFLOW)
+        self.assertFalse(ci_metrics.is_delivery(found))
+
+    def late_read_of_hand_release(
+        self, branch: str
+    ) -> tuple[ci_metrics.DayRecord, ci_metrics.DayRecord]:
+        """A release started by hand that was open when its day was read, then finished.
+
+        Returns the day as it was read and the day after the late re-read.
+        """
+        api = Api()
+        add_release_workflow(api)
+        api.add_run(
+            "5",
+            run_doc(
+                RELEASE_RUN_ID,
+                "workflow_dispatch",
+                "in_progress",
+                None,
+                "2026-12-07T12:00:00Z",
+                branch,
+            ),
+        )
+        api.jobs[str(RELEASE_RUN_ID)] = release_apply_jobs(RELEASE_RUN_ID)
+        record, _ = collect_with(api)
+        open_day = replace(
+            record,
+            open_runs=(
+                ci_metrics.OpenRun(
+                    RELEASE_RUN_ID, ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch", at(0)
+                ),
+            ),
+        )
+        api.runs["5"][-1].update({"status": "completed", "conclusion": "success"})
+        days = {DAY: open_day}
+        budget = ci_metrics.Budget(600, 50)
+        source = ci_metrics.Metered(RecordedSource(api=api), budget)
+        ci_metrics.refresh_open_runs(source, REPO, days, DAY, budget)
+        return record, days[DAY]
+
+    def test_a_late_re_read_of_a_release_on_another_branch_adds_nothing(self) -> None:
+        record, after = self.late_read_of_hand_release("fix/x")
+        self.assertEqual(after.release, record.release)
+        self.assertEqual(after.open_runs, ())
+
+    def test_a_late_re_read_of_a_release_on_main_still_counts(self) -> None:
+        record, after = self.late_read_of_hand_release("main")
+        self.assertEqual(after.release, (*record.release, 40.0))
+        self.assertEqual(after.refreshed_runs, 1)
 
 
 if __name__ == "__main__":
