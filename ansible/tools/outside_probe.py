@@ -1,50 +1,82 @@
-"""Judge the public names from outside: run on the CI runner, never on a host.
-
-`baseline` probes every public name before a release and writes the names already red to a JSON
-file. `judge` answers for the names given, or for all of them, leaving out the baseline-red names
-(counted as known-red). A name is good when a secure connection succeeds with a valid certificate
-and the status is under 300; redirects are not followed. Each name gets three reads, 5 s apart,
-and good needs all three. Response bodies and headers are never printed.
-
-Standard output is one line: `outside=green|red|known-red count=N`. Exit status is 0 only for
-green and known-red.
-"""
-
 # ruff: noqa: TRY003, DOC501
+"""Judge, from outside on the CI runner, whether the public names are up. Never run on a host.
+
+`baseline` probes every public name before a release, writes the names already red and the commit
+they were probed for to a JSON file, and refuses (writes nothing) when every name is red.
+`judge` answers for all the names, or the named ones, and leaves out the baseline-red names,
+which are counted as known-red. It answers red when the baseline is for another commit.
+
+A name is good when each of three reads, 5 s apart, returns a status from 200 to 299 over a
+secure connection with a valid certificate for the name. Each read runs in its own child process,
+killed at the read limit or at the overall deadline, whichever comes first; a killed read is bad.
+Names are probed at the same time. Redirects are not followed. Response bodies and headers are
+never printed.
+
+Standard output is one line: `outside=green|red|known-red count=N`, where count is 0 for green and
+the number of red names for red and known-red. Exit statuses match ansible/tools/health_gate.py:
+green 0, known-red 10, red 30. Bad input gives `outside=red count=0`, a short reason on standard
+error and exit 30.
+"""
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import http.client
 import json
+import re
 import ssl
+import subprocess
 import sys
 import time
 import urllib.parse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final, NoReturn
 
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
-DEFAULT_CONFIG = (
+DEFAULT_CONFIG: Final = (
     Path(__file__).resolve().parents[2] / "hetzner" / "status" / "stack" / "config.yaml"
 )
-READS = 3
-READ_GAP_SECONDS = 5.0
-READ_TIMEOUT_SECONDS = 10.0
-DEFAULT_DEADLINE_SECONDS = 900.0
-BASELINE_VERSION = 1
-USER_AGENT = "outside-probe"
-TEST_ENDPOINT = "TEST"
+READS: Final = 3
+READ_GAP_SECONDS: Final = 5.0
+READ_LIMIT_SECONDS: Final = 10.0
+DEFAULT_DEADLINE_SECONDS: Final = 120.0
+BASELINE_VERSION: Final = 1
+TEST_ENDPOINT: Final = "TEST"
+CHILD_MARKER: Final = "_read"
+USER_AGENT: Final = "outside-probe"
+COMMIT_PATTERN: Final = re.compile(r"[0-9a-f]{40}")
+
+EXIT_GREEN: Final = 0
+EXIT_KNOWN_RED: Final = 10
+EXIT_RED: Final = 30
+
+GOOD: Final = "good"
+BAD: Final = "bad"
+CUT: Final = "cut"
+
+Sleep = Callable[[float], None]
 
 
 class ProbeError(Exception):
-    """A config, baseline or argument problem; the run cannot give a verdict."""
+    """Bad input or a run that cannot give a verdict. `count` is what the line reports."""
+
+    def __init__(self, message: str, count: int = 0) -> None:
+        super().__init__(message)
+        self.count = count
 
 
-class DeadlineError(Exception):
-    """The whole run ran out of time before every read was made."""
+class UsageError(ProbeError):
+    """A wrong argument on the command line."""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise UsageError(f"wrong arguments: {message}")
 
 
 @dataclass(frozen=True)
@@ -55,31 +87,43 @@ class Endpoint:
     path: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class Deadline:
-    clock: Callable[[], float]
     end: float
 
     def remaining(self) -> float:
-        return self.end - self.clock()
+        return self.end - time.monotonic()
 
-    def check(self) -> None:
-        if self.remaining() <= 0:
-            raise DeadlineError
+
+def _parse_endpoint(name: str, url: str) -> Endpoint:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError as error:
+        raise ProbeError(f"endpoint {name} has a bad url or port") from error
+    if parts.scheme != "https" or parts.hostname is None:
+        raise ProbeError(f"endpoint {name} is not an https url")
+    path = parts.path or "/"
+    if parts.query:
+        path = f"{path}?{parts.query}"
+    return Endpoint(name=name, host=parts.hostname, port=port or 443, path=path)
 
 
 def load_endpoints(path: Path) -> list[Endpoint]:
     """Return the public names from the generated status config, without the TEST endpoint."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as error:
-        raise ProbeError(f"cannot read config {path}: {error}") from error
-    data: object = YAML(typ="safe").load(text)
+    except (OSError, UnicodeError) as error:
+        raise ProbeError(f"cannot read config: {type(error).__name__}") from error
+    try:
+        data: object = YAML(typ="safe").load(text)
+    except (YAMLError, ValueError) as error:
+        raise ProbeError("config is not readable YAML") from error
     if not isinstance(data, dict):
-        raise ProbeError(f"config {path} is not a mapping")
+        raise ProbeError("config is not a mapping")
     raw = data.get("endpoints")
     if not isinstance(raw, list):
-        raise ProbeError(f"config {path} has no endpoints list")
+        raise ProbeError("config has no endpoints list")
     endpoints: list[Endpoint] = []
     for item in raw:
         if not isinstance(item, dict):
@@ -92,185 +136,261 @@ def load_endpoints(path: Path) -> list[Endpoint]:
             continue
         endpoints.append(_parse_endpoint(name, url))
     if not endpoints:
-        raise ProbeError(f"config {path} has no public names to probe")
+        raise ProbeError("config has no public names to probe")
     names = [endpoint.name for endpoint in endpoints]
     if len(set(names)) != len(names):
         raise ProbeError("config has a duplicate public name")
     return endpoints
 
 
-def _parse_endpoint(name: str, url: str) -> Endpoint:
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme != "https" or parts.hostname is None:
-        raise ProbeError(f"endpoint {name} is not an https url")
-    path = parts.path or "/"
-    if parts.query:
-        path = f"{path}?{parts.query}"
-    return Endpoint(name=name, host=parts.hostname, port=parts.port or 443, path=path)
+def check_names(endpoints: list[Endpoint], expected: int) -> None:
+    """The config must hold exactly the number of public names the caller expects."""
+    if len(endpoints) != expected:
+        raise ProbeError(f"config holds {len(endpoints)} public names, expected {expected}")
 
 
-def load_baseline(path: Path) -> frozenset[str]:
-    """Return the baseline-red names; a missing or malformed file is an error."""
+def load_baseline(path: Path) -> tuple[str, frozenset[str]]:
+    """Return the commit and the baseline-red names; a missing or malformed file is an error."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as error:
-        raise ProbeError(f"cannot read baseline {path}: {error}") from error
+    except (OSError, UnicodeError) as error:
+        raise ProbeError(f"cannot read baseline: {type(error).__name__}") from error
     try:
         data: object = json.loads(text)
-    except json.JSONDecodeError as error:
-        raise ProbeError(f"baseline {path} is not JSON") from error
-    if not isinstance(data, dict) or data.get("version") != BASELINE_VERSION:
-        raise ProbeError(f"baseline {path} has the wrong shape or version")
+    except ValueError as error:
+        raise ProbeError("baseline is not JSON") from error
+    if not isinstance(data, dict):
+        raise ProbeError("baseline is not an object")
+    version = data.get("version")
+    if type(version) is not int or version != BASELINE_VERSION:
+        raise ProbeError("baseline version is not the integer 1")
+    commit = data.get("commit")
+    if not isinstance(commit, str) or COMMIT_PATTERN.fullmatch(commit) is None:
+        raise ProbeError("baseline has no 40-character commit")
     red = data.get("red")
     if not isinstance(red, list) or not all(isinstance(name, str) for name in red):
-        raise ProbeError(f"baseline {path} has no red name list")
-    return frozenset(red)
+        raise ProbeError("baseline has no red name list")
+    return commit, frozenset(red)
 
 
-def read_once(endpoint: Endpoint, context: ssl.SSLContext, timeout: float) -> bool:
-    """One read: a valid certificate, status under 300, and no redirect followed."""
-    connection = http.client.HTTPSConnection(
-        endpoint.host, endpoint.port, timeout=timeout, context=context
-    )
+def read_once(endpoint: Endpoint, *, cafile: str | None, limit: float, deadline: Deadline) -> str:
+    """One read in its own child process, killed at the limit or the deadline, whichever first."""
+    remaining = deadline.remaining()
+    if remaining <= 0:
+        return CUT
+    seconds = min(limit, remaining)
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        CHILD_MARKER,
+        endpoint.host,
+        str(endpoint.port),
+        endpoint.path,
+        cafile or "",
+    ]
     try:
-        connection.request(
-            "GET",
-            endpoint.path,
-            headers={"User-Agent": USER_AGENT, "Connection": "close"},
+        # A list with no shell: the values are the committed config's names, paths and hosts.
+        done = subprocess.run(  # noqa: S603
+            command,
+            capture_output=True,
+            timeout=seconds,
+            check=False,
+            stdin=subprocess.DEVNULL,
         )
-        response = connection.getresponse()
-        status = response.status
-        response.close()
-    except (OSError, http.client.HTTPException):
-        return False
-    finally:
-        connection.close()
-    return status < 300
+    except subprocess.TimeoutExpired:
+        return CUT if seconds < limit else BAD
+    except OSError:
+        return BAD
+    if done.returncode != 0:
+        return BAD
+    text = done.stdout.decode("ascii", "replace").strip()
+    if not text.isdigit():
+        return BAD
+    return GOOD if 200 <= int(text) <= 299 else BAD
 
 
-def name_is_good(
+def probe_name(
     endpoint: Endpoint,
     *,
-    context: ssl.SSLContext,
+    cafile: str | None,
+    limit: float,
     deadline: Deadline,
-    sleep: Callable[[float], None],
-) -> bool:
-    """All three reads must be good; the deadline running out raises DeadlineError."""
-    results: list[bool] = []
+    sleep: Sleep,
+) -> str:
+    """GOOD only if all three reads are good; CUT if the deadline cut the run short."""
+    outcomes: list[str] = []
     for index in range(READS):
-        deadline.check()
-        timeout = min(READ_TIMEOUT_SECONDS, deadline.remaining())
-        results.append(read_once(endpoint, context, timeout))
-        if index < READS - 1:
-            sleep(READ_GAP_SECONDS)
-    return all(results)
+        if index:
+            sleep(min(READ_GAP_SECONDS, max(0.0, deadline.remaining())))
+        outcome = read_once(endpoint, cafile=cafile, limit=limit, deadline=deadline)
+        if outcome == CUT:
+            return CUT
+        outcomes.append(outcome)
+    return GOOD if all(outcome == GOOD for outcome in outcomes) else BAD
 
 
-def _write_baseline(path: Path, red: list[str]) -> None:
-    payload = {"version": BASELINE_VERSION, "red": sorted(red)}
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-
-
-def main(
-    argv: Sequence[str] | None = None,
+def probe_all(
+    endpoints: list[Endpoint],
     *,
-    context: ssl.SSLContext | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-    clock: Callable[[], float] = time.monotonic,
-) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sub = parser.add_subparsers(dest="mode", required=True)
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    common.add_argument("--deadline", type=float, default=DEFAULT_DEADLINE_SECONDS)
-    base = sub.add_parser("baseline", parents=[common])
-    base.add_argument("--out", type=Path, required=True)
-    judge = sub.add_parser("judge", parents=[common])
-    judge.add_argument("--baseline", type=Path, required=True)
-    judge.add_argument("--name", action="append", default=[])
-    args = parser.parse_args(argv)
-    tls = context if context is not None else ssl.create_default_context()
-    deadline = Deadline(clock=clock, end=clock() + float(args.deadline))
-
-    if args.mode == "baseline":
-        return _run_baseline(args.config, args.out, tls, deadline, sleep)
-    return _run_judge(args.config, args.baseline, args.name, tls, deadline, sleep)
-
-
-def _run_baseline(
-    config: Path,
-    out: Path,
-    tls: ssl.SSLContext,
+    cafile: str | None,
+    limit: float,
     deadline: Deadline,
-    sleep: Callable[[float], None],
-) -> int:
-    try:
-        endpoints = load_endpoints(config)
-        red = [
-            endpoint.name
+    sleep: Sleep,
+) -> dict[str, str]:
+    """Probe every name at the same time; the result maps each name to GOOD, BAD or CUT."""
+    if not endpoints:
+        return {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
+        futures = {
+            endpoint.name: pool.submit(
+                probe_name,
+                endpoint,
+                cafile=cafile,
+                limit=limit,
+                deadline=deadline,
+                sleep=sleep,
+            )
             for endpoint in endpoints
-            if not name_is_good(endpoint, context=tls, deadline=deadline, sleep=sleep)
-        ]
-        _write_baseline(out, red)
-    except (ProbeError, DeadlineError, OSError) as error:
-        print(f"baseline failed: {error}", file=sys.stderr)
-        print("baseline=failed")
-        return 1
-    for name in red:
-        print(f"baseline red: {name}", file=sys.stderr)
-    print(f"baseline=written red={len(red)} count={len(endpoints)}")
-    return 0
+        }
+        return {name: future.result() for name, future in futures.items()}
 
 
 def _scope(endpoints: list[Endpoint], names: list[str]) -> list[Endpoint]:
-    """Return every endpoint when no name is given; otherwise only the named ones."""
+    """Every endpoint when no name is given; otherwise only the named ones."""
     if not names:
         return endpoints
     known_names = {endpoint.name for endpoint in endpoints}
     missing = sorted(set(names) - known_names)
     if missing:
         raise ProbeError(f"unknown public name: {', '.join(missing)}")
-    return [endpoint for endpoint in endpoints if endpoint.name in set(names)]
+    wanted = set(names)
+    return [endpoint for endpoint in endpoints if endpoint.name in wanted]
 
 
-def _run_judge(
-    config: Path,
-    baseline_path: Path,
-    names: list[str],
-    tls: ssl.SSLContext,
-    deadline: Deadline,
-    sleep: Callable[[float], None],
-) -> int:
-    count = 0
-    try:
-        endpoints = load_endpoints(config)
-        count = len(endpoints)
-        known = load_baseline(baseline_path)
-        scope = _scope(endpoints, names)
-        count = len(scope)
-        new_red: list[str] = []
-        known_red: list[str] = []
-        for endpoint in scope:
-            if endpoint.name in known:
-                known_red.append(endpoint.name)
-                continue
-            if not name_is_good(endpoint, context=tls, deadline=deadline, sleep=sleep):
-                new_red.append(endpoint.name)
-    except (ProbeError, DeadlineError, OSError) as error:
-        print(f"judge failed: {error}", file=sys.stderr)
-        print(f"outside=red count={count}")
-        return 1
+def _commit(text: str) -> str:
+    lowered = text.lower()
+    if COMMIT_PATTERN.fullmatch(lowered) is None:
+        raise argparse.ArgumentTypeError("the commit must be 40 hexadecimal characters")
+    return lowered
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = _Parser(prog="outside_probe.py", add_help=False)
+    sub = parser.add_subparsers(dest="mode", required=True, parser_class=_Parser)
+    baseline = sub.add_parser("baseline", add_help=False)
+    baseline.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    baseline.add_argument("--expect-names", type=int, required=True)
+    baseline.add_argument("--out", type=Path, required=True)
+    baseline.add_argument("--commit", type=_commit, required=True)
+    baseline.add_argument("--deadline", type=float, default=DEFAULT_DEADLINE_SECONDS)
+    judge = sub.add_parser("judge", add_help=False)
+    judge.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    judge.add_argument("--expect-names", type=int, required=True)
+    judge.add_argument("--baseline", type=Path, required=True)
+    judge.add_argument("--baseline-commit", type=_commit, required=True)
+    judge.add_argument("--name", action="append", default=[])
+    judge.add_argument("--deadline", type=float, default=DEFAULT_DEADLINE_SECONDS)
+    return parser
+
+
+def _run_baseline(args: argparse.Namespace, cafile: str | None, limit: float, sleep: Sleep) -> int:
+    endpoints = load_endpoints(args.config)
+    check_names(endpoints, args.expect_names)
+    deadline = Deadline(time.monotonic() + args.deadline)
+    results = probe_all(endpoints, cafile=cafile, limit=limit, deadline=deadline, sleep=sleep)
+    if any(outcome == CUT for outcome in results.values()):
+        raise ProbeError("the deadline ran out before every name was read; no baseline written")
+    red = sorted(name for name, outcome in results.items() if outcome != GOOD)
+    if len(red) == len(endpoints):
+        raise ProbeError(
+            "every public name is red: the runner may have no network; no baseline written",
+            count=len(red),
+        )
+    payload = {"version": BASELINE_VERSION, "commit": args.commit, "red": red}
+    args.out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    for name in red:
+        print(f"baseline red: {name}", file=sys.stderr)
+    print(f"baseline=written red={len(red)} count={len(endpoints)}")
+    return EXIT_GREEN
+
+
+def _run_judge(args: argparse.Namespace, cafile: str | None, limit: float, sleep: Sleep) -> int:
+    endpoints = load_endpoints(args.config)
+    check_names(endpoints, args.expect_names)
+    commit, known = load_baseline(args.baseline)
+    if commit != args.baseline_commit:
+        raise ProbeError("the baseline is for another commit")
+    scope = _scope(endpoints, args.name)
+    known_in = [endpoint for endpoint in scope if endpoint.name in known]
+    to_probe = [endpoint for endpoint in scope if endpoint.name not in known]
+    deadline = Deadline(time.monotonic() + args.deadline)
+    results = probe_all(to_probe, cafile=cafile, limit=limit, deadline=deadline, sleep=sleep)
+    new_red = sorted(name for name, outcome in results.items() if outcome != GOOD)
     for name in new_red:
         print(f"red: {name}", file=sys.stderr)
+    red_count = len(new_red) + len(known_in)
     if new_red:
-        verdict = "red"
-    elif known_red:
-        verdict = "known-red"
-    else:
-        verdict = "green"
-    print(f"outside={verdict} count={count}")
-    return 0 if verdict in ("green", "known-red") else 1
+        return _verdict("red", red_count, EXIT_RED)
+    if known_in:
+        return _verdict("known-red", red_count, EXIT_KNOWN_RED)
+    return _verdict("green", 0, EXIT_GREEN)
+
+
+def _verdict(name: str, count: int, code: int) -> int:
+    print(f"outside={name} count={count}")
+    return code
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    cafile: str | None = None,
+    sleep: Sleep = time.sleep,
+    read_limit: float = READ_LIMIT_SECONDS,
+) -> int:
+    """Run one mode. Standard output is the one line; bad input gives the red line and a reason."""
+    words = list(sys.argv[1:] if argv is None else argv)
+    if "-h" in words or "--help" in words:
+        print("usage: outside_probe.py {baseline,judge} [options]", file=sys.stderr)
+        return EXIT_RED
+    try:
+        args = _parser().parse_args(words)
+        if args.mode == "baseline":
+            return _run_baseline(args, cafile, read_limit, sleep)
+        return _run_judge(args, cafile, read_limit, sleep)
+    except ProbeError as error:
+        print(f"refused: {error}", file=sys.stderr)
+        print(f"outside=red count={error.count}")
+        return EXIT_RED
+    except (OSError, ValueError) as error:
+        print(f"refused: {type(error).__name__}", file=sys.stderr)
+        print("outside=red count=0")
+        return EXIT_RED
+
+
+def child_read(args: Sequence[str]) -> int:
+    """The child process: one read, the status code on standard output and nothing else."""
+    if len(args) != 4:
+        return 3
+    host, port_text, path, cafile = args
+    try:
+        context = ssl.create_default_context(cafile=cafile or None)
+        connection = http.client.HTTPSConnection(
+            host, int(port_text), timeout=READ_LIMIT_SECONDS, context=context
+        )
+        connection.request("GET", path, headers={"User-Agent": USER_AGENT, "Connection": "close"})
+        response = connection.getresponse()
+        status = response.status
+        response.close()
+        connection.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        return 3
+    sys.stdout.write(f"{status}\n")
+    sys.stdout.flush()
+    return 0
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == CHILD_MARKER:
+        raise SystemExit(child_read(sys.argv[2:]))
     raise SystemExit(main())
