@@ -42,7 +42,8 @@ INPUTS: dict[str, object] = {
     "bucket": "bucket-a",
     "folder": "demo-tenant",
 }
-# What the controller sends once the host's port and uid are not its inputs: the host allocates both.
+# What the controller sends once the host's port and uid are not its inputs:
+# the host allocates both.
 NO_HOST_NUMBERS: dict[str, object] = {k: v for k, v in INPUTS.items() if k not in ("port", "uid")}
 CONFIRM = "confirm-register-assignment"
 ESCROW = "escrow-stack-passphrase"
@@ -79,7 +80,7 @@ class ConfirmTests(Case):
         self.assertEqual(self.step(CONFIRM, INPUTS), program.EXIT_OK)
 
     def test_inputs_with_no_port_or_uid_pass_whatever_the_register_holds(self) -> None:
-        """A controller that plans without the host's numbers is not refused for leaving them out."""
+        """A controller that plans without the host's numbers is not refused for it."""
         self.write_register(ENTRY)
         self.assertEqual(self.step(CONFIRM, NO_HOST_NUMBERS), program.EXIT_OK)
         without = {k: v for k, v in ENTRY.items() if k not in ("appHostPort", "appHostUid")}
@@ -100,8 +101,10 @@ class ConfirmTests(Case):
         self.write_register(ENTRY)
         for name in ("port", "uid"):
             with self.subTest(name):
-                self.assertEqual(self.step(CONFIRM, {**NO_HOST_NUMBERS, name: 1}), program.EXIT_REFUSED)
-        self.assertEqual(self.step(CONFIRM, {**NO_HOST_NUMBERS, "port": None}), program.EXIT_REFUSED)
+                inputs = {**NO_HOST_NUMBERS, name: 1}
+                self.assertEqual(self.step(CONFIRM, inputs), program.EXIT_REFUSED)
+        null_port = {**NO_HOST_NUMBERS, "port": None}
+        self.assertEqual(self.step(CONFIRM, null_port), program.EXIT_REFUSED)
 
     def test_each_number_that_differs_is_refused_for_good(self) -> None:
         self.write_register(ENTRY)
