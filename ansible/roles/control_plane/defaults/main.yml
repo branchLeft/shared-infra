@@ -15,3 +15,8 @@ control_plane_provisioning_enabled: false
 # apply that must repair Nextcloud sets it true on the command line, for that one run only; the
 # pull route passes no extra variable, so it cannot set it. The plan prints a warning when it is on.
 control_plane_allow_unhealthy_nextcloud: false
+
+# Whether the apply runs the identity reconciler once the stack is up (tasks/_identity.yml). Off, the
+# role never starts it. The owner turns it on in owner_vars/ops1.yml, with the four public hostnames
+# (control_plane_db_identity_hostnames) the reconciler is configured with.
+control_plane_identity_enabled: false
