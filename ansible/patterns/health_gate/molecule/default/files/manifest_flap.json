@@ -6,6 +6,6 @@
   "compose": [],
   "ports": [],
   "tenants": false,
-  "removed": { "compose": [], "timers": [] },
-  "window_seconds": 20
+  "removed": { "compose": [], "timers": [], "units": [], "ports": [] },
+  "window_seconds": 80
 }

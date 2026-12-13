@@ -130,6 +130,22 @@ def healthy_world() -> FakeReader:
     return reader
 
 
+class FailingWrite:
+    """``write_private`` that fails on its nth call and does the real write on every other."""
+
+    def __init__(self, nth: int, error: BaseException) -> None:
+        self._real = tool.write_private
+        self._nth = nth
+        self._error = error
+        self._calls = 0
+
+    def __call__(self, path: Path, text: str) -> None:
+        self._calls += 1
+        if self._calls == self._nth:
+            raise self._error
+        self._real(path, text)
+
+
 class Answer:
     def __init__(self, code: int, out: str) -> None:
         self.code = code
@@ -445,7 +461,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual((answer.code, answer.out), (30, "health=red count=1\n"))
         self.assertIn("compose:old", rig.journal_text())
         removed = dict(MANIFEST)
-        removed["removed"] = {"compose": ["old"], "timers": []}
+        removed["removed"] = {"compose": ["old"], "timers": [], "units": [], "ports": []}
         rig.set_manifest(removed)
         answer = rig.ask(COMMIT_C)
         self.assertEqual(answer.out, "health=green count=0\n")
@@ -460,7 +476,7 @@ class GateTests(unittest.TestCase):
         )
         self.assertEqual(rig.ask(COMMIT_B).out, "health=red count=1\n")
         removed = dict(MANIFEST)
-        removed["removed"] = {"compose": [], "timers": ["gone.timer"]}
+        removed["removed"] = {"compose": [], "timers": ["gone.timer"], "units": [], "ports": []}
         rig.set_manifest(removed)
         self.assertEqual(rig.ask(COMMIT_C).out, "health=green count=0\n")
 
@@ -648,22 +664,13 @@ class GateTests(unittest.TestCase):
         self.assertEqual(again.out, "health=green count=0\n")
 
     def test_each_write_failing_in_turn_never_leaves_a_green_behind_a_red_answer(self) -> None:
-        real = tool.write_private
         for failing in (1, 2):
             for error in (OSError("disk full"), KeyboardInterrupt()):
                 with self.subTest(failing=failing, error=type(error).__name__):
                     rig = Rig(self)
-                    writes = [0]
-
-                    def flaky(path: Path, text: str, *, n: int = failing, e: BaseException = error) -> None:
-                        writes[0] += 1
-                        if writes[0] == n:
-                            raise e
-                        real(path, text)
-
                     out = io.StringIO()
                     with (
-                        mock.patch.object(tool, "write_private", flaky),
+                        mock.patch.object(tool, "write_private", FailingWrite(failing, error)),
                         contextlib.redirect_stdout(out),
                         contextlib.suppress(KeyboardInterrupt),
                     ):

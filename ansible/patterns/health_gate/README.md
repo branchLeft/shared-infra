@@ -37,6 +37,9 @@ and an empty standard error:
 5. A service that fails and is restarted again and again is red.
 6. Nothing under the gate's state directory is open to group or others.
 
+A green answer takes about 75 seconds (a 15 second settle, then a quiet minute of reads), so the
+manifests set `window_seconds: 80`, and a red that never settles takes the whole window.
+
 ## Not run yet
 
 These files were written without a container run (the CI runners were on hold). The cases above

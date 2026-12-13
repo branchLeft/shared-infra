@@ -15,8 +15,12 @@ The baseline is the red set held in the host's last-good record, never the host 
 is ``known-red`` only if the record holds the same name and the same failure signature. With no
 record every red is red. A compose instance or timer the record holds and the host lacks now is red
 unless a committed removal list (or, for a tenant stack, the file ``tenant_compose`` writes) names
-it. The verdict is stored per commit and replayed when that commit is asked about again; a stored
-red is never turned green. A return re-reads the host, but never lifts a stored red either.
+it, as is a unit, a port or any name the record holds that the new manifest no longer lists. Green
+needs three good reads in a row and sixty seconds in which no restart count rose above its value at
+the first read. A line of host output the reader cannot parse is red. The verdict is stored per
+commit when the host was really observed; a stored red is never turned green, and a stored green
+is replayed only while the last-good record names that same commit. A return re-reads the host,
+never lifts a stored red, and records only the commit the record already names.
 
 The manifest schema, the record and the exit statuses are in ansible/tools/README.md.
 """
@@ -48,8 +52,9 @@ BACKSTOP_MARGIN_SECONDS: Final = 10
 SETTLE_SECONDS: Final = 15
 READ_INTERVAL_SECONDS: Final = 5
 GOOD_READS_NEEDED: Final = 3
+STABLE_SECONDS: Final = 60
 DEFAULT_WINDOW_SECONDS: Final = 120
-MIN_WINDOW_SECONDS: Final = 10
+MIN_WINDOW_SECONDS: Final = 70
 MAX_WINDOW_SECONDS: Final = 280
 READ_TIMEOUT_SECONDS: Final = 30
 KILL_WAIT_SECONDS: Final = 2
@@ -75,6 +80,18 @@ VERDICT_DIRECTORY: Final = "health-verdicts"
 LOCK_NAME: Final = "health-gate.lock"
 DEFAULT_TENANTS_FILE: Final = "/etc/branchleft/tenant-compose-desired.json"
 ABSENT: Final = "absent"
+# A red named only by these is the gate's own trouble, not something it saw on the host, so the
+# commit may be judged again.
+UNSTORED_NAMES: Final = frozenset(
+    {
+        "gate:manifest",
+        "gate:record",
+        "gate:return",
+        "gate:read",
+        "gate:deadline",
+        "gate:crash",
+    }
+)
 COMPOSE_UNIT: Final = "branchleft-compose@{}.service"
 COMPOSE_PREFIX: Final = "branchleft-compose@"
 JOURNAL_TAG: Final = "health-gate"
@@ -93,13 +110,18 @@ CONTAINER_ID_PATTERN: Final = re.compile(r"[0-9a-f]{12,64}")
 NAME_PATTERN: Final = re.compile(r"[A-Za-z0-9:_.@/#=-]{1,200}")
 SIGNATURE_PATTERN: Final = re.compile(r"[A-Za-z0-9_.=?-]{1,100}")
 PRESENT_PATTERN: Final = re.compile(
-    r"(?:(?:compose|tenant):[a-z0-9][a-z0-9-]{0,62}|timer:[A-Za-z0-9][A-Za-z0-9:_.@-]{0,100}\.timer)"
+    r"(?:(?:compose|tenant):[a-z0-9][a-z0-9-]{0,62}"
+    r"|(?:timer|unit):[A-Za-z0-9][A-Za-z0-9:_.@-]{0,100}\.(?:timer|service)"
+    r"|port:[0-9]{1,5})"
 )
+LABEL_PATTERN: Final = re.compile(r"[^A-Za-z0-9_.@=-]")
 CONTAINER_FORMAT: Final = (
     '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|'
     "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|"
-    "{{.RestartCount}}|{{.State.ExitCode}}"
+    "{{.RestartCount}}|{{.State.ExitCode}}|{{.HostConfig.RestartPolicy.Name}}"
 )
+STACK_ROOT: Final = "/opt/branchleft"
+STACK_ENV_DIRECTORY: Final = "/etc/branchleft"
 UNIT_PROPERTIES: Final = "LoadState,ActiveState,SubState,Result,NRestarts,ExecMainStatus"
 SAFE_ENVIRONMENT: Final = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
 
@@ -154,6 +176,8 @@ class Manifest:
     has_tenants: bool
     removed_compose: frozenset[str]
     removed_timers: frozenset[str]
+    removed_units: frozenset[str]
+    removed_ports: frozenset[int]
     window_seconds: int
 
 
@@ -205,6 +229,29 @@ class ContainerState:
     health: str
     restarts: int
     exit_code: int
+    policy: str = "no"
+
+
+@dataclasses.dataclass(frozen=True)
+class Listing:
+    """A list of names read from the host, and the lines of it the reader could not parse."""
+
+    names: frozenset[str]
+    unparsed: tuple[str, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class Outcome:
+    """What one judging came to, and whether its verdict is kept for the commit."""
+
+    health: str
+    reported: frozenset[Finding]
+    read: Read | None
+
+    @property
+    def kept(self) -> bool:
+        """A verdict resting on something seen on the host is kept, the gate's own trouble not."""
+        return self.health != RED or keeps_verdict(self.reported)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -221,11 +268,13 @@ class Reader(Protocol):
 
     def unit(self, name: str) -> UnitState: ...
 
-    def failed_units(self) -> frozenset[str]: ...
+    def failed_units(self) -> Listing: ...
 
-    def compose_instances(self) -> frozenset[str]: ...
+    def compose_instances(self) -> Listing: ...
 
     def containers_of(self, instance: str) -> tuple[ContainerState, ...]: ...
+
+    def defined_services(self, instance: str) -> tuple[str, ...]: ...
 
     def listening_ports(self) -> frozenset[int]: ...
 
@@ -344,7 +393,15 @@ def parse_manifest(text: str) -> Manifest:
         tenants = root["tenants"]
         if not isinstance(tenants, bool):
             raise ManifestError("tenants is not true or false")
-        removed = _mapping(root["removed"], frozenset({"compose", "timers"}))
+        removed = _mapping(root["removed"], frozenset({"compose", "timers", "units", "ports"}))
+        removed_ports_value = removed["ports"]
+        if not isinstance(removed_ports_value, list):
+            raise ManifestError("removed ports is not a list")
+        removed_ports = tuple(
+            _whole(port, 1, 65535, "a removed port") for port in removed_ports_value
+        )
+        if len(set(removed_ports)) != len(removed_ports):
+            raise ManifestError("removed ports names one port twice")
         window = DEFAULT_WINDOW_SECONDS
         if "window_seconds" in root:
             window = _whole(
@@ -363,6 +420,10 @@ def parse_manifest(text: str) -> Manifest:
             removed_timers=frozenset(
                 _names(removed["timers"], TIMER_UNIT_PATTERN, "removed timers")
             ),
+            removed_units=frozenset(
+                _names(removed["units"], SERVICE_UNIT_PATTERN, "removed units")
+            ),
+            removed_ports=frozenset(removed_ports),
             window_seconds=window,
         )
     except ValueError as error:  # json errors are ValueError; ManifestError is a GateError
@@ -373,9 +434,21 @@ def parse_manifest(text: str) -> Manifest:
         manifest.timers
     ):
         raise ManifestError("a compose instance or timer is declared twice")
-    if manifest.removed_compose & declared_instances or manifest.removed_timers & declared_timers:
+    if (
+        manifest.removed_compose & declared_instances
+        or manifest.removed_timers & declared_timers
+        or manifest.removed_units & set(manifest.units)
+        or manifest.removed_ports & set(manifest.ports)
+    ):
         raise ManifestError("a removed name is also declared")
+    refuse_empty(manifest)
     return manifest
+
+
+def refuse_empty(manifest: Manifest) -> None:
+    """A manifest that judges nothing would pass any host: refuse it."""
+    if not (manifest.units or manifest.timers or manifest.compose or manifest.ports):
+        raise ManifestError("the manifest names nothing to judge")
 
 
 def parse_tenants(text: str) -> TenantFile:
@@ -405,11 +478,12 @@ def ensure_private_dir(path: Path) -> None:
         raise StateError(f"{path.name} is not a private directory")
 
 
-def read_private(path: Path) -> str | None:
+def read_private(path: Path, *, shared: bool = False) -> str | None:
     """Return the text of a root-only file, or None when there is none.
 
     No link is followed and the open descriptor is judged, not the path: a regular file of this
-    user, no group or other bits, one name, a bounded size, ASCII.
+    user, no group or other bits, one name, a bounded size, ASCII. With ``shared`` (a file the
+    release delivers, such as the manifest) others may read it but no one else may write it.
     """
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -421,7 +495,8 @@ def read_private(path: Path) -> str | None:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
             raise StateError(f"{path.name} is not a regular file of this user")
-        if info.st_mode & 0o177 or info.st_nlink != 1:
+        forbidden = 0o022 if shared else 0o177
+        if info.st_mode & forbidden or (info.st_nlink != 1 and not shared):
             raise StateError(f"{path.name} is open to others or has another name")
         if info.st_size > MAX_FILE_BYTES:
             raise StateError(f"{path.name} is too large")
@@ -642,7 +717,7 @@ class SystemReader:
             exit_status=_number(values.get("ExecMainStatus", "0") or "0", "ExecMainStatus"),
         )
 
-    def failed_units(self) -> frozenset[str]:
+    def failed_units(self) -> Listing:
         text = self._run(
             [
                 "systemctl",
@@ -654,9 +729,9 @@ class SystemReader:
                 "--type=service,timer",
             ]
         )
-        return frozenset(_first_unit(line, ANY_UNIT_PATTERN) for line in text.splitlines()) - {""}
+        return split_listing(text, ANY_UNIT_PATTERN)
 
-    def compose_instances(self) -> frozenset[str]:
+    def compose_instances(self) -> Listing:
         text = self._run(
             [
                 "systemctl",
@@ -668,14 +743,36 @@ class SystemReader:
                 f"{COMPOSE_PREFIX}*.service",
             ]
         )
-        found: set[str] = set()
-        for line in text.splitlines():
-            name = _first_unit(line, COMPOSE_LISTING_PATTERN)
-            if name:
-                match = COMPOSE_LISTING_PATTERN.fullmatch(name)
-                if match:
-                    found.add(match.group(1))
-        return frozenset(found)
+        listing = split_listing(text, COMPOSE_LISTING_PATTERN)
+        instances: set[str] = set()
+        for name in listing.names:
+            match = COMPOSE_LISTING_PATTERN.fullmatch(name)
+            if match:
+                instances.add(match.group(1))
+        return Listing(frozenset(instances), listing.unparsed)
+
+    def defined_services(self, instance: str) -> tuple[str, ...]:
+        """The services the stack's compose file defines, as Compose itself lists them."""
+        if INSTANCE_PATTERN.fullmatch(instance) is None:
+            raise ReadError("not an instance name")
+        text = self._run(
+            [
+                "docker",
+                "compose",
+                "--project-name",
+                instance,
+                "--project-directory",
+                f"{STACK_ROOT}/{instance}",
+                "--env-file",
+                f"{STACK_ENV_DIRECTORY}/{instance}.image.env",
+                "config",
+                "--services",
+            ]
+        )
+        names = [line.strip() for line in text.splitlines() if line.strip()]
+        if any(SERVICE_PATTERN.fullmatch(name) is None for name in names):
+            raise ReadError("docker compose config gave a service name the gate does not know")
+        return tuple(names)
 
     def containers_of(self, instance: str) -> tuple[ContainerState, ...]:
         if INSTANCE_PATTERN.fullmatch(instance) is None:
@@ -700,7 +797,7 @@ class SystemReader:
             if not line.strip():
                 continue
             fields = line.split("|")
-            if len(fields) != 5 or SERVICE_PATTERN.fullmatch(fields[0]) is None:
+            if len(fields) != 6 or SERVICE_PATTERN.fullmatch(fields[0]) is None:
                 raise ReadError("docker inspect answered in a shape the gate does not know")
             out.append(
                 ContainerState(
@@ -709,6 +806,7 @@ class SystemReader:
                     health=_word(fields[2]),
                     restarts=_number(fields[3], "RestartCount"),
                     exit_code=_number(fields[4], "ExitCode"),
+                    policy=_word(fields[5]) if fields[5] else "no",
                 )
             )
         return tuple(out)
@@ -726,11 +824,33 @@ class SystemReader:
         return frozenset(ports)
 
 
-def _first_unit(line: str, pattern: re.Pattern[str]) -> str:
+def first_unit(line: str, pattern: re.Pattern[str]) -> str:
+    """The first word of ``line`` that is a unit name of the shape ``pattern``, or empty."""
     for token in line.split():
         if pattern.fullmatch(token):
             return token
     return ""
+
+
+def split_listing(text: str, pattern: re.Pattern[str]) -> Listing:
+    """Split a systemctl listing into the unit names it holds and the lines it could not read.
+
+    A line that has a word but no unit name is kept, not dropped, as its first word made safe to
+    print; a compose unit's name is a tenant's, so it is kept only as a marker.
+    """
+    names: set[str] = set()
+    unparsed: list[str] = []
+    for line in text.splitlines():
+        words = line.split()
+        if not words:
+            continue
+        name = first_unit(line, pattern)
+        if name:
+            names.add(name)
+            continue
+        first = words[1] if words[0] in ("●", "*", "x") and len(words) > 1 else words[0]
+        unparsed.append("compose-line" if first.startswith(COMPOSE_PREFIX) else _word(first))
+    return Listing(frozenset(names), tuple(unparsed))
 
 
 # --- judging one read -----------------------------------------------------------------------------
@@ -774,12 +894,22 @@ class _Reading:
         self.findings.add(Finding(name, signature))
 
 
-def _container_problem(item: ContainerState, *, must_run: bool) -> str | None:
+def clean_exit_is_good(item: ContainerState) -> bool:
+    """A container that exited 0 is good only where its restart policy is "no" (a job)."""
+    return item.policy == "no"
+
+
+def _container_problem(item: ContainerState, *, clean_exit_ok: bool) -> str | None:
     if item.state == "running":
         return None if item.health in ("none", "healthy") else f"health.{item.health}"
-    if item.state == "exited" and item.exit_code == 0 and not must_run:
+    if item.state == "exited" and item.exit_code == 0 and clean_exit_ok:
         return None
     return item.state + (f".exit={item.exit_code}" if item.exit_code else "")
+
+
+def tenant_services(reader: Reader, instance: str) -> tuple[str, ...]:
+    """The services a tenant stack's compose file defines: what must exist, not what does."""
+    return reader.defined_services(instance)
 
 
 def _judge_containers(
@@ -789,6 +919,7 @@ def _judge_containers(
     found: Sequence[ContainerState],
     *,
     declared: bool,
+    tenant: bool,
 ) -> None:
     for service in wanted:
         mine = [item for item in found if item.service == service]
@@ -798,7 +929,7 @@ def _judge_containers(
             continue
         for item in mine:
             reading.restarts[name] = max(reading.restarts.get(name, 0), item.restarts)
-            problem = _container_problem(item, must_run=True)
+            problem = _container_problem(item, clean_exit_ok=tenant and clean_exit_is_good(item))
             if problem:
                 reading.add(name, problem)
     for item in found:
@@ -806,11 +937,11 @@ def _judge_containers(
             continue
         name = f"{key}/{item.service}"
         reading.restarts[name] = max(reading.restarts.get(name, 0), item.restarts)
-        problem = _container_problem(item, must_run=False)
+        problem = _container_problem(item, clean_exit_ok=True)
         if problem:
             reading.add(name, problem)
-    if declared and not wanted and not found:
-        reading.add(key, "no-containers")
+    if declared and not wanted and (tenant or not found):
+        reading.add(key, "no-services" if tenant else "no-containers")
 
 
 def _judge_instance(
@@ -818,10 +949,11 @@ def _judge_instance(
     reading: _Reading,
     key: str,
     instance: str,
-    wanted: Sequence[str],
+    wanted: Sequence[str] | None,
     *,
     declared: bool,
 ) -> None:
+    """Judge one compose instance. ``wanted`` of None means a tenant stack: ask the compose file."""
     unit_name = COMPOSE_UNIT.format(instance)
     reading.judged.add(unit_name)
     state = reader.unit(unit_name)
@@ -835,7 +967,24 @@ def _judge_instance(
     if state.active == "failed" or (declared and state.active != "active"):
         reading.add(key, unit_signature(state))
     elif state.active == "active":
-        _judge_containers(reading, key, wanted, reader.containers_of(instance), declared=declared)
+        tenant = wanted is None
+        services = tenant_services(reader, instance) if wanted is None else wanted
+        _judge_containers(
+            reading,
+            key,
+            services,
+            reader.containers_of(instance),
+            declared=declared,
+            tenant=tenant,
+        )
+
+
+def unparsed_findings(lines: Sequence[str], source: str) -> frozenset[Finding]:
+    """One red finding for each line of a listing the reader could not parse, named by position."""
+    return frozenset(
+        Finding(f"unparsed:{source}#{position}:{LABEL_PATTERN.sub('_', line)[:60]}", "unparsed")
+        for position, line in enumerate(sorted(lines))
+    )
 
 
 def take_read(reader: Reader, manifest: Manifest, tenants: Sequence[str]) -> Read:
@@ -843,6 +992,7 @@ def take_read(reader: Reader, manifest: Manifest, tenants: Sequence[str]) -> Rea
     reading = _Reading()
     for name in manifest.units:
         reading.judged.add(name)
+        reading.present.add(f"unit:{name}")
         state = reader.unit(name)
         if state.load != "loaded":
             reading.add(f"unit:{name}", ABSENT)
@@ -865,40 +1015,63 @@ def take_read(reader: Reader, manifest: Manifest, tenants: Sequence[str]) -> Rea
             reading.add(key, "service-absent")
         elif service.active == "failed" or service.result != "success":
             reading.add(key, f"last-run.{service.result}")
-    declared: dict[str, tuple[str, tuple[str, ...]]] = {}
+    declared: dict[str, tuple[str, tuple[str, ...] | None]] = {}
     for spec_compose in manifest.compose:
         declared[f"compose:{spec_compose.instance}"] = (
             spec_compose.instance,
             spec_compose.services,
         )
     for slug in tenants:
-        declared[f"tenant:{slug}"] = (slug, ())
+        declared[f"tenant:{slug}"] = (slug, None)
     for key, (instance, wanted) in declared.items():
         _judge_instance(reader, reading, key, instance, wanted, declared=True)
     prefix = "tenant" if manifest.has_tenants else "compose"
-    for instance in sorted(reader.compose_instances()):
+    compose_listing = reader.compose_instances()
+    reading.findings |= unparsed_findings(compose_listing.unparsed, "compose")
+    for instance in sorted(compose_listing.names):
         if f"compose:{instance}" in declared or f"tenant:{instance}" in declared:
             continue
         _judge_instance(reader, reading, f"{prefix}:{instance}", instance, (), declared=False)
     listening = reader.listening_ports()
     for port in manifest.ports:
+        reading.present.add(f"port:{port}")
         if port not in listening:
             reading.add(f"port:{port}", "closed")
-    for name in sorted(reader.failed_units())[:MAX_FAILED_UNITS]:
+    failed = reader.failed_units()
+    reading.findings |= unparsed_findings(failed.unparsed, "failed")
+    for name in sorted(failed.names)[:MAX_FAILED_UNITS]:
         if name in reading.judged or name.startswith(COMPOSE_PREFIX):
             continue
         reading.add(f"failed:{name}", unit_signature(reader.unit(name)))
     return Read(frozenset(reading.findings), dict(reading.restarts), frozenset(reading.present))
 
 
-def _rising(previous: Read | None, current: Read) -> frozenset[Finding]:
-    if previous is None:
-        return frozenset()
-    return frozenset(
-        Finding(name, "restarts-rising")
-        for name, count in current.restarts.items()
-        if count > previous.restarts.get(name, count)
-    )
+class _RestartClock:
+    """Restart counts against their value at the first read, and the time since one last moved.
+
+    Comparing only consecutive reads misses a unit that restarts every few reads, so each count
+    is held against its first value. Any change starts the quiet time again, and the count held
+    becomes the new value so one restart is one restart.
+    """
+
+    def __init__(self, now: float) -> None:
+        self._first: dict[str, int] = {}
+        self._moved_at = now
+
+    def look(self, read: Read, now: float) -> frozenset[Finding]:
+        moved = {
+            name
+            for name, count in read.restarts.items()
+            if self._first.setdefault(name, count) != count
+        }
+        for name in moved:
+            self._first[name] = read.restarts[name]
+        if moved:
+            self._moved_at = now
+        return frozenset(Finding(name, "restarts-rising") for name in moved)
+
+    def quiet(self, now: float) -> bool:
+        return now - self._moved_at >= STABLE_SECONDS
 
 
 def _absences(
@@ -908,6 +1081,8 @@ def _absences(
         return frozenset()
     removed = {f"compose:{name}" for name in manifest.removed_compose}
     removed |= {f"timer:{name}" for name in manifest.removed_timers}
+    removed |= {f"unit:{name}" for name in manifest.removed_units}
+    removed |= {f"port:{port}" for port in manifest.removed_ports}
     if tenants is not None:
         removed |= {f"tenant:{slug}" for slug in tenants.removed}
     recorded = [
@@ -991,8 +1166,12 @@ def _observe(
     deadline: Deadline,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
-) -> tuple[str, frozenset[Finding], Read | None]:
-    """Settle, then read until the good reads in a row are enough or the window ends."""
+) -> Outcome:
+    """Settle, then read until three good reads in a row and a quiet minute, or the window ends.
+
+    The quiet minute runs from the first read after the settle, and starts again whenever any
+    restart count differs from the value it held at its first read.
+    """
     baseline = baseline_of(record)
 
     def wait(seconds: float) -> None:
@@ -1001,6 +1180,7 @@ def _observe(
 
     wait(SETTLE_SECONDS)
     window_end = clock() + manifest.window_seconds
+    restarts = _RestartClock(clock())
     streak = 0
     previous: Read | None = None
     new: frozenset[Finding] = frozenset()
@@ -1015,7 +1195,9 @@ def _observe(
             found = frozenset({Finding("gate:read", "unreadable")})
         else:
             found = (
-                read.findings | _rising(previous, read) | _absences(record, read, manifest, tenants)
+                read.findings
+                | restarts.look(read, clock())
+                | _absences(record, read, manifest, tenants)
             )
             previous = read
         if tenant_problem is not None:
@@ -1023,12 +1205,36 @@ def _observe(
         new = frozenset(item for item in found if not is_known(item, baseline))
         known = found - new
         streak = 0 if new else streak + 1
-        if streak >= GOOD_READS_NEEDED or clock() + READ_INTERVAL_SECONDS > window_end:
+        if (
+            streak >= GOOD_READS_NEEDED and restarts.quiet(clock())
+        ) or clock() + READ_INTERVAL_SECONDS > window_end:
             break
         wait(READ_INTERVAL_SECONDS)
-    if streak >= GOOD_READS_NEEDED:
-        return (KNOWN_RED if known else GREEN), known, previous
-    return RED, new or frozenset({Finding("gate:window", "unstable")}), previous
+    if streak >= GOOD_READS_NEEDED and restarts.quiet(clock()):
+        return Outcome(KNOWN_RED if known else GREEN, known, previous)
+    return Outcome(RED, new or frozenset({Finding("gate:window", "unstable")}), previous)
+
+
+def keeps_verdict(reported: Iterable[Finding]) -> bool:
+    """Whether a red rests on something seen on the host. The gate's own trouble is not kept."""
+    names = {finding.name for finding in reported}
+    return bool(names) and not names <= UNSTORED_NAMES
+
+
+def replayable(stored: Verdict, record: Record | None, mode: str) -> bool:
+    """Whether a stored verdict may be answered again without reading the host.
+
+    A red always may. A green or known-red may only while the last-good record exists, reads
+    cleanly and names this very commit, and never for a return, which reads the host again.
+    """
+    if stored.health == RED:
+        return True
+    return mode != "return" and record is not None and record.commit == stored.commit
+
+
+def return_allowed(record: Record | None, commit: str) -> bool:
+    """A return may be good only for the commit the record already names."""
+    return record is not None and record.commit == commit
 
 
 def _judge_and_store(
@@ -1047,26 +1253,28 @@ def _judge_and_store(
     except StateError:
         journal.write(f"commit={commit[:12]} verdict file is damaged; answering red, file kept")
         return Verdict(commit, RED, 1)
-    if stored is not None and (stored.health == RED or request.mode != "return"):
-        journal.write(
-            f"commit={commit[:12]} mode={request.mode} replayed "
-            f"health={stored.health} count={stored.count}"
-        )
-        return stored
+    if stored is not None:
+        try:
+            held: Record | None = records.load()
+        except StateError:
+            held = None
+        if replayable(stored, held, request.mode):
+            journal.write(
+                f"commit={commit[:12]} mode={request.mode} replayed "
+                f"health={stored.health} count={stored.count}"
+            )
+            return stored
     outcome = _outcome(request, reader, records, deadline, clock, sleep)
-    health, reported, read = outcome
+    health, reported, read = outcome.health, outcome.reported, outcome.read
     verdict = Verdict(commit, health, 0 if health == GREEN else len(reported))
     _journal_findings(journal, commit, "known" if health != RED else "red", reported)
     journal.write(f"commit={commit[:12]} mode={request.mode} health={health} count={verdict.count}")
-    verdicts.save(verdict)
+    # The verdict first, then the record. A failure between them leaves a green verdict that no
+    # record names, and a green is replayed only while the record names its commit.
+    if outcome.kept:
+        verdicts.save(verdict)
     if health != RED and read is not None:
-        try:
-            records.save(Record(commit, tuple(sorted(reported)), tuple(sorted(read.present))))
-        except BaseException:
-            # The answer will be red (the caller turns the failure into one), so the stored
-            # verdict must say red too, or a re-ask would answer green for a commit never recorded.
-            verdicts.save(Verdict(commit, RED, 1))
-            raise
+        records.save(Record(commit, tuple(sorted(reported)), tuple(sorted(read.present))))
     return verdict
 
 
@@ -1077,14 +1285,16 @@ def _outcome(
     deadline: Deadline,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
-) -> tuple[str, frozenset[Finding], Read | None]:
+) -> Outcome:
     manifest = request.manifest
     if manifest is None:
-        return RED, frozenset({Finding("gate:manifest", "unreadable")}), None
+        return Outcome(RED, frozenset({Finding("gate:manifest", "unreadable")}), None)
     try:
         record = records.load()
     except StateError:
-        return RED, frozenset({Finding("gate:record", "unreadable")}), None
+        return Outcome(RED, frozenset({Finding("gate:record", "unreadable")}), None)
+    if request.mode == "return" and not return_allowed(record, request.commit):
+        return Outcome(RED, frozenset({Finding("gate:return", "not-last-good")}), None)
     tenants, tenant_problem = _tenant_file(request)
     return _observe(
         request, manifest, reader, record, tenants, tenant_problem, deadline, clock, sleep
@@ -1110,8 +1320,9 @@ def run_gate(
         reason = Finding("gate:crash", _word(type(error).__name__))
     verdict = Verdict(request.commit, RED, 1)
     _journal_findings(journal, request.commit, "red", [reason])
-    with contextlib.suppress(Exception):
-        VerdictStore(request.state_dir).save(verdict)
+    if keeps_verdict([reason]):
+        with contextlib.suppress(Exception):
+            VerdictStore(request.state_dir).save(verdict)
     return verdict
 
 
@@ -1132,9 +1343,9 @@ def _commit_argument(text: str) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="health_gate.py", description=(__doc__ or "").split("\n")[0]
-    )
+    # No help and no abbreviations: standard output carries the one health line or nothing, so a
+    # mistyped or help request ends on standard error with a non-zero status.
+    parser = argparse.ArgumentParser(prog="health_gate.py", add_help=False, allow_abbrev=False)
     parser.add_argument("--mode", required=True, choices=MODES)
     parser.add_argument("--commit", required=True, type=_commit_argument)
     parser.add_argument("--manifest", required=True, type=Path)
@@ -1144,11 +1355,13 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _read_manifest(path: Path, journal: Journal) -> Manifest | None:
+    """The manifest, or None: no link followed, bounded, and not writable by anyone else."""
     try:
-        if path.stat().st_size > MAX_FILE_BYTES:
-            raise ManifestError("too large")
-        return parse_manifest(path.read_text(encoding="ascii"))
-    except (OSError, UnicodeDecodeError, GateError) as error:
+        text = read_private(path, shared=True)
+        if text is None:
+            raise ManifestError("missing")
+        return parse_manifest(text)
+    except GateError as error:
         journal.write(f"manifest not readable: {type(error).__name__}")
         return None
 
