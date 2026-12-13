@@ -196,6 +196,11 @@ control_plane_legacy_hba_file: '{{ control_plane_project_dir }}/pg_hba.conf'
 # server in it after every deploy.
 control_plane_db_container: control-plane-db-1
 
+# The portal and the console, named the same way. Both read the identifiers file as a Compose
+# secret, which is a bind mount of that one file, and are restarted when the file changes.
+control_plane_portal_container: control-plane-portal-1
+control_plane_console_container: control-plane-console-1
+
 # The files above whose diff the plan does not show: both set environment variables named
 # like passwords from other variables, which the plan's secret scan would withhold the whole
 # plan of the host over. The rest are delivered by a task that shows its diff.

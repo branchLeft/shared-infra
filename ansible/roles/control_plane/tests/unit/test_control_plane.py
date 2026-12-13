@@ -516,6 +516,17 @@ class HbaDeliveryTests(unittest.TestCase):
             self.fail("the compose file no longer names its project")
         self.assertEqual(_vars()["control_plane_db_container"], f"{project.group(1)}-db-1")
 
+    def test_the_portal_and_console_containers_are_the_ones_compose_names(self) -> None:
+        compose = (STACK / "compose.yml").read_text(encoding="utf-8")
+        project = re.search(r"^name: (\S+)\s*$", compose, re.MULTILINE)
+        if project is None:
+            self.fail("the compose file no longer names its project")
+        for service in ("portal", "console"):
+            self.assertRegex(compose, rf"(?m)^  {service}:\s*$")
+            self.assertEqual(
+                _vars()[f"control_plane_{service}_container"], f"{project.group(1)}-{service}-1"
+            )
+
     def test_the_legacy_file_is_removed_only_after_the_wrapper(self) -> None:
         self.assertGreater(self._position(REMOVE_LEGACY), self._position(WRAPPER))
         task = self.by_name[REMOVE_LEGACY]

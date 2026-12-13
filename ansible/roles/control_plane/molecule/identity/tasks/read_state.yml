@@ -1,14 +1,21 @@
 ---
-# What the stand-in recorded, and what is on the host, now. Every fact is set afresh.
+# What the stand-in recorded, and what is on the host, now. Every fact is set afresh. A call is a run
+# of the reconciler's container or a restart; the two are told apart here so a case can count each.
 - name: Read the calls the stand-in docker recorded
   ansible.builtin.slurp:
     src: /var/tmp/fake-docker/calls.jsonl
   register: control_plane_case_calls_raw
   no_log: true
 
-- name: Take the calls as a list
+- name: Take the calls as a list, the runs of the reconciler apart from the restarts
   ansible.builtin.set_fact:
     control_plane_case_calls: "{{ (control_plane_case_calls_raw.content | ansible.builtin.b64decode).splitlines() | map('ansible.builtin.from_json') | list }}"
+  no_log: true
+
+- name: Take the runs of the reconciler and the restarts apart
+  ansible.builtin.set_fact:
+    control_plane_case_runs: "{{ control_plane_case_calls | rejectattr('restart', 'defined') | list }}"
+    control_plane_case_restarts: "{{ control_plane_case_calls | selectattr('restart', 'defined') | map(attribute='restart') | list }}"
   no_log: true
 
 - name: Look at the identifiers file and the scratch directory

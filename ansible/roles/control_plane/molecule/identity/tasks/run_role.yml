@@ -1,11 +1,18 @@
 ---
-# Apply the role once and keep how it ended, so a case can assert on a refusal. The outcome is
-# reset first: a case that reads a fact left by the one before it passes without testing anything.
+# Apply the role once and keep how it ended, so a case can assert on it. The outcome is reset first:
+# a case that reads a fact left by the one before it passes without testing anything.
 # control_plane_case_hostnames and control_plane_case_enabled change the role's parameters for this run.
+#
+# The role is not to fail on a problem of the identity step: it records the problem in
+# control_plane_identity_problem, which the host's play ends the run on, and goes on. So
+# control_plane_case_failed is true only when the role raised, which no case expects, and
+# control_plane_case_later_ran says that a task after the role (a later role of the play) ran.
 - name: Forget the last outcome
   ansible.builtin.set_fact:
     control_plane_case_failed: false
     control_plane_case_msg: ''
+    control_plane_case_later_ran: false
+    control_plane_identity_problem: ''
 
 - name: Apply the role and keep how it ended
   block:
@@ -20,3 +27,11 @@
       ansible.builtin.set_fact:
         control_plane_case_failed: true
         control_plane_case_msg: '{{ ansible_failed_result.msg | default("") }}'
+
+- name: Say that a task after the role ran
+  ansible.builtin.set_fact:
+    control_plane_case_later_ran: true
+
+- name: Take the problem the role recorded for the end of the run
+  ansible.builtin.set_fact:
+    control_plane_case_problem: '{{ control_plane_identity_problem }}'

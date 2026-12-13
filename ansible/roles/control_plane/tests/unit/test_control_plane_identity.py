@@ -2,9 +2,11 @@
 
 The reconciler runs in the gated apply, with the sign-in service's token as a mounted file it reads
 itself. These tests read tasks/_identity.yml and fail when the rules that keep that safe are lost:
-the token is never read, passed or printed; drift and failure stop the run before the identifiers
-are installed; a plan runs nothing; and the one include sits where the stack is up and Nextcloud is
-not yet compared. The scenario `identity` proves the same by running the role.
+the token is never read, passed or printed; drift and failure skip the install of the identifiers
+and are recorded so the run ends red after the other roles; a plan runs nothing; a changed
+identifiers file restarts the portal and the console and nothing else does; and the one include sits
+where the stack is up and Nextcloud is not yet compared. The scenario `identity` proves the same by
+running the role.
 """
 
 import re
@@ -23,6 +25,13 @@ RUN = "Run the identity reconciler against the sign-in service on this host"
 DRIFT = "Refuse drift between the sign-in service and the committed configuration"
 FAILED = "Refuse a reconciler run that did not end clean"
 INSTALL = "Install the identifiers the stack reads"
+RESTART = "Restart the portal and the console on the identifiers, only when the file changed"
+TENANTS = "Refuse identifiers that would drop a tenant the installed identifiers name"
+RECORD = "Record that the identity step did not complete, so the run ends red after the other roles"
+JOURNEY_COPIES = (
+    "Install a journey password an earlier run left, root-only, never over an installed one",
+    "Install the journey password file root-only",
+)
 INCLUDE = "Run the identity reconciler"
 COMPARE = "Record Nextcloud after the deploy and fail if it changed"
 ISOLATION = "Apply the isolation policy when its reconciler or its unit changed"
@@ -58,6 +67,19 @@ def _flat(tasks: list[dict[str, object]]) -> list[dict[str, object]]:
             if isinstance(nested, list):
                 flat.extend(_flat([item for item in nested if isinstance(item, dict)]))
     return flat
+
+
+def _section(task: Mapping[str, object], key: str) -> Mapping[str, object]:
+    """Return a task's module arguments.
+
+    Raises:
+        TypeError: the task has no mapping under that key.
+    """
+    section = task.get(key)
+    if not isinstance(section, Mapping):
+        message = f"{task.get('name')} has no {key} mapping"
+        raise TypeError(message)
+    return section
 
 
 def _by_name() -> dict[str, dict[str, object]]:
@@ -143,8 +165,22 @@ class TokenTests(unittest.TestCase):
 
     def test_no_task_reads_the_token_or_the_reconciler_output_into_a_variable(self) -> None:
         text = _text()
-        for needle in ("slurp", "lookup(", "ansible.builtin.shell", "ansible.builtin.raw"):
+        for needle in ("lookup(", "ansible.builtin.shell", "ansible.builtin.raw"):
             self.assertNotIn(needle, text)
+        # The only file this role reads is the identifiers file, before and after the run, for
+        # its tenant list. Never the token, the journey password or the reconciler's output.
+        slurps = [task for task in _flat(_tasks(IDENTITY)) if "ansible.builtin.slurp" in task]
+        self.assertEqual(len(slurps), 2)
+        for task in slurps:
+            source = str(task["ansible.builtin.slurp"])
+            self.assertTrue(
+                "control_plane_identity_outputs_file" in source
+                or source.endswith("/outputs.json'}"),
+                source,
+            )
+            self.assertNotIn("pat_file", source)
+            self.assertNotIn("password", source)
+            self.assertIs(task.get("no_log"), True, task.get("name"))
         for task in _flat(_tasks(IDENTITY)):
             if "ansible.builtin.stat" in task:
                 stat = task["ansible.builtin.stat"]
@@ -192,9 +228,10 @@ class DriftAndFailureTests(unittest.TestCase):
         names = list(_by_name())
         self.assertLess(names.index(RUN), names.index(DRIFT))
         self.assertLess(names.index(DRIFT), names.index(FAILED))
-        self.assertLess(names.index(FAILED), names.index(INSTALL))
+        self.assertLess(names.index(FAILED), names.index(TENANTS))
+        self.assertLess(names.index(TENANTS), names.index(INSTALL))
 
-    def test_the_identifiers_are_the_last_task_of_the_block_and_have_the_stated_owner_and_mode(
+    def test_the_identifiers_are_installed_with_the_stated_owner_and_mode_and_then_only_restarts(
         self,
     ) -> None:
         inner = next(
@@ -204,13 +241,14 @@ class DriftAndFailureTests(unittest.TestCase):
         )
         block = inner["block"]
         assert isinstance(block, list)  # noqa: S101
-        self.assertEqual(block[-1]["name"], INSTALL)
-        install = block[-1]["ansible.builtin.copy"]
+        self.assertEqual([block[-2]["name"], block[-1]["name"]], [INSTALL, RESTART])
+        install = block[-2]["ansible.builtin.copy"]
         self.assertEqual(install["owner"], "root")
         self.assertEqual(str(install["group"]), "1000")
         self.assertEqual(install["mode"], "0640")
         self.assertIs(install["remote_src"], True)
         self.assertEqual(install["dest"], "{{ control_plane_identity_outputs_file }}")
+        self.assertEqual(block[-2]["register"], "control_plane_identity_installed")
 
     def test_the_two_refusals_judge_the_drift_lines_and_the_exit_status(self) -> None:
         by_name = _by_name()
@@ -259,6 +297,25 @@ class DriftAndFailureTests(unittest.TestCase):
             "",
         ):
             self.assertFalse(status.match(line), line)
+
+    def test_a_status_line_is_printed_as_its_status_kind_and_name_alone(self) -> None:
+        detail = str(_vars()["control_plane_identity_detail_pattern"])
+        for line, shown in (
+            ("created   organisation owner", "created organisation owner"),
+            (
+                "drift     application portal (redirect URIs differ from the configured hostnames)",
+                "drift application portal",
+            ),
+            (
+                "updated   grant tenant-demo-tenant (roles: a, b, c)",
+                "updated grant tenant-demo-tenant",
+            ),
+            ("unchanged application Staff console", "unchanged application Staff console"),
+            ("unchanged application Staff console (detail)", "unchanged application Staff console"),
+        ):
+            self.assertEqual(re.sub(detail, r"\1 \2 \3", line), shown, line)
+        lines = str(_vars()["control_plane_identity_status_lines"])
+        self.assertIn("regex_replace', control_plane_identity_detail_pattern", lines)
 
     def test_only_the_scratch_tasks_report_no_change(self) -> None:
         quiet = {
@@ -363,3 +420,89 @@ class ConstantsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeepGoingTests(unittest.TestCase):
+    """A failure of the step is recorded, the other roles run, and the run ends red at its end."""
+
+    def test_the_outer_block_records_any_failure_and_lets_the_role_go_on(self) -> None:
+        outer = _tasks(IDENTITY)[0]
+        rescue = outer.get("rescue")
+        assert isinstance(rescue, list)  # noqa: S101
+        self.assertEqual(rescue[0]["name"], RECORD)
+        fact = rescue[0]["ansible.builtin.set_fact"]
+        self.assertEqual(list(fact), ["control_plane_identity_problem"])
+        text = str(fact["control_plane_identity_problem"])
+        self.assertIn("control_plane[identity-step]", text)
+        self.assertIn("ansible_failed_task.name", text)
+        self.assertIn("ansible_failed_result.msg", text)
+        # The refusals fail the task as they always did; it is the outer block that carries on.
+        for name in (DRIFT, FAILED, TENANTS):
+            self.assertNotIn("ignore_errors", _by_name()[name])
+            self.assertNotIn("failed_when", _by_name()[name])
+
+    def test_the_rescue_leaves_the_identifiers_file_alone(self) -> None:
+        outer = _tasks(IDENTITY)[0]
+        rescue = outer["rescue"]
+        assert isinstance(rescue, list)  # noqa: S101
+        for task in rescue:
+            self.assertNotIn("ansible.builtin.copy", task)
+            self.assertNotIn("ansible.builtin.command", task)
+
+    def test_the_problem_fact_is_never_set_to_a_value_that_holds_the_reconciler_output(
+        self,
+    ) -> None:
+        text = str(_by_name()[RECORD])
+        self.assertNotIn("control_plane_identity_run", text)
+        self.assertNotIn("stdout", text)
+
+
+class RestartTests(unittest.TestCase):
+    def test_the_restart_is_only_for_a_changed_file_and_names_the_two_containers(self) -> None:
+        restart = _by_name()[RESTART]
+        self.assertEqual(
+            _section(restart, "ansible.builtin.command")["argv"],
+            [
+                "docker",
+                "restart",
+                "{{ control_plane_portal_container }}",
+                "{{ control_plane_console_container }}",
+            ],
+        )
+        self.assertEqual(
+            restart["when"], "control_plane_identity_installed is ansible.builtin.changed"
+        )
+        self.assertIs(restart["changed_when"], True)
+
+    def test_nothing_else_in_the_file_restarts_or_recreates_a_container(self) -> None:
+        for task in _flat(_tasks(IDENTITY)):
+            if task.get("name") == RESTART or "block" in task:
+                continue
+            text = str(task)
+            self.assertNotIn("'restart'", text, task.get("name"))
+            self.assertNotIn("state': 'restarted'", text, task.get("name"))
+            self.assertNotIn("'up'", text, task.get("name"))
+
+
+class JourneyPasswordTests(unittest.TestCase):
+    """Both copies of the journey test user's password hide it from the log and from a diff."""
+
+    def test_both_copies_have_no_log_and_no_diff(self) -> None:
+        by_name = _by_name()
+        for name in JOURNEY_COPIES:
+            task = by_name[name]
+            self.assertIs(task.get("no_log"), True, f"{name}: no_log was removed")
+            self.assertIs(task.get("diff"), False, f"{name}: diff: false was removed")
+
+    def test_no_other_task_copies_a_journey_password(self) -> None:
+        copies = [
+            str(task.get("name"))
+            for task in _flat(_tasks(IDENTITY))
+            if "ansible.builtin.copy" in task
+            and "journey_password_file" in str(_section(task, "ansible.builtin.copy").get("dest"))
+        ]
+        self.assertEqual(sorted(copies), sorted(JOURNEY_COPIES))
+        for task in _flat(_tasks(IDENTITY)):
+            module = task.get("ansible.builtin.copy")
+            if isinstance(module, Mapping) and "journey" in str(module.get("src", "")):
+                self.assertIn(task.get("name"), JOURNEY_COPIES)

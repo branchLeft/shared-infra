@@ -3,15 +3,22 @@
 # service's organisations, project, roles and applications to what the committed configuration
 # declares, and installs the file of identifiers the portal and the console read. It replaces the
 # owner's hand run over SSH. Included once from main.yml, after the stack's unit is confirmed active
-# and before the Nextcloud comparison, so a failure here is a failure of the apply.
+# and before the Nextcloud comparison.
 #
 # The rules this file holds, each proven by the role's `identity` scenario and its unit tests:
 # - The service account's token is read by the reconciler from its own 0600 file, which is mounted
 #   into the one-off container read-only. This role only stats the file. The token is never read into
 #   a variable, never in an argument or an environment value, and the task that runs the reconciler
-#   has no_log. Only the reconciler's status lines are printed, filtered by a pattern.
-# - Drift is never overwritten. A drift line, or any other failure, stops the run before the
-#   identifiers are installed, so the file the stack reads is the last good one.
+#   has no_log. Only the reconciler's status lines are printed, and of each only its status, kind and
+#   name: the rest of a line (a detail in brackets) is withheld.
+# - Drift is never overwritten. A drift line, or any other failure, skips the install of the
+#   identifiers, so the file the stack reads is the last good one.
+# - A failure here does not stop the rest of the run. It is recorded plainly in
+#   control_plane_identity_problem and the roles after this one run; the play's last task (the host's
+#   playbook, where it ends the run) fails on that fact, so the run ends red and is seen.
+# - Identifiers that would drop a tenant the installed file names are refused, and never written.
+# - A changed identifiers file is the only reason the portal and the console are restarted, because
+#   the file is replaced by rename and a running container keeps the file it was started with.
 # - A second run of one commit changes nothing: the reconciler reports `unchanged` for every object,
 #   the identifiers are byte-equal, and the scratch directory is made and removed with no change
 #   reported (it is not state of the host).
@@ -54,14 +61,19 @@
     control_plane_identity_journey_password_name: test-password
     control_plane_identity_journey_password_file: '{{ control_plane_journey_dir }}/{{ control_plane_identity_journey_password_name }}'
     control_plane_identity_journey_staged_file: '{{ control_plane_identity_work_dir }}/{{ control_plane_identity_journey_password_name }}'
-    # A line the reconciler prints for one object: its status, its kind and its name. Any other line
-    # of its output (an error text, a stack trace) is withheld, because it may quote a request.
+    # A line the reconciler prints for one object: its status, its kind and its name, then a detail in
+    # brackets that may name a role list or a redirect address. Any other line of its output (an error
+    # text, a stack trace) is withheld, because it may quote a request. What is printed of a line is
+    # its status, kind and name; the detail is cut off.
     control_plane_identity_status_pattern: '^(created|updated|unchanged|drift)\s+\S+\s+\S'
+    control_plane_identity_detail_pattern: '^(created|updated|unchanged|drift)\s+(\S+)\s+(.*?)(?:\s+\(.*\))?$'
     control_plane_identity_change_pattern: '^(created|updated)\s'
     control_plane_identity_drift_pattern: '^drift\s'
     control_plane_identity_status_lines: >-
       {{ (control_plane_identity_run.stdout_lines | default([]))
-         | select('match', control_plane_identity_status_pattern) | map('truncate', 200) | list }}
+         | select('match', control_plane_identity_status_pattern)
+         | map('regex_replace', control_plane_identity_detail_pattern, '\1 \2 \3')
+         | map('truncate', 120) | list }}
   block:
     - name: Refuse the identity configuration when a hostname is empty or not a hostname
       ansible.builtin.assert:
@@ -266,6 +278,55 @@
               Its text is withheld because it may quote a request; the status lines it printed:
               {{ control_plane_identity_status_lines }}
 
+        # An identifiers file without a tenant the installed one names would make the portal forget it
+        # (a configuration that declares no tenants makes the reconciler write an empty list). Only the
+        # two files' tenant lists are read, here, and only the counts are kept and printed.
+        - name: Look at the identifiers the stack reads now
+          ansible.builtin.stat:
+            path: '{{ control_plane_identity_outputs_file }}'
+            get_checksum: false
+          register: control_plane_identity_outputs_stat
+
+        - name: Read the identifiers the stack reads now (identifiers only, no secret)
+          ansible.builtin.slurp:
+            src: '{{ control_plane_identity_outputs_file }}'
+          register: control_plane_identity_outputs_before
+          when: control_plane_identity_outputs_stat.stat.exists
+          no_log: true
+
+        - name: Read the identifiers the reconciler wrote (identifiers only, no secret)
+          ansible.builtin.slurp:
+            src: '{{ control_plane_identity_work_dir }}/outputs.json'
+          register: control_plane_identity_outputs_after
+          no_log: true
+
+        - name: Count the tenants of the installed identifiers, of the new ones, and those that would be lost
+          ansible.builtin.set_fact:
+            control_plane_identity_tenant_counts:
+              before: '{{ control_plane_identity_tenants_before | length }}'
+              after: '{{ control_plane_identity_tenants_after | length }}'
+              lost: '{{ control_plane_identity_tenants_before | ansible.builtin.difference(control_plane_identity_tenants_after) | length }}'
+          vars:
+            control_plane_identity_tenants_before: >-
+              {{ ((control_plane_identity_outputs_before.content | ansible.builtin.b64decode | ansible.builtin.from_json).tenantOrgIds | default({}) | list)
+                 if control_plane_identity_outputs_stat.stat.exists else [] }}
+            control_plane_identity_tenants_after: >-
+              {{ (control_plane_identity_outputs_after.content | ansible.builtin.b64decode | ansible.builtin.from_json).tenantOrgIds | default({}) | list }}
+          diff: false
+
+        - name: Refuse identifiers that would drop a tenant the installed identifiers name
+          ansible.builtin.assert:
+            that:
+              - control_plane_identity_tenant_counts.lost | int == 0
+            quiet: true
+            fail_msg: >-
+              control_plane[identity-tenants]: the installed identifiers name
+              {{ control_plane_identity_tenant_counts.before }} tenant organisations and the ones the reconciler
+              wrote name {{ control_plane_identity_tenant_counts.after }}, so
+              {{ control_plane_identity_tenant_counts.lost }} would be dropped (a configuration that declares no
+              tenants writes an empty list). The identifiers file was left as it was. Declare the tenants in
+              control_plane_db_identity_tenants.
+
         # Only a clean run reaches this task. copy compares content, so identifiers that did not change
         # report no change; the owner, group and mode are set on every run.
         - name: Install the identifiers the stack reads
@@ -276,6 +337,23 @@
             owner: root
             group: '1000'
             mode: '0640'
+          register: control_plane_identity_installed
+
+        # copy replaces the file by rename, and a container started on the old file keeps the old file
+        # until it is restarted, so a changed file does not reach the portal or the console by itself. A
+        # restart drops their sessions for a moment, which is why it is done only when the file changed.
+        # The restart is the change this task reports.
+        # A handler would run at the end of the play or at the next flush of a later role, not here, and a
+        # recorded failure of the restart must be this step's.
+        - name: Restart the portal and the console on the identifiers, only when the file changed # noqa: no-handler
+          ansible.builtin.command:
+            argv:
+              - docker
+              - restart
+              - '{{ control_plane_portal_container }}'
+              - '{{ control_plane_console_container }}'
+          changed_when: true
+          when: control_plane_identity_installed is ansible.builtin.changed
       always:
         - name: Remove the scratch directory
           ansible.builtin.file:
@@ -289,3 +367,18 @@
             control_plane_identity_run: {}
           diff: false
           no_log: true
+  # Any failure above lands here, whatever its cause. The identifiers file is left as it was, the roles
+  # after this one run, and the play's last task fails on the fact set here, so the run ends red with
+  # this text. A task with no_log shows no message of its own, only that it was hidden.
+  rescue:
+    - name: Record that the identity step did not complete, so the run ends red after the other roles
+      ansible.builtin.set_fact:
+        control_plane_identity_problem: >-
+          control_plane[identity-step]: the identity step did not complete and the identifiers file was left
+          as it was. The other roles ran. Failed task: {{ ansible_failed_task.name | default('unknown') }}.
+          {{ ansible_failed_result.msg | default('') }}
+      diff: false
+
+    - name: Say now that the identity step did not complete
+      ansible.builtin.debug:
+        msg: '{{ control_plane_identity_problem }}'
