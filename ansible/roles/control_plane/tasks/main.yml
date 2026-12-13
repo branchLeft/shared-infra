@@ -333,6 +333,15 @@
   diff: false
   when: not control_plane_masterkey_stat.stat.exists or control_plane_masterkey_stat.stat.size == 0
 
+# A registered result outlives the run of a role for the rest of the play. The rescue reads the
+# exit status of the deploy wrapper and the result of its own restart, so a run that fails before
+# either task would otherwise read the last run's. Literal keys: set_fact of a templated mapping
+# sets nothing.
+- name: Forget the results of an earlier run of this role in the same play
+  ansible.builtin.set_fact:
+    control_plane_wrapper_start: {}
+    control_plane_stack_restart: {}
+
 - name: Create the project directory of the control-plane stack
   ansible.builtin.file:
     path: '{{ control_plane_project_dir }}'
@@ -349,6 +358,42 @@
     group: root
     mode: '0755'
   loop: '{{ control_plane_stack_dirs }}'
+
+# Every file the compose file mounts as a secret must be on the host before anything of this
+# run is delivered. On 8 Dec a compose file mounted a file the host did not have, the start
+# failed inside the deploy wrapper, which put back only the image pin, and the console was down
+# for four hours. Refusing here leaves the compose file and the running stack as they were.
+# The list is read from the compose file itself (control_plane_compose_secret_files). The run
+# makes no file of these except the master key, and check mode makes none at all, so an absent
+# file fails an apply only; a plan skips it, as the attribute tasks above skip an absent file.
+# The message holds the paths, never a value, and stat takes no checksum.
+#
+# Only where the stack already runs. The database URLs and the identity outputs are made by
+# control_plane_db steps (provision, identity) that need the database and the sign-in service
+# running, and on a fresh host only this role's own bring-up, below, starts them. Refused there,
+# the first apply could never get the host to a state where the steps run. A deployed host (its
+# portal container exists, as ops1's did on 8 Dec) has a stack to protect and the files exist.
+- name: Look at each file the stack's compose file names as a secret
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+  loop: '{{ control_plane_compose_secret_files }}'
+  register: control_plane_compose_secret_stats
+
+- name: Refuse a start while a file the stack's compose file names as a secret is absent
+  ansible.builtin.fail:
+    msg: >-
+      control_plane[secret-file-missing]: the stack's compose file mounts
+      {{ control_plane_compose_secret_stats.results | rejectattr('stat.exists') | list | length }}
+      secret file(s) that are absent from this host, and nothing was delivered or started:
+      {{ control_plane_compose_secret_stats.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
+      The role takes no value for them. control_plane_db writes the database URLs and the identity
+      outputs when its steps run; place or generate the file the owner owns, then apply again.
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_deployed | ansible.builtin.bool
+    - not ansible_check_mode
+    - control_plane_compose_secret_stats.results | rejectattr('stat.exists') | list | length > 0
 
 # Copied with explicit modes, not rsync. The runbook's rsync used --delete, so a
 # file removed from the repository was removed from the host; this does not
@@ -789,6 +834,8 @@
           - '{{ control_plane_deploy_wrapper }}'
           - control-plane
           - '{{ control_plane_effective_image }}'
+      # The rescue below reads the exit status: only a start that did not go through is undone.
+      register: control_plane_wrapper_start
       changed_when: false
       when: control_plane_start_units | ansible.builtin.bool
 
@@ -855,6 +902,12 @@
     # First: the stack's unit reads these files, and every later step of the rescue that needs
     # the database needs the stack running on them. The loop is empty on a first deploy and on a
     # run that replaced none, and a file that was not replaced has no copy to put back.
+    #
+    # Only for a start that did not go through (control_plane_stack_start_failed). If the wrapper
+    # exited clean, the stack is up and healthy on the delivered files and the new pin, and a step
+    # after it failed (the rules' reload, the unit check): putting the old compose files back
+    # under the new pin and restarting would take a healthy stack down onto files it was not
+    # written for. That run ends red and leaves the running stack alone.
     - name: Put the kept stack files back on disk, where the stack reads them
       ansible.builtin.copy:
         src: '{{ item.backup_file }}'
@@ -867,6 +920,7 @@
       loop_control:
         label: '{{ item.dest }}'
       diff: false
+      when: control_plane_stack_start_failed | ansible.builtin.bool
 
     # Reached by a failed copy as well as by a failed step after it. The register holds a
     # backup only when the copy changed the rules and there were rules to keep.
@@ -893,6 +947,7 @@
       failed_when: false
       when:
         - control_plane_start_units | ansible.builtin.bool
+        - control_plane_stack_start_failed | ansible.builtin.bool
         - control_plane_kept_stack_copies | length > 0
 
     - name: Start the stack again on the kept stack files
@@ -906,6 +961,7 @@
       failed_when: false
       when:
         - control_plane_start_units | ansible.builtin.bool
+        - control_plane_stack_start_failed | ansible.builtin.bool
         - control_plane_kept_stack_copies | length > 0
 
     - name: Reload the database on the kept access rules
@@ -941,12 +997,15 @@
       ansible.builtin.fail:
         msg: >-
           control_plane[delivery-undone]: a step after the stack files and the access rules were
-          delivered failed. Where this run had replaced the compose files, the interpolation file or
-          the rules, the ones it replaced were put back on disk and the database was reloaded on the
-          rules. The stack's unit start on the kept stack files
-          {{ 'was not asked for' if 'rc' not in (control_plane_stack_restart | default({}))
-             else ('was accepted' if control_plane_stack_restart.rc == 0
-                   else 'was refused (control_plane_stack_restart rc ' ~ control_plane_stack_restart.rc ~ '), look at the host') }}.
+          delivered failed. The access rules this run had replaced were put back on disk and the
+          database was reloaded on them.
+          {{ 'The deploy wrapper had already started the stack on the delivered files, so those files and the running stack were left as they are.'
+             if not (control_plane_stack_start_failed | ansible.builtin.bool)
+             else ('The compose files and the interpolation file this run had replaced were put back on disk, and the stack unit start on them '
+                   ~ ('was not asked for' if 'rc' not in (control_plane_stack_restart | default({}))
+                      else ('was accepted' if control_plane_stack_restart.rc == 0
+                            else 'was refused (control_plane_stack_restart rc ' ~ control_plane_stack_restart.rc ~ '), look at the host'))
+                   ~ '.') }}
           Read the failed task above. On a first deploy there were none to put back, and the delivered
           files stay on disk.
 

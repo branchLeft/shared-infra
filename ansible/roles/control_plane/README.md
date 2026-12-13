@@ -108,8 +108,13 @@ hand step:
    accepted. Why: the deploy wrapper restores only the image pin when a start fails. On 8 Dec
    the new compose file named a secret file that was not on the host, the start failed, the
    previous pin went back, and the previous image failed to start on the new compose file too:
-   the console answered 502 for about four hours (8 Dec 2026). A failure after the wrapper
-   has gone through puts the compose files back under the new pin; the pin is the wrapper's.
+   the console answered 502 for about four hours (8 Dec 2026). Only a start that did not go
+   through is undone (`control_plane_stack_start_failed`: the wrapper did not exit 0, or did
+   not run). If the wrapper exited clean and a later step fails (the rules' reload, the unit
+   check), the stack is up on the delivered files and the new pin: the run ends red, the kept
+   copies are removed, and the running stack and its files are left alone. The results the
+   rescue reads are reset at the start of the run, because a registered result outlives a run of
+   the role for the rest of the play.
 
 The reload runs on every apply, not only when the file changed, so a run interrupted after
 the copy is finished by the next one. A run killed inside the block never reaches the rescue:
@@ -353,6 +358,20 @@ An empty string counts as not given.
   directory, file or container is touched. The message names the input and the
   path and never a value. A host that already runs the stack needs neither input.
   A fresh host needs both, once.
+- **Every compose secret file must exist before a start.** The role reads the top-level
+  `secrets:` of the `compose.yml` it delivers (`control_plane_compose_secret_files`, one
+  expression, no second list) and stats each file. With the units on, an apply that finds any
+  absent stops with `control_plane[secret-file-missing]` before the compose files are delivered,
+  naming the paths and no value, so the running stack and its compose file stay as they were.
+  On 8 Dec a compose file mounted a file ops1 did not have, the start failed inside the deploy
+  wrapper (which restores only the image pin) and the console was down for four hours. Check mode
+  skips the refusal, because a plan makes no file and an absent one may be made by the apply
+  (`control_plane_db` writes the URL files and the identity outputs when its steps run); so a
+  plan on a host that lacks one is not red, and the apply is. A run with the units off is not
+  refused, and neither is a host whose stack is not deployed (no portal container): the database
+  URLs and the identity outputs are made by `control_plane_db` steps that need the database and
+  the sign-in service, which on a fresh host only this role's bring-up starts, after the check.
+  Refused there, the first apply could never get the host to where those steps run.
 - **The image** is not a secret. When `control_plane_app_image` is given it is used
   as given: it is the way to upgrade. When it is not given, the role takes the digest
   in the deploy wrapper's record of its last pin, `/etc/branchleft/control-plane.image.env`
