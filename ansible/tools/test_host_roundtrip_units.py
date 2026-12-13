@@ -9,6 +9,8 @@ here starts a container: the engine is a model.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import tempfile
@@ -123,20 +125,32 @@ class UnitsTest(unittest.TestCase):
     def test_a_unit_that_cannot_be_read_refuses_the_file(self) -> None:
         bad = {**NEWER_UNITS, "unit:bad.service": "load=loaded active=active/running"}
         result = a_run(PREPARED_UNITS, bad)
-        self.assertIn("bad.service", result.unit_refusal)
+        self.assertTrue(result.unit_refusal)
+        self.assertNotIn("bad.service", result.unit_refusal)
         _, path = written(result)
         self.assertFalse(path.exists())
+
+    def test_a_refusal_prints_a_fixed_reason_and_no_unit_name(self) -> None:
+        bad = {**NEWER_UNITS, "unit:bad.service": "load=loaded active=active/running"}
+        result = a_run(PREPARED_UNITS, bad)
+        stderr = io.StringIO()
+        directory = Path(tempfile.mkdtemp())
+        with contextlib.redirect_stderr(stderr):
+            rt.write_result(result, directory)
+        self.assertTrue(stderr.getvalue().startswith("units.json refused: "))
+        self.assertNotIn("bad", stderr.getvalue())
 
     def test_a_container_before_the_first_apply_that_cannot_be_read_refuses_the_file(self) -> None:
         base = states(docker=True)[0]
         engine = ModelEngine([base, {**base, **NEWER_UNITS}, base, base])
 
         def unreadable(name: str, policy: Mapping[str, object]) -> rt.State:
-            raise rt.RoundTripError("docker exec failed")
+            raise rt.RoundTripError("docker exec failed for tenantx.service")
 
         with mock.patch.object(engine, "read_prepared", unreadable):
             result = run_model(engine)
-        self.assertIn("docker exec failed", result.unit_refusal)
+        self.assertTrue(result.unit_refusal)
+        self.assertNotIn("tenantx", result.unit_refusal)
         _, path = written(result)
         self.assertFalse(path.exists())
 

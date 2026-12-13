@@ -109,6 +109,10 @@ QUIET_RECORD: Final = "quiesce:timer:"
 # units.json: the units and compose facts the newer release left, next to result.json. The keys are
 # the probe's own (see host_roundtrip_probe.units and compose_entries and container_entries).
 UNITS_FILE: Final = "units.json"
+# Why units.json was refused, in fixed words: the log is public, so no unit, container or
+# probe text is ever printed here.
+REFUSED_BEFORE_FIRST_APPLY: Final = "the container before the first apply could not be read"
+REFUSED_UNREADABLE_UNITS: Final = "the units of the two releases could not be compared"
 UNIT_KEY: Final = "unit:"
 COMPOSE_PROJECT_KEY: Final = "compose:"
 CONTAINER_KEY: Final = "container:"
@@ -1923,19 +1927,21 @@ class Runner:
         try:
             policy = probe_policy(self.scenario, self.names)
             self.prepared_state = self.engine.read_prepared(name, policy)
-        except Exception as error:  # noqa: BLE001 - units.json is refused, nothing else is
-            self.result.unit_refusal = f"the container before the first apply: {error}"
+        except Exception:  # noqa: BLE001 - units.json is refused, nothing else is
+            # The reason is fixed words: the error can carry a unit or container name from the
+            # container, and the log is public.
+            self.result.unit_refusal = REFUSED_BEFORE_FIRST_APPLY
 
     def record_units(self, newer: State) -> None:
         """Make the units.json document for the newer release as applied, or say why not."""
         if self.prepared_state is None:
             if not self.result.unit_refusal:
-                self.result.unit_refusal = "the container before the first apply was not read"
+                self.result.unit_refusal = REFUSED_BEFORE_FIRST_APPLY
             return
         try:
             self.result.unit_document = units_document(self.result, self.prepared_state, newer)
-        except RoundTripError as error:
-            self.result.unit_refusal = str(error)
+        except RoundTripError:
+            self.result.unit_refusal = REFUSED_UNREADABLE_UNITS
 
     def canary_reading(self, last: State) -> canary.Reading:
         """What the comparison reads in this run, for planning the canaries."""

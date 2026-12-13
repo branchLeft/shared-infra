@@ -855,7 +855,7 @@ The container's units are read as the round trip's `units.json` writes them: the
 left that the prepared container did not have, or had in another state. A unit active before the first
 apply and still active after is not in the file, so it is not judged. A unit the container shows active
 that the list does not name is red and named only when a role of the host delivers it; otherwise its name
-is withheld, because the log is public and such a name can be a tenant's, and the summary says how many.
+is withheld, because the log is public and such a name can be a tenant's, and the summary says how many. An instance of a template that a role delivers (`X@N.service` with `X@.service` shipped) is shown as `X@(withheld).service`, with the count of its instances, unless the repository names that instance literally.
 A listed name the container does not show active is not red: the container starts no compose stack and
 skips some role and host pairs, so the run prints one note with the count.
 

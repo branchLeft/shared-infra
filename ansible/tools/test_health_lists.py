@@ -300,6 +300,39 @@ class HealthListsTests(unittest.TestCase):
         self.assertNotIn("tenantx", "\n".join(problems))
         self.assertEqual(len(problems), 1)
 
+    def test_active_instance_of_a_delivered_template_is_withheld_by_template(self) -> None:
+        self.fixture.ship("branchleft-spool-path@.service")
+        units = self._units_file(
+            {"unit": "branchleft-spool-path@tenantx.service", "active": "active"}
+        )
+        problems = self.fixture.run(units_file=units)
+        text = "\n".join(problems)
+        self.assertNotIn("tenantx", text)
+        self.assertTrue(
+            any(
+                "branchleft-spool-path@(withheld).service" in line and "1 instance(s)" in line
+                for line in problems
+            )
+        )
+
+    def test_host_with_no_list_is_not_compared_whatever_its_units_file_holds(self) -> None:
+        missing = self.fixture.root / "absent.json"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = health_lists.main(
+                [
+                    "check",
+                    "--host",
+                    "micros1",
+                    "--units",
+                    str(missing),
+                    "--if-present",
+                    "--round-trip",
+                    "success",
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("Not compared: host=micros1 has no health list", out.getvalue())
+
     def test_inactive_container_unit_not_listed_passes(self) -> None:
         path = self.fixture.root / "units.json"
         _write(

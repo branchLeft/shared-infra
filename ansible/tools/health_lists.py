@@ -487,6 +487,7 @@ def check_container(root: Path, manifest: health_gate.Manifest, units_file: Path
     listed_compose = {spec.instance for spec in manifest.compose}
     delivered = _covered(delivery.units)
     problems: list[str] = []
+    withheld: dict[str, int] = {}
     unnamed = 0
     shown = 0
     for item in units:
@@ -511,13 +512,27 @@ def check_container(root: Path, manifest: health_gate.Manifest, units_file: Path
             continue
         if name in listed or template_key(name) in _covered(listed):
             continue
-        if name in delivery.units or template_key(name) in delivered:
-            roles = _roles_of(delivery.units.get(name, frozenset()))
-            problems.append(
-                _problem(manifest.host, roles or "-", KIND_UNIT, name, "active, not listed")
-            )
+        if name in delivery.units:
+            roles = _roles_of(delivery.units[name])
+            problems.append(_problem(manifest.host, roles, KIND_UNIT, name, "active, not listed"))
+        elif template_key(name) in delivered:
+            # An instance the repository names only as a template: its own name is withheld.
+            template = template_key(name)
+            withheld[template] = withheld.get(template, 0) + 1
         else:
             unnamed += 1
+    for template, count in sorted(withheld.items()):
+        head, _, rest = template.partition("@")
+        roles = _roles_of(delivery.units.get(template, frozenset())) or "-"
+        problems.append(
+            _problem(
+                manifest.host,
+                roles,
+                KIND_UNIT,
+                f"{head}@(withheld){rest}",
+                f"active, not listed: {count} instance(s) of this template, names withheld",
+            )
+        )
     if shown == 0:
         problems.append(
             f"host={manifest.host}: the container shows no active unit or timer: compared nothing"
@@ -685,6 +700,13 @@ def main(argv: Sequence[str]) -> int:
         parser.error("--units needs --round-trip, the round trip step's outcome")
     if args.units is None:
         problems, notes = judge(ROOT, hosts=hosts)
+    elif args.if_present and args.host not in HOSTS:
+        # A host with no list is judged first: whatever its units file holds, it is not compared.
+        sys.stdout.write(HEADING.format(host=args.host or "all hosts"))
+        sys.stdout.write(
+            f"Not compared: host={args.host} has no health list (not a delivered host).\n"
+        )
+        return 0
     elif args.if_present and not args.units.is_file():
         sys.stdout.write(HEADING.format(host=args.host or "all hosts"))
         if args.round_trip == "success":
@@ -694,12 +716,6 @@ def main(argv: Sequence[str]) -> int:
             return 1
         sys.stdout.write(
             "Not compared: the round trip wrote no units.json, so no list was judged.\n"
-        )
-        return 0
-    elif args.if_present and args.host not in HOSTS:
-        sys.stdout.write(HEADING.format(host=args.host or "all hosts"))
-        sys.stdout.write(
-            f"Not compared: host={args.host} has no health list (not a delivered host).\n"
         )
         return 0
     else:
