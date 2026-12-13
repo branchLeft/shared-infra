@@ -62,7 +62,7 @@ class Fixture:
         _write(self.root / "ansible/roles/r/tasks/main.yml", text)
 
     def list_host(self, text: str) -> None:
-        _write(self.root / "ansible/health" / f"{HOST}.json", text)
+        _write(self.root / "ansible/tools/health" / f"{HOST}.json", text)
 
     def explain(
         self,
@@ -82,7 +82,7 @@ class Fixture:
 
     def write_explained(self) -> None:
         body = {"schema": 1, "entries": self.explained}
-        _write(self.root / "ansible/health/explained.json", json.dumps(body))
+        _write(self.root / "ansible/tools/health/explained.json", json.dumps(body))
 
     def readme(self, rows: Mapping[str, str]) -> None:
         lines = [

@@ -829,8 +829,8 @@ service goes live are in `docs/service-register.md`.
 
     health_lists.py check [--units FILE]
 
-Each host has a list, `ansible/health/HOST.json`, in the schema `health_gate.py` reads (the reader
-is imported, not copied). `ansible/health/explained.json` says why a unit or compose stack that a
+Each host has a list, `ansible/tools/health/HOST.json`, in the schema `health_gate.py` reads (the reader
+is imported, not copied). `ansible/tools/health/explained.json` says why a unit or compose stack that a
 role delivers is not in its host's list, with the file the reason rests on. The check reads each
 host's roles (`ansible/checks/host_roles`), the unit files those roles ship and the unit and compose
 names in their tasks, variables and handlers. It exits 1 and names the host, role and name for: a

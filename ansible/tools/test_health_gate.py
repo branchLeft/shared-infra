@@ -539,7 +539,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
 
     def test_the_real_edge1_list_with_the_feed_service_failed_is_green(self) -> None:
-        path = Path(__file__).resolve().parents[2] / "ansible" / "health" / "edge1.json"
+        path = Path(__file__).resolve().parents[2] / "ansible" / "tools" / "health" / "edge1.json"
         body = json.loads(path.read_text(encoding="utf-8"))
         reader = FakeReader()
         for spec in body["timers"]:
