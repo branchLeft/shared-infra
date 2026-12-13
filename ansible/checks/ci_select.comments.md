@@ -117,14 +117,17 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
     of these may be a way the changed unit is reached that the selection cannot see.
 ```
 
-## Block 12 (source lines 661-666)
+## Block 12 (source lines 645-650)
 
 ```text
     Map each role or pattern to the other ones whose files name it.
 
     A unit names another by its collection name (``branchleft.name``), by a relative path
-    (``../name``) or by its path from ansible/ (``roles/name``). A README that names a
-    neighbour counts too: it runs one shard more, never one less.
+    (``../name``) or by its path from ansible/ (``roles/name``), in a file that is code or
+    data. A README is prose and is not read. A comment is cut first, except in a file with a
+    triple-quoted string, which is read whole, since a line that opens with a hash inside
+    such a string may hold a path. A comment kept by mistake runs one shard more, never one
+    less.
 ```
 
 ## Block 13 (source lines 690-695)

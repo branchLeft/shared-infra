@@ -39,8 +39,9 @@ run needs, from the event and the files it changed. The rules, in the order they
 - a changed file in a role or pattern executes that role's or pattern's shards, and the
   shards of every role or pattern that reaches it, followed to the end (a cycle ends). A
   role reaches another when a file of it names it textually (`branchleft.name`, `../name`,
-  `roles/name`, `patterns/name`, a README included), or when the structured scan reads one
-  of these:
+  `roles/name`, `patterns/name`, in a file that is not a `.md` file and outside a comment; a
+  comment is cut first, except in a file with a triple-quoted string, which is read whole), or
+  when the structured scan reads one of these:
   - `include_role` or `import_role` (block, inline `{name: x}` or `name=x`), and a play's
     `roles:` or a role's `dependencies:` (`- x`, `- role: x`, `- { role: x }`, an inline
     list), naming `branchleft.x`, a bare `x`, or a path ending in `x`. A `{{ variable }}` is

@@ -314,8 +314,10 @@ class SelectionTest(unittest.TestCase):
     def test_a_role_that_another_names_runs_with_it(self) -> None:
         chosen = self.pull_request("ansible/roles/backup_worker/tasks/main.yml")
         self.assertIn("ansible/roles/backup_restore", paths_of(chosen))
+        # program_and_timer names files_and_units only in its README, which is prose, so it
+        # does not run with files_and_units.
         chosen = self.pull_request("ansible/patterns/files_and_units/tasks/main.yml")
-        self.assertIn("ansible/patterns/program_and_timer", paths_of(chosen))
+        self.assertNotIn("ansible/patterns/program_and_timer", paths_of(chosen))
 
     def test_a_role_that_nothing_names_runs_alone(self) -> None:
         # The control of the test above: the closure does not widen a selection that has nothing
@@ -1148,6 +1150,108 @@ def _readable(path: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+README_CASE = Case(
+    {**PLAIN, role_file("b", "README.md"): "Uses branchleft.a for its files.\n"},
+    (role_file("a"),),
+    ["a"],
+)
+
+
+class TextReferenceTest(unittest.TestCase):
+    """A role reaches another by its text only where the text is code, never by prose."""
+
+    def selected(self, case: Case) -> list[str]:
+        return chosen_by(ci_select, case)
+
+    def test_a_readme_that_names_a_role_makes_no_link(self) -> None:
+        self.assertEqual(README_CASE.expected, self.selected(README_CASE))
+
+    def test_a_comment_that_names_a_role_makes_no_link(self) -> None:
+        for label, comment in (
+            ("a name", "# Copied from branchleft.a\n"),
+            ("a path", "# Copied from ../../a/files/x\n"),
+        ):
+            with self.subTest(comment=label):
+                case = Case({**PLAIN, role_file("b"): comment + QUIET}, (role_file("a"),), ["a"])
+                self.assertEqual(["a"], self.selected(case))
+
+    def test_a_path_to_another_role_in_a_task_is_a_link(self) -> None:
+        task = "- ansible.builtin.copy:\n    src: ../../a/files/x\n    dest: /tmp/x\n"
+        case = Case({**PLAIN, role_file("b"): task}, (role_file("a"),), ["a", "b"])
+        self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_a_path_to_another_role_in_a_test_is_a_link(self) -> None:
+        test = 'PATH = "../../a/files/x"\n'
+        case = Case(
+            {**PLAIN, role_file("b", "tests/test_x.py"): test}, (role_file("a"),), ["a", "b"]
+        )
+        self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_a_path_in_a_quoted_string_after_a_hash_is_a_link(self) -> None:
+        # The hash is inside a quote, so it is text, and the path after it is kept.
+        for label, text in (
+            ("yaml", 'msg: "# and ../../a/files/x"\n'),
+            ("python", 'LABEL = "#"; PATH = "../../a/files/x"\n'),
+        ):
+            with self.subTest(form=label):
+                case = Case(
+                    {**PLAIN, role_file("b", "tests/t.txt"): text}, (role_file("a"),), ["a", "b"]
+                )
+                self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_a_path_in_a_triple_quoted_string_after_a_hash_line_is_a_link(self) -> None:
+        # Quotes are read one line at a time, so a line that opens with a hash inside a
+        # multi-line string must not be taken for a comment and cut.
+        text = 'TEXT = """\n  # reads ../../a/files/x\n"""\n'
+        case = Case({**PLAIN, role_file("b", "tests/t.py"): text}, (role_file("a"),), ["a", "b"])
+        self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_the_caddyfile_selects_only_edge_stack_shards(self) -> None:
+        # The measured case of 12 December: a Caddyfile named in prose by 29 other roles.
+        shards = real_shards()
+        changed = "hetzner/edge-t/stack/caddy/Caddyfile"
+        chosen = ci_select.select("pull_request", [changed], shards, ROOT)
+        self.assertEqual({"ansible/roles/edge_stack"}, paths_of(chosen))
+        self.assertEqual(5, len(chosen))
+
+
+class TextReferenceSabotageTest(unittest.TestCase):
+    """The two rules of the text scan, broken in the source, each turn their case red."""
+
+    def mutant(self, marker: str, replacement: str) -> types.ModuleType:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        # A marker that matched nothing, or twice, would make the mutation a no-op or a mess.
+        self.assertEqual(1, source.count(marker), marker)
+        return load_variant(source.replace(marker, replacement))
+
+    def test_reading_the_markdown_again_links_a_readme(self) -> None:
+        mutant = self.mutant(' and path.suffix != ".md"', "")
+        self.assertEqual(["a", "b"], chosen_by(mutant, README_CASE))
+        self.assertNotEqual(README_CASE.expected, chosen_by(mutant, README_CASE))
+
+    def test_reading_the_comments_again_links_a_comment(self) -> None:
+        mutant = self.mutant(
+            'without_comments_for_links(path.read_text(encoding="utf-8", errors="ignore"))',
+            'path.read_text(encoding="utf-8", errors="ignore")',
+        )
+        case = Case(
+            {**PLAIN, role_file("b"): "# Copied from branchleft.a\n" + QUIET},
+            (role_file("a"),),
+            ["a"],
+        )
+        self.assertEqual(["a"], chosen_by(ci_select, case))
+        self.assertEqual(["a", "b"], chosen_by(mutant, case))
+
+    def test_dropping_the_triple_quote_guard_loses_a_path_in_a_string(self) -> None:
+        mutant = self.mutant(
+            "    if '\"\"\"' in text or \"'''\" in text:\n        return text\n", ""
+        )
+        text = 'TEXT = """\n  # reads ../../a/files/x\n"""\n'
+        case = Case({**PLAIN, role_file("b", "tests/t.py"): text}, (role_file("a"),), ["a", "b"])
+        self.assertEqual(["a", "b"], chosen_by(ci_select, case))
+        self.assertEqual(["a"], chosen_by(mutant, case))
 
 
 class RealTreeScanTest(unittest.TestCase):
