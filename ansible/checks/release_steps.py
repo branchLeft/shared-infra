@@ -74,6 +74,11 @@ RUNS_PER_PAGE = 100
 MAX_RUN_PAGES = 10
 FINISHED = "completed"
 WAITING = "waiting"
+# The push workflow this repository removed. A run of it that is still unfinished on main could
+# still reach a host beside a release, so decide reads its unfinished runs and waits for them. Each
+# status GitHub reports for an unfinished run is asked for in turn, one run a page.
+PUSH_WORKFLOW = "ansible-delivery.yml"
+UNFINISHED_STATUSES = ("queued", "in_progress", "waiting", "pending", "requested")
 
 NONE = "none"
 MAIN_REF = "refs/heads/main"
@@ -460,8 +465,10 @@ def decide(
     waiting = None
     if DELIVERY_ENABLED:
         waiting = (
-            night_problem(run, env, event, repository, target) if window == NIGHT else None
-        ) or overlap_problem(run, env, repository, clock)
+            (night_problem(run, env, event, repository, target) if window == NIGHT else None)
+            or overlap_problem(run, env, repository, clock)
+            or push_delivery_problem(run, env, repository)
+        )
     switch = "on" if DELIVERY_ENABLED and waiting is None else "off"
     summary = [
         f"## Release of {target[:12]}",
@@ -631,6 +638,37 @@ def overlap_problem(
         raise
     except StepRefused:
         return unreadable
+    return None
+
+
+def push_delivery_problem(run: Runner, env: Mapping[str, str], repository: str) -> str | None:
+    """Return why an unfinished run of the removed push workflow stops this release, or None.
+
+    GitHub answering that the workflow does not exist (404) means there is no such run. Anything
+    else that cannot be read, a failed call or an answer without a count, stops this release too.
+    """
+    unreadable = f"the runs of {PUSH_WORKFLOW} could not be read, so nothing is delivered"
+    for status in UNFINISHED_STATUSES:
+        path = (
+            f"repos/{repository}/actions/workflows/{PUSH_WORKFLOW}/runs"
+            f"?branch=main&status={status}&per_page=1"
+        )
+        done = run(["gh", "api", path], env)
+        if done.returncode != 0:
+            return None if "HTTP 404" in done.stderr else unreadable
+        try:
+            answer = json.loads(done.stdout)
+        except ValueError:
+            return unreadable
+        total = answer.get("total_count") if isinstance(answer, dict) else None
+        if not isinstance(total, int):
+            return unreadable
+        if total > 0:
+            return (
+                f"an unfinished run of {PUSH_WORKFLOW} is {status} on main: that push "
+                "delivery could still reach a host beside this release; the next start carries "
+                "what is left"
+            )
     return None
 
 

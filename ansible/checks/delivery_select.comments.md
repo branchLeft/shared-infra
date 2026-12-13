@@ -22,9 +22,9 @@ reach the host untested by the push that follows. The base is the nearest first-
 of the previous tip whose delivery run finished its lint and every shard green (``tested_base``),
 or, with the lint and shards skipped, whose discover job's merge-queue confirm step succeeded.
 
-Any failure of any step prints the full selection: every role and pattern. The step of the
-reusable workflow that runs ``delivery_prepare.py`` (which calls this program) does the same when
-the program itself cannot run. Nothing here may print an
+Any failure of any step prints the full selection: every role and pattern. No pipeline runs
+``delivery_prepare.py`` (removed with the push delivery) any more, so nothing here is called by a
+workflow. Nothing here may print an
 empty selection except for a diff that names no file a shard reads. The rules are in
 ansible/checks/delivery_select.md.
 ```
@@ -134,7 +134,7 @@ so the comparison is refused.
 
 ```text
 The workflows whose finished run on main vouches for a commit's checks, with the events that
-count. The push delivery counts on a push. The release counts on a schedule or a manual run, and
+count. The release counts on a schedule or a manual run, and
 only when the run is of main: a manual run of another branch or of a tag has that name as its
 head branch and is no evidence. A commit that no delivery tested but a release did is a base all
 the same, since both run the one reusable workflow's lint and shards.

@@ -43,8 +43,8 @@ concatenation, a function call, a nested expression or any text around it does n
 ## Block 4 (source lines 135-141)
 
 ```text
-The delivery skips its lint and Molecule re-run only when both are true: the preparation
-(delivery_prepare.py, which the reusable workflow's discover job runs) found that no file
+The removed push delivery skipped its lint and Molecule re-run only when both were true (the
+release calls pass no skip input): the preparation (delivery_prepare.py, now removed) found that no file
 changed since the last tested delivery is read by any shard, and found a green merge queue run
 of this exact commit (merge_group_proof.py). The queue runs the lint and the unit tests, so it
 vouches for the lint; nothing needs the containers. The skip input is the boolean true and the

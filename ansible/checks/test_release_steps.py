@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -134,6 +135,12 @@ class FakeRunner:
         self.release_runs_status = 0
         self.jobs: Mapping[str, object] = {}
         self.jobs_status = 0
+        # The unfinished runs of the removed push workflow on main: each status named here has one
+        # run. A non-zero return code or raw text answers in its place.
+        self.push_unfinished: tuple[str, ...] = ()
+        self.push_returncode = 0
+        self.push_stderr = ""
+        self.push_stdout: str | None = None
 
     def __call__(
         self, argv: Sequence[str], env: Mapping[str, str]
@@ -168,6 +175,8 @@ class FakeRunner:
             if run_id not in self.jobs:
                 return done("", 1)
             return done(json.dumps(self.jobs[run_id]), self.jobs_status)
+        if "/actions/workflows/ansible-delivery.yml/runs" in path:
+            return self.push_reply(path)
         if "/actions/workflows/" in path:
             return done(json.dumps(self.sweep), self.sweep_status)
         if path.endswith("/deployment-branch-policies"):
@@ -180,6 +189,16 @@ class FakeRunner:
             return done("c" * 40 + "\n")
         self.created.append(command[command.index("-f") + 1])
         return done("{}")
+
+    def push_reply(self, path: str) -> subprocess.CompletedProcess[str]:
+        """Answer one status query of the removed push workflow's runs, as GitHub counts them."""
+        if self.push_returncode:
+            return done("", self.push_returncode, self.push_stderr)
+        if self.push_stdout is not None:
+            return done(self.push_stdout)
+        status = path.split("status=")[1].split("&")[0]
+        hits = [{"id": 7, "status": status}] if status in self.push_unfinished else []
+        return done(json.dumps({"total_count": len(hits), "workflow_runs": hits}))
 
     def release_run_page(self, path: str) -> object:
         """Serve the runs of the release workflow a page at a time, as GitHub does (100 a page)."""
@@ -580,6 +599,37 @@ class DecideTests(Quiet):
                 _, outputs = self.decide(now=now, EVENT_SCHEDULE=release_steps.DAY_CRONS[1])
             self.assertEqual("on", outputs["switch"], (hour, minute))
             self.outputs.unlink()
+
+    # ---- the removed push workflow's unfinished runs --------------------------------------------
+
+    def test_an_unfinished_run_of_the_push_workflow_on_main_delivers_nothing(self) -> None:
+        for status in ("queued", "in_progress", "waiting", "pending", "requested"):
+            with self.subTest(status=status):
+                fake = FakeRunner()
+                fake.push_unfinished = (status,)
+                self.assertEqual("off", self.decide(fake)[1]["switch"])
+                self.assertIn("ansible-delivery.yml", self.summary.read_text(encoding="utf-8"))
+
+    def test_with_no_unfinished_run_of_the_push_workflow_the_release_goes_ahead(self) -> None:
+        self.assertEqual("on", self.decide()[1]["switch"])
+
+    def test_a_push_workflow_that_does_not_exist_answers_404_and_means_no_run(self) -> None:
+        fake = FakeRunner()
+        fake.push_returncode = 1
+        fake.push_stderr = "gh: Not Found (HTTP 404)"
+        self.assertEqual("on", self.decide(fake)[1]["switch"])
+
+    def test_sabotage_an_unreadable_push_workflow_delivers_nothing(self) -> None:
+        for name, setup in (
+            ("failed call", {"push_returncode": 1, "push_stderr": "gh: HTTP 500"}),
+            ("not json", {"push_stdout": "<html>"}),
+            ("no count", {"push_stdout": json.dumps({"workflow_runs": []})}),
+        ):
+            with self.subTest(case=name):
+                fake = FakeRunner()
+                for attribute, value in setup.items():
+                    setattr(fake, attribute, value)
+                self.assertEqual("off", self.decide(fake)[1]["switch"])
 
     # ---- two releases that overlap -----------------------------------------------------------
 

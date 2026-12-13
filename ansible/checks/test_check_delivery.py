@@ -333,12 +333,18 @@ class ReleaseCallerTests(unittest.TestCase):
             def dry_run(document: dict[str, object], job: str = name) -> None:
                 section(mutable(mutable(document["jobs"])[job]), "with")["dry-run"] = True
 
+            def change_python_paths(document: dict[str, object], job: str = name) -> None:
+                section(mutable(mutable(document["jobs"])[job]), "with")["python-paths"] = "harness"
+
             self.assert_names(self.weakened(set_environment), f"with.environment of job {name}")
             self.assert_names(
                 self.weakened(set_plan_environment), f"with.plan-environment of job {name}"
             )
             self.assert_names(self.weakened(narrow), f"role-directories of job {name}")
             self.assert_names(self.weakened(drop_role_test), f"role-test-command of job {name}")
+            self.assert_names(
+                self.weakened(change_python_paths), f"with.python-paths of job {name}"
+            )
             self.assert_names(self.weakened(dry_run), "dry-run")
 
     def test_the_true_only_inputs_and_the_shards_flag_are_named(self) -> None:
