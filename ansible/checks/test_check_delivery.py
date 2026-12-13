@@ -134,9 +134,7 @@ class CallerTests(unittest.TestCase):
     """The caller as committed passes, and each weakening of it is named."""
 
     def setUp(self) -> None:
-        self.others, problems = check_delivery.environments_used(
-            WORKFLOWS, Path(check_delivery.CALLER).name
-        )
+        self.others, problems = check_delivery.environments_used(WORKFLOWS, check_delivery.CALLERS)
         self.assertEqual([], problems)
 
     def weakened(self, change: Callable[[dict[str, object]], None]) -> list[str]:

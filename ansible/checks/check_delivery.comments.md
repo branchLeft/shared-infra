@@ -109,3 +109,20 @@ included, re-runs the lint and the shards it selected, or all of them.
     the reviewer App; ``protection_rules`` is None when that call was not made, and then only
     the reviewers rule counts.
 ```
+
+## Block 10 (the release workflow rules)
+
+```text
+The rules .github/workflows/release.yml is held to. They read the file, never GitHub: the trigger
+(the two day crons and a dispatch with a required expedite), the six jobs and what each needs, the
+condition of each (held equal to its exact text: the switch, the first attempt, a list that is
+not empty, and for approve, deliver-held and cut-held the exact results they wait on), what decide
+hands on (its six outputs, each its own) and the exact env of each step, the environment of each
+(approve in release-approval, the cut jobs in release-cut, the two calls in ansible-hosts and
+ansible-plan, decide in none), the secrets each names (decide and approve none, the calls their
+twelve, the cut jobs their one key, compared without case), the pinned actions, the only commands a
+step may run, and that TARGET is always the commit of the run. The environment names are claimed:
+no workflow but the callers of the gated apply may name ansible-hosts, release-approval or
+release-cut. Beside the file: the switch may not be on while the push delivery has its push
+trigger. The schedule is the two day crons and no night one.
+```

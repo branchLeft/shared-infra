@@ -9,13 +9,18 @@ import argparse
 import json
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Collection, Iterator, Sequence
 from pathlib import Path
 
+import release_steps
 from check_pins import load_yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CALLER = ".github/workflows/ansible-delivery.yml"
+RELEASE = ".github/workflows/release.yml"
+# The two workflows that call the gated apply at ansible-hosts. Each may share that environment
+# with the other and with no other workflow.
+CALLERS = frozenset({Path(CALLER).name, Path(RELEASE).name})
 
 JOB = "delivery"
 ENVIRONMENT = "ansible-hosts"
@@ -137,6 +142,7 @@ WHY = {
     "continue-on-error": "a failed proof would read as a pass",
     "environment": "the environment is an input of the call, not a job key",
     "permissions": "the token is set once, for the whole workflow",
+    "concurrency": "a workflow-level group would queue or cancel a newer run's plan",
 }
 
 # Who may approve the apply: the branchleft-admin team alone. No other user, team or app is an
@@ -359,15 +365,18 @@ def chosen_environments(expression: str) -> tuple[str, str] | None:
     return found["first"], found["second"]
 
 
-def environments_used(workflows: Path, skip: str) -> tuple[frozenset[str], list[str]]:
+def environments_used(
+    workflows: Path, skip: str | Collection[str]
+) -> tuple[frozenset[str], list[str]]:
     """Return the environments every other workflow's jobs run in, and what could not be read.
 
     See check_delivery.comments.md, block 7.
     """
     names: set[str] = set()
     findings: list[str] = []
+    skipped = {skip} if isinstance(skip, str) else set(skip)
     for path in sorted(workflows.glob("*.y*ml")):
-        if path.name == skip:
+        if path.name in skipped:
             continue
         document, problem = load_yaml(path)
         if problem is not None:
@@ -403,11 +412,671 @@ def environments_used(workflows: Path, skip: str) -> tuple[frozenset[str], list[
 def check_caller(root: Path) -> list[str]:
     """Read the caller under ``root`` and return its findings."""
     workflows = root / ".github" / "workflows"
-    others, findings = environments_used(workflows, Path(CALLER).name)
+    others, findings = environments_used(workflows, CALLERS)
+    if release_steps.DELIVERY_ENABLED and not (root / CALLER).exists():
+        # The switch is on and the push delivery is gone: the one change this file is held to.
+        return findings
     document, problem = load_yaml(root / CALLER)
     if problem is not None:
         return [*findings, problem]
     return [*findings, *caller_findings(document, others)]
+
+
+# ---- the release workflow (.github/workflows/release.yml) -------------------------------------
+# See check_delivery.comments.md, block 10.
+
+RELEASE_MIN = (1, 7, 0)
+APPROVAL_ENVIRONMENT = release_steps.APPROVAL_ENVIRONMENT
+CUT_ENVIRONMENT = "release-cut"
+# Each environment a job of the release workflow may run in, and the jobs that may.
+RELEASE_ENVIRONMENTS = {
+    "approve": APPROVAL_ENVIRONMENT,
+    "cut": CUT_ENVIRONMENT,
+    "cut-held": CUT_ENVIRONMENT,
+}
+# Environments no workflow but the callers of the gated apply may name.
+CLAIMED_ENVIRONMENTS = frozenset({ENVIRONMENT, APPROVAL_ENVIRONMENT, CUT_ENVIRONMENT})
+RELEASE_CALL_ENVIRONMENTS = frozenset({ENVIRONMENT, PLAN_ENVIRONMENT})
+RELEASE_WORKFLOW_KEYS = frozenset({"name", "on", "permissions", "jobs"})
+RELEASE_JOBS = ("decide", "deliver", "approve", "deliver-held", "cut", "cut-held")
+RELEASE_NEEDS = {
+    "decide": set(),
+    "deliver": {"decide"},
+    "approve": {"decide", "deliver"},
+    "deliver-held": {"decide", "deliver", "approve"},
+    # The routine cut never waits for the owner; the held cut needs the approval of this run.
+    "cut": {"decide", "deliver"},
+    "cut-held": {"decide", "approve", "deliver-held"},
+}
+CALL_JOBS = ("deliver", "deliver-held")
+CUT_JOBS = ("cut", "cut-held")
+# What decide hands on, each output exactly its own value of the step that sets it. A list that is
+# dropped or wired to another one is an empty or the wrong only-hosts downstream.
+DECIDE_OUTPUTS = {
+    name: "${{ steps.decide.outputs." + name + " }}"
+    for name in ("switch", "window", "routine_only", "held_only", "held_hosts", "held_tags")
+}
+CALL_JOB_KEYS = frozenset({"name", "needs", "if", "permissions", "uses", "with", "secrets"})
+RUNNER_JOB_KEYS = frozenset(
+    {
+        "name",
+        "needs",
+        "if",
+        "runs-on",
+        "timeout-minutes",
+        "environment",
+        "concurrency",
+        "permissions",
+        "outputs",
+        "steps",
+    }
+)
+STEP_KEYS = frozenset({"name", "id", "uses", "with", "env", "run"})
+RELEASE_PERMISSIONS = {
+    "decide": {"contents": "read", "actions": "read", "pull-requests": "read"},
+    "deliver": {"contents": "read", "actions": "read"},
+    "deliver-held": {"contents": "read", "actions": "read"},
+    "approve": {"contents": "read"},
+    "cut": {"contents": "read"},
+    "cut-held": {"contents": "read"},
+}
+SWITCH_ON = "needs.decide.outputs.switch == 'on'"
+FIRST_ATTEMPT = "github.run_attempt == 1"
+# What each job's `if` must say, as plain fragments of the condition with its spaces folded.
+RELEASE_CONDITIONS = {
+    "deliver": [SWITCH_ON, FIRST_ATTEMPT, "needs.decide.outputs.routine_only != ''"],
+    "approve": [
+        SWITCH_ON,
+        FIRST_ATTEMPT,
+        "needs.decide.outputs.window == 'day'",
+        "needs.decide.outputs.held_hosts != 'none'",
+        "needs.deliver.result == 'success'",
+        "needs.deliver.outputs.unnamed_changing_hosts != ''",
+    ],
+    "deliver-held": [
+        SWITCH_ON,
+        FIRST_ATTEMPT,
+        "needs.approve.result == 'success'",
+        "needs.decide.outputs.held_only != ''",
+    ],
+    "cut": [SWITCH_ON, "!cancelled()", "needs.decide.result == 'success'"],
+    "cut-held": [
+        SWITCH_ON,
+        "!cancelled()",
+        "needs.decide.result == 'success'",
+        "needs.approve.result == 'success'",
+    ],
+}
+# And each `if` exactly, the spaces folded: a fragment that is present can still be negated, ORed
+# away or wrapped, so the whole condition is held equal too. The call jobs never see an empty list;
+# a held host is tagged only when approve passed in this run; a later attempt starts only the two
+# cut jobs, which then refuse it in words.
+RELEASE_IF = {
+    "deliver": f"{SWITCH_ON} && {FIRST_ATTEMPT} && needs.decide.outputs.routine_only != ''",
+    "approve": (
+        f"{SWITCH_ON} && {FIRST_ATTEMPT} && needs.decide.outputs.window == 'day'"
+        " && needs.decide.outputs.held_hosts != 'none'"
+        " && needs.deliver.result == 'success'"
+        " && needs.deliver.outputs.unnamed_changing_hosts != ''"
+    ),
+    "deliver-held": (
+        f"{SWITCH_ON} && {FIRST_ATTEMPT} && needs.approve.result == 'success'"
+        " && needs.decide.outputs.held_only != ''"
+    ),
+    "cut": (
+        f"!cancelled() && {SWITCH_ON} && needs.decide.result == 'success'"
+        " && (github.run_attempt != 1 || needs.deliver.outputs.settled_hosts != '')"
+    ),
+    "cut-held": (
+        f"!cancelled() && {SWITCH_ON} && needs.decide.result == 'success'"
+        " && needs.approve.result == 'success'"
+        " && (github.run_attempt != 1 || needs.deliver-held.outputs.settled_hosts != '')"
+    ),
+}
+# A status function or an OR in these conditions could let the job run when an earlier one did not
+# pass or was skipped. `cut` is the one job that runs after a red call, and says so.
+NO_STATUS_FUNCTION = ("deliver", "approve", "deliver-held")
+STATUS_FUNCTIONS = ("always()", "failure()", "cancelled()", "success()")
+# The values the two calls must pass: every input but only-hosts is the delivery call's own.
+RELEASE_ONLY_HOSTS = {
+    "deliver": "${{ needs.decide.outputs.routine_only }}",
+    "deliver-held": "${{ needs.decide.outputs.held_only }}",
+}
+RELEASE_INPUT_KEYS = frozenset(
+    {
+        "environment",
+        PLAN_ENVIRONMENT_INPUT,
+        "push-playbook",
+        "role-directories",
+        "python-paths",
+        "role-test-command",
+        "run-shards-on-delivery",
+        SKIP_FAILED_INPUT,
+        CONTINUE_INPUT,
+        "only-hosts",
+    }
+)
+# The commands a step may run, each exactly. Nothing else runs in this workflow.
+FETCH_RUN = "git fetch --force --tags origin '+refs/heads/main:refs/remotes/origin/main'"
+STEP_RUNS = {
+    "decide": "python3 ansible/checks/release_steps.py decide",
+    "approve": "python3 ansible/checks/release_steps.py recheck",
+    "cut": "python3 ansible/checks/release_steps.py cut",
+    "cut-held": "python3 ansible/checks/release_steps.py cut-held",
+}
+ATTEMPT_RUN = "python3 ansible/checks/release_steps.py attempt"
+KEY_RUN = "python3 ansible/checks/release_steps.py check-key"
+KEY_SET_EXPRESSION = "${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}"
+ALLOWED_RUNS = frozenset({FETCH_RUN, ATTEMPT_RUN, KEY_RUN, *STEP_RUNS.values()})
+TARGET_EXPRESSION = "${{ github.sha }}"
+TOKEN_EXPRESSION = "${{ github.token }}"  # noqa: S105 - the expression, not a token
+ATTEMPT_EXPRESSION = "${{ github.run_attempt }}"
+HELD_HOSTS_EXPRESSION = "${{ needs.decide.outputs.held_hosts }}"
+# What each command is given, exactly: no more, no fewer, and each value the one named here, so a
+# list wired to another list or a value dropped is red and not an unnoticed change of what a step
+# reads. The two keys of a job are looked up by the job's name and the command it runs.
+CUT_ENV = {
+    "GH_TOKEN": TOKEN_EXPRESSION,
+    "TAG_TOKEN": "${{ steps.app-token.outputs.token }}",
+    "TARGET": TARGET_EXPRESSION,
+    "REPOSITORY": "${{ github.repository }}",
+    "SETTLED_ROUTINE": "${{ needs.deliver.outputs.settled_hosts }}",
+    "HELD_HOSTS": HELD_HOSTS_EXPRESSION,
+}
+STEP_ENVS: dict[tuple[str, str], dict[str, str]] = {
+    ("decide", STEP_RUNS["decide"]): {
+        "GH_TOKEN": TOKEN_EXPRESSION,
+        "EVENT_NAME": "${{ github.event_name }}",
+        "EVENT_SCHEDULE": "${{ github.event.schedule }}",
+        "REF": "${{ github.ref }}",
+        "TARGET": TARGET_EXPRESSION,
+        "REPOSITORY": "${{ github.repository }}",
+        "EXPEDITE": "${{ inputs.expedite }}",
+        "ACTOR": "${{ github.actor }}",
+        "TRIGGERING_ACTOR": "${{ github.triggering_actor }}",
+        "RUN_ATTEMPT": ATTEMPT_EXPRESSION,
+    },
+    ("approve", STEP_RUNS["approve"]): {
+        "GH_TOKEN": TOKEN_EXPRESSION,
+        "TARGET": TARGET_EXPRESSION,
+        "REPOSITORY": "${{ github.repository }}",
+        "HELD_HOSTS": HELD_HOSTS_EXPRESSION,
+        "HELD_TAGS": "${{ needs.decide.outputs.held_tags }}",
+    },
+    ("cut", STEP_RUNS["cut"]): CUT_ENV,
+    # The held cut reads the second call's list alone, never the first call's.
+    ("cut-held", STEP_RUNS["cut-held"]): {
+        **{key: value for key, value in CUT_ENV.items() if key != "SETTLED_ROUTINE"},
+        "SETTLED_HELD": "${{ needs.deliver-held.outputs.settled_hosts }}",
+    },
+    **{(name, ATTEMPT_RUN): {"RUN_ATTEMPT": ATTEMPT_EXPRESSION} for name in CUT_JOBS},
+    **{(name, KEY_RUN): {"KEY_SET": KEY_SET_EXPRESSION} for name in CUT_JOBS},
+}
+# The inputs of each checkout: the cut jobs and decide read every tag; approve reads nothing.
+FULL_CHECKOUT = {"persist-credentials": False, "fetch-depth": 0, "fetch-tags": True}
+CHECKOUT_WITH = {
+    "decide": FULL_CHECKOUT,
+    "approve": {"persist-credentials": False},
+    "cut": FULL_CHECKOUT,
+    "cut-held": FULL_CHECKOUT,
+}
+CUT_GROUPS = {
+    "cut": "release-cut",
+    "cut-held": "release-cut-held",
+}
+# The actions the release workflow may use, each pinned to a full commit.
+ACTION_PIN = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9a-f]{40}", re.ASCII)
+RELEASE_ACTIONS = frozenset({"actions/checkout", "actions/create-github-app-token"})
+# The App's id is a plain constant (release_steps.TAG_APP_ID), never a secret; the one secret the
+# cut job names is the key.
+CUT_APP_ID = release_steps.TAG_APP_ID
+CUT_KEY = "${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
+# The token is for this repository alone, under this owner.
+CUT_TOKEN_SCOPE = {
+    "owner": "${{ github.repository_owner }}",
+    "repositories": "${{ github.event.repository.name }}",
+}
+CUT_TOKEN_KEYS = frozenset(
+    {"app-id", "private-key", "owner", "repositories", "permission-contents"}
+)
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+# A secret's name is not case sensitive in an expression: SECRETS.X and secrets.x are the same.
+SECRET_WORD = re.compile(r"\bsecrets\b(?:\.[A-Za-z0-9_-]+)?", re.IGNORECASE)
+
+
+def walk_strings(node: object) -> Iterator[str]:
+    """Yield every string value below ``node`` (keys are not values and are not read)."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for item in node.values():
+            yield from walk_strings(item)
+    elif isinstance(node, list):
+        for item in node:
+            yield from walk_strings(item)
+
+
+def steps_of(job: dict[str, object]) -> list[dict[str, object]]:
+    """Return the steps of ``job`` that are mappings."""
+    listed = job.get("steps")
+    found = [as_mapping(step) for step in (listed if isinstance(listed, list) else [])]
+    return [step for step in found if step is not None]
+
+
+def release_trigger_findings(on: object) -> list[str]:
+    """Check the workflow starts on the two day schedules and a manual run with a justification."""
+    events = as_mapping(on)
+    if events is None or sorted(events) != ["schedule", "workflow_dispatch"]:
+        return [
+            "on must be the schedule and workflow_dispatch alone: a push or a pull request "
+            f"must not start a release, got {on!r}"
+        ]
+    findings: list[str] = []
+    schedule = events.get("schedule")
+    crons = [as_mapping(item) for item in schedule] if isinstance(schedule, list) else [None]
+    wanted = set(release_steps.DAY_CRONS)
+    if len(crons) != len(wanted) or {(item or {}).get("cron") for item in crons} != wanted:
+        findings.append(
+            "on.schedule must be the two day crons of release_steps.py, "
+            f"{sorted(wanted)}, and no other (there is no night schedule until the hosts return "
+            f"by themselves), got {schedule!r}"
+        )
+    dispatch = as_mapping(events.get("workflow_dispatch"))
+    inputs = as_mapping(dispatch.get("inputs")) if dispatch is not None else None
+    expedite = as_mapping(inputs.get("expedite")) if inputs is not None else None
+    if dispatch is None or inputs is None or sorted(inputs) != ["expedite"] or expedite is None:
+        findings.append("on.workflow_dispatch must take the one input expedite and no other")
+    elif expedite.get("required") is not True or expedite.get("type") != "string":
+        findings.append(
+            "the expedite input must be a required string: it is the written justification"
+        )
+    return findings
+
+
+def release_secret_findings(name: str, job: dict[str, object]) -> list[str]:
+    """Check which secrets a job names: the calls their twelve, cut its key, the rest none."""
+    permitted = {f"secrets.{release_steps.KEY_SECRET}".casefold()}
+    findings: list[str] = []
+    searched = {key: value for key, value in job.items() if key != "secrets"}
+    why = (
+        "only the App key of release-cut may be named, by the cut jobs"
+        if name in CUT_JOBS
+        else "this job holds no secret, use github.token for a read"
+    )
+    for text in walk_strings(searched):
+        for expression in EXPRESSION.finditer(text):
+            for found in SECRET_WORD.finditer(expression.group(1)):
+                if name in CUT_JOBS and found.group(0).casefold() in permitted:
+                    continue
+                findings.append(f"job {name} names {found.group(0)!r}: {why}")
+    return findings
+
+
+def step_pin_findings(name: str, step: dict[str, object]) -> list[str]:
+    """Check one step is given exactly the env and inputs the design names for it."""
+    findings: list[str] = []
+    run = step.get("run")
+    if isinstance(run, str):
+        env = as_mapping(step.get("env"))
+        wanted = STEP_ENVS.get((name, run))
+        if wanted is not None and env != wanted:
+            findings.append(
+                f"the step running {run!r} of job {name} must have exactly the env {wanted!r}, "
+                f"got {env!r}"
+            )
+        if run == FETCH_RUN and "env" in step:
+            findings.append(f"the fetch step of job {name} takes no env")
+    uses = step.get("uses")
+    if isinstance(uses, str) and uses.startswith("actions/checkout@"):
+        options = as_mapping(step.get("with"))
+        if name in CHECKOUT_WITH and options != CHECKOUT_WITH[name]:
+            findings.append(
+                f"the checkout of job {name} must take exactly {CHECKOUT_WITH[name]!r}, "
+                f"got {options!r}"
+            )
+    return findings
+
+
+def release_step_findings(name: str, job: dict[str, object]) -> list[str]:
+    """Check the steps of one runner job: allowed keys, pinned actions, fixed commands, TARGET."""
+    findings: list[str] = []
+    steps = steps_of(job)
+    if not steps:
+        return [f"job {name} has no steps"]
+    for step in steps:
+        findings.extend(unexpected(step, STEP_KEYS, f"a step of job {name}"))
+        run = step.get("run")
+        if isinstance(run, str):
+            if "${{" in run:
+                findings.append(f"a step of job {name} expands an expression inside a script")
+            if run not in ALLOWED_RUNS:
+                findings.append(
+                    f"a step of job {name} runs {run!r}, which is not one of the commands "
+                    "release.yml may run"
+                )
+        uses = step.get("uses")
+        if isinstance(uses, str):
+            pinned = ACTION_PIN.fullmatch(uses)
+            if pinned is None or pinned.group(1) not in RELEASE_ACTIONS:
+                findings.append(
+                    f"a step of job {name} uses {uses!r}: only {sorted(RELEASE_ACTIONS)} "
+                    "at a full commit"
+                )
+            options = as_mapping(step.get("with")) or {}
+            if (
+                uses.startswith("actions/checkout@")
+                and options.get("persist-credentials") is not False
+            ):
+                findings.append(f"the checkout of job {name} must set persist-credentials: false")
+        findings.extend(step_pin_findings(name, step))
+        env = as_mapping(step.get("env"))
+        if env is not None and "TARGET" in env and env["TARGET"] != TARGET_EXPRESSION:
+            findings.append(
+                f"a step of job {name} sets TARGET to {env['TARGET']!r}: the target of a "
+                f"release is {TARGET_EXPRESSION}, the commit the run started on, never a "
+                "branch or a fresh read of main"
+            )
+    if name in STEP_RUNS:
+        wanted = STEP_RUNS[name]
+        running = next((item for item in steps if item.get("run") == wanted), None)
+        env = as_mapping(running.get("env")) if running is not None else None
+        if running is None:
+            findings.append(f"job {name} must run {wanted!r}")
+        elif env is None or env.get("TARGET") != TARGET_EXPRESSION:
+            findings.append(
+                f"the {name} step must pass TARGET: {TARGET_EXPRESSION} to the gate: the "
+                "gate cannot "
+                "tell whether the target is the commit the apply uses"
+            )
+    if name in ("decide", *CUT_JOBS) and not any(step.get("run") == FETCH_RUN for step in steps):
+        findings.append(f"job {name} must fetch main and every host tag first: {FETCH_RUN!r}")
+    return findings
+
+
+def release_environment_findings(name: str, job: dict[str, object]) -> list[str]:
+    """Check the environment a job runs in: the one named for it, or none."""
+    wanted = RELEASE_ENVIRONMENTS.get(name)
+    environment = job.get("environment")
+    if wanted is None:
+        if "environment" in job:
+            return [f"job {name} names the environment {environment!r}: it runs in none"]
+        return []
+    if environment != wanted:
+        return [f"job {name} must run in the environment {wanted}, got {environment!r}"]
+    return []
+
+
+def release_call_findings(name: str, job: dict[str, object]) -> list[str]:
+    """Check one call of the gated apply: the pin, the inputs, the secrets and only-hosts."""
+    findings = unexpected(job, CALL_JOB_KEYS, f"job {name}")
+    uses = job.get("uses")
+    pinned = REUSABLE.fullmatch(uses) if isinstance(uses, str) else None
+    if pinned is None or tuple(int(part) for part in pinned.groups()) < RELEASE_MIN:
+        findings.append(
+            f"job {name} must call ansible-gated-apply.yml at an exact tag of v1.7.0 or later "
+            f"(the first with only-hosts and settled_hosts), got {uses!r}"
+        )
+    given = as_mapping(job.get("with"))
+    if given is None:
+        return [*findings, f"job {name} passes no inputs"]
+    findings.extend(unexpected(given, RELEASE_INPUT_KEYS, f"with of job {name}"))
+    only = given.get("only-hosts")
+    if only != RELEASE_ONLY_HOSTS[name]:
+        findings.append(
+            f"job {name} must pass only-hosts: {RELEASE_ONLY_HOSTS[name]}, got {only!r}: an empty "
+            "value means every host"
+        )
+    fixed = {
+        "environment": ENVIRONMENT,
+        PLAN_ENVIRONMENT_INPUT: PLAN_ENVIRONMENT,
+        "push-playbook": PUSH_PLAYBOOK,
+        "python-paths": PYTHON_PATHS,
+        "role-test-command": ROLE_TEST_COMMAND,
+    }
+    findings.extend(
+        f"with.{key} of job {name} must be {value!r}, got {given.get(key)!r}"
+        for key, value in fixed.items()
+        if given.get(key) != value
+    )
+    directories = given.get("role-directories")
+    if not isinstance(directories, str) or directories.split() != ROLE_DIRECTORIES:
+        findings.append(f"with.role-directories of job {name} must be {ROLE_DIRECTORIES!r}")
+    # false, because the container shards ran on the pull request and the push delivery tests the
+    # merged tree; a release that ran every shard twice a day would hold the whole runner pool.
+    if given.get("run-shards-on-delivery") is not False:
+        findings.append(f"with.run-shards-on-delivery of job {name} must be the boolean false")
+    for key in TRUE_ONLY_INPUTS:
+        if given.get(key) is not True:
+            findings.append(f"with.{key} of job {name} must be the boolean true")
+    findings.extend(secret_findings(job.get("secrets")))
+    return findings
+
+
+def release_job_findings(name: str, job: dict[str, object]) -> list[str]:
+    """Check one job of the release workflow against its own rules."""
+    findings: list[str] = []
+    if name in CALL_JOBS:
+        findings.extend(release_call_findings(name, job))
+    else:
+        allowed = RUNNER_JOB_KEYS if name == "decide" else RUNNER_JOB_KEYS - {"outputs"}
+        findings.extend(unexpected(job, allowed, f"job {name}"))
+        if name == "decide" and job.get("outputs") != DECIDE_OUTPUTS:
+            findings.append(
+                f"job decide must hand on exactly these outputs, each its own: {DECIDE_OUTPUTS!r}, "
+                f"got {job.get('outputs')!r}"
+            )
+        findings.extend(release_step_findings(name, job))
+        if not isinstance(job.get("timeout-minutes"), int):
+            findings.append(f"job {name} must set timeout-minutes")
+    if job.get("name") != release_steps.JOB_NAMES[name]:
+        findings.append(
+            f"job {name} must be named {release_steps.JOB_NAMES[name]!r}, got {job.get('name')!r}: "
+            "decide reads an older run's jobs by these names"
+        )
+    findings.extend(release_environment_findings(name, job))
+    findings.extend(release_secret_findings(name, job))
+    if job.get("permissions") != RELEASE_PERMISSIONS[name]:
+        findings.append(
+            f"job {name} must have exactly the permissions {RELEASE_PERMISSIONS[name]!r}, "
+            f"got {job.get('permissions')!r}"
+        )
+    needs = job.get("needs")
+    given = set(needs) if isinstance(needs, list) else {needs} if isinstance(needs, str) else set()
+    if given != RELEASE_NEEDS[name] or (isinstance(needs, list) and len(needs) != len(given)):
+        findings.append(
+            f"job {name} must need exactly {sorted(RELEASE_NEEDS[name])}, got {needs!r}"
+        )
+    condition = job.get("if")
+    folded = " ".join(condition.split()) if isinstance(condition, str) else ""
+    findings.extend(
+        f"the condition of job {name} must say {fragment!r}, got {folded!r}"
+        for fragment in RELEASE_CONDITIONS.get(name, [])
+        if fragment not in folded
+    )
+    if name in RELEASE_IF and folded != RELEASE_IF[name]:
+        findings.append(
+            f"the condition of job {name} must be exactly {RELEASE_IF[name]!r}, got {folded!r}"
+        )
+    if name in NO_STATUS_FUNCTION:
+        findings.extend(
+            f"the condition of job {name} has {word}: it could run when an earlier job did not pass"
+            for word in STATUS_FUNCTIONS
+            if word in folded
+        )
+        if "||" in folded:
+            findings.append(f"the condition of job {name} has ||, which could let it run unasked")
+    if name not in CUT_JOBS and "concurrency" in job:
+        findings.append(f"job {name} has a concurrency group: only the cut jobs have one")
+    if name in CUT_JOBS and job.get("concurrency") != {
+        "group": CUT_GROUPS[name],
+        "cancel-in-progress": False,
+    }:
+        findings.append(
+            f"job {name} must hold the group {CUT_GROUPS[name]} (its own: one queue that drops a "
+            "waiting job would drop the other cut) and never cancel"
+        )
+    return findings
+
+
+def key_check_findings(name: str, job: dict[str, object]) -> list[str]:
+    """Check a cut job refuses a later attempt and an unset key before it mints a token or cuts."""
+    steps = steps_of(job)
+    attempt = next((i for i, s in enumerate(steps) if s.get("run") == ATTEMPT_RUN), None)
+    position = {
+        "key": next((i for i, s in enumerate(steps) if s.get("run") == KEY_RUN), None),
+        "mint": next(
+            (
+                i
+                for i, s in enumerate(steps)
+                if str(s.get("uses", "")).startswith("actions/create-github-app-token@")
+            ),
+            None,
+        ),
+        "cut": next((i for i, s in enumerate(steps) if s.get("run") == STEP_RUNS[name]), None),
+    }
+    key, mint, cut = position["key"], position["mint"], position["cut"]
+    if (
+        attempt is None
+        or key is None
+        or mint is None
+        or cut is None
+        or not attempt < key < mint < cut
+    ):
+        return [
+            f"job {name} must run {ATTEMPT_RUN!r}, then {KEY_RUN!r}, before it mints its token and "
+            "before it cuts: a later attempt and an unset key must each be refused in plain words "
+            "before any tag is touched"
+        ]
+    env = as_mapping(steps[key].get("env")) or {}
+    if env.get("KEY_SET") != KEY_SET_EXPRESSION:
+        return [f"the key check of job {name} must pass KEY_SET: {KEY_SET_EXPRESSION}"]
+    return []
+
+
+def cut_token_findings(name: str, job: dict[str, object]) -> list[str]:
+    """Check a cut job mints its token from the key and the constant id, contents write only."""
+    minting = [
+        step
+        for step in steps_of(job)
+        if isinstance(step.get("uses"), str)
+        and str(step["uses"]).startswith("actions/create-github-app-token@")
+    ]
+    if len(minting) != 1:
+        return [f"job {name} must mint its token with the one actions/create-github-app-token step"]
+    given = as_mapping(minting[0].get("with")) or {}
+    where = f"the token step of job {name}"
+    findings = unexpected(given, CUT_TOKEN_KEYS, where)
+    if given.get("app-id") != CUT_APP_ID:
+        findings.append(
+            f"{where} must pass app-id: {CUT_APP_ID!r}, the plain constant "
+            f"of release_steps.py, never a secret, got {given.get('app-id')!r}"
+        )
+    if given.get("private-key") != CUT_KEY:
+        findings.append(f"{where} must pass private-key: {CUT_KEY}")
+    for key, value in CUT_TOKEN_SCOPE.items():
+        if given.get(key) != value:
+            findings.append(f"{where} must pass {key}: {value}, got {given.get(key)!r}")
+    findings.extend(key_check_findings(name, job))
+    if given.get("permission-contents") != "write":
+        findings.append(f"{where} must ask for permission-contents: write alone")
+    return findings
+
+
+def release_findings(workflow: object, others: frozenset[str]) -> list[str]:
+    """Return every way ``workflow`` is not the release workflow as designed; none means it is."""
+    top = as_mapping(workflow)
+    if top is None:
+        return [f"{RELEASE} is not a YAML mapping"]
+    findings = unexpected(top, RELEASE_WORKFLOW_KEYS, "the workflow")
+    findings.extend(release_trigger_findings(top.get("on")))
+    if top.get("permissions") != {"contents": "read"}:
+        findings.append(
+            f"permissions must be exactly contents: read, got {top.get('permissions')!r}"
+        )
+    jobs = as_mapping(top.get("jobs"))
+    if jobs is None or sorted(jobs) != sorted(RELEASE_JOBS):
+        return [*findings, f"jobs must be exactly {list(RELEASE_JOBS)}, got {sorted(jobs or {})!r}"]
+    shared = {name.casefold() for name in others} & {
+        name.casefold() for name in CLAIMED_ENVIRONMENTS
+    }
+    findings.extend(
+        f"another workflow also runs in the environment {name}: only the callers of the gated "
+        "apply may, so one approval could release both"
+        for name in sorted(shared)
+    )
+    for name in RELEASE_JOBS:
+        job = as_mapping(jobs[name])
+        if job is None:
+            findings.append(f"job {name} must be a mapping")
+            continue
+        findings.extend(release_job_findings(name, job))
+    for name in CUT_JOBS:
+        cutting = as_mapping(jobs[name])
+        if cutting is not None:
+            findings.extend(cut_token_findings(name, cutting))
+    findings.extend(named_environment_findings(jobs))
+    return findings
+
+
+def named_environment_findings(jobs: dict[str, object]) -> list[str]:
+    """Name every environment the workflow names that is not one of the four it may."""
+    allowed = {
+        name.casefold() for name in (*RELEASE_CALL_ENVIRONMENTS, *RELEASE_ENVIRONMENTS.values())
+    }
+    findings: list[str] = []
+    for name, item in jobs.items():
+        job = as_mapping(item)
+        if job is None:
+            continue
+        spelled = [job.get("environment")]
+        spelled.extend(
+            (as_mapping(job.get("with")) or {}).get(key)
+            for key in ("environment", PLAN_ENVIRONMENT_INPUT)
+        )
+        for environment in spelled:
+            named = as_mapping(environment)
+            label = named.get("name") if named is not None else environment
+            if isinstance(label, str) and label.casefold() not in allowed:
+                findings.append(
+                    f"job {name} names the environment {label!r}, which this workflow may not use"
+                )
+    return findings
+
+
+def switch_findings(*, enabled: bool, caller: object) -> list[str]:
+    """Refuse a delivery switch that is on while the push delivery still has its push trigger.
+
+    A release and a push delivery that can both tag would let the push apply a commit a release had
+    already tagged (push W waits; a release of X reverts W, plans clean and tags X without applying;
+    then W applies and the host runs W under X's tag). So the switch and the removal of the push
+    delivery are one change. A caller that is absent (None) has no push trigger.
+    """
+    top = as_mapping(caller) or {}
+    events = as_mapping(top.get("on"))
+    if enabled and events is not None and "push" in events:
+        return [
+            f"the delivery switch is on while {CALLER} still has a push trigger: the switch and "
+            "the removal of the push delivery are one change, because a push delivery and a "
+            "release that can both tag can leave a host running one commit under another's tag"
+        ]
+    return []
+
+
+def check_release(root: Path) -> list[str]:
+    """Read the release workflow under ``root`` and return its findings."""
+    workflows = root / ".github" / "workflows"
+    others, findings = environments_used(workflows, CALLERS)
+    document, problem = load_yaml(root / RELEASE)
+    if problem is not None:
+        return [*findings, problem]
+    caller: object = None
+    if (root / CALLER).exists():
+        caller, _ = load_yaml(root / CALLER)
+    return [
+        *findings,
+        *release_findings(document, others),
+        *switch_findings(enabled=release_steps.DELIVERY_ENABLED, caller=caller),
+    ]
 
 
 def app_rule_present(protection_rules: object | None) -> bool:
@@ -552,8 +1221,20 @@ def main(argv: Sequence[str]) -> int:
     """Print every finding and return 1 if there is one."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", maxsplit=1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    caller = commands.add_parser("caller", help="check the caller workflow")
+    caller = commands.add_parser(
+        "caller", help="check the delivery caller and the release workflow"
+    )
     caller.add_argument("--root", type=Path, default=REPO_ROOT, help="repository root to check")
+    release = commands.add_parser("release", help="check the release workflow alone")
+    release.add_argument("--root", type=Path, default=REPO_ROOT, help="repository root to check")
+    approval = commands.add_parser("approval", help="check the release-approval environment")
+    approval.add_argument("--environment", type=Path, required=True, dest="described")
+    approval.add_argument("--policies", type=Path, required=True)
+    main_only = commands.add_parser(
+        "main-only", help="check an environment deploys from the branch main alone"
+    )
+    main_only.add_argument("--name", required=True)
+    main_only.add_argument("--policies", type=Path, required=True)
     environment = commands.add_parser("environment", help="check the environment's protection")
     environment.add_argument("--name", default=ENVIRONMENT)
     environment.add_argument("--environment", type=Path, required=True, dest="described")
@@ -563,7 +1244,23 @@ def main(argv: Sequence[str]) -> int:
     args = parser.parse_args(argv)
     notes: list[str] = []
     if args.command == "caller":
-        findings = check_caller(args.root)
+        findings = [*check_caller(args.root), *check_release(args.root)]
+    elif args.command == "release":
+        findings = check_release(args.root)
+    elif args.command == "approval":
+        findings = []
+        approval_answers: list[object] = []
+        for path in (args.described, args.policies):
+            document, problem = read_json(path)
+            approval_answers.append(document)
+            if problem is not None:
+                findings.append(problem)
+        findings.extend(release_steps.approval_findings(approval_answers[0], approval_answers[1]))
+    elif args.command == "main-only":
+        policy_answer, problem = read_json(args.policies)
+        findings = (
+            [problem] if problem is not None else branch_policy_findings(args.name, policy_answer)
+        )
     else:
         findings = []
         answers: list[object] = []

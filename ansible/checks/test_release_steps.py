@@ -1,0 +1,1296 @@
+"""Tests for release_steps.py: the switch, the lists handed on, the target, the recheck and the cut.
+
+Every command a step runs goes through a fake runner, so nothing here reaches GitHub or a host. The
+sabotage tests break one mechanism at a time (the switch on by default, an empty list printed, a
+target that is not the run's commit, a recheck that passes anything) and require the real code to
+refuse; then the unbroken code to pass: red, then green.
+"""
+
+from __future__ import annotations
+
+import datetime
+import io
+import os
+import subprocess
+import tempfile
+import unittest
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from unittest import mock
+
+import release_cut
+import release_gate
+import release_steps
+
+SHA = "a" * 40
+OTHER_SHA = "b" * 40
+REPOSITORY = "branchLeft/shared-infra"
+NIGHT = datetime.datetime(2026, 12, 12, 4, 30, tzinfo=datetime.UTC)
+DAY = datetime.datetime(2026, 12, 12, 10, 0, tzinfo=datetime.UTC)
+
+GOOD_SPLIT = "\n".join(
+    [
+        "routine_hosts=app1,edge1",
+        "later_hosts=db1",
+        "held_hosts=ops1",
+        "held_tags=ops1=none",
+        "reason_app1=routine: the owner merged it",
+        "reason_db1=later: not returnable at night",
+        "reason_edge1=routine: the owner merged it",
+        "reason_ops1=held: no tag yet",
+    ]
+)
+GOOD_ENVIRONMENT = {
+    "name": "release-approval",
+    "protection_rules": [
+        {
+            "type": "required_reviewers",
+            "reviewers": [{"type": "Team", "reviewer": {"slug": "branchleft-admin"}}],
+        }
+    ],
+    "deployment_branch_policy": {"custom_branch_policies": True},
+}
+GOOD_POLICIES = {"branch_policies": [{"name": "main", "type": "branch"}]}
+
+
+def sweep_run(**overrides: object) -> dict[str, object]:
+    """One run of the daily sweep of ansible.yml, as GitHub lists it, green and of this commit."""
+    run: dict[str, object] = {
+        "head_sha": SHA,
+        "head_branch": "main",
+        "event": "schedule",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-12T02:41:10Z",
+    }
+    run.update(overrides)
+    return run
+
+
+def green_sweep_runner() -> FakeRunner:
+    fake = FakeRunner()
+    fake.sweep = {"workflow_runs": [sweep_run()]}
+    return fake
+
+
+def git(repository: Path, env: Mapping[str, str], argv: Sequence[str]) -> str:
+    """Run git in a scratch repository and return what it printed."""
+    return subprocess.run(  # noqa: S603 - fixed argv in a scratch repository
+        ["/usr/bin/env", "git", *argv],
+        cwd=repository,
+        env=dict(env),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def release_run(number: int, status: str) -> dict[str, object]:
+    """One run of the release workflow, as GitHub lists it."""
+    return {"id": number, "status": status, "html_url": f"https://example.invalid/runs/{number}"}
+
+
+def job_row(name: str, status: str) -> dict[str, object]:
+    """One job of a run, as GitHub lists it."""
+    return {"name": name, "status": status}
+
+
+class Quiet(unittest.TestCase):
+    """A test case whose steps print their summary to nowhere."""
+
+    def setUp(self) -> None:
+        patch = mock.patch("sys.stdout", io.StringIO())
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+def done(
+    stdout: str = "", returncode: int = 0, stderr: str = ""
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
+class FakeRunner:
+    """Answer each command from a table and record every command run."""
+
+    def __init__(self, split: str = GOOD_SPLIT, split_status: int = 0) -> None:
+        self.split = split
+        self.split_status = split_status
+        self.calls: list[tuple[list[str], dict[str, str]]] = []
+        self.environment: object = GOOD_ENVIRONMENT
+        self.policies: object = GOOD_POLICIES
+        self.recheck_output = "recheck=ok\n"
+        self.recheck_status = 0
+        self.refuse_check: set[str] = set()
+        self.created: list[str] = []
+        # The tags that already point at the target, by host, as `git tag --points-at` prints them.
+        self.tagged_at_target: dict[str, str] = {}
+        self.tag_listing_status = 0
+        # The answer of the runs of the daily sweep, and whether the call that reads it works.
+        self.sweep: object = {"workflow_runs": []}
+        self.sweep_status = 0
+        # The other runs of the release workflow, and the jobs of each by run id.
+        self.release_runs: object = {"workflow_runs": []}
+        self.release_runs_status = 0
+        self.jobs: Mapping[str, object] = {}
+        self.jobs_status = 0
+
+    def __call__(
+        self, argv: Sequence[str], env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        command = list(argv)
+        self.calls.append((command, dict(env)))
+        if command[0] == "gh":
+            return self.gh(command)
+        if command[0] == "git":
+            host = command[-1].removesuffix("/*")
+            return done(self.tagged_at_target.get(host, ""), self.tag_listing_status)
+        program = Path(command[1]).name
+        if program == "release_gate.py":
+            if "split" in command:
+                return done(self.split + "\n", self.split_status)
+            return done(self.recheck_output, self.recheck_status)
+        if "next-tag" in command:
+            return done(f"{command[command.index('--host') + 1]}/2026.12.12.1\n")
+        host = command[command.index("--host") + 1]
+        if host in self.refuse_check:
+            return done("", 1, "refused: the tag is older than the host's latest")
+        return done(command[command.index("--tag") + 1] + "\n")
+
+    def gh(self, command: list[str]) -> subprocess.CompletedProcess[str]:
+        import json
+
+        path = next(item for item in command if item.startswith("repos/"))
+        if "/actions/workflows/release.yml/runs" in path:
+            return done(json.dumps(self.release_runs), self.release_runs_status)
+        if "/actions/runs/" in path and "/jobs" in path:
+            run_id = path.split("/actions/runs/")[1].split("/")[0]
+            if run_id not in self.jobs:
+                return done("", 1)
+            return done(json.dumps(self.jobs[run_id]), self.jobs_status)
+        if "/actions/workflows/" in path:
+            return done(json.dumps(self.sweep), self.sweep_status)
+        if path.endswith("/deployment-branch-policies"):
+            return done(json.dumps(self.policies))
+        if "/environments/" in path:
+            return done(json.dumps(self.environment))
+        if path.endswith("/rulesets"):
+            return done("[]")
+        if path.endswith("/git/tags"):
+            return done("c" * 40 + "\n")
+        self.created.append(command[command.index("-f") + 1])
+        return done("{}")
+
+    def gate_calls(self) -> list[list[str]]:
+        return [c for c, _ in self.calls if len(c) > 1 and Path(c[1]).name == "release_gate.py"]
+
+
+def schedule_env(**overrides: str) -> dict[str, str]:
+    env = {
+        "EVENT_NAME": "schedule",
+        "EVENT_SCHEDULE": release_steps.DAY_CRONS[0],
+        "REF": release_steps.MAIN_REF,
+        "TARGET": SHA,
+        "REPOSITORY": REPOSITORY,
+        "RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "1000",
+    }
+    env.update(overrides)
+    return env
+
+
+def read_outputs(path: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
+
+
+class DecideTests(Quiet):
+    def setUp(self) -> None:
+        super().setUp()
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.outputs = Path(self.directory.name) / "output"
+        self.summary = Path(self.directory.name) / "summary"
+
+    def decide(
+        self,
+        runner: FakeRunner | None = None,
+        now: datetime.datetime = DAY,
+        **overrides: str,
+    ) -> tuple[FakeRunner, dict[str, str]]:
+        fake = runner or FakeRunner()
+        env = schedule_env(GITHUB_OUTPUT=str(self.outputs), GITHUB_STEP_SUMMARY=str(self.summary))
+        env.update(overrides)
+        self.assertEqual(0, release_steps.decide(env, fake, now))
+        return fake, read_outputs(self.outputs)
+
+    def refused(self, runner: FakeRunner | None = None, **overrides: str) -> str:
+        env = schedule_env(GITHUB_OUTPUT=str(self.outputs), GITHUB_STEP_SUMMARY=str(self.summary))
+        env.update(overrides)
+        with self.assertRaises(release_steps.StepRefused) as caught:
+            release_steps.decide(env, runner or FakeRunner(), DAY)
+        self.assertFalse(self.outputs.exists(), "a refusal hands nothing on")
+        return str(caught.exception)
+
+    # ---- the switch -----------------------------------------------------------------------
+
+    def test_the_switch_ships_off(self) -> None:
+        self.assertEqual([], switch_pin_findings(release_steps.DELIVERY_ENABLED))
+
+    def test_sabotage_the_switch_on_by_default(self) -> None:
+        self.assertEqual(
+            ["the delivery switch is on in the committed tree"], switch_pin_findings(True)
+        )
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            self.assertNotEqual([], switch_pin_findings(release_steps.DELIVERY_ENABLED))
+            _, outputs = self.decide()
+            self.assertEqual("on", outputs["switch"])
+        self.assertEqual([], switch_pin_findings(release_steps.DELIVERY_ENABLED))
+
+    def test_a_scheduled_run_with_the_switch_off_only_prints_what_it_would_do(self) -> None:
+        fake, outputs = self.decide()
+        self.assertEqual("off", outputs["switch"])
+        self.assertEqual("app1 edge1", outputs["routine_only"])
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertIn("Delivery is switched off", text)
+        self.assertIn("routine hosts, applied now: app1 edge1", text)
+        self.assertEqual(1, len(fake.gate_calls()), "the gate is asked, nothing else is")
+        self.assertEqual([], [c for c, _ in fake.calls if c[0] == "gh"], "no environment read yet")
+
+    def test_the_environment_is_read_only_once_switched_on(self) -> None:
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            fake, _ = self.decide()
+        paths = [c[-1] for c, _ in fake.calls if c[0] == "gh" and "/environments/" in c[-1]]
+        self.assertEqual(
+            [
+                f"repos/{REPOSITORY}/environments/release-approval",
+                f"repos/{REPOSITORY}/environments/release-approval/deployment-branch-policies",
+            ],
+            paths,
+        )
+
+    def test_a_missing_or_reviewerless_environment_refuses_once_switched_on(self) -> None:
+        bare = {**GOOD_ENVIRONMENT, "protection_rules": []}
+        answers: list[object] = [{"message": "Not Found"}, bare, []]
+        for answer in answers:
+            fake = FakeRunner()
+            fake.environment = answer
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                message = self.refused(fake)
+            self.assertEqual([], fake.gate_calls(), "refused before the gate is asked")
+            self.assertTrue("was not returned" in message or "no reviewer" in message, message)
+
+    def test_an_environment_that_deploys_from_another_branch_refuses(self) -> None:
+        fake = FakeRunner()
+        fake.policies = {"branch_policies": [{"name": "dev", "type": "branch"}]}
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            self.assertIn("must deploy from the branch main alone", self.refused(fake))
+
+    def test_an_environment_that_cannot_be_read_refuses(self) -> None:
+        class Failing(FakeRunner):
+            def gh(self, command: list[str]) -> subprocess.CompletedProcess[str]:
+                return done("", 1)
+
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            self.assertIn("failed", self.refused(Failing()))
+
+    # ---- the target -----------------------------------------------------------------------
+
+    def test_the_gate_is_given_the_commit_of_the_run_and_main_as_the_ref(self) -> None:
+        fake, _ = self.decide()
+        (call,) = fake.gate_calls()
+        self.assertEqual(SHA, call[call.index("--target") + 1])
+        self.assertEqual("refs/heads/main", call[call.index("--ref") + 1])
+        self.assertEqual("day", call[call.index("--window") + 1])
+
+    def test_sabotage_a_target_that_is_not_a_full_commit_is_refused(self) -> None:
+        for target in ("main", "refs/heads/main", "HEAD", SHA[:12], SHA.upper(), "", SHA + "\n"):
+            fake = FakeRunner()
+            self.refused(fake, TARGET=target)
+            self.assertEqual([], fake.gate_calls(), target)
+        self.decide()
+
+    def test_a_run_that_is_not_on_main_or_not_a_release_event_is_refused(self) -> None:
+        for overrides in (
+            {"REF": "refs/heads/feature"},
+            {"REF": "refs/tags/v1"},
+            {"REF": ""},
+            {"EVENT_NAME": "push"},
+            {"EVENT_NAME": "pull_request"},
+        ):
+            fake = FakeRunner()
+            self.refused(fake, **overrides)
+            self.assertEqual([], fake.gate_calls(), overrides)
+        self.decide()
+
+    # ---- the window and the justification -------------------------------------------------
+
+    def test_a_schedule_takes_the_window_of_the_clock_when_it_starts(self) -> None:
+        # A start can arrive hours after its cron: the hour it starts judges what it may carry.
+        for cron in release_steps.DAY_CRONS:
+            for hour, window in ((8, "day"), (14, "day"), (19, "day"), (20, "night"), (3, "night")):
+                now = datetime.datetime(2026, 12, 12, hour, 40, tzinfo=datetime.UTC)
+                fake, outputs = self.decide(now=now, EVENT_SCHEDULE=cron)
+                self.assertEqual(window, outputs["window"], (cron, hour))
+                (call,) = fake.gate_calls()
+                self.assertEqual(window, call[call.index("--window") + 1])
+                self.outputs.unlink()
+
+    def test_a_schedule_that_is_not_one_of_the_two_day_crons_is_refused(self) -> None:
+        # The old ten o'clock and the old night start are among them: there is no night schedule.
+        for cron in ("", "5 5 * * *", "0 10 * * *", "30 5 * * *", release_steps.DAY_CRONS[0] + " "):
+            self.refused(EVENT_SCHEDULE=cron)
+        self.assertEqual(("30 8 * * *", "30 13 * * *"), release_steps.DAY_CRONS)
+
+    def test_a_manual_run_takes_the_window_of_the_clock(self) -> None:
+        for hour, window in ((3, "night"), (7, "night"), (8, "day"), (19, "day"), (20, "night")):
+            now = datetime.datetime(2026, 12, 12, hour, 15, tzinfo=datetime.UTC)
+            _, outputs = self.decide(
+                now=now, EVENT_NAME="workflow_dispatch", EXPEDITE="the fix must go out"
+            )
+            self.assertEqual(window, outputs["window"], hour)
+            self.outputs.unlink()
+
+    def test_a_manual_run_needs_a_justification_and_writes_it_to_the_record(self) -> None:
+        for text in ("", "   ", "two\nlines", "x" * (release_steps.EXPEDITE_MAX + 1)):
+            self.refused(EVENT_NAME="workflow_dispatch", EXPEDITE=text)
+        self.decide(
+            EVENT_NAME="workflow_dispatch",
+            EXPEDITE="the fix must go out <now>",
+            ACTOR="an-agent",
+            TRIGGERING_ACTOR="an-agent",
+        )
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertIn("expedited by an-agent", text)
+        self.assertIn("the fix must go out  now", text)
+        self.assertNotIn("<now>", text)
+
+    # ---- the lists handed on ---------------------------------------------------------------
+
+    def test_a_list_with_no_host_is_none_never_empty(self) -> None:
+        split = "\n".join(
+            [
+                "routine_hosts=none",
+                "later_hosts=none",
+                "held_hosts=none",
+                "held_tags=none",
+                "reason_app1=held: x",
+            ]
+        ).replace("held: x", "later: x")
+        # app1 is placed nowhere above, so the answer is refused; place it to read the case.
+        self.refused(FakeRunner(split))
+        placed = split.replace("later_hosts=none", "later_hosts=app1")
+        _, outputs = self.decide(FakeRunner(placed))
+        self.assertEqual("none", outputs["routine_only"])
+        self.assertEqual("none", outputs["held_only"])
+        self.assertEqual("none", outputs["held_hosts"])
+        self.assertNotIn("", outputs.values())
+
+    def test_sabotage_an_empty_list_printed_by_the_gate_is_refused(self) -> None:
+        # The hosts a blanked list named lose their reasons too, so the answer is otherwise whole:
+        # only the empty value itself is left to refuse.
+        gone = {
+            "routine_hosts": ("reason_app1=", "reason_edge1="),
+            "later_hosts": ("reason_db1=",),
+            "held_hosts": ("reason_ops1=",),
+            "held_tags": (),
+        }
+        for key, reasons in gone.items():
+            lines = [
+                f"{key}=" if line.startswith(f"{key}=") else line
+                for line in GOOD_SPLIT.splitlines()
+                if not line.startswith(reasons)
+            ]
+            self.refused(FakeRunner("\n".join(lines)))
+        self.decide()
+
+    def test_every_output_is_non_empty_for_a_normal_answer(self) -> None:
+        _, outputs = self.decide()
+        self.assertEqual(
+            {"switch", "window", "routine_only", "held_only", "held_hosts", "held_tags"},
+            set(outputs),
+        )
+        self.assertTrue(all(value for value in outputs.values()), outputs)
+
+    def test_a_gate_that_refuses_hands_nothing_on(self) -> None:
+        self.assertIn("refused", self.refused(FakeRunner(split_status=1)))
+
+    # ---- a run started again ---------------------------------------------------------------
+
+    def test_sabotage_a_rerun_is_refused_before_the_gate_is_asked(self) -> None:
+        for attempt in ("2", "3", "0", "", "x"):
+            fake = FakeRunner()
+            message = self.refused(fake, RUN_ATTEMPT=attempt)
+            self.assertEqual([], fake.gate_calls(), attempt)
+            self.assertTrue("start a new run" in message or "missing" in message, message)
+        self.decide(RUN_ATTEMPT="1")
+
+    # ---- the nightly sweep -----------------------------------------------------------------
+
+    def night(self, runner: FakeRunner | None = None) -> tuple[FakeRunner, dict[str, str]]:
+        """Decide a manual run at night with delivery on: the one way to a night release."""
+        fake = runner or FakeRunner()
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            return self.decide(
+                fake, now=NIGHT, EVENT_NAME="workflow_dispatch", EXPEDITE="the fix must go out"
+            )
+
+    def test_a_night_release_goes_ahead_when_the_sweep_of_this_commit_finished_green(self) -> None:
+        fake = FakeRunner()
+        fake.sweep = {"workflow_runs": [sweep_run()]}
+        _, outputs = self.night(fake)
+        self.assertEqual("on", outputs["switch"])
+        asked = [
+            c[-1] for c, _ in fake.calls if c[0] == "gh" and "/workflows/ansible.yml/" in c[-1]
+        ]
+        self.assertEqual(1, len(asked), asked)
+        self.assertIn(f"repos/{REPOSITORY}/actions/workflows/ansible.yml/runs", asked[0])
+        self.assertIn(f"head_sha={SHA}", asked[0])
+        self.assertIn("branch=main", asked[0])
+
+    def test_sabotage_a_night_release_does_not_go_ahead_without_a_green_sweep_of_this_commit(
+        self,
+    ) -> None:
+        cases: dict[str, object] = {
+            "no run at all": {"workflow_runs": []},
+            "still running": {"workflow_runs": [sweep_run(status="in_progress", conclusion=None)]},
+            "queued": {"workflow_runs": [sweep_run(status="queued", conclusion=None)]},
+            "re-running over an old green": {
+                "workflow_runs": [sweep_run(status="in_progress", conclusion="success")]
+            },
+            "red": {"workflow_runs": [sweep_run(conclusion="failure")]},
+            "cancelled": {"workflow_runs": [sweep_run(conclusion="cancelled")]},
+            "timed out": {"workflow_runs": [sweep_run(conclusion="timed_out")]},
+            "skipped": {"workflow_runs": [sweep_run(conclusion="skipped")]},
+            "another commit": {"workflow_runs": [sweep_run(head_sha=OTHER_SHA)]},
+            "a push run, not the sweep": {"workflow_runs": [sweep_run(event="push")]},
+            "a pull request run": {"workflow_runs": [sweep_run(event="pull_request")]},
+            "another branch": {"workflow_runs": [sweep_run(head_branch="feature")]},
+            "the newest is red": {
+                "workflow_runs": [
+                    sweep_run(created_at="2026-12-12T02:41:00Z"),
+                    sweep_run(created_at="2026-12-12T03:50:00Z", conclusion="failure"),
+                ]
+            },
+            "not a list": {"workflow_runs": "ok"},
+            "not an object": [],
+            "a run that is not an object": {"workflow_runs": ["success"]},
+            "no time to order by": {"workflow_runs": [sweep_run(created_at=None)]},
+        }
+        for label, answer in cases.items():
+            fake = FakeRunner()
+            fake.sweep = answer
+            _, outputs = self.night(fake)
+            self.assertEqual("off", outputs["switch"], label)
+            text = self.summary.read_text(encoding="utf-8")
+            self.assertIn("no night release", text, label)
+            self.assertIn("nightly sweep", text, label)
+            self.outputs.unlink()
+            self.summary.unlink()
+        self.assertEqual("on", self.night(green_sweep_runner())[1]["switch"], "the unbroken case")
+
+    def test_sabotage_a_sweep_that_cannot_be_read_is_no_night_release_and_not_a_pass(self) -> None:
+        for status in (1, 4, 124):
+            fake = FakeRunner()
+            fake.sweep_status = status
+            _, outputs = self.night(fake)
+            self.assertEqual("off", outputs["switch"], status)
+            self.assertIn("could not be read", self.summary.read_text(encoding="utf-8"))
+            self.outputs.unlink()
+            self.summary.unlink()
+
+    def test_the_newest_sweep_of_this_commit_decides_not_an_older_red_one(self) -> None:
+        fake = FakeRunner()
+        fake.sweep = {
+            "workflow_runs": [
+                sweep_run(created_at="2026-12-12T01:00:00Z", conclusion="failure"),
+                sweep_run(created_at="2026-12-12T03:00:00Z", event="workflow_dispatch"),
+            ]
+        }
+        self.assertEqual("on", self.night(fake)[1]["switch"])
+
+    def test_a_manual_release_at_night_waits_for_the_sweep_too(self) -> None:
+        fake = FakeRunner()
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            _, outputs = self.decide(
+                fake,
+                now=NIGHT,
+                EVENT_NAME="workflow_dispatch",
+                EXPEDITE="the fix must go out",
+            )
+        self.assertEqual("night", outputs["window"])
+        self.assertEqual("off", outputs["switch"])
+
+    def test_a_day_release_does_not_wait_for_the_sweep_and_does_not_read_it(self) -> None:
+        # Owner ruling: a failure the sweep would find is found by the next nightly sweep.
+        fake = FakeRunner()
+        fake.sweep = {"workflow_runs": [sweep_run(conclusion="failure")]}
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            _, outputs = self.decide(fake)
+        self.assertEqual("on", outputs["switch"])
+        self.assertEqual("day", outputs["window"])
+        self.assertEqual([], [c for c, _ in fake.calls if "/workflows/ansible.yml/" in c[-1]])
+
+    def test_the_sweep_is_not_read_while_delivery_is_off(self) -> None:
+        fake = FakeRunner()
+        self.decide(fake, now=NIGHT)
+        self.assertEqual([], [c for c, _ in fake.calls if c[0] == "gh"])
+
+    # ---- a start that arrives outside the day window ---------------------------------------
+
+    def test_sabotage_a_scheduled_start_outside_the_day_window_delivers_nothing(self) -> None:
+        # GitHub starts scheduled runs hours late. Until the hosts return by themselves a night
+        # release would page the owner at night, so a late start is read, printed and green: every
+        # job after decide is off, the sweep is not asked, and the summary says why.
+        for cron in release_steps.DAY_CRONS:
+            for hour, minute in ((20, 0), (21, 15), (23, 59), (0, 5), (4, 30), (7, 59)):
+                now = datetime.datetime(2026, 12, 12, hour, minute, tzinfo=datetime.UTC)
+                fake = green_sweep_runner()
+                with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                    _, outputs = self.decide(fake, now=now, EVENT_SCHEDULE=cron)
+                self.assertEqual("off", outputs["switch"], (cron, hour, minute))
+                self.assertEqual("night", outputs["window"])
+                text = self.summary.read_text(encoding="utf-8")
+                self.assertIn("outside the day window", text)
+                self.assertIn("08:00 to 20:00 UTC", text)
+                self.assertEqual(
+                    [], [c for c, _ in fake.calls if "/workflows/ansible.yml/" in c[-1]], "no sweep"
+                )
+                self.outputs.unlink()
+                self.summary.unlink()
+
+    def test_a_late_start_that_is_still_in_the_day_window_goes_ahead(self) -> None:
+        for hour, minute in ((8, 0), (9, 50), (14, 10), (19, 59)):
+            now = datetime.datetime(2026, 12, 12, hour, minute, tzinfo=datetime.UTC)
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                _, outputs = self.decide(now=now, EVENT_SCHEDULE=release_steps.DAY_CRONS[1])
+            self.assertEqual("on", outputs["switch"], (hour, minute))
+            self.outputs.unlink()
+
+    # ---- two releases that overlap -----------------------------------------------------------
+
+    def overlapped(
+        self, runs: list[dict[str, object]], jobs: Mapping[str, object]
+    ) -> tuple[FakeRunner, dict[str, str]]:
+        """Decide a day run (id 1000) with delivery on, beside the other runs and their jobs."""
+        fake = FakeRunner()
+        fake.release_runs = {"workflow_runs": runs}
+        fake.jobs = jobs
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            return fake, self.decide(fake)[1]
+
+    def test_with_no_other_run_the_release_goes_ahead(self) -> None:
+        fake, outputs = self.overlapped([release_run(1000, "in_progress")], {})
+        self.assertEqual("on", outputs["switch"])
+        paths = [c[-1] for c, _ in fake.calls if "/workflows/release.yml/runs" in c[-1]]
+        self.assertEqual(1, len(paths), paths)
+        self.assertIn("branch=main", paths[0])
+
+    def test_sabotage_an_older_run_still_working_on_a_host_blocks_this_one(self) -> None:
+        for family in release_steps.BLOCKING_JOBS:
+            for status in ("queued", "in_progress", "waiting", "pending"):
+                name = release_steps.JOB_NAMES[family]
+                jobs = {"900": {"total_count": 1, "jobs": [job_row(name + " / apply", status)]}}
+                _, outputs = self.overlapped([release_run(900, "in_progress")], jobs)
+                self.assertEqual("off", outputs["switch"], (family, status))
+                text = self.summary.read_text(encoding="utf-8")
+                self.assertIn("older release run 900", text)
+                self.assertIn(name, text)
+                self.outputs.unlink()
+                self.summary.unlink()
+
+    def test_an_older_run_that_only_waits_for_the_owners_click_does_not_block(self) -> None:
+        jobs = {
+            "900": {
+                "total_count": 3,
+                "jobs": [
+                    job_row(release_steps.JOB_NAMES["decide"], "completed"),
+                    job_row(release_steps.JOB_NAMES["deliver"] + " / apply", "completed"),
+                    job_row(release_steps.JOB_NAMES["approve"], "waiting"),
+                ],
+            }
+        }
+        _, outputs = self.overlapped([release_run(900, "waiting")], jobs)
+        self.assertEqual("on", outputs["switch"])
+
+    def test_sabotage_an_older_run_that_waits_but_is_also_cutting_blocks_this_one(self) -> None:
+        jobs = {
+            "900": {
+                "total_count": 3,
+                "jobs": [
+                    job_row(release_steps.JOB_NAMES["approve"], "waiting"),
+                    job_row(release_steps.JOB_NAMES["cut"], "in_progress"),
+                ],
+            }
+        }
+        _, outputs = self.overlapped([release_run(900, "waiting")], jobs)
+        self.assertEqual("off", outputs["switch"])
+
+    def test_sabotage_an_older_run_between_jobs_blocks_this_one(self) -> None:
+        # Nothing of the four is running yet (decide is, or the owner has just clicked and the next
+        # job is not made yet) and the run is not waiting for the owner: it is about to deliver.
+        for rows in (
+            [job_row(release_steps.JOB_NAMES["decide"], "in_progress")],
+            [
+                job_row(release_steps.JOB_NAMES["approve"], "completed"),
+                job_row(release_steps.JOB_NAMES["deliver"] + " / apply", "completed"),
+            ],
+            [],
+        ):
+            jobs = {"900": {"total_count": len(rows), "jobs": rows}}
+            _, outputs = self.overlapped([release_run(900, "in_progress")], jobs)
+            self.assertEqual("off", outputs["switch"], rows)
+            self.assertIn("older release run 900", self.summary.read_text(encoding="utf-8"))
+            self.outputs.unlink()
+            self.summary.unlink()
+
+    def test_a_finished_run_a_newer_run_and_this_run_do_not_block(self) -> None:
+        busy = {"total_count": 1, "jobs": [job_row(release_steps.JOB_NAMES["deliver"], "queued")]}
+        runs = [
+            release_run(900, "completed"),
+            release_run(1000, "in_progress"),
+            release_run(1100, "in_progress"),
+        ]
+        fake, outputs = self.overlapped(runs, {"900": busy, "1000": busy, "1100": busy})
+        self.assertEqual("on", outputs["switch"])
+        asked = [c[-1] for c, _ in fake.calls if "/actions/runs/" in c[-1]]
+        self.assertEqual([], asked, "only an older run that is not finished has its jobs read")
+
+    def test_sabotage_what_cannot_be_read_delivers_nothing(self) -> None:
+        busy_rows = {"total_count": 1, "jobs": [job_row("Something else", "completed")]}
+        cases: dict[str, tuple[object, int, dict[str, object], int]] = {
+            "the runs call fails": ({"workflow_runs": []}, 1, {}, 0),
+            "an answer of another shape": ([], 0, {}, 0),
+            "runs that are not a list": ({"workflow_runs": "x"}, 0, {}, 0),
+            "a run that is not an object": ({"workflow_runs": ["x"]}, 0, {}, 0),
+            "a run with no id": ({"workflow_runs": [{"status": "queued"}]}, 0, {}, 0),
+            "a run with no status": ({"workflow_runs": [{"id": 900}]}, 0, {}, 0),
+            "the jobs call fails": (
+                {"workflow_runs": [release_run(900, "in_progress")]},
+                0,
+                {"900": busy_rows},
+                1,
+            ),
+            "the jobs of the older run are not there": (
+                {"workflow_runs": [release_run(900, "in_progress")]},
+                0,
+                {},
+                0,
+            ),
+            "more jobs than were listed": (
+                {"workflow_runs": [release_run(900, "in_progress")]},
+                0,
+                {"900": {"total_count": 150, "jobs": busy_rows["jobs"]}},
+                0,
+            ),
+            "jobs that are not a list": (
+                {"workflow_runs": [release_run(900, "in_progress")]},
+                0,
+                {"900": {"total_count": 1, "jobs": "x"}},
+                0,
+            ),
+        }
+        for label, (runs, runs_status, jobs, jobs_status) in cases.items():
+            fake = FakeRunner()
+            fake.release_runs, fake.release_runs_status = runs, runs_status
+            fake.jobs, fake.jobs_status = jobs, jobs_status
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                _, outputs = self.decide(fake)
+            self.assertEqual("off", outputs["switch"], label)
+            self.assertIn("could not be read", self.summary.read_text(encoding="utf-8"), label)
+            self.outputs.unlink()
+            self.summary.unlink()
+
+    def test_a_run_id_that_is_not_known_delivers_nothing(self) -> None:
+        for value in ("", "x", "10 00"):
+            fake = FakeRunner()
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                _, outputs = self.decide(fake, GITHUB_RUN_ID=value)
+            self.assertEqual("off", outputs["switch"], value)
+            self.outputs.unlink()
+            self.summary.unlink()
+
+    def test_the_other_runs_are_not_read_while_delivery_is_off(self) -> None:
+        fake = FakeRunner()
+        self.decide(fake)
+        self.assertEqual([], [c for c, _ in fake.calls if c[0] == "gh"])
+
+    def test_the_job_names_are_the_ones_release_yml_gives_its_jobs(self) -> None:
+        import check_delivery
+        from check_pins import load_yaml
+
+        document, problem = load_yaml(release_steps.REPO_ROOT / check_delivery.RELEASE)
+        self.assertIsNone(problem)
+        jobs = document["jobs"] if isinstance(document, dict) else {}
+        for key, name in release_steps.JOB_NAMES.items():
+            self.assertEqual(name, jobs[key].get("name"), key)
+
+    def test_the_sweep_is_the_workflow_the_repository_runs_nightly(self) -> None:
+        self.assertEqual("ansible.yml", release_steps.SWEEP_WORKFLOW)
+        self.assertEqual(frozenset({"schedule", "workflow_dispatch"}), release_steps.SWEEP_EVENTS)
+
+
+def switch_pin_findings(enabled: bool) -> list[str]:
+    """The pin the committed tree is held to: delivery is not switched on until the owner says."""
+    return ["the delivery switch is on in the committed tree"] if enabled else []
+
+
+class ParseSplitTests(unittest.TestCase):
+    def test_a_good_answer_is_read_whole(self) -> None:
+        answer = release_steps.parse_split(GOOD_SPLIT)
+        self.assertEqual(("app1", "edge1"), answer.routine)
+        self.assertEqual(("db1",), answer.later)
+        self.assertEqual(("ops1",), answer.held)
+        self.assertEqual("ops1=none", answer.held_tags)
+
+    def test_the_gates_own_rendering_is_read(self) -> None:
+        # The format is the gate's, not this module's: read what the gate itself prints, so a change
+        # of its output that this reader cannot follow is red here and not on a night run.
+        decisions = (
+            release_gate.HostDecision("app1", release_gate.ROUTINE, "routine: ok", "none"),
+            release_gate.HostDecision("db1", release_gate.LATER, "later: x", "none"),
+            release_gate.HostDecision("ops1", release_gate.HELD, "held: first", "none"),
+            release_gate.HostDecision(
+                "edge1", release_gate.HELD, "held: y", "edge1/2026.12.01.1@" + "a" * 40
+            ),
+        )
+        answer = release_steps.parse_split(release_gate.Split(decisions).render())
+        self.assertEqual(("app1",), answer.routine)
+        self.assertEqual(("edge1", "ops1"), answer.held)
+        self.assertEqual("edge1=edge1/2026.12.01.1@" + "a" * 40 + ",ops1=none", answer.held_tags)
+        nothing = release_gate.Split(
+            (release_gate.HostDecision("app1", release_gate.LATER, "later: x", "none"),)
+        )
+        parsed = release_steps.parse_split(nothing.render())
+        self.assertEqual((), parsed.routine)
+        self.assertEqual("none", release_steps.only_hosts_value(parsed.routine))
+
+    def test_every_malformed_answer_is_refused(self) -> None:
+        cases = {
+            "a line that is not key=value": GOOD_SPLIT + "\nnoise",
+            "an unknown key": GOOD_SPLIT + "\nextra=1",
+            "a key twice": GOOD_SPLIT + "\nheld_hosts=ops1",
+            "a missing key": "\n".join(GOOD_SPLIT.splitlines()[1:]),
+            "a host in two lists": GOOD_SPLIT.replace("later_hosts=db1", "later_hosts=db1,app1"),
+            "a host with no reason": GOOD_SPLIT.replace("reason_ops1", "reason_zzz"),
+            "a mixed none": GOOD_SPLIT.replace("later_hosts=db1", "later_hosts=none,db1"),
+            "a repeated name": GOOD_SPLIT.replace("app1,edge1", "app1,app1"),
+            "an uppercase host": GOOD_SPLIT.replace("db1", "DB1"),
+            "a never-host": GOOD_SPLIT.replace("held_hosts=ops1", "held_hosts=ops1,mx1").replace(
+                "reason_ops1=", "reason_mx1=held: x\nreason_ops1="
+            ),
+            "a held_tags with a space": GOOD_SPLIT.replace("ops1=none", "ops1=a b"),
+            "a reason twice": GOOD_SPLIT + "\nreason_app1=again",
+        }
+        for label, text in cases.items():
+            with self.subTest(label), self.assertRaises(release_steps.StepRefused):
+                release_steps.parse_split(text)
+
+    def test_the_only_hosts_value_is_never_empty(self) -> None:
+        self.assertEqual("none", release_steps.only_hosts_value(()))
+        self.assertEqual("a b", release_steps.only_hosts_value(("a", "b")))
+
+
+class RecheckTests(Quiet):
+    def env(self, **overrides: str) -> dict[str, str]:
+        env = {
+            "TARGET": SHA,
+            "REPOSITORY": REPOSITORY,
+            "HELD_HOSTS": "ops1",
+            "HELD_TAGS": "ops1=none",
+        }
+        env.update(overrides)
+        return env
+
+    def test_it_passes_the_target_and_what_split_printed_to_the_gate(self) -> None:
+        fake = FakeRunner()
+        self.assertEqual(0, release_steps.recheck(self.env(), fake))
+        (call,) = fake.gate_calls()
+        self.assertEqual("recheck", call[call.index("--repo") + 2])
+        self.assertEqual(SHA, call[call.index("--target") + 1])
+        self.assertEqual("refs/heads/main", call[call.index("--ref") + 1])
+        self.assertEqual("ops1=none", call[call.index("--held-tags") + 1])
+        self.assertEqual("ops1", call[call.index("--held-hosts") + 1])
+
+    def test_sabotage_a_target_that_is_not_the_commit_of_the_run_is_refused(self) -> None:
+        for target in ("main", "HEAD", "", SHA[:7]):
+            fake = FakeRunner()
+            with self.assertRaises(release_steps.StepRefused):
+                release_steps.recheck(self.env(TARGET=target), fake)
+            self.assertEqual([], fake.gate_calls(), target)
+        self.assertEqual(0, release_steps.recheck(self.env(), FakeRunner()))
+
+    def test_sabotage_a_recheck_that_does_not_say_ok_is_not_a_pass(self) -> None:
+        for output, status in (("", 0), ("recheck=refused\n", 0), ("recheck=ok\n", 1), ("ok\n", 0)):
+            fake = FakeRunner()
+            fake.recheck_output, fake.recheck_status = output, status
+            with self.assertRaises(release_steps.StepRefused):
+                release_steps.recheck(self.env(), fake)
+        self.assertEqual(0, release_steps.recheck(self.env(), FakeRunner()))
+
+    def test_no_held_host_means_nothing_to_approve(self) -> None:
+        for held in ("none", "", "OPS1", "ops1,ops1"):
+            with self.assertRaises(release_steps.StepRefused):
+                release_steps.recheck(self.env(HELD_HOSTS=held), FakeRunner())
+
+
+class HeldHostTaggedByANewerReleaseTests(unittest.TestCase):
+    """A held host an older run waits on is refused once a newer release has tagged it.
+
+    The recheck of the older run reads the newest tag of each held host from GitHub and compares it
+    with what ``split`` recorded, so a tag the newer release cut, whichever way, is a refusal. This
+    runs the gate's own ``recheck``, not a fake of it.
+    """
+
+    COMMIT = "c" * 40
+
+    class Answers:
+        def __init__(self, tags: list[dict[str, object]], status: str = "identical") -> None:
+            self.tags = tags
+            self.status = status
+
+        def get_object(self, path: str) -> object:
+            if path.endswith("/git/ref/heads/main"):
+                return {"object": {"sha": "d" * 40}}
+            return {"status": self.status}
+
+        def get_list(self, path: str) -> object:
+            return self.tags
+
+    def recheck(self, tags: list[dict[str, object]], recorded: str) -> None:
+        release_gate.recheck(
+            release_cut.Delivered({"ops1": "pull"}, {}, {}),
+            SHA,
+            release_steps.MAIN_REF,
+            recorded,
+            "ops1",
+            self.Answers(tags),
+            REPOSITORY,
+        )
+
+    def tag(self, name: str) -> dict[str, object]:
+        return {"ref": f"refs/tags/{name}", "object": {"type": "commit", "sha": self.COMMIT}}
+
+    def test_an_untouched_held_host_passes_the_recheck(self) -> None:
+        self.recheck([], "ops1=none")
+        self.recheck([self.tag("ops1/2026.12.12.1")], f"ops1=ops1/2026.12.12.1@{self.COMMIT}")
+
+    def test_sabotage_a_tag_cut_by_a_newer_release_on_a_held_host_is_refused(self) -> None:
+        with self.assertRaises(release_gate.GateRefused) as caught:
+            self.recheck([self.tag("ops1/2026.12.12.1")], "ops1=none")
+        self.assertIn("changed while the release waited", str(caught.exception))
+        with self.assertRaises(release_gate.GateRefused):
+            self.recheck(
+                [self.tag("ops1/2026.12.12.1"), self.tag("ops1/2026.12.12.2")],
+                f"ops1=ops1/2026.12.12.1@{self.COMMIT}",
+            )
+
+    def test_the_step_that_runs_the_gate_turns_that_refusal_into_a_red_step(self) -> None:
+        fake = FakeRunner()
+        fake.recheck_output, fake.recheck_status = "", 1
+        env = {
+            "TARGET": SHA,
+            "REPOSITORY": REPOSITORY,
+            "HELD_HOSTS": "ops1",
+            "HELD_TAGS": "ops1=none",
+        }
+        with mock.patch("sys.stdout", io.StringIO()), self.assertRaises(release_steps.StepRefused):
+            release_steps.recheck(env, fake)
+
+    """The routine cut: the hosts the plan settled, except the hosts held for the owner."""
+
+    def env(self, **overrides: str) -> dict[str, str]:
+        env = {
+            "TARGET": SHA,
+            "REPOSITORY": REPOSITORY,
+            "TAG_TOKEN": "app-token",
+            "GH_TOKEN": "read-token",
+            "SETTLED_ROUTINE": "app1 edge1",
+            "HELD_HOSTS": "ops1",
+        }
+        env.update(overrides)
+        return env
+
+    def test_each_settled_host_is_checked_then_tagged(self) -> None:
+        fake = FakeRunner()
+        self.assertEqual(0, release_steps.cut(self.env(), fake))
+        self.assertEqual(
+            [
+                "tag=app1/2026.12.12.1",
+                "ref=refs/tags/app1/2026.12.12.1",
+                "tag=edge1/2026.12.12.1",
+                "ref=refs/tags/edge1/2026.12.12.1",
+            ],
+            [
+                item
+                for command, _ in fake.calls
+                if command[0] == "gh" and "-X" in command
+                for item in command
+                if item.startswith(("tag=", "ref="))
+            ],
+        )
+
+    def test_sabotage_a_held_host_that_the_plan_found_clean_is_not_tagged_by_the_routine_cut(
+        self,
+    ) -> None:
+        # The plan runs every host, so a held host whose plan came back clean is among the settled
+        # ones. Its tag is the owner's click, not a clean plan: only cut_held may write it.
+        fake = FakeRunner()
+        self.assertEqual(0, release_steps.cut(self.env(SETTLED_ROUTINE="app1 ops1"), fake))
+        self.assertEqual(["ref=refs/tags/app1/2026.12.12.1"], fake.created)
+        only_held = FakeRunner()
+        self.assertEqual(0, release_steps.cut(self.env(SETTLED_ROUTINE="ops1"), only_held))
+        self.assertEqual([], only_held.calls, "nothing is left to tag, so nothing is read")
+
+    def test_the_routine_cut_never_reads_what_the_held_call_settled(self) -> None:
+        fake = FakeRunner()
+        release_steps.cut(self.env(SETTLED_HELD="ops1 app2"), fake)
+        self.assertNotIn("ref=refs/tags/ops1/2026.12.12.1", fake.created)
+        self.assertNotIn("ref=refs/tags/app2/2026.12.12.1", fake.created)
+
+    def test_a_cut_that_is_not_told_the_held_hosts_refuses(self) -> None:
+        for held in ("", "OPS1", "ops1,ops1"):
+            fake = FakeRunner()
+            with self.assertRaises(release_steps.StepRefused):
+                release_steps.cut(self.env(HELD_HOSTS=held), fake)
+            self.assertEqual([], fake.calls, held)
+
+    def test_only_the_write_calls_carry_the_app_token(self) -> None:
+        fake = FakeRunner()
+        release_steps.cut(self.env(), fake)
+        for command, env in fake.calls:
+            writes = command[0] == "gh" and "-X" in command
+            if command[0] == "git":
+                continue
+            self.assertEqual("app-token" if writes else "read-token", env["GH_TOKEN"], command)
+
+    def test_the_cut_program_is_asked_before_any_tag_is_written(self) -> None:
+        fake = FakeRunner()
+        release_steps.cut(self.env(SETTLED_ROUTINE="app1"), fake)
+        order = [
+            "check"
+            if "check" in c and Path(c[1]).name == "release_cut.py"
+            else "write"
+            if c[0] == "gh" and "-X" in c
+            else "other"
+            for c, _ in fake.calls
+        ]
+        self.assertLess(order.index("check"), order.index("write"))
+
+    def test_a_refused_tag_is_not_written_and_the_others_still_are(self) -> None:
+        fake = FakeRunner()
+        fake.refuse_check = {"edge1"}
+        self.assertEqual(1, release_steps.cut(self.env(), fake))
+        self.assertNotIn("ref=refs/tags/edge1/2026.12.12.1", fake.created)
+        self.assertIn("ref=refs/tags/app1/2026.12.12.1", fake.created)
+
+    def test_no_settled_host_cuts_nothing_and_reads_nothing(self) -> None:
+        fake = FakeRunner()
+        self.assertEqual(0, release_steps.cut(self.env(SETTLED_ROUTINE=""), fake))
+        self.assertEqual([], fake.calls)
+
+    def test_a_host_name_that_may_not_be_tagged_is_refused_before_anything_is_written(self) -> None:
+        for name in ("mx1", "micros1", "EDGE1", "edge1/x", "edge1;rm"):
+            fake = FakeRunner()
+            with self.assertRaises(release_steps.StepRefused):
+                release_steps.cut(self.env(SETTLED_ROUTINE=name), fake)
+            self.assertEqual([], fake.calls, name)
+
+    def test_a_host_named_twice_is_tagged_once(self) -> None:
+        fake = FakeRunner()
+        release_steps.cut(self.env(SETTLED_ROUTINE="app1 app1"), fake)
+        self.assertEqual(["ref=refs/tags/app1/2026.12.12.1"], fake.created)
+
+    def test_the_tag_message_names_the_host_and_the_commit_only(self) -> None:
+        self.assertEqual(f"release of app1 at {SHA}", release_steps.tag_message("app1", SHA))
+
+    # ---- a host already tagged at this commit ---------------------------------------------
+
+    def test_sabotage_a_host_already_tagged_at_this_commit_is_skipped_and_the_run_stays_green(
+        self,
+    ) -> None:
+        # release_cut.py refuses a second tag on one commit, which made the day run red on the
+        # night's commit. A host whose newest tag is this commit is done: say so, write nothing.
+        fake = FakeRunner()
+        fake.tagged_at_target = {"app1": "app1/2026.12.12.1\n"}
+        self.assertEqual(0, release_steps.cut(self.env(), fake))
+        self.assertNotIn("ref=refs/tags/app1/2026.12.12.1", fake.created)
+        self.assertIn("ref=refs/tags/edge1/2026.12.12.1", fake.created)
+        asked = [c for c, _ in fake.calls if len(c) > 2 and Path(c[1]).name == "release_cut.py"]
+        self.assertFalse(any(c[c.index("--host") + 1] == "app1" for c in asked), asked)
+
+    def test_the_skip_is_said_in_the_summary(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        summary = Path(directory.name) / "summary"
+        fake = FakeRunner()
+        fake.tagged_at_target = {"app1": "app1/2026.12.12.1\n", "edge1": "edge1/2026.12.12.1\n"}
+        release_steps.cut(self.env(GITHUB_STEP_SUMMARY=str(summary)), fake)
+        text = summary.read_text(encoding="utf-8")
+        self.assertIn("app1: already tagged app1/2026.12.12.1 at this commit", text)
+        self.assertIn("edge1: already tagged edge1/2026.12.12.1 at this commit", text)
+        self.assertEqual([], fake.created)
+
+    def test_sabotage_a_tag_of_another_host_or_another_shape_does_not_count_as_done(self) -> None:
+        for listing in ("edge1/2026.12.12.1\n", "app1/latest\n", "app1/2026.12.12.01\n", "app1\n"):
+            fake = FakeRunner()
+            fake.tagged_at_target = {"app1": listing}
+            release_steps.cut(self.env(SETTLED_ROUTINE="app1"), fake)
+            self.assertEqual(["ref=refs/tags/app1/2026.12.12.1"], fake.created, listing)
+
+    def test_a_tag_listing_that_fails_is_not_a_pass(self) -> None:
+        fake = FakeRunner()
+        fake.tag_listing_status = 128
+        self.assertEqual(1, release_steps.cut(self.env(SETTLED_ROUTINE="app1"), fake))
+        self.assertEqual([], fake.created)
+
+    def test_git_itself_lists_an_annotated_tag_on_this_commit(self) -> None:
+        # The listing is git's `--points-at`, which reads through an annotated tag to its commit,
+        # and the tags cut here are annotated: read it from a real repository, not from a fake.
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+            identity = {
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.invalid",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_SYSTEM": os.devnull,
+                "PATH": os.environ["PATH"],
+            }
+            for argv in (
+                ["init", "-q", "-b", "main"],
+                ["commit", "-q", "--allow-empty", "-m", "first"],
+                ["tag", "-a", "-m", "release", "app1/2026.12.12.1"],
+                ["tag", "-a", "-m", "release", "edge1/2026.12.12.1"],
+                ["commit", "-q", "--allow-empty", "-m", "second"],
+                ["tag", "-a", "-m", "release", "app1/2026.12.13.1"],
+            ):
+                git(repository, identity, argv)
+            first = git(repository, identity, ["rev-parse", "HEAD~1"]).strip()
+            second = git(repository, identity, ["rev-parse", "HEAD"]).strip()
+            run = release_steps.run_command
+            self.assertEqual(
+                ("app1/2026.12.12.1",),
+                release_steps.tags_at_target("app1", first, run, identity, repository),
+            )
+            self.assertEqual(
+                ("app1/2026.12.13.1",),
+                release_steps.tags_at_target("app1", second, run, identity, repository),
+            )
+            self.assertEqual(
+                (), release_steps.tags_at_target("db1", first, run, identity, repository)
+            )
+
+
+class CutHeldTests(Quiet):
+    """The held cut: a held host is tagged only after the owner approved it in this run."""
+
+    def env(self, **overrides: str) -> dict[str, str]:
+        env = {
+            "TARGET": SHA,
+            "REPOSITORY": REPOSITORY,
+            "TAG_TOKEN": "app-token",
+            "GH_TOKEN": "read-token",
+            "SETTLED_HELD": "ops1 dbx1",
+            "HELD_HOSTS": "ops1,dbx1",
+        }
+        env.update(overrides)
+        return env
+
+    def test_the_held_hosts_the_second_call_settled_are_tagged_and_no_other_host(self) -> None:
+        fake = FakeRunner()
+        self.assertEqual(0, release_steps.cut_held(self.env(), fake))
+        self.assertEqual(
+            ["ref=refs/tags/dbx1/2026.12.12.1", "ref=refs/tags/ops1/2026.12.12.1"],
+            sorted(fake.created),
+        )
+
+    def test_a_host_that_is_not_held_is_never_tagged_here(self) -> None:
+        fake = FakeRunner()
+        release_steps.cut_held(self.env(SETTLED_HELD="app1 ops1"), fake)
+        self.assertEqual(["ref=refs/tags/ops1/2026.12.12.1"], fake.created)
+
+    def test_sabotage_a_host_clean_in_the_first_call_but_not_settled_by_the_second_is_not_tagged(
+        self,
+    ) -> None:
+        # ops1 was clean in the first call (so it is among that call's settled hosts); the second
+        # call planned it again and its apply failed, so it is missing from the second call's list.
+        # The second call plans every held host again, so its list alone says which are done.
+        for second in ("dbx1", "", "none"):
+            fake = FakeRunner()
+            env = self.env(SETTLED_ROUTINE="app1 ops1 dbx1", SETTLED_HELD=second)
+            self.assertEqual(0, release_steps.cut_held(env, fake), second)
+            self.assertNotIn("ref=refs/tags/ops1/2026.12.12.1", fake.created, second)
+        fake = FakeRunner()
+        self.assertEqual(
+            0, release_steps.cut_held(self.env(SETTLED_ROUTINE="ops1", SETTLED_HELD=""), fake)
+        )
+        self.assertEqual([], fake.calls, "nothing settled, so nothing is read or written")
+
+    def test_no_token_touches_nothing(self) -> None:
+        fake = FakeRunner()
+        env = self.env()
+        env.pop("TAG_TOKEN")
+        with self.assertRaises(release_steps.StepRefused):
+            release_steps.cut_held(env, fake)
+        self.assertEqual([], fake.calls)
+
+    def test_a_held_cut_that_is_not_told_the_held_hosts_refuses(self) -> None:
+        for held in ("", "none", "OPS1"):
+            fake = FakeRunner()
+            with self.assertRaises(release_steps.StepRefused):
+                release_steps.cut_held(self.env(HELD_HOSTS=held), fake)
+            self.assertEqual([], fake.calls, held)
+
+
+class AttemptTests(Quiet):
+    """A run started again reuses the first attempt's approvals and outputs, so it is refused."""
+
+    def test_the_first_attempt_passes(self) -> None:
+        self.assertEqual(0, release_steps.check_attempt({"RUN_ATTEMPT": "1"}))
+
+    def test_sabotage_a_later_attempt_is_refused_with_a_message_saying_to_start_a_new_run(
+        self,
+    ) -> None:
+        for value in ("2", "3", "10", "0", "", "01", "1 ", "x"):
+            with self.assertRaises(release_steps.StepRefused) as caught:
+                release_steps.check_attempt({"RUN_ATTEMPT": value})
+            self.assertIn("start a new run of the Release workflow", str(caught.exception))
+        with self.assertRaises(release_steps.StepRefused):
+            release_steps.check_attempt({})
+        self.assertEqual(0, release_steps.check_attempt({"RUN_ATTEMPT": "1"}))
+
+    def test_main_runs_the_attempt_check(self) -> None:
+        import contextlib
+
+        for value, status in (("1", 0), ("2", 1)):
+            err = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"RUN_ATTEMPT": value}, clear=True),
+                contextlib.redirect_stderr(err),
+            ):
+                self.assertEqual(status, release_steps.main(["attempt"]))
+            if status:
+                self.assertIn("start a new run", err.getvalue())
+
+
+class SecondRunOfADayTests(Quiet):
+    """A second start of a day, on a commit already tagged everywhere, does nothing and is green."""
+
+    HOSTS = "app1 edge1 ops1"
+
+    def test_sabotage_the_second_run_on_a_tagged_commit_changes_nothing_and_stays_green(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = Path(directory) / "output"
+            summary = Path(directory) / "summary"
+            fake = FakeRunner()
+            fake.split = GOOD_SPLIT.replace("later_hosts=db1", "later_hosts=none").replace(
+                "reason_db1=later: not returnable at night\n", ""
+            )
+            base = schedule_env(GITHUB_OUTPUT=str(outputs), GITHUB_STEP_SUMMARY=str(summary))
+            run_env = {
+                "TARGET": SHA,
+                "REPOSITORY": REPOSITORY,
+                "TAG_TOKEN": "app-token",
+                "GH_TOKEN": "read-token",
+                "SETTLED_ROUTINE": self.HOSTS,
+                "SETTLED_HELD": "ops1",
+                "HELD_HOSTS": "ops1",
+                "GITHUB_STEP_SUMMARY": str(summary),
+            }
+
+            # The first start of the day: the plan settles every host and the tags are cut.
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                self.assertEqual(0, release_steps.decide(base, fake, DAY))
+            self.assertEqual(0, release_steps.cut(run_env, fake))
+            self.assertEqual(0, release_steps.cut_held(run_env, fake))
+            self.assertEqual(
+                [
+                    "ref=refs/tags/app1/2026.12.12.1",
+                    "ref=refs/tags/edge1/2026.12.12.1",
+                    "ref=refs/tags/ops1/2026.12.12.1",
+                ],
+                sorted(fake.created),
+            )
+
+            # The second start, hours later, on the same commit: every host is tagged at it.
+            fake.created.clear()
+            fake.calls.clear()
+            fake.tagged_at_target = {host: f"{host}/2026.12.12.1\n" for host in self.HOSTS.split()}
+            summary.unlink()
+            outputs.unlink()
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                self.assertEqual(0, release_steps.decide(base, fake, DAY))
+            self.assertEqual(0, release_steps.cut(run_env, fake), "the routine cut stays green")
+            self.assertEqual(0, release_steps.cut_held(run_env, fake), "the held cut stays green")
+            self.assertEqual([], fake.created, "no tag is written")
+            asked = [c for c, _ in fake.calls if len(c) > 1 and Path(c[1]).name == "release_cut.py"]
+            self.assertEqual([], asked, "release_cut.py is not even asked")
+            writes = [c for c, _ in fake.calls if c[0] == "gh" and "-X" in c]
+            self.assertEqual([], writes)
+            text = summary.read_text(encoding="utf-8")
+            self.assertEqual(3, text.count("already tagged"), text)
+
+
+class KeyCheckTests(Quiet):
+    def test_a_key_that_is_set_passes(self) -> None:
+        self.assertEqual(0, release_steps.check_key({"KEY_SET": "true"}))
+
+    def test_sabotage_a_key_that_is_not_set_is_refused_in_plain_words(self) -> None:
+        for value in ("false", "", "1", "True", " true"):
+            with self.assertRaises(release_steps.StepRefused) as caught:
+                release_steps.check_key({"KEY_SET": value})
+            self.assertIn(
+                "RELEASE_APP_PRIVATE_KEY is not set in the release-cut", str(caught.exception)
+            )
+        with self.assertRaises(release_steps.StepRefused):
+            release_steps.check_key({})
+        self.assertEqual(0, release_steps.check_key({"KEY_SET": "true"}))
+
+    def test_cut_with_no_token_touches_no_tag(self) -> None:
+        for token in ("", None):
+            fake = FakeRunner()
+            env = {
+                "TARGET": SHA,
+                "REPOSITORY": REPOSITORY,
+                "SETTLED_ROUTINE": "app1",
+                "HELD_HOSTS": "ops1",
+            }
+            if token is not None:
+                env["TAG_TOKEN"] = token
+            with self.assertRaises(release_steps.StepRefused) as caught:
+                release_steps.cut(env, fake)
+            self.assertIn("RELEASE_APP_PRIVATE_KEY", str(caught.exception))
+            self.assertEqual([], fake.calls, "no tag, ruleset or program is touched")
+
+    def test_the_app_id_is_the_plain_constant(self) -> None:
+        self.assertEqual("6125341", release_steps.TAG_APP_ID)
+
+
+class MainTests(unittest.TestCase):
+    def test_the_switch_command_prints_the_switch(self) -> None:
+        import contextlib
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(0, release_steps.main(["switch"]))
+        self.assertEqual("switch=off\n", output.getvalue())
+
+    def test_a_refusal_exits_one_and_prints_nothing_on_standard_output(self) -> None:
+        import contextlib
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(1, release_steps.main(["decide"]))
+        self.assertEqual("", out.getvalue())
+        self.assertIn("refused", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
