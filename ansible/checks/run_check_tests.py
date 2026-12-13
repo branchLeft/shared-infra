@@ -19,10 +19,17 @@ from pathlib import Path
 
 CHECKS = Path(__file__).resolve().parent
 
-# The modules whose tests are the slowest, measured from the "Slowest test durations" the full
-# lint prints and from timing each module alone. Moving a module between the parts changes
-# only which leg runs it; test_run_check_tests.py holds that nothing is left out.
-SLOW_MODULES: tuple[str, ...] = ("test_check_secret_no_log", "test_return_never_record")
+# The modules that run in the `slow` leg, chosen so the two legs take about the same time. The
+# slow part is these modules, and the `main` part is every other module. Times are from the
+# GitHub logs of three green runs (the "Slowest test durations" and the "Ran N tests" lines) and
+# from timing a module alone here: test_check_host_roles 179 s serial, the longest module of
+# `main`. Moving a module between the parts changes only which leg runs it;
+# test_run_check_tests.py holds that nothing is left out.
+SLOW_MODULES: tuple[str, ...] = (
+    "test_check_secret_no_log",
+    "test_return_never_record",
+    "test_check_host_roles",
+)
 
 PARTS = ("main", "slow")
 

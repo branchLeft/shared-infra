@@ -60,9 +60,9 @@ LINT_STEPS_THAT_STILL_RUN = (
     "Run every role's unit tests",
 )
 
-# Legs of the full lint, run at once so the job takes as long as the longest: static (cheap checks),
-# checks (harness, tools, most checks), slow (run_check_tests.py's slowest modules), units (every
-# role's unit tests).
+# Legs of the full lint, run at once so the job takes as long as the longest: static (cheap
+# checks), checks (harness and most checks), slow (run_check_tests.py's SLOW_MODULES and the
+# tools), units (every role's unit tests).
 LINT_LEGS = ["static", "checks", "slow", "units"]
 LINT_LEG_STEPS = {
     "static": (
@@ -77,8 +77,8 @@ LINT_LEG_STEPS = {
         "Lint the typed_module pattern",
         "Check the typed_module pattern's formatting",
     ),
-    "checks": ("Test the harness", "Test the checks", "Test the tools"),
-    "slow": ("Test the slow checks",),
+    "checks": ("Test the harness", "Test the checks"),
+    "slow": ("Test the slow checks", "Test the tools"),
     "units": (
         "Run every role's unit tests",
         "Run the typed_module pattern's unit tests",
