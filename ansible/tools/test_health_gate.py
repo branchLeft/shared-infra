@@ -1270,6 +1270,51 @@ class HungReadTests(unittest.TestCase):
         self.assertTrue(self.group_is_gone())
 
 
+class PruneTests(unittest.TestCase):
+    """The verdict directory keeps its newest files; nothing else in or out of it is touched."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="hg-prune-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.root.chmod(0o700)
+        self.directory = self.root / tool.VERDICT_DIRECTORY
+        self.directory.mkdir(mode=0o700, parents=True)
+
+    def make_verdict(self, index: int) -> str:
+        """Write one verdict file with a modification time that orders it by ``index``."""
+        name = f"{index:040x}"
+        path = self.directory / f"{name}.json"
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, ns=(index * 10**9, index * 10**9))
+        return name
+
+    def test_the_newest_twenty_are_kept_and_the_older_are_removed(self) -> None:
+        names = [self.make_verdict(index) for index in range(25)]
+        tool.VerdictStore(self.root).prune()
+        kept = sorted(path.name for path in self.directory.iterdir())
+        self.assertEqual(sorted(f"{name}.json" for name in names[5:]), kept)
+
+    def test_a_link_is_never_followed_nor_removed_and_is_not_counted(self) -> None:
+        outside = self.root / "outside.json"
+        outside.write_text("keep", encoding="utf-8")
+        link = self.directory / f"{'f' * 40}.json"
+        link.symlink_to(outside)
+        os.utime(link, ns=(0, 0), follow_symlinks=False)
+        names = [self.make_verdict(index) for index in range(1, 22)]
+        tool.VerdictStore(self.root).prune()
+        self.assertEqual("keep", outside.read_text(encoding="utf-8"))
+        self.assertTrue(link.is_symlink())
+        self.assertFalse((self.directory / f"{names[0]}.json").exists())
+        self.assertTrue((self.directory / f"{names[-1]}.json").exists())
+
+    def test_a_failure_to_prune_is_ignored_and_the_verdict_is_still_saved(self) -> None:
+        store = tool.VerdictStore(self.root)
+        verdict = tool.Verdict(COMMIT_A, tool.GREEN, 0)
+        with mock.patch.object(tool.os, "scandir", side_effect=OSError("denied")):
+            store.save(verdict)
+        self.assertIsNotNone(store.load(COMMIT_A))
+
+
 class _Journal:
     def write(self, line: str) -> None:
         self.last = line

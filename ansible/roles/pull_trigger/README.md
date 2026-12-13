@@ -709,17 +709,27 @@ health-report=green|red|known-red|none count=N commit=<40 hex> [reason=WORD]
   isolated mode (`-I`), an argument list and no shell, a clean environment, no standard input and
   standard error discarded, in its own process group. Its manifest is `ansible/tools/health/HOST.json`
   in the same checkout, where `HOST` is the playbook's own name (`ansible/playbooks/db1.yml` gives
-  `db1`). Its state is a private directory `health` under the state directory. It is killed at
-  `health_timeout_seconds` (default 330, a little above the gate's 300).
+  `db1`). Its state is a private directory `health` under the state directory. It is stopped at
+  `health_timeout_seconds` (default 170, a little above the gate's own 150 seconds; the limit may
+  not be set above 170). The worst case of an apply of 3600 seconds, its kill of 30, this limit and
+  the gate's kill of 30 is 3830 seconds, a minute under the delivery's 3900-second cut.
+- **Links.** The gate, the host's list and `explained.json` are each resolved and must be a regular
+  file inside the resolved checkout; a link that leads out of it is `no-gate` or `no-list`.
+- **Order.** The gate is asked after the run's records and the proven mark are written, so a kill
+  during the gate loses the report and nothing else.
 - **What the answer is.** Only a line of the gate's shape whose word agrees with its exit status
-  (0 green, 10 known-red, 30 red) is believed. `none` is written with a reason: `no-gate` (the commit
-  has no gate), `no-list` (no list for the host), `timeout` (killed), `crash` (the status and the word
-  disagree or the program could not run) or `unreadable` (no answer of the shape).
+  (0 green, 10 known-red, 30 red) is believed, read to a fixed 64 bytes. A gate that writes more is
+  killed at once. `none` is written with a reason: `no-gate` (the commit has no gate), `no-list` (no
+  list for the host or no explained file), `timeout` (stopped), `interrupted` (a stop was asked during
+  the gate, which then ends at once with the apply's own status), `crash` (the status and the word
+  disagree or the program could not run), `unreadable` (no answer of the shape or too much output)
+  or `fault` (any other exception in the health report; the list of exceptions is in the code).
+  The gate's exit ends the read, so a grandchild that keeps the pipe open does not hold the answer.
 - **What it changes.** Nothing else. The exit status, the one summary line on standard output, the
   rollback floor, the last-good and return records and the playbook's own output are exactly what
   they are without the report. The line is appended after the run's own line. A fault in writing it
   is ignored.
-- **Cost.** The gate takes up to its own 300 seconds, and the host lock is held while it runs, so a
+- **Cost.** The gate takes up to its own 150 seconds, and the host lock is held while it runs, so a
   request that arrives meanwhile waits for it, up to `pull_trigger_lock_wait_seconds`. A gate that
   finishes in a few seconds adds that many seconds to each apply.
 - **Configuration.** The key `health_report` is written for `report` and for no other value, so a
@@ -729,9 +739,9 @@ health-report=green|red|known-red|none count=N commit=<40 hex> [reason=WORD]
   a release or page anyone. Acting on it is a later change, after the answers have been read on
   real hosts. It also does not check the second pass or the playbook's result beyond what the gate
   reads.
-- **Reading it.** The host look's `delivery` check reads the last five lines of this log, but only
-  the named run fields, and it would count a health line as a run. Nothing reads the health line
-  yet. Before `report` is turned on anywhere, the look must skip a health line and show it.
+- **Reading it.** The host look's `delivery` check does not count a health line as a run, and shows
+  the newest one as three fields: `health_report_last_word`, `health_report_last_count` and
+  `health_report_last_commit` (the first twelve hex of the commit). Nothing else of the line is shown.
 
 ### Exit codes
 

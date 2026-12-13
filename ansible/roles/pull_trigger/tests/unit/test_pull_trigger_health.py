@@ -11,13 +11,16 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from typing import cast
+from unittest import mock
 
 import pull_trigger as trigger
 import test_pull_trigger as base
@@ -35,6 +38,8 @@ from test_pull_trigger import (
 PLAY = "ansible/playbooks/host.yml"
 GATE = "ansible/tools/health_gate.py"
 MANIFEST = "ansible/tools/health/host.json"
+EXPLAINED = "ansible/tools/health/explained.json"
+EXPLAINED_TEXT = '{"schema": 1, "entries": []}\n'
 STEP_WORD = "MIGRATEWORD"
 STEPS = [{"id": "migrate", "tag": "control_plane_db_migrate", "word": STEP_WORD}]
 ROLE = Path(__file__).resolve().parents[2]
@@ -142,6 +147,9 @@ class HealthReportTests(unittest.TestCase):
         cls.commits = {}
         parent: str | None = None
         for name, files in steps:
+            # A commit that holds a list holds the explained file beside it, as the checkout does.
+            if files.get(MANIFEST) is not None:
+                files = {**files, EXPLAINED: EXPLAINED_TEXT}
             cls.commits[name] = cls.remote.commit(files, name, parent, a)
             parent = cls.commits[name]
         cls.remote.set_ref("main", parent or "")
@@ -158,7 +166,7 @@ class HealthReportTests(unittest.TestCase):
         return base.EndToEndTests.make_scene(cast(base.EndToEndTests, self), **changes)
 
     def request(self, scene: Scene, commit: str, mode: str = "apply") -> Run:
-        """Call the program as the forced command does, and fail if anything reached standard output.
+        """Call the program as the forced command does; fail if more than the summary is on stdout.
 
         The summary line is the program's one line on standard output; anything else written to
         standard output, by the health report or by any other code, is a failure of this test.
@@ -312,6 +320,21 @@ class HealthReportTests(unittest.TestCase):
         self.assertEqual([], self.ran())
         self.assertEqual([], self.health_lines(scene))
 
+    def test_the_gate_is_asked_only_after_the_run_is_recorded_and_proven(self) -> None:
+        order = mock.Mock()
+        real_after = trigger.Trigger._after_run
+        real_gate = trigger.run_health_gate
+        with (
+            mock.patch.object(
+                trigger.Trigger, "_after_run", autospec=True, side_effect=real_after
+            ) as records,
+            mock.patch.object(trigger, "run_health_gate", side_effect=real_gate) as gate,
+        ):
+            order.attach_mock(records, "records")
+            order.attach_mock(gate, "gate")
+            self.request(self.scene(), self.commits["green"])
+        self.assertEqual(["records", "gate"], [name for name, _, _ in order.mock_calls])
+
     def test_the_default_leaves_the_host_as_it_was_with_no_gate_run_and_no_line(self) -> None:
         scene = self.scene(health=False)
         result = self.request(scene, self.commits["green"])
@@ -387,6 +410,143 @@ class GateAnswerTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
         answer = trigger.run_health_gate(empty, PLAY, "0" * 40, empty / "h", 5)
         self.assertEqual(trigger.none_answer("no-gate"), answer)
+
+
+DELIVERY_APPLY_SECONDS = 3600  # the longest an apply may take (pull_trigger_timeout_seconds)
+DELIVERY_CUT_SECONDS = 3900  # the delivery's call to the host is cut here
+GREEN_GATE = "import sys\nprint('health=green count=0')\nsys.exit(0)\n"
+
+
+def make_checkout(root: Path, gate_source: str) -> Path:
+    """Write what a checkout holds for the health report: gate, host list, explained file."""
+    tools = root / "ansible" / "tools"
+    (tools / "health").mkdir(parents=True)
+    (tools / "health_gate.py").write_text(gate_source, encoding="utf-8")
+    (tools / "health" / "host.json").write_text("{}\n", encoding="utf-8")
+    explained = '{"schema": 1, "entries": []}\n'
+    (tools / "health" / "explained.json").write_text(explained, encoding="utf-8")
+    return root
+
+
+class HealthGuardTests(unittest.TestCase):
+    """The health report's own guards, on a checkout directly: reads, faults, time and links."""
+
+    def setUp(self) -> None:
+        """Make a directory of this test's own."""
+        self.root = Path(tempfile.mkdtemp(prefix="pt-guard-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.state = self.root / "state"
+
+    def fresh(self, source: str) -> Path:
+        """Return a checkout holding the given gate."""
+        checkout = self.root / "checkout"
+        shutil.rmtree(checkout, ignore_errors=True)
+        return make_checkout(checkout, source)
+
+    def ask(
+        self, checkout: Path, timeout: int = 20, stop: threading.Event | None = None
+    ) -> trigger.HealthAnswer:
+        """Ask the gate of a checkout, for the test's host and commit."""
+        return trigger.run_health_gate(checkout, PLAY, "0" * 40, self.state, timeout, stop)
+
+    def test_a_regular_checkout_is_asked_and_its_answer_is_believed(self) -> None:
+        self.assertEqual(trigger.HealthAnswer("green", 0), self.ask(self.fresh(GREEN_GATE)))
+
+    def test_output_past_its_limit_is_no_answer_at_once(self) -> None:
+        source = (
+            "import sys, time\n"
+            "sys.stdout.write('x' * (50 * 1024 * 1024))\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(60)\n"
+        )
+        started = time.monotonic()
+        answer = self.ask(self.fresh(source), timeout=20)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(trigger.none_answer("unreadable"), answer)
+
+    def test_a_grandchild_holding_the_pipe_does_not_hold_the_answer(self) -> None:
+        source = (
+            "import subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "print('health=green count=0')\n"
+            "sys.exit(0)\n"
+        )
+        started = time.monotonic()
+        answer = self.ask(self.fresh(source), timeout=20)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(trigger.HealthAnswer("green", 0), answer)
+
+    def test_a_refused_signal_to_the_gate_is_no_answer_not_an_io_error(self) -> None:
+        def refuse(group: int, number: int) -> None:
+            raise PermissionError(1, "not permitted")
+
+        source = "import time\ntime.sleep(5)\n"
+        with (
+            mock.patch("os.killpg", side_effect=refuse),
+            mock.patch.object(trigger, "TERMINATE_GRACE_SECONDS", 1),
+        ):
+            answer = self.ask(self.fresh(source), timeout=1)
+        self.assertEqual(trigger.none_answer("timeout"), answer)
+
+    def test_any_fault_in_the_health_report_is_no_answer_and_goes_no_further(self) -> None:
+        with mock.patch.object(trigger, "read_health_answer", side_effect=MemoryError):
+            answer = self.ask(self.fresh(GREEN_GATE))
+        self.assertEqual(trigger.none_answer("fault"), answer)
+
+    def test_a_stop_during_the_gate_ends_the_gate_at_once(self) -> None:
+        stop = threading.Event()
+        timer = threading.Timer(1.0, stop.set)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        started = time.monotonic()
+        answer = self.ask(self.fresh("import time\ntime.sleep(60)\n"), timeout=60, stop=stop)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(trigger.none_answer("interrupted"), answer)
+
+    def test_a_checkout_whose_tools_directory_is_a_link_out_of_it_is_no_gate(self) -> None:
+        outside = make_checkout(self.root / "outside", GREEN_GATE)
+        checkout = self.root / "checkout"
+        (checkout / "ansible").mkdir(parents=True)
+        (checkout / "ansible" / "tools").symlink_to(outside / "ansible" / "tools")
+        self.assertEqual(trigger.none_answer("no-gate"), self.ask(checkout))
+
+    def test_a_list_reached_through_a_link_out_of_the_checkout_is_no_list(self) -> None:
+        checkout = self.fresh(GREEN_GATE)
+        outside = make_checkout(self.root / "outside", GREEN_GATE)
+        health = checkout / "ansible" / "tools" / "health"
+        shutil.rmtree(health)
+        health.symlink_to(outside / "ansible" / "tools" / "health")
+        self.assertEqual(trigger.none_answer("no-list"), self.ask(checkout))
+
+    def test_an_explained_file_reached_through_a_link_out_of_the_checkout_is_no_list(self) -> None:
+        checkout = self.fresh(GREEN_GATE)
+        target = self.root / "elsewhere.json"
+        target.write_text('{"schema": 1, "entries": []}\n', encoding="utf-8")
+        explained = checkout / "ansible" / "tools" / "health" / "explained.json"
+        explained.unlink()
+        explained.symlink_to(target)
+        self.assertEqual(trigger.none_answer("no-list"), self.ask(checkout))
+
+    def test_the_gate_limit_leaves_a_minute_under_the_delivery_cut_in_the_worst_case(self) -> None:
+        worst = (
+            DELIVERY_APPLY_SECONDS
+            + 2 * trigger.TERMINATE_GRACE_SECONDS
+            + trigger.HEALTH_GATE_TIMEOUT_SECONDS
+        )
+        self.assertLessEqual(worst, DELIVERY_CUT_SECONDS - 60)
+        with self.assertRaises(trigger.ConfigError):
+            trigger.parse_config(
+                trigger_config_text(
+                    health_report=True,
+                    health_timeout_seconds=trigger.HEALTH_GATE_TIMEOUT_SECONDS + 1,
+                )
+            )
+
+    def test_the_gate_ends_its_own_run_before_the_program_stops_it(self) -> None:
+        gate = (ROLE.parents[1] / "tools" / "health_gate.py").read_text(encoding="utf-8")
+        deadline = int(re.findall(r"^GATE_DEADLINE_SECONDS: Final = (\d+)$", gate, re.M)[0])
+        margin = int(re.findall(r"^BACKSTOP_MARGIN_SECONDS: Final = (\d+)$", gate, re.M)[0])
+        self.assertLess(deadline + margin, trigger.HEALTH_GATE_TIMEOUT_SECONDS)
 
 
 if __name__ == "__main__":

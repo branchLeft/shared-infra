@@ -725,7 +725,7 @@ empty manifest (no unit, timer, compose instance and port) is refused, since it 
 - `removed`: `{compose, timers, units, ports}`, all four lists required (they may be empty): the
   committed list that lets a name the record holds be gone from the manifest. A removed name may
   not also be declared.
-- `window_seconds` (optional, 70 to 280, default 120): how long reads may go on while looking for
+- `window_seconds` (optional, 70 to 120, default 120): how long reads may go on while looking for
   the quiet minute and three good reads.
 
 **What it reads, and what is red.** One small interface (`Reader`) over `systemctl show`,
@@ -750,7 +750,7 @@ least 60 seconds with no restart count above its value at the first read after t
 change of a count starts that minute again (the new value then holds), so a unit that restarts
 every 20 seconds is red though no two reads in a row catch it twice. A red read starts the count
 of good reads again; the window ends the reading, and a window without both is red. The whole gate
-has 300 seconds. Each read is a command in its own process group and is killed with it when its
+has 150 seconds (the program that asks it stops it at 170, so it ends with its own answer first). Each read is a command in its own process group and is killed with it when its
 time is spent; the real entry also arms a signal backstop just past the deadline that answers red
 and leaves. A timeout is red. **A service that restarts less often than once a minute is not
 seen**: one that restarts every two minutes can pass.

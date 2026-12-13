@@ -21,6 +21,7 @@ import math
 import os
 import re
 import select
+import selectors
 import shutil
 import signal
 import stat
@@ -336,9 +337,15 @@ LOOK_LINE: Final = re.compile(
 HEALTH_GATE_PATH: Final = "ansible/tools/health_gate.py"
 HEALTH_LIST_DIR: Final = "ansible/tools/health"
 HEALTH_STATE_NAME: Final = "health"
-# The gate's own deadline is 300 seconds; this is a little above it, so a gate that finishes is
-# never cut short and one that hangs is killed.
-HEALTH_GATE_TIMEOUT_SECONDS: Final = 330
+# The gate's own deadline is 150 seconds (health_gate.py). This limit is above it, so a gate that
+# finishes is never cut short, and small enough that the worst case (an apply of 3600 seconds, its
+# kill of 30, this limit, the gate's kill of 30) is 3830 seconds: a minute under the delivery's
+# 3900-second cut.
+HEALTH_GATE_TIMEOUT_SECONDS: Final = 170
+HEALTH_POLL_SECONDS: Final = 0.2
+# The valid answer is one line under 64 bytes; a gate that writes this many is malformed and killed.
+HEALTH_ANSWER_LIMIT: Final = 64
+EXPLAINED_NAME: Final = "explained.json"
 HEALTH_HOST_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
 HEALTH_ANSWER: Final = re.compile(
     r"health=(?P<word>green|red|known-red) count=(?P<count>[0-9]{1,6})\n"
@@ -1506,7 +1513,7 @@ def parse_config(text: str) -> Config:
     if not isinstance(health_report, bool):
         raise ConfigError(Why.CONFIG_HEALTH_FLAG)
     health_timeout = (
-        _whole(data, "health_timeout_seconds", 1, 3_600)
+        _whole(data, "health_timeout_seconds", 1, HEALTH_GATE_TIMEOUT_SECONDS)
         if "health_timeout_seconds" in data
         else HEALTH_GATE_TIMEOUT_SECONDS
     )
@@ -2851,39 +2858,138 @@ def read_health_answer(returncode: int, output: bytes) -> HealthAnswer:
     return HealthAnswer(word, int(match["count"]))
 
 
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill the gate's process group at once, and reap its leader.
+
+    A group the leader has left still holds whatever it started; a group already gone is no error.
+    """
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
 def _stop_gate(process: subprocess.Popen[bytes]) -> None:
     """Stop the gate's process group: TERM, then KILL after the grace period, and reap it."""
-    with contextlib.suppress(ProcessLookupError):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGTERM)
     try:
         process.wait(timeout=TERMINATE_GRACE_SECONDS)
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
+        _kill_group(process)
+
+
+def _inside(root: Path, path: Path) -> Path | None:
+    """Return the resolved path if it is a regular file inside the resolved checkout, else None.
+
+    A link anywhere on the way is followed to see where it goes; a target outside the checkout is
+    refused, and so is anything that is not a regular file.
+    """
+    try:
+        resolved = path.resolve(strict=True)
+        base = root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not resolved.is_relative_to(base) or not resolved.is_file():
+        return None
+    return resolved
+
+
+def _read_gate_output(
+    process: subprocess.Popen[bytes], stop: threading.Event, deadline: float
+) -> tuple[bytes, str]:
+    """Read the gate's standard output, at most HEALTH_ANSWER_LIMIT bytes, until the gate has ended.
+
+    Returns the bytes read and why the read ended: ``""`` when the gate has exited (its output is
+    all read), ``limit`` when it wrote more than the answer may be, ``timeout`` or ``interrupted``.
+    The gate's exit ends the read, not the end of the pipe, so a grandchild that keeps the pipe
+    open does not hold the answer. The stop and the deadline are looked at every poll.
+    """
+    buffer = bytearray()
+    if process.stdout is None:
+        return bytes(buffer), ""
+    descriptor = process.stdout.fileno()
+    eof = False
+    with selectors.DefaultSelector() as selector:
+        selector.register(descriptor, selectors.EVENT_READ)
+        while True:
+            if stop.is_set():
+                return bytes(buffer), "interrupted"
+            if time.monotonic() >= deadline:
+                return bytes(buffer), "timeout"
+            exited = process.poll() is not None
+            if not eof and selector.select(0 if exited else HEALTH_POLL_SECONDS):
+                chunk = os.read(descriptor, HEALTH_ANSWER_LIMIT - len(buffer))
+                if not chunk:
+                    eof = True
+                buffer += chunk
+                if len(buffer) >= HEALTH_ANSWER_LIMIT:
+                    return bytes(buffer), "limit"
+            elif exited:
+                return bytes(buffer), ""
+            elif eof:
+                stop.wait(HEALTH_POLL_SECONDS)
 
 
 def run_health_gate(
-    checkout: Path, playbook: str, commit: str, state_dir: Path, timeout: int
+    checkout: Path,
+    playbook: str,
+    commit: str,
+    state_dir: Path,
+    timeout: int,
+    stop: threading.Event | None = None,
 ) -> HealthAnswer:
     """Ask the gate of the checkout just applied, and return its answer.
 
-    The gate is the one in the checkout (never a copy from elsewhere), run as an argument list with
-    the host's own Python in isolated mode, in its own process group, with a clean environment and
-    no standard input, and its standard error discarded so nothing reaches the caller. The
-    manifest is the one the checkout holds for this host, whose name is the playbook's own name.
-    It is killed at ``timeout``. Nothing here raises: every fault is a ``none`` answer.
+    The gate is the one in the checkout (never a copy from elsewhere), resolved inside the checkout
+    with its list and explained file, and run as an argument list with the host's own Python in
+    isolated mode, in its own process group, with a clean environment and no standard input, and
+    its standard error discarded. Its answer is read to a fixed size. It is stopped at ``timeout``
+    or when ``stop`` is set, and killed at once if it writes more than an answer may be.
+
+    Only the health report is caught here: any fault in it is a ``none`` answer, and no fault
+    reaches the caller.
     """
-    gate = checkout / HEALTH_GATE_PATH
-    if not gate.is_file() or gate.is_symlink():
+    try:
+        return _ask_gate(checkout, playbook, commit, state_dir, timeout, stop or threading.Event())
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        RuntimeError,
+        MemoryError,
+        RecursionError,
+        subprocess.SubprocessError,
+        StateError,
+    ):
+        # The list is the exceptions this report can meet; one not on it is not caught.
+        return none_answer("fault")
+
+
+def _ask_gate(
+    checkout: Path,
+    playbook: str,
+    commit: str,
+    state_dir: Path,
+    timeout: int,
+    stop: threading.Event,
+) -> HealthAnswer:
+    """The health report itself; see run_health_gate."""
+    gate = _inside(checkout, checkout / HEALTH_GATE_PATH)
+    if gate is None:
         return none_answer("no-gate")
     host = PurePosixPath(playbook).stem
-    manifest = checkout / HEALTH_LIST_DIR / f"{host}.json"
-    if HEALTH_HOST_NAME.fullmatch(host) is None or not manifest.is_file() or manifest.is_symlink():
+    if HEALTH_HOST_NAME.fullmatch(host) is None:
+        return none_answer("no-list")
+    manifest = _inside(checkout, checkout / HEALTH_LIST_DIR / f"{host}.json")
+    explained = _inside(checkout, checkout / HEALTH_LIST_DIR / EXPLAINED_NAME)
+    if manifest is None or explained is None:
         return none_answer("no-list")
     try:
         ensure_private_dir(state_dir)
-        process = subprocess.Popen(  # noqa: S603 - constants, and paths this program made
+        process = subprocess.Popen(  # noqa: S603 - constants, and paths this program resolved
             [
                 sys.executable,
                 "-I",
@@ -2906,12 +3012,15 @@ def run_health_gate(
         )
     except (OSError, StateError):
         return none_answer("crash")
-    try:
-        output, _ = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _stop_gate(process)
-        return none_answer("timeout")
-    return read_health_answer(process.returncode, output)
+    output, why = _read_gate_output(process, stop, time.monotonic() + timeout)
+    if why == "":
+        _kill_group(process)
+        return read_health_answer(process.returncode, output)
+    if why == "limit":
+        _kill_group(process)
+        return none_answer("unreadable")
+    _stop_gate(process)
+    return none_answer(why)
 
 
 def require_playbook_in_checkout(checkout: Path, playbook: str) -> None:
@@ -3740,8 +3849,9 @@ class Trigger:
         if declaration is not None and not (result.timed_out or result.interrupted):
             self._print_look(declaration)
         verdict = self._verdict_of(result, mode, log_path)
-        self._health = self._health_answer(mode, checkout, commit, verdict)
         self._after_run(mode, commit, verdict)
+        # After the records: a kill during the gate loses the report and nothing else.
+        self._health = self._health_answer(mode, checkout, commit, verdict)
         return verdict
 
     def _health_answer(
@@ -3762,6 +3872,7 @@ class Trigger:
             commit,
             self._workspace.root / HEALTH_STATE_NAME,
             self._config.health_timeout_seconds,
+            self._stop,
         )
 
     @staticmethod
