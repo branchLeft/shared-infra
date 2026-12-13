@@ -990,15 +990,6 @@ class ReturnableShareTest(unittest.TestCase):
         per_commit = [{"h1": "proof", "h2": "unprovable"}, {"h1": "proof"}]
         self.assertEqual(ci_metrics.count_returnable(per_commit), (2, 3))
 
-    def test_the_sample_is_the_last_sixty_commits_that_reach_a_host(self) -> None:
-        commits = [
-            (f"c{n}", ("ansible/roles/x/tasks/main.yml" if n % 2 == 0 else "README.md",))
-            for n in range(200)
-        ]
-        taken = ci_metrics.take_reaching(commits, under_ansible)
-        self.assertEqual(len(taken), 60)
-        self.assertEqual(taken[-1][0], "c118")
-
 
 class ReturnDrillFileTest(unittest.TestCase):
     def write(self, text: str) -> Path:
@@ -1158,6 +1149,122 @@ class NewestDeliveryTest(unittest.TestCase):
         workflow_ids = ci_metrics.workflow_ids(source, repo)
         candidates = ci_metrics.delivery_candidates(source, repo, workflow_ids)
         self.assertEqual(ci_metrics.newest_applied_head(candidates), "sha21")
+
+
+def at_utc(day: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 12, day, hour, minute, tzinfo=UTC)
+
+
+class MergedToHostTest(unittest.TestCase):
+    def test_each_commit_counts_once_from_the_first_apply_that_contains_it(self) -> None:
+        applied = [("h0", at_utc(11, 10)), ("h1", at_utc(12, 10)), ("h2", at_utc(12, 14))]
+        between = {
+            "h1": [("a", at_utc(12, 9))],
+            "h2": [("b", at_utc(12, 11))],
+        }
+        values = ci_metrics.running_minutes(
+            applied, date(2026, 12, 12), lambda _previous, head: between[head]
+        )
+        self.assertEqual(values, [60.0, 180.0])
+
+    def test_a_day_without_an_apply_has_no_values(self) -> None:
+        applied = [("h0", at_utc(11, 10)), ("h1", at_utc(12, 10))]
+        values = ci_metrics.running_minutes(applied, date(2026, 12, 13), lambda _p, _h: [])
+        self.assertEqual(values, [])
+
+    def test_a_day_older_than_the_window_is_not_computed(self) -> None:
+        applied = [("h0", at_utc(11, 10)), ("h1", at_utc(12, 10))]
+        with self.assertRaises(ci_metrics.NotComputedError):
+            ci_metrics.running_minutes(applied, date(2026, 12, 10), lambda _p, _h: [])
+
+    def test_the_oldest_apply_in_the_window_has_no_start_so_it_is_not_computed(self) -> None:
+        applied = [("h0", at_utc(11, 10)), ("h1", at_utc(12, 10))]
+        with self.assertRaises(ci_metrics.NotComputedError):
+            ci_metrics.running_minutes(applied, date(2026, 12, 11), lambda _p, _h: [])
+
+
+class ReturnableDayTest(unittest.TestCase):
+    def test_a_commit_that_reaches_no_host_is_never_judged(self) -> None:
+        judged: list[str] = []
+
+        def judge(sha: str, hosts: tuple[str, ...]) -> dict[str, str]:
+            judged.append(sha)
+            return dict.fromkeys(hosts, "proof")
+
+        def hosts_of(paths: tuple[str, ...]) -> tuple[str, ...]:
+            return ("h1",) if paths[0].startswith("ansible/") else ()
+
+        commits = (("a", ("README.md",)), ("b", ("ansible/roles/x/tasks/main.yml",)))
+        result = ci_metrics.returnable_pairs(commits, hosts_of, judge, lambda: False)
+        self.assertEqual(result, (1, 1))
+        self.assertEqual(judged, ["b"])
+
+    def test_the_time_limit_stops_the_day_before_the_next_judged_commit(self) -> None:
+        commits = (("b", ("ansible/roles/x/tasks/main.yml",)),)
+        with self.assertRaises(ci_metrics.OutOfTimeError):
+            ci_metrics.returnable_pairs(
+                commits,
+                lambda paths: ("h1",),
+                lambda sha, hosts: dict.fromkeys(hosts, "proof"),
+                lambda: True,
+            )
+
+
+class DayNumbersTest(unittest.TestCase):
+    def test_the_day_counts_round_trip_through_the_day_file(self) -> None:
+        record = replace(
+            make_day(DAY, 10.0),
+            merged_minutes=(60.0, 180.0),
+            returnable=2,
+            pairs=3,
+        )
+        again = ci_metrics.day_from_json(ci_metrics.day_to_json(record))
+        self.assertEqual(
+            (again.merged_minutes, again.returnable, again.pairs), ((60.0, 180.0), 2, 3)
+        )
+
+    def test_the_share_over_a_window_sums_only_the_days_with_counts(self) -> None:
+        days = {
+            DAY: replace(make_day(DAY, 10.0), returnable=2, pairs=3),
+            DAY - timedelta(days=1): replace(
+                make_day(DAY - timedelta(days=1), 10.0), returnable=1, pairs=1
+            ),
+            DAY - timedelta(days=2): make_day(DAY - timedelta(days=2), 10.0),
+        }
+        share = ci_metrics.window_figures(days, DAY, 7).share
+        self.assertEqual((share.returnable, share.pairs, share.days), (3, 4, 2))
+
+
+class IndependentNumbersTest(unittest.TestCase):
+    def test_a_number_that_cannot_be_computed_leaves_the_others_published(self) -> None:
+        record = replace(
+            make_day(DAY, 10.0),
+            merged_note="Not computed: no earlier delivery",
+            returnable_note="Not computed: ran out of time",
+        )
+        report = ci_metrics.build_report(REPO, DAY, NOW, {DAY: record})
+        text = report.to_markdown()
+        self.assertIn("Not computed: ran out of time", text)
+        self.assertIn("Not computed: no earlier delivery", text)
+        self.assertIn("10.0 min", text)
+        numbers = as_dict(as_dict(report.to_json())["numbers"])
+        self.assertIn("merged_to_host_minutes", numbers)
+        self.assertIn("returnable_share", numbers)
+
+    def test_a_missing_checkout_says_why_and_stops_neither_number(self) -> None:
+        missing = Path("/nonexistent-ci-metrics-checkout")
+        merged = ci_metrics.measure_merged_days(missing, RecordedSource(), REPO, [DAY])
+        self.assertIsNone(merged[DAY][0])
+        self.assertTrue(str(merged[DAY][1]).startswith("Not computed:"))
+        returned = ci_metrics.measure_returnable_days(missing, [DAY], deadline_at=1e18)
+        self.assertIsNone(returned[DAY][0])
+        self.assertTrue(str(returned[DAY][2]).startswith("Not computed:"))
+
+
+class WorkflowHistoryTest(unittest.TestCase):
+    def test_the_checkout_fetches_the_whole_history(self) -> None:
+        path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci-metrics.yml"
+        self.assertIn("fetch-depth: 0", path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

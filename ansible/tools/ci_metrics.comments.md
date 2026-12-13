@@ -113,11 +113,25 @@ Every label states what the number is counted over, and the summary shows n besi
 - **Merged changes not yet on a host.** Read once a day from GitHub and from the checkout: the
   commits on `main` after the head commit of the newest push run of `ansible-delivery.yml` whose
   apply job succeeded (the run's `head_sha`), counted when `release_select.decide` says the commit's
-  changed paths reach a host. It needs the full history of `main`. A shallow checkout (the
-  workflow's default fetch depth is 1) is reported as not computed, never as a number.
-- **Returnable share.** Of the last 60 first-parent commits of `main` that reach a host, the share
-  of host-and-commit pairs that `risk_class.decide_host` judges `proof`. It is an upper limit: the
-  container round trip must also pass. Needs the full history, as above.
+  changed paths reach a host. It needs the full history of `main`. A shallow checkout is reported
+  as not computed, never as a number. The workflow checks out with `fetch-depth: 0` for this.
+- **Merged to running on the host.** For each first-parent commit of `main` that reaches a host,
+  the minutes from the commit's merge (its committer time) to the end of the first successful
+  apply whose commit contains it. Each commit is counted once, on the UTC day of that apply: the
+  day's stored figure is the minutes for the commits that apply delivered. The 7-day and 14-day
+  figures are the median, p90 and count over those stored values. A commit not yet applied is not
+  in the median; "Merged changes not yet on a host" counts it. The applies are the newest ten
+  successful deliveries, so a day older than them is reported as not computed. This is the wait a
+  change spends before a host runs it. It is not delivery time, which starts when the delivery run
+  is created.
+- **Returnable share.** Per day: over the first-parent commits of `main` merged on that UTC day
+  (committer time) that reach a host, the host-and-commit pairs and how many `risk_class` judges
+  `proof`. Each commit is judged once, for all its hosts in one `risk_class.decide_hosts` call,
+  not one call per host. The day is stored with its two counts; the 7-day and 14-day shares are
+  the sums over the stored days that have counts. It is an upper limit: the container round trip
+  must also pass. The step has a time limit of eight minutes, from the moment it starts; a day it
+  does not finish says "Not computed: ran out of time", and everything else is still published.
+  Needs the full history, as above.
 - **Last return drill.** The latest entry in `ansible/tools/return_drills.json` (`host`, `date`,
   `run`). It reads "none yet" while the list is empty.
 
@@ -150,4 +164,6 @@ The summary has a section that says, for the last 14 days: how many days are sto
 are partial and why; whether any day reached the 1,000-runs cap; how many runs could not be
 read and on which days; how many runs were open when read, how many are still being re-read,
 how many were given up and how many a re-read has added; the share of other runs sampled and
-the 1-in-N used; and the days whose sample was cut short or skipped for want of budget.
+the 1-in-N used; the days whose sample was cut short or skipped for want of budget; and, for each
+day, any per-day number (merged to running on the host, returnable share) that could not be
+computed, with the reason. Such a number never stops the others.
