@@ -58,7 +58,7 @@ CHOSEN_ENVIRONMENT = re.compile(
     r"[ \t]+\}\}",
     re.ASCII,
 )
-PYTHON_PATHS = "harness checks"
+PYTHON_PATHS = "harness checks tools"
 # The script, relative to the Ansible directory, that tests one role: the entry point the pull
 # request gate runs (ansible.yml), so a delivery and the gate run one sequence.
 ROLE_TEST_COMMAND = "harness/run_harness.py"

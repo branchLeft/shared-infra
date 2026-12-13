@@ -8,7 +8,7 @@
 
 A range takes the most severe class present: `unprovable` > `proof` > `empty`. Below the class line the program prints each non-empty path with its class and the rule that matched it, indented by two spaces. It exits 0 for any class. It exits 2, printing `unprovable` first, only for a usage error.
 
-The check does not decide who approves a release. The owner reviews the pull request. The class decides only whether a release can go back by itself (see the design note on #4901). It is not wired into any workflow.
+The check does not decide who approves a release. The owner reviews the pull request. The class decides only whether a release can go back by itself (see the design note in the workspace). It is not wired into any workflow.
 
 ## What the check covers, and what it does not
 
@@ -113,7 +113,7 @@ A rename arrives as its old and new path, and a deletion as its path, because gi
 
 ## References into ansible/tools/
 
-Each reference to a path under `ansible/tools/` from a host-reaching file must resolve to a file on `installed_tools`. A reference that names a directory, names nothing, or cannot be resolved is a problem. So is a file that is read but not on the list. The real tree has no problem.
+Each reference to a path under `ansible/tools/` from a host-reaching file must resolve to a file on `installed_tools`. A reference that names nothing, or cannot be resolved, is a problem. So is a file that is read but not on the list. The one directory a reference may name is one below `ansible/tools/`, never `ansible/tools/` itself, and only when every file in it, at any depth, is on the list: the directory must hold at least one file, and a link anywhere in it is a problem. A file of the directory that is not listed is named, so the problem names what to add. The real tree has no problem.
 
 ## Tests
 

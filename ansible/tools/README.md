@@ -683,8 +683,10 @@ hold the default window to 7 and a wider window to be a parameter, not a constan
     health_gate.py --mode apply|step|return|check --commit SHA --manifest FILE --state-dir DIR
                    [--tenants-file FILE]
 
-Runs on the host, from the checkout being applied, after a release. Nothing calls it yet: the
-pull program is wired to it in a later change. Standard library only, no network.
+Runs on the host, from the checkout being applied, after a release. The pull program calls it only on a
+host whose `pull_trigger_health` is `report` (see `ansible/roles/pull_trigger/README.md`, "The health
+report"), and it writes the answer to its log and changes nothing else. No host sets that yet. Standard
+library only, no network.
 
 **The answer.** Standard output is exactly one line, `health=green|red|known-red count=N`. Only
 `health=green` with exit status 0 is healthy: a missing line, a usage error, a timeout, a crash or
@@ -723,7 +725,7 @@ empty manifest (no unit, timer, compose instance and port) is refused, since it 
 - `removed`: `{compose, timers, units, ports}`, all four lists required (they may be empty): the
   committed list that lets a name the record holds be gone from the manifest. A removed name may
   not also be declared.
-- `window_seconds` (optional, 70 to 280, default 120): how long reads may go on while looking for
+- `window_seconds` (optional, 70 to 120, default 120): how long reads may go on while looking for
   the quiet minute and three good reads.
 
 **What it reads, and what is red.** One small interface (`Reader`) over `systemctl show`,
@@ -748,7 +750,7 @@ least 60 seconds with no restart count above its value at the first read after t
 change of a count starts that minute again (the new value then holds), so a unit that restarts
 every 20 seconds is red though no two reads in a row catch it twice. A red read starts the count
 of good reads again; the window ends the reading, and a window without both is red. The whole gate
-has 300 seconds. Each read is a command in its own process group and is killed with it when its
+has 150 seconds (the program that asks it stops it at 170, so it ends with its own answer first). Each read is a command in its own process group and is killed with it when its
 time is spent; the real entry also arms a signal backstop just past the deadline that answers red
 and leaves. A timeout is red. **A service that restarts less often than once a minute is not
 seen**: one that restarts every two minutes can pass.
@@ -827,7 +829,7 @@ service goes live are in `docs/service-register.md`.
 
 ## health_lists.py: do the health lists match what the roles deliver?
 
-    health_lists.py check [--units FILE]
+    health_lists.py check [--units FILE --round-trip OUTCOME [--if-present]]
 
 Each host has a list, `ansible/tools/health/HOST.json`, in the schema `health_gate.py` reads (the reader
 is imported, not copied). `ansible/tools/health/explained.json` says why a unit or compose stack that a
@@ -838,6 +840,26 @@ delivered name neither listed nor explained; a listed or explained name that no 
 both listed and explained; an explained file that is missing. With `--units FILE` (a container's
 `units.json`) it also goes red for a unit or timer the container shows active that the list does not
 name.
+
+In the nightly round trip, each leg of `.github/workflows/host-roundtrip.yml` runs
+`health_lists.py check --host HOST --units units.json --if-present --round-trip OUTCOME` after its round
+trip, whatever the round trip found, since its red is about going back and this is about the list. The
+output goes to the job log and the job summary alike (`tee -a`, with `pipefail`, so a red fails the
+step), headed apart from the round trip's. Its first line says what was judged, by counts only: how many
+active units and timers the container shows, how many the list or the explained file covers, and how many
+are new. A container with no active unit or timer compared nothing and is red. With no `units.json`, the
+step stays green and says the comparison was not made only when the round trip did not succeed; when the
+round trip succeeded and wrote none, it is red. A host with no list (micros1) is said to be not compared.
+The units file is judged only for its own host: a file for another host, an empty file, or one with no
+`units` list goes red.
+
+The container's units are read as the round trip's `units.json` writes them: the units the newer release
+left that the prepared container did not have, or had in another state. A unit active before the first
+apply and still active after is not in the file, so it is not judged. A unit the container shows active
+that the list does not name is red and named only when a role of the host delivers it; otherwise its name
+is withheld, because the log is public and such a name can be a tenant's, and the summary says how many. An instance of a template that a role delivers (`X@N.service` with `X@.service` shipped) is shown as `X@(withheld).service`, with the count of its instances, unless the repository names that instance literally.
+A listed name the container does not show active is not red: the container starts no compose stack and
+skips some role and host pairs, so the run prints one note with the count.
 
 It also refuses: a listed instance of a template (`X@N.service`) that no role of the host names
 literally or names as `X@{{ ... }}`; a oneshot listed under `units` whose shipped unit file lacks

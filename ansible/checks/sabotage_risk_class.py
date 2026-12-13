@@ -94,6 +94,16 @@ INSTALLED_TOOLS = (
     "ansible/tools/look_known_hosts",
     "ansible/tools/look/facts.json",
     "ansible/tools/seed_host_inputs.py",
+    "ansible/tools/health_gate.py",
+    "ansible/tools/health/app1.json",
+    "ansible/tools/health/appt1.json",
+    "ansible/tools/health/db1.json",
+    "ansible/tools/health/dbt1.json",
+    "ansible/tools/health/demo1.json",
+    "ansible/tools/health/edge1.json",
+    "ansible/tools/health/edget.json",
+    "ansible/tools/health/explained.json",
+    "ansible/tools/health/ops1.json",
 )
 # The paths kept out of the not-host-reaching kinds, and the prefixes that are unprovable.
 KEPT_PATHS = (
@@ -352,6 +362,21 @@ class Sabotage(unittest.TestCase):
             with self.assertRaises(AssertionError) as caught:
                 assert_tools_are_listed(_rules(), root)
             self.assertIn("directory reference", str(caught.exception))
+
+    def test_a_new_unlisted_file_in_a_referenced_directory_turns_the_assertion_red_naming_it(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            health = root / "ansible" / "tools" / "health"
+            health.mkdir(parents=True)
+            (health / "new_host.json").write_text("{}\n", encoding="utf-8")
+            role = root / "ansible" / "roles" / "planted" / "files"
+            role.mkdir(parents=True)
+            (role / "program.py").write_text('HEALTH = "ansible/tools/health"\n', encoding="utf-8")
+            with self.assertRaises(AssertionError) as caught:
+                assert_tools_are_listed(_rules(), root)
+            self.assertIn("ansible/tools/health/new_host.json", str(caught.exception))
 
 
 class SabotageSymlinks(unittest.TestCase):

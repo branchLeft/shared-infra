@@ -204,9 +204,9 @@ same way:
 ```text
 .venv/bin/python -m unittest discover -b -s harness -p "test_*.py"
 .venv/bin/python -m unittest discover -b -s checks -p "test_*.py"
-.venv/bin/mypy harness checks
-.venv/bin/ruff check harness checks
-.venv/bin/ruff format --check harness checks
+.venv/bin/mypy harness checks tools
+.venv/bin/ruff check harness checks tools
+.venv/bin/ruff format --check harness checks tools
 ```
 
 CI runs the same commands, the pin check, and the harness over every role. The workflow
@@ -260,8 +260,8 @@ The workflow has these kinds of job:
 
 The `lint` job is a matrix of four legs that run at once: `static` (the
 pins, yamllint, ansible-lint, mypy, ruff and the role program and library
-checks), `checks` (the unit tests of the harness and the tools, and of most of
-the checks), `slow` (the checks' slowest test modules, named in
+checks), `checks` (the unit tests of the harness and of most of
+the checks), `slow` (the unit tests of the tools, and the checks' test modules named in
 `checks/run_check_tests.py`) and `units` (every role's unit tests). Run one
 after the other these took 15 to 20 minutes and a slow runner reached the job's
 limit; run at once the job takes as long as the longest leg, and the job's limit

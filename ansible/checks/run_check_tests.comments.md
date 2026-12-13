@@ -9,7 +9,9 @@ Run the unit tests of ansible/checks in one of two parts, two worker processes a
 
 The tests of the checks took 7 to 12 minutes in one step, the longest leg of the full lint, and
 they ran one after the other in one process, and a hosted runner has cores to spare. `main`
-runs every test module except the ones named in SLOW_MODULES; `slow` runs only those. Both
+runs every test module except the ones named in SLOW_MODULES; `slow` runs only those, and the
+`slow` leg also runs "Test the tools" in the workflow, so the two legs take about the same time
+(before the move the `checks` leg took 9 to 12 minutes and `slow` 2.5 to 4.5 minutes). Both
 parts together are every `test_*.py` in this directory, exactly once: a new module needs no
 entry here and runs in `main`. The parts are chosen by file, and each file is loaded by its own
 `discover` call, so a module that fails to import is reported as a failed test in the part it

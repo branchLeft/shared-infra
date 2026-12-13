@@ -3,7 +3,7 @@ name: Ansible drift check
 # The nightly check that the Ansible hosts still match the default branch. It calls the
 # check-only reusable workflow of branchLeft/github-workflows at an exact tag. That workflow
 # asks each host in check mode what an apply would change, goes red on drift or on a refusal,
-# and opens or comments on one issue. It applies nothing: this caller passes no apply key, and
+# and opens no issue: a red scheduled run is the signal. It applies nothing: this caller passes no apply key, and
 # its one environment, ansible-plan, has no reviewer.
 #
 # The tag is an exact vMAJOR.MINOR.PATCH (CI-5, checked by test_drift_caller.py). The ten secrets
@@ -17,8 +17,9 @@ name: Ansible drift check
 # (SSH_JUMP2_HOST, SSH_JUMP2_KEY, SSH_JUMP2_HOSTS) is all three or none. The push list,
 # SSH_PUSH_HOSTS, is optional: empty means every host is pulled. The same environment holds the
 # plan job's secrets of release.yml.
-# The job grants actions: read to the drift job and issues: write to the alert job, and
-# contents: read, which the reusable workflow's own top-level permission also carries.
+# The job grants actions: read to the drift job, and contents: read, which the reusable
+# workflow's own top-level permission also carries. No issues grant: the reusable workflow at
+# v1.9.0 opens no issue, and test_drift_caller.py refuses one.
 
 on:
   schedule:
@@ -28,11 +29,10 @@ on:
 permissions:
   actions: read
   contents: read
-  issues: write
 
 jobs:
   drift-check:
-    uses: branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@v1.4.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@v1.9.0
     with:
       environment: ansible-plan
       host-label: ansible-estate

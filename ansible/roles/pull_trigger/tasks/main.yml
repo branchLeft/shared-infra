@@ -49,7 +49,8 @@
   vars:
     pull_trigger_config_source: >-
       {{ ({'source': 'bundle'} if (enrolled_host | default('')) in pull_trigger_bundle_hosts else {})
-      | ansible.builtin.combine({'return_enabled': true} if pull_trigger_return_enabled | bool else {}) }}
+      | ansible.builtin.combine({'return_enabled': true} if pull_trigger_return_enabled | bool else {})
+      | ansible.builtin.combine({'health_report': true} if pull_trigger_health == 'report' else {}) }}
     pull_trigger_config:
       remote_url: '{{ pull_trigger_remote_url }}'
       signers: '{{ pull_trigger_signers }}'

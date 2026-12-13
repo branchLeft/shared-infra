@@ -26,17 +26,41 @@ the environment (never from arguments, so nothing the preview produced is parsed
 previews). It writes a one-row table to the job summary and `verdict`, `counts` and `reason` to the
 job output, and exits 1 unless the verdict is `CLEAN`.
 
+The steps are the answer, not `plan-has-changes`. The engine lists what each resource would do, so:
+
 - `CLEAN`: the preview succeeded and parsed, it reports no error diagnostic, the state's fingerprint
-  is the same before and after, `plan-has-changes` says `false` on the preview without its refresh
-  steps, and no step is an update, replace, create or delete. A preview of only `refresh`, `read`
-  and `same` steps says so in its reason.
-- `DRIFT`: the preview lists an update, replace, create or delete, or `plan-has-changes` finds a
-  difference the steps do not show (a `same` step that differs, an output, the plan). Its reason
-  says which.
-- `UNREADABLE`: the preview failed or is not a preview, it reports an `error` diagnostic (the reason
-  carries that diagnostic's first line, cleaned), a fingerprint is missing, the state changed while
-  the check ran, the preview has refresh steps and its copy without them is missing or still has
-  one, or `plan-has-changes` gave no verdict. Never read as clean.
+  is the same before and after, it has exactly one root stack step, `maybeCorrupt` is absent or
+  `false`, every operation its `changeSummary` names is one this check knows, and no step creates,
+  updates, replaces or deletes a resource. `plan-has-changes` is then a note, whatever it says: its
+  reason is printed in the `Why` cell (`plan-has-changes: ...`). The preview does not say which
+  output differs, because a new state holds no outputs; so an output difference is never read from
+  the preview. It is seen only as `plan-has-changes` saying `true`.
+- `DRIFT`: the preview lists an update, replace, create or delete (or `replace`'s `create-replacement`
+  and `delete-replaced`). The `Why` cell names each one: its operation, its type and name, and the
+  NAMES of the inputs that differ, for example `update ... (properties: rules)`. Never a value. A
+  real replace is three steps and one count: it is named by its `replace` step.
+  Also DRIFT, by stack: a stack that another stack reads through a StackReference
+  (`CONSUMED_OUTPUT_STACKS`, `network` and `estate`) whose `plan-has-changes` says `true` with no
+  changing step, because only its outputs would change, and the preview does not say which. The
+  rule is by stack, not by output: reading outputs by name needs the saved plan, which this check
+  does not read.
+- `UNREADABLE`: the preview failed or is not a preview, it reports an `error` diagnostic, a fingerprint
+  is missing, the state changed while the check ran, the preview has refresh steps and its copy
+  without them is missing or still has one, a step is of a kind this check does not know, the
+  preview does not list exactly one root stack step (an empty preview has none), `maybeCorrupt` is
+  anything but absent or `false`, the `changeSummary` is missing, does not count the logical steps it
+  lists (a bool is not a count), or counts an operation this check does not know, or `plan-has-changes`
+  gave no verdict. A failed preview's `Why` cell carries its error diagnostic's first line. That line
+  is not value-free: it is cleaned, and an IP address, a mail address as a whole, and a run of 20 or
+  more secret-shaped characters (letters, digits, `/`, `+`, `=`, `_`, `-`) are replaced by `?`, but
+  any other text of the error is printed as the provider wrote it. Never read as clean.
+
+Names printed for a resource, a property are only the characters `A-Za-z0-9._:/-`; any other
+character is `?`, and a run of 20 or more letters and digits with a digit in it is `?`.
+
+`changeSummary` counts the logical steps only (`create`, `update`, `delete`, `replace`), as the
+engine counts them: create and delete are not logical while they replace a resource. A `same` step
+whose inputs differ from its state is not a change to a server; it is named nowhere.
 
 Why a `refresh` step alone is not drift: `pulumi preview --refresh` reads each resource from the
 provider into the state, and a refresh step lists the resource whether or not it differs. Its old
@@ -58,11 +82,15 @@ proceeded, a job that was skipped, cancelled or failed before it gave a verdict 
 The overview is the run's single red signal for a person or an agent reading the scheduled runs; it
 files no issue.
 
-What is printed: operation names as counts (a name that is not plain lowercase letters and dashes
-is counted as `other`), fixed reason text, and the one cleaned first line of an error diagnostic
-(printable ASCII only, anything that could break a table or a link replaced, cut at 120
-characters). No resource name, type, address or property value, and every job output the overview
-reads is matched against its fixed form first.
+What is printed: operation names as counts, fixed reason text, the names of the resources a drift
+lists (type and name), the names of the properties that differ, and the one cleaned first line of an
+error diagnostic (printable ASCII only, anything that could break a table or a link replaced, cut at
+120 characters, addresses and secret-shaped runs replaced first). Never a property value, and never
+an address. A job output the overview reads is matched against its fixed form first; the reason and
+the detail are passed through `table_text` again before the table.
+
+The `check` step reads `PLAN_SUMMARY`, the path of plan-has-changes' summary file, for its note. It
+is a file the action wrote on the same runner, and only its last line is read, cleaned.
 
 Tests: `test_pulumi_drift_verdict.py` (the three commands, the guard for found, none and API error)
 and `test_pulumi_drift_check_workflow.py` (the workflow's shape).

@@ -12,24 +12,49 @@ re-read are in ci_metrics.comments.md beside this file.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
 import re
 import statistics
+import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Protocol
+
+CHECKS_DIR = Path(__file__).resolve().parents[1] / "checks"
+if str(CHECKS_DIR) not in sys.path:
+    sys.path.append(str(CHECKS_DIR))
+import release_select  # noqa: E402 - the reach rule, read from the checkout that runs this
 
 API_ROOT = "https://api.github.com/"
 REPO_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GATE_JOB = "Lint and test the Ansible roles"
 PR_WORKFLOW = "ansible.yml"
 DELIVERY_WORKFLOW = "ansible-delivery.yml"
+RELEASE_WORKFLOW = "release.yml"
+RELEASE_EVENTS = ("push", "schedule", "workflow_dispatch")
+# The apply jobs of release.yml's two callers, as GitHub lists them: caller job / called job.
+# A rename of either name in release.yml, or in the reusable workflow, is caught by a test.
+ROUTINE_APPLY_JOB = (
+    "Plan every host, apply the routine hosts / Apply the planned commit (after approval)"
+)
+HELD_APPLY_JOB = (
+    "Plan again, apply the held hosts the owner approved / "
+    "Apply the planned commit (after approval)"
+)
+RELEASE_APPLY_JOBS = (ROUTINE_APPLY_JOB, HELD_APPLY_JOB)
+CHECKOUT = Path(__file__).resolve().parents[2]
+DRILL_FILE = Path(__file__).resolve().parent / "return_drills.json"
+CANDIDATE_RUNS = 10
+EXTRA_CALLS = 80
+EXTRA_FLOOR = 20
 DYNAMIC_EVENT = "dynamic"
 DRILL_WORKFLOWS = ("return-drill.yml", "restore-drill.yml")
 DEFAULT_BUDGET = 600
@@ -39,6 +64,11 @@ LONG_WINDOW = 14
 DRILL_LOOKBACK_DAYS = 30
 TREND_DAYS = 3
 TREND_POINTS = 4
+# The merged-to-host number reads the delivery runs and their jobs, after the day's sample.
+# Its calls are kept back from the sample: a workflow list, two run lists, a job list per candidate.
+MERGED_RESERVE_CALLS = 2 * CANDIDATE_RUNS
+# Commits that are not yet on a host are counted from main's tip, never from the checked-out head.
+MAIN_REF = "origin/main"
 REFRESH_DAYS = 3
 REFRESH_CALLS = 60
 REFRESH_RUN_CALLS = 4
@@ -130,6 +160,13 @@ class Metered:
         message = f"no answer for {path} after {SERVER_ERROR_ATTEMPTS} attempts"
         raise ApiError(message)
 
+    def graphql(self, send: Callable[[str], Reply], query: str) -> Reply:
+        """One GraphQL query, counted as one call. A GraphQL answer is never retried."""
+        self._budget.spend()
+        reply = send(query)
+        self._budget.observe(reply.remaining)
+        return reply
+
 
 class GitHub:
     """The one network client. It makes one request per call; Metered owns the one retry."""
@@ -138,15 +175,28 @@ class GitHub:
         self._token = token
 
     def get(self, path: str) -> Reply:
-        request = urllib.request.Request(  # noqa: S310 - the base is the fixed https API host
-            API_ROOT + path,
-            headers={
-                "Authorization": f"Bearer {self._token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "ci-metrics",
-            },
+        return self._send(self._request(API_ROOT + path), path)
+
+    def graphql(self, query: str) -> Reply:
+        """One GraphQL query, sent as one POST to the API's graphql endpoint."""
+        body = json.dumps({"query": query}).encode()
+        return self._send(self._request(API_ROOT + "graphql", body), "graphql")
+
+    def _request(self, url: str, body: bytes | None = None) -> urllib.request.Request:
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "ci-metrics",
+        }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        method = "GET" if body is None else "POST"
+        return urllib.request.Request(  # noqa: S310 - the base is the fixed https API host
+            url, data=body, headers=headers, method=method
         )
+
+    def _send(self, request: urllib.request.Request, path: str) -> Reply:
         try:
             with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
                 payload: object = json.loads(response.read())
@@ -161,9 +211,168 @@ class GitHub:
                 raise RunStopError(message) from error
             message = f"GitHub answered {error.code} for {path}"
             raise ApiError(message, status=error.code) from error
-        except (urllib.error.URLError, TimeoutError) as error:
-            message = f"could not reach GitHub for {path}"
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            # A reply cut short (IncompleteRead) is an HTTPException, not an OSError: it is the
+            # failure that stopped the run of 11 December, and it must end as an ApiError. A body
+            # cut short inside its JSON raises ValueError from json.loads: the same failure.
+            message = f"could not read GitHub's reply for {path}"
             raise ApiError(message) from error
+
+
+HOST_NAME = re.compile(r"[a-z0-9]+\Z", re.ASCII)
+# A tag's name as GraphQL answers it: relative to refs/tags/<host>/, so YYYY.MM.DD.N.
+TAG_NAME = re.compile(r"(\d{4})\.(\d{2})\.(\d{2})\.(\d+)\Z", re.ASCII)
+# The message release.yml gives each host's tag. The word at the end is the routine or held apply.
+TAG_MESSAGE = re.compile(r"release of ([a-z0-9]+) at ([0-9a-f]{40}) \((routine|held)\)\Z", re.ASCII)
+COMMIT_ID = re.compile(r"[0-9a-f]{40}\Z", re.ASCII)
+TAG_WINDOW = 100
+
+
+class TagsUnreadError(Exception):
+    """A host's release tags cannot be read whole, so its answer is unknown. Says why."""
+
+
+@dataclass(frozen=True)
+class HostTag:
+    """One release tag of a host: the commit it names, its name, when it was cut, held or not."""
+
+    host: str
+    name: str
+    commit: str
+    held: bool
+    at: datetime
+
+
+@dataclass(frozen=True)
+class HostTags:
+    """A host's newest tags, newest first. complete is False when GitHub has more than were read."""
+
+    tags: tuple[HostTag, ...]
+    complete: bool
+
+
+def tags_query(repo: str, hosts: Sequence[str]) -> str:
+    """One GraphQL query for all hosts: alias h<i> lists host i's newest tags.
+
+    refPrefix must end in a slash, and each name comes back relative to it, so the host is the
+    alias, never the name.
+
+    Raises:
+        TagsUnreadError: a host is not a tag prefix.
+    """
+    owner, _, name = repo.partition("/")
+    for host in hosts:
+        if HOST_NAME.match(host) is None:
+            message = f"{host!r} is not a tag prefix"
+            raise TagsUnreadError(message)
+    fields = " ".join(
+        f'h{index}: refs(refPrefix: "refs/tags/{host}/", first: {TAG_WINDOW}, '
+        "orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { nodes { name target { __typename "
+        "oid ... on Tag { message tagger { date } target { __typename oid } } } } "
+        "pageInfo { hasNextPage } }"
+        for index, host in enumerate(hosts)
+    )
+    return f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}'
+
+
+def read_host_tags(response: object, hosts: Sequence[str]) -> dict[str, HostTags]:
+    """Each host's tags from one tags_query answer.
+
+    Raises:
+        TagsUnreadError: any GraphQL error (even beside data), a missing alias, a malformed
+            page, or a tag that is not an annotated release tag of its host and commit.
+    """
+    if not isinstance(response, dict):
+        message = "the tags read is not an object"
+        raise TagsUnreadError(message)
+    if response.get("errors"):
+        message = "GitHub answered the tags read with a GraphQL error"
+        raise TagsUnreadError(message)
+    data = response.get("data")
+    repository = data.get("repository") if isinstance(data, dict) else None
+    if not isinstance(repository, dict):
+        message = "the tags read holds no repository"
+        raise TagsUnreadError(message)
+    found: dict[str, HostTags] = {}
+    for index, host in enumerate(hosts):
+        node = repository.get(f"h{index}")
+        if not isinstance(node, dict):
+            message = f"the tags of {host} are missing from the read"
+            raise TagsUnreadError(message)
+        nodes = node.get("nodes")
+        page = node.get("pageInfo")
+        if (
+            not isinstance(nodes, list)
+            or not isinstance(page, dict)
+            or not isinstance(page.get("hasNextPage"), bool)
+        ):
+            message = f"the tags of {host} are malformed"
+            raise TagsUnreadError(message)
+        tags = tuple(_host_tag(item, host) for item in nodes)
+        found[host] = HostTags(tags, complete=not page["hasNextPage"])
+    return found
+
+
+def _host_tag(item: object, host: str) -> HostTag:
+    if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+        message = f"a tag of {host} has no name"
+        raise TagsUnreadError(message)
+    name = item["name"]
+    named = TAG_NAME.match(name)
+    if named is None:
+        message = f"a ref under {host}/ is named {name!r}, not YYYY.MM.DD.N"
+        raise TagsUnreadError(message)
+    try:
+        date(int(named.group(1)), int(named.group(2)), int(named.group(3)))
+    except ValueError as error:
+        message = f"tag {host}/{name} names no such day"
+        raise TagsUnreadError(message) from error
+    target = item.get("target")
+    if not isinstance(target, dict) or target.get("__typename") != "Tag":
+        message = f"tag {host}/{name} is not annotated"
+        raise TagsUnreadError(message)
+    tagged = target.get("target")
+    if (
+        not isinstance(tagged, dict)
+        or tagged.get("__typename") != "Commit"
+        or not isinstance(tagged.get("oid"), str)
+        or COMMIT_ID.match(tagged["oid"]) is None
+    ):
+        message = f"tag {host}/{name} does not point at a commit"
+        raise TagsUnreadError(message)
+    commit = tagged["oid"]
+    text = target.get("message")
+    worded = TAG_MESSAGE.match(text.strip()) if isinstance(text, str) else None
+    if worded is None or worded.group(1) != host or worded.group(2) != commit:
+        message = f"tag {host}/{name} has no release message for its host and commit"
+        raise TagsUnreadError(message)
+    tagger = target.get("tagger")
+    when = _instant(tagger.get("date") if isinstance(tagger, dict) else None)
+    if when is None:
+        message = f"tag {host}/{name} has no tagger date"
+        raise TagsUnreadError(message)
+    return HostTag(host, name, commit, held=worded.group(3) == "held", at=when)
+
+
+def _instant(text: object) -> datetime | None:
+    """A timestamp with its offset, as UTC; None when it is not one (GitHub answers `+01:00`)."""
+    if not isinstance(text, str):
+        return None
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None
+    return when.astimezone(UTC)
+
+
+def fetch_host_tags(
+    send: Callable[[str], Reply], budget: Metered, repo: str, hosts: Sequence[str]
+) -> dict[str, HostTags]:
+    """Read every host's tags in one budgeted GraphQL call."""
+    reply = budget.graphql(send, tags_query(repo, hosts))
+    return read_host_tags(reply.body, hosts)
 
 
 @dataclass(frozen=True)
@@ -236,6 +445,19 @@ class DayRecord:
     refreshed_runs: int = 0
     other_runs: int = 0
     capped_workflows: tuple[str, ...] = ()
+    # Distinct commits that a release tag was cut for on the day. None when the tags were not read.
+    release_by_tag: int | None = None
+    # Finished release.yml delivery runs of this read with an apply job under the expected names.
+    # Read in the run that measures the day; not stored.
+    release_recognised: int = 0
+    # Why the day's delivery time is not given, when it is not. Stored.
+    release_note: str | None = None
+    # Minutes from each merge to the end of the first apply that contains it, for the commits
+    # that apply delivered on this day. None when the day could not be measured; note says why.
+    merged_minutes: tuple[float, ...] | None = None
+    merged_note: str | None = None
+    # The same for the commits that waited for the owner: their first delivery was a held tag.
+    merged_held_minutes: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -267,6 +489,9 @@ class Figures:
     release_failed: Summary
     waited: Ratio
     nights: Nights
+    release_by_tag: int | None = None
+    merged: Summary = Summary(0, None, None)
+    merged_waited: Summary = Summary(0, None, None)
 
 
 @dataclass(frozen=True)
@@ -308,6 +533,12 @@ def _number(raw: dict[str, object], key: str) -> int:
         message = f"expected a number for {key}"
         raise ApiError(message)
     return value
+
+
+def _optional_count(raw: dict[str, object], key: str) -> int | None:
+    """A count that was read (0 or more), or None when the day never read it."""
+    value = raw.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def parse_time(value: object) -> datetime | None:
@@ -416,11 +647,55 @@ def is_apply_job(name: str) -> bool:
     return name.rsplit(" / ", 1)[-1].lower().startswith("apply")
 
 
+def is_delivery(run: Run) -> bool:
+    """A delivery: a push of ansible-delivery.yml, or a scheduled or manual run of release.yml.
+
+    A run of either that decided and delivered nothing is still a run; whether it applied is
+    what its apply jobs say, and the day figures count only those.
+    """
+    if run.workflow == DELIVERY_WORKFLOW:
+        return run.event == "push"
+    if run.workflow == RELEASE_WORKFLOW:
+        return run.event in RELEASE_EVENTS
+    return False
+
+
 def is_needed(run: Run) -> bool:
     """The runs whose jobs a number needs: gate, release, nights and the waited ratio."""
     if run.workflow == PR_WORKFLOW:
         return run.event in ("pull_request", "schedule")
-    return run.workflow == DELIVERY_WORKFLOW and run.event == "push"
+    return is_delivery(run)
+
+
+def counts_as_apply(run: Run, job: Job) -> bool:
+    """An apply job of a delivery, or of a release by tag (its deliver and deliver-held jobs)."""
+    if not is_apply_job(job.name):
+        return False
+    if run.workflow == RELEASE_WORKFLOW:
+        return job.name in RELEASE_APPLY_JOBS
+    return True
+
+
+def is_routine_apply(run: Run, job: Job) -> bool:
+    """A routine apply job: the one delivery time measures. A held apply job waits for the owner."""
+    return counts_as_apply(run, job) and job.name != HELD_APPLY_JOB
+
+
+def recognised_release_runs(runs: list[Run], jobs: dict[int, list[Job]]) -> int:
+    """Finished release.yml delivery runs, read in full, with an apply job under the expected names.
+
+    A quiet release has no apply job that ran (its caller job is skipped), so it is not counted.
+    No figure is ever left out for its job names: this count only decides the day's note.
+    """
+    return sum(
+        1
+        for run in runs
+        if run.workflow == RELEASE_WORKFLOW
+        and run.status == "completed"
+        and is_delivery(run)
+        and run.run_id in jobs
+        and any(counts_as_apply(run, job) for job in latest_attempt(jobs[run.run_id]))
+    )
 
 
 def day_gate(runs: list[Run], jobs: dict[int, list[Job]]) -> list[float]:
@@ -439,17 +714,17 @@ def day_gate(runs: list[Run], jobs: dict[int, list[Job]]) -> list[float]:
 def day_release(
     runs: list[Run], jobs: dict[int, list[Job]], outcome: str = "success"
 ) -> list[float]:
-    """Run created to apply job finished, for the apply jobs that ended with the given outcome.
+    """Run created to routine apply job finished, for the routine apply jobs with that outcome.
 
-    Only a push run of the delivery workflow is a delivery. A cancelled apply job is neither a
-    success nor a failure and is counted in neither list.
+    Only a delivery is counted (see is_delivery). A held apply job is left out: it waits for the
+    owner. A cancelled apply job is neither a success nor a failure and is counted in neither list.
     """
     values: list[float] = []
     for run in runs:
-        if run.workflow != DELIVERY_WORKFLOW:
+        if not is_delivery(run):
             continue
         for job in latest_attempt(jobs.get(run.run_id, [])):
-            if is_apply_job(job.name) and job.conclusion == outcome:
+            if is_routine_apply(run, job) and job.conclusion == outcome:
                 value = minutes_between(run.created, job.completed)
                 if value is not None:
                     values.append(value)
@@ -505,11 +780,14 @@ def read_run_jobs(source: Source, repo: str, run_id: int) -> list[Job] | None:
         raise
 
 
-def collect_day(source: Source, repo: str, day: date, budget: Budget) -> DayRecord:
+def collect_day(
+    source: Source, repo: str, day: date, budget: Budget, reserve: int = MERGED_RESERVE_CALLS
+) -> DayRecord:
     """Read one day. A stop or an API error leaves a partial record that says why.
 
     A needed run that is not finished yet is recorded as open, so a later read can add it.
     A workflow whose run list hit GitHub's per-query cap makes the day partial, with its name.
+    The sample leaves `reserve` calls unspent, for the numbers that are measured after the day.
     """
     used_at_start = budget.used
     runs: list[Run] = []
@@ -547,22 +825,28 @@ def collect_day(source: Source, repo: str, day: date, budget: Budget) -> DayReco
             other_count = len(others)
             if others:
                 sample_state = "no budget left"
-                if budget.left() > 0:
-                    sample_every = max(1, math.ceil(len(others) / budget.left()))
+                spare = budget.left() - reserve
+                if spare > 0:
+                    sample_every = max(1, math.ceil(len(others) / spare))
                     sample_state = "taken"
-                    for index, run in enumerate(others):
-                        if index % sample_every:
-                            continue
-                        try:
+                    # The sample may spend only the spare calls: a run can cost more than one call,
+                    # so the cap is on the budget itself, and the reserve is never spent here.
+                    full_limit = budget.limit
+                    budget.limit = budget.used + spare
+                    try:
+                        for index, run in enumerate(others):
+                            if index % sample_every:
+                                continue
                             found = read_run_jobs(source, repo, run.run_id)
-                        except RunStopError:
-                            sample_state = "cut short"
-                            break
-                        if found is None:
-                            unreadable.append(run.run_id)
-                        else:
-                            jobs[run.run_id] = found
-                            sampled += 1
+                            if found is None:
+                                unreadable.append(run.run_id)
+                            else:
+                                jobs[run.run_id] = found
+                                sampled += 1
+                    except RunStopError:
+                        sample_state = "cut short"
+                    finally:
+                        budget.limit = full_limit
     except (RunStopError, ApiError) as stop:
         reason = str(stop)
     part = contribution(runs, jobs)
@@ -581,6 +865,7 @@ def collect_day(source: Source, repo: str, day: date, budget: Budget) -> DayReco
         gate=part.gate,
         release=part.release,
         release_failed=part.release_failed,
+        release_recognised=recognised_release_runs(runs, jobs),
         queued=round(part.queued, 4),
         worked=round(part.worked, 4),
         jobs=part.jobs,
@@ -612,6 +897,8 @@ def add_late_run(record: DayRecord, run: Run, found: list[Job]) -> DayRecord:
         gate=record.gate + part.gate,
         release=record.release + part.release,
         release_failed=record.release_failed + part.release_failed,
+        release_recognised=record.release_recognised
+        + recognised_release_runs([run], {run.run_id: found}),
         queued=round(record.queued + part.queued, 4),
         worked=round(record.worked + part.worked, 4),
         jobs=record.jobs + part.jobs,
@@ -682,6 +969,8 @@ def day_to_json(record: DayRecord) -> dict[str, object]:
         "gate_minutes": list(record.gate),
         "release_minutes": list(record.release),
         "release_failed_minutes": list(record.release_failed),
+        "release_by_tag": record.release_by_tag,
+        "release_note": record.release_note,
         "waited": {
             "queued_minutes": record.queued,
             "worked_minutes": record.worked,
@@ -695,6 +984,15 @@ def day_to_json(record: DayRecord) -> dict[str, object]:
         "drills": list(record.drills),
         "unreadable_runs": list(record.unreadable_runs),
         "capped_workflows": list(record.capped_workflows),
+        "merged_to_host": {
+            "minutes": None if record.merged_minutes is None else list(record.merged_minutes),
+            "note": record.merged_note,
+        },
+        "merged_waited": {
+            "minutes": None
+            if record.merged_held_minutes is None
+            else list(record.merged_held_minutes),
+        },
         "refreshed_runs": record.refreshed_runs,
         "open_runs": [
             {
@@ -772,7 +1070,24 @@ def day_from_json(document: dict[str, object]) -> DayRecord:
         refreshed_runs=refreshed if isinstance(refreshed, int) else 0,
         other_runs=other if isinstance(other, int) else 0,
         capped_workflows=_strings(document.get("capped_workflows", []), "capped_workflows"),
+        release_by_tag=_optional_count(document, "release_by_tag"),
+        release_note=_optional_text(document, "release_note"),
+        merged_minutes=_merged_minutes(document.get("merged_to_host")),
+        merged_note=_note(document.get("merged_to_host")),
+        merged_held_minutes=_merged_minutes(document.get("merged_waited")),
     )
+
+
+def _merged_minutes(value: object) -> tuple[float, ...] | None:
+    if not isinstance(value, dict) or value.get("minutes") is None:
+        return None
+    return _float_list(value.get("minutes"), "merged_to_host minutes")
+
+
+def _note(value: object) -> str | None:
+    if not isinstance(value, dict) or not isinstance(value.get("note"), str):
+        return None
+    return str(value["note"])
 
 
 def _ints(value: object, what: str) -> tuple[int, ...]:
@@ -811,6 +1126,14 @@ def _fresher(record: DayRecord, existing: DayRecord) -> bool:
     return len(record.open_runs) <= len(existing.open_runs)
 
 
+def tag_count(members: Sequence[DayRecord]) -> int | None:
+    """Releases by tag over the days: None (no figure) when there are no days or one was unread."""
+    counts = [record.release_by_tag for record in members]
+    if not counts or any(count is None for count in counts):
+        return None
+    return sum(count for count in counts if count is not None)
+
+
 def window_figures(days: dict[date, DayRecord], as_of: date, length: int) -> Figures:
     members = [
         days[as_of - timedelta(days=offset)]
@@ -835,6 +1158,23 @@ def window_figures(days: dict[date, DayRecord], as_of: date, length: int) -> Fig
             nights=sum(1 for record in members if record.night_present),
             red=sum(1 for record in members if record.night_red),
         ),
+        release_by_tag=tag_count(members),
+        merged=summarise(
+            [
+                value
+                for record in members
+                if record.merged_minutes is not None
+                for value in record.merged_minutes
+            ]
+        ),
+        merged_waited=summarise(
+            [
+                value
+                for record in members
+                if record.merged_held_minutes is not None
+                for value in record.merged_held_minutes
+            ]
+        ),
     )
 
 
@@ -855,6 +1195,577 @@ def last_drill(days: dict[date, DayRecord], as_of: date) -> str | None:
         for drill in record.drills
     ]
     return max(found) if found else None
+
+
+@dataclass(frozen=True)
+class Drill:
+    """One return drill, as recorded in return_drills.json."""
+
+    host: str
+    day: date
+    run: int
+
+
+def read_drills(path: Path) -> tuple[Drill, ...]:
+    """The drills in the committed file. A malformed entry is refused, not skipped.
+
+    Raises:
+        TypeError: the file is not a list of objects, each with a text host and date and a run.
+        ValueError: a date is not an ISO date.
+    """
+    loaded: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, list):
+        message = "return_drills.json must hold a list"
+        raise TypeError(message)
+    drills: list[Drill] = []
+    for item in loaded:
+        if not isinstance(item, dict):
+            message = "a return drill must be an object"
+            raise TypeError(message)
+        host = item.get("host")
+        day = item.get("date")
+        run_id = item.get("run")
+        if not isinstance(host, str) or not isinstance(day, str):
+            message = "a return drill needs its host and its date as text"
+            raise TypeError(message)
+        if isinstance(run_id, bool) or not isinstance(run_id, int):
+            message = "a return drill needs its run as a number"
+            raise TypeError(message)
+        drills.append(Drill(host, date.fromisoformat(day), run_id))
+    return tuple(drills)
+
+
+def latest_drill(drills: Sequence[Drill]) -> Drill | None:
+    return max(drills, key=lambda drill: drill.day, default=None)
+
+
+Commit = tuple[str, tuple[str, ...]]
+Reaches = Callable[[tuple[str, ...]], bool]
+
+
+def count_not_on_host(commits: Sequence[Commit], reaches: Reaches) -> int:
+    """How many of the commits change something a host applies."""
+    return sum(1 for _sha, paths in commits if reaches(paths))
+
+
+def applied_end(workflow: str, jobs: list[Job]) -> datetime | None:
+    """When a delivery reached every host: its last apply job to finish, if every apply succeeded.
+
+    A release by tag counts its deliver and deliver-held apply jobs and no others. A delivery
+    with one failed apply job has not reached every host, so it has no end.
+    """
+    applies: list[datetime] = []
+    for job in latest_attempt(jobs):
+        if not is_apply_job(job.name):
+            continue
+        if workflow == RELEASE_WORKFLOW and job.name not in RELEASE_APPLY_JOBS:
+            continue
+        if job.conclusion != "success" or job.completed is None:
+            return None
+        applies.append(job.completed)
+    return max(applies, default=None)
+
+
+def newest_applied_head(candidates: Sequence[tuple[str, str, list[Job]]]) -> str | None:
+    """The head commit of the newest delivery, newest first, that reached every host."""
+    for head, workflow, jobs in candidates:
+        if applied_end(workflow, jobs) is not None:
+            return head
+    return None
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One number that is not a window figure. Where the value is None, the note is shown."""
+
+    value: float | int | str | None
+    n: int | None
+    note: str
+
+
+@dataclass(frozen=True)
+class Extras:
+    merged: Outcome
+    drill: Outcome
+
+    @staticmethod
+    def unmeasured() -> Extras:
+        note = "Not computed: this run did not measure it."
+        blank = Outcome(None, None, note)
+        return Extras(blank, blank)
+
+
+class NotComputedError(Exception):
+    """A number cannot be computed from this checkout or from GitHub, and the message says why."""
+
+
+def _git(root: Path, *args: str) -> str:
+    completed = subprocess.run(  # noqa: S603 - a fixed git argument list, never a shell
+        ["git", "-C", str(root), *args],  # noqa: S607 - git is found on PATH, as in the workflow
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        message = f"git {args[0]} failed: {completed.stderr.strip()}"
+        raise NotComputedError(message)
+    return completed.stdout
+
+
+def _git_says_yes(root: Path, *args: str) -> bool:
+    completed = subprocess.run(  # noqa: S603 - a fixed git argument list, never a shell
+        ["git", "-C", str(root), *args],  # noqa: S607 - git is found on PATH, as in the workflow
+        capture_output=True,
+        check=False,
+    )
+    return completed.returncode == 0
+
+
+def _require_history(root: Path) -> None:
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() != "false":
+        message = "this checkout is shallow (fetch-depth 1), so the history of main is missing"
+        raise NotComputedError(message)
+
+
+def _commit_paths(root: Path, sha: str) -> tuple[str, ...]:
+    names = _git(root, "diff-tree", "-r", "--name-only", f"{sha}^1", sha)
+    return tuple(line for line in names.splitlines() if line)
+
+
+def _host_reach(root: Path) -> Callable[[tuple[str, ...]], tuple[str, ...]]:
+    """Return the hosts a change reaches, by release_select's rule and this checkout's graph."""
+    graph = release_select.build_graph(root)
+
+    def hosts(paths: tuple[str, ...]) -> tuple[str, ...]:
+        decided = release_select.decide(paths, graph)
+        return tuple(host for host, changed in sorted(decided.items()) if changed)
+
+    return hosts
+
+
+def workflow_ids(source: Source, repo: str) -> dict[str, int]:
+    """The ids of the delivery workflow files that GitHub still lists: each one that exists.
+
+    Raises:
+        NotComputedError: neither delivery workflow file is listed.
+    """
+    listed = {name: workflow_id for workflow_id, name in list_workflows(source, repo)}
+    found = {name: listed[name] for name in (DELIVERY_WORKFLOW, RELEASE_WORKFLOW) if name in listed}
+    if not found:
+        message = f"neither {DELIVERY_WORKFLOW} nor {RELEASE_WORKFLOW} is a workflow of {repo}"
+        raise NotComputedError(message)
+    return found
+
+
+def delivery_candidates(
+    source: Source, repo: str, ids: Mapping[str, int]
+) -> list[tuple[str, str, list[Job]]]:
+    """The head commit, workflow and jobs of the newest deliveries on main, newest first.
+
+    A delivery is a run is_delivery accepts. The jobs are read only for the newest ones.
+    """
+    rows: list[tuple[datetime, str, str, int]] = []
+    for filename, workflow_id in ids.items():
+        reply = source.get(
+            f"repos/{repo}/actions/workflows/{workflow_id}/runs"
+            f"?status=success&branch=main&per_page={CANDIDATE_RUNS}"
+        )
+        for raw in _dicts(_as_dict(reply.body, "runs").get("workflow_runs", []), "workflow_runs"):
+            found = parse_run(raw, filename)
+            head = _text(raw, "head_sha")
+            if head and is_delivery(found):
+                rows.append((found.created, head, filename, found.run_id))
+    rows.sort(reverse=True)
+    return [
+        (head, filename, list_jobs(source, repo, run_id))
+        for _created, head, filename, run_id in rows[:CANDIDATE_RUNS]
+    ]
+
+
+def unmerged_commits(root: Path, head: str) -> list[str]:
+    """The first-parent commits of main that are not yet on the applied head, newest first.
+
+    Counted from main's tip, so a run on a branch does not count the commits it is building.
+    """
+    return _git(root, "rev-list", "--first-parent", f"{head}..{MAIN_REF}").split()
+
+
+def measure_merged(root: Path, source: Source, repo: str) -> Outcome:
+    """Commits on main since the newest delivery whose apply succeeded, that reach a host.
+
+    Raises:
+        NotComputedError: the history, the delivery run or its commit is not available here.
+    """
+    _require_history(root)
+    head = newest_applied_head(delivery_candidates(source, repo, workflow_ids(source, repo)))
+    if head is None:
+        message = f"none of the last {CANDIDATE_RUNS} delivery runs has a successful apply job"
+        raise NotComputedError(message)
+    if not _git_says_yes(root, "cat-file", "-e", f"{head}^{{commit}}"):
+        message = "the commit of the newest applied delivery is not in this checkout"
+        raise NotComputedError(message)
+    if not _git_says_yes(root, "merge-base", "--is-ancestor", head, MAIN_REF):
+        message = "the commit of the newest applied delivery is not on the history of main"
+        raise NotComputedError(message)
+    hosts = _host_reach(root)
+    commits: list[Commit] = [
+        (sha, _commit_paths(root, sha)) for sha in unmerged_commits(root, head)
+    ]
+    count = count_not_on_host(commits, lambda paths: bool(hosts(paths)))
+    return Outcome(count, len(commits), f"Since delivered commit {head[:12]}.")
+
+
+MEASURE_ERRORS = (
+    NotComputedError,
+    ApiError,
+    RunStopError,
+    OSError,
+    TypeError,
+    ValueError,
+    release_select.SelectionError,
+)
+
+
+def running_minutes(
+    applied: Sequence[tuple[str, datetime]],
+    day: date,
+    delivered: Callable[[str, str], Sequence[tuple[str, datetime]]],
+) -> list[float]:
+    """Minutes from each commit's merge to the end of the first apply that contains it.
+
+    applied is every successful apply in the window, oldest first, as (head, apply ended).
+    delivered(previous, head) is the commits that head adds to previous, as (sha, merged).
+    Only the applies that ended on the day count. Each commit counts once, from the first apply
+    that contains it, so an apply's new commits are those after the apply before it.
+
+    Raises:
+        NotComputedError: the day is older than the window, or its first apply has no earlier
+            apply in the window to start from.
+    """
+    if not applied or day < applied[0][1].date():
+        message = "the day is older than the newest deliveries this run can see"
+        raise NotComputedError(message)
+    values: list[float] = []
+    previous: str | None = None
+    for head, ended in applied:
+        if ended.date() == day:
+            if previous is None:
+                message = "no earlier apply in the window to start from"
+                raise NotComputedError(message)
+            values.extend(
+                round((ended - merged).total_seconds() / 60, 1)
+                for _sha, merged in delivered(previous, head)
+            )
+        previous = head
+    return values
+
+
+def applied_on_main(root: Path, source: Source, repo: str) -> list[tuple[str, datetime]]:
+    """Each newest delivery whose apply succeeded: its head and when the apply ended, oldest first.
+
+    Raises:
+        NotComputedError: the history is shallow, or an applied commit is not in the checkout.
+    """
+    _require_history(root)
+    found: list[tuple[str, datetime]] = []
+    for head, workflow, jobs in delivery_candidates(source, repo, workflow_ids(source, repo)):
+        end = applied_end(workflow, jobs)
+        if end is None:
+            continue
+        if not _git_says_yes(root, "cat-file", "-e", f"{head}^{{commit}}"):
+            message = "the commit of an applied delivery is not in this checkout"
+            raise NotComputedError(message)
+        found.append((head, end))
+    found.sort(key=lambda item: item[1])
+    return found
+
+
+def delivered_between(
+    root: Path, reaches: Reaches
+) -> Callable[[str, str], list[tuple[str, datetime]]]:
+    """The first-parent commits that reach a host between two heads, with their merge times."""
+
+    def between(previous: str, head: str) -> list[tuple[str, datetime]]:
+        found: list[tuple[str, datetime]] = []
+        listed = _git(root, "log", "--first-parent", "--format=%H %cI", f"{previous}..{head}")
+        for line in listed.splitlines():
+            sha, _, stamp = line.partition(" ")
+            if reaches(_commit_paths(root, sha)):
+                found.append((sha, datetime.fromisoformat(stamp)))
+        return found
+
+    return between
+
+
+def measure_merged_days(
+    root: Path, source: Source, repo: str, days: Sequence[date]
+) -> dict[date, tuple[tuple[float, ...] | None, str | None]]:
+    """Each day's merged-to-host minutes, or the reason it has none. The days are independent."""
+    try:
+        applied = applied_on_main(root, source, repo)
+        hosts = _host_reach(root)
+        between = delivered_between(root, lambda paths: bool(hosts(paths)))
+    except MEASURE_ERRORS as error:
+        return {day: (None, f"Not computed: {error}") for day in days}
+    found: dict[date, tuple[tuple[float, ...] | None, str | None]] = {}
+    for day in days:
+        try:
+            found[day] = (tuple(running_minutes(applied, day, between)), None)
+        except MEASURE_ERRORS as error:
+            found[day] = (None, f"Not computed: {error}")
+    return found
+
+
+TAG_LOOKBACK_DAYS = 7
+Holds = Callable[[str, str], bool]  # holds(delivered, commit): commit is delivered or its ancestor
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """A delivery that holds commits: one host's release tag, or a successful apply (hosts None)."""
+
+    commit: str
+    at: datetime
+    held: bool
+    hosts: frozenset[str] | None
+
+
+@dataclass(frozen=True)
+class Merge:
+    """A commit of main's first-parent history: when it merged, and the hosts it reaches."""
+
+    commit: str
+    merged: datetime
+    reached: tuple[str, ...]
+
+
+def landing(
+    merge: Merge, deliveries: Sequence[Delivery], holds: Holds
+) -> tuple[datetime, bool] | None:
+    """When a commit was on every host it reaches, and whether it waited for the owner.
+
+    Each reached host's first delivery that holds the commit counts; the commit is live at the
+    latest of those. None when some reached host has no such delivery yet. It waited when any of
+    those first deliveries is a held tag. A commit that reaches no host has no landing.
+    """
+    if not merge.reached:
+        return None
+    live: datetime | None = None
+    waited = False
+    for host in merge.reached:
+        first: Delivery | None = None
+        for delivery in deliveries:
+            if delivery.hosts is not None and host not in delivery.hosts:
+                continue
+            if not holds(delivery.commit, merge.commit):
+                continue
+            if first is None or (delivery.at, delivery.held) < (first.at, first.held):
+                first = delivery
+        if first is None:
+            return None
+        waited = waited or first.held
+        live = first.at if live is None else max(live, first.at)
+    if live is None:
+        return None
+    return live, waited
+
+
+def newest_commits(hosts: Sequence[str], deliveries: Sequence[Delivery]) -> dict[str, str]:
+    """The newest commit delivered to each host, from its own tags and from every apply."""
+    newest: dict[str, Delivery] = {}
+    for delivery in deliveries:
+        for host in hosts if delivery.hosts is None else sorted(delivery.hosts):
+            if host not in newest or delivery.at > newest[host].at:
+                newest[host] = delivery
+    return {host: delivery.commit for host, delivery in newest.items()}
+
+
+def count_not_landed(merges: Sequence[Merge], newest: Mapping[str, str], holds: Holds) -> int:
+    """How many commits reach a host whose newest delivery does not hold them (or has none)."""
+    return sum(
+        1
+        for merge in merges
+        if any(
+            host not in newest or not holds(newest[host], merge.commit) for host in merge.reached
+        )
+    )
+
+
+@dataclass(frozen=True)
+class LandedRead:
+    """Every commit's landing, for the day figures, and the count not yet on a host."""
+
+    rows: tuple[tuple[date, float, bool], ...]  # (the day it went live, minutes, waited)
+    not_landed: int
+    commits: int
+    note: str
+    tagged: tuple[tuple[date, str], ...] = ()  # (the day a release tag was cut, its commit)
+    # (host, the oldest tag read) for each host whose tags were not all read.
+    incomplete: tuple[tuple[str, datetime], ...] = ()
+
+
+DELIVERED_FILE = Path("ansible") / "checks" / "delivered_hosts.json"
+
+
+def delivered_hosts(root: Path) -> list[str]:
+    """The hosts a release delivers to, from the list releases read (sorted).
+
+    Raises:
+        NotComputedError: the list cannot be read.
+    """
+    import release_cut  # the list is read the way a release reads it, from the checks directory
+
+    try:
+        delivered = release_cut.read_delivered(root / DELIVERED_FILE)
+    except release_cut.DeliveredError as error:
+        message = f"the delivered hosts cannot be read: {error}"
+        raise NotComputedError(message) from error
+    return sorted(delivered.routes)
+
+
+def _window_start(day: date) -> datetime:
+    """Where the tags a day's landings need begin: TAG_LOOKBACK_DAYS before the day starts."""
+    return datetime.combine(day, time(0), tzinfo=UTC) - timedelta(days=TAG_LOOKBACK_DAYS)
+
+
+def landed_day(read: LandedRead, day: date) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """The routine minutes and the waited minutes of the commits that went live on the day."""
+    routine = tuple(minutes for live, minutes, waited in read.rows if live == day and not waited)
+    waited = tuple(minutes for live, minutes, held in read.rows if live == day and held)
+    return routine, waited
+
+
+def read_landed(
+    root: Path, source: Metered, repo: str, send: Callable[[str], Reply]
+) -> LandedRead | None:
+    """Read the release tags, then compute each commit's landing. None when no host has a tag.
+
+    Raises:
+        NotComputedError: the history is shallow, or the tags are unread (the reason is named).
+    """
+    _require_history(root)
+    hosts = delivered_hosts(root)
+    try:
+        tags = fetch_host_tags(send, source, repo, hosts)
+    except TagsUnreadError as error:
+        message = f"the release tags are unread: {error}"
+        raise NotComputedError(message) from error
+    if not any(found.tags for found in tags.values()):
+        return None
+    # An incomplete host has older tags than were read: its oldest read tag is where it stops.
+    incomplete = tuple(
+        (host, min((tag.at for tag in found.tags), default=datetime.max.replace(tzinfo=UTC)))
+        for host, found in sorted(tags.items())
+        if not found.complete
+    )
+    deliveries = [
+        Delivery(tag.commit, tag.at, tag.held, frozenset({tag.host}))
+        for found in tags.values()
+        for tag in found.tags
+    ]
+    ids = workflow_ids(source, repo)
+    if DELIVERY_WORKFLOW in ids:
+        candidates = delivery_candidates(source, repo, {DELIVERY_WORKFLOW: ids[DELIVERY_WORKFLOW]})
+        for head, workflow, jobs in candidates:
+            end = applied_end(workflow, jobs)
+            if end is not None and _git_says_yes(root, "cat-file", "-e", f"{head}^{{commit}}"):
+                deliveries.append(Delivery(head, end, False, None))
+    oldest = min(delivery.at for delivery in deliveries)
+    since = (oldest - timedelta(days=TAG_LOOKBACK_DAYS)).isoformat()
+    listed = _git(root, "log", "--first-parent", "--format=%H %cI", f"--since={since}", MAIN_REF)
+    order = _git(root, "rev-list", "--first-parent", MAIN_REF).split()
+    position = {sha: index for index, sha in enumerate(order)}
+
+    def holds(delivered: str, commit: str) -> bool:
+        # On main's first-parent line the newer commit has the smaller index, so one lookup says it.
+        if delivered in position and commit in position:
+            return position[commit] >= position[delivered]
+        return _git_says_yes(root, "merge-base", "--is-ancestor", commit, delivered)
+
+    reach = _host_reach(root)
+    delivered = frozenset(hosts)
+    merges: list[Merge] = []
+    undelivered = 0
+    for line in listed.splitlines():
+        sha, _, stamp = line.partition(" ")
+        raw = reach(_commit_paths(root, sha))
+        reached = tuple(host for host in raw if host in delivered)
+        if not reached:
+            # A commit that reaches only hosts no release delivers to is in no figure.
+            undelivered += 1 if raw else 0
+            continue
+        merges.append(Merge(sha, datetime.fromisoformat(stamp), reached))
+    rows: list[tuple[date, float, bool]] = []
+    for merge in merges:
+        found = landing(merge, deliveries, holds)
+        if found is None:
+            continue
+        live, waited = found
+        minutes = round((live - merge.merged).total_seconds() / 60, 1)
+        rows.append((live.date(), minutes, waited))
+    newest = newest_commits(hosts, deliveries)
+    tagged = tuple(
+        sorted({(tag.at.date(), tag.commit) for found in tags.values() for tag in found.tags})
+    )
+    note = f"Commits merged since {oldest.date().isoformat()}, minus {TAG_LOOKBACK_DAYS} days."
+    if undelivered:
+        note += f" {undelivered} more change only hosts that no release delivers to."
+    return LandedRead(
+        tuple(rows),
+        count_not_landed(merges, newest, holds),
+        len(merges),
+        note,
+        tagged,
+        incomplete,
+    )
+
+
+def measure_drill(path: Path) -> Outcome:
+    drills = read_drills(path)
+    latest = latest_drill(drills)
+    if latest is None:
+        return Outcome(None, 0, "none yet")
+    value = f"{latest.day.isoformat()} on {latest.host} (run {latest.run})"
+    note = "The latest return drill in ansible/tools/return_drills.json."
+    return Outcome(value, len(drills), note)
+
+
+def _measured(action: Callable[[], Outcome]) -> Outcome:
+    try:
+        return action()
+    except (
+        NotComputedError,
+        ApiError,
+        RunStopError,
+        OSError,
+        TypeError,
+        ValueError,
+        release_select.SelectionError,
+    ) as error:
+        return Outcome(None, None, f"Not computed: {error}")
+
+
+def measure_merged_outcome(
+    root: Path, source: Metered, repo: str, send: Callable[[str], Reply] | None
+) -> Outcome:
+    """Commits not yet on a host: from the tags when any host has one, else the old apply read."""
+    if send is not None:
+        read = read_landed(root, source, repo, send)
+        if read is not None:
+            return Outcome(read.not_landed, read.commits, read.note)
+    return measure_merged(root, source, repo)
+
+
+def measure_extras(
+    root: Path, repo: str, token: str, send: Callable[[str], Reply] | None = None
+) -> Extras:
+    """The numbers that are not window figures. Each one is computed or says why it is not."""
+    budget = Budget(EXTRA_CALLS, EXTRA_FLOOR)
+    source = Metered(GitHub(token), budget)
+    return Extras(
+        merged=_measured(lambda: measure_merged_outcome(root, source, repo, send)),
+        drill=_measured(lambda: measure_drill(DRILL_FILE)),
+    )
 
 
 KEYS = (
@@ -922,9 +1833,11 @@ class Quality:
     cut_short_days: tuple[str, ...]
     no_budget_days: tuple[str, ...]
     capped: tuple[tuple[str, tuple[str, ...]], ...]
+    notes: tuple[tuple[str, str], ...] = ()
 
     def to_json(self) -> dict[str, object]:
         return {
+            "numbers_not_computed": [{"day": day, "reason": reason} for day, reason in self.notes],
             "window_days": LONG_WINDOW,
             "days_stored": self.days_stored,
             "partial_days": [{"day": day, "reason": reason} for day, reason in self.partial],
@@ -1004,6 +1917,8 @@ class Quality:
                 f"{', '.join(self.no_budget_days)}: those days have only the needed runs in the "
                 "ratio."
             )
+        for day, reason in self.notes:
+            lines.append(f"- {day}: {reason}. The other numbers for that day are still published.")
         return lines
 
 
@@ -1041,6 +1956,12 @@ def quality_for(days: dict[date, DayRecord], as_of: date) -> Quality:
             for day, record in inside.items()
             if record.capped_workflows
         ),
+        notes=tuple(
+            (day.isoformat(), reason)
+            for day, record in inside.items()
+            for reason in (record.merged_note, record.release_note)
+            if reason is not None
+        ),
     )
 
 
@@ -1050,14 +1971,33 @@ GATE_LABEL = (
     "attempt. A run whose gate failed or never finished is not counted. n is runs."
 )
 RELEASE_LABEL = (
-    "Median minutes from a delivery run being created to its apply job finishing, successful "
-    "apply jobs only. It is not merge-to-host time: the clock starts when the run is created, "
-    "after the merge, and stops when the apply job ends, not when a host last changed. n is "
-    "apply jobs."
+    "Delivery time (run created to apply finished): median minutes from a delivery run being "
+    "created to its routine apply job finishing, successful routine apply jobs only. A held "
+    "apply job is left out: it waits for the owner's approval, and that wait is in the "
+    "merged-to-running waited figure. It is not merge-to-host time: the clock starts when the "
+    "run is created, after the merge, and stops when the apply job ends, not when a host last "
+    "changed. n is routine apply jobs."
+)
+RELEASE_NO_APPLY_NOTE = (
+    "Servers were marked as released that day but no apply job was seen: either every server "
+    "was already up to date, or the job names have changed."
+)
+MERGED_HOST_LABEL = (
+    "Merged to running: median minutes from a commit's merge to the moment it was on every host "
+    "it reaches, for the commits whose first delivery to each host was not a held release. "
+    "Counted on the day it went live. A commit not yet on all its hosts is in neither this nor "
+    "the waited figure. Until a host has a release tag, deliveries are read from the applies of "
+    "ansible-delivery.yml. n is commits."
+)
+MERGED_WAITED_LABEL = (
+    "Merged to running, changes that waited for the owner: the same measure, for the commits "
+    "whose first delivery to some host was a held release, which the owner approved before it "
+    "ran. Counted on the day it went live. n is commits."
 )
 RELEASE_FAILED_LABEL = (
-    "Median minutes from a delivery run being created to its apply job failing, failed apply "
-    "jobs only. Cancelled apply jobs are in neither delivery number. n is apply jobs."
+    "Median minutes from a delivery run being created to its routine apply job failing, failed "
+    "routine apply jobs only (a held apply job is left out). Cancelled apply jobs are in neither "
+    "delivery number. n is routine apply jobs."
 )
 WAITED_LABEL = (
     "Queue minutes per minute of work, over jobs that succeeded or failed (latest attempt; "
@@ -1082,6 +2022,7 @@ class Report:
     drill: str | None
     trends: dict[str, Trend]
     quality: Quality
+    extras: Extras
 
     def flagged_labels(self) -> list[str]:
         return [key for key in KEYS if self.trends[key].flagged]
@@ -1103,6 +2044,7 @@ class Report:
                 self.short.days,
                 self.long.days,
                 self.trends["release_apply_finished_minutes"],
+                tagged=(self.short.release_by_tag, self.long.release_by_tag),
             ),
             "release_apply_failed_minutes": _timed_json(
                 RELEASE_FAILED_LABEL,
@@ -1138,11 +2080,24 @@ class Report:
                 "headline_basis": "14-day count",
                 "trend": _trend_json(self.trends["nights_sweep_red"]),
             },
-            "merged_not_on_host": {
-                "label": "Merged changes not yet on a host",
-                "value": None,
-                "note": "Not computed. It needs the workspace's state.py, which this run lacks.",
-            },
+            "merged_to_host_minutes": _timed_json(
+                MERGED_HOST_LABEL,
+                self.short.merged,
+                self.long.merged,
+                self.short.days,
+                self.long.days,
+                None,
+            ),
+            "merged_to_running_waited_minutes": _timed_json(
+                MERGED_WAITED_LABEL,
+                self.short.merged_waited,
+                self.long.merged_waited,
+                self.short.days,
+                self.long.days,
+                None,
+            ),
+            "merged_not_on_host": _outcome_json(MERGED_LABEL, self.extras.merged),
+            "last_return_drill_recorded": _outcome_json(DRILL_LABEL, self.extras.drill),
             "apply_seconds_per_host": {
                 "label": "Apply seconds for each host",
                 "value": None,
@@ -1190,15 +2145,39 @@ class Report:
                 None,
             ),
             _row(
-                f"Delivery time to apply finished, median ({release_what})",
+                f"Delivery time (run created to apply finished), median ({release_what})",
                 _mins(s.release.median, s.release.n, "apply jobs"),
                 _mins(lo.release.median, lo.release.n, "apply jobs"),
                 self.trends["release_apply_finished_minutes"],
             ),
             _row(
-                f"Delivery time to apply finished, p90 ({release_what})",
+                f"Delivery time (run created to apply finished), p90 ({release_what})",
                 _mins(s.release.p90, s.release.n, "apply jobs"),
                 _mins(lo.release.p90, lo.release.n, "apply jobs"),
+                None,
+            ),
+            _row(
+                "Merged to running, median (not held for the owner; counted on the day live)",
+                _mins(s.merged.median, s.merged.n, "commits"),
+                _mins(lo.merged.median, lo.merged.n, "commits"),
+                None,
+            ),
+            _row(
+                "Merged to running, p90 (not held for the owner)",
+                _mins(s.merged.p90, s.merged.n, "commits"),
+                _mins(lo.merged.p90, lo.merged.n, "commits"),
+                None,
+            ),
+            _row(
+                "Merged to running, changes that waited for the owner, median",
+                _mins(s.merged_waited.median, s.merged_waited.n, "commits"),
+                _mins(lo.merged_waited.median, lo.merged_waited.n, "commits"),
+                None,
+            ),
+            _row(
+                "Merged to running, changes that waited for the owner, p90",
+                _mins(s.merged_waited.p90, s.merged_waited.n, "commits"),
+                _mins(lo.merged_waited.p90, lo.merged_waited.n, "commits"),
                 None,
             ),
             _row(
@@ -1226,7 +2205,14 @@ class Report:
                 f"{lo.nights.red} of {lo.nights.nights} nights",
                 self.trends["nights_sweep_red"],
             ),
-            _row("Merged changes not yet on a host", "not computed", "not computed", None),
+            _row(MERGED_LABEL, _outcome_text(self.extras.merged, "commits"), "-", None),
+            _row(DRILL_LABEL, _outcome_text(self.extras.drill, "drills"), "-", None),
+            _row(
+                "Releases by tag: distinct commits that a release tagged on the day",
+                _tag_text(s.release_by_tag),
+                _tag_text(lo.release_by_tag),
+                None,
+            ),
         ]
         lines = [
             f"# CI and delivery numbers: {self.repo}",
@@ -1247,11 +2233,13 @@ class Report:
             f"`{GATE_JOB}` succeeded, minutes from the run being created to that job finishing "
             "(latest attempt). Pull requests whose gate failed, or never finished, are not in it. "
             "Lower is better.",
-            "- Delivery time to apply finished or failed: for a push run of ansible-delivery.yml, "
-            "minutes from the run being created to its apply job ending, split by how the apply "
-            "job ended. It is not merge-to-host time: the clock starts at the run, after the "
-            "merge, and stops when the apply job ends, not when a host last changed. Cancelled "
-            "apply jobs are in neither row. Lower is better.",
+            "- Delivery time to apply finished or failed: for a delivery run (a push of "
+            "ansible-delivery.yml, or a scheduled or manual run of release.yml), minutes from the "
+            "run being created to its routine apply job ending, split by how that job ended. A "
+            "held apply job, which waits for the owner, is left out. It is not merge-to-host "
+            "time: the clock starts at the run, after the merge, and stops when the apply job "
+            "ends, not when a host last changed. Cancelled apply jobs are in neither row. Lower "
+            "is better.",
             "- Queue minutes per work minute: how long jobs wait for a runner for each minute "
             "they run. Each job counts once, from its latest attempt, and only if it succeeded "
             "or failed. It uses every pull request, delivery and scheduled run in full, plus a "
@@ -1259,6 +2247,27 @@ class Report:
             "with N, so read it as a trend.",
             "- Nights red: how many nights the scheduled run of ansible.yml failed, out of the "
             "nights that had a scheduled run.",
+            "- Merged changes not yet on a host: a commit of main that reaches a host (its change "
+            "touches files that host is applied from) whose newest delivery does not contain it. "
+            "A delivery is a release tag (an annotated git tag that release.yml cuts for a host "
+            "when it applies to it) or an apply of ansible-delivery.yml. Only the hosts that a "
+            "release delivers to count; a commit that reaches only other hosts is left out and "
+            "the note says how many. A host with no delivery yet counts as not on it. Needs the "
+            "full history of main in the checkout; a shallow checkout gives the reason instead of "
+            "a number. Lower is better.",
+            "- Merged to running: for each commit of main that reaches a host, the minutes from "
+            "its merge to the moment the last of its hosts received it: each host's first delivery "
+            "that contains the commit (a host tag, or an apply that reached every host). A commit "
+            "whose first delivery to some host was a held release waited for the owner, and is in "
+            "the separate waited figure, not this one. Each commit counts on the day it went live. "
+            "A commit not yet on all its hosts is in neither. This is the wait a change spends "
+            "before it runs everywhere; it is not delivery time, which starts when a delivery run "
+            "is created. Lower is better.",
+            "- Last return drill: the latest entry in ansible/tools/return_drills.json, a list of "
+            "host, date and run. `none yet` until a drill is recorded there.",
+            "- Releases by tag: the distinct commits that a release.yml run tagged on the day, "
+            "read from each host's annotated release tags. Zero when the tags were read and none "
+            "exist; no figure, with the reason, when they could not be read.",
             "- Trend column: the number rose on each of the last three days. It needs a complete "
             f"day for each of the last {TREND_POINTS} days, and says `not enough days` until "
             "then.",
@@ -1282,7 +2291,6 @@ class Report:
             "",
             "## Not measured",
             "",
-            "- Merged changes not yet on a host. This needs the workspace's state.py.",
             "- Apply seconds for each host. One apply job applies every host and the job data "
             "does not split it by host.",
             f"- Last restore drill: {drill}.",
@@ -1290,6 +2298,9 @@ class Report:
         ]
         return "\n".join(lines)
 
+
+MERGED_LABEL = "Merged changes not yet on a host"
+DRILL_LABEL = "Last return drill (ansible/tools/return_drills.json)"
 
 LABELS = {
     "pr_gate_green_minutes": "Ansible gate time to green",
@@ -1306,6 +2317,7 @@ def _timed_json(
     short_days: int,
     long_days: int,
     trend: Trend | None,
+    tagged: tuple[int | None, int | None] | None = None,
 ) -> dict[str, object]:
     document: dict[str, object] = {
         "label": label,
@@ -1314,10 +2326,30 @@ def _timed_json(
         "7d": {"days": short_days, "n": short.n, "median": short.median, "p90": short.p90},
         "14d": {"days": long_days, "n": long.n, "median": long.median, "p90": long.p90},
     }
+    if tagged is not None:
+        document["releases_by_tag"] = {"7d": tagged[0], "14d": tagged[1]}
     if trend is not None:
         document["headline_basis"] = "7-day median"
         document["trend"] = _trend_json(trend)
     return document
+
+
+def _outcome_json(label: str, outcome: Outcome) -> dict[str, object]:
+    return {"label": label, "value": outcome.value, "n": outcome.n, "note": outcome.note}
+
+
+def _tag_text(value: int | None) -> str:
+    return "no figure: the release tags were not read" if value is None else f"{value} commits"
+
+
+def _outcome_text(outcome: Outcome, unit: str) -> str:
+    if outcome.value is None:
+        return outcome.note
+    if isinstance(outcome.value, float):
+        shown = f"{outcome.value:.0%}"
+    else:
+        shown = str(outcome.value)
+    return f"{shown} (n={outcome.n} {unit})"
 
 
 def _waited_json(figures: Figures) -> dict[str, object]:
@@ -1365,7 +2397,13 @@ def _row(label: str, seven: str, fourteen: str, trend: Trend | None) -> str:
     return f"| {label} | {seven} | {fourteen} | {_flag(trend)} |"
 
 
-def build_report(repo: str, as_of: date, now: datetime, days: dict[date, DayRecord]) -> Report:
+def build_report(
+    repo: str,
+    as_of: date,
+    now: datetime,
+    days: dict[date, DayRecord],
+    extras: Extras | None = None,
+) -> Report:
     return Report(
         repo=repo,
         as_of=as_of,
@@ -1376,12 +2414,111 @@ def build_report(repo: str, as_of: date, now: datetime, days: dict[date, DayReco
         drill=last_drill(days, as_of),
         trends={key: trend_for(key, as_of, days) for key in KEYS},
         quality=quality_for(days, as_of),
+        extras=extras if extras is not None else Extras.unmeasured(),
     )
+
+
+def measure_collected(
+    repo: str,
+    source: Metered,
+    days: dict[date, DayRecord],
+    collected: Sequence[date],
+    send: Callable[[str], Reply] | None = None,
+) -> None:
+    """Add the per-day numbers to the days read in this run. Each is computed or says why.
+
+    With a send function, the release tags are read: once any host has one, the landing figures
+    come from the tags and the first applies; with none, the figures are the old apply read.
+    """
+    fresh = [day for day in collected if days[day].complete]
+    if not fresh:
+        return
+    read: LandedRead | None = None
+    if send is not None:
+        try:
+            read = read_landed(CHECKOUT, source, repo, send)
+        except MEASURE_ERRORS as error:
+            for day in fresh:
+                days[day] = replace(
+                    days[day],
+                    merged_minutes=None,
+                    merged_note=f"Not computed: {error}",
+                    merged_held_minutes=None,
+                    release_by_tag=None,
+                )
+            return
+    if read is None:
+        # No host has a tag (or the tags were not read at all): the old apply read, and a count
+        # of zero only when the tags were read and empty.
+        merged = measure_merged_days(CHECKOUT, source, repo, fresh)
+        for day in fresh:
+            minutes, merged_note = merged[day]
+            days[day] = replace(
+                days[day],
+                merged_minutes=minutes,
+                merged_note=merged_note,
+                merged_held_minutes=None,
+                release_by_tag=0 if send is not None else None,
+            )
+        return
+    for day in fresh:
+        blocked = [host for host, oldest in read.incomplete if oldest > _window_start(day)]
+        if blocked:
+            days[day] = replace(
+                days[day],
+                merged_minutes=None,
+                merged_note=(
+                    f"Not computed: the release tags of {', '.join(blocked)} are not all read, "
+                    "and this day needs older ones."
+                ),
+                merged_held_minutes=None,
+                release_by_tag=None,
+            )
+            continue
+        routine, waited = landed_day(read, day)
+        # Releases by tag: the distinct commits a release tagged that day, held or not.
+        tagged = len({commit for when, commit in read.tagged if when == day})
+        release, failed = days[day].release, days[day].release_failed
+        # A host tag was made but no release.yml run had an apply job under the expected names:
+        # the figures stay as computed, and the note says why the apply was not seen.
+        release_note: str | None = None
+        if tagged and not days[day].release_recognised:
+            release_note = RELEASE_NO_APPLY_NOTE
+        days[day] = replace(
+            days[day],
+            merged_minutes=routine,
+            merged_note=None,
+            merged_held_minutes=waited,
+            release_by_tag=tagged,
+            release=release,
+            release_failed=failed,
+            release_note=release_note,
+        )
 
 
 def write_day(directory: Path, record: DayRecord) -> None:
     path = directory / f"ci-metrics-day-{record.day.isoformat()}.json"
     path.write_text(json.dumps(day_to_json(record), indent=2) + "\n", encoding="utf-8")
+
+
+def measure_and_store(
+    directory: Path,
+    repo: str,
+    source: Metered,
+    days: dict[date, DayRecord],
+    collected: Sequence[date],
+    send: Callable[[str], Reply] | None = None,
+) -> None:
+    """Store every day, add the numbers measured from git and GitHub, then store them again.
+
+    The first store keeps each day's own figures if a measurement fails with an error that is
+    not in MEASURE_ERRORS: the day is on disk, and the failure is raised to the run.
+    """
+    for record in days.values():
+        write_day(directory, record)
+    measure_collected(repo, source, days, collected, send)
+    for record in days.values():
+        write_day(directory, record)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1411,9 +2548,11 @@ def main(argv: list[str] | None = None) -> int:
     target = date.fromisoformat(args.day) if args.day else now.date() - timedelta(days=1)
     days = load_history(args.history_dir)
     budget = Budget(args.budget, args.rate_floor)
-    source = Metered(GitHub(token), budget)
+    github = GitHub(token)
+    source = Metered(github, budget)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     stopped: str | None = None
+    collected: list[date] = []
     refresh_stop = refresh_open_runs(source, args.repo, days, target, budget)
     if refresh_stop is not None:
         stopped = f"re-reading open runs: {refresh_stop}"
@@ -1426,16 +2565,17 @@ def main(argv: list[str] | None = None) -> int:
             continue
         record = collect_day(source, args.repo, day, budget)
         days[day] = record
+        collected.append(day)
         if not record.complete and not record.capped_workflows:
             stopped = f"{day.isoformat()}: {record.stopped_reason}"
             break
-    for record in days.values():
-        write_day(args.out_dir, record)
+    measure_and_store(args.out_dir, args.repo, source, days, collected, github.graphql)
     if stopped is not None:
         print(f"ci_metrics stopped with a partial result: {stopped}", file=sys.stderr)
         print(f"calls used {budget.used} of {budget.limit}", file=sys.stderr)
         return EXIT_STOPPED
-    report = build_report(args.repo, target, now, days)
+    extras = measure_extras(CHECKOUT, args.repo, token, github.graphql)
+    report = build_report(args.repo, target, now, days, extras)
     stem = f"ci-metrics-{target.isoformat()}"
     json_path = args.out_dir / f"{stem}.json"
     markdown_path = args.out_dir / f"{stem}.md"

@@ -974,6 +974,7 @@ _SHA256: Final = re.compile(
     r"sha256:[0-9a-f]{64}|[0-9a-f]{64}|absent|not-regular|too-large|unreadable|none"
 )
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}|absent|unreadable|malformed|none")
+_SHORT_COMMIT: Final = re.compile(r"[0-9a-f]{12}|absent|malformed")
 _INT_OR_NONE: Final = re.compile(r"\d{1,9}|none")
 _KEY: Final = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _INDEX: Final = re.compile(r"_\d{1,3}(?=_|\Z)")
@@ -1451,6 +1452,11 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "run_#_changed": _INT_OR_NONE,
             "run_#_started": _TS,
             "run_#_finished": _TS,
+            "health_report_last_word": _enum(
+                "green", "red", "known-red", "none", "absent", "malformed"
+            ),
+            "health_report_last_count": _INT_OR_NONE,
+            "health_report_last_commit": _SHORT_COMMIT,
         },
         _DIGEST_SCHEMA,
         _DEMO_EDGE_SCHEMA,
@@ -2133,6 +2139,12 @@ _VOLUME: Final = re.compile(rf" volume=({VOLUME_NAME}) dest=({VOLUME_DEST})")
 _SHA_ID: Final = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _COMMIT_ID: Final = re.compile(r"[0-9a-f]{40}\Z")
 _LOG_FIELD: Final = re.compile(r"(\w+)=(\S+)")
+# The health report's line in the delivery log (pull_trigger.py writes it beside a run's line).
+HEALTH_PREFIX: Final = "health-report="
+_HEALTH_LINE: Final = re.compile(
+    r"health-report=(?P<word>green|red|known-red|none) count=(?P<count>[0-9]{1,6})"
+    r" commit=(?P<commit>[0-9a-f]{40})(?: reason=[a-z-]+)?\Z"
+)
 
 
 def _pick(value: str, allowed: Sequence[str], fallback: str) -> str:
@@ -2224,8 +2236,12 @@ def fmt_delivery(out: Out, results: Sequence[Raw]) -> None:
     floor, log, *rest = results
     *digests, edge, trees = rest
     out.put("last_applied_commit", _commit(floor))
-    runs = [dict(_LOG_FIELD.findall(line)) for line in log.lines if line.strip()]
+    lines = [line.strip() for line in log.lines if line.strip()]
+    # The health report writes its own line beside a run's; it is not a run, and is shown alone.
+    health = [line for line in lines if line.startswith(HEALTH_PREFIX)]
+    runs = [dict(_LOG_FIELD.findall(line)) for line in lines if not line.startswith(HEALTH_PREFIX)]
     out.put("runs_logged", len(runs))
+    _health_report(out, health[-1] if health else None)
     for index, run in enumerate(runs[-MAX_RUNS:], start=1):
         for name in (
             "verdict",
@@ -2248,6 +2264,28 @@ def fmt_delivery(out: Out, results: Sequence[Raw]) -> None:
     _put_digests(out, digests, DIGEST_PATHS)
     _demo_edge(out, edge)
     _media_trees(out, trees)
+
+
+def _health_report(out: Out, line: str | None) -> None:
+    """The newest health report line, as three fixed fields: its word, its count and a short commit.
+
+    Nothing else of the line is shown. No line gives ``absent``; a line of another shape gives
+    ``malformed`` and no count or commit.
+    """
+    if line is None:
+        out.put("health_report_last_word", "absent")
+        out.put("health_report_last_count", "none")
+        out.put("health_report_last_commit", "absent")
+        return
+    found = _HEALTH_LINE.match(line)
+    if found is None:
+        out.put("health_report_last_word", "malformed")
+        out.put("health_report_last_count", "none")
+        out.put("health_report_last_commit", "malformed")
+        return
+    out.put("health_report_last_word", found["word"])
+    out.put("health_report_last_count", found["count"])
+    out.put("health_report_last_commit", found["commit"][:12])
 
 
 def _media_trees(out: Out, raw: Raw) -> None:

@@ -161,7 +161,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.7.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.9.0
     with:
       environment: ansible-hosts
       plan-environment: ansible-plan
@@ -169,7 +169,7 @@ jobs:
       role-directories: |
         roles/*
         patterns/*
-      python-paths: harness checks
+      python-paths: harness checks tools
       role-test-command: harness/run_harness.py
       run-shards-on-delivery: false
       skip-failed-hosts: true
@@ -239,7 +239,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.7.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.9.0
     with:
       environment: ansible-hosts
       plan-environment: ansible-plan
@@ -247,7 +247,7 @@ jobs:
       role-directories: |
         roles/*
         patterns/*
-      python-paths: harness checks
+      python-paths: harness checks tools
       role-test-command: harness/run_harness.py
       run-shards-on-delivery: false
       skip-failed-hosts: true
