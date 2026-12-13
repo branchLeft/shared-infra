@@ -611,8 +611,8 @@ CHECKOUT_WITH = {
     "cut-held": FULL_CHECKOUT,
 }
 CUT_GROUPS = {
-    "cut": "release-cut-${{ github.repository }}",
-    "cut-held": "release-cut-held-${{ github.repository }}",
+    "cut": "release-cut",
+    "cut-held": "release-cut-held",
 }
 # The actions the release workflow may use, each pinned to a full commit.
 ACTION_PIN = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9a-f]{40}", re.ASCII)

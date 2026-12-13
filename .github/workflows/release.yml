@@ -236,7 +236,7 @@ jobs:
     timeout-minutes: 15
     environment: release-cut
     concurrency:
-      group: release-cut-${{ github.repository }}
+      group: release-cut
       cancel-in-progress: false
     permissions:
       contents: read
@@ -302,7 +302,7 @@ jobs:
     timeout-minutes: 15
     environment: release-cut
     concurrency:
-      group: release-cut-held-${{ github.repository }}
+      group: release-cut-held
       cancel-in-progress: false
     permissions:
       contents: read
