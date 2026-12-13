@@ -260,7 +260,8 @@ class DecideTests(Quiet):
         self.assertEqual([], switch_pin_findings(release_steps.DELIVERY_ENABLED))
 
     def test_a_scheduled_run_with_the_switch_off_only_prints_what_it_would_do(self) -> None:
-        fake, outputs = self.decide()
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", False):
+            fake, outputs = self.decide()
         self.assertEqual("off", outputs["switch"])
         self.assertEqual("app1 edge1", outputs["routine_only"])
         text = self.summary.read_text(encoding="utf-8")
@@ -545,7 +546,8 @@ class DecideTests(Quiet):
 
     def test_the_sweep_is_not_read_while_delivery_is_off(self) -> None:
         fake = FakeRunner()
-        self.decide(fake, now=NIGHT)
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", False):
+            self.decide(fake, now=NIGHT)
         self.assertEqual([], [c for c, _ in fake.calls if c[0] == "gh"])
 
     # ---- a start that arrives outside the day window ---------------------------------------
@@ -798,7 +800,8 @@ class DecideTests(Quiet):
 
     def test_the_other_runs_are_not_read_while_delivery_is_off(self) -> None:
         fake = FakeRunner()
-        self.decide(fake)
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", False):
+            self.decide(fake)
         self.assertEqual([], [c for c, _ in fake.calls if c[0] == "gh"])
 
     def test_the_job_names_are_the_ones_release_yml_gives_its_jobs(self) -> None:
@@ -1452,6 +1455,15 @@ class MainTests(unittest.TestCase):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.assertEqual(0, release_steps.main(["switch"]))
+        self.assertEqual("switch=on\n", output.getvalue())
+
+    def test_the_switch_command_prints_off_when_the_switch_is_off(self) -> None:
+        import contextlib
+
+        output = io.StringIO()
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", False):
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(0, release_steps.main(["switch"]))
         self.assertEqual("switch=off\n", output.getvalue())
 
     def test_a_refusal_exits_one_and_prints_nothing_on_standard_output(self) -> None:
