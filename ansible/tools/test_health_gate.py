@@ -1,5 +1,4 @@
-# docs-lint-disable-next-line DL009 ruff rule codes, not ticket ids
-# ruff: noqa: TRY003, DOC501, S101, S603, S607, PLR2004
+# ruff: noqa: TRY003, DOC501, PLR2004
 """Tests for the post-release health gate.
 
 Every test drives the gate through ``main`` with a fake reader (one small interface over systemctl,
@@ -219,12 +218,19 @@ class Rig:
     def record(self) -> tool.Record | None:
         return tool.RecordStore(self.state).load()
 
+    def saved(self) -> tool.Record:
+        record = self.record()
+        if record is None:
+            raise AssertionError("the host has no record")
+        return record
+
     def seed(self, record: tool.Record) -> None:
         tool.RecordStore(self.state).save(record)
 
     def go_green_record(self, commit: str = COMMIT_A) -> None:
         answer = self.ask(commit)
-        assert answer.out == "health=green count=0\n", answer.out
+        if answer.out != "health=green count=0\n":
+            raise AssertionError(answer.out)
 
 
 class ManifestTests(unittest.TestCase):
@@ -354,8 +360,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual((answer.code, answer.out), (0, "health=green count=0\n"))
         # The settle, then a read every five seconds until sixty quiet seconds have passed.
         self.assertEqual(rig.sleeps, [tool.SETTLE_SECONDS] + [5] * 12)
-        record = rig.record()
-        assert record is not None
+        record = rig.saved()
         self.assertEqual(record.commit, COMMIT_A)
         self.assertEqual(record.red, ())
         self.assertEqual(
@@ -389,8 +394,7 @@ class GateTests(unittest.TestCase):
         rig.reader.units["docker.service"] = bad
         answer = rig.ask(COMMIT_B)
         self.assertEqual((answer.code, answer.out), (10, "health=known-red count=1\n"))
-        record = rig.record()
-        assert record is not None
+        record = rig.saved()
         self.assertEqual(record.commit, COMMIT_B)
         self.assertEqual(len(record.red), 1)
 
@@ -406,8 +410,7 @@ class GateTests(unittest.TestCase):
         )
         answer = rig.ask(COMMIT_B)
         self.assertEqual(answer.out, "health=green count=0\n")
-        record = rig.record()
-        assert record is not None
+        record = rig.saved()
         self.assertEqual(record.red, ())
 
     def test_a_changed_failure_signature_is_not_known_red(self) -> None:
@@ -445,14 +448,12 @@ class GateTests(unittest.TestCase):
         rig.go_green_record(COMMIT_A)
         rig.reader.units["docker.service"] = unit("failed", "failed", "exit-code")
         self.assertEqual(rig.ask(COMMIT_B).out, "health=red count=1\n")
-        record = rig.record()
-        assert record is not None
+        record = rig.saved()
         self.assertEqual(record.commit, COMMIT_A)
         # The host is still broken, and the next release does not fix it: still red, because
         # the baseline is the record of the last good release and not the host as it is.
         self.assertEqual(rig.ask(COMMIT_C).out, "health=red count=1\n")
-        record = rig.record()
-        assert record is not None
+        record = rig.saved()
         self.assertEqual(record.commit, COMMIT_A)
 
     def test_a_vanished_compose_instance_is_red_unless_a_removal_list_names_it(self) -> None:
@@ -466,8 +467,7 @@ class GateTests(unittest.TestCase):
         rig.set_manifest(removed)
         answer = rig.ask(COMMIT_C)
         self.assertEqual(answer.out, "health=green count=0\n")
-        record = rig.record()
-        assert record is not None
+        record = rig.saved()
         self.assertNotIn("compose:old", record.present)
 
     def test_a_vanished_timer_is_red_unless_a_removal_list_names_it(self) -> None:
@@ -829,8 +829,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual(rig.ask(COMMIT_A, mode="return").out, "health=green count=0\n")
         answer = rig.ask(COMMIT_B, mode="return")
         self.assertEqual((answer.code, answer.out), (30, "health=red count=1\n"))
-        record = rig.record()
-        assert record is not None
+        record = rig.saved()
         self.assertEqual(record.commit, COMMIT_A)
         self.assertFalse((rig.state / tool.VERDICT_DIRECTORY / f"{COMMIT_B}.json").exists())
 
@@ -905,8 +904,7 @@ class GateTests(unittest.TestCase):
         body["removed"] = {"compose": [], "timers": [], "units": ["docker.service"], "ports": [443]}
         rig.set_manifest(body)
         self.assertEqual(rig.ask(COMMIT_B).out, "health=green count=0\n")
-        record = rig.record()
-        assert record is not None
+        record = rig.saved()
         self.assertNotIn("unit:docker.service", record.present)
         self.assertNotIn("port:443", record.present)
 
@@ -956,8 +954,7 @@ class TenantTests(unittest.TestCase):
     def test_tenant_stacks_are_read_from_the_file_and_recorded(self) -> None:
         rig = self.rig()
         rig.go_green_record(COMMIT_A)
-        record = rig.record()
-        assert record is not None
+        record = rig.saved()
         self.assertIn(f"tenant:{TENANT_SLUG}", record.present)
         self.assertIn(f"tenant:{TENANT_SLUG_2}", record.present)
 
