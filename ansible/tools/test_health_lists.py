@@ -56,12 +56,18 @@ class Fixture:
     def list_host(self, text: str) -> None:
         _write(self.root / "ansible/health" / f"{HOST}.json", text)
 
-    def explain(self, name: str, kind: str = "unit", file: str = VARS_FILE) -> None:
+    def explain(
+        self,
+        name: str,
+        kind: str = "unit",
+        file: str = VARS_FILE,
+        reason: str = "a fixture reason",
+    ) -> None:
         entry = {
             "host": HOST,
             "kind": kind,
             "name": name,
-            "reason": "a fixture reason",
+            "reason": reason,
             "file": file,
         }
         self.explained.append(entry)
@@ -140,9 +146,56 @@ class HealthListsTests(unittest.TestCase):
         self.fixture.list_host(_listing(timers=(("tick.timer", "tick.service"),)))
         self.assert_clean(self.fixture.run())
 
-    def test_template_instance_is_covered_by_template_unit(self) -> None:
+    def test_listed_instance_the_role_does_not_create_is_red(self) -> None:
         self.fixture.ship("slot@.service")
-        self.fixture.list_host(_listing(units=("keep.service", "slot@3.service")))
+        self.fixture.list_host(_listing(units=("keep.service", "slot@9.service")))
+        problems = self.fixture.run()
+        self.assertTrue(
+            any("name=slot@9.service" in line and "not created" in line for line in problems)
+        )
+
+    def test_listed_instance_named_by_a_literal_task_is_covered(self) -> None:
+        self.fixture.ship("slot@.service")
+        self.fixture.task("- name: slot@0.service\n  ansible.builtin.systemd_service:\n")
+        self.fixture.list_host(_listing(units=("keep.service", "slot@0.service")))
+        self.assert_clean(self.fixture.run())
+
+    def test_label_key_in_a_task_is_not_a_unit(self) -> None:
+        self.fixture.task("  label=com.docker.compose.service=portal\n")
+        self.assert_clean(self.fixture.run())
+
+    def test_listed_oneshot_without_remain_after_exit_is_red(self) -> None:
+        self.fixture.ship("job.service", "[Service]\nType=oneshot\n")
+        self.fixture.list_host(_listing(units=("keep.service", "job.service")))
+        problems = self.fixture.run()
+        self.assertTrue(
+            any("name=job.service" in line and "RemainAfterExit" in line for line in problems)
+        )
+
+    def test_listed_oneshot_with_remain_after_exit_passes(self) -> None:
+        self.fixture.ship("job.service", "[Service]\nType=oneshot\nRemainAfterExit=yes\n")
+        self.fixture.list_host(_listing(units=("keep.service", "job.service")))
+        self.assert_clean(self.fixture.run())
+
+    def test_off_reason_is_refused_when_a_role_starts_the_unit_unconditionally(self) -> None:
+        self.fixture.ship("other.service")
+        self.fixture.explain("other.service", reason=f"off on {HOST}: nothing starts it")
+        self.fixture.task(
+            "- name: Start other\n  ansible.builtin.systemd_service:\n"
+            "    name: other.service\n    state: started\n"
+        )
+        problems = self.fixture.run()
+        self.assertTrue(
+            any("name=other.service" in line and "starts it" in line for line in problems)
+        )
+
+    def test_off_reason_holds_when_the_start_is_conditional(self) -> None:
+        self.fixture.ship("other.service")
+        self.fixture.explain("other.service", reason=f"off on {HOST}: nothing starts it")
+        self.fixture.task(
+            "- name: Start other\n  ansible.builtin.systemd_service:\n"
+            "    name: other.service\n    state: started\n  when: gate\n"
+        )
         self.assert_clean(self.fixture.run())
 
     def test_template_with_hole_in_task_is_covered_by_listed_instance(self) -> None:

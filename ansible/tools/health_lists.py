@@ -46,7 +46,21 @@ SYSTEM_UNITS: Final = frozenset(
     {"docker.service", "nftables.service", "ssh.service", "sshd.service"}
 )
 SHARED_TEMPLATES: Final = frozenset({"branchleft-compose@.service"})
+# Names that end in .service but are not units: a Docker label key a task filters containers by.
+NOT_UNITS: Final = frozenset({"com.docker.compose.service"})
 EXPLAINED_KEYS: Final = frozenset({"host", "kind", "name", "reason", "file"})
+ONESHOT_TYPE: Final = re.compile(r"^Type=oneshot\s*$", re.MULTILINE)
+REMAIN_AFTER_EXIT: Final = re.compile(
+    r"^RemainAfterExit=(?:yes|true|1)\s*$", re.MULTILINE | re.IGNORECASE
+)
+TASK_NAME_UNIT: Final = re.compile(
+    r"""^\s*name:\s*['"]?([A-Za-z0-9_][A-Za-z0-9_.@-]*\.(?:service|timer))['"]?\s*$"""
+)
+START_STATE: Final = re.compile(r"""^\s*state:\s*['"]?(?:started|restarted)['"]?\s*$""")
+ENABLED_TRUE: Final = re.compile(r"^\s*enabled:\s*(?:true|yes)\s*$")
+WHEN_KEY: Final = re.compile(r"^\s*when:")
+INSTANCE_PREFIX: Final = re.compile(r"([A-Za-z0-9_.-]+)@\{\{")
+OFF_REASON_PREFIX: Final = "off on {host}:"
 MAX_REASON_CHARS: Final = 400
 
 
@@ -93,6 +107,56 @@ def _task_lines(role_dir: Path) -> Iterator[str]:
                 yield TEMPLATE_HOLE.sub("", line)
 
 
+def _task_blocks(role_dir: Path) -> Iterator[list[str]]:
+    """Each task of a role as its lines, holes kept; a task starts at a line beginning ``- ``."""
+    for folder in TASK_FOLDERS:
+        for path in sorted((role_dir / folder).rglob("*.y*ml")):
+            if not path.is_file():
+                continue
+            block: list[str] = []
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                if line.startswith("- ") and block:
+                    yield block
+                    block = []
+                block.append(line)
+            if block:
+                yield block
+
+
+def unconditional_starts(role_dir: Path) -> frozenset[str]:
+    """Units a role starts or enables with no ``when``: a literal name and a literal state."""
+    started: set[str] = set()
+    for block in _task_blocks(role_dir):
+        if any(WHEN_KEY.match(line) for line in block):
+            continue
+        names = {match.group(1) for line in block if (match := TASK_NAME_UNIT.match(line))}
+        if names and any(START_STATE.match(line) or ENABLED_TRUE.match(line) for line in block):
+            started |= names
+    return frozenset(started)
+
+
+def instances_made(role_dir: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """The unit names a role's tasks spell out, and the templates named with a hole."""
+    literal: set[str] = set()
+    prefixes: set[str] = set()
+    for block in _task_blocks(role_dir):
+        for line in block:
+            literal.update(UNIT_TOKEN.findall(line))
+            prefixes.update(f"{match.group(1)}@" for match in INSTANCE_PREFIX.finditer(line))
+    return frozenset(literal), frozenset(prefixes)
+
+
+def _shipped_text(role_dir: Path, name: str) -> str | None:
+    """The text of the unit file a role ships under ``name``, or None when it ships none."""
+    for folder in ("files", "templates"):
+        for path in sorted((role_dir / folder).rglob("*")):
+            if path.is_file() and path.name in (name, name + TEMPLATE_SUFFIX):
+                return path.read_text(encoding="utf-8")
+    return None
+
+
 def _shipped_files(role_dir: Path) -> Iterator[str]:
     """The names of unit files a role ships in its files and templates folders."""
     for folder in ("files", "templates"):
@@ -114,7 +178,10 @@ def role_names(role_dir: Path) -> tuple[frozenset[str], frozenset[str]]:
         for match in COMPOSE_TOKEN.finditer(line):
             compose.add(match.group(1))
         for token in UNIT_TOKEN.findall(line):
-            if COMPOSE_TOKEN.fullmatch(token) or token in SYSTEM_UNITS | SHARED_TEMPLATES:
+            if (
+                COMPOSE_TOKEN.fullmatch(token)
+                or token in SYSTEM_UNITS | SHARED_TEMPLATES | NOT_UNITS
+            ):
                 continue
             units.add(token)
     units -= SYSTEM_UNITS | SHARED_TEMPLATES
@@ -284,6 +351,69 @@ def check_host(
         if name not in delivery.compose:
             problems.append(
                 _problem(host, "-", KIND_COMPOSE, name, "listed or explained, no role delivers it")
+            )
+    problems.extend(_unit_judgements(root, host, manifest, delivery, mine))
+    return problems
+
+
+def _unit_judgements(
+    root: Path,
+    host: str,
+    manifest: health_gate.Manifest,
+    delivery: Delivery,
+    mine: Sequence[Entry],
+) -> list[str]:
+    """Judge a listed unit against its role: a oneshot kept, an instance made, no false off."""
+    problems: list[str] = []
+    for name in sorted(set(manifest.units)):
+        for role in sorted(delivery.units.get(name, frozenset())):
+            text = _shipped_text(root / ROLES_DIR / role, name)
+            if text is None or not ONESHOT_TYPE.search(text) or REMAIN_AFTER_EXIT.search(text):
+                continue
+            problems.append(
+                _problem(
+                    host,
+                    role,
+                    KIND_UNIT,
+                    name,
+                    "a oneshot listed under units without RemainAfterExit=yes reads inactive",
+                )
+            )
+    roles_of_host = host_roles(root / HOST_ROLES_DIR / f"{host}.yml")
+    for name in sorted(_listed_units(manifest)):
+        template = template_key(name)
+        roles = delivery.units.get(template)
+        if template == name or roles is None:
+            continue
+        made = False
+        for role in sorted(roles):
+            literal, prefixes = instances_made(root / ROLES_DIR / role)
+            made = made or name in literal or f"{name.split('@', 1)[0]}@" in prefixes
+        if not made:
+            problems.append(
+                _problem(
+                    host,
+                    _roles_of(roles),
+                    KIND_UNIT,
+                    name,
+                    "listed instance not created: no role names it or its template with a hole",
+                )
+            )
+    off_units = {
+        entry.name
+        for entry in mine
+        if entry.kind == KIND_UNIT and entry.reason.startswith(OFF_REASON_PREFIX.format(host=host))
+    }
+    for role in roles_of_host:
+        for name in sorted(unconditional_starts(root / ROLES_DIR / role) & off_units):
+            problems.append(
+                _problem(
+                    host,
+                    role,
+                    KIND_UNIT,
+                    name,
+                    "explained as off, but this role starts it with no condition",
+                )
             )
     return problems
 

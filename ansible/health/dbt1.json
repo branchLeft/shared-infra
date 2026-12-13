@@ -19,7 +19,7 @@
   "compose": [
     {
       "instance": "dbt1",
-      "services": ["mysql", "mysqld-exporter"]
+      "services": ["mysql", "mysqld-exporter", "exporter-account"]
     }
   ],
   "ports": [],

@@ -839,9 +839,37 @@ both listed and explained; an explained file that is missing. With `--units FILE
 `units.json`) it also goes red for a unit or timer the container shows active that the list does not
 name.
 
+It also refuses: a listed instance of a template (`X@N.service`) that no role of the host names
+literally or names as `X@{{ ... }}`; a oneshot listed under `units` whose shipped unit file lacks
+`RemainAfterExit=yes`; and an explained entry whose reason begins `off on HOST:` while a role of that
+host starts the unit in a task with no `when`. The third rule reads literal unit names only, so it
+does not see a start whose name is a variable; a role that starts an explained unit that way is not
+caught.
+
 What it does not read: names in comments, names a task computes, the system's own units (docker,
-nftables, ssh), and `.path` units, because the gate's schema holds only services and timers. The
-stack template `branchleft-compose@.service` is not a delivery of any one role.
+nftables, ssh), `.path` units, because the gate's schema holds only services and timers, and the
+Docker label key `com.docker.compose.service` (a label, not a unit). The stack template
+`branchleft-compose@.service` is not a delivery of any one role.
+
+Premises the lists rest on, read from the roles and owner inputs today:
+
+- `ops1`, `control-plane`: `portal`, `console` and `provisioning` carry `profiles: [apps]` in
+  `ansible/roles/control_plane/files/stack/compose.yml`. No role or owner input in the repository
+  sets `COMPOSE_PROFILES`, so those three services start only where the stack's environment file
+  carries it, which no role writes. Where it is absent they stay down and the gate reads them
+  inactive. The list names them regardless.
+- `ops1`, `ports: [8303]`: the status page publishes `127.0.0.1:8303` (its compose file), and the gate
+  reads `ss -ltn`, which shows loopback listeners. The status page's compose project is started by its
+  role with no unit, so no list names it; the port stands in for it.
+- `app1` and `appt1`, `"tenants": false`: nothing in the repository writes
+  `/etc/branchleft/tenant-compose-desired.json`, and the gate reads a missing file as red. Set this to
+  `true` in the same change that makes a role write that file.
+- `dbt1`, `exporter-account`: a long-running compose service (`restart: unless-stopped`, and its
+  program ends in `sleep infinity`), so it is listed with the other two services.
+- `edge1`, `branchleft-firewall.service`: a oneshot with `RemainAfterExit=yes`, enabled by
+  `edge_firewall` and wanted by `branchleft-nat.service`, which the role starts on this host.
+- `edge1`, `snds-collector.timer` and its service: explained, not listed. The service exits non-zero
+  whenever an outside SNDS feed is down, and a listed timer is read through that last run.
 
 When a role gains or loses a service, change the host's list (a unit or timer, or a compose stack
 with its services) or add or remove an explained entry with its reason and file, then run the check.

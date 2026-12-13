@@ -18,9 +18,16 @@
     {
       "host": "edge1",
       "kind": "unit",
-      "name": "branchleft-firewall.service",
-      "reason": "enabled by edge_firewall (tasks/main.yml, Enable the boot unit) but never started by the role, which loads the rules itself; a oneshot with RemainAfterExit, so it is active only after the next boot and the gate would read it inactive until then; systemctl is-active branchleft-firewall.service on edge1 settles it",
-      "file": "ansible/roles/edge_firewall/tasks/main.yml"
+      "name": "snds-collector.timer",
+      "reason": "the gate reads a listed timer through its service's last run, and that service is a oneshot which exits non-zero whenever an outside SNDS feed is down, so a listed timer would read red for as long as the feed is down; explained, not listed",
+      "file": "ansible/roles/exporters_and_collectors/files/snds-collector.service"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "snds-collector.service",
+      "reason": "a oneshot that exits non-zero on a run where an outside SNDS feed is down; it is judged only through its timer, which is explained with it, so it is not listed",
+      "file": "ansible/roles/exporters_and_collectors/files/snds-collector.service"
     },
     {
       "host": "edge1",
@@ -124,7 +131,7 @@
       "host": "ops1",
       "kind": "unit",
       "name": "branchleft-backup-worker-first-dump@.service",
-      "reason": "a template unit: each instance is started under its own name, and the list names the instances the host runs",
+      "reason": "a template unit: the role downloads its template and does not install it, and no instance of it is named in the repository, so none is listed; each instance is started under its own name",
       "file": "ansible/roles/backup_worker/defaults/main.yml"
     },
     {
@@ -194,7 +201,7 @@
       "host": "ops1",
       "kind": "unit",
       "name": "branchleft-spool-path@.service",
-      "reason": "a template unit: each instance is started under its own name, and the list names the instances the host runs",
+      "reason": "a template unit: its instances come from the owner's spool_paths_hosts input, which the repository leaves empty, so no instance is named and none is listed; each instance is started under its own name",
       "file": "ansible/roles/spool_paths/files/branchleft-spool-path@.service"
     },
     {
@@ -224,13 +231,6 @@
       "name": "uptime-collect.timer",
       "reason": "the role renders this template as branchleft-status-uptime-collect.timer (status_page/tasks/_uptime.yml, dest), which the timers list names",
       "file": "ansible/roles/status_page/templates/uptime-collect.timer.j2"
-    },
-    {
-      "host": "ops1",
-      "kind": "unit",
-      "name": "com.docker.compose.service",
-      "reason": "not a unit: a Docker label key that control_plane's tasks filter containers by (label=com.docker.compose.service=portal); the name rule reads it as a unit, so it is explained here and not delivered",
-      "file": "ansible/roles/control_plane/tasks/main.yml"
     },
     {
       "host": "ops1",

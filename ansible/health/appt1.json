@@ -14,7 +14,7 @@
   ],
   "compose": [],
   "ports": [],
-  "tenants": true,
+  "tenants": false,
   "removed": {
     "compose": [],
     "timers": [],

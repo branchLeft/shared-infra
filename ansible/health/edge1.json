@@ -1,15 +1,16 @@
 {
   "schema": 1,
   "host": "edge1",
-  "units": ["node_exporter.service", "branchleft-host-egress.service", "branchleft-nat.service"],
+  "units": [
+    "node_exporter.service",
+    "branchleft-host-egress.service",
+    "branchleft-nat.service",
+    "branchleft-firewall.service"
+  ],
   "timers": [
     {
       "timer": "branchleft-host-egress.timer",
       "service": "branchleft-host-egress.service"
-    },
-    {
-      "timer": "snds-collector.timer",
-      "service": "snds-collector.service"
     },
     {
       "timer": "branchleft-docker-image-prune.timer",

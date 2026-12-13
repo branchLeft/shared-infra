@@ -38,7 +38,7 @@
       "services": ["app", "db", "redis"]
     }
   ],
-  "ports": [],
+  "ports": [8303],
   "tenants": false,
   "removed": {
     "compose": [],
