@@ -3,14 +3,17 @@ touch the network."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import tempfile
 import unittest
 import urllib.parse
+import urllib.request
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 import ci_metrics
 
@@ -353,9 +356,7 @@ class ReportTest(unittest.TestCase):
         text = ci_metrics.build_report(REPO, DAY, NOW, days).to_markdown()
         self.assertIn("Days with data so far: 1 of 7", text)
         self.assertIn("Moving the wrong way three days running?", text)
-        self.assertIn(
-            "Merged changes not yet on a host. This needs the workspace's state.py.", text
-        )
+        self.assertIn("| Merged changes not yet on a host | Not computed:", text)
         self.assertIn("Last restore drill: none stored in the last 30 days.", text)
 
 
@@ -906,6 +907,126 @@ class MainTest(unittest.TestCase):
             self.assertEqual(
                 ci_metrics.main(["not a repo", "--out-dir", out]), ci_metrics.EXIT_USAGE
             )
+
+
+class _CutShort:
+    """A reply whose body stops early, as a dropped connection leaves it."""
+
+    def __enter__(self) -> _CutShort:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        raise http.client.IncompleteRead(b"", 357520)
+
+
+class IncompleteReplyTest(unittest.TestCase):
+    def test_a_reply_cut_short_is_an_api_error_not_a_crash(self) -> None:
+        with (
+            mock.patch.object(urllib.request, "urlopen", return_value=_CutShort()),
+            self.assertRaises(ci_metrics.ApiError),
+        ):
+            ci_metrics.GitHub("token").get("repos/branchLeft/shared-infra/actions/runs")
+
+
+class ReleaseByTagTest(unittest.TestCase):
+    def test_a_release_run_counts_in_the_release_numbers_and_as_a_tag(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "push")
+        jobs = [job("deliver / Apply host one", 1, "success", 0, 1, 40)]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual(part.release, (40.0,))
+        self.assertEqual(part.release_by_tag, 1)
+
+    def test_a_delivery_run_is_not_counted_as_a_tag(self) -> None:
+        delivery = run("ansible-delivery.yml", "push")
+        part = ci_metrics.contribution([delivery], {1: [job(APPLY, 1, "success", 0, 1, 50)]})
+        self.assertEqual(part.release, (50.0,))
+        self.assertEqual(part.release_by_tag, 0)
+
+    def test_a_release_apply_job_must_be_named_deliver_or_deliver_held(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "push")
+        jobs = [
+            job("other / Apply host one", 1, "success", 0, 1, 40),
+            job("deliver-held / Apply host two", 1, "success", 0, 1, 30),
+        ]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual(part.release, (30.0,))
+        self.assertEqual(part.release_by_tag, 1)
+
+    def test_the_tag_count_is_stored_and_summed_over_the_window(self) -> None:
+        record = replace(make_day(DAY, 10.0), release_by_tag=2)
+        self.assertEqual(ci_metrics.day_from_json(ci_metrics.day_to_json(record)).release_by_tag, 2)
+        self.assertEqual(ci_metrics.window_figures({DAY: record}, DAY, 7).release_by_tag, 2)
+
+
+def under_ansible(paths: tuple[str, ...]) -> bool:
+    """A stand-in for the real reach test: a change under ansible/ reaches a host."""
+    return any(path.startswith("ansible/") for path in paths)
+
+
+class MergedNotOnHostTest(unittest.TestCase):
+    def test_only_commits_that_reach_a_host_are_counted(self) -> None:
+        commits = (
+            ("a", ("ansible/roles/x/tasks/main.yml",)),
+            ("b", ("README.md",)),
+            ("c", ("ansible/roles/y/tasks/main.yml",)),
+        )
+        self.assertEqual(ci_metrics.count_not_on_host(commits, under_ansible), 2)
+
+    def test_the_delivery_head_is_the_newest_run_whose_apply_succeeded(self) -> None:
+        candidates = [
+            ("newest", [job(APPLY, 1, "failure", 0, 1, 5)]),
+            ("older", [job(APPLY, 1, "success", 0, 1, 5)]),
+            ("oldest", [job(APPLY, 1, "success", 0, 1, 5)]),
+        ]
+        self.assertEqual(ci_metrics.newest_applied_head(candidates), "older")
+        self.assertIsNone(ci_metrics.newest_applied_head(candidates[:1]))
+
+
+class ReturnableShareTest(unittest.TestCase):
+    def test_each_host_and_commit_pair_counts_once_and_only_proof_is_returnable(self) -> None:
+        per_commit = [{"h1": "proof", "h2": "unprovable"}, {"h1": "proof"}]
+        self.assertEqual(ci_metrics.count_returnable(per_commit), (2, 3))
+
+    def test_the_sample_is_the_last_sixty_commits_that_reach_a_host(self) -> None:
+        commits = [
+            (f"c{n}", ("ansible/roles/x/tasks/main.yml" if n % 2 == 0 else "README.md",))
+            for n in range(200)
+        ]
+        taken = ci_metrics.take_reaching(commits, under_ansible)
+        self.assertEqual(len(taken), 60)
+        self.assertEqual(taken[-1][0], "c118")
+
+
+class ReturnDrillFileTest(unittest.TestCase):
+    def write(self, text: str) -> Path:
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        with handle:
+            handle.write(text)
+        self.addCleanup(Path(handle.name).unlink)
+        return Path(handle.name)
+
+    def test_an_empty_list_means_no_drill_yet(self) -> None:
+        self.assertIsNone(ci_metrics.latest_drill(ci_metrics.read_drills(self.write("[]"))))
+
+    def test_the_latest_drill_is_the_one_with_the_latest_date(self) -> None:
+        text = json.dumps(
+            [
+                {"host": "h1", "date": "2026-11-01", "run": 5},
+                {"host": "h2", "date": "2026-12-01", "run": 9},
+            ]
+        )
+        latest = ci_metrics.latest_drill(ci_metrics.read_drills(self.write(text)))
+        self.assertEqual(latest, ci_metrics.Drill("h2", date(2026, 12, 1), 9))
+
+    def test_the_committed_drill_file_parses(self) -> None:
+        self.assertIsInstance(ci_metrics.read_drills(ci_metrics.DRILL_FILE), tuple)
+
+    def test_a_malformed_entry_is_refused(self) -> None:
+        with self.assertRaises(TypeError):
+            ci_metrics.read_drills(self.write('[{"host": "h1"}]'))
 
 
 if __name__ == "__main__":

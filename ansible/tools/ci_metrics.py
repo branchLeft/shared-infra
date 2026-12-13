@@ -12,24 +12,41 @@ re-read are in ci_metrics.comments.md beside this file.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
 import re
 import statistics
+import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
+
+CHECKS_DIR = Path(__file__).resolve().parents[1] / "checks"
+if str(CHECKS_DIR) not in sys.path:
+    sys.path.append(str(CHECKS_DIR))
+import release_select  # noqa: E402 - the reach rule, read from the checkout that runs this
+import risk_class  # noqa: E402 - the return class of a range, read from the same checkout
 
 API_ROOT = "https://api.github.com/"
 REPO_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GATE_JOB = "Lint and test the Ansible roles"
 PR_WORKFLOW = "ansible.yml"
 DELIVERY_WORKFLOW = "ansible-delivery.yml"
+RELEASE_WORKFLOW = "release.yml"
+RELEASE_JOB_PREFIXES = ("deliver", "deliver-held")
+CHECKOUT = Path(__file__).resolve().parents[2]
+DRILL_FILE = Path(__file__).resolve().parent / "return_drills.json"
+SAMPLE_COMMITS = 60
+CANDIDATE_RUNS = 10
+EXTRA_CALLS = 80
+EXTRA_FLOOR = 20
 DYNAMIC_EVENT = "dynamic"
 DRILL_WORKFLOWS = ("return-drill.yml", "restore-drill.yml")
 DEFAULT_BUDGET = 600
@@ -161,8 +178,10 @@ class GitHub:
                 raise RunStopError(message) from error
             message = f"GitHub answered {error.code} for {path}"
             raise ApiError(message, status=error.code) from error
-        except (urllib.error.URLError, TimeoutError) as error:
-            message = f"could not reach GitHub for {path}"
+        except (OSError, http.client.HTTPException) as error:
+            # A reply cut short (IncompleteRead) is an HTTPException, not an OSError: it is the
+            # failure that stopped the run of 11 December, and it must end as an ApiError.
+            message = f"could not read GitHub's reply for {path}"
             raise ApiError(message) from error
 
 
@@ -205,6 +224,7 @@ class Contribution:
     gate: tuple[float, ...] = ()
     release: tuple[float, ...] = ()
     release_failed: tuple[float, ...] = ()
+    release_by_tag: int = 0
     queued: float = 0.0
     worked: float = 0.0
     jobs: int = 0
@@ -236,6 +256,7 @@ class DayRecord:
     refreshed_runs: int = 0
     other_runs: int = 0
     capped_workflows: tuple[str, ...] = ()
+    release_by_tag: int = 0
 
 
 @dataclass(frozen=True)
@@ -267,6 +288,7 @@ class Figures:
     release_failed: Summary
     waited: Ratio
     nights: Nights
+    release_by_tag: int = 0
 
 
 @dataclass(frozen=True)
@@ -420,7 +442,18 @@ def is_needed(run: Run) -> bool:
     """The runs whose jobs a number needs: gate, release, nights and the waited ratio."""
     if run.workflow == PR_WORKFLOW:
         return run.event in ("pull_request", "schedule")
+    if run.workflow == RELEASE_WORKFLOW:
+        return run.event == "push"
     return run.workflow == DELIVERY_WORKFLOW and run.event == "push"
+
+
+def counts_as_apply(run: Run, job: Job) -> bool:
+    """An apply job of a delivery, or of a release by tag (its deliver and deliver-held jobs)."""
+    if not is_apply_job(job.name):
+        return False
+    if run.workflow == RELEASE_WORKFLOW:
+        return job.name.split(" / ", 1)[0] in RELEASE_JOB_PREFIXES
+    return True
 
 
 def day_gate(runs: list[Run], jobs: dict[int, list[Job]]) -> list[float]:
@@ -446,14 +479,27 @@ def day_release(
     """
     values: list[float] = []
     for run in runs:
-        if run.workflow != DELIVERY_WORKFLOW:
+        if run.workflow not in (DELIVERY_WORKFLOW, RELEASE_WORKFLOW):
             continue
         for job in latest_attempt(jobs.get(run.run_id, [])):
-            if is_apply_job(job.name) and job.conclusion == outcome:
+            if counts_as_apply(run, job) and job.conclusion == outcome:
                 value = minutes_between(run.created, job.completed)
                 if value is not None:
                     values.append(value)
     return values
+
+
+def day_release_by_tag(runs: list[Run], jobs: dict[int, list[Job]]) -> int:
+    """How many successful apply jobs of the day's release-by-tag runs are in the figures."""
+    return sum(
+        1
+        for run in runs
+        if run.workflow == RELEASE_WORKFLOW
+        for job in latest_attempt(jobs.get(run.run_id, []))
+        if counts_as_apply(run, job)
+        and job.conclusion == "success"
+        and minutes_between(run.created, job.completed) is not None
+    )
 
 
 def waited_totals(jobs: dict[int, list[Job]]) -> tuple[float, float, int]:
@@ -485,6 +531,7 @@ def contribution(runs: list[Run], jobs: dict[int, list[Job]]) -> Contribution:
         gate=tuple(day_gate(runs, jobs)),
         release=tuple(day_release(runs, jobs, "success")),
         release_failed=tuple(day_release(runs, jobs, "failure")),
+        release_by_tag=day_release_by_tag(runs, jobs),
         queued=queued,
         worked=worked,
         jobs=counted,
@@ -581,6 +628,7 @@ def collect_day(source: Source, repo: str, day: date, budget: Budget) -> DayReco
         gate=part.gate,
         release=part.release,
         release_failed=part.release_failed,
+        release_by_tag=part.release_by_tag,
         queued=round(part.queued, 4),
         worked=round(part.worked, 4),
         jobs=part.jobs,
@@ -612,6 +660,7 @@ def add_late_run(record: DayRecord, run: Run, found: list[Job]) -> DayRecord:
         gate=record.gate + part.gate,
         release=record.release + part.release,
         release_failed=record.release_failed + part.release_failed,
+        release_by_tag=record.release_by_tag + part.release_by_tag,
         queued=round(record.queued + part.queued, 4),
         worked=round(record.worked + part.worked, 4),
         jobs=record.jobs + part.jobs,
@@ -682,6 +731,7 @@ def day_to_json(record: DayRecord) -> dict[str, object]:
         "gate_minutes": list(record.gate),
         "release_minutes": list(record.release),
         "release_failed_minutes": list(record.release_failed),
+        "release_by_tag": record.release_by_tag,
         "waited": {
             "queued_minutes": record.queued,
             "worked_minutes": record.worked,
@@ -772,6 +822,7 @@ def day_from_json(document: dict[str, object]) -> DayRecord:
         refreshed_runs=refreshed if isinstance(refreshed, int) else 0,
         other_runs=other if isinstance(other, int) else 0,
         capped_workflows=_strings(document.get("capped_workflows", []), "capped_workflows"),
+        release_by_tag=_number(document, "release_by_tag") if "release_by_tag" in document else 0,
     )
 
 
@@ -835,6 +886,7 @@ def window_figures(days: dict[date, DayRecord], as_of: date, length: int) -> Fig
             nights=sum(1 for record in members if record.night_present),
             red=sum(1 for record in members if record.night_red),
         ),
+        release_by_tag=sum(record.release_by_tag for record in members),
     )
 
 
@@ -855,6 +907,263 @@ def last_drill(days: dict[date, DayRecord], as_of: date) -> str | None:
         for drill in record.drills
     ]
     return max(found) if found else None
+
+
+@dataclass(frozen=True)
+class Drill:
+    """One return drill, as recorded in return_drills.json."""
+
+    host: str
+    day: date
+    run: int
+
+
+def read_drills(path: Path) -> tuple[Drill, ...]:
+    """The drills in the committed file. A malformed entry is refused, not skipped.
+
+    Raises:
+        TypeError: the file is not a list of objects, each with a text host and date and a run.
+        ValueError: a date is not an ISO date.
+    """
+    loaded: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, list):
+        message = "return_drills.json must hold a list"
+        raise TypeError(message)
+    drills: list[Drill] = []
+    for item in loaded:
+        if not isinstance(item, dict):
+            message = "a return drill must be an object"
+            raise TypeError(message)
+        host = item.get("host")
+        day = item.get("date")
+        run_id = item.get("run")
+        if not isinstance(host, str) or not isinstance(day, str):
+            message = "a return drill needs its host and its date as text"
+            raise TypeError(message)
+        if isinstance(run_id, bool) or not isinstance(run_id, int):
+            message = "a return drill needs its run as a number"
+            raise TypeError(message)
+        drills.append(Drill(host, date.fromisoformat(day), run_id))
+    return tuple(drills)
+
+
+def latest_drill(drills: Sequence[Drill]) -> Drill | None:
+    return max(drills, key=lambda drill: drill.day, default=None)
+
+
+Commit = tuple[str, tuple[str, ...]]
+Reaches = Callable[[tuple[str, ...]], bool]
+RETURN_SCAN = 400
+
+
+def count_not_on_host(commits: Sequence[Commit], reaches: Reaches) -> int:
+    """How many of the commits change something a host applies."""
+    return sum(1 for _sha, paths in commits if reaches(paths))
+
+
+def newest_applied_head(candidates: Sequence[tuple[str, list[Job]]]) -> str | None:
+    """The head commit of the newest delivery, newest first, whose apply job succeeded."""
+    for head, jobs in candidates:
+        if any(
+            is_apply_job(job.name) and job.conclusion == "success" for job in latest_attempt(jobs)
+        ):
+            return head
+    return None
+
+
+def count_returnable(per_commit: Sequence[Mapping[str, str]]) -> tuple[int, int]:
+    """The pairs that risk_class judges proof, and all the pairs. Each pair counts once."""
+    verdicts = [verdict for pairs in per_commit for verdict in pairs.values()]
+    return sum(1 for verdict in verdicts if verdict == risk_class.PROOF), len(verdicts)
+
+
+def take_reaching(
+    commits: Iterable[Commit], reaches: Reaches, limit: int = SAMPLE_COMMITS
+) -> list[Commit]:
+    """The first `limit` commits, newest first, that reach a host. It reads only as far as need."""
+    taken: list[Commit] = []
+    if limit <= 0:
+        return taken
+    for commit in commits:
+        if reaches(commit[1]):
+            taken.append(commit)
+            if len(taken) == limit:
+                break
+    return taken
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One number that is not a window figure. Where the value is None, the note is shown."""
+
+    value: float | int | str | None
+    n: int | None
+    note: str
+
+
+@dataclass(frozen=True)
+class Extras:
+    merged: Outcome
+    returnable: Outcome
+    drill: Outcome
+
+    @staticmethod
+    def unmeasured() -> Extras:
+        note = "Not computed: this run did not measure it."
+        blank = Outcome(None, None, note)
+        return Extras(blank, blank, blank)
+
+
+class NotComputedError(Exception):
+    """A number cannot be computed from this checkout or from GitHub, and the message says why."""
+
+
+def _git(root: Path, *args: str) -> str:
+    completed = subprocess.run(  # noqa: S603 - a fixed git argument list, never a shell
+        ["git", "-C", str(root), *args],  # noqa: S607 - git is found on PATH, as in the workflow
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        message = f"git {args[0]} failed: {completed.stderr.strip()}"
+        raise NotComputedError(message)
+    return completed.stdout
+
+
+def _git_says_yes(root: Path, *args: str) -> bool:
+    completed = subprocess.run(  # noqa: S603 - a fixed git argument list, never a shell
+        ["git", "-C", str(root), *args],  # noqa: S607 - git is found on PATH, as in the workflow
+        capture_output=True,
+        check=False,
+    )
+    return completed.returncode == 0
+
+
+def _require_history(root: Path) -> None:
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() != "false":
+        message = "this checkout is shallow (fetch-depth 1), so the history of main is missing"
+        raise NotComputedError(message)
+
+
+def _commit_paths(root: Path, sha: str) -> tuple[str, ...]:
+    names = _git(root, "diff-tree", "-r", "--name-only", f"{sha}^1", sha)
+    return tuple(line for line in names.splitlines() if line)
+
+
+def _host_reach(root: Path) -> Callable[[tuple[str, ...]], tuple[str, ...]]:
+    """Return the hosts a change reaches, by release_select's rule and this checkout's graph."""
+    graph = release_select.build_graph(root)
+
+    def hosts(paths: tuple[str, ...]) -> tuple[str, ...]:
+        decided = release_select.decide(paths, graph)
+        return tuple(host for host, changed in sorted(decided.items()) if changed)
+
+    return hosts
+
+
+def _workflow_id(source: Source, repo: str, filename: str) -> int:
+    for workflow_id, name in list_workflows(source, repo):
+        if name == filename:
+            return workflow_id
+    message = f"{filename} is not a workflow of {repo}"
+    raise NotComputedError(message)
+
+
+def _delivery_candidates(
+    source: Source, repo: str, workflow_id: int
+) -> list[tuple[str, list[Job]]]:
+    """The head commit and jobs of the newest successful pushes to main, newest first."""
+    reply = source.get(
+        f"repos/{repo}/actions/workflows/{workflow_id}/runs"
+        f"?event=push&status=success&branch=main&per_page={CANDIDATE_RUNS}"
+    )
+    rows = _dicts(_as_dict(reply.body, "runs").get("workflow_runs", []), "workflow_runs")
+    candidates: list[tuple[str, list[Job]]] = []
+    for raw in rows:
+        head = _text(raw, "head_sha")
+        if head:
+            candidates.append((head, list_jobs(source, repo, _number(raw, "id"))))
+    return candidates
+
+
+def measure_merged(root: Path, source: Source, repo: str) -> Outcome:
+    """Commits on main since the newest delivery whose apply succeeded, that reach a host.
+
+    Raises:
+        NotComputedError: the history, the delivery run or its commit is not available here.
+    """
+    _require_history(root)
+    workflow_id = _workflow_id(source, repo, DELIVERY_WORKFLOW)
+    head = newest_applied_head(_delivery_candidates(source, repo, workflow_id))
+    if head is None:
+        message = f"none of the last {CANDIDATE_RUNS} delivery runs has a successful apply job"
+        raise NotComputedError(message)
+    if not _git_says_yes(root, "cat-file", "-e", f"{head}^{{commit}}"):
+        message = "the commit of the newest applied delivery is not in this checkout"
+        raise NotComputedError(message)
+    if not _git_says_yes(root, "merge-base", "--is-ancestor", head, "HEAD"):
+        message = "the commit of the newest applied delivery is not on the history of main"
+        raise NotComputedError(message)
+    hosts = _host_reach(root)
+    shas = _git(root, "rev-list", "--first-parent", f"{head}..HEAD").split()
+    commits: list[Commit] = [(sha, _commit_paths(root, sha)) for sha in shas]
+    count = count_not_on_host(commits, lambda paths: bool(hosts(paths)))
+    return Outcome(count, len(commits), f"Since delivered commit {head[:12]}.")
+
+
+def measure_returnable(root: Path) -> Outcome:
+    """The share of host-and-commit pairs, over the last commits that reach a host, that return."""
+    _require_history(root)
+    hosts = _host_reach(root)
+    shas = _git(root, "rev-list", "--first-parent", f"--max-count={RETURN_SCAN}", "HEAD").split()
+    commits = ((sha, _commit_paths(root, sha)) for sha in shas)
+    taken = take_reaching(commits, lambda paths: bool(hosts(paths)))
+    per_commit = [
+        {host: risk_class.decide_host(root, host, f"{sha}^1", sha).cls for host in hosts(paths)}
+        for sha, paths in taken
+    ]
+    returnable, total = count_returnable(per_commit)
+    if total == 0:
+        return Outcome(None, 0, "Not computed: no commit in the sample reaches a host.")
+    return Outcome(round(returnable / total, 3), total, f"Over {len(taken)} commits.")
+
+
+def measure_drill(path: Path) -> Outcome:
+    drills = read_drills(path)
+    latest = latest_drill(drills)
+    if latest is None:
+        return Outcome(None, 0, "none yet")
+    value = f"{latest.day.isoformat()} on {latest.host} (run {latest.run})"
+    note = "The latest return drill in ansible/tools/return_drills.json."
+    return Outcome(value, len(drills), note)
+
+
+def _measured(action: Callable[[], Outcome]) -> Outcome:
+    try:
+        return action()
+    except (
+        NotComputedError,
+        ApiError,
+        RunStopError,
+        OSError,
+        TypeError,
+        ValueError,
+        release_select.SelectionError,
+        risk_class.GitError,
+    ) as error:
+        return Outcome(None, None, f"Not computed: {error}")
+
+
+def measure_extras(root: Path, repo: str, token: str) -> Extras:
+    """The three numbers that are not window figures. Each one is computed or says why it is not."""
+    budget = Budget(EXTRA_CALLS, EXTRA_FLOOR)
+    source = Metered(GitHub(token), budget)
+    return Extras(
+        merged=_measured(lambda: measure_merged(root, source, repo)),
+        returnable=_measured(lambda: measure_returnable(root)),
+        drill=_measured(lambda: measure_drill(DRILL_FILE)),
+    )
 
 
 KEYS = (
@@ -1082,6 +1391,7 @@ class Report:
     drill: str | None
     trends: dict[str, Trend]
     quality: Quality
+    extras: Extras
 
     def flagged_labels(self) -> list[str]:
         return [key for key in KEYS if self.trends[key].flagged]
@@ -1103,6 +1413,7 @@ class Report:
                 self.short.days,
                 self.long.days,
                 self.trends["release_apply_finished_minutes"],
+                tagged=(self.short.release_by_tag, self.long.release_by_tag),
             ),
             "release_apply_failed_minutes": _timed_json(
                 RELEASE_FAILED_LABEL,
@@ -1138,11 +1449,9 @@ class Report:
                 "headline_basis": "14-day count",
                 "trend": _trend_json(self.trends["nights_sweep_red"]),
             },
-            "merged_not_on_host": {
-                "label": "Merged changes not yet on a host",
-                "value": None,
-                "note": "Not computed. It needs the workspace's state.py, which this run lacks.",
-            },
+            "merged_not_on_host": _outcome_json(MERGED_LABEL, self.extras.merged),
+            "returnable_share": _outcome_json(RETURNABLE_LABEL, self.extras.returnable),
+            "last_return_drill_recorded": _outcome_json(DRILL_LABEL, self.extras.drill),
             "apply_seconds_per_host": {
                 "label": "Apply seconds for each host",
                 "value": None,
@@ -1226,7 +1535,15 @@ class Report:
                 f"{lo.nights.red} of {lo.nights.nights} nights",
                 self.trends["nights_sweep_red"],
             ),
-            _row("Merged changes not yet on a host", "not computed", "not computed", None),
+            _row(MERGED_LABEL, _outcome_text(self.extras.merged, "commits"), "-", None),
+            _row(RETURNABLE_LABEL, _outcome_text(self.extras.returnable, "pairs"), "-", None),
+            _row(DRILL_LABEL, _outcome_text(self.extras.drill, "drills"), "-", None),
+            _row(
+                "Releases by tag: apply jobs of release runs counted in the delivery time figures",
+                f"{s.release_by_tag} apply jobs",
+                f"{lo.release_by_tag} apply jobs",
+                None,
+            ),
         ]
         lines = [
             f"# CI and delivery numbers: {self.repo}",
@@ -1259,6 +1576,19 @@ class Report:
             "with N, so read it as a trend.",
             "- Nights red: how many nights the scheduled run of ansible.yml failed, out of the "
             "nights that had a scheduled run.",
+            "- Merged changes not yet on a host: the commits on main after the head commit of the "
+            "newest delivery run whose apply job succeeded, counted when release_select says they "
+            "change something a host applies. Needs the full history of main in the checkout; "
+            "a shallow checkout gives the reason instead of a number. Lower is better.",
+            "- Returnable share: of the last 60 first-parent commits of main that reach a host, "
+            "the share of host-and-commit pairs that risk_class judges `proof`, which may go back "
+            "by itself. It is an upper limit: the container round trip must also pass. Needs the "
+            "full history too.",
+            "- Last return drill: the latest entry in ansible/tools/return_drills.json, a list of "
+            "host, date and run. `none yet` until a drill is recorded there.",
+            "- Releases by tag: release.yml runs (a release by tag) whose deliver or deliver-held "
+            "apply jobs succeeded. They are already in the delivery time figures; this counts "
+            "them. `none yet` in the sense of zero until release.yml has runs on main.",
             "- Trend column: the number rose on each of the last three days. It needs a complete "
             f"day for each of the last {TREND_POINTS} days, and says `not enough days` until "
             "then.",
@@ -1282,7 +1612,6 @@ class Report:
             "",
             "## Not measured",
             "",
-            "- Merged changes not yet on a host. This needs the workspace's state.py.",
             "- Apply seconds for each host. One apply job applies every host and the job data "
             "does not split it by host.",
             f"- Last restore drill: {drill}.",
@@ -1290,6 +1619,10 @@ class Report:
         ]
         return "\n".join(lines)
 
+
+MERGED_LABEL = "Merged changes not yet on a host"
+RETURNABLE_LABEL = "Returnable share (upper limit: the container test must also pass)"
+DRILL_LABEL = "Last return drill (ansible/tools/return_drills.json)"
 
 LABELS = {
     "pr_gate_green_minutes": "Ansible gate time to green",
@@ -1306,6 +1639,7 @@ def _timed_json(
     short_days: int,
     long_days: int,
     trend: Trend | None,
+    tagged: tuple[int, int] | None = None,
 ) -> dict[str, object]:
     document: dict[str, object] = {
         "label": label,
@@ -1314,10 +1648,26 @@ def _timed_json(
         "7d": {"days": short_days, "n": short.n, "median": short.median, "p90": short.p90},
         "14d": {"days": long_days, "n": long.n, "median": long.median, "p90": long.p90},
     }
+    if tagged is not None:
+        document["releases_by_tag"] = {"7d": tagged[0], "14d": tagged[1]}
     if trend is not None:
         document["headline_basis"] = "7-day median"
         document["trend"] = _trend_json(trend)
     return document
+
+
+def _outcome_json(label: str, outcome: Outcome) -> dict[str, object]:
+    return {"label": label, "value": outcome.value, "n": outcome.n, "note": outcome.note}
+
+
+def _outcome_text(outcome: Outcome, unit: str) -> str:
+    if outcome.value is None:
+        return outcome.note
+    if isinstance(outcome.value, float):
+        shown = f"{outcome.value:.0%}"
+    else:
+        shown = str(outcome.value)
+    return f"{shown} (n={outcome.n} {unit})"
 
 
 def _waited_json(figures: Figures) -> dict[str, object]:
@@ -1365,7 +1715,13 @@ def _row(label: str, seven: str, fourteen: str, trend: Trend | None) -> str:
     return f"| {label} | {seven} | {fourteen} | {_flag(trend)} |"
 
 
-def build_report(repo: str, as_of: date, now: datetime, days: dict[date, DayRecord]) -> Report:
+def build_report(
+    repo: str,
+    as_of: date,
+    now: datetime,
+    days: dict[date, DayRecord],
+    extras: Extras | None = None,
+) -> Report:
     return Report(
         repo=repo,
         as_of=as_of,
@@ -1376,6 +1732,7 @@ def build_report(repo: str, as_of: date, now: datetime, days: dict[date, DayReco
         drill=last_drill(days, as_of),
         trends={key: trend_for(key, as_of, days) for key in KEYS},
         quality=quality_for(days, as_of),
+        extras=extras if extras is not None else Extras.unmeasured(),
     )
 
 
@@ -1435,7 +1792,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ci_metrics stopped with a partial result: {stopped}", file=sys.stderr)
         print(f"calls used {budget.used} of {budget.limit}", file=sys.stderr)
         return EXIT_STOPPED
-    report = build_report(args.repo, target, now, days)
+    report = build_report(args.repo, target, now, days, measure_extras(CHECKOUT, args.repo, token))
     stem = f"ci-metrics-{target.isoformat()}"
     json_path = args.out_dir / f"{stem}.json"
     markdown_path = args.out_dir / f"{stem}.md"

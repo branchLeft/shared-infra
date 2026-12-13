@@ -107,13 +107,25 @@ Every label states what the number is counted over, and the summary shows n besi
   in the program: `return-drill.yml` and `restore-drill.yml`) in the stored days within 30 days.
   A run is a drill by its workflow file, not by the words in its name. Null means none is stored.
 
+- **Releases by tag.** The same apply jobs, from push runs of `release.yml` whose job name, before
+  the first `/`, is `deliver` or `deliver-held`. Each one is in the delivery time figures and
+  is also counted on its own (`releases_by_tag`). Until `release.yml` has runs, the count is 0.
+- **Merged changes not yet on a host.** Read once a day from GitHub and from the checkout: the
+  commits on `main` after the head commit of the newest push run of `ansible-delivery.yml` whose
+  apply job succeeded (the run's `head_sha`), counted when `release_select.decide` says the commit's
+  changed paths reach a host. It needs the full history of `main`. A shallow checkout (the
+  workflow's default fetch depth is 1) is reported as not computed, never as a number.
+- **Returnable share.** Of the last 60 first-parent commits of `main` that reach a host, the share
+  of host-and-commit pairs that `risk_class.decide_host` judges `proof`. It is an upper limit: the
+  container round trip must also pass. Needs the full history, as above.
+- **Last return drill.** The latest entry in `ansible/tools/return_drills.json` (`host`, `date`,
+  `run`). It reads "none yet" while the list is empty.
+
 Workflows are matched by their file, from the workflow list. The run's display name is not used,
 because it is free text.
 
 ## Not measured
 
-- Merged changes not yet on a host need the workspace's `state.py`, which lives in another
-  repository. That number is null, with a note.
 - Apply seconds for each host. One apply job applies every host, and the job data (its steps and
   times) does not split it by host; the per-host verdicts are only in the job log. That is not
   read, so the number is not measured.
