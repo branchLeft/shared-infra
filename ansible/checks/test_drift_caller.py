@@ -20,7 +20,7 @@ CALLER = ".github/workflows/ansible-drift-check.yml"
 JOB = "drift-check"
 HOST_LABEL = "ansible-estate"
 TRIGGERS = frozenset({"schedule", "workflow_dispatch"})
-PERMISSIONS = {"actions": "read", "contents": "read", "issues": "write"}
+PERMISSIONS = {"actions": "read", "contents": "read"}
 # The ten secrets the check reads. They are secrets of the ansible-plan environment, which the
 # reusable workflow's drift job runs in. GitHub reads an environment secret for a name the caller
 # passes (an unpassed name resolves empty in the job), so the caller passes each as the same-named
@@ -71,8 +71,8 @@ def caller_findings(workflow: object) -> list[str]:
         findings.append(f"on must name exactly {sorted(TRIGGERS)}, got {top.get('on')!r}")
     if top.get("permissions") != PERMISSIONS:
         findings.append(
-            "permissions must be exactly actions: read, contents: read and issues: write "
-            "(the drift job reads the run record, the alert job opens an issue), "
+            "permissions must be exactly actions: read and contents: read "
+            "(the drift job reads the run record; nothing opens an issue, so no issues grant), "
             f"got {top.get('permissions')!r}"
         )
     jobs = as_mapping(top.get("jobs"))
@@ -152,17 +152,20 @@ class DriftCallerTests(unittest.TestCase):
     def test_committed_caller_passes(self) -> None:
         self.assertEqual([], caller_findings(committed()))
 
-    def test_permissions_are_exactly_the_three_grants(self) -> None:
+    def test_permissions_are_exactly_the_two_grants_and_no_issues(self) -> None:
         def add_grant(doc: dict[str, object]) -> None:
             doc["permissions"] = {**PERMISSIONS, "pull-requests": "write"}
 
-        def drop_issues(doc: dict[str, object]) -> None:
-            doc["permissions"] = {"actions": "read", "contents": "read"}
+        def add_issues(doc: dict[str, object]) -> None:
+            doc["permissions"] = {**PERMISSIONS, "issues": "write"}
+
+        def drop_actions(doc: dict[str, object]) -> None:
+            doc["permissions"] = {"contents": "read"}
 
         def widen_contents(doc: dict[str, object]) -> None:
             doc["permissions"] = {**PERMISSIONS, "contents": "write"}
 
-        for change in (add_grant, drop_issues, widen_contents):
+        for change in (add_grant, add_issues, drop_actions, widen_contents):
             with self.subTest(change=change.__name__):
                 findings = self.weakened(change)
                 self.assertTrue(any("permissions must be exactly" in f for f in findings), findings)
