@@ -381,12 +381,16 @@ def record(args: argparse.Namespace) -> int:
         print("refusing to start: these variables are set: " + ", ".join(refused))
         return 2
     check_pinned_commands(args.workflow)
-    work = Path(args.work)
+    # The judging steps run inside the per-run directory, so every path they take must be absolute.
+    args.template = args.template.resolve()
+    args.verdict_script = args.verdict_script.resolve()
+    args.plan_checkout = args.plan_checkout.resolve()
+    work = Path(args.work).resolve()
     ctx = Context(
         work=work,
         project=work / "project",
         run=work / "run",
-        record=Path(args.record_dir),
+        record=Path(args.record_dir).resolve(),
         env=scratch_env(work, os.environ.get("PATH", "")),
         verdict_script=args.verdict_script,
         plan_script=args.plan_checkout / PLAN_SCRIPT,
