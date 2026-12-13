@@ -1,8 +1,8 @@
 name: Release
 
 # Releases the tip of main to the delivered hosts. Three things start a run: a push to main, the
-# backstop schedules at 00:30 and 08:30 UTC, and a manual run with a justification. A run delivers
-# only in the day window (08:00 to 20:00 UTC). A push or a scheduled start that lands at night
+# backstop schedules at 00:30, 06:30, 12:30 and 18:30 UTC, and a manual run with a justification.
+# A run delivers only in the day window (08:00 to 20:00 UTC). A push or a scheduled start that lands at night
 # delivers nothing and says why. Only a manual run may release at night, and only when the nightly
 # sweep (ansible.yml) finished green at this same commit. A day release does not wait for the sweep.
 # Rules: ansible/checks/check_delivery.py `release` (which reads this file), ansible/checks/
@@ -79,7 +79,9 @@ on:
     branches: [main]
   schedule:
     - cron: '30 0 * * *'
-    - cron: '30 8 * * *'
+    - cron: '30 6 * * *'
+    - cron: '30 12 * * *'
+    - cron: '30 18 * * *'
   workflow_dispatch:
     inputs:
       expedite:

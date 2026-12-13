@@ -46,12 +46,16 @@ DAY_UNTIL_HOUR = 20
 DAY = "day"
 NIGHT = "night"
 WINDOWS = (DAY, NIGHT)
-# The backstop: two schedules a day. GitHub starts a scheduled run late, by up to some hours, so a
-# merge that the day's pushes could not carry is carried by a scheduled start in the day window.
-# test_release_steps.py holds that for every delay up to BACKSTOP_LATE_HOURS, and check_delivery.py
-# holds release.yml's two crons equal to this tuple.
-SCHEDULE_CRONS = ("30 0 * * *", "30 8 * * *")
+# The backstop: four schedules a day, evenly spaced from 00:30 UTC. GitHub starts a scheduled run
+# late, each one by its own lateness, so a merge that the day's pushes could not carry is carried by
+# a scheduled start in the day window. This is a likely bound, not a promise (release_steps.md, "The
+# backstop"): BACKSTOP_LATE_LOW_HOURS to BACKSTOP_LATE_HOURS is the band of lateness it is measured
+# under, and BACKSTOP_LIKELY_WAIT_HOURS the longest wait that test_release_steps.py holds it to over
+# seeded random weeks. check_delivery.py holds release.yml's crons equal to this tuple.
+SCHEDULE_CRONS = ("30 0 * * *", "30 6 * * *", "30 12 * * *", "30 18 * * *")
+BACKSTOP_LATE_LOW_HOURS = 8
 BACKSTOP_LATE_HOURS = 19
+BACKSTOP_LIKELY_WAIT_HOURS = 36
 
 # The nightly sweep a manual night release waits for: the workflow that runs lint and every
 # container shard on a schedule (and on request). A manual night release is made only when the
@@ -280,22 +284,34 @@ def parse_split(text: str) -> SplitAnswer:
     return SplitAnswer(routine, later, held, values["held_hosts"], tags, reasons)
 
 
+def at_target_reason(reason: str) -> bool:
+    """Return whether ``reason`` is the gate's whole sentence for a host already at its target.
+
+    The gate writes ``routine: <AT_TARGET_DETAIL>; class <class>``. Only that text, exactly, counts:
+    a reason that merely begins with the detail, or carries more after it, is not the sentence.
+    """
+    detail, separator, cls = reason.partition("; class ")
+    return (
+        detail == f"routine: {AT_TARGET_DETAIL}"
+        and separator == "; class "
+        and cls != ""
+        and ";" not in cls
+    )
+
+
 def unchanged(answer: SplitAnswer) -> bool:
     """Return whether every host is already at its target, so that nothing is delivered.
 
     The gate gives every host it finds at its target the routine list, and the detail
     ``AT_TARGET_DETAIL`` in its reason; a host with commits since its tag never carries it. So the
-    answer is unchanged only when every host is routine, has that detail, and none is held or later.
-    No host at all is a change, so the deliveries run as they always did.
+    answer is unchanged only when every host is routine, has that exact sentence, and none is held
+    or later. No host at all is a change, so the deliveries run as they always did.
     """
     return (
         bool(answer.routine)
         and not answer.later
         and not answer.held
-        and all(
-            answer.reasons.get(host, "").startswith(f"routine: {AT_TARGET_DETAIL}")
-            for host in answer.routine
-        )
+        and all(at_target_reason(answer.reasons.get(host, "")) for host in answer.routine)
     )
 
 
@@ -735,17 +751,16 @@ def other_reads(
 def others_once(
     run: Runner, env: Mapping[str, str], repository: str, now: datetime.datetime
 ) -> str | None:
-    """Read the other runs once: an older run's problem, else the push workflow's, else None.
+    """Read the other runs once: the push workflow's unfinished runs (red), then an older run.
 
     Raises:
         BetweenJobsError: an older run may still deliver, and none blocks for certain.
         ReadFailed: a read did not answer.
+        StepRefused: an unfinished run of the push workflow is on main (red).
         StuckRun: an older run has held its blocking job for more than ``STUCK_AFTER``.
     """
-    waiting = overlap_once(run, env, repository, now)
-    if waiting is not None:
-        return waiting
-    return push_delivery_problem(run, env, repository)
+    push_delivery_problem(run, env, repository)
+    return overlap_once(run, env, repository, now)
 
 
 def overlap_once(
@@ -788,40 +803,54 @@ def overlap_once(
     return None
 
 
-def push_delivery_problem(run: Runner, env: Mapping[str, str], repository: str) -> str | None:
-    """Return why an unfinished run of the removed push workflow stops this release, or None.
+def push_delivery_problem(run: Runner, env: Mapping[str, str], repository: str) -> None:
+    """Refuse this release while an unfinished run of the removed push workflow is on main.
 
     GitHub answering that the workflow does not exist (404) means there is no such run. Anything
-    else that cannot be read, a failed call or an answer without a count, is a ``ReadFailed``.
+    else that cannot be read, a failed call or an answer without a count, is a ``ReadFailed``. An
+    unfinished run is named by its id and status: the run is red, not a quiet wait, because a
+    release that went ahead would leave the owner nothing to act on.
 
     Raises:
         ReadFailed: the push workflow's runs could not be read.
+        StepRefused: an unfinished run of the push workflow is on main, or its list is not whole.
     """
     unreadable = f"the runs of {PUSH_WORKFLOW} could not be read"
+    unfinished: list[str] = []
     for status in UNFINISHED_STATUSES:
         path = (
             f"repos/{repository}/actions/workflows/{PUSH_WORKFLOW}/runs"
-            f"?branch=main&status={status}&per_page=1"
+            f"?branch=main&status={status}&per_page={RUNS_PER_PAGE}"
         )
         done = run(["gh", "api", path], env)
         if done.returncode != 0:
             if "HTTP 404" in done.stderr:
-                return None
+                return
             raise ReadFailed(unreadable)
         try:
             answer = json.loads(done.stdout)
         except ValueError as error:
             raise ReadFailed(unreadable) from error
         total = answer.get("total_count") if isinstance(answer, dict) else None
-        if not isinstance(total, int):
+        listed = answer.get("workflow_runs") if isinstance(answer, dict) else None
+        if not isinstance(total, int) or not isinstance(listed, list):
             raise ReadFailed(unreadable)
-        if total > 0:
-            return (
-                f"an unfinished run of {PUSH_WORKFLOW} is {status} on main: that push "
-                "delivery could still reach a host beside this release; the next start carries "
-                "what is left"
-            )
-    return None
+        ids = [item.get("id") if isinstance(item, dict) else None for item in listed]
+        if any(not isinstance(number, int) for number in ids):
+            raise ReadFailed(unreadable)
+        if total > len(listed):
+            message = f"the unfinished runs of {PUSH_WORKFLOW} on main are not read whole"
+            raise StepRefused(message)
+        unfinished += [f"run {number} ({status})" for number in ids]
+    if unfinished:
+        message = (
+            f"an unfinished run of the removed push workflow {PUSH_WORKFLOW} is on main, and it "
+            f"could still put an older commit on a host beside this release: "
+            f"{', '.join(unfinished)}. Let each run finish, or reject or cancel it (a waiting run "
+            "is awaiting approval: reject it, do not approve it), then start a release. Nothing "
+            "is delivered by this run"
+        )
+        raise StepRefused(message)
 
 
 def run_list(run: Runner, env: Mapping[str, str], repository: str) -> list[dict[str, object]]:

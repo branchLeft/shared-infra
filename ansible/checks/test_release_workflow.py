@@ -458,7 +458,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assert_red(
             pull_request, "on must be the push, the schedule and workflow_dispatch alone"
         )
-        self.assert_red(schedule, "on.schedule must be exactly the two backstop crons")
+        self.assert_red(schedule, "on.schedule must be exactly the backstop crons")
         self.assert_red(push_with_a_path, "on.push must name the branch main alone")
         self.assert_red(push_to_another_branch, "on.push must name the branch main alone")
         self.assert_red(optional_expedite, "the expedite input must be a required string")
@@ -1159,12 +1159,12 @@ class FollowOnCheckTests(unittest.TestCase):
 
 
 class PushStartTests(unittest.TestCase):
-    """The release starts on a push to main, on the two backstop schedules, and by hand."""
+    """The release starts on a push to main, on the backstop schedules, and by hand."""
 
     def test_the_committed_push_names_main_alone(self) -> None:
         self.assertEqual({"branches": ["main"]}, mapping(committed()["on"])["push"])
 
-    def test_the_committed_schedule_is_exactly_the_two_backstop_crons(self) -> None:
+    def test_the_committed_schedule_is_exactly_the_backstop_crons(self) -> None:
         entries = cast("list[dict[str, str]]", mapping(committed()["on"])["schedule"])
         crons = [entry["cron"] for entry in entries]
         self.assertEqual(list(release_steps.SCHEDULE_CRONS), crons)
@@ -1176,7 +1176,7 @@ class PushStartTests(unittest.TestCase):
         def one_cron(document: dict[str, object]) -> None:
             mapping(document["on"])["schedule"] = [{"cron": "30 8 * * *"}]
 
-        checker.assert_red(one_cron, "on.schedule must be exactly the two backstop crons")
+        checker.assert_red(one_cron, "on.schedule must be exactly the backstop crons")
         self.assertEqual([], checker.findings())
 
     def test_sabotage_a_third_cron_is_red(self) -> None:
@@ -1188,7 +1188,7 @@ class PushStartTests(unittest.TestCase):
                 {"cron": cron} for cron in (*release_steps.SCHEDULE_CRONS, "0 12 * * *")
             ]
 
-        checker.assert_red(third, "on.schedule must be exactly the two backstop crons")
+        checker.assert_red(third, "on.schedule must be exactly the backstop crons")
         self.assertEqual([], checker.findings())
 
 

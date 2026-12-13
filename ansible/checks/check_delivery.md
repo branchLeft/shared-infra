@@ -26,7 +26,7 @@ after the expression.
 ## The release workflow
 
 `check_delivery.py release` (also run by `caller`) holds `.github/workflows/release.yml` to its
-design. It starts on a push to `main` alone (no path filter), on exactly the two backstop crons
+design. It starts on a push to `main` alone (no path filter), on exactly the four backstop crons
 `SCHEDULE_CRONS` of `release_steps.py`, and on a dispatch with a required `expedite` input, and on
 nothing else. It has the eight jobs `decide`, `deliver`, `approve`,
 `deliver-held`, `cut`, `cut-held`, `follow-on` and `follow-on-held`, each with the `needs` and the
@@ -56,7 +56,7 @@ workflow-level concurrency group. The delivery caller and the release workflow m
 Two rules read more than the file. The switch (`DELIVERY_ENABLED` of `release_steps.py`) may not be
 on beside any other workflow that calls the gated apply and has a `push` trigger: only `release.yml`
 may deliver on a push (`other_delivering_callers`). `caller` accepts the absence of
-`ansible-delivery.yml` once the switch is on. `release.yml`'s two schedules are the backstop: a
+`ansible-delivery.yml` once the switch is on. `release.yml`'s four schedules are the backstop: a
 scheduled start, a push or a manual run starts it, and the day window of `release_steps.py` judges
 each start. The crons are held equal to `SCHEDULE_CRONS`, so the backstop can only be the one the
 arithmetic of `test_release_steps.py` was written for.

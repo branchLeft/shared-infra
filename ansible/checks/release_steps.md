@@ -48,15 +48,40 @@ scheduled start at night is read, printed and green, and delivers nothing: `swit
 summary says why. A night merge is carried by the next day start, since main's tip is what a release
 delivers.
 
-The backstop is `on.schedule` with exactly the two crons `SCHEDULE_CRONS` (00:30 and 08:30 UTC).
-GitHub starts a scheduled run late, by up to some hours. For a delay of up to 7 hours 30 minutes the
-08:30 start lands in the day window (before 16:00); for a delay from 7 hours 30 minutes up to 19
-hours 30 minutes the 00:30 start lands in it (from 08:00 to 19:30). So for every delay up to
-`BACKSTOP_LATE_HOURS` (19), at least one start lands in the day window. `test_release_steps.py`
-holds that arithmetic for every whole minute of the delay.
-A scheduled start obeys the same rules as a push: it delivers by day only, and is refused in words
-while another run is busy. The backstop carries a merge that a refused run left behind. It is the
-only start that carries a merge made at night.
+The backstop is `on.schedule` with exactly the four crons `SCHEDULE_CRONS`, evenly spaced six hours
+apart from 00:30 UTC (00:30, 06:30, 12:30 and 18:30). GitHub starts each scheduled run late, and each
+start is late by its own amount, so no single delay stands for all of them. A scheduled start obeys
+the same rules as a push: it delivers by day only, and is refused in words while another run is
+busy. The backstop carries a merge that a refused run left behind. It is the only start that carries
+a merge made at night.
+
+**The backstop is a likely bound, not a promise.** A merge waits for the next start that lands in the
+day window. `test_release_steps.py` (`BackstopTests`) holds that each start is read on its own, that
+one worked case has a whole day with no delivering start, and that over 10,000 seeded random weeks,
+with each start late by 8 to 19 hours, the longest wait stays within `BACKSTOP_LIKELY_WAIT_HOURS`
+(36). Any later merge also carries what was left, so a merge that waits is delivered with the next
+merge or the next start that lands by day. A release that fails is red: the failure stays on the run
+list until a later run carries the merge.
+
+How the count was chosen. A calculator (not shipped) drew each start's lateness on its own, in whole
+minutes, over 10,000 random weeks, for 2, 4 and 8 evenly spaced starts a day from 00:30. The longest
+wait for a delivering start, and the mean share of days with no start from 08:00 to 20:00 UTC, were:
+
+| Lateness of each start | Starts a day | Longest wait | Share of days with no start 08-20 UTC |
+| ---------------------- | ------------ | ------------ | ------------------------------------- |
+| 8 to 19 hours          | 2            | 34.95 hours  | 0.000                                 |
+| 8 to 19 hours          | 4            | 34.95 hours  | 0.000                                 |
+| 8 to 19 hours          | 8            | 32.70 hours  | 0.000                                 |
+| 0 to 19 hours          | 2            | 171.75 hours | 0.239                                 |
+| 0 to 19 hours          | 4            | 120.33 hours | 0.056                                 |
+| 0 to 19 hours          | 8            | 53.27 hours  | 0.003                                 |
+
+No count brought the longest wait under 24 hours, in either band, so the count is 4, as the rule for
+that case says. Four starts do not shorten the worst case below the two that were here before: with
+8 to 19 hours of lateness it is still about 35 hours. With that lateness the 00:30 start always lands
+in the day window (between 08:30 and 19:30), so the longest gap is a day plus the spread of the
+lateness, about 11 hours. Lateness outside 8 to 19 hours is not covered by the bound: with 0 to 19
+hours a day can have no delivering start at all.
 
 Only a manual run by a person may release at night, and then only when the newest run of the sweep
 (`ansible.yml`, by its schedule or by hand) on main at this same commit finished with success; a
@@ -91,6 +116,12 @@ not read whole delivers nothing.
 An older run that holds none of those four jobs does not block: an older run whose only unfinished
 jobs are `follow-on` or `follow-on-held`, or an approval waiting for the owner, changes no host, and
 a merge it could not carry is carried by the follow-on of the release that is then started.
+
+The removed push workflow (`ansible-delivery.yml`) is read first, and an unfinished run of it on
+main is a refusal, not a wait: `decide` ends red and names each run by its id and status. Its owner
+lets it finish, or rejects or cancels it (a waiting run awaits an approval: reject it, do not approve
+it), and then starts a release. A waiting run approved later would put an older commit on the hosts,
+so nothing here is treated as harmless. Until that is done, every release is refused in the same way.
 
 An older run that may still deliver but has no job running yet (its decide is queued or running,
 or it has no unfinished job at all) is a between-jobs wait, not a refusal: `overlap_problem` reads

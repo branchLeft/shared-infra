@@ -699,10 +699,10 @@ def steps_of(job: dict[str, object]) -> list[dict[str, object]]:
 
 
 def release_trigger_findings(on: object) -> list[str]:
-    """Check the workflow starts on a push to main, the two backstop schedules, and a manual run.
+    """Check the workflow starts on a push to main, the backstop schedules, and a manual run.
 
     Nothing else may start it: a pull request or any other event is a finding, and so is any cron
-    but the two release_steps.SCHEDULE_CRONS, which are the backstop a night merge waits for.
+    but the release_steps.SCHEDULE_CRONS, which are the backstop a night merge waits for.
     """
     events = as_mapping(on)
     if events is None or sorted(events) != ["push", "schedule", "workflow_dispatch"]:
@@ -720,7 +720,7 @@ def release_trigger_findings(on: object) -> list[str]:
     schedule = [{"cron": cron} for cron in release_steps.SCHEDULE_CRONS]
     if events.get("schedule") != schedule:
         findings.append(
-            "on.schedule must be exactly the two backstop crons "
+            "on.schedule must be exactly the backstop crons "
             f"{list(release_steps.SCHEDULE_CRONS)!r},"
             f" got {events.get('schedule')!r}"
         )

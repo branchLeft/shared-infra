@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -24,6 +25,8 @@ from unittest import mock
 import release_cut
 import release_gate
 import release_steps
+from test_release_gate import GOOD_REVIEWS, FakeAnswers, Spec
+from test_release_select import Repository
 
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
@@ -684,13 +687,19 @@ class DecideTests(Quiet):
 
     # ---- the removed push workflow's unfinished runs --------------------------------------------
 
-    def test_an_unfinished_run_of_the_push_workflow_on_main_delivers_nothing(self) -> None:
+    def test_an_unfinished_run_of_the_push_workflow_on_main_is_refused_red(self) -> None:
         for status in ("queued", "in_progress", "waiting", "pending", "requested"):
             with self.subTest(status=status):
                 fake = FakeRunner()
                 fake.push_unfinished = (status,)
-                self.assertEqual("off", self.decide(fake)[1]["switch"])
-                self.assertIn("ansible-delivery.yml", self.summary.read_text(encoding="utf-8"))
+                with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                    message = self.refused(fake)
+                self.assertIn("ansible-delivery.yml", message)
+                self.assertIn(f"run 7 ({status})", message)
+                self.assertIn("reject or cancel it", message)
+                self.assertIn("do not approve it", message)
+                self.assertIn("then start a release", message)
+                self.assertFalse(self.outputs.exists())
 
     def test_with_no_unfinished_run_of_the_push_workflow_the_release_goes_ahead(self) -> None:
         self.assertEqual("on", self.decide()[1]["switch"])
@@ -2285,30 +2294,106 @@ class BetweenJobsRetryTests(Quiet):
         self.assertEqual("refused", newer.decide)
 
 
+BACKSTOP_WEEKS = 10_000
+BACKSTOP_SEED = 20261213
+WEEK_MINUTES = 7 * 24 * 60
+
+
+def cron_offsets() -> list[int]:
+    """Return the minute after midnight UTC of each backstop cron, in the order they are listed."""
+    return [
+        int(cron.split()[1]) * 60 + int(cron.split()[0]) for cron in release_steps.SCHEDULE_CRONS
+    ]
+
+
+class SeededDraws:
+    """Whole-minute draws that repeat for a seed: each draw hashes the seed and the draw's count."""
+
+    def __init__(self, seed: int) -> None:
+        self.seed = seed
+        self.count = 0
+
+    def minutes(self, low: int, high: int) -> int:
+        digest = hashlib.sha256(f"{self.seed}:{self.count}".encode("ascii")).digest()
+        self.count += 1
+        return low + int.from_bytes(digest[:8], "big") % (high - low + 1)
+
+
+def in_day_window(minute: int) -> bool:
+    """Return whether an absolute minute (from a midnight UTC) is in the day window of a run."""
+    day_from = release_steps.DAY_FROM_HOUR * 60
+    day_until = release_steps.DAY_UNTIL_HOUR * 60
+    return day_from <= minute % (24 * 60) < day_until
+
+
+def week_starts(lateness: Callable[[int, int], int]) -> list[int]:
+    """Return the actual start of every cron from two days before the week to two after it.
+
+    ``lateness(day, index)`` is the minutes the ``index``-th cron of ``day`` is late: each start has
+    its own lateness, so no single delay is taken for all of them.
+    """
+    return sorted(
+        day * 24 * 60 + offset + lateness(day, index)
+        for day in range(-2, 9)
+        for index, offset in enumerate(cron_offsets())
+    )
+
+
+def longest_wait(starts: Sequence[int]) -> int:
+    """Return the longest wait, in minutes, for a delivering start over one week of ``starts``.
+
+    A failure just after one delivering start waits for the next one, so the widest gap between two
+    consecutive delivering starts is the longest wait the week holds.
+    """
+    delivering = [minute for minute in starts if in_day_window(minute)]
+    gaps = [
+        later - max(earlier, 0)
+        for earlier, later in zip(delivering, delivering[1:], strict=False)
+        if later > 0 and earlier < WEEK_MINUTES
+    ]
+    return max(gaps, default=0)
+
+
 class BackstopTests(unittest.TestCase):
-    """The two schedules: a day start lands for every delay GitHub may add, up to the limit."""
+    """The backstop: four evenly spaced starts a day, each late by its own lateness.
 
-    def test_for_every_minute_of_a_delay_up_to_the_limit_a_day_start_lands(self) -> None:
-        day_from = release_steps.DAY_FROM_HOUR * 60
-        day_until = release_steps.DAY_UNTIL_HOUR * 60
-        starts = [
-            int(cron.split()[1]) * 60 + int(cron.split()[0])
-            for cron in release_steps.SCHEDULE_CRONS
+    This is a likely bound and not a promise. The tests hold the arithmetic of the starts, one
+    example in which a whole day has no delivering start, and the longest wait over seeded random
+    weeks against the bound release_steps.md states.
+    """
+
+    def test_the_four_crons_are_evenly_spaced_from_half_past_midnight(self) -> None:
+        self.assertEqual([30, 6 * 60 + 30, 12 * 60 + 30, 18 * 60 + 30], cron_offsets())
+
+    def test_a_start_takes_its_own_lateness_so_a_whole_day_can_have_no_delivering_start(
+        self,
+    ) -> None:
+        # Lateness by index: 00:30 on time, 06:30 on time, 12:30 eight hours late, 18:30 two hours
+        # late. Their starts of the day are 00:30, 06:30, 20:30 and 20:30: all night.
+        late = {0: 0, 1: 0, 2: 8 * 60, 3: 2 * 60}
+        day_zero = [
+            minute
+            for minute in week_starts(lambda day, index: late[index] if day == 0 else 0)
+            if 0 <= minute < 24 * 60
         ]
-        self.assertEqual([30, 8 * 60 + 30], starts)
-        for delay in range(release_steps.BACKSTOP_LATE_HOURS * 60 + 1):
-            landed = [(start + delay) % (24 * 60) for start in starts]
-            self.assertTrue(
-                any(day_from <= minute < day_until for minute in landed),
-                f"a delay of {delay} minutes lands both starts outside the day window",
-            )
+        self.assertEqual([30, 6 * 60 + 30, 20 * 60 + 30, 20 * 60 + 30], day_zero)
+        self.assertEqual([], [minute for minute in day_zero if in_day_window(minute)])
 
-    def test_the_limit_is_where_the_arithmetic_stops_holding(self) -> None:
-        # 00:30 plus 19 hours 30 minutes is 20:00 and 08:30 plus it is 04:00: nothing lands by day.
-        starts = [30, 8 * 60 + 30]
-        landed = [(start + 19 * 60 + 30) % (24 * 60) for start in starts]
-        self.assertEqual([20 * 60, 4 * 60], landed)
-        self.assertFalse(any(8 * 60 <= minute < 20 * 60 for minute in landed))
+    def test_over_ten_thousand_random_weeks_the_longest_wait_is_within_the_likely_bound(
+        self,
+    ) -> None:
+        draws = SeededDraws(BACKSTOP_SEED)
+        low = release_steps.BACKSTOP_LATE_LOW_HOURS * 60
+        high = release_steps.BACKSTOP_LATE_HOURS * 60
+        longest = 0
+        for _ in range(BACKSTOP_WEEKS):
+            starts = week_starts(lambda _day, _index: draws.minutes(low, high))
+            longest = max(longest, longest_wait(starts))
+        self.assertLessEqual(
+            longest,
+            release_steps.BACKSTOP_LIKELY_WAIT_HOURS * 60,
+            "the longest wait over the seeded weeks is above the likely bound",
+        )
 
 
 class UnchangedTests(Quiet):
@@ -2364,6 +2449,81 @@ class UnchangedTests(Quiet):
 
     def test_the_gate_and_the_steps_say_the_at_target_detail_the_same_way(self) -> None:
         self.assertEqual(release_gate.AT_TARGET_DETAIL, release_steps.AT_TARGET_DETAIL)
+
+    def test_a_reason_that_only_begins_with_the_sentence_is_not_the_sentence(self) -> None:
+        longer = self.AT_TARGET.replace(
+            "reason_edge1=routine: already at the target, nothing to read; class empty",
+            "reason_edge1=routine: already at the target, nothing to read and 2 commit(s) since"
+            " its tag; class empty",
+        )
+        trailing = self.AT_TARGET.replace(
+            "reason_edge1=routine: already at the target, nothing to read; class empty",
+            "reason_edge1=routine: already at the target, nothing to read; class empty; more",
+        )
+        self.assertEqual("yes", self.decide_with(longer)["changes"])
+        self.assertEqual("yes", self.decide_with(trailing)["changes"])
+
+
+class UnchangedAgainstTheRealGateTests(unittest.TestCase):
+    """The sentence is read from what release_gate.py's own split prints, on a real repository."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.repo = Repository(self.root)
+        self.c1 = self.repo.commit({"f.txt": "1\n"}, "2026-12-01T10:00:00+00:00")
+        self.c2 = self.repo.commit({"f.txt": "2\n"}, "2026-12-02T10:00:00+00:00")
+        self.c3 = self.repo.commit({"f.txt": "3\n"}, "2026-12-03T10:00:00+00:00")
+        self.repo.tag("edge1/2026.12.01.1", self.c2, annotated=True)
+        self.repo.git("update-ref", release_cut.MAIN_TIP_REF, self.c2)
+
+    def printed(self, target: str, answers: FakeAnswers) -> str:
+        """Run the real gate's split for ``target`` and return what it prints. The classifier is a
+        fixed one (every host is class empty): the sentence does not depend on the class."""
+        delivered = release_cut.Delivered({"edge1": "pull"}, {}, {})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = release_gate.main(
+                [
+                    "--root",
+                    str(self.root),
+                    "--repo",
+                    REPOSITORY,
+                    "split",
+                    "--target",
+                    target,
+                    "--ref",
+                    release_cut.MAIN_REF,
+                    "--window",
+                    "day",
+                ],
+                answers=answers,
+                classify=lambda _root, hosts, _base, _target: {host: "empty" for host in hosts},
+                delivered=delivered,
+            )
+        self.assertEqual(0, code)
+        return out.getvalue()
+
+    def test_the_sentence_is_printed_when_the_tag_is_at_the_target(self) -> None:
+        answer = release_steps.parse_split(self.printed(self.c2, FakeAnswers({})))
+        self.assertEqual(
+            "routine: already at the target, nothing to read; class empty",
+            answer.reasons["edge1"],
+        )
+        self.assertTrue(release_steps.unchanged(answer))
+
+    def test_the_sentence_is_not_printed_one_commit_after_the_tag(self) -> None:
+        self.repo.git("update-ref", release_cut.MAIN_TIP_REF, self.c3)
+        answers = FakeAnswers(
+            Spec(3, reviews=GOOD_REVIEWS).payloads(release_gate.REPOSITORY, self.c3)
+        )
+        answer = release_steps.parse_split(self.printed(self.c3, answers))
+        self.assertEqual(
+            "routine: 1 commit(s) since its tag, each merged and approved; class empty",
+            answer.reasons["edge1"],
+        )
+        self.assertFalse(release_steps.unchanged(answer))
 
 
 class ReadRetryTests(Quiet):
