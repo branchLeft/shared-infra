@@ -825,6 +825,29 @@ Checks `ansible/service_register.yml` and prints each host's computed protection
 inventory, the playbooks and the workflows and changes nothing. The fields, the rules and the way a
 service goes live are in `docs/service-register.md`.
 
+## health_lists.py: do the health lists match what the roles deliver?
+
+    health_lists.py check [--units FILE]
+
+Each host has a list, `ansible/health/HOST.json`, in the schema `health_gate.py` reads (the reader
+is imported, not copied). `ansible/health/explained.json` says why a unit or compose stack that a
+role delivers is not in its host's list, with the file the reason rests on. The check reads each
+host's roles (`ansible/checks/host_roles`), the unit files those roles ship and the unit and compose
+names in their tasks, variables and handlers. It exits 1 and names the host, role and name for: a
+delivered name neither listed nor explained; a listed or explained name that no role delivers; a name
+both listed and explained; an explained file that is missing. With `--units FILE` (a container's
+`units.json`) it also goes red for a unit or timer the container shows active that the list does not
+name.
+
+What it does not read: names in comments, names a task computes, the system's own units (docker,
+nftables, ssh), and `.path` units, because the gate's schema holds only services and timers. The
+stack template `branchleft-compose@.service` is not a delivery of any one role.
+
+When a role gains or loses a service, change the host's list (a unit or timer, or a compose stack
+with its services) or add or remove an explained entry with its reason and file, then run the check.
+Both files change in the same pull request as the role. Nothing on a host reads these lists yet: no
+tool writes a host's manifest from them, and `health_gate.py` runs on no host.
+
 ## host_roundtrip.py: is a commit pair returnable for a host playbook?
 
 Applies one host playbook's whole role list in a container three times and compares the result

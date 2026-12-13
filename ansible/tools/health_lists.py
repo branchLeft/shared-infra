@@ -1,0 +1,375 @@
+# ruff: noqa: TRY003, DOC501
+"""Keep each host's health list in step with the roles that deliver the host's units.
+
+A list is ``ansible/health/HOST.json``, in the schema ``health_gate.py`` reads (the reader is
+imported, not copied). ``ansible/health/explained.json`` says why each delivered unit or compose
+stack is NOT in its list. This module reads the roles a host is given
+(``ansible/checks/host_roles``) and the unit and compose names those roles ship, then reports
+every disagreement.
+
+Run ``health_lists.py check`` to judge the repository; ``--units FILE`` also judges a container
+listing (a whole-host container's ``units.json``). Exit 0 is consistent; 1 names each problem.
+What is read and what is not is in ansible/tools/README.md, section "health_lists.py".
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import health_gate
+
+ROOT: Final = Path(__file__).resolve().parents[2]
+HOSTS: Final = ("edge1", "db1", "ops1", "app1", "demo1", "edget", "dbt1", "appt1")
+HOST_ROLES_DIR: Final = Path("ansible/checks/host_roles")
+ROLES_DIR: Final = Path("ansible/roles")
+HEALTH_DIR: Final = Path("ansible/health")
+EXPLAINED_NAME: Final = "explained.json"
+SCHEMA: Final = 1
+KIND_UNIT: Final = "unit"
+KIND_COMPOSE: Final = "compose"
+KINDS: Final = (KIND_UNIT, KIND_COMPOSE)
+ROLE_SOURCE_SUFFIXES: Final = (".service", ".timer")
+TEMPLATE_SUFFIX: Final = ".j2"
+TASK_FOLDERS: Final = ("tasks", "vars", "defaults", "handlers")
+TEMPLATE_HOLE: Final = re.compile(r"\{\{.*?\}\}")
+UNIT_TOKEN: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*\.(?:service|timer)(?![A-Za-z0-9_])")
+COMPOSE_TOKEN: Final = re.compile(r"branchleft-compose@([a-z0-9][a-z0-9-]{0,62})\.service")
+# Names a role mentions but does not own: the system's own units, and the stack template that
+# every compose stack's instance is started from (it is explained once, in the README).
+SYSTEM_UNITS: Final = frozenset(
+    {"docker.service", "nftables.service", "ssh.service", "sshd.service"}
+)
+SHARED_TEMPLATES: Final = frozenset({"branchleft-compose@.service"})
+EXPLAINED_KEYS: Final = frozenset({"host", "kind", "name", "reason", "file"})
+MAX_REASON_CHARS: Final = 400
+
+
+class CheckError(Exception):
+    """A file this module reads is not what it must be."""
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One explained name: why a delivered unit or compose stack is not in its host's list."""
+
+    host: str
+    kind: str
+    name: str
+    reason: str
+    file: str
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """What one host's roles ship: each unit or compose name, with the roles that ship it."""
+
+    units: dict[str, frozenset[str]]
+    compose: dict[str, frozenset[str]]
+
+
+def template_key(name: str) -> str:
+    """``X@N.service`` is the template ``X@.service``; a name with no instance is its own key."""
+    head, separator, rest = name.partition("@")
+    if not separator or "." not in rest:
+        return name
+    return f"{head}@.{rest.split('.', 1)[1]}"
+
+
+def _task_lines(role_dir: Path) -> Iterator[str]:
+    """Each line of a role's task, variable and handler files, comments and holes resolved."""
+    for folder in TASK_FOLDERS:
+        for path in sorted((role_dir / folder).rglob("*.y*ml")):
+            if not path.is_file():
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                yield TEMPLATE_HOLE.sub("", line)
+
+
+def _shipped_files(role_dir: Path) -> Iterator[str]:
+    """The names of unit files a role ships in its files and templates folders."""
+    for folder in ("files", "templates"):
+        for path in sorted((role_dir / folder).rglob("*")):
+            if not path.is_file():
+                continue
+            name = path.name
+            if name.endswith(TEMPLATE_SUFFIX):
+                name = name[: -len(TEMPLATE_SUFFIX)]
+            if name.endswith(ROLE_SOURCE_SUFFIXES):
+                yield name
+
+
+def role_names(role_dir: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """The unit names and the compose instances one role delivers, as the role itself names them."""
+    units: set[str] = set(_shipped_files(role_dir))
+    compose: set[str] = set()
+    for line in _task_lines(role_dir):
+        for match in COMPOSE_TOKEN.finditer(line):
+            compose.add(match.group(1))
+        for token in UNIT_TOKEN.findall(line):
+            if COMPOSE_TOKEN.fullmatch(token) or token in SYSTEM_UNITS | SHARED_TEMPLATES:
+                continue
+            units.add(token)
+    units -= SYSTEM_UNITS | SHARED_TEMPLATES
+    compose_units = {f"branchleft-compose@{name}.service" for name in compose}
+    units -= compose_units
+    return frozenset(units), frozenset(compose)
+
+
+def delivery_of(root: Path, host: str) -> Delivery:
+    """Every unit and compose instance the roles of ``host`` deliver, with the roles that do."""
+    roles_file = root / HOST_ROLES_DIR / f"{host}.yml"
+    if not roles_file.is_file():
+        raise CheckError(f"host={host} has no role list")
+    units: dict[str, set[str]] = {}
+    compose: dict[str, set[str]] = {}
+    for role in host_roles(roles_file):
+        role_dir = root / ROLES_DIR / role
+        if not role_dir.is_dir():
+            raise CheckError(f"host={host} role={role} has no role directory")
+        role_units, role_compose = role_names(role_dir)
+        for name in role_units:
+            units.setdefault(name, set()).add(role)
+        for name in role_compose:
+            compose.setdefault(name, set()).add(role)
+    return Delivery(
+        {name: frozenset(roles) for name, roles in units.items()},
+        {name: frozenset(roles) for name, roles in compose.items()},
+    )
+
+
+def host_roles(path: Path) -> list[str]:
+    """The role names in a host's role list: one ``- role`` line each, in the order written."""
+    roles: list[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            roles.append(stripped[2:].strip())
+    return roles
+
+
+def load_list(root: Path, host: str) -> health_gate.Manifest:
+    """The host's list, read by the gate's own reader, or a CheckError naming why not."""
+    path = root / HEALTH_DIR / f"{host}.json"
+    if not path.is_file():
+        raise CheckError(f"host={host} has no health list")
+    try:
+        manifest = health_gate.parse_manifest(path.read_text(encoding="utf-8"))
+    except health_gate.GateError as error:
+        raise CheckError(f"host={host} health list is refused: {error}") from None
+    if manifest.host != host:
+        raise CheckError(f"host={host} health list names host {manifest.host}")
+    return manifest
+
+
+def _text(value: object, what: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise CheckError(f"{what} is not a name or sentence")
+    return value
+
+
+def load_explained(root: Path) -> list[Entry]:
+    """The explained file, strictly read: every entry names a host, a kind, a reason and a file."""
+    path = root / HEALTH_DIR / EXPLAINED_NAME
+    if not path.is_file():
+        raise CheckError("the explained file is missing")
+    try:
+        body = health_gate.load_json(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise CheckError(f"the explained file is not strict JSON: {error}") from None
+    if not isinstance(body, dict) or set(body) != {"schema", "entries"}:
+        raise CheckError("the explained file's keys are not the schema's")
+    if body["schema"] != SCHEMA or not isinstance(body["entries"], list):
+        raise CheckError("the explained file is not schema 1 with a list of entries")
+    entries: list[Entry] = []
+    seen: set[tuple[str, str, str]] = set()
+    for item in body["entries"]:
+        if not isinstance(item, dict) or set(item) != EXPLAINED_KEYS:
+            raise CheckError("an explained entry does not have exactly the schema's keys")
+        host = _text(item["host"], "host")
+        kind = _text(item["kind"], "kind")
+        name = _text(item["name"], "name")
+        reason = _text(item["reason"], "reason")
+        file = _text(item["file"], "file")
+        if host not in HOSTS or kind not in KINDS or len(reason) > MAX_REASON_CHARS:
+            raise CheckError(f"host={host} explained {name}: bad host, kind or reason length")
+        if (host, kind, name) in seen:
+            raise CheckError(f"host={host} explained {name} twice")
+        seen.add((host, kind, name))
+        entries.append(Entry(host, kind, name, reason, file))
+    return entries
+
+
+def _listed_units(manifest: health_gate.Manifest) -> set[str]:
+    """Units a list names: its units, and each timer with the service it starts."""
+    names = set(manifest.units)
+    for spec in manifest.timers:
+        names.add(spec.timer)
+        names.add(spec.service)
+    return names
+
+
+def _covered(names: Iterable[str]) -> set[str]:
+    """Each name, and the template a name is an instance of."""
+    out: set[str] = set()
+    for name in names:
+        out.add(name)
+        out.add(template_key(name))
+    return out
+
+
+def _problem(host: str, role: str, kind: str, name: str, text: str) -> str:
+    return f"host={host} role={role} kind={kind} name={name}: {text}"
+
+
+def _roles_of(roles: frozenset[str]) -> str:
+    return ",".join(sorted(roles))
+
+
+def check_host(
+    root: Path, host: str, manifest: health_gate.Manifest, entries: Sequence[Entry]
+) -> list[str]:
+    """Every disagreement between one host's list, its explained entries and its roles."""
+    delivery = delivery_of(root, host)
+    problems: list[str] = []
+    mine = [entry for entry in entries if entry.host == host]
+    for entry in mine:
+        if not (root / entry.file).is_file():
+            problems.append(_problem(host, "-", entry.kind, entry.name, "explained file missing"))
+    listed = _listed_units(manifest)
+    explained_units = {entry.name for entry in mine if entry.kind == KIND_UNIT}
+    listed_compose = {spec.instance for spec in manifest.compose}
+    explained_compose = {entry.name for entry in mine if entry.kind == KIND_COMPOSE}
+    for name in sorted(listed & explained_units):
+        problems.append(_problem(host, "-", KIND_UNIT, name, "both listed and explained"))
+    for name in sorted(listed_compose & explained_compose):
+        problems.append(_problem(host, "-", KIND_COMPOSE, name, "both listed and explained"))
+    covered_units = _covered(listed | explained_units)
+    for name, roles in sorted(delivery.units.items()):
+        if name not in covered_units:
+            problems.append(
+                _problem(
+                    host,
+                    _roles_of(roles),
+                    KIND_UNIT,
+                    name,
+                    "delivered, neither listed nor explained",
+                )
+            )
+    delivered_units = _covered(delivery.units)
+    for name in sorted(listed | explained_units):
+        if name not in delivered_units and template_key(name) not in delivered_units:
+            problems.append(
+                _problem(host, "-", KIND_UNIT, name, "listed or explained, no role delivers it")
+            )
+    for name, roles in sorted(delivery.compose.items()):
+        if name not in listed_compose and name not in explained_compose:
+            problems.append(
+                _problem(
+                    host,
+                    _roles_of(roles),
+                    KIND_COMPOSE,
+                    name,
+                    "delivered, neither listed nor explained",
+                )
+            )
+    for name in sorted(listed_compose | explained_compose):
+        if name not in delivery.compose:
+            problems.append(
+                _problem(host, "-", KIND_COMPOSE, name, "listed or explained, no role delivers it")
+            )
+    return problems
+
+
+def check_container(manifest: health_gate.Manifest, units_file: Path) -> list[str]:
+    """Each unit or timer a container shows active that the host's list does not name."""
+    try:
+        body = health_gate.load_json(units_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CheckError(f"the units file is unreadable: {error}") from None
+    if not isinstance(body, dict) or body.get("host") != manifest.host:
+        raise CheckError(f"the units file is not for host={manifest.host}")
+    listed = _listed_units(manifest)
+    listed_compose = {spec.instance for spec in manifest.compose}
+    problems: list[str] = []
+    for item in body.get("units", []):
+        if not isinstance(item, dict) or item.get("active") != "active":
+            continue
+        name = item.get("unit")
+        if not isinstance(name, str) or not name.endswith((".service", ".timer")):
+            continue
+        compose = COMPOSE_TOKEN.fullmatch(name)
+        if compose is not None:
+            if compose.group(1) not in listed_compose:
+                problems.append(
+                    _problem(
+                        manifest.host, "-", KIND_COMPOSE, compose.group(1), "active, not listed"
+                    )
+                )
+            continue
+        if name not in listed and template_key(name) not in _covered(listed):
+            problems.append(
+                _problem(manifest.host, "-", KIND_UNIT, name, "active in the container, not listed")
+            )
+    return problems
+
+
+def check(
+    root: Path = ROOT,
+    *,
+    hosts: Sequence[str] = HOSTS,
+    units_file: Path | None = None,
+) -> list[str]:
+    """All problems in the tree at ``root``, one line each, host by host."""
+    problems: list[str] = []
+    try:
+        entries = load_explained(root)
+        for host in hosts:
+            manifest = load_list(root, host)
+            problems.extend(check_host(root, host, manifest, entries))
+            if units_file is not None and units_file_host(units_file) == host:
+                problems.extend(check_container(manifest, units_file))
+    except CheckError as error:
+        problems.append(f"health lists: {error}")
+    return problems
+
+
+def units_file_host(path: Path) -> str | None:
+    """The host a container listing is for, or None when the file cannot be read."""
+    try:
+        body = health_gate.load_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(body, dict) and isinstance(body.get("host"), str):
+        return str(body["host"])
+    return None
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="health_lists.py", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("check", help="judge the lists against the roles")
+    run.add_argument("--units", type=Path, default=None, help="a container's units.json")
+    return parser
+
+
+def main(argv: Sequence[str]) -> int:
+    args = _parser().parse_args(argv)
+    problems = check(ROOT, units_file=args.units)
+    for line in problems:
+        sys.stdout.write(line + "\n")
+    if problems:
+        return 1
+    sys.stdout.write(f"health lists: {len(HOSTS)} hosts consistent\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

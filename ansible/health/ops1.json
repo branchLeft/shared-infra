@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "host": "ops1",
+  "units": ["node_exporter.service"],
+  "timers": [
+    {
+      "timer": "branchleft-health-collect.timer",
+      "service": "branchleft-health-collect.service"
+    },
+    {
+      "timer": "provisioning-controller.timer",
+      "service": "provisioning-controller.service"
+    }
+  ],
+  "compose": [],
+  "ports": [],
+  "tenants": false,
+  "removed": {
+    "compose": [],
+    "timers": [],
+    "units": [],
+    "ports": []
+  }
+}

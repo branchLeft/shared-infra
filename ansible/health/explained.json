@@ -1,0 +1,712 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "host": "edge1",
+      "kind": "compose",
+      "name": "edge",
+      "reason": "not known from the repository: edge_stack applies only when edge_stack_enabled is true; the role default is true and the host's role list comment says the owner's value ships false, so settle it by reading that owner value on the host",
+      "file": "ansible/roles/edge_stack/defaults/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "compose",
+      "name": "monitoring",
+      "reason": "not known from the repository: the whole-host container starts no compose stack, so the stack's services and whether it runs here are not seen; read the stack's compose file and docker compose ps on the host to settle it",
+      "file": "ansible/roles/monitoring_stack/meta/argument_specs.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "compose",
+      "name": "sweego-receiver",
+      "reason": "not known from the repository: the whole-host container starts no compose stack, so the stack's services and whether it runs here are not seen; read the stack's compose file and docker compose ps on the host to settle it",
+      "file": "ansible/roles/sweego_receiver/defaults/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.service on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.service"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.timer on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.timer"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-policy.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.timer on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-edge-ban-owner.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-edge-ban-owner.service on the host settles it",
+      "file": "ansible/roles/edge_ban_owner/templates/branchleft-edge-ban-owner.service.j2"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-edge-ban-owner.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-edge-ban-owner.timer on the host settles it",
+      "file": "ansible/roles/edge_ban_owner/templates/branchleft-edge-ban-owner.timer.j2"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-firewall.service",
+      "reason": "the whole-host container skips role edge_firewall (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-firewall.service on the host settles it",
+      "file": "ansible/roles/edge_firewall/files/branchleft-firewall.service"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.timer",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
+      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-sweego-drain-rule.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-sweego-drain-rule.service on the host settles it",
+      "file": "ansible/roles/sweego_receiver/templates/branchleft-sweego-drain-rule.service.j2"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-tenant-scrape.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-tenant-scrape.service on the host settles it",
+      "file": "ansible/roles/tenant_scrape_tunnel/files/branchleft-tenant-scrape.service"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-db-tunnel.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-db-tunnel.service on the host settles it",
+      "file": "ansible/roles/tunnel_account/files/branchleft-db-tunnel.service"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.service on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.service"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.timer on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.timer"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-policy.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.timer on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.timer",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
+      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "compose",
+      "name": "control-plane",
+      "reason": "not known from the repository: the whole-host container starts no compose stack, so the stack's services and whether it runs here are not seen; read the stack's compose file and docker compose ps on the host to settle it",
+      "file": "ansible/roles/control_plane/meta/argument_specs.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "compose",
+      "name": "nextcloud1",
+      "reason": "not known from the repository: the whole-host container starts no compose stack, so the stack's services and whether it runs here are not seen; read the stack's compose file and docker compose ps on the host to settle it",
+      "file": "ansible/roles/nextcloud_stack/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-backup-worker-first-dump@.service",
+      "reason": "a template unit: each instance is started under its own name, and the list names the instances the host runs",
+      "file": "ansible/roles/backup_worker/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-backup-worker.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-backup-worker.service on the host settles it",
+      "file": "ansible/roles/backup_worker/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-backup-worker.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-backup-worker.timer on the host settles it",
+      "file": "ansible/roles/backup_worker/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-broker-tunnel.service",
+      "reason": "the whole-host container shows this unit loaded but not active, so whether it must run is not known from the repository; systemctl status branchleft-broker-tunnel.service on the host settles it",
+      "file": "ansible/roles/broker_tunnel_client/files/branchleft-broker-tunnel.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.service on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.timer on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.timer"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "the whole-host container skips role control_plane (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-docker-user-policy.service on the host settles it",
+      "file": "ansible/roles/control_plane/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.timer on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.timer",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
+      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-restore-drill-failed.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-restore-drill-failed.service on the host settles it",
+      "file": "ansible/roles/backup_restore/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-restore-drill.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-restore-drill.service on the host settles it",
+      "file": "ansible/roles/backup_restore/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-restore-drill.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-restore-drill.timer on the host settles it",
+      "file": "ansible/roles/backup_restore/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-spool-path@.service",
+      "reason": "a template unit: each instance is started under its own name, and the list names the instances the host runs",
+      "file": "ansible/roles/spool_paths/files/branchleft-spool-path@.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-state-copy.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-state-copy.service on the host settles it",
+      "file": "ansible/roles/backup_restore/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-state-copy.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-state-copy.timer on the host settles it",
+      "file": "ansible/roles/backup_restore/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-status-uptime-collect.service",
+      "reason": "the whole-host container skips role status_page (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-status-uptime-collect.service on the host settles it",
+      "file": "ansible/roles/status_page/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-status-uptime-collect.timer",
+      "reason": "the whole-host container skips role status_page (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-status-uptime-collect.timer on the host settles it",
+      "file": "ansible/roles/status_page/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "com.docker.compose.service",
+      "reason": "the whole-host container skips role control_plane (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status com.docker.compose.service on the host settles it",
+      "file": "ansible/roles/control_plane/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "content-safety.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled content-safety.service on the host settles it",
+      "file": "ansible/roles/safety_service/files/content-safety.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "mail-collector.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled mail-collector.service on the host settles it",
+      "file": "ansible/roles/mail_collector/files/mail-collector.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "provisioning-controller-relay.service",
+      "reason": "the whole-host container shows this unit loaded but not active, so whether it must run is not known from the repository; systemctl status provisioning-controller-relay.service on the host settles it",
+      "file": "ansible/roles/provisioning_controller_host/files/provisioning-controller-relay.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "restore-drill-failed.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled restore-drill-failed.service on the host settles it",
+      "file": "ansible/roles/backup_restore/templates/restore-drill-failed.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "ring-controller.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled ring-controller.service on the host settles it",
+      "file": "ansible/roles/ring_controller_host/files/ring-controller.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "ring-controller.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled ring-controller.timer on the host settles it",
+      "file": "ansible/roles/ring_controller_host/files/ring-controller.timer"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "uptime-collect.service",
+      "reason": "the whole-host container skips role status_page (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status uptime-collect.service on the host settles it",
+      "file": "ansible/roles/status_page/templates/uptime-collect.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "uptime-collect.timer",
+      "reason": "the whole-host container skips role status_page (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status uptime-collect.timer on the host settles it",
+      "file": "ansible/roles/status_page/templates/uptime-collect.timer.j2"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.service on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.service"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.timer on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.timer"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-policy.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.timer on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-promote.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-promote.service on the host settles it",
+      "file": "ansible/roles/promote_host/files/branchleft-promote.service"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-promote.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-promote.timer on the host settles it",
+      "file": "ansible/roles/promote_host/files/branchleft-promote.timer"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "demo1",
+      "kind": "compose",
+      "name": "mail-spool",
+      "reason": "not known from the repository: the whole-host container starts no compose stack, so the stack's services and whether it runs here are not seen; read the stack's compose file and docker compose ps on the host to settle it",
+      "file": "ansible/roles/demo1_egress_spool/defaults/main.yml"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-demo-egress.service",
+      "reason": "the whole-host container skips role demo1_egress_spool (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-demo-egress.service on the host settles it",
+      "file": "ansible/roles/demo1_egress_spool/files/ghost-platform/demo-host/provision/branchleft-demo-egress.service"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-demo-host-deny.service",
+      "reason": "the whole-host container skips role demo1_egress_spool (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-demo-host-deny.service on the host settles it",
+      "file": "ansible/roles/demo1_egress_spool/files/branchleft-demo-host-deny.service"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-demo-host-deny.timer",
+      "reason": "the whole-host container skips role demo1_egress_spool (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-demo-host-deny.timer on the host settles it",
+      "file": "ansible/roles/demo1_egress_spool/files/branchleft-demo-host-deny.timer"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "prometheus-node-exporter.service",
+      "reason": "not known from the repository: the role unmasks the Debian package's exporter unit for a verified client; whether it runs on the host is not seen here, and systemctl is-enabled prometheus-node-exporter.service on the host settles it",
+      "file": "ansible/roles/node_exporter_public/vars/main.yml"
+    },
+    {
+      "host": "edget",
+      "kind": "compose",
+      "name": "edge",
+      "reason": "not known from the repository: edge_stack applies only when edge_stack_enabled is true; the role default is true and the host's role list comment says the owner's value ships false, so settle it by reading that owner value on the host",
+      "file": "ansible/roles/edge_stack/defaults/main.yml"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.service on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.service"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.timer on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.timer"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-policy.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.timer on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-host-egress.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-host-egress.timer",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
+      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-tenant-scrape.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-tenant-scrape.service on the host settles it",
+      "file": "ansible/roles/tenant_scrape_tunnel/files/branchleft-tenant-scrape.service"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.service on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.service"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.timer on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.timer"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-policy.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.timer on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.timer",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
+      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.service on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.service"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-docker-image-prune.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-image-prune.timer on the host settles it",
+      "file": "ansible/roles/host_baseline/files/branchleft-docker-image-prune.timer"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-policy.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.service on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not known from the repository: the whole-host container did not show this unit loaded and the repository does not say it is enabled on the host; systemctl is-enabled branchleft-docker-user-watch.timer on the host settles it",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-host-egress.timer",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
+      "file": "ansible/roles/egress_nat/vars/main.yml"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
+      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    }
+  ]
+}

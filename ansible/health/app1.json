@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "host": "app1",
+  "units": ["node_exporter.service"],
+  "timers": [
+    {
+      "timer": "branchleft-break-glass-expire.timer",
+      "service": "branchleft-break-glass-expire.service"
+    },
+    {
+      "timer": "branchleft-break-glass-textfile.timer",
+      "service": "branchleft-break-glass-textfile.service"
+    },
+    {
+      "timer": "branchleft-slot-image-textfile.timer",
+      "service": "branchleft-slot-image-textfile.service"
+    }
+  ],
+  "compose": [
+    {
+      "instance": "website",
+      "services": ["website", "website-metrics", "contact-metrics"]
+    },
+    {
+      "instance": "publicpress-website",
+      "services": ["publicpress-website"]
+    }
+  ],
+  "ports": [],
+  "tenants": true,
+  "removed": {
+    "compose": [],
+    "timers": [],
+    "units": [],
+    "ports": []
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "host": "edget",
+  "units": ["node_exporter.service"],
+  "timers": [],
+  "compose": [],
+  "ports": [],
+  "tenants": false,
+  "removed": {
+    "compose": [],
+    "timers": [],
+    "units": [],
+    "ports": []
+  }
+}
