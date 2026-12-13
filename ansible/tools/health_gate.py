@@ -612,6 +612,25 @@ class VerdictStore:
         }
         write_private(self._path(verdict.commit), json.dumps(body, sort_keys=True) + "\n")
 
+    def discard(self, commit: str) -> None:
+        """Delete the stored verdict of ``commit``, durably. No verdict is not an error."""
+        path = self._path(commit)
+        path.unlink(missing_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
+
+def forget_verdict(store: VerdictStore, commit: str) -> None:
+    """Delete the older verdict before a fresh judging starts. A failure here is the gate's red.
+
+    Once a fresh judging has begun, a crash, a timeout or a kill must leave nothing to replay.
+    """
+    store.discard(commit)
+
 
 # --- the clock, the process runner and the real reader --------------------------------------------
 
@@ -1185,34 +1204,54 @@ def _observe(
     previous: Read | None = None
     new: frozenset[Finding] = frozenset()
     known: frozenset[Finding] = frozenset()
-    while True:
-        deadline.check()
-        try:
-            read: Read | None = take_read(reader, manifest, tenants.slugs if tenants else ())
-        except ReadError:
-            read = None
-        if read is None:
-            found = frozenset({Finding("gate:read", "unreadable")})
-        else:
-            found = (
-                read.findings
-                | restarts.look(read, clock())
-                | _absences(record, read, manifest, tenants)
-            )
-            previous = read
-        if tenant_problem is not None:
-            found = found | {tenant_problem}
-        new = frozenset(item for item in found if not is_known(item, baseline))
-        known = found - new
-        streak = 0 if new else streak + 1
-        if (
-            streak >= GOOD_READS_NEEDED and restarts.quiet(clock())
-        ) or clock() + READ_INTERVAL_SECONDS > window_end:
-            break
-        wait(READ_INTERVAL_SECONDS)
+    seen: frozenset[Finding] = frozenset()  # the reds of the latest complete read
+    unreadable = False
+    try:
+        while True:
+            deadline.check()
+            try:
+                read: Read | None = take_read(reader, manifest, tenants.slugs if tenants else ())
+            except ReadError:
+                read = None
+            unreadable = read is None
+            if read is None:
+                found = frozenset({Finding("gate:read", "unreadable")})
+            else:
+                found = (
+                    read.findings
+                    | restarts.look(read, clock())
+                    | _absences(record, read, manifest, tenants)
+                )
+                previous = read
+            if tenant_problem is not None:
+                found = found | {tenant_problem}
+            new = frozenset(item for item in found if not is_known(item, baseline))
+            known = found - new
+            streak = 0 if new else streak + 1
+            if read is not None:
+                seen = new
+            if (
+                streak >= GOOD_READS_NEEDED and restarts.quiet(clock())
+            ) or clock() + READ_INTERVAL_SECONDS > window_end:
+                break
+            wait(READ_INTERVAL_SECONDS)
+    except DeadlineExceededError:
+        trouble = frozenset({Finding("gate:deadline", "timeout")})
+        return Outcome(RED, with_seen_red(seen, trouble), previous)
     if streak >= GOOD_READS_NEEDED and restarts.quiet(clock()):
         return Outcome(KNOWN_RED if known else GREEN, known, previous)
+    if unreadable:
+        return Outcome(RED, with_seen_red(seen, new), previous)
     return Outcome(RED, new or frozenset({Finding("gate:window", "unstable")}), previous)
+
+
+def with_seen_red(seen: frozenset[Finding], trouble: frozenset[Finding]) -> frozenset[Finding]:
+    """A run that ends in trouble (a timeout, an unreadable read) keeps the red it last saw.
+
+    ``seen`` is the red of the latest complete read. A red seen early and followed by complete
+    good reads leaves ``seen`` empty, so a slow start is not held against the commit.
+    """
+    return seen | trouble
 
 
 def keeps_verdict(reported: Iterable[Finding]) -> bool:
@@ -1264,6 +1303,7 @@ def _judge_and_store(
                 f"health={stored.health} count={stored.count}"
             )
             return stored
+        forget_verdict(verdicts, commit)
     outcome = _outcome(request, reader, records, deadline, clock, sleep)
     health, reported, read = outcome.health, outcome.reported, outcome.read
     verdict = Verdict(commit, health, 0 if health == GREEN else len(reported))

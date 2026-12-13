@@ -734,8 +734,8 @@ every 20 seconds is red though no two reads in a row catch it twice. A red read 
 of good reads again; the window ends the reading, and a window without both is red. The whole gate
 has 300 seconds. Each read is a command in its own process group and is killed with it when its
 time is spent; the real entry also arms a signal backstop just past the deadline that answers red
-and leaves. A timeout is red. **A loop slower than the minute is not seen**: a unit that restarts
-every two minutes can pass.
+and leaves. A timeout is red. **A service that restarts less often than once a minute is not
+seen**: one that restarts every two minutes can pass.
 
 **The record** is `DIR/health-record.json`, one root-only file, written whole and durably (a
 synced temporary file renamed over it) and only for a green or known-red verdict:
@@ -753,9 +753,13 @@ dropping the thing from its own manifest.
 seen on the host is kept: asking again about that commit gets the same red, so a cut session
 asked twice cannot turn a red green. A red that is the gate's own trouble (an unreadable manifest
 or record, a timeout, a crash, a return to a commit the record does not name) is answered red but
-not kept, and the commit may be judged again. A stored green or known-red is replayed only while
-the last-good record exists, reads cleanly and names that same commit; otherwise the host is
-judged again. The verdict is written first and the record second, so a write that fails between
+not kept, and the commit may be judged again. If a run ends in a timeout or an unreadable read and
+its latest complete read was red, that red is kept with the trouble; a red seen early and followed
+by complete good reads is a slow start and is not. A stored green or known-red is replayed only
+while the last-good record exists, reads cleanly and names that same commit; otherwise the host
+is judged again, and the older verdict of that commit is deleted before the new judging starts (if
+the deletion fails the answer is red), so a crash, timeout or kill later leaves nothing to
+replay. The verdict is written first and the record second, so a write that fails between
 them (a full disk, a kill) leaves a green no record names, which is never replayed. `--mode return`
 reads the host again and never lifts a stored red, and it records last good only for the commit
 the record already names; a return to any other commit is red and records nothing. A damaged
@@ -770,8 +774,10 @@ after an apply, its answer logged and ignored), so standing faults are found and
 
 **For the wiring change** (the pull program calls the gate): call it only after an apply of that
 exact commit succeeded; treat anything other than exit 0 plus the exact line `health=green
-count=0` as red; and put the manifests and their `removed` lists under CODEOWNERS, since a
-release that edits its own manifest chooses what is judged.
+count=0` as red; ask again at most once; put the manifests and their `removed` lists under
+CODEOWNERS, since a release that edits its own manifest chooses what is judged; and measure, on a
+real host with tenants, how long `docker compose config --services` takes per read, reading it
+once per run instead if it is slow.
 
 **How the record fits the pull program.** The pull program keeps `last-good` in the same kind of
 private directory, but as a bare commit it captures when the _next_ apply starts, from a release
