@@ -14,6 +14,7 @@ guards it against the broken stand-in, and require that test to go red.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import json
@@ -46,7 +47,7 @@ MANIFEST: dict[str, object] = {
     "compose": [{"instance": "edge", "services": ["caddy"]}],
     "ports": [80, 443],
     "tenants": False,
-    "removed": {"compose": [], "timers": []},
+    "removed": {"compose": [], "timers": [], "units": [], "ports": []},
 }
 
 
@@ -63,8 +64,9 @@ def container(
     health: str = "healthy",
     restarts: int = 0,
     exit_code: int = 0,
+    policy: str = "no",
 ) -> tool.ContainerState:
-    return tool.ContainerState(service, state, health, restarts, exit_code)
+    return tool.ContainerState(service, state, health, restarts, exit_code, policy)
 
 
 class FakeReader:
@@ -73,8 +75,11 @@ class FakeReader:
     def __init__(self) -> None:
         self.units: dict[str, tool.UnitState] = {}
         self.failed: set[str] = set()
+        self.unparsed_failed: list[str] = []
         self.compose: set[str] = set()
+        self.unparsed_compose: list[str] = []
         self.containers: dict[str, list[tool.ContainerState]] = {}
+        self.defined: dict[str, tuple[str, ...]] = {}
         self.ports: set[int] = set()
         self.calls = 0
         self.error: BaseException | None = None
@@ -88,17 +93,21 @@ class FakeReader:
         self._touch()
         return self.units.get(name, MISSING)
 
-    def failed_units(self) -> frozenset[str]:
+    def failed_units(self) -> tool.Listing:
         self._touch()
-        return frozenset(self.failed)
+        return tool.Listing(frozenset(self.failed), tuple(self.unparsed_failed))
 
-    def compose_instances(self) -> frozenset[str]:
+    def compose_instances(self) -> tool.Listing:
         self._touch()
-        return frozenset(self.compose)
+        return tool.Listing(frozenset(self.compose), tuple(self.unparsed_compose))
 
     def containers_of(self, instance: str) -> tuple[tool.ContainerState, ...]:
         self._touch()
         return tuple(self.containers.get(instance, []))
+
+    def defined_services(self, instance: str) -> tuple[str, ...]:
+        self._touch()
+        return self.defined.get(instance, ())
 
     def listening_ports(self) -> frozenset[int]:
         self._touch()
@@ -108,6 +117,7 @@ class FakeReader:
         self.units[f"branchleft-compose@{instance}.service"] = unit("active", "exited")
         self.compose.add(instance)
         self.containers[instance] = [container(name) for name in services]
+        self.defined[instance] = tuple(services)
 
 
 def healthy_world() -> FakeReader:
@@ -239,14 +249,29 @@ class ManifestTests(unittest.TestCase):
             tool.parse_manifest('{"schema": NaN}')
 
     def test_a_removed_name_may_not_also_be_declared(self) -> None:
-        with self.assertRaises(tool.ManifestError):
-            self.parse(removed={"compose": ["edge"], "timers": []})
-        with self.assertRaises(tool.ManifestError):
-            self.parse(removed={"compose": [], "timers": ["backup.timer"]})
+        for removed in (
+            {"compose": ["edge"], "timers": [], "units": [], "ports": []},
+            {"compose": [], "timers": ["backup.timer"], "units": [], "ports": []},
+            {"compose": [], "timers": [], "units": ["docker.service"], "ports": []},
+            {"compose": [], "timers": [], "units": [], "ports": [443]},
+        ):
+            with self.subTest(removed=removed), self.assertRaises(tool.ManifestError):
+                self.parse(removed=removed)
 
-    def test_window_is_bounded(self) -> None:
-        self.assertEqual(self.parse(window_seconds=60).window_seconds, 60)
-        for bad in (0, 5, 290, 301, "60"):
+    def test_removed_needs_all_four_lists(self) -> None:
+        with self.assertRaises(tool.ManifestError):
+            self.parse(removed={"compose": [], "timers": []})
+
+    def test_an_empty_manifest_is_refused(self) -> None:
+        with self.assertRaises(tool.ManifestError):
+            self.parse(units=[], timers=[], compose=[], ports=[])
+        with self.assertRaises(tool.ManifestError):
+            self.parse(units=[], timers=[], compose=[], ports=[], tenants=True)
+
+    def test_window_is_bounded_and_longer_than_the_quiet_time(self) -> None:
+        self.assertEqual(self.parse(window_seconds=70).window_seconds, 70)
+        self.assertGreater(70, tool.STABLE_SECONDS)
+        for bad in (0, 10, 69, 281, 301, "70"):
             with self.subTest(bad=bad), self.assertRaises(tool.ManifestError):
                 self.parse(window_seconds=bad)
 
@@ -310,12 +335,22 @@ class GateTests(unittest.TestCase):
         rig = Rig(self)
         answer = rig.ask(COMMIT_A)
         self.assertEqual((answer.code, answer.out), (0, "health=green count=0\n"))
-        self.assertEqual(rig.sleeps, [tool.SETTLE_SECONDS, 5, 5])
+        # The settle, then a read every five seconds until sixty quiet seconds have passed.
+        self.assertEqual(rig.sleeps, [tool.SETTLE_SECONDS] + [5] * 12)
         record = rig.record()
         assert record is not None
         self.assertEqual(record.commit, COMMIT_A)
         self.assertEqual(record.red, ())
-        self.assertEqual(record.present, ("compose:edge", "timer:backup.timer"))
+        self.assertEqual(
+            record.present,
+            (
+                "compose:edge",
+                "port:443",
+                "port:80",
+                "timer:backup.timer",
+                "unit:docker.service",
+            ),
+        )
 
     def test_no_record_means_any_red_is_red(self) -> None:
         rig = Rig(self)
@@ -510,7 +545,8 @@ class GateTests(unittest.TestCase):
         rig.script = one_bad_read
         answer = rig.ask(COMMIT_A)
         self.assertEqual(answer.out, "health=green count=0\n")
-        self.assertEqual(len(rig.sleeps), 1 + 4)  # settle, then four gaps between five reads
+        # A bad read is not a restart: the quiet minute still runs from the first read.
+        self.assertEqual(len(rig.sleeps), 1 + 12)
 
     def test_a_host_that_never_settles_is_red_inside_the_window(self) -> None:
         rig = Rig(self)
@@ -558,11 +594,162 @@ class GateTests(unittest.TestCase):
         rig.manifest_path.unlink()
         self.assertEqual(rig.ask(COMMIT_B).out, "health=red count=1\n")
 
-    def test_a_record_that_cannot_be_written_is_red_and_stays_red_on_a_re_ask(self) -> None:
+    def test_a_crash_loop_slower_than_the_reads_is_red(self) -> None:
+        """A unit that restarts every twenty seconds, though no two reads see it twice."""
+        rig = Rig(self)
+
+        def loop(step: int, reader: FakeReader) -> None:
+            restarts = step // 4
+            reader.units["docker.service"] = tool.UnitState(
+                "loaded", "active", "running", "success", restarts, 0
+            )
+
+        rig.script = loop
+        answer = rig.ask(COMMIT_A)
+        self.assertEqual((answer.code, answer.out), (30, "health=red count=1\n"))
+        self.assertIsNone(rig.record())
+
+    def test_a_restart_in_the_quiet_minute_starts_the_minute_again(self) -> None:
+        rig = Rig(self)
+
+        def one_restart(step: int, reader: FakeReader) -> None:
+            restarts = 1 if step >= 5 else 0
+            reader.units["docker.service"] = tool.UnitState(
+                "loaded", "active", "running", "success", restarts, 0
+            )
+
+        rig.script = one_restart
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=green count=0\n")
+        # The restart is seen at the read after the fifth sleep; sixty quiet seconds follow it.
+        self.assertEqual(len(rig.sleeps), 1 + 5 + 12)
+
+    def test_an_unreadable_failed_unit_line_is_red_counted_and_named_in_the_journal(self) -> None:
+        rig = Rig(self)
+        rig.reader.unparsed_failed = ["systemd-fsck?dev-disk-by?x2d?", "weird?name"]
+        answer = rig.ask(COMMIT_A)
+        self.assertEqual((answer.code, answer.out), (30, "health=red count=2\n"))
+        self.assertIn("systemd-fsck", rig.journal_text())
+        self.assertNotIn("systemd-fsck", answer.out)
+
+    def test_an_unreadable_compose_listing_line_is_red(self) -> None:
+        rig = Rig(self)
+        rig.reader.unparsed_compose = ["branchleft-compose@?"]
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_record_that_cannot_be_written_is_red_and_the_green_is_never_replayed(self) -> None:
         rig = Rig(self)
         with mock.patch.object(tool.RecordStore, "save", side_effect=OSError("disk full")):
             self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        calls = rig.reader.calls
+        self.assertIsNone(rig.record())
+        # The verdict file says green, but no record names the commit: judge again.
+        again = rig.ask(COMMIT_A)
+        self.assertGreater(rig.reader.calls, calls)
+        self.assertEqual(again.out, "health=green count=0\n")
+
+    def test_each_write_failing_in_turn_never_leaves_a_green_behind_a_red_answer(self) -> None:
+        real = tool.write_private
+        for failing in (1, 2):
+            for error in (OSError("disk full"), KeyboardInterrupt()):
+                with self.subTest(failing=failing, error=type(error).__name__):
+                    rig = Rig(self)
+                    writes = [0]
+
+                    def flaky(path: Path, text: str, *, n: int = failing, e: BaseException = error) -> None:
+                        writes[0] += 1
+                        if writes[0] == n:
+                            raise e
+                        real(path, text)
+
+                    out = io.StringIO()
+                    with (
+                        mock.patch.object(tool, "write_private", flaky),
+                        contextlib.redirect_stdout(out),
+                        contextlib.suppress(KeyboardInterrupt),
+                    ):
+                        self.ask_into(rig, COMMIT_A)
+                    self.assertNotIn("green", out.getvalue())
+                    calls = rig.reader.calls
+                    again = rig.ask(COMMIT_A)
+                    if failing == 2:
+                        # A green verdict was written, no record names the commit: not replayed.
+                        self.assertGreater(rig.reader.calls, calls)
+                    self.assertEqual(again.out, "health=green count=0\n")
+
+    def ask_into(self, rig: Rig, commit: str) -> None:
+        tool.main(
+            [
+                "--mode",
+                "apply",
+                "--commit",
+                commit,
+                "--manifest",
+                str(rig.manifest_path),
+                "--state-dir",
+                str(rig.state),
+                "--tenants-file",
+                str(rig.tenants_path),
+            ],
+            reader=rig.reader,
+            journal=rig,
+            clock=lambda: rig.now,
+            sleep=rig.sleep,
+        )
+
+    def test_a_stored_green_is_replayed_only_when_the_record_names_the_commit(self) -> None:
+        rig = Rig(self)
+        rig.go_green_record(COMMIT_A)
+        calls = rig.reader.calls
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=green count=0\n")
+        self.assertEqual(rig.reader.calls, calls)  # replayed
+        other = tool.Record(COMMIT_B, (), ())
+        rig.seed(other)
+        rig.reader.ports = {80}  # the host has since lost a port
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")  # judged again
+        self.assertGreater(rig.reader.calls, calls)
+
+    def test_a_stored_green_with_no_record_is_judged_again(self) -> None:
+        rig = Rig(self)
+        rig.go_green_record(COMMIT_A)
+        (rig.state / tool.RECORD_NAME).unlink()
+        rig.reader.ports = {80}
         self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_stored_green_with_a_damaged_record_is_red(self) -> None:
+        rig = Rig(self)
+        rig.go_green_record(COMMIT_A)
+        (rig.state / tool.RECORD_NAME).write_text("{", encoding="utf-8")
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_crash_is_answered_red_but_may_be_judged_again(self) -> None:
+        rig = Rig(self)
+        rig.reader.error = RuntimeError("boom")
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        self.assertFalse(list((rig.state / tool.VERDICT_DIRECTORY).glob("*.json")))
+        rig.reader.error = None
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=green count=0\n")
+
+    def test_a_red_that_was_observed_stays_red(self) -> None:
+        rig = Rig(self)
+        rig.reader.ports = {80}
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        rig.reader.ports = {80, 443}
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_return_only_records_the_commit_the_record_already_names(self) -> None:
+        rig = Rig(self)
+        rig.go_green_record(COMMIT_A)
+        self.assertEqual(rig.ask(COMMIT_A, mode="return").out, "health=green count=0\n")
+        answer = rig.ask(COMMIT_B, mode="return")
+        self.assertEqual((answer.code, answer.out), (30, "health=red count=1\n"))
+        record = rig.record()
+        assert record is not None
+        self.assertEqual(record.commit, COMMIT_A)
+        self.assertFalse((rig.state / tool.VERDICT_DIRECTORY / f"{COMMIT_B}.json").exists())
+
+    def test_a_return_with_no_record_is_red_and_records_nothing(self) -> None:
+        rig = Rig(self)
+        self.assertEqual(rig.ask(COMMIT_A, mode="return").out, "health=red count=1\n")
         self.assertIsNone(rig.record())
 
     def test_a_damaged_record_is_red_and_is_left_alone(self) -> None:
@@ -580,10 +767,61 @@ class GateTests(unittest.TestCase):
         self.assertEqual(rig.reader.calls, 0)
         self.assertFalse(rig.state.exists())
 
-    def test_step_and_return_modes_run(self) -> None:
-        for mode in ("step", "return"):
-            rig = Rig(self)
-            self.assertEqual(rig.ask(COMMIT_A, mode=mode).out, "health=green count=0\n")
+    def test_step_mode_runs(self) -> None:
+        rig = Rig(self)
+        self.assertEqual(rig.ask(COMMIT_A, mode="step").out, "health=green count=0\n")
+
+    def test_help_and_bad_arguments_print_nothing_on_standard_output(self) -> None:
+        for argv in (["--help"], ["-h"], [], ["--mode", "apply", "--commit", "short"], ["--com"]):
+            with self.subTest(argv=argv):
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    contextlib.redirect_stdout(out),
+                    contextlib.redirect_stderr(err),
+                    self.assertRaises(SystemExit) as caught,
+                ):
+                    tool.main(argv, reader=FakeReader(), journal=_Journal())
+                self.assertEqual(out.getvalue(), "")
+                self.assertNotEqual(caught.exception.code, 0)
+
+    def test_a_manifest_that_is_a_link_or_too_large_is_red_and_judged_again(self) -> None:
+        rig = Rig(self)
+        real = rig.directory / "real.json"
+        real.write_text(rig.manifest_path.read_text(encoding="utf-8"), encoding="utf-8")
+        rig.manifest_path.unlink()
+        rig.manifest_path.symlink_to(real)
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        rig.manifest_path.unlink()
+        rig.manifest_path.write_text(" " * (tool.MAX_FILE_BYTES + 1), encoding="utf-8")
+        self.assertEqual(rig.ask(COMMIT_B).out, "health=red count=1\n")
+        rig.manifest_path.write_text(real.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=green count=0\n")
+
+    def test_a_release_whose_manifest_drops_a_unit_or_a_port_is_red(self) -> None:
+        rig = Rig(self)
+        rig.go_green_record(COMMIT_A)
+        body = dict(MANIFEST)
+        body["units"] = []
+        body["ports"] = [80]
+        rig.set_manifest(body)
+        answer = rig.ask(COMMIT_B)
+        self.assertEqual((answer.code, answer.out), (30, "health=red count=2\n"))
+        self.assertIn("unit:docker.service", rig.journal_text())
+        self.assertIn("port:443", rig.journal_text())
+
+    def test_a_dropped_unit_or_port_is_not_red_when_removed_names_it(self) -> None:
+        rig = Rig(self)
+        rig.go_green_record(COMMIT_A)
+        body = dict(MANIFEST)
+        body["units"] = []
+        body["ports"] = [80]
+        body["removed"] = {"compose": [], "timers": [], "units": ["docker.service"], "ports": [443]}
+        rig.set_manifest(body)
+        self.assertEqual(rig.ask(COMMIT_B).out, "health=green count=0\n")
+        record = rig.record()
+        assert record is not None
+        self.assertNotIn("unit:docker.service", record.present)
+        self.assertNotIn("port:443", record.present)
 
     def test_standard_output_is_one_fixed_line_and_names_go_to_the_journal(self) -> None:
         rig = Rig(self)
@@ -675,10 +913,50 @@ class TenantTests(unittest.TestCase):
     def test_a_tenant_stack_with_nothing_running_or_unhealthy_is_red(self) -> None:
         rig = self.rig()
         rig.reader.containers[TENANT_SLUG] = []
-        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=2\n")  # web and db both missing
         other = self.rig()
-        other.reader.containers[TENANT_SLUG] = [container("web", health="unhealthy")]
+        other.reader.containers[TENANT_SLUG] = [
+            container("web", health="unhealthy"),
+            container("db"),
+        ]
         self.assertEqual(other.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_service_the_compose_file_defines_but_never_created_is_red(self) -> None:
+        rig = self.rig()
+        rig.reader.containers[TENANT_SLUG] = [container("web")]  # db was never created
+        answer = rig.ask(COMMIT_A)
+        self.assertEqual((answer.code, answer.out), (30, "health=red count=1\n"))
+        self.assertIn("/db", rig.journal_text())
+        self.assertNotIn(TENANT_SLUG, rig.journal_text())
+
+    def test_an_instance_whose_compose_file_defines_nothing_is_red(self) -> None:
+        rig = self.rig()
+        rig.reader.defined[TENANT_SLUG] = ()
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_container_that_exited_cleanly_is_good_only_when_its_policy_is_no(self) -> None:
+        rig = self.rig()
+        rig.reader.containers[TENANT_SLUG] = [
+            container("web"),
+            container("db", state="exited", health="none", exit_code=0, policy="no"),
+        ]
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=green count=0\n")
+        for policy in ("always", "unless-stopped", "on-failure"):
+            with self.subTest(policy=policy):
+                other = self.rig()
+                other.reader.containers[TENANT_SLUG] = [
+                    container("web"),
+                    container("db", state="exited", health="none", exit_code=0, policy=policy),
+                ]
+                self.assertEqual(other.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_container_that_exited_with_an_error_is_red_whatever_its_policy(self) -> None:
+        rig = self.rig()
+        rig.reader.containers[TENANT_SLUG] = [
+            container("web"),
+            container("db", state="exited", health="none", exit_code=1, policy="no"),
+        ]
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
 
     def test_a_tenant_the_file_says_was_retired_is_not_red(self) -> None:
         rig = self.rig()
@@ -691,7 +969,7 @@ class TenantTests(unittest.TestCase):
     def test_tenant_names_never_reach_standard_output_or_the_journal(self) -> None:
         rig = self.rig()
         rig.go_green_record(COMMIT_A)
-        rig.reader.containers[TENANT_SLUG] = [container("web", health="unhealthy")]
+        rig.reader.containers[TENANT_SLUG] = [container("web", health="unhealthy"), container("db")]
         rig.write_tenants([TENANT_SLUG])  # the second stack has vanished too
         answer = rig.ask(COMMIT_B)
         self.assertEqual(answer.out, "health=red count=2\n")
@@ -722,12 +1000,20 @@ class VerdictTests(unittest.TestCase):
         self.assertIsNone(rig.record())
         self.assertEqual(rig.ask(COMMIT_A, mode="return").out, "health=red count=1\n")
 
-    def test_a_red_from_a_timeout_or_crash_is_also_kept(self) -> None:
+    def test_a_red_from_a_timeout_is_judged_again_but_an_observed_red_is_kept(self) -> None:
         rig = Rig(self)
-        rig.reader.error = RuntimeError("boom")
+
+        def slow(step: int, reader: FakeReader) -> None:
+            rig.now += 200
+
+        rig.script = slow
         self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
-        rig.reader.error = None
-        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+        rig.script = None
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=green count=0\n")
+        rig.reader.ports = {80}
+        self.assertEqual(rig.ask(COMMIT_B).out, "health=red count=1\n")
+        rig.reader.ports = {80, 443}
+        self.assertEqual(rig.ask(COMMIT_B).out, "health=red count=1\n")
 
     def test_a_known_red_verdict_is_replayed_as_it_was(self) -> None:
         rig = Rig(self)
@@ -877,26 +1163,52 @@ class SystemReaderTests(unittest.TestCase):
     def test_failed_units_and_compose_instances(self) -> None:
         listing = "a.service loaded failed failed A\n● b.timer loaded failed failed B\n"
         reader = self.reader({"--failed": listing})
-        self.assertEqual(reader.failed_units(), frozenset({"a.service", "b.timer"}))
+        self.assertEqual(
+            reader.failed_units(), tool.Listing(frozenset({"a.service", "b.timer"}), ())
+        )
         compose = "branchleft-compose@edge.service loaded active exited X\n"
         self.assertEqual(
             self.reader({"branchleft-compose@*": compose}).compose_instances(),
-            frozenset({"edge"}),
+            tool.Listing(frozenset({"edge"}), ()),
         )
+
+    def test_a_line_the_reader_cannot_parse_is_kept_not_dropped(self) -> None:
+        listing = (
+            "systemd-fsck@dev-disk-by\\x2duuid-1234.service loaded failed failed fsck\n"
+            "a.service loaded failed failed A\n"
+        )
+        failed = self.reader({"--failed": listing}).failed_units()
+        self.assertEqual(failed.names, frozenset({"a.service"}))
+        self.assertEqual(len(failed.unparsed), 1)
+        self.assertNotIn("\\", failed.unparsed[0])
+        compose = (
+            "branchleft-compose@Weird_Name.service loaded active exited X\n"
+            "branchleft-compose@ok.service loaded active exited X\n"
+        )
+        found = self.reader({"branchleft-compose@*": compose}).compose_instances()
+        self.assertEqual(found.names, frozenset({"ok"}))
+        self.assertEqual(len(found.unparsed), 1)
+        self.assertNotIn("Weird", found.unparsed[0])  # a tenant-looking name is never kept
 
     def test_containers_are_read_with_two_commands(self) -> None:
         reader = self.reader(
             {
                 "ps -aq": "abc123def456\n0123456789ab\n",
-                "inspect": "caddy|running|healthy|0|0\nweb|exited|none|2|1\n",
+                "inspect": "caddy|running|healthy|0|0|no\nweb|exited|none|2|1|always\n",
             }
         )
         self.assertEqual(
             reader.containers_of("edge"),
-            (container("caddy"), container("web", "exited", "none", 2, 1)),
+            (container("caddy"), container("web", "exited", "none", 2, 1, "always")),
         )
         empty = self.reader({"ps -aq": ""})
         self.assertEqual(empty.containers_of("edge"), ())
+
+    def test_the_services_a_compose_file_defines_are_read_by_name(self) -> None:
+        reader = self.reader({"config --services": "web\ndb\n"})
+        self.assertEqual(reader.defined_services("acme"), ("web", "db"))
+        with self.assertRaises(tool.ReadError):
+            self.reader({"config --services": "web\n../db\n"}).defined_services("acme")
 
     def test_listening_ports_come_from_the_socket_table(self) -> None:
         table = (
@@ -1002,6 +1314,135 @@ class SabotageTests(unittest.TestCase):
             "test_a_changed_failure_signature_is_not_known_red",
             mock.patch.object(tool, "is_known", names_only),
         )
+
+    def test_a_crash_loop_passing_on_three_reads_is_caught(self) -> None:
+        self.goes_red(
+            GateTests,
+            "test_a_crash_loop_slower_than_the_reads_is_red",
+            mock.patch.object(tool, "STABLE_SECONDS", 0),
+        )
+        self.goes_red(
+            GateTests,
+            "test_a_restart_in_the_quiet_minute_starts_the_minute_again",
+            mock.patch.object(tool, "STABLE_SECONDS", 0),
+        )
+
+    def test_unreadable_failed_unit_lines_dropped_are_caught(self) -> None:
+        self.goes_red(
+            GateTests,
+            "test_an_unreadable_failed_unit_line_is_red_counted_and_named_in_the_journal",
+            mock.patch.object(tool, "unparsed_findings", lambda *args: frozenset()),
+        )
+        self.goes_red(
+            GateTests,
+            "test_an_unreadable_compose_listing_line_is_red",
+            mock.patch.object(tool, "unparsed_findings", lambda *args: frozenset()),
+        )
+
+        def dropping(text: str, pattern: re.Pattern[str]) -> tool.Listing:
+            names = {tool.first_unit(line, pattern) for line in text.splitlines()} - {""}
+            return tool.Listing(frozenset(names), ())
+
+        self.goes_red(
+            SystemReaderTests,
+            "test_a_line_the_reader_cannot_parse_is_kept_not_dropped",
+            mock.patch.object(tool, "split_listing", dropping),
+        )
+
+    def test_a_green_replayed_without_a_record_naming_it_is_caught(self) -> None:
+        for name in (
+            "test_a_stored_green_with_no_record_is_judged_again",
+            "test_a_stored_green_is_replayed_only_when_the_record_names_the_commit",
+            "test_each_write_failing_in_turn_never_leaves_a_green_behind_a_red_answer",
+            "test_a_record_that_cannot_be_written_is_red_and_the_green_is_never_replayed",
+        ):
+            with self.subTest(name=name):
+                self.goes_red(
+                    GateTests,
+                    name,
+                    mock.patch.object(tool, "replayable", lambda *args: True),
+                )
+
+    def test_a_return_recording_another_commit_is_caught(self) -> None:
+        self.goes_red(
+            GateTests,
+            "test_a_return_only_records_the_commit_the_record_already_names",
+            mock.patch.object(tool, "return_allowed", lambda *args: True),
+        )
+        self.goes_red(
+            GateTests,
+            "test_a_return_with_no_record_is_red_and_records_nothing",
+            mock.patch.object(tool, "return_allowed", lambda *args: True),
+        )
+
+    def test_a_clean_exit_counted_good_whatever_the_policy_is_caught(self) -> None:
+        self.goes_red(
+            TenantTests,
+            "test_a_container_that_exited_cleanly_is_good_only_when_its_policy_is_no",
+            mock.patch.object(tool, "clean_exit_is_good", lambda item: True),
+        )
+
+    def test_judging_only_the_containers_that_exist_is_caught(self) -> None:
+        def from_containers(reader: tool.Reader, instance: str) -> tuple[str, ...]:
+            return tuple(item.service for item in reader.containers_of(instance))
+
+        for name in (
+            "test_a_service_the_compose_file_defines_but_never_created_is_red",
+            "test_an_instance_whose_compose_file_defines_nothing_is_red",
+        ):
+            with self.subTest(name=name):
+                self.goes_red(
+                    TenantTests,
+                    name,
+                    mock.patch.object(tool, "tenant_services", from_containers),
+                )
+
+    def test_a_manifest_that_hides_a_break_is_caught(self) -> None:
+        self.goes_red(
+            GateTests,
+            "test_a_release_whose_manifest_drops_a_unit_or_a_port_is_red",
+            mock.patch.object(tool, "vanished", lambda *args: frozenset()),
+        )
+        self.goes_red(
+            ManifestTests,
+            "test_an_empty_manifest_is_refused",
+            mock.patch.object(tool, "refuse_empty", lambda manifest: None),
+        )
+
+    def test_help_on_standard_output_is_caught(self) -> None:
+        def plain_parser() -> argparse.ArgumentParser:
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--mode")
+            parser.add_argument("--commit")
+            return parser
+
+        self.goes_red(
+            GateTests,
+            "test_help_and_bad_arguments_print_nothing_on_standard_output",
+            mock.patch.object(tool, "_parser", plain_parser),
+        )
+
+    def test_a_manifest_read_through_a_link_is_caught(self) -> None:
+        def follows(path: Path, *, shared: bool = False) -> str:
+            return path.read_text(encoding="ascii")
+
+        self.goes_red(
+            GateTests,
+            "test_a_manifest_that_is_a_link_or_too_large_is_red_and_judged_again",
+            mock.patch.object(tool, "read_private", follows),
+        )
+
+    def test_a_crash_kept_as_a_permanent_red_is_caught(self) -> None:
+        for name in (
+            "test_a_crash_is_answered_red_but_may_be_judged_again",
+            "test_a_red_from_a_timeout_is_judged_again_but_an_observed_red_is_kept",
+        ):
+            with self.subTest(name=name):
+                self.goes_red(
+                    VerdictTests if "timeout" in name else GateTests,
+                    name,
+                    mock.patch.object(tool, "UNSTORED_NAMES", frozenset()),
+                )
 
 
 if __name__ == "__main__":
