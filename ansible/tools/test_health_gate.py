@@ -728,6 +728,85 @@ class GateTests(unittest.TestCase):
         (rig.state / tool.RECORD_NAME).write_text("{", encoding="utf-8")
         self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
 
+    def test_a_crashed_return_leaves_no_older_green_to_replay(self) -> None:
+        rig = Rig(self)
+        rig.go_green_record(COMMIT_A)
+        rig.reader.error = RuntimeError("boom")
+        self.assertEqual(rig.ask(COMMIT_A, mode="return").out, "health=red count=1\n")
+        self.assertFalse((rig.state / tool.VERDICT_DIRECTORY / f"{COMMIT_A}.json").exists())
+        rig.reader.error = None
+        rig.reader.ports = {80}  # the host is broken now
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_timeout_in_a_second_judging_leaves_no_older_green_to_replay(self) -> None:
+        rig = Rig(self)
+        rig.go_green_record(COMMIT_A)
+        rig.reader.ports = {80}
+
+        def slow(step: int, reader: FakeReader) -> None:
+            rig.now += 400
+
+        rig.script = slow
+        rig.ask(COMMIT_A, mode="return")
+        rig.script = None
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")
+
+    def test_a_verdict_that_cannot_be_deleted_is_red_and_nothing_is_read(self) -> None:
+        rig = Rig(self)
+        rig.go_green_record(COMMIT_A)
+        calls = rig.reader.calls
+        with mock.patch.object(tool.VerdictStore, "discard", side_effect=OSError("read-only")):
+            answer = rig.ask(COMMIT_A, mode="return")
+        self.assertEqual((answer.code, answer.out), (30, "health=red count=1\n"))
+        self.assertEqual(rig.reader.calls, calls)
+
+    def test_a_red_seen_before_the_last_read_failed_is_kept(self) -> None:
+        rig = Rig(self)
+        rig.reader.ports = {80}
+
+        def breaks(step: int, reader: FakeReader) -> None:
+            if step == 3:
+                reader.error = tool.ReadError("garbled")
+
+        rig.script = breaks
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=2\n")
+        self.assertIn("port:443", rig.journal_text())
+        rig.script = None
+        rig.reader.error = None
+        rig.reader.ports = {80, 443}  # healed
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=2\n")  # kept, as it was stored
+
+    def test_a_red_seen_before_a_timeout_is_kept(self) -> None:
+        rig = Rig(self)
+        rig.reader.ports = {80}
+
+        def slow(step: int, reader: FakeReader) -> None:
+            if step == 3:
+                rig.now += 400
+
+        rig.script = slow
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=2\n")
+        rig.script = None
+        rig.reader.ports = {80, 443}
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=2\n")
+
+    def test_a_slow_start_followed_by_good_reads_is_not_kept_when_the_run_then_fails(self) -> None:
+        rig = Rig(self)
+        rig.reader.ports = {80}
+
+        def slow_start(step: int, reader: FakeReader) -> None:
+            if step == 2:
+                reader.ports = {80, 443}
+            if step == 6:
+                reader.error = tool.ReadError("garbled")
+
+        rig.script = slow_start
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=red count=1\n")  # only the read trouble
+        self.assertIn("gate:read", rig.journal_text())
+        rig.script = None
+        rig.reader.error = None
+        self.assertEqual(rig.ask(COMMIT_A).out, "health=green count=0\n")
+
     def test_a_crash_is_answered_red_but_may_be_judged_again(self) -> None:
         rig = Rig(self)
         rig.reader.error = RuntimeError("boom")
@@ -1438,6 +1517,41 @@ class SabotageTests(unittest.TestCase):
             "test_a_manifest_that_is_a_link_or_too_large_is_red_and_judged_again",
             mock.patch.object(tool, "read_private", follows),
         )
+
+    def test_an_older_green_left_to_replay_is_caught(self) -> None:
+        for name in (
+            "test_a_crashed_return_leaves_no_older_green_to_replay",
+            "test_a_timeout_in_a_second_judging_leaves_no_older_green_to_replay",
+        ):
+            with self.subTest(name=name):
+                self.goes_red(
+                    GateTests,
+                    name,
+                    mock.patch.object(tool, "forget_verdict", lambda *args: None),
+                )
+
+    def test_a_failed_deletion_ignored_is_caught(self) -> None:
+        def ignoring(store: tool.VerdictStore, commit: str) -> None:
+            with contextlib.suppress(OSError):
+                store.discard(commit)
+
+        self.goes_red(
+            GateTests,
+            "test_a_verdict_that_cannot_be_deleted_is_red_and_nothing_is_read",
+            mock.patch.object(tool, "forget_verdict", ignoring),
+        )
+
+    def test_a_red_dropped_when_the_last_read_fails_is_caught(self) -> None:
+        for name in (
+            "test_a_red_seen_before_the_last_read_failed_is_kept",
+            "test_a_red_seen_before_a_timeout_is_kept",
+        ):
+            with self.subTest(name=name):
+                self.goes_red(
+                    GateTests,
+                    name,
+                    mock.patch.object(tool, "with_seen_red", lambda seen, trouble: trouble),
+                )
 
     def test_a_crash_kept_as_a_permanent_red_is_caught(self) -> None:
         for name in (
