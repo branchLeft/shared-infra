@@ -50,7 +50,7 @@ the host's private inputs, then `roles/host_baseline`, then `roles/deploy_toolin
 roles and no other, plus the seeding tool of the host's inputs at one fixed root-only path, pinned by `checks/check_enrolment.py` (R12), so the first apply of every service role
 is the gated one.
 The other trees hold only what those hosts need. Delivery is `.github/workflows/release.yml`, which
-runs twice a day on a schedule and on request, and calls the reusable workflow in
+runs four times a day on a schedule and on request, and calls the reusable workflow in
 `branchLeft/github-workflows`; the trigger on the host is
 `roles/pull_trigger`, and ANS-17 describes the only approved path.
 

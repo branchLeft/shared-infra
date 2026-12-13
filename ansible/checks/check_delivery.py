@@ -885,7 +885,7 @@ def release_call_findings(name: str, job: dict[str, object]) -> list[str]:
     if not isinstance(directories, str) or directories.split() != ROLE_DIRECTORIES:
         findings.append(f"with.role-directories of job {name} must be {ROLE_DIRECTORIES!r}")
     # false, because the container shards ran on the pull request and the push delivery tests the
-    # merged tree; a release that ran every shard twice a day would hold the whole runner pool.
+    # merged tree; a release that ran every shard four times a day would hold the whole runner pool.
     if given.get("run-shards-on-delivery") is not False:
         findings.append(f"with.run-shards-on-delivery of job {name} must be the boolean false")
     for key in TRUE_ONLY_INPUTS:

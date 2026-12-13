@@ -70,6 +70,12 @@ name: Release
 # plan and one apply per repository, and a queued plan is replaced by a newer queued plan, so a
 # release's plan can be replaced by a later one and the run then ends red with nothing applied.
 #
+# Waiting deliveries are not cancelled. The one exception is the approve job, which cancels an
+# older approve job still waiting for the owner: a newer release has passed its deliver job, which
+# needs a green plan, so it replaces that approval. The two follow-on jobs hold `actions: write`
+# only to start the next run of this workflow; they hold no environment and no secret, and the
+# script they run cancels, reruns and deletes nothing. Pinned by scripts/test_workflow_concurrency.py.
+#
 # Every job's token is the least it needs, every action is pinned to a commit, and no `run:` holds
 # an expression: values reach a script only through `env:`. TARGET is always github.sha, the
 # commit this run was started on, never a branch name or a fresh read of main.

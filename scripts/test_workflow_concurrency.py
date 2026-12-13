@@ -6,6 +6,7 @@ See test_workflow_concurrency.comments.md, block 1.
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 import unittest
@@ -236,8 +237,11 @@ def job_problems(
     top_group: object,
     workflow_label: str,
     others: tuple[tuple[str, object, str], ...] = (),
+    cancel_ok: bool = False,
 ) -> list[str]:
     """A job never cancels, and never takes the workflow's own group or another workflow's.
+
+    cancel_ok is set only by approve_cancel_problems, for the one job it accepts.
 
     See test_workflow_concurrency.comments.md, block 5.
     """
@@ -265,10 +269,115 @@ def job_problems(
                     f"so the two workflows' runs would queue on one another: {group!r}"
                 )
                 break
-    problem = cancel_problem(where, config)
+    problem = None if cancel_ok else cancel_problem(where, config)
     if problem:
         found.append(f"{name}: {problem}")
     return found
+
+
+RELEASE_FILE = "release.yml"
+RELEASE_APPROVE_JOB = "approve"
+RELEASE_APPROVE_GROUP = "release-approve"
+FOLLOW_ON_JOBS = frozenset({"follow-on", "follow-on-held"})
+FOLLOW_ON_STEP = "python3 ansible/checks/release_steps.py follow-on"
+DELIVER_SUCCESS = "needs.deliver.result == 'success'"
+
+
+def group_of(config: object) -> object:
+    """The group a job or workflow concurrency value names, or ABSENT."""
+    if isinstance(config, str):
+        return config
+    if isinstance(config, dict):
+        return config.get("group", ABSENT)
+    return ABSENT
+
+
+def group_holders(documents: list[tuple[str, str]], group: str) -> list[str]:
+    """Every workflow and job, in any document, whose group is the one named (ignoring case)."""
+    holders = []
+    for name, text in documents:
+        try:
+            data = load(text)
+        except yaml.YAMLError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        top = data.get("concurrency")
+        if top is not None and isinstance(group_of(top), str) and group_of(top).strip().casefold() == group:
+            holders.append(f"{name}: workflow")
+        jobs = data.get("jobs")
+        for job_name, job in (jobs.items() if isinstance(jobs, dict) else []):
+            if isinstance(job, dict) and "concurrency" in job:
+                value = group_of(job["concurrency"])
+                if isinstance(value, str) and value.strip().casefold() == group:
+                    holders.append(f"{name}: job {job_name}")
+    return holders
+
+
+def success_operand(condition: object) -> bool:
+    """True when the if: is the expression with the delivery's success as one && operand."""
+    if not isinstance(condition, str):
+        return False
+    text = " ".join(condition.split())
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    return DELIVER_SUCCESS in [" ".join(part.split()) for part in text.split("&&")]
+
+
+def approve_cancel_problems(name: str, job_name: str, job: dict, documents: list[tuple[str, str]]) -> list[str]:
+    """Why the job may not be the one cancel-in-progress: true. Empty when it may.
+
+    It is accepted on release.yml's approve job only: the one job in group release-approve, not a
+    reusable call, holding only read tokens, after deliver, and only when deliver succeeded. The
+    approve job reaches no host, so a newer release that needs the owner replaces an older one
+    still waiting for the owner, and nothing else is cancelled. See
+    test_workflow_concurrency.comments.md, block 8.
+    """
+    if name != RELEASE_FILE or job_name != RELEASE_APPROVE_JOB:
+        return [f"{name}: job {job_name} is not release.yml's {RELEASE_APPROVE_JOB} job"]
+    problems = []
+    config = job.get("concurrency")
+    if not isinstance(config, dict) or config.get("group") != RELEASE_APPROVE_GROUP:
+        problems.append(f"the group is not exactly {RELEASE_APPROVE_GROUP!r}")
+    if group_holders(documents, RELEASE_APPROVE_GROUP) != [f"{RELEASE_FILE}: job {RELEASE_APPROVE_JOB}"]:
+        problems.append("another job or workflow is in the group")
+    if "uses" in job:
+        problems.append("the job is a call of a reusable workflow")
+    if job.get("permissions") != {"contents": "read", "actions": "read"}:
+        problems.append("the job does not hold only contents: read and actions: read")
+    needs = job.get("needs")
+    needs_list = [needs] if isinstance(needs, str) else needs if isinstance(needs, list) else []
+    if "deliver" not in needs_list:
+        problems.append("the job does not need deliver")
+    if not success_operand(job.get("if")):
+        problems.append(f"its if: does not hold {DELIVER_SUCCESS} as an && operand")
+    return problems
+
+
+def follow_on_problems(job_name: str, job: dict) -> list[str]:
+    """Why a release.yml job may not hold actions: write. Empty when it is one of the two follow-ons.
+
+    Each holds only the checkout and the one follow-on step, with no environment and no secret:
+    the job's own token is the one it uses. See test_workflow_concurrency.comments.md, block 8.
+    """
+    if job_name not in FOLLOW_ON_JOBS:
+        return [f"job {job_name} holds actions: write, which only follow-on jobs may"]
+    problems = []
+    if job.get("permissions") != {"contents": "read", "actions": "write"}:
+        problems.append(f"job {job_name} does not hold only contents: read and actions: write")
+    if "environment" in job:
+        problems.append(f"job {job_name} has an environment")
+    if "uses" in job or "secrets." in str(job):
+        problems.append(f"job {job_name} is a reusable call or names a secret")
+    steps = job.get("steps")
+    if not isinstance(steps, list) or len(steps) != 2:
+        return problems + [f"job {job_name} does not have exactly two steps"]
+    checkout, follow = steps
+    if not (isinstance(checkout, dict) and str(checkout.get("uses", "")).startswith("actions/checkout@")):
+        problems.append(f"job {job_name} first step is not the checkout")
+    if not (isinstance(follow, dict) and "uses" not in follow and str(follow.get("run", "")).strip() == FOLLOW_ON_STEP):
+        problems.append(f"job {job_name} second step is not the follow-on step")
+    return problems
 
 
 def workflow_label(name: str, data: dict) -> str:
@@ -299,8 +408,16 @@ def others_for(name: str, documents: list[tuple[str, str]]) -> tuple[tuple[str, 
     return tuple(group for group in top_groups(documents) if group[0] != name)
 
 
-def violations(name: str, text: str, others: tuple[tuple[str, object, str], ...] = ()) -> list[str]:
+def violations(
+    name: str,
+    text: str,
+    others: tuple[tuple[str, object, str], ...] = (),
+    documents: list[tuple[str, str]] | None = None,
+) -> list[str]:
     """Every rule break in one workflow's text, or [] for a file that passes.
+
+    documents, when given, is the whole tree: it lets the one accepted cancel (approve_cancel_problems)
+    read every group. Without it no cancel is accepted.
 
     See test_workflow_concurrency.comments.md, block 6.
     """
@@ -349,7 +466,13 @@ def violations(name: str, text: str, others: tuple[tuple[str, object, str], ...]
         if not isinstance(job, dict):
             found.append(f"{name}: job {job_name} is not a mapping")
         elif "concurrency" in job:
-            found += job_problems(name, job_name, job, top_group, label, others)
+            may_cancel = (
+                documents is not None
+                and isinstance(job["concurrency"], dict)
+                and job["concurrency"].get("cancel-in-progress") is True
+                and not approve_cancel_problems(name, job_name, job, documents)
+            )
+            found += job_problems(name, job_name, job, top_group, label, others, cancel_ok=may_cancel)
     return found
 
 
@@ -369,7 +492,7 @@ class WorkflowConcurrencyTests(unittest.TestCase):
         documents = [(path.name, path.read_text(encoding="utf-8")) for path in workflow_files()]
         for name, text in documents:
             with self.subTest(workflow=name):
-                self.assertEqual(violations(name, text, others_for(name, documents)), [])
+                self.assertEqual(violations(name, text, others_for(name, documents), documents), [])
 
     def test_the_rules_are_not_vacuous_on_the_real_tree(self):
         # A walk that found no pull_request or merge_group workflow would pass
@@ -1056,7 +1179,10 @@ class WaitingDeliveryIsNeverCancelledTests(unittest.TestCase):
         for job_name, job in (data.get("jobs") or {}).items():
             perms = job.get("permissions")
             if perms == "write-all" or (isinstance(perms, dict) and perms.get("actions") == "write"):
-                found.append(f"{name}: job {job_name} holds actions: write")
+                if name == RELEASE_FILE:
+                    found += [f"{name}: {problem}" for problem in follow_on_problems(job_name, job)]
+                else:
+                    found.append(f"{name}: job {job_name} holds actions: write")
         return found
 
     def test_no_workflow_but_ci_holds_actions_write(self):
@@ -1083,6 +1209,169 @@ class WaitingDeliveryIsNeverCancelledTests(unittest.TestCase):
             "    steps:\n      - run: gh run cancel 1\n"
         )
         self.assertTrue(self.write_holders("cancel.yml", text))
+
+
+class ReleaseExemptionTests(unittest.TestCase):
+    """The one accepted cancel and the two follow-on writes hold on the real release.yml only.
+
+    Each condition has one sabotage on the real text, which must be refused for it.
+    See test_workflow_concurrency.comments.md, block 8.
+    """
+
+    def setUp(self):
+        self.documents = [(path.name, path.read_text(encoding="utf-8")) for path in workflow_files()]
+        self.release = dict(self.documents)[RELEASE_FILE]
+
+    def refusals(self, text: str, extra: tuple[tuple[str, str], ...] = ()) -> list[str]:
+        documents = [(n, text if n == RELEASE_FILE else t) for n, t in self.documents] + list(extra)
+        return violations(RELEASE_FILE, text, others_for(RELEASE_FILE, documents), documents)
+
+    def test_the_real_release_file_passes_with_its_accepted_cancel_and_writes(self):
+        self.assertEqual(self.refusals(self.release), [])
+        data = load(self.release)
+        for job_name in FOLLOW_ON_JOBS:
+            with self.subTest(job=job_name):
+                self.assertEqual(follow_on_problems(job_name, data["jobs"][job_name]), [])
+        self.assertEqual(group_holders(self.documents, RELEASE_APPROVE_GROUP), [f"{RELEASE_FILE}: job approve"])
+
+    def test_each_condition_of_the_accepted_cancel_has_a_refused_sabotage(self):
+        twin_start = self.release.index("\n  approve:\n") + 1
+        twin_end = self.release.index("  deliver-held:\n")
+        twin = self.release[twin_start:twin_end].replace("  approve:\n", "  approve-twin:\n", 1)
+        no_cancel_ok = "cancel-in-progress is True"
+        approve_block = "      group: release-approve\n      cancel-in-progress: true\n"
+        cases = [
+            ("group is not exactly release-approve",
+             approve_block, "      group: release-approve-two\n      cancel-in-progress: true\n", no_cancel_ok),
+            ("cancel-in-progress is an expression, not true",
+             approve_block, "      group: release-approve\n      cancel-in-progress: ${{ github.event_name == 'push' }}\n",
+             "cancel-in-progress is"),
+            ("a second job in the group",
+             "  deliver-held:\n", twin + "  deliver-held:\n", no_cancel_ok),
+            ("a workflow other than release.yml in the group",
+             None, None, no_cancel_ok),
+            ("the job is a reusable call",
+             "    name: Wait for the owner, then re-check the held hosts\n",
+             "    name: Wait for the owner, then re-check the held hosts\n    uses: ./.github/workflows/x.yml\n", no_cancel_ok),
+            ("the job holds a permission beyond read",
+             approve_block + "    permissions:\n      contents: read\n      actions: read\n",
+             approve_block + "    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n",
+             no_cancel_ok),
+            (
+                "the job does not need deliver",
+                ("    needs: [decide, deliver]\n    if: >-\n      needs.decide.outputs.switch == 'on'\n"
+                 "      && github.run_attempt == 1\n      && needs.decide.outputs.changes == 'yes'\n"
+                 "      && needs.decide.outputs.window == 'day'"),
+                ("    needs: [decide]\n    if: >-\n      needs.decide.outputs.switch == 'on'\n"
+                 "      && github.run_attempt == 1\n      && needs.decide.outputs.changes == 'yes'\n"
+                 "      && needs.decide.outputs.window == 'day'"),
+                no_cancel_ok,
+            ),
+            ("the if: lacks deliver's success",
+             "      && needs.deliver.result == 'success'\n", "", no_cancel_ok),
+            ("deliver's success is an || operand, not an && operand",
+             "      && needs.deliver.result == 'success'\n", "      || needs.deliver.result == 'success'\n", no_cancel_ok),
+            ("a second job cancels",
+             "      group: release-cut\n      cancel-in-progress: false\n",
+             "      group: release-cut\n      cancel-in-progress: true\n", "cancel-in-progress is True"),
+        ]
+        for label, old, new, fragment in cases:
+            with self.subTest(sabotage=label):
+                if old is None:
+                    self.assertTrue(
+                        any(fragment in line for line in self.refusals(
+                            self.release, extra=(("other.yml", OTHER_GROUP_WORKFLOW),))),
+                    )
+                    continue
+                self.assertIn(old, self.release)
+                text = self.release.replace(old, new, 1)
+                self.assertNotEqual(text, self.release)
+                found = self.refusals(text)
+                self.assertTrue(any(fragment in line for line in found), f"{fragment!r} not in {found!r}")
+
+    def test_each_condition_of_the_follow_on_writes_has_a_refused_sabotage(self):
+        cases = [
+            ("follow-on has an environment",
+             "    needs: [decide, deliver, cut]\n", "    needs: [decide, deliver, cut]\n    environment: release-cut\n",
+             "has an environment"),
+            ("follow-on-held has an environment",
+             "    needs: [decide, approve, deliver-held, cut-held]\n",
+             "    needs: [decide, approve, deliver-held, cut-held]\n    environment: release-cut\n",
+             "has an environment"),
+            ("follow-on names a secret",
+             "          REPOSITORY: ${{ github.repository }}\n        run: python3 ansible/checks/release_steps.py follow-on\n",
+             ("          REPOSITORY: ${{ github.repository }}\n          TAG_TOKEN: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}\n"
+              "        run: python3 ansible/checks/release_steps.py follow-on\n"),
+             "names a secret"),
+            ("follow-on has a third step",
+             "      - name: Start the next release if main moved on\n",
+             "      - name: Extra\n        run: echo hi\n      - name: Start the next release if main moved on\n",
+             "exactly two steps"),
+            ("follow-on runs another command",
+             "run: python3 ansible/checks/release_steps.py follow-on\n",
+             "run: python3 ansible/checks/release_steps.py cancel\n",
+             "second step is not the follow-on step"),
+            ("decide holds actions: write",
+             "      actions: read\n      pull-requests: read\n",
+             "      actions: write\n      pull-requests: read\n",
+             "holds actions: write, which only follow-on jobs may"),
+        ]
+        for label, old, new, fragment in cases:
+            with self.subTest(sabotage=label):
+                self.assertIn(old, self.release)
+                text = self.release.replace(old, new, 1)
+                self.assertNotEqual(text, self.release)
+                found = WaitingDeliveryIsNeverCancelledTests.write_holders(RELEASE_FILE, text)
+                self.assertTrue(any(fragment in line for line in found), f"{fragment!r} not in {found!r}")
+
+
+OTHER_GROUP_WORKFLOW = (
+    "name: Other\non:\n  push:\n    branches: [main]\njobs:\n  other:\n    runs-on: ubuntu-24.04\n"
+    "    concurrency:\n      group: release-approve\n      cancel-in-progress: false\n"
+    "    steps:\n      - run: echo ok\n"
+)
+
+
+class ReleaseStepsActionsTests(unittest.TestCase):
+    """release_steps.py cancels, reruns and deletes no run, and its one actions write starts release.yml."""
+
+    SCRIPT = ROOT / "ansible" / "checks" / "release_steps.py"
+    RUN_ACTIONS = ("/cancel", "/rerun", "/force-cancel", "/delete", "/pending_deployments")
+    WRITE_FLAGS = frozenset({"'POST'", "'PUT'", "'PATCH'", "'DELETE'", "-f", "-F", "--input", "--method"})
+
+    @staticmethod
+    def constant(node: ast.AST) -> object:
+        return node.value if isinstance(node, ast.Constant) else None
+
+    def tree(self) -> ast.AST:
+        return ast.parse(self.SCRIPT.read_text(encoding="utf-8"))
+
+    def test_no_call_cancels_reruns_rejects_or_deletes_a_run(self):
+        for node in ast.walk(self.tree()):
+            value = self.constant(node)
+            if isinstance(value, str) and ("repos/" in value or "/actions/" in value):
+                for fragment in self.RUN_ACTIONS:
+                    self.assertNotIn(fragment, value)
+            if isinstance(node, ast.List) and node.elts and self.constant(node.elts[0]) == "gh":
+                words = {self.constant(element) for element in node.elts}
+                self.assertFalse(words & {"cancel", "rerun", "delete"}, ast.unparse(node))
+
+    def test_the_only_actions_write_is_the_dispatch_that_starts_release_yml(self):
+        actions_writes = []
+        for node in ast.walk(self.tree()):
+            if not (isinstance(node, ast.List) and len(node.elts) >= 2):
+                continue
+            if self.constant(node.elts[0]) != "gh" or self.constant(node.elts[1]) != "api":
+                continue
+            items = [ast.unparse(element) for element in node.elts]
+            if not (self.WRITE_FLAGS & set(items)):
+                continue
+            if "actions" in ast.unparse(node):
+                actions_writes.append(ast.unparse(node))
+        self.assertEqual(len(actions_writes), 1, actions_writes)
+        self.assertIn("dispatches", actions_writes[0])
+        self.assertIn("'POST'", actions_writes[0])
+        self.assertIn("RELEASE_WORKFLOW", actions_writes[0])
 
 
 class ScriptsSuiteDependencyTests(unittest.TestCase):
