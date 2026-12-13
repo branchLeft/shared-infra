@@ -72,7 +72,7 @@ def caller_findings(workflow: object) -> list[str]:
     if top.get("permissions") != PERMISSIONS:
         findings.append(
             "permissions must be exactly actions: read and contents: read "
-            "(the drift job reads the run record; the reusable workflow opens no issue, so no issues grant), "
+            "(the drift job reads the run record; nothing opens an issue, so no issues grant), "
             f"got {top.get('permissions')!r}"
         )
     jobs = as_mapping(top.get("jobs"))
