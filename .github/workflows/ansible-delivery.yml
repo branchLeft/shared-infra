@@ -68,7 +68,7 @@ jobs:
   # (ansible/checks/merge_group_proof.py), still feeds the confirm step. The plan starts beside
   # the lint, and the apply waits for both.
   delivery:
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.7.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.9.0
     with:
       environment: ansible-hosts
       plan-environment: ansible-plan
