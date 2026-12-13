@@ -6,7 +6,6 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import subprocess
 import tempfile
 import unittest
 import urllib.parse
@@ -936,7 +935,7 @@ class IncompleteReplyTest(unittest.TestCase):
 class ReleaseByTagTest(unittest.TestCase):
     def test_a_release_run_counts_in_the_release_numbers_and_as_a_tag(self) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
-        jobs = [job("deliver / Apply host one", 1, "success", 0, 1, 40)]
+        jobs = [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 40)]
         part = ci_metrics.contribution([release], {1: jobs})
         self.assertEqual(part.release, (40.0,))
         self.assertEqual(part.release_by_tag, 1)
@@ -951,7 +950,7 @@ class ReleaseByTagTest(unittest.TestCase):
         release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
         jobs = [
             job("other / Apply host one", 1, "success", 0, 1, 40),
-            job("deliver-held / Apply host two", 1, "success", 0, 1, 30),
+            job(ci_metrics.HELD_APPLY_JOB, 1, "success", 0, 1, 30),
         ]
         part = ci_metrics.contribution([release], {1: jobs})
         self.assertEqual(part.release, (30.0,))
@@ -1020,30 +1019,29 @@ class ReturnDrillFileTest(unittest.TestCase):
 class ReleaseDeliveryTest(unittest.TestCase):
     """A delivery is a push of ansible-delivery.yml, or a scheduled or manual release.yml run."""
 
-    def test_only_a_schedule_or_a_manual_release_run_is_a_delivery(self) -> None:
-        self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "schedule")))
-        self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")))
-        self.assertFalse(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "push")))
+    def test_a_push_schedule_or_manual_release_run_is_a_delivery(self) -> None:
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, event)), event)
 
     def test_a_release_run_that_only_decided_is_not_a_delivery(self) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
         jobs = [
             job("decide / Decide what this release does", 1, "success", 0, 1, 2),
-            job("deliver / Plan every host, apply the routine hosts", 1, "skipped", 0, 1, 1),
+            job(ci_metrics.ROUTINE_APPLY_JOB, 1, "skipped", 0, 1, 1),
         ]
         part = ci_metrics.contribution([release], {1: jobs})
         self.assertEqual((part.release, part.release_failed, part.release_by_tag), ((), (), 0))
 
     def test_a_skipped_apply_job_of_a_release_is_not_counted(self) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
-        jobs = [job("deliver / Apply host one", 1, "skipped", 0, 1, 30)]
+        jobs = [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "skipped", 0, 1, 30)]
         part = ci_metrics.contribution([release], {1: jobs})
         self.assertEqual((part.release, part.release_failed), ((), ()))
 
     def test_a_manual_release_whose_apply_failed_counts_as_a_failed_delivery(self) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
         part = ci_metrics.contribution(
-            [release], {1: [job("deliver / Apply host one", 1, "failure", 0, 1, 30)]}
+            [release], {1: [job(ci_metrics.ROUTINE_APPLY_JOB, 1, "failure", 0, 1, 30)]}
         )
         self.assertEqual(part.release_failed, (30.0,))
 
@@ -1121,7 +1119,7 @@ class NewestDeliveryTest(unittest.TestCase):
                     "jobs": [
                         job_doc(
                             21,
-                            "deliver / Apply host one",
+                            ci_metrics.ROUTINE_APPLY_JOB,
                             "success",
                             SCHEDULE_TIMES[21],
                             SCHEDULE_TIMES[21],
@@ -1191,8 +1189,9 @@ class DayNumbersTest(unittest.TestCase):
         document["returnable"] = {"returnable": 2, "pairs": 3, "note": None}
         self.assertEqual(ci_metrics.day_from_json(document).day, DAY)
 
-    def test_the_merged_label_says_a_multi_host_delivery_ends_with_its_last_host(self) -> None:
-        self.assertIn("last of them has finished", ci_metrics.MERGED_HOST_LABEL)
+    def test_the_merged_label_says_a_commit_is_live_when_every_host_has_it(self) -> None:
+        self.assertIn("on every host it reaches", ci_metrics.MERGED_HOST_LABEL)
+        self.assertIn("waited for the owner", ci_metrics.MERGED_WAITED_LABEL)
 
 
 class IndependentNumbersTest(unittest.TestCase):
@@ -1275,8 +1274,8 @@ class ApplyEndTest(unittest.TestCase):
 
     def test_a_release_by_tag_counts_deliver_and_deliver_held_only(self) -> None:
         jobs = [
-            job("deliver / Apply host one", 1, "success", 0, 1, 10),
-            job("deliver-held / Apply host two", 1, "success", 0, 1, 30),
+            job(ci_metrics.ROUTINE_APPLY_JOB, 1, "success", 0, 1, 10),
+            job(ci_metrics.HELD_APPLY_JOB, 1, "success", 0, 1, 30),
             job("other / Apply host three", 1, "success", 0, 1, 50),
         ]
         self.assertEqual(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, jobs), at(30))
@@ -1540,6 +1539,20 @@ class LandingTest(unittest.TestCase):
         )
         self.assertEqual(found, (clock(11), False))
 
+    def test_commit_not_on_all_its_hosts_has_no_landing(self) -> None:
+        holds = line_of_commits(sha(1))
+        found = ci_metrics.landing(
+            merged_at(sha(1), 9, "ops1", "edge1"), [tag_of("ops1", sha(1), 10)], holds
+        )
+        self.assertIsNone(found)
+
+    def test_an_older_delivery_does_not_hold_a_newer_merge(self) -> None:
+        holds = line_of_commits(sha(2), sha(1))
+        found = ci_metrics.landing(
+            merged_at(sha(2), 11, "ops1"), [tag_of("ops1", sha(1), 10)], holds
+        )
+        self.assertIsNone(found)
+
     def test_commit_that_reaches_no_host_has_no_landing(self) -> None:
         holds = line_of_commits(sha(1))
         found = ci_metrics.landing(merged_at(sha(1), 9), [apply_of(sha(1), 11)], holds)
@@ -1579,14 +1592,8 @@ class ReadLandedGitTest(unittest.TestCase):
         if date is not None:
             env["GIT_AUTHOR_DATE"] = date
             env["GIT_COMMITTER_DATE"] = date
-        completed = subprocess.run(  # noqa: S603 - fixed git arguments in a temporary repository
-            ["git", "-C", str(self.root), "-c", "commit.gpgsign=false", *args],  # noqa: S607
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return completed.stdout.strip()
+        with mock.patch.dict(os.environ, env):
+            return ci_metrics._git(self.root, "-c", "commit.gpgsign=false", *args).strip()
 
     def read(self, answer: dict[str, object]) -> ci_metrics.LandedRead | None:
         metered = ci_metrics.Metered(mock.Mock(), ci_metrics.Budget(50, 0))
@@ -1626,6 +1633,7 @@ class ReadLandedGitTest(unittest.TestCase):
             }
         )
         read = self.require(tagged)
+        self.assertEqual(read.tagged, ((date(2026, 12, 13), self.commits[2]),))
         self.assertEqual(read.commits, 3)
         self.assertEqual(read.not_landed, 0)
         self.assertEqual(
@@ -1652,8 +1660,86 @@ class ReadLandedGitTest(unittest.TestCase):
             sorted(ci_metrics.landed_day(read, date(2026, 12, 13))[1]), [120.0, 180.0, 240.0]
         )
 
+    def test_an_older_tag_takes_only_the_commits_it_holds(self) -> None:
+        oldest = tags_answer(
+            {
+                "ops1": [
+                    tag_node(
+                        "2026.12.13.1",
+                        commit=self.commits[0],
+                        at="2026-12-13T12:00:00+00:00",
+                    )
+                ]
+            }
+        )
+        read = self.require(oldest)
+        self.assertEqual([minutes for _day, minutes, _waited in read.rows], [240.0])
+        self.assertEqual(read.not_landed, 2)
+
     def test_no_host_tag_gives_no_landing_read_so_the_old_path_is_used(self) -> None:
         self.assertIsNone(self.read(tags_answer({"ops1": []})))
+
+
+class ReleasesByTagTest(unittest.TestCase):
+    """Releases by tag counts the distinct commits tagged on the day, not the tags."""
+
+    def test_sixty_tags_of_two_commits_in_a_day_count_two(self) -> None:
+        tag_day = date(2026, 12, 13)
+        commits = (sha(1), sha(2))
+        read = ci_metrics.LandedRead(
+            rows=(),
+            not_landed=0,
+            commits=0,
+            note="",
+            tagged=tuple((tag_day, commits[index % 2]) for index in range(60)),
+        )
+        days = {tag_day: make_day(tag_day, 10.0)}
+        with mock.patch.object(ci_metrics, "read_landed", return_value=read):
+            metered = ci_metrics.Metered(mock.Mock(), ci_metrics.Budget(10, 0))
+            ci_metrics.measure_collected(
+                REPO, metered, days, [tag_day], send=lambda query: ci_metrics.Reply(None, None)
+            )
+        self.assertEqual(days[tag_day].release_by_tag, 2)
+
+
+class ReleaseJobNamesTest(unittest.TestCase):
+    """The apply jobs are recognised by the names release.yml gives them. A rename goes red."""
+
+    def test_the_apply_job_names_are_the_ones_release_yml_gives(self) -> None:
+        # Pinned here as literals, so renaming the constant alone goes red.
+        self.assertEqual(
+            ci_metrics.ROUTINE_APPLY_JOB,
+            "Plan every host, apply the routine hosts / Apply the planned commit (after approval)",
+        )
+        self.assertEqual(
+            ci_metrics.HELD_APPLY_JOB,
+            "Plan again, apply the held hosts the owner approved / "
+            "Apply the planned commit (after approval)",
+        )
+
+    def test_release_yml_names_its_two_caller_jobs_as_the_figures_expect(self) -> None:
+        path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release.yml"
+        if not path.exists():
+            self.skipTest("release.yml is not on this tree yet")
+        text = path.read_text(encoding="utf-8")
+        for name in (ci_metrics.ROUTINE_APPLY_JOB, ci_metrics.HELD_APPLY_JOB):
+            caller = name.split(" / ", 1)[0]
+            self.assertIn(f"name: {caller}", text)
+
+    def test_the_reusable_apply_job_is_named_as_the_figures_expect_when_it_is_in_the_tree(
+        self,
+    ) -> None:
+        called = ci_metrics.ROUTINE_APPLY_JOB.split(" / ", 1)[1]
+        workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+        copies = [
+            path
+            for path in workflows.glob("*.yml")
+            if "Apply the planned commit" in path.read_text(encoding="utf-8")
+        ]
+        if not copies:
+            self.skipTest("the reusable workflow is not in this tree")
+        for path in copies:
+            self.assertIn(f"name: {called}", path.read_text(encoding="utf-8"), path.name)
 
 
 class NotLandedTest(unittest.TestCase):

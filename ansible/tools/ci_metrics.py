@@ -39,8 +39,17 @@ GATE_JOB = "Lint and test the Ansible roles"
 PR_WORKFLOW = "ansible.yml"
 DELIVERY_WORKFLOW = "ansible-delivery.yml"
 RELEASE_WORKFLOW = "release.yml"
-RELEASE_EVENTS = ("schedule", "workflow_dispatch")
-RELEASE_JOB_PREFIXES = ("deliver", "deliver-held")
+RELEASE_EVENTS = ("push", "schedule", "workflow_dispatch")
+# The apply jobs of release.yml's two callers, as GitHub lists them: caller job / called job.
+# A rename of either name in release.yml, or in the reusable workflow, is caught by a test.
+ROUTINE_APPLY_JOB = (
+    "Plan every host, apply the routine hosts / Apply the planned commit (after approval)"
+)
+HELD_APPLY_JOB = (
+    "Plan again, apply the held hosts the owner approved / "
+    "Apply the planned commit (after approval)"
+)
+RELEASE_APPLY_JOBS = (ROUTINE_APPLY_JOB, HELD_APPLY_JOB)
 CHECKOUT = Path(__file__).resolve().parents[2]
 DRILL_FILE = Path(__file__).resolve().parent / "return_drills.json"
 CANDIDATE_RUNS = 10
@@ -180,10 +189,12 @@ class GitHub:
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "ci-metrics",
         }
-        if body is None:
-            return urllib.request.Request(url, headers=headers)  # noqa: S310 - fixed https host
-        headers["Content-Type"] = "application/json"
-        return urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        method = "GET" if body is None else "POST"
+        return urllib.request.Request(  # noqa: S310 - the base is the fixed https API host
+            url, data=body, headers=headers, method=method
+        )
 
     def _send(self, request: urllib.request.Request, path: str) -> Reply:
         try:
@@ -650,7 +661,7 @@ def counts_as_apply(run: Run, job: Job) -> bool:
     if not is_apply_job(job.name):
         return False
     if run.workflow == RELEASE_WORKFLOW:
-        return job.name.split(" / ", 1)[0] in RELEASE_JOB_PREFIXES
+        return job.name in RELEASE_APPLY_JOBS
     return True
 
 
@@ -1217,7 +1228,7 @@ def applied_end(workflow: str, jobs: list[Job]) -> datetime | None:
     for job in latest_attempt(jobs):
         if not is_apply_job(job.name):
             continue
-        if workflow == RELEASE_WORKFLOW and job.name.split(" / ", 1)[0] not in RELEASE_JOB_PREFIXES:
+        if workflow == RELEASE_WORKFLOW and job.name not in RELEASE_APPLY_JOBS:
             continue
         if job.conclusion != "success" or job.completed is None:
             return None
@@ -1558,6 +1569,7 @@ class LandedRead:
     not_landed: int
     commits: int
     note: str
+    tagged: tuple[tuple[date, str], ...] = ()  # (the day a release tag was cut, its commit)
 
 
 def landed_day(read: LandedRead, day: date) -> tuple[tuple[float, ...], tuple[float, ...]]:
@@ -1622,11 +1634,15 @@ def read_landed(
         minutes = round((live - merge.merged).total_seconds() / 60, 1)
         rows.append((live.date(), minutes, waited))
     newest = newest_commits(hosts, deliveries)
+    tagged = tuple(
+        sorted({(tag.at.date(), tag.commit) for found in tags.values() for tag in found.tags})
+    )
     return LandedRead(
         tuple(rows),
         count_not_landed(merges, newest, holds),
         len(merges),
         f"Commits merged since {oldest.date().isoformat()}, minus {TAG_LOOKBACK_DAYS} days.",
+        tagged,
     )
 
 
@@ -1887,12 +1903,16 @@ RELEASE_LABEL = (
     "job ends, not when a host last changed. n is apply jobs."
 )
 MERGED_HOST_LABEL = (
-    "Merged to running on the host: median minutes from a commit's merge to the end of the first "
-    "apply that contains it, for the commits that reach a host, counted on the day of that apply. "
-    "A delivery that reaches several hosts ends when the last of them has finished, and only a "
-    "delivery whose apply jobs all succeeded counts; a release by tag counts its deliver and "
-    "deliver-held jobs. A commit not yet applied is not in it; see 'Merged changes not yet on a "
-    "host'. n is commits."
+    "Merged to running: median minutes from a commit's merge to the moment it was on every host "
+    "it reaches, for the commits whose first delivery to each host was not a held release. "
+    "Counted on the day it went live. A commit not yet on all its hosts is in neither this nor "
+    "the waited figure. Until a host has a release tag, deliveries are read from the applies of "
+    "ansible-delivery.yml. n is commits."
+)
+MERGED_WAITED_LABEL = (
+    "Merged to running, changes that waited for the owner: the same measure, for the commits "
+    "whose first delivery to some host was a held release, which the owner approved before it "
+    "ran. Counted on the day it went live. n is commits."
 )
 RELEASE_FAILED_LABEL = (
     "Median minutes from a delivery run being created to its apply job failing, failed apply "
@@ -1987,6 +2007,14 @@ class Report:
                 self.long.days,
                 None,
             ),
+            "merged_to_running_waited_minutes": _timed_json(
+                MERGED_WAITED_LABEL,
+                self.short.merged_waited,
+                self.long.merged_waited,
+                self.short.days,
+                self.long.days,
+                None,
+            ),
             "merged_not_on_host": _outcome_json(MERGED_LABEL, self.extras.merged),
             "last_return_drill_recorded": _outcome_json(DRILL_LABEL, self.extras.drill),
             "apply_seconds_per_host": {
@@ -2048,16 +2076,27 @@ class Report:
                 None,
             ),
             _row(
-                "Merged to running on the host, median (commit merged to the first successful "
-                "apply that contains it; counted on the apply's day)",
+                "Merged to running, median (not held for the owner; counted on the day live)",
                 _mins(s.merged.median, s.merged.n, "commits"),
                 _mins(lo.merged.median, lo.merged.n, "commits"),
                 None,
             ),
             _row(
-                "Merged to running on the host, p90",
+                "Merged to running, p90 (not held for the owner)",
                 _mins(s.merged.p90, s.merged.n, "commits"),
                 _mins(lo.merged.p90, lo.merged.n, "commits"),
+                None,
+            ),
+            _row(
+                "Merged to running, changes that waited for the owner, median",
+                _mins(s.merged_waited.median, s.merged_waited.n, "commits"),
+                _mins(lo.merged_waited.median, lo.merged_waited.n, "commits"),
+                None,
+            ),
+            _row(
+                "Merged to running, changes that waited for the owner, p90",
+                _mins(s.merged_waited.p90, s.merged_waited.n, "commits"),
+                _mins(lo.merged_waited.p90, lo.merged_waited.n, "commits"),
                 None,
             ),
             _row(
@@ -2088,9 +2127,9 @@ class Report:
             _row(MERGED_LABEL, _outcome_text(self.extras.merged, "commits"), "-", None),
             _row(DRILL_LABEL, _outcome_text(self.extras.drill, "drills"), "-", None),
             _row(
-                "Releases by tag: apply jobs of release runs counted in the delivery time figures",
-                f"{s.release_by_tag} apply jobs",
-                f"{lo.release_by_tag} apply jobs",
+                "Releases by tag: distinct commits that a release tagged on the day",
+                f"{s.release_by_tag} commits",
+                f"{lo.release_by_tag} commits",
                 None,
             ),
         ]
@@ -2125,22 +2164,22 @@ class Report:
             "with N, so read it as a trend.",
             "- Nights red: how many nights the scheduled run of ansible.yml failed, out of the "
             "nights that had a scheduled run.",
-            "- Merged changes not yet on a host: the commits on main after the head commit of the "
-            "newest delivery run whose apply job succeeded, counted when release_select says they "
-            "change something a host applies. Needs the full history of main in the checkout; "
-            "a shallow checkout gives the reason instead of a number. Lower is better.",
-            "- Merged to running on the host: for each commit of main that reaches a host, the "
-            "minutes from its merge to the end of the first apply whose commit contains it, where "
-            "a multi-host apply ends when its last host has finished. Each commit is counted on "
-            "the day of that apply, so a commit not yet applied is "
-            "not in the median. This is the wait a change spends before a host runs it. It is not "
-            "the same as delivery time, which starts when the delivery run is created. Lower is "
-            "better.",
+            "- Merged changes not yet on a host: a commit of main that reaches a host whose newest "
+            "delivery (a release tag or an apply of ansible-delivery.yml) does not contain it. A "
+            "host with no delivery yet counts as not on it. Needs the full history of main in the "
+            "checkout; a shallow checkout gives the reason instead of a number. Lower is better.",
+            "- Merged to running: for each commit of main that reaches a host, the minutes from "
+            "its merge to the moment the last of its hosts received it: each host's first delivery "
+            "that contains the commit (a host tag, or an apply that reached every host). A commit "
+            "whose first delivery to some host was a held release waited for the owner, and is in "
+            "the separate waited figure, not this one. Each commit counts on the day it went live. "
+            "A commit not yet on all its hosts is in neither. This is the wait a change spends "
+            "before it runs everywhere; it is not delivery time, which starts when a delivery run "
+            "is created. Lower is better.",
             "- Last return drill: the latest entry in ansible/tools/return_drills.json, a list of "
             "host, date and run. `none yet` until a drill is recorded there.",
-            "- Releases by tag: release.yml runs (a release by tag) whose deliver or deliver-held "
-            "apply jobs succeeded. They are already in the delivery time figures; this counts "
-            "them. `none yet` in the sense of zero until release.yml has runs on main.",
+            "- Releases by tag: the distinct commits that a release.yml run tagged on the day, "
+            "read from each host's annotated release tags. Zero until a host has a tag.",
             "- Trend column: the number rose on each of the last three days. It needs a complete "
             f"day for each of the last {TREND_POINTS} days, and says `not enough days` until "
             "then.",
@@ -2328,8 +2367,14 @@ def measure_collected(
         return
     for day in fresh:
         routine, waited = landed_day(read, day)
+        # Releases by tag: the distinct commits a release tagged that day, held or not.
+        tagged = len({commit for when, commit in read.tagged if when == day})
         days[day] = replace(
-            days[day], merged_minutes=routine, merged_note=None, merged_held_minutes=waited
+            days[day],
+            merged_minutes=routine,
+            merged_note=None,
+            merged_held_minutes=waited,
+            release_by_tag=tagged,
         )
 
 

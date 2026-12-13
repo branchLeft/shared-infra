@@ -1,9 +1,10 @@
 # ci_metrics.py: the narrative
 
 `ci_metrics.py` computes the CI and delivery numbers for one repository from GitHub's run
-records. A scheduled workflow runs it once a day, for one day, and keeps a small file per day.
-The 7-day and 14-day figures are derived from those stored day files. A finished day is not
-refetched; the runs that were still open when it was read are, cheaply (see "Late runs").
+records and its release tags. A scheduled workflow runs it once a day, for one day, and keeps a
+small file per day. The 7-day and 14-day figures are derived from those stored day files. A
+finished day is not refetched; the runs that were still open when it was read are, cheaply (see
+"Late runs").
 
 ## Usage
 
@@ -51,6 +52,25 @@ to spare.
   with the workflow's name, no jobs are read for it, and the summary says so. A partial day is
   left out of every figure and is not read again, because reading it again would hit the same cap.
 
+## Release tags
+
+`release.yml` cuts one annotated tag `<host>/YYYY.MM.DD.N` for each host a release settled. The
+tag's target is the commit that host runs, and its tagger date is the time it was cut. Its
+message is `release of HOST at SHA (routine)` or `release of HOST at SHA (held)`: the word says
+whether the apply went to a routine host or to a host the owner held and approved.
+
+- One GraphQL query reads every delivered host's tags, one alias per host (`h0`, `h1`, ...),
+  each `refs(refPrefix: "refs/tags/HOST/")` newest first by commit date, up to 100 a host. The
+  prefix must end in a slash, and each name comes back relative to it (`YYYY.MM.DD.N`), so the
+  host is the alias, never the name. Hosts are the ones `release_select` holds in its graph.
+- A tag is read only if it is annotated, its message is one of the two forms above and names the
+  same host and commit, its name is a release day, and it has a tagger date with its offset. A
+  tag that fails any of these makes the whole read unread, with the reason. Nothing is dropped.
+  The same goes for any GraphQL error, even beside data, and for a missing alias.
+- A host with more than 100 tags reads as incomplete: the figures use the newest ones read.
+- With no host tag at all, the merged figures are read from the applies of `ansible-delivery.yml`
+  and the runs of `release.yml`, exactly as before the tags were read.
+
 ## Late runs
 
 A day is read in the early morning after it ends. A needed run created late that day may still be
@@ -88,11 +108,13 @@ Every label states what the number is counted over, and the summary shows n besi
   created to that job finishing, from the job's latest attempt. A pull request whose gate failed
   or never finished is not in it. n is runs. The clock starts at run creation, not at the pull
   request's opening.
-- **Delivery time to apply finished.** Over push runs of `ansible-delivery.yml`, the apply jobs
-  that succeeded: minutes from the run being created to the apply job finishing. The apply job is
-  the one whose name, after the last `/`, starts with `apply`. n is apply jobs. This is not
-  merge-to-host time: the clock starts when the run is created, after the merge, and stops when
-  the apply job ends, not when a host last changed.
+- **Delivery time to apply finished.** Over the delivery runs (push runs of `ansible-delivery.yml`,
+  and push, scheduled or hand-started runs of `release.yml`), the apply jobs that succeeded:
+  minutes from the run being created to the apply job finishing. A `release.yml` apply job is one
+  of the two named in `RELEASE_APPLY_JOBS`, by its full name as GitHub lists it (caller job, then
+  called job); a test reads `release.yml` and the reusable workflow and goes red when a name moves.
+  n is apply jobs. This is not merge-to-host time: the clock starts when the run is created, after
+  the merge, and stops when the apply job ends, not when a host last changed.
 - **Delivery time to apply failed.** The same, for apply jobs that failed. Cancelled apply jobs
   are in neither number. No trend is kept for it.
 - **Queue minutes per work minute.** Over the jobs that succeeded or failed, each job counted
@@ -106,29 +128,32 @@ Every label states what the number is counted over, and the summary shows n besi
 - **Last restore drill.** The latest successful run of a drill workflow file (`DRILL_WORKFLOWS`
   in the program: `return-drill.yml` and `restore-drill.yml`) in the stored days within 30 days.
   A run is a drill by its workflow file, not by the words in its name. Null means none is stored.
-
-- **Releases by tag.** The same apply jobs, from push runs of `release.yml` whose job name, before
-  the first `/`, is `deliver` or `deliver-held`. Each one is in the delivery time figures and
-  is also counted on its own (`releases_by_tag`). Until `release.yml` has runs, the count is 0.
-- **Merged changes not yet on a host.** Read once a day from GitHub and from the checkout: the
-  commits on `main` after the head commit of the newest push run of `ansible-delivery.yml` whose
-  apply job succeeded (the run's `head_sha`), counted when `release_select.decide` says the commit's
-  changed paths reach a host. It needs the full history of `main`, and it counts the commits of
+- **Releases by tag.** The distinct commits that a `release.yml` run tagged on the day, counted
+  from the host tags (each tag's tagger date is its day). A commit tagged for two hosts is one
+  release. Held and routine tags both count. With no host tag at all, it is the count of
+  `release.yml` runs with a successful delivery apply, as before the tags were read.
+- **Merged changes not yet on a host.** Read once a day, from the tags (or the applies) and the
+  checkout: a first-parent commit of `origin/main` that reaches a host, whose newest delivery to
+  that host does not contain it. A host's newest delivery is its newest tag or its newest
+  successful apply of `ansible-delivery.yml`, whichever is later; a host with none counts as not
+  on it. The hosts a change reaches come from `release_select.decide`. It counts the commits of
   `origin/main` up to its tip, never the checked-out head, so a run on a branch does not count its
-  own commits. A shallow checkout is reported as not computed, never as a number. The workflow
-  checks out with `fetch-depth: 0` for this.
-- **Merged to running on the host.** For each first-parent commit of `main` that reaches a host,
-  the minutes from the commit's merge (its committer time) to the end of the first apply whose
-  commit contains it. A delivery that reaches several hosts ends when the last of them has
-  finished, and only a delivery whose apply jobs all succeeded counts. A release by tag counts its
-  `deliver` and `deliver-held` apply jobs and no others. Each commit is counted once, on the UTC
-  day of that apply: the day's stored figure is the minutes for the commits that apply delivered.
-  The 7-day and 14-day figures are the median, p90 and count over those stored values. A commit
-  not yet applied is not in the median; "Merged changes not yet on a host" counts it. The applies
-  are the newest ten successful deliveries, so a day older than them is reported as not computed.
-  This is the wait a change spends before a host runs it. It is not delivery time, which starts
-  when the delivery run is created. The sampled queue figure leaves 20 calls unspent for this
-  number, so the sample cannot use them all first.
+  own commits. It needs the full history of `main`: a shallow checkout is reported as not
+  computed, never as a number. The workflow checks out with `fetch-depth: 0` for this.
+- **Merged to running.** For each first-parent commit of `origin/main` that reaches a host, the
+  minutes from the commit's merge (its committer time) to the moment the last of its hosts had
+  it. A host's first delivery holding the commit is its first tag or apply that contains it, and
+  the commit is live at the latest of those first deliveries. Each commit counts on the UTC day it
+  went live, so a day's stored figure is the minutes of the commits that went live that day. The
+  7-day and 14-day figures are the median, p90 and count over those stored values. A commit not
+  yet on all its hosts is in neither this figure nor the waited one. It is the wait a change
+  spends before it runs everywhere. It is not delivery time, which starts when the delivery run is
+  created. The commits considered are those merged within seven days before the oldest delivery
+  read. Each delivery holds a commit with one lookup on main's first-parent order; a commit off
+  that line is checked with git.
+- **Merged to running, changes that waited for the owner.** The same measure, for the commits
+  whose first delivery to some reached host was a held tag. The owner approved those before they
+  ran. It has its own median, p90 and n, and it is never in "Merged to running".
 - **Last return drill.** The latest entry in `ansible/tools/return_drills.json` (`host`, `date`,
   `run`). It reads "none yet" while the list is empty.
 
@@ -162,5 +187,5 @@ are partial and why; whether any day reached the 1,000-runs cap; how many runs c
 read and on which days; how many runs were open when read, how many are still being re-read,
 how many were given up and how many a re-read has added; the share of other runs sampled and
 the 1-in-N used; the days whose sample was cut short or skipped for want of budget; and, for each
-day, any per-day number (merged to running on the host) that could not be computed, with the
-reason. Such a number never stops the others.
+day, any per-day number (merged to running) that could not be computed, with the reason, and
+whether the release tags were unread and why. Such a number never stops the others.
