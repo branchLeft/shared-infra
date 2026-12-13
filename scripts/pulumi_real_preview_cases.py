@@ -129,9 +129,13 @@ def cli(ctx: Context, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def must(result: subprocess.CompletedProcess[str], what: str) -> None:
+    """Stop with the failing command's last output, so the CI log shows the cause, not only the summary."""
     if result.returncode != 0:
-        tail = (result.stderr or result.stdout).strip().splitlines()[-3:]
-        raise Abort(f"{what} failed with exit {result.returncode}: " + " | ".join(tail))
+        lines = (result.stdout + "\n" + result.stderr).strip().splitlines()
+        print(f"::group::{what}: last output")
+        print("\n".join(lines[-60:]))
+        print("::endgroup::")
+        raise Abort(f"{what} failed with exit {result.returncode}")
 
 
 def fingerprint(ctx: Context) -> str:
