@@ -694,6 +694,8 @@ class FakeEngine(rt.Engine):
     def __init__(self, states: Sequence[rt.State]) -> None:
         super().__init__({}, "image@sha256:" + "0" * 64, "fake")
         self.states = list(states)
+        # What the container reads before its first apply, given without a probe (read_prepared).
+        self.prepared_state: rt.State = {}
         self.started: list[tuple[str, str | None]] = []
         self.committed: list[str] = []
         self.removed_images: list[str] = []
@@ -737,6 +739,9 @@ class FakeEngine(rt.Engine):
     def probe(self, name: str, policy: Mapping[str, object]) -> rt.State:
         self.events.append("capture")
         return self.states.pop(0)
+
+    def read_prepared(self, name: str, policy: Mapping[str, object]) -> rt.State:
+        return dict(self.prepared_state)
 
     # What dpkg says the control holds of the packages asked about; None is a control that cannot
     # say, which leaves a leftover as it is.

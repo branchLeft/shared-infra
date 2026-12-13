@@ -106,6 +106,13 @@ ARMED_STATES: Final = frozenset({"active", "activating", "reloading"})
 NO_PROGRAM: Final = 127
 # What a stopped timer leaves in the capture: its name and its active state before it was stopped.
 QUIET_RECORD: Final = "quiesce:timer:"
+# units.json: the units and compose facts the newer release left, next to result.json. The keys are
+# the probe's own (see host_roundtrip_probe.units and compose_entries and container_entries).
+UNITS_FILE: Final = "units.json"
+UNIT_KEY: Final = "unit:"
+COMPOSE_PROJECT_KEY: Final = "compose:"
+CONTAINER_KEY: Final = "container:"
+NOT_LISTED: Final = "none"
 CONTAINER_FIELDS: Final = (
     "{{.Name}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
     "|{{.RestartCount}}|{{.State.StartedAt}}"
@@ -1153,6 +1160,13 @@ class Engine:
         """Remove the run's network."""
         self.docker("network", "rm", self.network)
 
+    def read_prepared(self, name: str, policy: Mapping[str, object]) -> State:
+        """Read the container's state before its first apply, as `capture` reads it but without
+        stopping its timers: only the units and compose facts are taken from it, and a capture
+        that is not complete refuses only units.json, never the verdict."""
+        self.settle(name)
+        return self.probe(name, policy)
+
     def probe(self, name: str, policy: Mapping[str, object]) -> State:
         """Run the probe inside the container and return its state, or raise CaptureError."""
         try:
@@ -1529,6 +1543,9 @@ class Result:
     # The packages that explain every difference because the repository moved between the two
     # containers (see host_roundtrip_world.py); when there are any the result is `not proven`.
     world_moved: list[world.Moved] = field(default_factory=list)
+    # units.json: the document for the newer release as applied, or why there is none.
+    unit_document: dict[str, object] | None = None
+    unit_refusal: str = ""
 
     @property
     def failure_class(self) -> str:
@@ -1700,6 +1717,8 @@ class Runner:
         self.result = Result(scenario.host, older.commit, newer.commit)
         self.names = ContainerNames()
         self.logs = 0
+        # The container's state before its first apply, for units.json; None until it is read.
+        self.prepared_state: State | None = None
 
     def playbook(self, tree: Tree) -> Path:
         """Derive the host playbook at a commit, without the skipped roles."""
@@ -1871,12 +1890,14 @@ class Runner:
         steps: Sequence[tuple[str, Tree]],
         image: str,
         after: Callable[[str, list[State]], None] | None = None,
+        record_prepared: bool = False,
     ) -> list[State]:
         """Start a container from the prepared snapshot, apply each step, capture after each,
         remove it. Both sides start this way, so both go through the same boot. With a nested
         Docker daemon there is no snapshot: the container boots the raw image and prepares
         itself. `after` is called once with the captures, after the last, and before the
-        container is removed."""
+        container is removed. `record_prepared` reads the container's state before the first
+        apply, for units.json."""
         nested = bool(self.scenario.nested_docker)
         self.engine.start(name, None if nested else image)
         write_inventory(self.inventory, self.scenario.host, name)
@@ -1884,6 +1905,8 @@ class Runner:
         try:
             if nested:
                 self.prepare()
+            if record_prepared:
+                self.read_prepared_units(name)
             for step, tree in steps:
                 self.apply(step, tree)
                 states.append(capture(self.engine, name, self.scenario, self.names))
@@ -1893,6 +1916,26 @@ class Runner:
         finally:
             self.engine.remove(name)
         return states
+
+    def read_prepared_units(self, name: str) -> None:
+        """Read the container's state before its first apply, the baseline units.json compares
+        with. A failure here refuses units.json only: the verdict does not use this state."""
+        try:
+            policy = probe_policy(self.scenario, self.names)
+            self.prepared_state = self.engine.read_prepared(name, policy)
+        except Exception as error:  # noqa: BLE001 - units.json is refused, nothing else is
+            self.result.unit_refusal = f"the container before the first apply: {error}"
+
+    def record_units(self, newer: State) -> None:
+        """Make the units.json document for the newer release as applied, or say why not."""
+        if self.prepared_state is None:
+            if not self.result.unit_refusal:
+                self.result.unit_refusal = "the container before the first apply was not read"
+            return
+        try:
+            self.result.unit_document = units_document(self.result, self.prepared_state, newer)
+        except RoundTripError as error:
+            self.result.unit_refusal = str(error)
 
     def canary_reading(self, last: State) -> canary.Reading:
         """What the comparison reads in this run, for planning the canaries."""
@@ -2043,7 +2086,9 @@ class Runner:
                 name,
                 [("older", self.older), ("newer", self.newer), ("older again", self.older)],
                 snapshot,
+                record_prepared=True,
             )
+            self.record_units(second)
 
             def after_control(where: str, captured: list[State]) -> None:
                 # The real verdict is complete before the first canary is planted; the control
@@ -2065,6 +2110,8 @@ class Runner:
         """Remove what the run made on the engine and stamp the time."""
         self.engine.remove_image(f"hostrt-{self.engine.run_id}-prepared")
         self.engine.remove_network()
+        if self.result.unit_document is None and not self.result.unit_refusal:
+            self.result.unit_refusal = "the newer release was not captured, so no units were read"
         with contextlib.suppress(Exception):
             self.watch("at the end", floor=False)
         self.result.seconds = time.monotonic() - started
@@ -2154,23 +2201,138 @@ def render_real(result: Result) -> str:
     return "\n".join(lines)
 
 
+def write_whole(out: Path, name: str, text: str) -> None:
+    """Write `text` as `out/name`, creating `out`, replacing an earlier file in one step."""
+    out.mkdir(parents=True, exist_ok=True)
+    # The text goes to a file of its own in the same directory and replaces the old file in one
+    # step, so a job cancelled while writing leaves the earlier file or this one, whole.
+    handle, temporary = tempfile.mkstemp(dir=out, prefix=f".{name}-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        # mkstemp makes the file private; the file is read by the job that uploads it.
+        Path(temporary).chmod(RESULT_FILE_MODE)
+        os.replace(temporary, out / name)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            Path(temporary).unlink()
+        raise
+
+
 def write_result(result: Result, out: Path | None) -> None:
-    """Write result.json in `out`, if one was asked for."""
+    """Write result.json, and units.json beside it, in `out`, if one was asked for."""
     if out is not None:
+        write_whole(out, "result.json", result_json(result))
+        write_units(result, out)
+
+
+def tokens(value: str) -> dict[str, str]:
+    """The `key=value` words of a probe value, by key."""
+    return dict(part.split("=", 1) for part in value.split() if "=" in part)
+
+
+def unit_triples(state: State) -> dict[str, tuple[str, str, str]]:
+    """Each unit as (enabled state, load, active state), by name.
+
+    A timer the quiet record says was active is read as active: the probe reads it while it is
+    stopped for the capture. A unit whose value does not name its enabled state cannot be read,
+    and that refuses the whole document.
+    """
+    found: dict[str, tuple[str, str, str]] = {}
+    for key, value in state.items():
+        if not key.startswith(UNIT_KEY):
+            continue
+        name = key[len(UNIT_KEY) :]
+        fields = tokens(value)
+        if "enabled-state" not in fields:
+            raise RoundTripError(f"unit {name} could not be read: {value!r}")
+        active = fields.get("active", NOT_LISTED).split("/", 1)[0]
+        recorded = state.get(f"{QUIET_RECORD}{name}")
+        if recorded is not None:
+            active = recorded.removeprefix("was ").split("/", 1)[0]
+        found[name] = (fields["enabled-state"], fields.get("load", NOT_LISTED), active)
+    return found
+
+
+def compose_projects(state: State) -> dict[str, str]:
+    """Each compose project's probe value, by project name."""
+    return {
+        key[len(COMPOSE_PROJECT_KEY) :]: value
+        for key, value in state.items()
+        if key.startswith(COMPOSE_PROJECT_KEY)
+    }
+
+
+def compose_containers(state: State) -> dict[str, dict[str, str]]:
+    """Each container that a compose project runs, with its project, service, state and health."""
+    found: dict[str, dict[str, str]] = {}
+    for key, value in state.items():
+        if not key.startswith(CONTAINER_KEY):
+            continue
+        fields = tokens(value)
+        project = fields.get("project", NOT_LISTED)
+        if project == NOT_LISTED:
+            continue
+        for word in ("service", "state", "health"):
+            if word not in fields:
+                raise RoundTripError(f"container {key} could not be read: no {word}")
+        found[key[len(CONTAINER_KEY) :]] = {
+            "project": project,
+            "service": fields["service"],
+            "state": fields["state"],
+            "health": fields["health"],
+        }
+    return found
+
+
+def services_of(value: str) -> list[str]:
+    """The service names in a compose project's probe value, sorted."""
+    services = tokens(value).get("services", NOT_LISTED)
+    return [] if services == NOT_LISTED else sorted(services.split(","))
+
+
+def units_document(result: Result, before: State, after: State) -> dict[str, object]:
+    """What the newer release left that the container did not have before its first apply, or had
+    in another state: units, compose projects and compose containers, sorted, with the roles
+    skipped and both commits. Nothing in it is a time or an address."""
+    prepared_units = unit_triples(before)
+    units = [
+        {"unit": name, "enabled": triple[0], "load": triple[1], "active": triple[2]}
+        for name, triple in sorted(unit_triples(after).items())
+        if prepared_units.get(name) != triple
+    ]
+    prepared_projects = compose_projects(before)
+    projects = [
+        {"project": project, "services": services_of(value)}
+        for project, value in sorted(compose_projects(after).items())
+        if prepared_projects.get(project) != value
+    ]
+    prepared_containers = compose_containers(before)
+    containers = [
+        {"container": name, **fields}
+        for name, fields in sorted(compose_containers(after).items())
+        if prepared_containers.get(name) != fields
+    ]
+    return {
+        "host": result.host,
+        "older": result.older,
+        "newer": result.newer,
+        "roles_skipped": dict(sorted(result.roles_skipped.items())),
+        "units": units,
+        "compose_projects": projects,
+        "compose_containers": containers,
+    }
+
+
+def write_units(result: Result, out: Path) -> None:
+    """Write units.json in `out`, or refuse it on stderr and leave no earlier copy of it."""
+    if result.unit_document is None:
         out.mkdir(parents=True, exist_ok=True)
-        # The text goes to a file of its own in the same directory and replaces the old file in
-        # one step, so a job cancelled while writing leaves the earlier file or this one, whole.
-        handle, temporary = tempfile.mkstemp(dir=out, prefix=".result-", suffix=".tmp")
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                stream.write(result_json(result))
-            # mkstemp makes the file private; result.json is read by the job that uploads it.
-            Path(temporary).chmod(RESULT_FILE_MODE)
-            os.replace(temporary, out / "result.json")
-        except BaseException:
-            with contextlib.suppress(OSError):
-                Path(temporary).unlink()
-            raise
+        (out / UNITS_FILE).unlink(missing_ok=True)
+        reason = result.unit_refusal or "no units were read"
+        print(f"units.json refused: {reason}", file=sys.stderr)
+        return
+    write_whole(out, UNITS_FILE, json.dumps(result.unit_document, indent=2, sort_keys=True) + "\n")
 
 
 def result_json(result: Result) -> str:
