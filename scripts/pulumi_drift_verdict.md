@@ -27,16 +27,28 @@ previews). It writes a one-row table to the job summary and `verdict`, `counts` 
 job output, and exits 1 unless the verdict is `CLEAN`.
 
 - `CLEAN`: the preview succeeded and parsed, it reports no error diagnostic, the state's fingerprint
-  is the same before and after, and no step is a change. Where `plan-has-changes` says `true` only
-  because of `refresh` steps, the steps decide: a `refresh` lists a resource whether or not it
-  differs, so the check is CLEAN when every refresh step's old and new inputs and outputs match.
-- `DRIFT`: the preview lists a change, or a `refresh` step changed a resource's recorded inputs or
-  outputs; the reason names those resources by type and name only. `plan-has-changes` saying `true`
-  with no resource step and no refresh is still DRIFT, and its reason says so.
+  is the same before and after, `plan-has-changes` says `false` on the preview without its refresh
+  steps, and no step is an update, replace, create or delete. A preview of only `refresh`, `read`
+  and `same` steps says so in its reason.
+- `DRIFT`: the preview lists an update, replace, create or delete, or `plan-has-changes` finds a
+  difference the steps do not show (a `same` step that differs, an output, the plan). Its reason
+  says which.
 - `UNREADABLE`: the preview failed or is not a preview, it reports an `error` diagnostic (the reason
   carries that diagnostic's first line, cleaned), a fingerprint is missing, the state changed while
-  the check ran, a `refresh` step carries no old and new state to compare, or `plan-has-changes` gave
-  no verdict. Never read as clean.
+  the check ran, the preview has refresh steps and its copy without them is missing or still has
+  one, or `plan-has-changes` gave no verdict. Never read as clean.
+
+Why a `refresh` step alone is not drift: `pulumi preview --refresh` reads each resource from the
+provider into the state, and a refresh step lists the resource whether or not it differs. Its old
+and new states are the same recorded state, so comparing them finds nothing. A live difference
+shows as an update, replace, create or delete step, which `DRIFT` counts. So the check ignores
+refresh steps and reads the rest.
+
+Why `plan-has-changes` is given the copy without refresh steps: it returns at the first step that
+is not `same` or a clean `read`, so one refresh step would stop it before its checks on the `same`
+steps, the root outputs, `maybeCorrupt` and the plan. The copy is written by `filter`, and the
+judge checks it is exactly the copy of the preview it was built from. Its `changeSummary` loses the
+`refresh` count too.
 
 `overview` reads each stack's guard answer and job result from the environment (`<STACK>_GUARD`,
 `<STACK>_DEFERRED`, `<STACK>_VERDICT`, `<STACK>_COUNTS`, `<STACK>_RESULT`), prints one table, and

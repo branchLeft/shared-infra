@@ -212,12 +212,19 @@ jobs:
 
       # The same action as the plan job's, which fails closed: only a plan that parsed
       # and is wholly unchanged is `false`.
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: mail
 
@@ -230,7 +237,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../scripts/pulumi_drift_verdict.py check --stack mail --preview preview.json \
+          python3 -I ../scripts/pulumi_drift_verdict.py check --stack mail --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   network:
@@ -344,12 +351,19 @@ jobs:
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner
 
@@ -362,7 +376,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../scripts/pulumi_drift_verdict.py check --stack network --preview preview.json \
+          python3 -I ../scripts/pulumi_drift_verdict.py check --stack network --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   estate:
@@ -477,12 +491,19 @@ jobs:
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner/estate
 
@@ -495,7 +516,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack estate --preview preview.json \
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack estate --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   dns:
@@ -611,12 +632,19 @@ jobs:
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner/dns
 
@@ -629,7 +657,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack dns --preview preview.json \
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack dns --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   tenants:
@@ -749,12 +777,19 @@ jobs:
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner/tenants
 
@@ -767,7 +802,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack tenants --preview preview.json \
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack tenants --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   # One table over every stack, and the run's red signal. It runs whatever the other jobs

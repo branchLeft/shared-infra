@@ -34,64 +34,109 @@ def decide(
     has_changes: str = "false",
     before: str = BEFORE,
     after: str = AFTER,
+    filtered: str | None = None,
 ) -> verdict.Verdict:
-    return verdict.decide(outcome, text, has_changes, before, after)
+    return verdict.decide(outcome, text, has_changes, before, after, filtered)
 
 
-def refresh_step(urn: str, old: dict[str, object] | None, new: dict[str, object] | None) -> dict[str, object]:
-    """A made-up refresh step, with the states a `pulumi preview --json` step carries."""
-    step: dict[str, object] = {"op": "refresh", "urn": urn}
+NETWORK_URN = "urn:pulumi:production::hetzner-network::hcloud:index/network:Network::net-main"
+STACK_URN = "urn:pulumi:production::hetzner-network::pulumi:pulumi:Stack::hetzner-network-production"
+PROVIDER_URN = "urn:pulumi:production::hetzner-network::pulumi:providers:hcloud::default_5_0_0"
+
+
+def step(op: str, urn: str, old: dict[str, object] | None = None, new: dict[str, object] | None = None) -> dict[str, object]:
+    """A preview step with the fields a `pulumi preview --json` step carries (op, urn, provider,
+    oldState, newState: the fields plan-has-changes reads)."""
+    entry: dict[str, object] = {"op": op, "urn": urn, "provider": PROVIDER_URN}
     if old is not None:
-        step["oldState"] = old
+        entry["oldState"] = old
     if new is not None:
-        step["newState"] = new
-    return step
+        entry["newState"] = new
+    return entry
 
 
-NETWORK_URN = "urn:pulumi:production::proj::hcloud:index/network:Network::net-main"
-STACK_URN = "urn:pulumi:production::proj::pulumi:pulumi:Stack::proj-production"
+def network_state(ip_range: str = "10.0.0.0/16") -> dict[str, object]:
+    return {"type": "hcloud:index/network:Network", "inputs": {"ip_range": ip_range}, "outputs": {"id": "1"}}
 
 
-def refresh_plan(*steps: dict[str, object]) -> str:
-    return json.dumps({"steps": [{"op": "same", "urn": STACK_URN}, *steps]})
+def stack_state(ip: str = "10.0.0.1") -> dict[str, object]:
+    return {"type": "pulumi:pulumi:Stack", "outputs": {"ip": ip}}
 
 
-class RefreshDecisionTests(unittest.TestCase):
-    def test_refresh_steps_whose_states_match_are_clean(self) -> None:
-        same = {"inputs": {"ip_range": "10.0.0.0/16"}, "outputs": {"id": "1"}}
-        text = refresh_plan(refresh_step(NETWORK_URN, same, dict(same)), refresh_step(NETWORK_URN, same, dict(same)))
-        result = decide(text=text, has_changes="true")
+def preview_with(*steps: dict[str, object]) -> str:
+    counts: dict[str, int] = {}
+    for entry in steps:
+        counts[str(entry["op"])] = counts.get(str(entry["op"]), 0) + 1
+    return json.dumps({"steps": list(steps), "changeSummary": counts})
+
+
+def stack_same(ip: str = "10.0.0.1") -> dict[str, object]:
+    return step("same", STACK_URN, stack_state(ip), stack_state(ip))
+
+
+def network_refresh() -> dict[str, object]:
+    return step("refresh", NETWORK_URN, network_state(), network_state())
+
+
+def checked(text: str, has_changes: str) -> verdict.Verdict:
+    """The verdict for a preview, given plan-has-changes' answer on its refresh-free copy."""
+    return decide(text=text, has_changes=has_changes, filtered=verdict.without_refresh(text))
+
+
+class RefreshStepTests(unittest.TestCase):
+    def test_only_refresh_and_same_steps_are_clean(self) -> None:
+        result = checked(preview_with(stack_same(), network_refresh()), "false")
         self.assertEqual(result.verdict, verdict.CLEAN)
-        self.assertEqual(result.reason, verdict.REASON_REFRESH_SAME)
+        self.assertEqual(result.reason, verdict.REASON_REFRESH_ONLY)
 
-    def test_a_refresh_step_whose_outputs_differ_is_drift_and_names_type_and_name_only(self) -> None:
-        old = {"inputs": {"ip_range": "10.0.0.0/16"}, "outputs": {"id": "1", "labels": {"owner": "old-value"}}}
-        new = {"inputs": {"ip_range": "10.0.0.0/16"}, "outputs": {"id": "1", "labels": {"owner": "new-value"}}}
-        text = refresh_plan(refresh_step(NETWORK_URN, old, new), refresh_step(NETWORK_URN, old, old))
-        result = decide(text=text, has_changes="true")
+    def test_a_refresh_step_plus_an_update_is_drift(self) -> None:
+        update = step("update", NETWORK_URN, network_state(), network_state("10.1.0.0/16"))
+        result = checked(preview_with(stack_same(), network_refresh(), update), "true")
         self.assertEqual(result.verdict, verdict.DRIFT)
-        self.assertEqual(result.counts, {"refresh": 2})
-        self.assertIn("hcloud:index/network:Network net-main", result.reason)
-        for value in ("old-value", "new-value", "10.0.0.0", "owner"):
-            self.assertNotIn(value, result.reason)
+        self.assertEqual(result.reason, verdict.REASON_STEPS)
 
-    def test_a_refresh_step_whose_inputs_differ_is_drift(self) -> None:
-        old = {"inputs": {"ip_range": "10.0.0.0/16"}, "outputs": {"id": "1"}}
-        new = {"inputs": {"ip_range": "10.1.0.0/16"}, "outputs": {"id": "1"}}
-        result = decide(text=refresh_plan(refresh_step(NETWORK_URN, old, new)), has_changes="true")
+    def test_a_refresh_step_plus_a_same_step_with_a_difference_is_drift(self) -> None:
+        differs = step("same", NETWORK_URN, network_state("10.0.0.0/16"), network_state("10.1.0.0/16"))
+        result = checked(preview_with(stack_same(), network_refresh(), differs), "true")
         self.assertEqual(result.verdict, verdict.DRIFT)
-        self.assertIn("net-main", result.reason)
+        self.assertEqual(result.reason, verdict.REASON_NO_STEPS)
 
-    def test_refresh_steps_without_states_are_unreadable_not_guessed(self) -> None:
-        text = refresh_plan(refresh_step(NETWORK_URN, None, None))
-        result = decide(text=text, has_changes="true")
+    def test_a_refresh_step_plus_a_changed_root_output_gives_the_answer_without_the_refresh(self) -> None:
+        # plan-has-changes finds the root output change on the refresh-free copy; decide sees only its answer.
+        with_refresh = checked(preview_with(stack_same("10.0.0.2"), network_refresh()), "true")
+        without_refresh = checked(preview_with(stack_same("10.0.0.2")), "true")
+        self.assertEqual((with_refresh.verdict, with_refresh.reason), (without_refresh.verdict, without_refresh.reason))
+        self.assertEqual(with_refresh.verdict, verdict.DRIFT)
+        self.assertEqual(with_refresh.reason, verdict.REASON_NO_STEPS)
+
+    def test_a_refresh_with_no_refresh_free_copy_is_unreadable(self) -> None:
+        result = decide(text=preview_with(stack_same(), network_refresh()), has_changes="false", filtered=None)
         self.assertEqual(result.verdict, verdict.UNREADABLE)
-        self.assertEqual(result.reason, verdict.REASON_REFRESH_UNKNOWN)
+        self.assertEqual(result.reason, verdict.REASON_FILTER_UNREADABLE)
 
-    def test_a_changing_step_still_decides_drift_whatever_the_refresh_steps_say(self) -> None:
-        same = {"inputs": {}, "outputs": {}}
-        text = refresh_plan(refresh_step(NETWORK_URN, same, dict(same)), {"op": "update", "urn": NETWORK_URN})
-        self.assertEqual(decide(text=text, has_changes="true").verdict, verdict.DRIFT)
+    def test_a_refresh_free_copy_that_still_has_a_refresh_is_unreadable(self) -> None:
+        text = preview_with(stack_same(), network_refresh())
+        result = decide(text=text, has_changes="false", filtered=text)
+        self.assertEqual(result.verdict, verdict.UNREADABLE)
+        self.assertEqual(result.reason, verdict.REASON_FILTER_UNREADABLE)
+
+    def test_a_broken_preview_with_a_refresh_is_unreadable(self) -> None:
+        text = preview_with(stack_same(), network_refresh())
+        self.assertEqual(checked("{not json", "false").verdict, verdict.UNREADABLE)
+        failed = decide(outcome="failure", text=text, has_changes="false", filtered=verdict.without_refresh(text))
+        self.assertEqual((failed.verdict, failed.reason), (verdict.UNREADABLE, verdict.REASON_PREVIEW_FAILED))
+
+
+class WithoutRefreshTests(unittest.TestCase):
+    def test_the_refresh_steps_and_their_count_are_taken_out_and_nothing_else(self) -> None:
+        update = step("update", NETWORK_URN, network_state(), network_state("10.1.0.0/16"))
+        data = json.loads(verdict.without_refresh(preview_with(stack_same(), network_refresh(), update)) or "null")
+        self.assertEqual([entry["op"] for entry in data["steps"]], ["same", "update"])
+        self.assertEqual(data["changeSummary"], {"same": 1, "update": 1})
+
+    def test_a_text_that_is_not_a_preview_has_no_copy(self) -> None:
+        self.assertIsNone(verdict.without_refresh("{"))
+        self.assertIsNone(verdict.without_refresh('{"steps": 3}'))
 
 
 class DecideTests(unittest.TestCase):

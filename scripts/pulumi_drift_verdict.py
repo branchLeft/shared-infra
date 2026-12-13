@@ -25,10 +25,9 @@ VERDICTS = frozenset({CLEAN, DRIFT, UNREADABLE, SKIPPED})
 NOT_RED = frozenset({CLEAN, SKIPPED})
 
 # Operations a preview lists that change nothing. `read` is how a StackReference
-# appears, and `refresh` is what a refresh step is called; whether a refreshed
-# resource that did change also lists an update is settled by plan-has-changes,
-# which decides CLEAN, so these two only keep a clean stack from being counted
-# as changed.
+# appears. A `refresh` step lists a resource whether or not it differs, so it is not
+# a change by itself: a live difference shows as an update, replace, create or
+# delete step (pulumi_drift_verdict.md says why).
 UNCHANGING_OPS = frozenset({"same", "read", "refresh"})
 
 # The one hash of nothing (sha256 of empty input): a state export that printed
@@ -58,10 +57,8 @@ REASON_STATE_CHANGED = "the state changed while the check ran, so its answer is 
 REASON_NO_VERDICT = "plan-has-changes gave no verdict"
 REASON_CLEAN = "the refreshed preview changes nothing"
 REASON_STEPS = "the refreshed preview lists changes"
-REASON_REFRESH_SAME = "the refresh lists every resource and none of them differs from its recorded state"
-REASON_REFRESH_DIFFERS = "the refresh changed the recorded state of"
-REASON_REFRESH_UNKNOWN = "the refresh steps carry no old and new state to compare"
-MAX_NAMED = 5
+REASON_REFRESH_ONLY = "every step is a refresh, read or same: no update, replace, create or delete step"
+REASON_FILTER_UNREADABLE = "the preview without its refresh steps could not be built or read"
 REASON_NO_STEPS = (
     "plan-has-changes says changes, but no resource step changes: "
     "outputs differ or the plan shape was not understood"
@@ -160,37 +157,33 @@ def changing(counts: dict[str, int]) -> int:
     return sum(n for op, n in counts.items() if op not in UNCHANGING_OPS)
 
 
-def resource_label(urn: object) -> str:
-    """The type and name of a resource from its URN (urn:pulumi:<stack>::<project>::<type>::<name>),
-    cleaned to plain printable text. The values of a resource are never part of this."""
-    parts = urn.split("::") if isinstance(urn, str) else []
-    if len(parts) < 4:
-        return "unnamed resource"
-    cleaned = [
-        "".join(c if " " <= c <= "~" and c not in "|`<>[]\\$&" else "?" for c in part)[:80]
-        for part in parts[-2:]
-    ]
-    return f"{cleaned[0]} {cleaned[1]}"
+def without_refresh(text: str) -> str | None:
+    """The preview with its `refresh` steps, and their count in changeSummary, taken out.
 
-
-def refresh_differences(parsed: object) -> list[str] | None:
-    """The resources whose refresh changed their recorded inputs or outputs, by type and name.
-
-    None when a refresh step does not carry both its old and its new state: the check then
-    cannot tell whether anything changed, so it does not say.
+    None if the text is not a preview this can read. plan-has-changes returns at the first
+    step that is not `same` or a clean read, so a refresh step would hide its other checks;
+    it is given this copy instead.
     """
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
     if not isinstance(parsed, dict) or not isinstance(parsed.get("steps"), list):
         return None
-    differing: list[str] = []
-    for step in parsed["steps"]:
-        if not isinstance(step, dict) or step.get("op") != "refresh":
-            continue
-        old, new = step.get("oldState"), step.get("newState")
-        if not isinstance(old, dict) or not isinstance(new, dict):
-            return None
-        if old.get("inputs") != new.get("inputs") or old.get("outputs") != new.get("outputs"):
-            differing.append(resource_label(step.get("urn")))
-    return differing
+    steps = parsed["steps"]
+    if not all(isinstance(step, dict) for step in steps):
+        return None
+    parsed["steps"] = [step for step in steps if step.get("op") != "refresh"]
+    summary = parsed.get("changeSummary")
+    if isinstance(summary, dict):
+        summary.pop("refresh", None)
+    return json.dumps(parsed)
+
+
+def filtered_matches(text: str, filtered: str | None) -> bool:
+    """Whether `filtered` is the refresh-free copy of the preview `text`, exactly as built above."""
+    expected = without_refresh(text)
+    return expected is not None and filtered == expected
 
 
 def format_counts(counts: dict[str, int]) -> str:
@@ -209,10 +202,15 @@ def decide(
     has_changes: str,
     state_before: str,
     state_after: str,
+    filtered: str | None = None,
 ) -> Verdict:
     """The verdict. Only a preview that succeeded, parsed, reported no error, left the state
     as it found it, and that plan-has-changes calls wholly unchanged is CLEAN; every other
-    path is red."""
+    path is red.
+
+    plan-has-changes is given the preview without its refresh steps (`filtered`, see
+    without_refresh). Where the preview has refresh steps, that copy must be the one built
+    from it, or the verdict is UNREADABLE."""
     if preview_outcome != "success":
         return Verdict(UNREADABLE, REASON_PREVIEW_FAILED, {})
     parsed: object = None
@@ -231,25 +229,19 @@ def decide(
         return Verdict(UNREADABLE, REASON_NO_FINGERPRINT, counts)
     if state_before != state_after:
         return Verdict(UNREADABLE, REASON_STATE_CHANGED, counts)
+    refreshes = counts.get("refresh", 0)
+    if refreshes and not filtered_matches(preview_text or "", filtered):
+        return Verdict(UNREADABLE, REASON_FILTER_UNREADABLE, counts)
     if has_changes == "false":
         if changing(counts) == 0:
-            return Verdict(CLEAN, REASON_CLEAN, counts)
+            return Verdict(CLEAN, REASON_REFRESH_ONLY if refreshes else REASON_CLEAN, counts)
         return Verdict(DRIFT, REASON_CONTRADICTION, counts)
     if has_changes == "true":
         if changing(counts) > 0:
             return Verdict(DRIFT, REASON_STEPS, counts)
-        if counts.get("refresh", 0) == 0:
-            return Verdict(DRIFT, REASON_NO_STEPS, counts)
-        # A refresh lists a resource whether or not it differs, so the steps decide: only a
-        # refresh that changed a resource's recorded state is drift.
-        differing = refresh_differences(parsed)
-        if differing is None:
-            return Verdict(UNREADABLE, REASON_REFRESH_UNKNOWN, counts)
-        if not differing:
-            return Verdict(CLEAN, REASON_REFRESH_SAME, counts)
-        named = ", ".join(differing[:MAX_NAMED])
-        more = f" and {len(differing) - MAX_NAMED} more" if len(differing) > MAX_NAMED else ""
-        return Verdict(DRIFT, f"{REASON_REFRESH_DIFFERS}: {named}{more}", counts)
+        # No step changes, yet plan-has-changes finds a difference (a same step, an output, the
+        # plan): on the refresh-free copy, so a refresh step does not hide it.
+        return Verdict(DRIFT, REASON_NO_STEPS, counts)
     return Verdict(UNREADABLE, REASON_NO_VERDICT, counts)
 
 
@@ -469,13 +461,29 @@ def read_preview(path: Path) -> str | None:
         return None
 
 
-def check(stack: str, preview: Path, github_output: Path, github_summary: Path) -> int:
+def filter_refresh(preview: Path, out: Path) -> int:
+    """Write the preview without its refresh steps, for plan-has-changes. Writes nothing if the
+    preview cannot be read; the judge then answers UNREADABLE for a preview with refresh steps."""
+    out.unlink(missing_ok=True)
+    copy = without_refresh(read_preview(preview) or "")
+    if copy is None:
+        print("filter: the preview is not one this can read")
+        return 1
+    out.write_text(copy, encoding="utf-8")
+    print("filter: refresh steps taken out")
+    return 0
+
+
+def check(
+    stack: str, preview: Path, github_output: Path, github_summary: Path, filtered: Path | None = None
+) -> int:
     verdict = decide(
         os.environ.get("PREVIEW_OUTCOME", ""),
         read_preview(preview),
         os.environ.get("HAS_CHANGES", ""),
         os.environ.get("STATE_BEFORE", ""),
         os.environ.get("STATE_AFTER", ""),
+        read_preview(filtered) if filtered is not None else None,
     )
     counts = format_counts(verdict.counts)
     append(
@@ -589,6 +597,10 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--preview", required=True, type=Path)
     one.add_argument("--github-output", required=True, type=Path)
     one.add_argument("--github-summary", required=True, type=Path)
+    one.add_argument("--filtered", type=Path, default=None, help="the preview without its refresh steps")
+    cut = commands.add_parser("filter", help="write the preview without its refresh steps")
+    cut.add_argument("--preview", required=True, type=Path)
+    cut.add_argument("--out", required=True, type=Path)
     every = commands.add_parser("overview", help="one table over every stack's job")
     every.add_argument("--stack", required=True, action="append", type=stack_name)
     every.add_argument("--github-summary", required=True, type=Path)
@@ -596,7 +608,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "guard":
         return guard(args.repo, args.stack, args.github_output)
     if args.command == "check":
-        return check(args.stack, args.preview, args.github_output, args.github_summary)
+        return check(args.stack, args.preview, args.github_output, args.github_summary, args.filtered)
+    if args.command == "filter":
+        return filter_refresh(args.preview, args.out)
     return overview(args.stack, args.github_summary)
 
 
