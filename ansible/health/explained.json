@@ -19,29 +19,8 @@
       "host": "edge1",
       "kind": "unit",
       "name": "branchleft-firewall.service",
-      "reason": "the whole-host container skips role edge_firewall (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-firewall.service on the host settles it",
-      "file": "ansible/roles/edge_firewall/files/branchleft-firewall.service"
-    },
-    {
-      "host": "edge1",
-      "kind": "unit",
-      "name": "branchleft-host-egress.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "edge1",
-      "kind": "unit",
-      "name": "branchleft-host-egress.timer",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "edge1",
-      "kind": "unit",
-      "name": "branchleft-nat.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
-      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+      "reason": "enabled by edge_firewall (tasks/main.yml, Enable the boot unit) but never started by the role, which loads the rules itself; a oneshot with RemainAfterExit, so it is active only after the next boot and the gate would read it inactive until then; systemctl is-active branchleft-firewall.service on edge1 settles it",
+      "file": "ansible/roles/edge_firewall/tasks/main.yml"
     },
     {
       "host": "edge1",
@@ -130,23 +109,9 @@
     {
       "host": "db1",
       "kind": "unit",
-      "name": "branchleft-host-egress.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "db1",
-      "kind": "unit",
-      "name": "branchleft-host-egress.timer",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "db1",
-      "kind": "unit",
       "name": "branchleft-nat.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
-      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+      "reason": "off on db1: egress_nat installs and starts branchleft-nat.service only when egress_nat_gateway_enabled is true (defaults/main.yml sets false); db1's playbook and owner file do not set it, so db1 is no gateway",
+      "file": "ansible/roles/egress_nat/tasks/main.yml"
     },
     {
       "host": "db1",
@@ -180,15 +145,8 @@
       "host": "ops1",
       "kind": "unit",
       "name": "branchleft-broker-tunnel.service",
-      "reason": "the whole-host container shows this unit loaded but not active, so whether it must run is not known from the repository; systemctl status branchleft-broker-tunnel.service on the host settles it",
+      "reason": "not known from the repository: the role starts this unit (Type=exec, Restart=always) only once its ssh configuration is written and the owner's key is a regular file at /etc/branchleft/broker-tunnel/id_ed25519 (broker_tunnel_client/tasks/main.yml, Start the broker tunnel); ls -l on that path settles it",
       "file": "ansible/roles/broker_tunnel_client/files/branchleft-broker-tunnel.service"
-    },
-    {
-      "host": "ops1",
-      "kind": "unit",
-      "name": "branchleft-docker-user-policy.service",
-      "reason": "enabled on ops1 by the control_plane role, which enables its isolation policy unit at every apply (tasks/main.yml, Enable the isolation policy's unit). A oneshot with no timer: it starts at boot through multi-user.target, and the role's handler restarts it when the policy changes",
-      "file": "ansible/roles/control_plane/tasks/main.yml"
     },
     {
       "host": "ops1",
@@ -207,23 +165,9 @@
     {
       "host": "ops1",
       "kind": "unit",
-      "name": "branchleft-host-egress.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "ops1",
-      "kind": "unit",
-      "name": "branchleft-host-egress.timer",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "ops1",
-      "kind": "unit",
       "name": "branchleft-nat.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
-      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+      "reason": "off on ops1: egress_nat installs and starts branchleft-nat.service only when egress_nat_gateway_enabled is true (defaults/main.yml sets false); ops1's playbook and owner file do not set it, so ops1 is no gateway",
+      "file": "ansible/roles/egress_nat/tasks/main.yml"
     },
     {
       "host": "ops1",
@@ -270,22 +214,22 @@
     {
       "host": "ops1",
       "kind": "unit",
-      "name": "branchleft-status-uptime-collect.service",
-      "reason": "the whole-host container skips role status_page (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-status-uptime-collect.service on the host settles it",
-      "file": "ansible/roles/status_page/vars/main.yml"
+      "name": "uptime-collect.service",
+      "reason": "the role renders this template as branchleft-status-uptime-collect.service (status_page/tasks/_uptime.yml, dest), which the timers list names",
+      "file": "ansible/roles/status_page/templates/uptime-collect.service.j2"
     },
     {
       "host": "ops1",
       "kind": "unit",
-      "name": "branchleft-status-uptime-collect.timer",
-      "reason": "the whole-host container skips role status_page (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-status-uptime-collect.timer on the host settles it",
-      "file": "ansible/roles/status_page/vars/main.yml"
+      "name": "uptime-collect.timer",
+      "reason": "the role renders this template as branchleft-status-uptime-collect.timer (status_page/tasks/_uptime.yml, dest), which the timers list names",
+      "file": "ansible/roles/status_page/templates/uptime-collect.timer.j2"
     },
     {
       "host": "ops1",
       "kind": "unit",
       "name": "com.docker.compose.service",
-      "reason": "the whole-host container skips role control_plane (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status com.docker.compose.service on the host settles it",
+      "reason": "not a unit: a Docker label key that control_plane's tasks filter containers by (label=com.docker.compose.service=portal); the name rule reads it as a unit, so it is explained here and not delivered",
       "file": "ansible/roles/control_plane/tasks/main.yml"
     },
     {
@@ -313,7 +257,7 @@
       "host": "ops1",
       "kind": "unit",
       "name": "provisioning-controller-relay.service",
-      "reason": "the whole-host container shows this unit loaded but not active, so whether it must run is not known from the repository; systemctl status provisioning-controller-relay.service on the host settles it",
+      "reason": "a oneshot with no RemainAfterExit: its path unit provisioning-controller-relay.path starts it on each change of the approvals file (provisioning_controller_host/tasks/main.yml), so it is inactive between runs and the gate would read it red; not listed",
       "file": "ansible/roles/provisioning_controller_host/files/provisioning-controller-relay.service"
     },
     {
@@ -338,27 +282,6 @@
       "file": "ansible/roles/ring_controller_host/tasks/main.yml"
     },
     {
-      "host": "ops1",
-      "kind": "unit",
-      "name": "uptime-collect.service",
-      "reason": "the whole-host container skips role status_page (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status uptime-collect.service on the host settles it",
-      "file": "ansible/roles/status_page/templates/uptime-collect.service.j2"
-    },
-    {
-      "host": "ops1",
-      "kind": "unit",
-      "name": "uptime-collect.timer",
-      "reason": "the whole-host container skips role status_page (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status uptime-collect.timer on the host settles it",
-      "file": "ansible/roles/status_page/templates/uptime-collect.timer.j2"
-    },
-    {
-      "host": "app1",
-      "kind": "unit",
-      "name": "branchleft-docker-user-policy.service",
-      "reason": "enabled on app1: deploy_tooling installs it for class app, and _isolation.yml enables it at every apply. A oneshot with no timer: it starts at boot through multi-user.target and is restarted by the policy handler when the read-back fails",
-      "file": "ansible/roles/deploy_tooling/tasks/_isolation.yml"
-    },
-    {
       "host": "app1",
       "kind": "unit",
       "name": "branchleft-promote.service",
@@ -378,27 +301,6 @@
       "name": "node-exporter.service",
       "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
       "file": "ansible/roles/node_exporter/files/node-exporter.service"
-    },
-    {
-      "host": "demo1",
-      "kind": "unit",
-      "name": "branchleft-demo-egress.service",
-      "reason": "the whole-host container skips role demo1_egress_spool (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-demo-egress.service on the host settles it",
-      "file": "ansible/roles/demo1_egress_spool/files/ghost-platform/demo-host/provision/branchleft-demo-egress.service"
-    },
-    {
-      "host": "demo1",
-      "kind": "unit",
-      "name": "branchleft-demo-host-deny.service",
-      "reason": "the whole-host container skips role demo1_egress_spool (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-demo-host-deny.service on the host settles it",
-      "file": "ansible/roles/demo1_egress_spool/files/branchleft-demo-host-deny.service"
-    },
-    {
-      "host": "demo1",
-      "kind": "unit",
-      "name": "branchleft-demo-host-deny.timer",
-      "reason": "the whole-host container skips role demo1_egress_spool (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-demo-host-deny.timer on the host settles it",
-      "file": "ansible/roles/demo1_egress_spool/files/branchleft-demo-host-deny.timer"
     },
     {
       "host": "demo1",
@@ -438,27 +340,6 @@
     {
       "host": "edget",
       "kind": "unit",
-      "name": "branchleft-host-egress.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "edget",
-      "kind": "unit",
-      "name": "branchleft-host-egress.timer",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "edget",
-      "kind": "unit",
-      "name": "branchleft-nat.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
-      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
-    },
-    {
-      "host": "edget",
-      "kind": "unit",
       "name": "branchleft-tenant-scrape.service",
       "reason": "not delivered on edget: the scraper unit is installed on edge1 only, and only once its target key and endpoint are set; edget's half installs the tunnel account and sshd drop-in, not this unit",
       "file": "ansible/roles/tenant_scrape_tunnel/tasks/_edge1_install.yml"
@@ -469,13 +350,6 @@
       "name": "node-exporter.service",
       "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
       "file": "ansible/roles/node_exporter/files/node-exporter.service"
-    },
-    {
-      "host": "dbt1",
-      "kind": "unit",
-      "name": "branchleft-dbt1-listener-rule.service",
-      "reason": "a oneshot with no timer: db_t1 enables and starts it during the pull (tasks/_listener_rule.yml), and it is WantedBy multi-user.target, so it also runs at boot",
-      "file": "ansible/roles/db_t1/templates/branchleft-dbt1-listener-rule.service.j2"
     },
     {
       "host": "dbt1",
@@ -501,23 +375,9 @@
     {
       "host": "dbt1",
       "kind": "unit",
-      "name": "branchleft-host-egress.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "dbt1",
-      "kind": "unit",
-      "name": "branchleft-host-egress.timer",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "dbt1",
-      "kind": "unit",
       "name": "branchleft-nat.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
-      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+      "reason": "off on dbt1: egress_nat installs and starts branchleft-nat.service only when egress_nat_gateway_enabled is true (defaults/main.yml sets false); dbt1's playbook does not set it, so dbt1 is no gateway",
+      "file": "ansible/roles/egress_nat/tasks/main.yml"
     },
     {
       "host": "dbt1",
@@ -550,23 +410,9 @@
     {
       "host": "appt1",
       "kind": "unit",
-      "name": "branchleft-host-egress.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.service on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "appt1",
-      "kind": "unit",
-      "name": "branchleft-host-egress.timer",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-host-egress.timer on the host settles it",
-      "file": "ansible/roles/egress_nat/vars/main.yml"
-    },
-    {
-      "host": "appt1",
-      "kind": "unit",
       "name": "branchleft-nat.service",
-      "reason": "the whole-host container skips role egress_nat (units.json says why), so whether this unit runs on the host is not known from the repository; systemctl status branchleft-nat.service on the host settles it",
-      "file": "ansible/roles/egress_nat/files/branchleft-nat.service"
+      "reason": "off on appt1: egress_nat installs and starts branchleft-nat.service only when egress_nat_gateway_enabled is true (defaults/main.yml sets false); appt1's playbook does not set it, so appt1 is no gateway",
+      "file": "ansible/roles/egress_nat/tasks/main.yml"
     },
     {
       "host": "appt1",

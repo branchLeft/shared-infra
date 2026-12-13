@@ -1,8 +1,12 @@
 {
   "schema": 1,
   "host": "db1",
-  "units": ["node_exporter.service"],
+  "units": ["node_exporter.service", "branchleft-host-egress.service"],
   "timers": [
+    {
+      "timer": "branchleft-host-egress.timer",
+      "service": "branchleft-host-egress.service"
+    },
     {
       "timer": "branchleft-db-binlog-ship.timer",
       "service": "branchleft-db-binlog-ship.service"

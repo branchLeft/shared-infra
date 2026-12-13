@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "host": "app1",
-  "units": ["node_exporter.service"],
+  "units": ["node_exporter.service", "branchleft-docker-user-policy.service"],
   "timers": [
     {
       "timer": "branchleft-break-glass-expire.timer",
