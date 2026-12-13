@@ -7,9 +7,13 @@ name: Ansible environment probe
 # place that notices a reviewer rule, the branch policy or the administrator bypass
 # changing. It judges with `ansible/checks/check_delivery.py environment`, from the
 # answers of three read-only GitHub calls (the environment, its deployment branch
-# policies and its custom deployment protection rules). The apply waits when the
-# environment has a Required reviewers rule or an enabled protection rule of the
-# branchleft-reviewer App; with neither, the run is red.
+# policies and its custom deployment protection rules). With delivery switched on (the
+# switch is DELIVERY_ENABLED in release_steps.py) the environment must make no routine
+# release wait: a Required reviewers rule, or an enabled custom protection rule of any
+# app, is a finding, because the wait for the owner is in release-approval alone. With
+# the switch off, the environment must make the apply wait: a Required reviewers rule
+# or an enabled rule of the branchleft-reviewer App, and with neither the run is red.
+# An answer that cannot be read is a finding in both modes.
 #
 # Scheduled rather than a pull-request gate: the environment is a repository setting, not
 # a file, so no pull request changes it and no pull request can be made to wait for it.

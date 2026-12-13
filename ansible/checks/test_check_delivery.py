@@ -13,8 +13,10 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 import check_delivery
+import release_steps
 from check_pins import load_yaml
 from test_ci_watched_paths import parse_watched
 
@@ -591,8 +593,9 @@ class EnvironmentTests(unittest.TestCase):
         secrets: object | None = WITH_KEY,
         rules: object | None = None,
     ) -> list[str]:
+        # Switched off: the environment makes the apply wait for the owner, as it did before.
         return check_delivery.environment_findings(
-            "ansible-hosts", described, policies, secrets, rules
+            "ansible-hosts", described, policies, secrets, rules, delivery_enabled=False
         )
 
     def app_only(self) -> dict[str, object]:
@@ -639,7 +642,9 @@ class EnvironmentTests(unittest.TestCase):
                 }
             ],
         }
-        findings = check_delivery.environment_findings("production", live, NOT_FOUND, None)
+        findings = check_delivery.environment_findings(
+            "production", live, NOT_FOUND, None, delivery_enabled=False
+        )
         self.assert_names(findings, "no custom branch policy")
         self.assert_names(findings, "no branch policy list")
 
@@ -814,12 +819,122 @@ class EnvironmentTests(unittest.TestCase):
             self.assertNotEqual([], self.judge(odd, odd, odd))
 
 
+class SwitchedOnEnvironmentTests(unittest.TestCase):
+    """Switched on, ansible-hosts must not make a routine release wait.
+
+    The wait for the owner is release-approval's alone.
+
+    The owner removes the App's rule (and any reviewer rule) from ansible-hosts in the hour of the
+    merge; until then the probe is red, and a rule left there is a finding.
+    """
+
+    def judge(
+        self,
+        described: object,
+        policies: object = MAIN_ONLY,
+        secrets: object | None = WITH_KEY,
+        rules: object | None = None,
+    ) -> list[str]:
+        return check_delivery.environment_findings(
+            "ansible-hosts", described, policies, secrets, rules, delivery_enabled=True
+        )
+
+    def no_wait(self) -> dict[str, object]:
+        """Return the environment as it must be switched on: no reviewer rule, branch rule on."""
+        described = environment()
+        described["protection_rules"] = [{"id": 2, "type": "branch_policy"}]
+        return described
+
+    def assert_names(self, findings: list[str], mechanism: str) -> None:
+        self.assertTrue(
+            any(mechanism in finding for finding in findings),
+            f"no finding names {mechanism!r}: {findings}",
+        )
+
+    def test_the_no_wait_environment_is_ready(self) -> None:
+        self.assertEqual([], self.judge(self.no_wait(), rules=NO_PROTECTION_RULES))
+
+    def test_a_reviewer_rule_left_on_is_a_finding(self) -> None:
+        # A routine release would wait for an approval nobody gives.
+        self.assert_names(
+            self.judge(environment(), rules=NO_PROTECTION_RULES),
+            "still has a required reviewers rule: routine releases would wait for nobody",
+        )
+
+    def test_the_app_rule_left_on_is_a_finding(self) -> None:
+        self.assert_names(
+            self.judge(self.no_wait(), rules=protection_rules()),
+            "enabled custom protection rule of the branchleft-reviewer app",
+        )
+
+    def test_any_other_enabled_custom_rule_is_a_finding(self) -> None:
+        self.assert_names(
+            self.judge(self.no_wait(), rules=protection_rules(slug="another-app")),
+            "enabled custom protection rule of the another-app app",
+        )
+
+    def test_a_disabled_custom_rule_is_ready(self) -> None:
+        self.assertEqual([], self.judge(self.no_wait(), rules=protection_rules(enabled=False)))
+
+    def test_unreadable_protection_answers_are_findings_never_passes(self) -> None:
+        odd_answers: list[object] = [
+            None,
+            NOT_FOUND,
+            [],
+            "ok",
+            {"custom_deployment_protection_rules": "branchleft-reviewer"},
+            {"custom_deployment_protection_rules": [{"enabled": "true", "app": {}}]},
+            {"custom_deployment_protection_rules": [{"app": {"slug": "x"}}]},
+            {"custom_deployment_protection_rules": [3]},
+        ]
+        for rules in odd_answers:
+            with self.subTest(rules=rules):
+                self.assertNotEqual([], self.judge(self.no_wait(), rules=rules))
+
+    def test_an_unreadable_environment_rules_list_is_a_finding(self) -> None:
+        described = self.no_wait()
+        described["protection_rules"] = "branch_policy"
+        self.assert_names(
+            self.judge(described, rules=NO_PROTECTION_RULES), "has no readable protection rules"
+        )
+
+    def test_the_bypass_and_main_only_still_judged(self) -> None:
+        described = self.no_wait()
+        described["can_admins_bypass"] = False
+        self.assert_names(
+            self.judge(described, rules=NO_PROTECTION_RULES), "does not let administrators bypass"
+        )
+        self.assert_names(
+            self.judge(self.no_wait(), NOT_FOUND, rules=NO_PROTECTION_RULES),
+            "no branch policy list",
+        )
+
+    def test_the_same_answer_as_ruled_before_is_not_ready_now(self) -> None:
+        # Judged with the switch off, the reviewer rule passes; switched on, it is a finding.
+        off = check_delivery.environment_findings(
+            "ansible-hosts",
+            environment(),
+            MAIN_ONLY,
+            WITH_KEY,
+            NO_PROTECTION_RULES,
+            delivery_enabled=False,
+        )
+        self.assertEqual([], off)
+        self.assertNotEqual([], self.judge(environment(), rules=NO_PROTECTION_RULES))
+
+
 class CommandLineTests(unittest.TestCase):
     """The command exits 1 on a finding and 0 on none, and prints what it found."""
 
-    def run_main(self, argv: list[str]) -> tuple[int, str]:
+    def run_main(self, argv: list[str], *, switched_on: bool | None = False) -> tuple[int, str]:
+        """Run the command; ``switched_on`` sets the switch, or None reads the real one."""
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
+        patch = (
+            contextlib.nullcontext()
+            if switched_on is None
+            else mock.patch.object(release_steps, "DELIVERY_ENABLED", switched_on)
+        )
+        with patch, contextlib.redirect_stdout(output):
             status = check_delivery.main(argv)
         return status, output.getvalue()
 
@@ -829,7 +944,7 @@ class CommandLineTests(unittest.TestCase):
         return path
 
     def test_the_committed_caller_passes(self) -> None:
-        status, output = self.run_main(["caller"])
+        status, output = self.run_main(["caller"], switched_on=None)
         self.assertEqual(0, status)
         self.assertIn("0 finding(s)", output)
 
@@ -919,6 +1034,22 @@ class CommandLineTests(unittest.TestCase):
             status, output = self.run_main(args)
         self.assertEqual(1, status)
         self.assertIn("e.json cannot be read as JSON", output)
+
+    def test_switched_on_with_no_wait_passes_from_the_command_line(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            status, output = self.run_main(
+                self.environment_args(Path(directory), NO_PROTECTION_RULES), switched_on=True
+            )
+        self.assertEqual(0, status, output)
+        self.assertIn("0 finding(s)", output)
+
+    def test_switched_on_with_the_app_rule_left_fails_from_the_command_line(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            status, output = self.run_main(
+                self.environment_args(Path(directory), protection_rules()), switched_on=True
+            )
+        self.assertEqual(1, status)
+        self.assertIn("routine releases would wait for nobody", output)
 
 
 if __name__ == "__main__":

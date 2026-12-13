@@ -36,5 +36,6 @@ What the register guards, so a lock-out role is never left half tested:
 
 A new role or scenario needs no edit here: it is a shard, it runs when its role changes, and
 it blocks. A release (`release.yml`) runs no shard (`run-shards-on-delivery: false`), so this
-list does not change a release; the pull request and the nightly sweep run the shards, and
-`delivery_select.md` describes the selection the program still prints.
+list does not change a release; the pull request and the nightly sweep run the shards. Nothing
+chooses delivery shards any more: `delivery_select.py` keeps only the git helpers the release
+checks share (see `delivery_select.md`).

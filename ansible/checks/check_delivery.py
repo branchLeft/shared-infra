@@ -45,9 +45,8 @@ PLAN_ENVIRONMENT = "ansible-plan"
 # every pushed host (the workflow takes one path), held here once: both callers pass it and the
 # drift caller's test imports it.
 PUSH_PLAYBOOK = "ansible/playbooks/demo1.yml"
-# What the delivery tests when it tests every role and pattern. delivery_select.py prints the same
-# two lines as its full answer. The call passes them as the input, and the reusable workflow tests
-# them whenever the preparation names no fewer (it takes the preparation's list in their place).
+# The role-directories input both release calls pass: every role and pattern. Each call sets
+# run-shards-on-delivery to false, so no shard runs with these globs; they state the full set.
 ROLE_DIRECTORIES = ["roles/*", "patterns/*"]
 # See check_delivery.comments.md, block 3.
 ENVIRONMENT_LITERAL = r"[A-Za-z0-9][A-Za-z0-9._-]*"
@@ -543,7 +542,13 @@ RELEASE_IF = {
         " && (github.run_attempt != 1 || needs.deliver-held.outputs.settled_hosts != '')"
     ),
     "follow-on": f"always() && {SWITCH_ON}",
-    "follow-on-held": f"always() && {SWITCH_ON} && needs.approve.result != 'skipped'",
+    # Not when approve was skipped or cancelled: a cancelled approve was replaced by a newer
+    # release, whose own follow-on jobs carry any merge; a second start here would only cancel
+    # that release's approval.
+    "follow-on-held": (
+        f"always() && {SWITCH_ON} && (needs.approve.result == 'success'"
+        " || needs.approve.result == 'failure')"
+    ),
 }
 # A status function or an OR in these conditions could let the job run when an earlier one did not
 # pass or was skipped. `cut` is the one job that runs after a red call, and says so.
@@ -1188,39 +1193,63 @@ def app_rule_present(protection_rules: object | None) -> bool:
     return False
 
 
-def environment_findings(
-    name: str,
-    environment: object,
-    policies: object,
-    secrets: object | None,
-    protection_rules: object | None = None,
-) -> list[str]:
-    """Judge the answers of the environment, branch-policy, secret-list and protection-rule calls.
+def no_wait_findings(name: str, rules: object, protection_rules: object | None) -> list[str]:
+    """Return the findings of an environment that must not make a routine release wait.
 
-    See check_delivery.comments.md, block 9.
+    With delivery switched on, the wait for the owner is in release-approval alone, so the
+    environment holds no required reviewers rule and no enabled custom protection rule. Any
+    answer that cannot be read is a finding, never a pass.
     """
-    described = as_mapping(environment)
-    if described is None or described.get("name") != name:
-        return [
-            f"environment {name} was not returned (a missing one answers 404), and the first "
-            "run that names a missing environment creates it with no protection"
-        ]
     findings: list[str] = []
-    # The administrator bypass must be ticked, so the owner is never blocked from taking an apply.
-    # Ruling: the owner's, on record.
-    # Only exactly True passes; a missing key or any other value is a finding.
-    if described.get("can_admins_bypass") is not True:
+    if not isinstance(rules, list):
         findings.append(
-            f"environment {name} does not let administrators bypass its protection rules: 'Allow "
-            "administrators to bypass configured protection rules' must be on, so the owner is "
-            "never blocked from an administrator bypass to take an apply"
+            f"environment {name} has no readable protection rules list: the probe cannot prove "
+            "the apply does not wait"
         )
-    rules = described.get("protection_rules")
-    reviewer_rules = [
-        rule
-        for rule in (as_mapping(item) for item in (rules if isinstance(rules, list) else []))
-        if rule is not None and rule.get("type") == "required_reviewers"
-    ]
+    else:
+        for item in rules:
+            rule = as_mapping(item)
+            if rule is None:
+                findings.append(f"environment {name} lists a protection rule that cannot be read")
+            elif rule.get("type") == "required_reviewers":
+                findings.append(
+                    f"environment {name} still has a required reviewers rule: routine releases "
+                    "would wait for nobody"
+                )
+    listed = as_mapping(protection_rules)
+    entries = listed.get("custom_deployment_protection_rules") if listed is not None else None
+    if not isinstance(entries, list):
+        findings.append(
+            f"environment {name} has no readable custom protection rules answer: the probe "
+            "cannot prove the apply does not wait"
+        )
+        return findings
+    for item in entries:
+        rule = as_mapping(item)
+        if rule is None or not isinstance(rule.get("enabled"), bool):
+            findings.append(
+                f"environment {name} lists a custom protection rule whose enabled flag "
+                "cannot be read"
+            )
+        elif rule["enabled"]:
+            app = as_mapping(rule.get("app"))
+            slug = app.get("slug") if app is not None else None
+            label = slug if isinstance(slug, str) else "an unreadable app"
+            findings.append(
+                f"environment {name} still has an enabled custom protection rule of the {label} "
+                "app: routine releases would wait for nobody"
+            )
+    return findings
+
+
+def reviewer_wait_findings(
+    name: str, reviewer_rules: list[dict[str, object]], protection_rules: object | None
+) -> list[str]:
+    """Return the findings of an environment that must make the apply wait for the owner.
+
+    Delivery switched off: a required reviewers rule or the App's rule makes the apply wait.
+    """
+    findings: list[str] = []
     if not reviewer_rules and not app_rule_present(protection_rules):
         findings.append(
             f"environment {name} has no required reviewers rule and no enabled protection rule "
@@ -1247,6 +1276,51 @@ def environment_findings(
                     f"environment {name} lets {who[0]} {who[1]} approve: only the branchleft-admin "
                     "team may"
                 )
+    return findings
+
+
+def environment_findings(
+    name: str,
+    environment: object,
+    policies: object,
+    secrets: object | None,
+    protection_rules: object | None = None,
+    *,
+    delivery_enabled: bool | None = None,
+) -> list[str]:
+    """Judge the answers of the environment, branch-policy, secret-list and protection-rule calls.
+
+    ``delivery_enabled`` defaults to release_steps.DELIVERY_ENABLED, read at call time. Switched on,
+    the environment must not make a routine release wait (see no_wait_findings); switched off, it
+    must make the apply wait (see reviewer_wait_findings). See check_delivery.comments.md, block 9.
+    """
+    switched_on = release_steps.DELIVERY_ENABLED if delivery_enabled is None else delivery_enabled
+    described = as_mapping(environment)
+    if described is None or described.get("name") != name:
+        return [
+            f"environment {name} was not returned (a missing one answers 404), and the first "
+            "run that names a missing environment creates it with no protection"
+        ]
+    findings: list[str] = []
+    # The administrator bypass must be ticked, so the owner is never blocked from taking an apply.
+    # Ruling: the owner's, on record.
+    # Only exactly True passes; a missing key or any other value is a finding.
+    if described.get("can_admins_bypass") is not True:
+        findings.append(
+            f"environment {name} does not let administrators bypass its protection rules: 'Allow "
+            "administrators to bypass configured protection rules' must be on, so the owner is "
+            "never blocked from an administrator bypass to take an apply"
+        )
+    rules = described.get("protection_rules")
+    reviewer_rules = [
+        rule
+        for rule in (as_mapping(item) for item in (rules if isinstance(rules, list) else []))
+        if rule is not None and rule.get("type") == "required_reviewers"
+    ]
+    if switched_on:
+        findings.extend(no_wait_findings(name, rules, protection_rules))
+    else:
+        findings.extend(reviewer_wait_findings(name, reviewer_rules, protection_rules))
     policy = as_mapping(described.get("deployment_branch_policy"))
     if policy is None or policy.get("custom_branch_policies") is not True:
         findings.append(f"environment {name} has no custom branch policy: any branch could deploy")

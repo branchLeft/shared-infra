@@ -1157,6 +1157,25 @@ class FollowOnCheckTests(unittest.TestCase):
         checker.assert_red(cancelling, "job follow-on-held has a concurrency group")
         self.assertEqual([], checker.findings())
 
+    def test_sabotage_follow_on_held_runs_when_approve_was_cancelled_is_red(self) -> None:
+        # A cancelled approve was replaced by a newer release; a start here would duplicate its
+        # release at the same tip and cancel its approval. Only success or failure may start it.
+        checker = self.checker()
+        switch = check_delivery.SWITCH_ON
+        for condition in (
+            f"always() && {switch} && needs.approve.result != 'skipped'",
+            f"always() && {switch}",
+            f"always() && {switch} && (needs.approve.result == 'success'"
+            " || needs.approve.result == 'failure' || needs.approve.result == 'cancelled')",
+            f"always() && {switch} && (needs.approve.result != 'skipped' || true)",
+        ):
+
+            def change(document: dict[str, object], condition: str = condition) -> None:
+                mapping(mapping(document["jobs"])["follow-on-held"])["if"] = condition
+
+            checker.assert_red(change, "the condition of job follow-on-held must be exactly")
+        self.assertEqual([], checker.findings())
+
 
 class PushStartTests(unittest.TestCase):
     """The release starts on a push to main, on the backstop schedules, and by hand."""

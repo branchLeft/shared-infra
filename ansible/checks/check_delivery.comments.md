@@ -104,10 +104,15 @@ included, re-runs the lint and the shards it selected, or all of them.
 
     A missing environment answers with a body that has no name, and the same goes for a
     branch-policy list of an environment with no branch policy, so a 404 is a finding and
-    not a pass. ``secrets`` is None when the caller could not list the secrets. The apply waits
-    when the environment has a required reviewers rule or an enabled custom protection rule of
-    the reviewer App; ``protection_rules`` is None when that call was not made, and then only
-    the reviewers rule counts.
+    not a pass. ``secrets`` is None when the caller could not list the secrets.
+
+    Switched off (``delivery_enabled``, read from release_steps.DELIVERY_ENABLED by default),
+    the apply must wait: a required reviewers rule or an enabled custom protection rule of the
+    reviewer App. ``protection_rules`` is None when that call was not made, and then only the
+    reviewers rule counts. Switched on, the environment must make no routine release wait:
+    no required reviewers rule and no enabled custom protection rule of any app
+    (``no_wait_findings``); the wait for the owner is in release-approval alone, and every
+    answer that cannot be read is a finding.
 ```
 
 ## Block 10 (the release workflow rules)

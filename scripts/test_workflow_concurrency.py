@@ -1187,7 +1187,7 @@ class WaitingDeliveryIsNeverCancelledTests(unittest.TestCase):
 
     def test_no_workflow_but_ci_holds_actions_write(self):
         problems = []
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in workflow_files():
             if path.name in self.ACTIONS_WRITE_ALLOWED:
                 continue
             problems += self.write_holders(path.name, path.read_text(encoding="utf-8"))
@@ -1332,12 +1332,138 @@ OTHER_GROUP_WORKFLOW = (
 )
 
 
+GH_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+GH_FIELD_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field"})
+GH_BODY_FLAG = "--input"
+GH_METHOD_FLAGS = frozenset({"-X", "--method"})
+GH_VALUE_FLAGS = frozenset({"-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview"})
+GH_NO_VALUE_FLAGS = frozenset({"--paginate", "--slurp", "-i", "--include"})
+# The only calls of GitHub that write, each as (method, path template). The two tag writes are
+# those of a cut; the dispatch is the one that starts release.yml.
+KNOWN_GH_WRITES = frozenset(
+    {
+        ("POST", "repos/{repository}/git/tags"),
+        ("POST", "repos/{repository}/git/refs"),
+        ("POST", "repos/{repository}/actions/workflows/{RELEASE_WORKFLOW}/dispatches"),
+    }
+)
+
+
+def literal_text(node: ast.expr) -> str | None:
+    """Return the text of a string literal, or None for any other expression."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def path_template(node: ast.expr) -> str | None:
+    """Return a path as a template: literal text, with each formatted value named; None if unreadable."""
+    text = literal_text(node)
+    if text is not None:
+        return text
+    if not isinstance(node, ast.JoinedStr):
+        return None
+    parts: list[str] = []
+    for part in node.values:
+        if isinstance(part, ast.FormattedValue):
+            parts.append("{" + ast.unparse(part.value) + "}")
+        elif isinstance(part, ast.Constant) and isinstance(part.value, str):
+            parts.append(part.value)
+        else:
+            return None
+    return "".join(parts)
+
+
+def gh_api_findings(source: str) -> list[str]:
+    """Return what the GitHub calls of ``source`` do that is not a known read or known write.
+
+    A gh call is found by its list literal. Its method and path must be readable: a literal, or an
+    f-string whose names are shown in braces. A call writes when it names a write method, or a field
+    or body flag (which gh sends as a write). Every write must be one of KNOWN_GH_WRITES, and each
+    must be found. A read may name its path through a variable, because a read names no method and
+    no field, so it cannot write; each unreadable method is refused.
+    """
+    findings: list[str] = []
+    found: list[tuple[str, str]] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.List) or not node.elts:
+            continue
+        if literal_text(node.elts[0]) != "gh":
+            continue
+        where = ast.unparse(node)
+        if len(node.elts) < 2 or literal_text(node.elts[1]) != "api":
+            findings.append(f"a gh call is not the literal api subcommand, so it cannot be read: {where}")
+            continue
+        elts = node.elts
+        method: ast.expr | None = None
+        path: ast.expr | None = None
+        write = False
+        index = 2
+        readable = True
+        while index < len(elts):
+            item = elts[index]
+            if isinstance(item, ast.Starred):
+                readable = False
+                break
+            flag = literal_text(item)
+            if flag is None or not flag.startswith("-"):
+                if path is not None:
+                    findings.append(f"a gh api call names more than one path: {where}")
+                    readable = False
+                    break
+                path = item
+                index += 1
+                continue
+            if flag in GH_METHOD_FLAGS:
+                if index + 1 >= len(elts):
+                    readable = False
+                    break
+                method = elts[index + 1]
+                index += 2
+            elif flag in GH_FIELD_FLAGS or flag == GH_BODY_FLAG:
+                write = True
+                index += 2
+            elif flag in GH_VALUE_FLAGS:
+                index += 2
+            elif flag in GH_NO_VALUE_FLAGS:
+                index += 1
+            else:
+                findings.append(f"a gh api call uses a flag that is not known, {flag!r}: {where}")
+                readable = False
+                break
+        if not readable:
+            findings.append(f"a gh api call cannot be read: {where}")
+            continue
+        verb = "POST" if write and method is None else None
+        if method is not None:
+            verb = literal_text(method)
+            if verb is None:
+                findings.append(f"the method of this gh api call cannot be read: {where}")
+                continue
+        if verb in GH_WRITE_METHODS:
+            write = True
+        if path is None:
+            findings.append(f"a gh api call names no path: {where}")
+            continue
+        if not write:
+            continue
+        template = path_template(path)
+        if template is None:
+            findings.append(f"the path of this gh write cannot be read: {where}")
+            continue
+        found.append((verb or "POST", template))
+        if (verb, template) not in KNOWN_GH_WRITES:
+            findings.append(f"gh writes {verb} {template}, which is not a known write: {where}")
+    if sorted(set(found)) != sorted(KNOWN_GH_WRITES):
+        findings.append(f"the writes found are {sorted(set(found))}, not the known writes")
+    return findings
+
+
 class ReleaseStepsActionsTests(unittest.TestCase):
-    """release_steps.py cancels, reruns and deletes no run, and its one actions write starts release.yml."""
+    """release_steps.py cancels, reruns and deletes no run, and its writes are the known list."""
 
     SCRIPT = ROOT / "ansible" / "checks" / "release_steps.py"
     RUN_ACTIONS = ("/cancel", "/rerun", "/force-cancel", "/delete", "/pending_deployments")
-    WRITE_FLAGS = frozenset({"'POST'", "'PUT'", "'PATCH'", "'DELETE'", "-f", "-F", "--input", "--method"})
 
     @staticmethod
     def constant(node: ast.AST) -> object:
@@ -1345,6 +1471,9 @@ class ReleaseStepsActionsTests(unittest.TestCase):
 
     def tree(self) -> ast.AST:
         return ast.parse(self.SCRIPT.read_text(encoding="utf-8"))
+
+    def script(self) -> str:
+        return self.SCRIPT.read_text(encoding="utf-8")
 
     def test_no_call_cancels_reruns_rejects_or_deletes_a_run(self):
         for node in ast.walk(self.tree()):
@@ -1356,22 +1485,29 @@ class ReleaseStepsActionsTests(unittest.TestCase):
                 words = {self.constant(element) for element in node.elts}
                 self.assertFalse(words & {"cancel", "rerun", "delete"}, ast.unparse(node))
 
-    def test_the_only_actions_write_is_the_dispatch_that_starts_release_yml(self):
-        actions_writes = []
-        for node in ast.walk(self.tree()):
-            if not (isinstance(node, ast.List) and len(node.elts) >= 2):
-                continue
-            if self.constant(node.elts[0]) != "gh" or self.constant(node.elts[1]) != "api":
-                continue
-            items = [ast.unparse(element) for element in node.elts]
-            if not (self.WRITE_FLAGS & set(items)):
-                continue
-            if "actions" in ast.unparse(node):
-                actions_writes.append(ast.unparse(node))
-        self.assertEqual(len(actions_writes), 1, actions_writes)
-        self.assertIn("dispatches", actions_writes[0])
-        self.assertIn("'POST'", actions_writes[0])
-        self.assertIn("RELEASE_WORKFLOW", actions_writes[0])
+    def test_the_script_makes_only_the_known_writes_and_reads_the_rest(self):
+        self.assertEqual([], gh_api_findings(self.script()))
+
+    def test_sabotage_an_appended_cancel_call_is_red(self):
+        # The call and its arguments are read, not its spelling: an f-string path is not a known write.
+        appended = (
+            '\n\ndef _sabotage(run, env, r, id):\n'
+            '    return run(["gh", "api", "-X", "POST", f"repos/{r}/actions/runs/{id}/cancel"], env)\n'
+        )
+        findings = gh_api_findings(self.script() + appended)
+        self.assertTrue(any("cancel" in finding for finding in findings), findings)
+
+    def test_sabotage_a_verb_built_from_pieces_is_red(self):
+        built_subcommand = '\n\ndef _sabotage(run, env):\n    return run(["gh", "run", "re" + "run", "1"], env)\n'
+        built_method = (
+            '\n\ndef _sabotage(run, env):\n'
+            '    return run(["gh", "api", "-X", "PO" + "ST", "repos/x/git/tags"], env)\n'
+        )
+        for appended in (built_subcommand, built_method):
+            with self.subTest(appended=appended):
+                findings = gh_api_findings(self.script() + appended)
+                self.assertTrue(findings, "a verb built from pieces was not refused")
+        self.assertIn("cannot be read", gh_api_findings(self.script() + built_method)[0])
 
 
 class ScriptsSuiteDependencyTests(unittest.TestCase):

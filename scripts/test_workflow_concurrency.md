@@ -111,12 +111,14 @@ whose `name:`, when present, is not a string or is empty, is a violation.
 
 ## The delivery workflow
 
-`release.yml` is the delivery. It runs on two day schedules and on request, never on a push,
-and a delivery that waits for approval must never be skipped or dropped. The reusable workflow
-it calls serialises the work: its plan job and its apply job each sit in a group of their own
-that never cancels, so a queued plan replaces an older queued plan, a running plan finishes, and
-an apply waiting for approval is never replaced. The release's `cut` and `cut-held` jobs have
-groups of their own, `release-cut` and `release-cut-held`, that never cancel either.
+`release.yml` is the delivery. It runs on each push to `main` (by day), on four backstop schedules
+a day and on request, and a delivery that waits for approval must never be skipped or dropped.
+The reusable workflow it calls serialises the work: its plan job and its apply job each sit in a
+group of their own that never cancels, so a queued plan replaces an older queued plan, a running
+plan finishes, and an apply waiting for approval is never replaced by the reusable workflow. The
+release's own groups are `release-decide`, `release-cut` and `release-cut-held`, which never
+cancel, and `release-approve`, the one exception: a newer release that has passed its deliver job
+cancels an older approve job still waiting for the owner, because it replaces that approval.
 
 A group at the top of the release would do the opposite of that. It would queue every newer run
 behind a run that waits for approval, and GitHub keeps one queued run per group, so a third run

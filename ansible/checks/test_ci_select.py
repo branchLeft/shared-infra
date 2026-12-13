@@ -667,7 +667,7 @@ class GateCommandTest(CommandFixture):
 
     def test_the_merge_queue_still_selects_every_shard_for_a_run_everything_file(self) -> None:
         # The shard job is skipped for the queue by its own condition, so this changes nothing
-        # there; delivery_select.py reads the same rule through select().
+        # there; the queue reads the same rule through select().
         self.assertEqual(("true", ["a", "b"]), self.names(".yamllint", event="merge_group"))
 
     def test_the_command_prints_no_line_for_the_advisory_tier(self) -> None:
@@ -710,9 +710,9 @@ class GateShardsTest(unittest.TestCase):
         )
         self.assertEqual([], self.gate("ansible/harness/x.py", event="push"))
 
-    def test_the_delivery_still_reads_a_run_everything_file_as_every_shard(self) -> None:
-        # delivery_select.py asks select() with the pull request event and tests everything when
-        # a shared file changed: the pull request's narrower choice lives in gate_shards alone.
+    def test_select_still_answers_every_shard_for_a_run_everything_file(self) -> None:
+        # select() answers every shard when a shared file changed, for the merge queue to read; the
+        # pull request's narrower choice lives in gate_shards alone.
         for entry in ("ansible/harness/run_harness.py", "ansible/requirements.txt", ".yamllint"):
             with self.subTest(entry=entry):
                 chosen = ci_select.select("pull_request", [entry], self.shards, ROOT)

@@ -42,8 +42,9 @@ name: Release
 #                 same run: a clean plan alone never clears a hold.
 #   follow-on     after deliver and cut have ended, starts the next release when main moved on
 #                 since this run read it. It holds no secret and reaches no host.
-#   follow-on-held after approve, deliver-held and cut-held have ended (when approve was not
-#                 skipped): the same check, for a merge that landed while the held hosts waited.
+#   follow-on-held after approve, deliver-held and cut-held have ended, only when approve succeeded or
+#                 failed (never when it was skipped or cancelled): the same check, for a merge that
+#                 landed while the held hosts waited.
 #
 # When decide finds every host already at its target (`changes` is `no`), deliver, approve,
 # deliver-held, cut and cut-held are skipped. Only decide and the follow-on jobs run, and no job
@@ -419,11 +420,13 @@ jobs:
         run: python3 ansible/checks/release_steps.py follow-on
 
   # The same check after the owner's approval: a merge that landed while the held hosts waited.
-  # It runs only when approve was not skipped, so a run that never asked the owner does not start it.
+  # It runs only when approve succeeded or failed: not when it was skipped (a run that never asked the
+  # owner) and not when it was cancelled (a newer release replaced its approval, and that run has its
+  # own follow-on jobs), so a cancelled approval never starts a second run at the same tip.
   follow-on-held:
     name: Start the next release when main moved on after the approval
     needs: [decide, approve, deliver-held, cut-held]
-    if: always() && needs.decide.outputs.switch == 'on' && needs.approve.result != 'skipped'
+    if: always() && needs.decide.outputs.switch == 'on' && (needs.approve.result == 'success' || needs.approve.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -67,3 +67,11 @@ alone. The daily probe runs it for `release-cut`.
 `check_delivery.py approval --environment E --policies P` judges the answers about
 `release-approval`: it exists, has a required reviewer, every reviewer is the `branchleft-admin`
 team, and it deploys from `main` alone. The daily probe runs it once delivery is switched on.
+
+`check_delivery.py environment` judges `ansible-hosts`, and what it demands depends on the switch.
+Switched on, routine releases must not wait at `ansible-hosts` (the wait for the owner is in
+`release-approval` alone), so the environment must hold no required reviewers rule and no enabled
+custom protection rule of any app; a rule left there is a finding, because routine releases would
+wait for nobody. Switched off, the apply must wait: a reviewers rule or an enabled rule of the
+reviewer App. An answer that cannot be read is a finding in both modes. The administrator bypass
+and the main-only branch policy are judged in both modes.
