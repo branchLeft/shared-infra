@@ -38,6 +38,10 @@ HELD = "held"
 # The word printed for an empty list. An empty ``only-hosts`` means every host downstream, so a
 # list with no host is never printed as nothing.
 NONE = "none"
+# The detail a routine host's reason carries when its tag already points at the target: nothing to
+# read. release_steps.py reads it back, so that a run finds every host at its target and delivers
+# nothing. A host with commits since its tag never carries this detail.
+AT_TARGET_DETAIL = "already at the target, nothing to read"
 # Hosts that can never be named, whatever a list says: mx1's delivery is approved by the owner
 # alone, and micros1 is not enrolled. delivered_hosts.json already leaves both out; this is the
 # second lock, so one wrong line in that file cannot put either into a list.
@@ -657,7 +661,7 @@ def _classify(
             since = (
                 f"{item.commits} commit(s) since its tag, each merged and approved"
                 if item.commits
-                else "already at the target, nothing to read"
+                else AT_TARGET_DETAIL
             )
             detail = f"{since}; class {cls}"
             if place == LATER:

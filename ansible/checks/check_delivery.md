@@ -8,7 +8,7 @@ both. It reads the `environment` of every other workflow's jobs, as a job key or
 An environment named by an expression cannot be read, so it is a finding that names the
 expression. There is one exception, and it is one shape only:
 
-```
+```text
 ${{ needs.<job>.outputs.<name> == '<A>' && '<A>' || '<B>' }}
 ```
 
@@ -26,8 +26,9 @@ after the expression.
 ## The release workflow
 
 `check_delivery.py release` (also run by `caller`) holds `.github/workflows/release.yml` to its
-design. It starts on a push to `main` alone (no path filter) and a dispatch with a required
-`expedite` input, and on nothing else. It has the eight jobs `decide`, `deliver`, `approve`,
+design. It starts on a push to `main` alone (no path filter), on exactly the two backstop crons
+`SCHEDULE_CRONS` of `release_steps.py`, and on a dispatch with a required `expedite` input, and on
+nothing else. It has the eight jobs `decide`, `deliver`, `approve`,
 `deliver-held`, `cut`, `cut-held`, `follow-on` and `follow-on-held`, each with the `needs` and the
 condition the design gives it. Only the two follow-on jobs hold `actions: write`; neither names a
 secret or an environment, and no job sets a cancelling group:
@@ -37,8 +38,10 @@ is not empty. `deliver-held` needs `needs.approve.result == 'success'`, and so d
 held host is tagged only after the owner approved in this same run, from the second call's list
 alone (it reads nothing of the first call); `cut` never tags a held host. Each job's `name:` is
 held equal to `JOB_NAMES` of `release_steps.py`, because `decide` reads an older run's jobs by them.
-`decide` hands on exactly its six outputs, each its own value, and each step is given exactly the
-env named for it (a list wired to another list is red). `deliver` and `deliver-held` pass
+`decide` hands on exactly its seven outputs, each its own value, and each step is given exactly the
+env named for it (a list wired to another list is red). The five jobs that reach a host or a tag
+(`deliver`, `approve`, `deliver-held`, `cut`, `cut-held`) also require `changes == 'yes'`: a run
+whose every host is already at its target starts only the follow-on, which reaches no host. `deliver` and `deliver-held` pass
 `only-hosts` from `decide`'s outputs alone, an empty one being every host. `decide` and `approve`
 name no secret, the two calls name exactly the twelve of the delivery caller, and the cut jobs name
 one App key alone (`RELEASE_APP_PRIVATE_KEY`, compared without regard to case; the App's id is the
@@ -53,8 +56,10 @@ workflow-level concurrency group. The delivery caller and the release workflow m
 Two rules read more than the file. The switch (`DELIVERY_ENABLED` of `release_steps.py`) may not be
 on beside any other workflow that calls the gated apply and has a `push` trigger: only `release.yml`
 may deliver on a push (`other_delivering_callers`). `caller` accepts the absence of
-`ansible-delivery.yml` once the switch is on. `release.yml` has no schedule: a push or a manual run
-starts it, and the day window of `release_steps.py` judges each start.
+`ansible-delivery.yml` once the switch is on. `release.yml`'s two schedules are the backstop: a
+scheduled start, a push or a manual run starts it, and the day window of `release_steps.py` judges
+each start. The crons are held equal to `SCHEDULE_CRONS`, so the backstop can only be the one the
+arithmetic of `test_release_steps.py` was written for.
 
 `check_delivery.py main-only --name N --policies P` judges that environment N deploys from `main`
 alone. The daily probe runs it for `release-cut`.

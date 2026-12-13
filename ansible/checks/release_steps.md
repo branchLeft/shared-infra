@@ -40,12 +40,23 @@ other workflow that calls the gated apply while it has a push trigger and the sw
 switch is on, `decide` also reads `release-approval` and refuses unless it exists with a reviewer
 (`approval_findings`, which the daily probe uses too).
 
-### Day window only
+### Day window only, and the backstop
 
-`release.yml` has no schedule. A push or a manual run reads the clock when it starts: the day window
-is `DAY_FROM_HOUR` to `DAY_UNTIL_HOUR` (08:00 to 20:00 UTC), and anything else is night. A push at
-night is read, printed and green, and delivers nothing: `switch` is `off` and the summary says why.
-The next day push or start carries what it left, since main's tip is what a release delivers.
+A push, a scheduled start or a manual run reads the clock when it starts: the day window is
+`DAY_FROM_HOUR` to `DAY_UNTIL_HOUR` (08:00 to 20:00 UTC), and anything else is night. A push or a
+scheduled start at night is read, printed and green, and delivers nothing: `switch` is `off` and the
+summary says why. A night merge is carried by the next day start, since main's tip is what a release
+delivers.
+
+The backstop is `on.schedule` with exactly the two crons `SCHEDULE_CRONS` (00:30 and 08:30 UTC).
+GitHub starts a scheduled run late, by up to some hours. For a delay of up to 7 hours 30 minutes the
+08:30 start lands in the day window (before 16:00); for a delay from 7 hours 30 minutes up to 19
+hours 30 minutes the 00:30 start lands in it (from 08:00 to 19:30). So for every delay up to
+`BACKSTOP_LATE_HOURS` (19), at least one start lands in the day window. `test_release_steps.py`
+holds that arithmetic for every whole minute of the delay.
+A scheduled start obeys the same rules as a push: it delivers by day only, and is refused in words
+while another run is busy. The backstop carries a merge that a refused run left behind. It is the
+only start that carries a merge made at night.
 
 Only a manual run by a person may release at night, and then only when the newest run of the sweep
 (`ansible.yml`, by its schedule or by hand) on main at this same commit finished with success; a
@@ -70,7 +81,10 @@ finished. While an older run has a `deliver`, `deliver-held`, `cut` or `cut-held
 names in `JOB_NAMES` (a call lists its inner jobs as `<name> / <inner job>`), which
 `check_delivery.py release` holds equal to the `name:` of each job of `release.yml`. A run that was
 started after this one, this run, and finished runs are ignored. Anything that cannot be read (the
-run list, the jobs of an older run, this run's id) delivers nothing. The run list is read page by
+run list, the jobs of an older run, this run's id) is read again, three tries in all, ten seconds
+apart (`READ_ATTEMPTS`, `READ_RETRY_SECONDS`). If the last try fails too, the job ends red and says
+nothing was delivered by this run and that the next day start carries the merge. A refusal because
+an older run is busy stays green. The run list is read page by
 page (`run_list`, 100 a page) until the total GitHub states is reached, at most ten pages; a list
 not read whole delivers nothing.
 
@@ -91,18 +105,18 @@ run's deliveries have ended (`deliver` and `cut`, in any way), its `follow-on` j
 
 - if the tip is the commit the run started on, it says "nothing has merged since" and stops;
 - if the clock is outside the day window, it says so and stops;
-- if a release is still carrying the tip (a run of `release.yml` at that commit that is unfinished,
-  or finished having run its `deliver` job), it says so and stops. A run refused for a busy older
-  run finished without delivering, so it carries nothing: the follow-on of the run that refused it
-  starts the release, and the merge is not lost;
 - otherwise it starts `release.yml` on `main` by `workflow_dispatch`, with `expedite` set to one line
-  naming this run and the two commits.
+  naming this run and the two commits. It does not look at other runs at that tip: a second run
+  at the same tip is harmless, since it is refused while the first delivers, or finds every host
+  at its target.
 
 `follow-on-held` does the same after `approve`, `deliver-held` and `cut-held` have ended, when
 `approve` was not skipped: a merge that landed while the held hosts waited. Both jobs hold
 `contents: read` and `actions: write`, and no secret, no environment and no host. A commit that
-failed is never started again by itself: its own follow-on sees the tip it started on and stops,
-and a tip that a live release carries is never started twice.
+A merge whose release failed is not lost by itself: the next day start carries it, and that is
+the backstop schedule when nothing else starts a run. Until one runs, a failed merge waits. A
+release whose plan GitHub's queue replaces with the drift check's plan ends red and waits the same
+way, for the next merge or the backstop.
 
 ### Queueing: which runs wait, and which are cancelled
 
@@ -142,6 +156,7 @@ is told to start a new release, so a held commit is never applied over a newer r
 | output                    | meaning                                                                                            |
 | ------------------------- | -------------------------------------------------------------------------------------------------- |
 | `switch`                  | `on` or `off`                                                                                      |
+| `changes`                 | `no` when every host is already at the target (nothing to read), otherwise `yes`                   |
 | `window`                  | `day` or `night`: the clock's, UTC, read when the run starts (`DAY_FROM_HOUR` to `DAY_UNTIL_HOUR`) |
 | `routine_only`            | the `only-hosts` value of `deliver`: routine hosts, spaces between, or `none`                      |
 | `held_only`               | the `only-hosts` value of `deliver-held`: held hosts, or `none`                                    |
@@ -192,9 +207,12 @@ Nothing here deletes or moves a tag.
 the target, the window, the justification, the lists (the gate's own rendering is read too), the
 attempt, the sweep, the bot's day-only start, the recheck, the two cuts (a real repository is read
 for the tag listing), the between-jobs wait and the follow-on. Its `World` is a fake GitHub with
-main's tip, the runs and each job's state. `BurstTests` plays ten merges during one delivery and
-walks every order the last merge, the decide, the cut, the follow-on and the approval can take:
-each distinct world is checked for two deliveries running at once, and the final tip must be
-carried by exactly one release that decided, with no run left half-way. `test_release_workflow.py`
+main's tip, the runs and each job's state. `BurstTests` plays two merges during one delivery (three
+did not finish in test time) and walks every order the steps can take: the read and the answer of
+each decide, deliver and cut, the held jobs, the follow-ons, and the failures (an unreadable read,
+a failed decide, a failed deliver, a follow-on that never runs). At two merges the walk visits
+59924 distinct worlds and reaches 2308 distinct endings; each ending is checked for two deliveries
+running at once, and a merge with no failure must be tagged. Each failure ending is then run
+through the backstop, and its tip must be tagged by the end. `test_release_workflow.py`
 holds `release.yml` to `check_delivery.py release`, including the follow-on jobs' permissions, the
 secrets and environments they may not name, and the absence of a cancelling group.

@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 from unittest import mock
 
 import check_delivery
@@ -454,8 +455,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
             dispatch = mapping(mapping(document["on"])["workflow_dispatch"])
             mapping(dispatch["inputs"])["hosts"] = {"type": "string"}
 
-        self.assert_red(pull_request, "on must be the push and workflow_dispatch alone")
-        self.assert_red(schedule, "on must be the push and workflow_dispatch alone")
+        self.assert_red(
+            pull_request, "on must be the push, the schedule and workflow_dispatch alone"
+        )
+        self.assert_red(schedule, "on.schedule must be exactly the two backstop crons")
         self.assert_red(push_with_a_path, "on.push must name the branch main alone")
         self.assert_red(push_to_another_branch, "on.push must name the branch main alone")
         self.assert_red(optional_expedite, "the expedite input must be a required string")
@@ -663,14 +666,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     # ---- sabotage: what decide hands on and what each step is given ------------------------
 
-    def test_sabotage_the_outputs_of_decide_are_the_six_and_each_its_own(self) -> None:
+    def test_sabotage_the_outputs_of_decide_are_the_seven_and_each_its_own(self) -> None:
         def output(name: str) -> str:
             return "${{ steps.decide.outputs." + name + " }}"
 
         wrong: dict[str, dict[str, str] | None] = {
             "a dropped routine_only": {
                 key: output(key)
-                for key in ("switch", "window", "held_only", "held_hosts", "held_tags")
+                for key in ("switch", "changes", "window", "held_only", "held_hosts", "held_tags")
+            },
+            "changes mapped to switch": {
+                key: output("switch" if key == "changes" else key)
+                for key in check_delivery.DECIDE_OUTPUTS
             },
             "a mistyped routine_only": {
                 key: output("routine_onyl" if key == "routine_only" else key)
@@ -1152,22 +1159,36 @@ class FollowOnCheckTests(unittest.TestCase):
 
 
 class PushStartTests(unittest.TestCase):
-    """The release starts on a push to main and by hand: it has no schedule, so no night start."""
+    """The release starts on a push to main, on the two backstop schedules, and by hand."""
 
     def test_the_committed_push_names_main_alone(self) -> None:
         self.assertEqual({"branches": ["main"]}, mapping(committed()["on"])["push"])
 
-    def test_the_committed_workflow_has_no_schedule(self) -> None:
-        self.assertNotIn("schedule", mapping(committed()["on"]))
+    def test_the_committed_schedule_is_exactly_the_two_backstop_crons(self) -> None:
+        entries = cast("list[dict[str, str]]", mapping(committed()["on"])["schedule"])
+        crons = [entry["cron"] for entry in entries]
+        self.assertEqual(list(release_steps.SCHEDULE_CRONS), crons)
 
-    def test_sabotage_a_schedule_added_beside_the_push_is_red(self) -> None:
+    def test_sabotage_a_schedule_of_one_cron_beside_the_push_is_red(self) -> None:
         checker = ReleaseWorkflowTests("test_the_workflow_as_committed_has_no_finding")
         checker.setUp()
 
-        def schedule(document: dict[str, object]) -> None:
+        def one_cron(document: dict[str, object]) -> None:
             mapping(document["on"])["schedule"] = [{"cron": "30 8 * * *"}]
 
-        checker.assert_red(schedule, "on must be the push and workflow_dispatch alone")
+        checker.assert_red(one_cron, "on.schedule must be exactly the two backstop crons")
+        self.assertEqual([], checker.findings())
+
+    def test_sabotage_a_third_cron_is_red(self) -> None:
+        checker = ReleaseWorkflowTests("test_the_workflow_as_committed_has_no_finding")
+        checker.setUp()
+
+        def third(document: dict[str, object]) -> None:
+            mapping(document["on"])["schedule"] = [
+                {"cron": cron} for cron in (*release_steps.SCHEDULE_CRONS, "0 12 * * *")
+            ]
+
+        checker.assert_red(third, "on.schedule must be exactly the two backstop crons")
         self.assertEqual([], checker.findings())
 
 

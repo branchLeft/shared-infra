@@ -8,6 +8,7 @@ refuse; then the unbroken code to pass: red, then green.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime
 import io
@@ -374,7 +375,6 @@ class DecideTests(Quiet):
             {"REF": "refs/heads/feature"},
             {"REF": "refs/tags/v1"},
             {"REF": ""},
-            {"EVENT_NAME": "schedule"},
             {"EVENT_NAME": "pull_request"},
         ):
             fake = FakeRunner()
@@ -393,9 +393,16 @@ class DecideTests(Quiet):
             self.assertEqual(window, call[call.index("--window") + 1])
             self.outputs.unlink()
 
-    def test_a_schedule_is_refused_because_the_release_has_no_schedule(self) -> None:
-        # The release workflow starts on a push to main and by hand; a schedule may not start it.
-        self.refused(EVENT_NAME="schedule")
+    def test_a_scheduled_start_by_day_delivers_and_by_night_delivers_nothing(self) -> None:
+        # The backstop: a scheduled start obeys the rules of a push, day only.
+        day = datetime.datetime(2026, 12, 12, 8, 30, tzinfo=datetime.UTC)
+        _, outputs = self.decide(now=day, EVENT_NAME="schedule")
+        self.assertEqual(("day", "on"), (outputs["window"], outputs["switch"]))
+        self.outputs.unlink()
+        night = datetime.datetime(2026, 12, 12, 0, 30, tzinfo=datetime.UTC)
+        _, outputs = self.decide(now=night, EVENT_NAME="schedule")
+        self.assertEqual(("night", "off"), (outputs["window"], outputs["switch"]))
+        self.assertIn("outside the day window", self.summary.read_text(encoding="utf-8"))
 
     def test_a_manual_run_takes_the_window_of_the_clock(self) -> None:
         for hour, window in ((3, "night"), (7, "night"), (8, "day"), (19, "day"), (20, "night")):
@@ -462,7 +469,15 @@ class DecideTests(Quiet):
     def test_every_output_is_non_empty_for_a_normal_answer(self) -> None:
         _, outputs = self.decide()
         self.assertEqual(
-            {"switch", "window", "routine_only", "held_only", "held_hosts", "held_tags"},
+            {
+                "switch",
+                "changes",
+                "window",
+                "routine_only",
+                "held_only",
+                "held_hosts",
+                "held_tags",
+            },
             set(outputs),
         )
         self.assertTrue(all(value for value in outputs.values()), outputs)
@@ -696,7 +711,10 @@ class DecideTests(Quiet):
                 fake = FakeRunner()
                 for attribute, value in setup.items():
                     setattr(fake, attribute, value)
-                self.assertEqual("off", self.decide(fake)[1]["switch"])
+                with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                    message = self.refused(fake)
+                self.assertIn("could not be read", message)
+                self.assertIn("nothing is delivered", message)
 
     # ---- two releases that overlap -----------------------------------------------------------
 
@@ -705,7 +723,7 @@ class DecideTests(Quiet):
     ) -> tuple[FakeRunner, dict[str, str]]:
         """Decide a day run (id 1000) with delivery on, beside the other runs and their jobs."""
         fake = FakeRunner()
-        fake.release_runs = {"workflow_runs": runs}
+        fake.release_runs = {"total_count": len(runs), "workflow_runs": runs}
         fake.jobs = jobs
         with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
             return fake, self.decide(fake)[1]
@@ -747,7 +765,7 @@ class DecideTests(Quiet):
     def test_sabotage_an_older_run_that_waits_but_is_also_cutting_blocks_this_one(self) -> None:
         jobs = {
             "900": {
-                "total_count": 3,
+                "total_count": 2,
                 "jobs": [
                     job_row(release_steps.JOB_NAMES["approve"], "waiting"),
                     job_row(release_steps.JOB_NAMES["cut"], "in_progress"),
@@ -809,8 +827,10 @@ class DecideTests(Quiet):
         # approve is not a job that changes a host: its cancellation alone is no delivery.
         nothing_applied = [
             finished_row(release_steps.JOB_NAMES["decide"], "success"),
+            finished_row(release_steps.JOB_NAMES["deliver"], "skipped"),
             finished_row(release_steps.JOB_NAMES["approve"], "cancelled"),
             finished_row(release_steps.JOB_NAMES["deliver-held"], "skipped"),
+            finished_row(release_steps.JOB_NAMES["cut"], "skipped"),
             finished_row(release_steps.JOB_NAMES["cut-held"], "skipped"),
         ]
         fake = FakeRunner()
@@ -818,9 +838,8 @@ class DecideTests(Quiet):
         self.assertFalse(release_steps.past_decide(fake, {}, REPOSITORY, 900))
         # The routine delivery before it did reach hosts, so that run counts as delivered.
         applied = [
-            *nothing_applied,
-            finished_row(release_steps.JOB_NAMES["deliver"], "success"),
-        ]
+            row for row in nothing_applied if row["name"] != release_steps.JOB_NAMES["deliver"]
+        ] + [finished_row(release_steps.JOB_NAMES["deliver"], "success")]
         fake.jobs = {"900": {"total_count": len(applied), "jobs": applied}}
         self.assertTrue(release_steps.past_decide(fake, {}, REPOSITORY, 900))
 
@@ -888,11 +907,9 @@ class DecideTests(Quiet):
             fake.release_runs, fake.release_runs_status = runs, runs_status
             fake.jobs, fake.jobs_status = jobs, jobs_status
             with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
-                _, outputs = self.decide(fake)
-            self.assertEqual("off", outputs["switch"], label)
-            self.assertIn("could not be read", self.summary.read_text(encoding="utf-8"), label)
-            self.outputs.unlink()
-            self.summary.unlink()
+                message = self.refused(fake)
+            self.assertIn("could not be read", message, label)
+            self.assertIn("nothing is delivered", message, label)
 
     def test_sabotage_an_older_busy_run_on_a_later_page_of_the_list_still_blocks_this_one(
         self,
@@ -918,9 +935,9 @@ class DecideTests(Quiet):
             "total_count": 101,
         }
         with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
-            _, outputs = self.decide(fake)
-        self.assertEqual("off", outputs["switch"])
-        self.assertIn("could not be read", self.summary.read_text(encoding="utf-8"))
+            message = self.refused(fake)
+        self.assertIn("could not be read", message)
+        self.assertIn("nothing is delivered", message)
 
     def stuck_refusal(
         self, started: str | None, created: str | None, now: datetime.datetime
@@ -968,14 +985,11 @@ class DecideTests(Quiet):
         self.assertIn("older release run 900", message)
         self.assertIn("twelve hours", message)
 
-    def test_a_run_id_that_is_not_known_delivers_nothing(self) -> None:
+    def test_a_run_id_that_is_not_known_is_red_and_delivers_nothing(self) -> None:
         for value in ("", "x", "10 00"):
-            fake = FakeRunner()
             with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
-                _, outputs = self.decide(fake, GITHUB_RUN_ID=value)
-            self.assertEqual("off", outputs["switch"], value)
-            self.outputs.unlink()
-            self.summary.unlink()
+                message = self.refused(FakeRunner(), GITHUB_RUN_ID=value)
+            self.assertIn("nothing is delivered", message, value)
 
     def test_the_other_runs_are_not_read_while_delivery_is_off(self) -> None:
         fake = FakeRunner()
@@ -1147,6 +1161,16 @@ class RecheckTests(Quiet):
             },
             {
                 "name": release_steps.JOB_NAMES["cut"],
+                "status": "completed",
+                "conclusion": "skipped",
+            },
+            {
+                "name": release_steps.JOB_NAMES["deliver-held"],
+                "status": "completed",
+                "conclusion": "skipped",
+            },
+            {
+                "name": release_steps.JOB_NAMES["cut-held"],
                 "status": "completed",
                 "conclusion": "skipped",
             },
@@ -1661,69 +1685,136 @@ class MainTests(unittest.TestCase):
 
 # ---- a fake GitHub for the runs of the release workflow ----------------------------------------
 # The steps' own functions run against this world: its runs, their jobs and main's tip are read and
-# written through the same ``gh`` commands the steps use. Each job is a state, so a run can be
-# caught between two jobs, half through a delivery, or waiting for the owner, and the scenarios
-# below stop it at exactly that point.
+# written through the same ``gh`` commands the steps use. Each job is a state, and the burst walks
+# every order in which the enabled steps may happen. One read of the other runs is one step here: a
+# wait inside a read is not interleaved with other runs (BetweenJobsRetryTests covers that wait).
 
 STATE_ROWS: dict[str, dict[str, str]] = {
     "queued": {"status": "queued"},
+    "answering": {"status": "in_progress"},
     "running": {"status": "in_progress"},
     "waiting": {"status": "waiting"},
+    "read": {"status": "in_progress"},
+    "started": {"status": "in_progress"},
     "success": {"status": "completed", "conclusion": "success"},
     "refused": {"status": "completed", "conclusion": "success"},
+    "failed": {"status": "completed", "conclusion": "failure"},
+    "red": {"status": "completed", "conclusion": "failure"},
     "skipped": {"status": "completed", "conclusion": "skipped"},
     "cancelled": {"status": "completed", "conclusion": "cancelled"},
+    "lost": {"status": "completed", "conclusion": "cancelled"},
 }
-DONE = ("success", "skipped", "cancelled")
+# The text of an answer that says the other runs could not be read. Only an unreadable read may
+# carry it: a refusal that says so must never be green.
+UNREADABLE_TEXT = "could not be read"
 
 
 class Release:
-    """One run of the release workflow. ``none`` is a job GitHub has not made a row for yet."""
+    """One run of the release workflow: the state of each of its jobs, and what decide answered."""
 
     def __init__(self, number: int, target: str, hold: bool) -> None:
         self.number = number
         self.target = target
         self.hold = hold
-        self.decide = "queued"
-        self.deliver = "none"
-        self.cut = "none"
-        self.approve = "none"
-        self.follow = "none"
-        self.follow_held = "none"
+        self.decide = "queued"  # queued, answering, success, refused, red, cancelled
+        self.answer: str | None = (
+            None  # what the read of the other runs said, when it said anything
+        )
+        self.changes = ""  # yes, or no when every host is already at the target
+        self.deliver = "none"  # none, running, success, failed, skipped
+        self.cut = "none"  # none, running, success, skipped
+        self.approve = "none"  # none, waiting, success, skipped
+        self.dheld = "none"  # none, running, success, failed, skipped
+        self.cheld = "none"  # none, running, success, skipped
+        self.follow = "none"  # none, read, started, success, lost
+        self.follow_tip: str | None = None
+        self.follow_held = "none"  # none, read, started, success, lost, skipped
+        self.follow_held_tip: str | None = None
 
-    def rows(self) -> list[dict[str, object]]:
-        named = (
+    def jobs(self) -> tuple[tuple[str, str], ...]:
+        return (
             ("decide", self.decide),
             ("deliver", self.deliver),
             ("approve", self.approve),
+            ("deliver-held", self.dheld),
             ("cut", self.cut),
+            ("cut-held", self.cheld),
             ("follow-on", self.follow),
             ("follow-on-held", self.follow_held),
         )
+
+    def rows(self) -> list[dict[str, object]]:
         return [
             {"name": release_steps.JOB_NAMES[family], **STATE_ROWS[state]}
-            for family, state in named
+            for family, state in self.jobs()
             if state != "none"
         ]
 
-    def finished(self) -> bool:
-        if self.decide in ("refused", "cancelled"):
-            return True
-        if self.decide != "success":
-            return False
-        return all(
-            state in DONE
-            for state in (self.deliver, self.cut, self.approve, self.follow, self.follow_held)
-        )
+    def settle_rest(self) -> None:
+        """A decide that did not succeed: every later job is skipped.
 
-    def skip_rest(self) -> None:
-        for field in ("deliver", "cut", "approve", "follow", "follow_held"):
+        GitHub shows a job whose if is false as skipped.
+        """
+        for field in ("deliver", "cut", "approve", "dheld", "cheld", "follow", "follow_held"):
             if getattr(self, field) == "none":
                 setattr(self, field, "skipped")
 
+    def finished(self) -> bool:
+        if self.decide in ("refused", "red", "cancelled"):
+            return True
+        if self.decide != "success":
+            return False
+        return (
+            self.deliver in ("success", "failed", "skipped")
+            and self.cut in ("success", "skipped")
+            and self.approve in ("success", "failed", "skipped")
+            and self.dheld in ("success", "failed", "skipped")
+            and self.cheld in ("success", "skipped")
+            and self.follow in ("success", "lost")
+            and self.follow_held in ("success", "lost", "skipped")
+        )
+
+
+def blocking(run: Release) -> bool:
+    """Whether a run is putting a commit or a tag on a host right now."""
+    return "running" in (run.deliver, run.cut, run.dheld, run.cheld)
+
+
+def tagged(world: World, target: str) -> bool:
+    """Whether a finished release has tagged every host of ``target``: its cut, and any held cut."""
+    return any(
+        run.target == target and run.cut == "success" and (not run.hold or run.cheld == "success")
+        for run in world.runs
+    )
+
+
+def failed(world: World) -> bool:
+    """Whether a failure has happened here: a red decide, a failed deliver, a lost follow-on."""
+    return any(
+        run.decide == "red"
+        or run.deliver == "failed"
+        or run.dheld == "failed"
+        or run.follow == "lost"
+        or run.follow_held == "lost"
+        for run in world.runs
+    )
+
+
+def violations(world: World) -> list[str]:
+    """What this world breaks: two deliveries at once, or an unreadable answer that was green."""
+    found: list[str] = []
+    if sum(blocking(run) for run in world.runs) > 1:
+        found.append("two deliveries at once")
+    for run in world.runs:
+        if run.decide == "refused" and run.answer is not None and UNREADABLE_TEXT in run.answer:
+            found.append(f"run {run.number} ended green on an unreadable read")
+    return found
+
 
 class World:
-    """Main's tip, the runs, and each release step, each step a method the burst can order."""
+    """Main's tip, the runs, and each job's state, each step a method the burst can order."""
+
+    merge_budget = 10
 
     def __init__(self) -> None:
         self.tip = format(0, "040x")
@@ -1733,6 +1824,10 @@ class World:
         self.clock = FakeClock()
         self.dispatched: list[dict[str, object]] = []
         self.refuse_dispatch = False
+        self.fail_reads = 0
+        # Failures are injected before the backstop only: the backstop's own walk runs clean, so
+        # what it must carry is what the failures before it left.
+        self.failures_allowed = True
 
     def __call__(
         self, argv: Sequence[str], env: Mapping[str, str]
@@ -1750,7 +1845,12 @@ class World:
             return done("{}")
         if path == f"repos/{REPOSITORY}/branches/main":
             return done(json.dumps({"commit": {"sha": self.tip}}))
+        if "/actions/workflows/ansible-delivery.yml/runs" in path:
+            return done(json.dumps({"total_count": 0, "workflow_runs": []}))
         if "/actions/workflows/release.yml/runs" in path:
+            if self.fail_reads > 0:
+                self.fail_reads -= 1
+                return done("", 1, "the world cannot answer this read")
             return done(json.dumps(self.run_page(path)))
         if "/actions/runs/" in path and "/jobs" in path:
             number = int(path.split("/actions/runs/")[1].split("/")[0])
@@ -1767,11 +1867,7 @@ class World:
         return {
             "total_count": len(listed),
             "workflow_runs": [
-                {
-                    "id": run.number,
-                    "status": "completed" if run.finished() else "in_progress",
-                    "head_sha": run.target,
-                }
+                {"id": run.number, "status": run_status(run), "head_sha": run.target}
                 for run in shown
             ],
         }
@@ -1783,11 +1879,12 @@ class World:
         return {"REPOSITORY": REPOSITORY, "TARGET": run.target, "GITHUB_RUN_ID": str(run.number)}
 
     def start(self, target: str, hold: bool) -> Release:
-        # GitHub drops the older waiting decide when a newer one queues: that run is cancelled.
+        # GitHub drops the older decide still queued when a newer one queues: it is
+        # cancelled.
         for run in self.runs:
             if run.decide == "queued":
                 run.decide = "cancelled"
-                run.skip_rest()
+                run.settle_rest()
         run = Release(self.next_number, target, hold)
         self.next_number += 1
         self.runs.append(run)
@@ -1798,104 +1895,253 @@ class World:
         self.tip = format(self.merges, "040x")
         return self.start(self.tip, hold)
 
-    def decide(self, run: Release) -> None:
-        problem = release_steps.overlap_problem(
-            self, self.env(run), REPOSITORY, DAY, self.clock.pause()
-        )
-        if problem is None:
-            run.decide = "success"
-            run.deliver = "running"
-            run.approve = "waiting" if run.hold else "skipped"
-            run.follow_held = "none" if run.hold else "skipped"
-        else:
+    def slot_free(self) -> bool:
+        """The decide group runs one decide at a time: a run answering holds the group."""
+        return not any(run.decide == "answering" for run in self.runs)
+
+    def read(self, run: Release, failures: int) -> None:
+        """The decide job's read of the other runs, with the first ``failures`` tries unreadable."""
+        self.fail_reads = failures
+        try:
+            run.answer = release_steps.overlap_problem(
+                self, self.env(run), REPOSITORY, DAY, self.clock.pause()
+            )
+            run.decide = "answering"
+        except release_steps.StepRefused:
+            run.decide = "red"
+            run.settle_rest()
+        finally:
+            self.fail_reads = 0
+
+    def answer(self, run: Release) -> None:
+        """The decide job's answer: the switch, the changes found, and which jobs come next."""
+        if run.answer is not None:
             run.decide = "refused"
-            run.skip_rest()
+            run.settle_rest()
+            return
+        run.decide = "success"
+        run.changes = "no" if not run.hold and tagged(self, run.target) else "yes"
+        if run.changes == "no":
+            run.deliver, run.cut = "skipped", "skipped"
+        else:
+            run.deliver = "running"
+        if run.hold and run.changes == "yes":
+            run.approve, run.dheld, run.cheld, run.follow_held = "none", "none", "none", "none"
+        else:
+            run.approve, run.dheld, run.cheld = "skipped", "skipped", "skipped"
+            run.follow_held = "skipped"
+
+    def gate_fails(self, run: Release) -> None:
+        run.decide = "red"
+        run.settle_rest()
 
     def deliver_done(self, run: Release) -> None:
         run.deliver = "success"
+        if run.hold:
+            run.approve = "waiting"
 
-    def cut(self, run: Release) -> None:
+    def deliver_fails(self, run: Release) -> None:
+        # A failed deliver settles no host: nothing is cut, and a held run never reaches its owner.
+        run.deliver = "failed"
+        run.cut = "skipped"
+        run.approve = run.dheld = run.cheld = run.follow_held = "skipped"
+
+    def cut_starts(self, run: Release) -> None:
+        run.cut = "running"
+
+    def cut_ends(self, run: Release) -> None:
         run.cut = "success"
 
     def approve_owner(self, run: Release) -> None:
-        run.approve = "success"
+        """The owner's approval, then the recheck: it refuses while a newer run is past decide."""
+        if release_steps.newer_problem(self, self.env(run), REPOSITORY) is None:
+            run.approve = "success"
+            run.dheld = "running"
+        else:
+            run.approve = "failed"
+            run.dheld = "skipped"
+            run.cheld = "skipped"
 
-    def follow_begin(self, run: Release) -> None:
-        run.follow = "running"
+    def dheld_done(self, run: Release) -> None:
+        run.dheld = "success"
 
-    def follow_end(self, run: Release) -> None:
-        release_steps.follow_on(self.env(run), self, DAY)
-        run.follow = "success"
+    def dheld_fails(self, run: Release) -> None:
+        run.dheld = "failed"
+        run.cheld = "skipped"
 
-    def held_begin(self, run: Release) -> None:
-        run.follow_held = "running"
+    def cheld_starts(self, run: Release) -> None:
+        run.cheld = "running"
 
-    def held_end(self, run: Release) -> None:
-        release_steps.follow_on(self.env(run), self, DAY)
-        run.follow_held = "success"
+    def cheld_ends(self, run: Release) -> None:
+        run.cheld = "success"
+
+    def follow_action(self, run: Release, which: str, action: str) -> None:
+        """One step of a follow-on job: its read of main, its start, its end, or its loss."""
+        if action == "never runs":
+            setattr(run, which, "lost")
+        elif action == "reads main":
+            tip = release_steps.follow_plan(self.env(run), self, DAY)
+            setattr(run, which + "_tip", tip)
+            setattr(run, which, "read")
+        elif action == "starts":
+            tip = getattr(run, which + "_tip")
+            if tip is not None:
+                release_steps.follow_start(self.env(run), tip, self)
+            setattr(run, which, "started")
+        else:
+            setattr(run, which, "success")
+
+    def follow_due(self, run: Release) -> bool:
+        return (
+            run.decide == "success"
+            and run.deliver in ("success", "failed", "skipped")
+            and run.cut in ("success", "skipped")
+        )
+
+    def held_follow_due(self, run: Release) -> bool:
+        return (
+            run.approve in ("success", "failed")
+            and run.dheld in ("success", "failed", "skipped")
+            and run.cheld in ("success", "skipped")
+        )
 
     def enabled(self) -> list[tuple[str, str, int]]:
-        """Each step that may happen now, as (label, method, run number); the merge is run 0."""
+        """Each step that may happen now, as (label, verb, run number); a merge is run 0."""
         steps: list[tuple[str, str, int]] = []
-        if self.merges < BURST_MERGES:
+        if self.merges < self.merge_budget:
             steps.append((f"merge {self.merges + 1}", "merge", 0))
         for run in self.runs:
-            number = run.number
-            if run.decide == "queued":
-                steps.append((f"decide {number}", "decide", number))
+            n = run.number
+            if run.decide == "queued" and self.slot_free():
+                steps.append((f"decide {n} reads", "read", n))
+                if self.failures_allowed:
+                    steps += [
+                        (f"decide {n} reads, first try unreadable", "read_first", n),
+                        (f"decide {n} reads, every try unreadable", "read_every", n),
+                        (f"decide {n} gate refuses", "gate_fails", n),
+                    ]
+            if run.decide == "answering":
+                steps.append((f"decide {n} answers", "answer", n))
             if run.deliver == "running":
-                steps.append((f"deliver {number} ends", "deliver_done", number))
+                steps.append((f"deliver {n} ends", "deliver_done", n))
+                if self.failures_allowed:
+                    steps.append((f"deliver {n} fails", "deliver_fails", n))
             if run.deliver == "success" and run.cut == "none":
-                steps.append((f"cut {number}", "cut", number))
-            if run.approve == "waiting" and run.deliver == "success":
-                steps.append((f"owner approves {number}", "approve_owner", number))
-            if run.decide == "success" and run.cut == "success" and run.follow == "none":
-                steps.append((f"follow-on {number} begins", "follow_begin", number))
-            if run.follow == "running":
-                steps.append((f"follow-on {number} reads main", "follow_end", number))
-            if run.approve == "success" and run.follow_held == "none":
-                steps.append((f"held follow-on {number} begins", "held_begin", number))
-            if run.follow_held == "running":
-                steps.append((f"held follow-on {number} reads main", "held_end", number))
+                steps.append((f"cut {n} starts", "cut_starts", n))
+            if run.cut == "running":
+                steps.append((f"cut {n} ends", "cut_ends", n))
+            if run.approve == "waiting":
+                steps.append((f"owner approves {n}", "approve_owner", n))
+            if run.dheld == "running":
+                steps.append((f"deliver-held {n} ends", "dheld_done", n))
+                if self.failures_allowed:
+                    steps.append((f"deliver-held {n} fails", "dheld_fails", n))
+            if run.dheld == "success" and run.cheld == "none":
+                steps.append((f"cut-held {n} starts", "cheld_starts", n))
+            if run.cheld == "running":
+                steps.append((f"cut-held {n} ends", "cheld_ends", n))
+            steps += self.follow_steps(run, "follow", n, self.follow_due(run), "follow")
+            steps += self.follow_steps(
+                run, "follow_held", n, self.held_follow_due(run), "held follow"
+            )
         return steps
 
+    def follow_steps(
+        self, run: Release, which: str, number: int, due: bool, label: str
+    ) -> list[tuple[str, str, int]]:
+        state = getattr(run, which)
+        if not due:
+            return []
+        if state == "none":
+            steps = [(f"{label}-on {number} reads main", f"{which}:reads main", number)]
+            if self.failures_allowed:
+                steps.append((f"{label}-on {number} never runs", f"{which}:never runs", number))
+            return steps
+        if state == "read":
+            return [(f"{label}-on {number} starts", f"{which}:starts", number)]
+        if state == "started":
+            return [(f"{label}-on {number} ends", f"{which}:ends", number)]
+        return []
+
+    def decide(self, run: Release) -> None:
+        """Read and answer in one step: the form the between-jobs and follow-on tests use."""
+        self.read(run, 0)
+        if run.decide == "answering":
+            self.answer(run)
+
     def key(self) -> tuple[object, ...]:
-        """What the world is, for the walk: main's tip, and each run's target and job states."""
+        """What the world is, for the walk: main's tip and each run's jobs and what they decided."""
         runs = tuple(
-            (run.number, run.target, run.hold, run.decide, run.deliver, run.cut, run.approve)
-            + (run.follow, run.follow_held)
+            (
+                run.number,
+                run.target,
+                run.hold,
+                run.decide,
+                run.answer,
+                run.changes,
+                run.deliver,
+                run.cut,
+                run.approve,
+                run.dheld,
+                run.cheld,
+                run.follow,
+                run.follow_tip,
+                run.follow_held,
+                run.follow_held_tip,
+            )
             for run in self.runs
         )
-        return (self.tip, self.merges, runs)
+        return (self.tip, self.merges, self.failures_allowed, runs)
 
     def step(self, verb: str, number: int) -> None:
-        if verb == "merge":
-            self.merge()
-        else:
-            getattr(self, verb)(self.run(number))
+        with contextlib.redirect_stdout(io.StringIO()):
+            if verb == "merge":
+                self.merge()
+            elif verb == "read":
+                self.read(self.run(number), 0)
+            elif verb == "read_first":
+                self.read(self.run(number), 1)
+            elif verb == "read_every":
+                self.read(self.run(number), release_steps.READ_ATTEMPTS)
+            elif ":" in verb:
+                which, action = verb.split(":")
+                self.follow_action(self.run(number), which, action)
+            else:
+                getattr(self, verb)(self.run(number))
 
 
-BURST_MERGES = 10
+def run_status(run: Release) -> str:
+    if run.decide == "queued":
+        return "queued"
+    return "completed" if run.finished() else "in_progress"
 
 
-def every_order(world: World) -> tuple[list[tuple[tuple[str, ...], World]], list[tuple[str, ...]]]:
-    """Walk every order the steps that remain may take, once per distinct world they reach.
+def backstop_of(world: World) -> World:
+    """The world after the backstop: the scheduled day start, which starts a run at main's tip."""
+    after = copy.deepcopy(world)
+    after.failures_allowed = False
+    with contextlib.redirect_stdout(io.StringIO()):
+        after.start(after.tip, hold=False)
+    return after
 
-    Returns the orders that end, each with the world it ends in, and the orders that reached a world
-    with two deliveries running at once. Two orders that reach the same world are walked once: what
-    is checked is a property of each world, so the walk loses nothing that a check could see.
+
+def every_order(world: World) -> tuple[list[tuple[tuple[str, ...], World]], list[str], int]:
+    """Walk every order the enabled steps may take, once per distinct world they reach.
+
+    Returns the orders that end, each with the world it ends in, the problems the worlds reached
+    break, and how many distinct worlds the walk visited. Two orders that reach the same world are
+    walked once: what is checked is a property of each world.
     """
     seen: set[tuple[object, ...]] = set()
     ended: list[tuple[tuple[str, ...], World]] = []
-    broken: list[tuple[str, ...]] = []
+    broken: list[str] = []
 
     def walk(state: World, order: tuple[str, ...]) -> None:
         key = state.key()
         if key in seen:
             return
         seen.add(key)
-        if sum(run.deliver == "running" for run in state.runs) > 1:
-            broken.append(order)
+        broken.extend(f"{problem} after {' > '.join(order)}" for problem in violations(state))
         steps = state.enabled()
         if not steps:
             ended.append((order, state))
@@ -1906,18 +2152,19 @@ def every_order(world: World) -> tuple[list[tuple[tuple[str, ...], World]], list
             walk(child, (*order, label))
 
     walk(world, ())
-    return ended, broken
+    return ended, broken, len(seen)
 
 
 class FollowOnTests(Quiet):
-    """The follow-on: it starts the next release only when main moved on, by day, and only once."""
+    """The follow-on: it starts one next release when main moved on, by day only."""
 
     def start_world(self) -> tuple[World, Release]:
         world = World()
         first = world.merge()
         world.decide(first)
         world.deliver_done(first)
-        world.cut(first)
+        world.cut_starts(first)
+        world.cut_ends(first)
         return world, first
 
     def follow(self, world: World, first: Release, now: datetime.datetime = DAY) -> str:
@@ -1935,19 +2182,17 @@ class FollowOnTests(Quiet):
         self.assertIn("Nothing has merged since this release began.", text)
         self.assertEqual([], world.dispatched)
 
-    def test_main_moved_on_in_the_day_starts_the_next_release_once(self) -> None:
+    def test_main_moved_on_in_the_day_starts_one_release_of_the_new_tip(self) -> None:
         world, first = self.start_world()
         world.merge()
         text = self.follow(world, first)
-        # merge() queued a run for the new tip, which carries it: nothing else is started.
-        self.assertEqual([], world.dispatched)
-        self.assertIn("already carrying", text)
+        self.assertEqual(1, len(world.dispatched), text)
+        self.assertIn("Started a release", text)
 
     def test_a_refused_run_at_the_new_tip_is_carried_by_the_follow_on(self) -> None:
         world, first = self.start_world()
         refused = world.merge()
         world.runs[-1].decide = "refused"
-        world.runs[-1].skip_rest()
         self.assertEqual("refused", refused.decide)
         text = self.follow(world, first)
         self.assertEqual(1, len(world.dispatched), text)
@@ -1962,8 +2207,6 @@ class FollowOnTests(Quiet):
     def test_outside_the_day_window_main_moving_on_starts_nothing(self) -> None:
         world, first = self.start_world()
         world.merge()
-        world.runs[-1].decide = "refused"
-        world.runs[-1].skip_rest()
         night = datetime.datetime(2026, 12, 12, 3, 0, tzinfo=datetime.UTC)
         text = self.follow(world, first, now=night)
         self.assertEqual([], world.dispatched)
@@ -1972,8 +2215,6 @@ class FollowOnTests(Quiet):
     def test_a_refused_start_is_red(self) -> None:
         world, first = self.start_world()
         world.merge()
-        world.runs[-1].decide = "refused"
-        world.runs[-1].skip_rest()
         world.refuse_dispatch = True
         with tempfile.TemporaryDirectory() as directory:
             env = world.env(first) | {"GITHUB_STEP_SUMMARY": str(Path(directory) / "s")}
@@ -2020,13 +2261,14 @@ class BetweenJobsRetryTests(Quiet):
         self.assertGreaterEqual(world.clock.sleeps, 1)
 
     def test_an_older_run_with_only_a_follow_on_running_does_not_block(self) -> None:
-        # Rule 4: a follow-on that is queued or running changes no host, so it never stops a run.
+        # A follow-on that is queued or running changes no host, so it never stops a run.
         world = World()
         older = world.merge()
         world.decide(older)
         world.deliver_done(older)
-        world.cut(older)
-        world.follow_begin(older)
+        world.cut_starts(older)
+        world.cut_ends(older)
+        older.follow = "read"
         newer = world.merge()
         world.decide(newer)
         self.assertEqual("success", newer.decide)
@@ -2043,37 +2285,202 @@ class BetweenJobsRetryTests(Quiet):
         self.assertEqual("refused", newer.decide)
 
 
+class BackstopTests(unittest.TestCase):
+    """The two schedules: a day start lands for every delay GitHub may add, up to the limit."""
+
+    def test_for_every_minute_of_a_delay_up_to_the_limit_a_day_start_lands(self) -> None:
+        day_from = release_steps.DAY_FROM_HOUR * 60
+        day_until = release_steps.DAY_UNTIL_HOUR * 60
+        starts = [
+            int(cron.split()[1]) * 60 + int(cron.split()[0])
+            for cron in release_steps.SCHEDULE_CRONS
+        ]
+        self.assertEqual([30, 8 * 60 + 30], starts)
+        for delay in range(release_steps.BACKSTOP_LATE_HOURS * 60 + 1):
+            landed = [(start + delay) % (24 * 60) for start in starts]
+            self.assertTrue(
+                any(day_from <= minute < day_until for minute in landed),
+                f"a delay of {delay} minutes lands both starts outside the day window",
+            )
+
+    def test_the_limit_is_where_the_arithmetic_stops_holding(self) -> None:
+        # 00:30 plus 19 hours 30 minutes is 20:00 and 08:30 plus it is 04:00: nothing lands by day.
+        starts = [30, 8 * 60 + 30]
+        landed = [(start + 19 * 60 + 30) % (24 * 60) for start in starts]
+        self.assertEqual([20 * 60, 4 * 60], landed)
+        self.assertFalse(any(8 * 60 <= minute < 20 * 60 for minute in landed))
+
+
+class UnchangedTests(Quiet):
+    """A run whose every host is already at its target delivers nothing: changes is no."""
+
+    AT_TARGET = "\n".join(
+        [
+            "routine_hosts=app1,edge1",
+            "later_hosts=none",
+            "held_hosts=none",
+            "held_tags=none",
+            "reason_app1=routine: already at the target, nothing to read; class empty",
+            "reason_edge1=routine: already at the target, nothing to read; class empty",
+        ]
+    )
+
+    def decide_with(self, split: str) -> dict[str, str]:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        outputs = Path(directory.name) / "output"
+        env = release_env(
+            GITHUB_OUTPUT=str(outputs), GITHUB_STEP_SUMMARY=str(Path(directory.name) / "s")
+        )
+        self.assertEqual(
+            0, release_steps.decide(env, FakeRunner(split=split), DAY, pause=FakeClock().pause())
+        )
+        return read_outputs(outputs)
+
+    def test_every_host_at_its_target_is_unchanged(self) -> None:
+        self.assertEqual("no", self.decide_with(self.AT_TARGET)["changes"])
+
+    def test_one_host_with_commits_since_its_tag_is_a_change(self) -> None:
+        split = self.AT_TARGET.replace(
+            "reason_edge1=routine: already at the target, nothing to read; class empty",
+            "reason_edge1=routine: 2 commit(s) since its tag, each merged and approved;"
+            " class empty",
+        )
+        self.assertEqual("yes", self.decide_with(split)["changes"])
+
+    def test_a_held_or_later_host_is_a_change(self) -> None:
+        self.assertEqual("yes", self.decide_with(GOOD_SPLIT)["changes"])
+
+    def test_no_host_at_all_is_a_change_so_the_deliveries_run_as_before(self) -> None:
+        empty = "\n".join(
+            [
+                "routine_hosts=none",
+                "later_hosts=none",
+                "held_hosts=none",
+                "held_tags=none",
+            ]
+        )
+        self.assertEqual("yes", self.decide_with(empty)["changes"])
+
+    def test_the_gate_and_the_steps_say_the_at_target_detail_the_same_way(self) -> None:
+        self.assertEqual(release_gate.AT_TARGET_DETAIL, release_steps.AT_TARGET_DETAIL)
+
+
+class ReadRetryTests(Quiet):
+    """An unreadable read of the other runs is tried three times in all, ten seconds apart."""
+
+    def test_an_unreadable_read_is_tried_again_and_then_answers(self) -> None:
+        world = World()
+        run = world.merge()
+        world.fail_reads = 2
+        answer = release_steps.overlap_problem(
+            world, world.env(run), REPOSITORY, DAY, world.clock.pause()
+        )
+        self.assertIsNone(answer)
+        self.assertEqual(2 * release_steps.READ_RETRY_SECONDS, world.clock.now)
+        self.assertEqual(2, world.clock.sleeps)
+
+    def test_an_unreadable_read_on_every_try_is_a_red_refusal_that_says_nothing_was_delivered(
+        self,
+    ) -> None:
+        world = World()
+        run = world.merge()
+        world.fail_reads = release_steps.READ_ATTEMPTS
+        with self.assertRaises(release_steps.StepRefused) as caught:
+            release_steps.overlap_problem(
+                world, world.env(run), REPOSITORY, DAY, world.clock.pause()
+            )
+        self.assertIn("nothing is delivered", str(caught.exception))
+        self.assertIn("scheduled day start carries the merge", str(caught.exception))
+        self.assertEqual(release_steps.READ_ATTEMPTS - 1, world.clock.sleeps)
+
+    def test_the_retry_is_three_tries_in_all(self) -> None:
+        self.assertEqual(3, release_steps.READ_ATTEMPTS)
+        self.assertEqual(10, release_steps.READ_RETRY_SECONDS)
+
+
+# The merges of the burst, the first of them held. Every order of their steps is walked, and that
+# walk grows fast with each merge: this is the largest burst whose walk runs in test time.
+BURST_MERGES = 2
+
+
 class BurstTests(Quiet):
-    """A burst of ten merges during one delivery, in every order the remaining steps can take."""
+    """A burst of merges during one delivery, in every order the enabled steps can take.
+
+    The claims walked here, for every order of the burst's steps (the merges, each run's reads,
+    answers, deliveries, cuts, owner approvals and follow-ons, and any failure they can have):
+    no two deliveries run at once; no run ends green on an unreadable read; every run finishes;
+    and main's tip is tagged when no failure happened, and once the backstop has run when one did.
+    """
 
     def burst(self) -> World:
         world = World()
-        held = world.merge(hold=True)
-        world.decide(held)
-        for _ in range(BURST_MERGES - 2):
-            world.merge()
+        world.merge_budget = BURST_MERGES
+        world.merge(hold=True)
         return world
 
-    def test_every_interleaving_of_the_last_merge_with_the_decide_cut_follow_on_and_approve(
-        self,
-    ) -> None:
-        ended, broken = every_order(self.burst())
-        self.assertGreater(len(ended), 4, "the interleavings were not enumerated")
-        # The walk must reach the cases that matter: a merge refused for a busy older run, and a
-        # follow-on that starts the release that carries it.
-        self.assertTrue(any(run.decide == "refused" for _, end in ended for run in end.runs))
-        self.assertTrue(any(end.dispatched for _, end in ended))
-        # Never two deliveries running at once, in any world any order reaches.
-        self.assertEqual([], broken)
-        for order, end in ended:
-            with self.subTest(order=order):
-                # Main's final tip is carried by exactly one live release: one that delivered, or
-                # is still to decide, and none is left half-way.
-                carriers = [
-                    run for run in end.runs if run.target == end.tip and run.decide == "success"
-                ]
-                self.assertEqual(1, len(carriers), [(run.number, run.decide) for run in end.runs])
-                self.assertTrue(all(run.finished() for run in end.runs))
+    def test_every_order_of_the_burst_is_checked(self) -> None:
+        ended, broken, visited = every_order(self.burst())
+        self.assertGreater(len(ended), 4, "the orders were not enumerated")
+        self.assertEqual([], broken[:5], f"{len(broken)} problems reached")
+        unfinished = [order for order, end in ended if not all(r.finished() for r in end.runs)]
+        self.assertEqual([], unfinished[:3], "a run was left unfinished")
+        # The walk must reach the cases that matter: a refused run, a follow-on that starts a
+        # release, a run whose every host was already at its target, and each failure.
+        self.assertTrue(any(r.decide == "refused" for _, e in ended for r in e.runs))
+        self.assertTrue(any(e.dispatched for _, e in ended))
+        self.assertTrue(any(r.changes == "no" for _, e in ended for r in e.runs))
+        self.assertTrue(any(r.decide == "red" for _, e in ended for r in e.runs))
+        self.assertTrue(any(r.deliver == "failed" for _, e in ended for r in e.runs))
+        self.assertTrue(any(r.follow == "lost" for _, e in ended for r in e.runs))
+        self.assertTrue(any(r.approve == "failed" for _, e in ended for r in e.runs))
+        # With no failure, main's tip is tagged by the time the burst ends.
+        lost_without_failure = [
+            order for order, end in ended if not failed(end) and not tagged(end, end.tip)
+        ]
+        self.assertEqual([], lost_without_failure[:3], "a merge was lost with no failure")
+        # Each failure that ends untagged must be tagged once the backstop has run after it: the
+        # backstop walk shares one memo, since the states it reaches overlap.
+        memo: dict[tuple[object, ...], tuple[int, int, int]] = {}
+        not_carried = 0
+        seen_failures: set[tuple[object, ...]] = set()
+        for _, end in ended:
+            if not failed(end) or tagged(end, end.tip) or end.key() in seen_failures:
+                continue
+            seen_failures.add(end.key())
+            _, untagged, bad = bad_endings(backstop_of(end), memo)
+            not_carried += untagged + bad
+        self.assertTrue(seen_failures, "no failure order needs the backstop")
+        self.assertEqual(0, not_carried, f"{len(seen_failures)} failure worlds checked")
+        self.assertGreater(visited, len(ended))
+
+
+def bad_endings(
+    state: World, memo: dict[tuple[object, ...], tuple[int, int, int]]
+) -> tuple[int, int, int]:
+    """Count the bad endings reached from ``state``: (untagged with no failure, untagged, broken).
+
+    Each state is judged once, and ``memo`` keeps the answer, so walks that reach the same states
+    share their work. A state is a function of its key, so the memo is exact.
+    """
+    key = state.key()
+    if key in memo:
+        return memo[key]
+    broken = len(violations(state))
+    steps = state.enabled()
+    if not steps:
+        untagged = 0 if tagged(state, state.tip) else 1
+        result = (0 if failed(state) else untagged, untagged, broken)
+    else:
+        total = [broken, 0, 0]
+        for _label, verb, number in steps:
+            child = copy.deepcopy(state)
+            child.step(verb, number)
+            sub = bad_endings(child, memo)
+            total = [total[0] + sub[0], total[1] + sub[1], total[2] + sub[2]]
+        result = (total[0], total[1], total[2])
+    memo[key] = result
+    return result
 
 
 if __name__ == "__main__":

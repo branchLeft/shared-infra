@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,15 +38,20 @@ BOT_ACTOR = "github-actions[bot]"
 DELIVERY_ENABLED = True
 
 # The window of every run is read from the clock when it starts: the day window is from
-# DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. A push or a
-# follow-on that starts outside the day window delivers nothing (see night_problem); a manual one at
-# night carries only what a night release may. The release workflow has no schedule: GitHub starts
-# scheduled runs hours late, and a night release has no automatic return behind it yet.
+# DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. A push, a
+# scheduled start or a follow-on that starts outside the day window delivers nothing (see
+# night_problem); a manual one at night carries only what a night release may.
 DAY_FROM_HOUR = 8
 DAY_UNTIL_HOUR = 20
 DAY = "day"
 NIGHT = "night"
 WINDOWS = (DAY, NIGHT)
+# The backstop: two schedules a day. GitHub starts a scheduled run late, by up to some hours, so a
+# merge that the day's pushes could not carry is carried by a scheduled start in the day window.
+# test_release_steps.py holds that for every delay up to BACKSTOP_LATE_HOURS, and check_delivery.py
+# holds release.yml's two crons equal to this tuple.
+SCHEDULE_CRONS = ("30 0 * * *", "30 8 * * *")
+BACKSTOP_LATE_HOURS = 19
 
 # The nightly sweep a manual night release waits for: the workflow that runs lint and every
 # container shard on a schedule (and on request). A manual night release is made only when the
@@ -78,6 +83,10 @@ FOLLOW_ON_JOBS = ("follow-on", "follow-on-held")
 # this many seconds, before it refuses (see overlap_problem).
 BETWEEN_JOBS_SECONDS = 120
 BETWEEN_JOBS_STEP_SECONDS = 10
+# A read of the other runs that cannot be read is tried again, this many times in all, every
+# READ_RETRY_SECONDS. If the last try cannot be read either, decide ends red: nothing is delivered.
+READ_ATTEMPTS = 3
+READ_RETRY_SECONDS = 10
 # The runs of this workflow on main are read a page at a time, this many to a page, and no more
 # than this many pages: a list that is not read whole is refused.
 RUNS_PER_PAGE = 100
@@ -92,7 +101,12 @@ UNFINISHED_STATUSES = ("queued", "in_progress", "waiting", "pending", "requested
 
 NONE = "none"
 MAIN_REF = "refs/heads/main"
-EVENTS = (PUSH_EVENT, DISPATCH_EVENT)
+EVENTS = (PUSH_EVENT, SCHEDULE_EVENT, DISPATCH_EVENT)
+# Every host at its target: decide hands on ``changes=no`` and no job after it reaches a host. The
+# routine reason detail that says a host is already there is the gate's own (release_gate.py).
+AT_TARGET_DETAIL = "already at the target, nothing to read"
+UNCHANGED = "no"
+CHANGED = "yes"
 DISPATCH = DISPATCH_EVENT
 COMMIT = re.compile(r"[0-9a-f]{40}", re.ASCII)
 HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
@@ -130,6 +144,13 @@ class StuckRun(StepRefused):
 
 class BetweenJobsError(Exception):
     """An older run that may still deliver has no job running yet: it is read again, not refused."""
+
+
+class ReadFailed(Exception):  # noqa: N818 - a read that failed, tried again before it is a refusal
+    """The other runs could not be read this time.
+
+    Decide tries again, and refuses after the last try.
+    """
 
 
 # How long an older run may hold a blocking job before every later release is red, naming it.
@@ -257,6 +278,25 @@ def parse_split(text: str) -> SplitAnswer:
         message = "the gate named a host that no release may name"
         raise StepRefused(message)
     return SplitAnswer(routine, later, held, values["held_hosts"], tags, reasons)
+
+
+def unchanged(answer: SplitAnswer) -> bool:
+    """Return whether every host is already at its target, so that nothing is delivered.
+
+    The gate gives every host it finds at its target the routine list, and the detail
+    ``AT_TARGET_DETAIL`` in its reason; a host with commits since its tag never carries it. So the
+    answer is unchanged only when every host is routine, has that detail, and none is held or later.
+    No host at all is a change, so the deliveries run as they always did.
+    """
+    return (
+        bool(answer.routine)
+        and not answer.later
+        and not answer.held
+        and all(
+            answer.reasons.get(host, "").startswith(f"routine: {AT_TARGET_DETAIL}")
+            for host in answer.routine
+        )
+    )
 
 
 def only_hosts_value(names: Sequence[str]) -> str:
@@ -482,11 +522,10 @@ def decide(
     waiting = None
     if DELIVERY_ENABLED:
         waiting = (
-            (night_problem(run, env, event, repository, target) if window == NIGHT else None)
-            or overlap_problem(run, env, repository, clock, wait)
-            or push_delivery_problem(run, env, repository)
-        )
+            night_problem(run, env, event, repository, target) if window == NIGHT else None
+        ) or overlap_problem(run, env, repository, clock, wait)
     switch = "on" if DELIVERY_ENABLED and waiting is None else "off"
+    changes = UNCHANGED if unchanged(answer) else CHANGED
     summary = [
         f"## Release of {target[:12]}",
         f"- window: {window}",
@@ -510,11 +549,16 @@ def decide(
             f"Nothing is delivered by this run: {waiting}. This run read and printed, and reached "
             "no host."
         )
+    elif changes == UNCHANGED:
+        summary.append(
+            "Every host is already at this commit: nothing is delivered, and no host is reached."
+        )
     write_summary(env.get("GITHUB_STEP_SUMMARY"), summary)
     write_outputs(
         env.get("GITHUB_OUTPUT"),
         {
             "switch": switch,
+            "changes": changes,
             "window": window,
             "routine_only": only_hosts_value(answer.routine),
             "held_only": only_hosts_value(answer.held),
@@ -592,14 +636,14 @@ def night_problem(
 ) -> str | None:
     """Return why a night run delivers nothing, or None when it may go ahead.
 
-    Until the hosts return by themselves, a night failure would page the owner at night, so a push
-    and a follow-on (a start the bot's token made) that arrives outside the day window deliver
-    nothing. A manual run by a person goes ahead only when the nightly sweep of this commit finished
-    green.
+    Until the hosts return by themselves, a night failure would page the owner at night, so a push,
+    a scheduled start and a follow-on (a start the bot's token made) that arrives outside the day
+    window deliver nothing. A manual run by a person goes ahead only when the nightly sweep of this
+    commit finished green.
     """
-    if event == PUSH_EVENT:
+    if event in (PUSH_EVENT, SCHEDULE_EVENT):
         reason: str | None = (
-            f"this push arrived outside the day window ({DAY_FROM_HOUR:02d}:00 to "
+            f"this {event} arrived outside the day window ({DAY_FROM_HOUR:02d}:00 to "
             f"{DAY_UNTIL_HOUR:02d}:00 UTC), and until the hosts return by themselves nothing is "
             "delivered at night; the next day start carries it"
         )
@@ -635,29 +679,73 @@ def overlap_problem(
     now: datetime.datetime,
     pause: Pause,
 ) -> str | None:
-    """Return why an older run of this workflow stops this one, or None when none does.
-
-    Two releases that overlap can leave a wrong tag: W has planned a host but not applied it; X
-    reverts W, plans the host clean and tags X; then W applies. So while an older run has a job that
-    puts a commit or a tag on a host (``BLOCKING_JOBS``) not finished, this run delivers nothing. An
-    older run that only waits for the owner's click at ``approve``, or only has follow-on jobs left,
-    does not stop this one: a merge it could not carry is carried by the follow-on of the release
-    that is then started. An older run that may still deliver but has no job running yet is read
-    again every ``BETWEEN_JOBS_STEP_SECONDS`` for up to ``BETWEEN_JOBS_SECONDS``, and only then
-    stops this one. Anything that cannot be read stops this run too.
+    """Return why the other runs stop this one, or None when none does; see ``other_reads``.
 
     Raises:
-        StuckRun: an older run has held its blocking job for more than ``STUCK_AFTER``; this run
-            ends red and names it, rather than waiting silently behind it.
+        StuckRun: an older run has held its blocking job for more than ``STUCK_AFTER``.
+        StepRefused: the other runs cannot be read on the last of ``READ_ATTEMPTS`` tries.
     """
-    started = pause.elapsed()
+    reads = other_reads(run, env, repository, now)
     while True:
         try:
-            return overlap_once(run, env, repository, now)
+            seconds = next(reads)
+        except StopIteration as done:
+            reason: str | None = done.value
+            return reason
+        pause.sleep(seconds)
+
+
+def other_reads(
+    run: Runner, env: Mapping[str, str], repository: str, now: datetime.datetime
+) -> Generator[float, None, str | None]:
+    """Read the other runs as steps: each ``yield`` is a wait, the return value is the answer.
+
+    An older run that blocks this one (a job of ``BLOCKING_JOBS`` not finished) is a reason; so is
+    an unfinished run of the push workflow. An older run that may still deliver but has no job
+    running yet is read again every ``BETWEEN_JOBS_STEP_SECONDS``, for up to
+    ``BETWEEN_JOBS_SECONDS``, and then stops this run. A read that cannot be read is tried again,
+    every ``READ_RETRY_SECONDS``, ``READ_ATTEMPTS`` times in all; the last one that fails is a
+    refusal, so the run ends red and nothing is delivered.
+
+    Raises:
+        StuckRun: an older run has held its blocking job for more than ``STUCK_AFTER``.
+        StepRefused: the reads cannot be read on the last try.
+    """
+    waited = 0
+    failures = 0
+    while True:
+        try:
+            return others_once(run, env, repository, now)
         except BetweenJobsError as waiting:
-            if pause.elapsed() - started >= BETWEEN_JOBS_SECONDS:
+            if waited >= BETWEEN_JOBS_SECONDS:
                 return str(waiting)
-            pause.sleep(BETWEEN_JOBS_STEP_SECONDS)
+            waited += BETWEEN_JOBS_STEP_SECONDS
+            yield float(BETWEEN_JOBS_STEP_SECONDS)
+        except ReadFailed as failure:
+            failures += 1
+            if failures >= READ_ATTEMPTS:
+                message = (
+                    f"{failure}, on each of {READ_ATTEMPTS} tries, so nothing is delivered by this "
+                    "run; the next scheduled day start carries the merge"
+                )
+                raise StepRefused(message) from failure
+            yield float(READ_RETRY_SECONDS)
+
+
+def others_once(
+    run: Runner, env: Mapping[str, str], repository: str, now: datetime.datetime
+) -> str | None:
+    """Read the other runs once: an older run's problem, else the push workflow's, else None.
+
+    Raises:
+        BetweenJobsError: an older run may still deliver, and none blocks for certain.
+        ReadFailed: a read did not answer.
+        StuckRun: an older run has held its blocking job for more than ``STUCK_AFTER``.
+    """
+    waiting = overlap_once(run, env, repository, now)
+    if waiting is not None:
+        return waiting
+    return push_delivery_problem(run, env, repository)
 
 
 def overlap_once(
@@ -667,18 +755,19 @@ def overlap_once(
 
     Raises:
         BetweenJobsError: no older run blocks this one for certain, but one may still deliver.
+        ReadFailed: the runs of this workflow could not be read.
         StuckRun: an older run has held its blocking job for more than ``STUCK_AFTER``.
     """
-    unreadable = "the other runs of this workflow could not be read, so nothing is delivered"
+    unreadable = "the other runs of this workflow could not be read"
     current = env.get("GITHUB_RUN_ID", "")
     if not current.isdecimal():
-        return unreadable
+        raise ReadFailed(unreadable)
     waiting: str | None = None
     try:
         for item in run_list(run, env, repository):
             number, status = item.get("id"), item.get("status")
             if not isinstance(number, int) or not isinstance(status, str):
-                return unreadable
+                raise ReadFailed(unreadable)
             if status == FINISHED or number >= int(current):
                 continue
             try:
@@ -692,8 +781,8 @@ def overlap_once(
                 return problem
     except StuckRun:
         raise
-    except StepRefused:
-        return unreadable
+    except StepRefused as error:
+        raise ReadFailed(unreadable) from error
     if waiting is not None:
         raise BetweenJobsError(waiting)
     return None
@@ -703,9 +792,12 @@ def push_delivery_problem(run: Runner, env: Mapping[str, str], repository: str) 
     """Return why an unfinished run of the removed push workflow stops this release, or None.
 
     GitHub answering that the workflow does not exist (404) means there is no such run. Anything
-    else that cannot be read, a failed call or an answer without a count, stops this release too.
+    else that cannot be read, a failed call or an answer without a count, is a ``ReadFailed``.
+
+    Raises:
+        ReadFailed: the push workflow's runs could not be read.
     """
-    unreadable = f"the runs of {PUSH_WORKFLOW} could not be read, so nothing is delivered"
+    unreadable = f"the runs of {PUSH_WORKFLOW} could not be read"
     for status in UNFINISHED_STATUSES:
         path = (
             f"repos/{repository}/actions/workflows/{PUSH_WORKFLOW}/runs"
@@ -713,14 +805,16 @@ def push_delivery_problem(run: Runner, env: Mapping[str, str], repository: str) 
         )
         done = run(["gh", "api", path], env)
         if done.returncode != 0:
-            return None if "HTTP 404" in done.stderr else unreadable
+            if "HTTP 404" in done.stderr:
+                return None
+            raise ReadFailed(unreadable)
         try:
             answer = json.loads(done.stdout)
-        except ValueError:
-            return unreadable
+        except ValueError as error:
+            raise ReadFailed(unreadable) from error
         total = answer.get("total_count") if isinstance(answer, dict) else None
         if not isinstance(total, int):
-            return unreadable
+            raise ReadFailed(unreadable)
         if total > 0:
             return (
                 f"an unfinished run of {PUSH_WORKFLOW} is {status} on main: that push "
@@ -797,7 +891,11 @@ def newer_problem(run: Runner, env: Mapping[str, str], repository: str) -> str |
 
 
 def past_decide(run: Runner, env: Mapping[str, str], repository: str, number: int) -> bool:
-    """Return whether run ``number`` has a delivering or cutting job that is not skipped.
+    """Return whether run ``number`` is past its decision, or still may deliver or cut.
+
+    A run that is still deciding or queued to decide counts (it will read and may deliver). A run
+    whose decide succeeded counts unless each of its delivering jobs is skipped. A run whose decide
+    failed or was cancelled does not count: nothing of it runs.
 
     Raises:
         StepRefused: its jobs are not read whole or are not shaped as expected.
@@ -808,6 +906,7 @@ def past_decide(run: Runner, env: Mapping[str, str], repository: str, number: in
     if not isinstance(rows, list) or not isinstance(total, int) or total > len(rows):
         message = f"the jobs of run {number} are not read whole"
         raise StepRefused(message)
+    seen: dict[str, tuple[str, object]] = {}
     for row in rows:
         if not isinstance(row, dict):
             message = f"a job of run {number} is not read"
@@ -816,10 +915,19 @@ def past_decide(run: Runner, env: Mapping[str, str], repository: str, number: in
         if not isinstance(name, str) or not isinstance(status, str):
             message = f"a job of run {number} is not read"
             raise StepRefused(message)
-        skipped = status == FINISHED and row.get("conclusion") == "skipped"
-        if job_family(name) in BLOCKING_JOBS and not skipped:
-            return True
-    return False
+        family = job_family(name)
+        if family is not None:
+            seen[family] = (status, row.get("conclusion"))
+    decide = seen.get("decide")
+    if decide is None or decide[0] != FINISHED:
+        # Still deciding, or queued to decide: it may deliver, so it counts as past its decision.
+        return True
+    if decide[1] != "success":
+        # Its decide failed, or was cancelled: nothing of it runs after that.
+        return False
+    # Decided: it is past its decision unless every delivering job is skipped. A job with no row
+    # is not yet decided to be skipped, so it counts as a job that may run.
+    return any(seen.get(family) != (FINISHED, "skipped") for family in BLOCKING_JOBS)
 
 
 def older_run_problem(  # noqa: PLR0913 - the older run, the clock and what GitHub says of its start
@@ -852,6 +960,7 @@ def older_run_problem(  # noqa: PLR0913 - the older run, the clock and what GitH
         raise StepRefused(message)
     may_still_deliver = False
     unfinished = False
+    seen: dict[str, tuple[str, object]] = {}
     for row in rows:
         if not isinstance(row, dict):
             message = f"a job of run {number} is not read"
@@ -861,6 +970,8 @@ def older_run_problem(  # noqa: PLR0913 - the older run, the clock and what GitH
             message = f"a job of run {number} is not read"
             raise StepRefused(message)
         family = job_family(name)
+        if family is not None:
+            seen[family] = (status, row.get("conclusion"))
         if status == FINISHED:
             continue
         unfinished = True
@@ -881,6 +992,15 @@ def older_run_problem(  # noqa: PLR0913 - the older run, the clock and what GitH
         if family in FOLLOW_ON_JOBS or (family == "approve" and status == WAITING):
             continue
         may_still_deliver = True
+    # A run whose decide succeeded has a job, due to run, that GitHub may not have listed yet: a
+    # delivering job with no row is still to run. The held jobs with no row wait on the owner's
+    # approval, which is waiting, so they do not count while it is.
+    if seen.get("decide") == (FINISHED, "success"):
+        owner_waiting = seen.get("approve", ("", None))[0] == WAITING
+        for family in BLOCKING_JOBS:
+            if family in seen or (owner_waiting and family in ("deliver-held", "cut-held")):
+                continue
+            may_still_deliver = True
     if may_still_deliver or not unfinished:
         message = (
             f"an older release run {number} has not finished and is not waiting for the owner, so "
@@ -1164,78 +1284,20 @@ def main_tip(run: Runner, env: Mapping[str, str], repository: str) -> str:
     return sha
 
 
-def carries_tip(run: Runner, env: Mapping[str, str], repository: str, sha: str) -> bool:
-    """Return whether a run of the release workflow at ``sha`` is still carrying that commit.
-
-    A run is carrying it while it is unfinished, or when it finished having delivered (its deliver
-    job ran). A run that finished without delivering (refused, or displaced before its decide) is
-    dead, and carries nothing: the run that refused it is the one whose follow-on carries the merge.
-
-    Raises:
-        StepRefused: the runs at that commit, or the jobs of a finished one, are not read whole.
-    """
-    answer = read_json(
-        run,
-        env,
-        f"repos/{repository}/actions/workflows/{RELEASE_WORKFLOW}/runs?branch=main"
-        f"&head_sha={sha}&per_page={RUNS_PER_PAGE}",
-    )
-    listed = answer.get("workflow_runs") if isinstance(answer, dict) else None
-    total = answer.get("total_count") if isinstance(answer, dict) else None
-    if not isinstance(listed, list) or not isinstance(total, int) or total > len(listed):
-        message = f"the runs at {sha[:12]} are not read whole"
-        raise StepRefused(message)
-    for item in listed:
-        if not isinstance(item, dict) or not isinstance(item.get("id"), int):
-            message = f"a run at {sha[:12]} is not read"
-            raise StepRefused(message)
-        if item.get("status") != FINISHED:
-            return True
-        if delivered_by(run, env, repository, item["id"]):
-            return True
-    return False
-
-
-def delivered_by(run: Runner, env: Mapping[str, str], repository: str, number: int) -> bool:
-    """Return whether run ``number`` ran its deliver job (it was not skipped).
-
-    Raises:
-        StepRefused: its jobs are not read whole.
-    """
-    answer = read_json(run, env, f"repos/{repository}/actions/runs/{number}/jobs?per_page=100")
-    rows = answer.get("jobs") if isinstance(answer, dict) else None
-    total = answer.get("total_count") if isinstance(answer, dict) else None
-    if not isinstance(rows, list) or not isinstance(total, int) or total > len(rows):
-        message = f"the jobs of run {number} are not read whole"
-        raise StepRefused(message)
-    for row in rows:
-        if not isinstance(row, dict):
-            message = f"a job of run {number} is not read"
-            raise StepRefused(message)
-        name = row.get("name")
-        if not isinstance(name, str):
-            message = f"a job of run {number} is not read"
-            raise StepRefused(message)
-        if job_family(name) == "deliver" and row.get("conclusion") != "skipped":
-            return True
-    return False
-
-
-def follow_on(
+def follow_plan(
     env: Mapping[str, str],
     run: Runner = run_command,
     now: datetime.datetime | None = None,
-) -> int:
-    """Start the next release when main has moved on since this one read it, by day only.
+) -> str | None:
+    """Return the commit a follow-on must start, or None when it starts nothing; it says which.
 
-    A commit that failed is never started again by itself: the follow-on starts a release only when
-    main is not the commit this run was started on, and no release that is still carrying main's tip
-    (unfinished, or finished having delivered) already exists.
-
-    Returns 0 on every answer that is not a refusal.
+    A follow-on starts one run whenever main's tip is not the commit this run was started on, and
+    the time is in the day window. A second run at the same tip is harmless: it is refused while the
+    first delivers, or finds every host at its target (``unchanged``). So nothing
+    else is judged here.
 
     Raises:
-        StepRefused: a value cannot be read, or GitHub refuses the start.
+        StepRefused: a value cannot be read.
     """
     target = required(env, "TARGET")
     if COMMIT.fullmatch(target) is None:
@@ -1250,7 +1312,7 @@ def follow_on(
     tip = main_tip(run, env, repository)
     if tip == target:
         write_summary(summary, ["## Follow-on", "Nothing has merged since this release began."])
-        return 0
+        return None
     clock = now or datetime.datetime.now(datetime.UTC)
     if choose_window(DISPATCH_EVENT, clock) != DAY:
         write_summary(
@@ -1259,19 +1321,22 @@ def follow_on(
                 "## Follow-on",
                 f"main moved on to {tip[:12]}, but the time is outside the day window "
                 f"({DAY_FROM_HOUR:02d}:00 to {DAY_UNTIL_HOUR:02d}:00 UTC), so nothing is started; "
-                "the next day start carries it.",
+                "the next scheduled day start carries it.",
             ],
         )
-        return 0
-    if carries_tip(run, env, repository, tip):
-        write_summary(
-            summary,
-            [
-                "## Follow-on",
-                f"A release of {tip[:12]} is already carrying it, so nothing is started.",
-            ],
-        )
-        return 0
+        return None
+    return tip
+
+
+def follow_start(env: Mapping[str, str], tip: str, run: Runner = run_command) -> None:
+    """Start one release of ``tip``, the commit main moved on to, and say so in the summary.
+
+    Raises:
+        StepRefused: GitHub refuses the start.
+    """
+    target = required(env, "TARGET")
+    repository = required(env, "REPOSITORY")
+    run_id = required(env, "GITHUB_RUN_ID")
     expedite = one_line(
         f"follow-on of run {run_id}: main moved on to {tip[:12]} after this release read "
         f"{target[:12]}"
@@ -1300,12 +1365,29 @@ def follow_on(
         message = "GitHub refused the start of the next release"
         raise StepRefused(message)
     write_summary(
-        summary,
+        env.get("GITHUB_STEP_SUMMARY"),
         [
             "## Follow-on",
             f"Started a release of {tip[:12]}, since main moved on from {target[:12]}.",
         ],
     )
+
+
+def follow_on(
+    env: Mapping[str, str],
+    run: Runner = run_command,
+    now: datetime.datetime | None = None,
+) -> int:
+    """Start the next release when main has moved on since this one read it, by day only.
+
+    Returns 0 on every answer that is not a refusal.
+
+    Raises:
+        StepRefused: a value cannot be read, or GitHub refuses the start.
+    """
+    tip = follow_plan(env, run, now)
+    if tip is not None:
+        follow_start(env, tip, run)
     return 0
 
 

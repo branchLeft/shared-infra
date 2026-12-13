@@ -439,7 +439,15 @@ CUT_JOBS = ("cut", "cut-held")
 # dropped or wired to another one is an empty or the wrong only-hosts downstream.
 DECIDE_OUTPUTS = {
     name: "${{ steps.decide.outputs." + name + " }}"
-    for name in ("switch", "window", "routine_only", "held_only", "held_hosts", "held_tags")
+    for name in (
+        "switch",
+        "changes",
+        "window",
+        "routine_only",
+        "held_only",
+        "held_hosts",
+        "held_tags",
+    )
 }
 CALL_JOB_KEYS = frozenset({"name", "needs", "if", "permissions", "uses", "with", "secrets"})
 RUNNER_JOB_KEYS = frozenset(
@@ -469,12 +477,21 @@ RELEASE_PERMISSIONS = {
     "follow-on-held": {"contents": "read", "actions": "write"},
 }
 SWITCH_ON = "needs.decide.outputs.switch == 'on'"
+# A run whose every host is already at its target starts no job that reaches a host: the only job
+# after decide is then the follow-on.
+CHANGED_YES = "needs.decide.outputs.changes == 'yes'"
 FIRST_ATTEMPT = "github.run_attempt == 1"
 # What each job's `if` must say, as plain fragments of the condition with its spaces folded.
 RELEASE_CONDITIONS = {
-    "deliver": [SWITCH_ON, FIRST_ATTEMPT, "needs.decide.outputs.routine_only != ''"],
+    "deliver": [
+        SWITCH_ON,
+        CHANGED_YES,
+        FIRST_ATTEMPT,
+        "needs.decide.outputs.routine_only != ''",
+    ],
     "approve": [
         SWITCH_ON,
+        CHANGED_YES,
         FIRST_ATTEMPT,
         "needs.decide.outputs.window == 'day'",
         "needs.decide.outputs.held_hosts != 'none'",
@@ -483,13 +500,15 @@ RELEASE_CONDITIONS = {
     ],
     "deliver-held": [
         SWITCH_ON,
+        CHANGED_YES,
         FIRST_ATTEMPT,
         "needs.approve.result == 'success'",
         "needs.decide.outputs.held_only != ''",
     ],
-    "cut": [SWITCH_ON, "!cancelled()", "needs.decide.result == 'success'"],
+    "cut": [SWITCH_ON, CHANGED_YES, "!cancelled()", "needs.decide.result == 'success'"],
     "cut-held": [
         SWITCH_ON,
+        CHANGED_YES,
         "!cancelled()",
         "needs.decide.result == 'success'",
         "needs.approve.result == 'success'",
@@ -500,23 +519,26 @@ RELEASE_CONDITIONS = {
 # a held host is tagged only when approve passed in this run; a later attempt starts only the two
 # cut jobs, which then refuse it in words.
 RELEASE_IF = {
-    "deliver": f"{SWITCH_ON} && {FIRST_ATTEMPT} && needs.decide.outputs.routine_only != ''",
+    "deliver": (
+        f"{SWITCH_ON} && {FIRST_ATTEMPT} && {CHANGED_YES}"
+        " && needs.decide.outputs.routine_only != ''"
+    ),
     "approve": (
-        f"{SWITCH_ON} && {FIRST_ATTEMPT} && needs.decide.outputs.window == 'day'"
+        f"{SWITCH_ON} && {FIRST_ATTEMPT} && {CHANGED_YES} && needs.decide.outputs.window == 'day'"
         " && needs.decide.outputs.held_hosts != 'none'"
         " && needs.deliver.result == 'success'"
         " && needs.deliver.outputs.unnamed_changing_hosts != ''"
     ),
     "deliver-held": (
-        f"{SWITCH_ON} && {FIRST_ATTEMPT} && needs.approve.result == 'success'"
+        f"{SWITCH_ON} && {FIRST_ATTEMPT} && {CHANGED_YES} && needs.approve.result == 'success'"
         " && needs.decide.outputs.held_only != ''"
     ),
     "cut": (
-        f"!cancelled() && {SWITCH_ON} && needs.decide.result == 'success'"
+        f"!cancelled() && {SWITCH_ON} && {CHANGED_YES} && needs.decide.result == 'success'"
         " && (github.run_attempt != 1 || needs.deliver.outputs.settled_hosts != '')"
     ),
     "cut-held": (
-        f"!cancelled() && {SWITCH_ON} && needs.decide.result == 'success'"
+        f"!cancelled() && {SWITCH_ON} && {CHANGED_YES} && needs.decide.result == 'success'"
         " && needs.approve.result == 'success'"
         " && (github.run_attempt != 1 || needs.deliver-held.outputs.settled_hosts != '')"
     ),
@@ -677,11 +699,15 @@ def steps_of(job: dict[str, object]) -> list[dict[str, object]]:
 
 
 def release_trigger_findings(on: object) -> list[str]:
-    """Check the workflow starts on a push to main alone, and on a manual run with a reason."""
+    """Check the workflow starts on a push to main, the two backstop schedules, and a manual run.
+
+    Nothing else may start it: a pull request or any other event is a finding, and so is any cron
+    but the two release_steps.SCHEDULE_CRONS, which are the backstop a night merge waits for.
+    """
     events = as_mapping(on)
-    if events is None or sorted(events) != ["push", "workflow_dispatch"]:
+    if events is None or sorted(events) != ["push", "schedule", "workflow_dispatch"]:
         return [
-            "on must be the push and workflow_dispatch alone: a schedule, a pull request or any "
+            "on must be the push, the schedule and workflow_dispatch alone: a pull request or any "
             f"other event must not start a release, got {on!r}"
         ]
     findings: list[str] = []
@@ -690,6 +716,13 @@ def release_trigger_findings(on: object) -> list[str]:
         findings.append(
             "on.push must name the branch main alone and no path filter (a path filter would skip "
             f"a merge the release must carry), got {push!r}"
+        )
+    schedule = [{"cron": cron} for cron in release_steps.SCHEDULE_CRONS]
+    if events.get("schedule") != schedule:
+        findings.append(
+            "on.schedule must be exactly the two backstop crons "
+            f"{list(release_steps.SCHEDULE_CRONS)!r},"
+            f" got {events.get('schedule')!r}"
         )
     dispatch = as_mapping(events.get("workflow_dispatch"))
     inputs = as_mapping(dispatch.get("inputs")) if dispatch is not None else None
