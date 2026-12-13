@@ -229,30 +229,27 @@ class SelectionTest(unittest.TestCase):
         )
         self.assertEqual(own, chosen)
 
-    def test_an_owner_values_file_runs_only_the_shards_of_its_hosts_roles(self) -> None:
-        # ansible/owner_vars/HOST.yml is loaded by the HOST playbook's vars_files, so only the
-        # roles that host runs can read it. An owner-values change runs those roles and no others.
-        chosen = {shard["path"] for shard in self.pull_request("ansible/owner_vars/edge1.yml")}
-        self.assertIn("ansible/roles/ci_jump", chosen)
-        self.assertIn("ansible/roles/sweego_receiver", chosen)
-        self.assertNotIn("ansible/roles/db1_stack", chosen)
-        self.assertLess(len(chosen), len(self.shards))
-
-    def test_an_owner_values_file_runs_the_pull_roles_its_host_applies(self) -> None:
-        # Every enrolled playbook applies ansible_runtime and pull_trigger before its own roles.
-        # check_enrolment R9 keeps them off the host lists, so the selection must add them: the
-        # pull roles read owner_vars (ops1's pull_trigger_steps), and a change there must run them.
-        for host in ("edge1", "ops1"):
+    def test_an_owner_values_file_runs_no_shard_when_no_scenario_reads_it(self) -> None:
+        # No Molecule scenario reads ansible/owner_vars/HOST.yml. The offline render and the
+        # host-inputs checks read it, and they run on every pull request that touches ansible/,
+        # so a change to it selects no shard. Checked against the tree on 13 Dec 2026.
+        for host in ("demo1", "edge1", "edget", "ops1"):
             with self.subTest(host=host):
-                chosen = {
-                    shard["path"] for shard in self.pull_request(f"ansible/owner_vars/{host}.yml")
-                }
-                self.assertIn("ansible/roles/ansible_runtime", chosen)
-                self.assertIn("ansible/roles/pull_trigger", chosen)
+                self.assertEqual([], self.pull_request(f"ansible/owner_vars/{host}.yml"))
 
-    def test_an_owner_values_file_for_a_host_with_no_role_list_runs_every_shard(self) -> None:
-        # Control: a host that has no role list cannot say which shards read its file.
-        self.assertEqual(self.shards, self.pull_request("ansible/owner_vars/mx9.yml"))
+    def test_an_owner_values_file_for_a_host_with_no_role_list_runs_no_shard_either(self) -> None:
+        # A host that has no role list is no reason to run every shard: only a scenario that
+        # names the file selects a shard for it.
+        self.assertEqual([], self.pull_request("ansible/owner_vars/mx9.yml"))
+
+    def test_an_owner_values_change_beside_a_role_change_still_runs_that_role(self) -> None:
+        own = [shard for shard in self.shards if shard["path"] == "ansible/roles/egress_nat"]
+        self.assertEqual(
+            own,
+            self.pull_request(
+                "ansible/roles/egress_nat/tasks/main.yml", "ansible/owner_vars/edge1.yml"
+            ),
+        )
 
     def test_the_three_checks_files_the_shards_read_run_every_shard(self) -> None:
         # A shard that is wrongly left out is a gate that passes without running. Each file is
@@ -434,6 +431,65 @@ class TreeFixtureTest(unittest.TestCase):
 
     def test_a_deleted_role_selects_nothing_for_itself(self) -> None:
         self.assertEqual([], self.names("ansible/roles/gone/tasks/main.yml"))
+
+
+class OwnerValuesFixtureTest(unittest.TestCase):
+    """A change to a host's owner values runs the roles whose scenario names that file, only."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.write("ansible/owner_vars/zed.yml", "zed_value: 1\n")
+        self.write("ansible/owner_vars/other.yml", "other_value: 1\n")
+        self.write(
+            "ansible/roles/reader/molecule/default/converge.yml",
+            "vars_files:\n  - ../../../owner_vars/zed.yml\n",
+        )
+        self.write("ansible/roles/other/molecule/default/converge.yml", "name: nothing\n")
+        self.write(
+            "ansible/roles/commented/molecule/default/converge.yml",
+            "# owner_vars/zed.yml is read by the reader scenario, not here\nname: nothing\n",
+        )
+        self.shards = [
+            {
+                "name": "reader",
+                "path": "ansible/roles/reader",
+                "scenario": "default",
+                "kind": "role",
+            },
+            {"name": "other", "path": "ansible/roles/other", "scenario": "default", "kind": "role"},
+            {
+                "name": "commented",
+                "path": "ansible/roles/commented",
+                "scenario": "default",
+                "kind": "role",
+            },
+        ]
+
+    def write(self, name: str, text: str) -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def names(self, *changed: str) -> list[str]:
+        chosen = ci_select.select("pull_request", list(changed), self.shards, self.root)
+        return [shard["name"] for shard in chosen]
+
+    def test_a_scenario_that_names_the_owner_values_file_runs_its_role(self) -> None:
+        self.assertEqual(["reader"], self.names("ansible/owner_vars/zed.yml"))
+
+    def test_a_comment_that_names_the_file_selects_nothing(self) -> None:
+        self.assertNotIn("commented", self.names("ansible/owner_vars/zed.yml"))
+
+    def test_an_owner_values_file_no_scenario_names_runs_no_shard(self) -> None:
+        self.assertEqual([], self.names("ansible/owner_vars/other.yml"))
+
+    def test_a_role_change_beside_an_owner_values_change_runs_both_roles(self) -> None:
+        self.assertEqual(
+            ["reader", "other"],
+            self.names("ansible/owner_vars/zed.yml", "ansible/roles/other/tasks/main.yml"),
+        )
 
 
 class CommandFixture(unittest.TestCase):

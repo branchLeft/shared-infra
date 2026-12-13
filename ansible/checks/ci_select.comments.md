@@ -140,10 +140,10 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
 ## Block 14 (source lines 703-707)
 
 ```text
-    Return the role directories a host runs, from its host_roles list, or None.
+    Return the roles and patterns whose Molecule scenario names a host's owner values file.
 
-    None when the list is missing, holds a line this reader does not know, names a role
-    that is not a directory, or names none: the caller then runs every shard.
+    A comment that names the file is no read, so the comments are removed first. A host
+    with no such scenario selects no shard.
 ```
 
 ## Block 15 (source lines 727-731)
