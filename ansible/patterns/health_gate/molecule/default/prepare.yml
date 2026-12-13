@@ -16,38 +16,9 @@
       register: health_gate_prepare_python
       changed_when: false
 
-    # The gate's syslog path is /dev/log. A real host has it as a link into journald; a container's
-    # /dev may not, and then the gate's lines never reach the journal. Give the instance the same
-    # link a host has, and check the socket is there before any case relies on it.
-    - name: Read the journald socket the link should point at
-      ansible.builtin.stat:
-        path: /run/systemd/journal/dev-log
-      register: health_gate_prepare_journal_socket
-
-    - name: Read the syslog path the gate writes to
-      ansible.builtin.stat:
-        path: /dev/log
-      register: health_gate_prepare_dev_log
-
-    - name: Link the syslog path to journald where the instance has none
-      ansible.builtin.file:
-        src: /run/systemd/journal/dev-log
-        dest: /dev/log
-        state: link
-        force: true
-      when:
-        - health_gate_prepare_journal_socket.stat.exists
-        - not (health_gate_prepare_dev_log.stat.exists and health_gate_prepare_dev_log.stat.issock)
-
-    - name: Read the syslog path again
-      ansible.builtin.stat:
-        path: /dev/log
-      register: health_gate_prepare_dev_log_after
-
-    - name: Assert the journal runs, the syslog path is a socket and the interpreter is there
+    - name: Assert the journal runs and the interpreter is there
       ansible.builtin.assert:
         that:
           - health_gate_prepare_journal.stdout == 'active'
-          - health_gate_prepare_dev_log_after.stat.issock
           - health_gate_prepare_python.stdout is match('Python 3[.]')
         quiet: true

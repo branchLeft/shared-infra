@@ -161,7 +161,7 @@
       ansible.builtin.set_fact:
         hg_signature: >-
           {{ hg_journal.stdout
-             | regex_search('name=unit:health_gate_bad[.]service signature=([A-Za-z0-9_.=?-]+)', '\\1')
+             | regex_search('name=unit:health_gate_bad[.]service signature=([A-Za-z0-9_.=?-]+)', '\1')
              | default([], true) | first | default('') }}
 
     - name: Assert the journal holds the name and a signature, which standard output did not
