@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "host": "demo1",
+  "units": [
+    "branchleft-broker.service",
+    "branchleft-demo-egress.service",
+    "branchleft-health-router@0.service",
+    "branchleft-health-router@1.service",
+    "branchleft-health-router@2.service",
+    "branchleft-health-router@3.service",
+    "branchleft-health-router@4.service",
+    "branchleft-health-router@5.service",
+    "branchleft-health-router@6.service"
+  ],
+  "timers": [
+    {
+      "timer": "branchleft-demo-host-deny.timer",
+      "service": "branchleft-demo-host-deny.service"
+    }
+  ],
+  "compose": [
+    {
+      "instance": "mail-spool",
+      "services": ["mail-spool"]
+    }
+  ],
+  "ports": [],
+  "tenants": false,
+  "removed": {
+    "compose": [],
+    "timers": [],
+    "units": [],
+    "ports": []
+  }
+}

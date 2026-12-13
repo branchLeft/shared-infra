@@ -1,0 +1,6 @@
+[Unit]
+Description=Health gate pattern test: a service that fails at once and stays failed
+
+[Service]
+Type=simple
+ExecStart=/bin/false

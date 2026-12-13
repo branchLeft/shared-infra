@@ -202,9 +202,9 @@ same way:
 ```text
 .venv/bin/python -m unittest discover -b -s harness -p "test_*.py"
 .venv/bin/python -m unittest discover -b -s checks -p "test_*.py"
-.venv/bin/mypy harness checks
-.venv/bin/ruff check harness checks
-.venv/bin/ruff format --check harness checks
+.venv/bin/mypy harness checks tools
+.venv/bin/ruff check harness checks tools
+.venv/bin/ruff format --check harness checks tools
 ```
 
 CI runs the same commands, the pin check, and the harness over every role. The workflow
@@ -215,12 +215,12 @@ checks enumerate the checkout); when none did, the other jobs are skipped and th
 
 What runs, by event:
 
-| Event          | Lint | Shards                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| -------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| pull request   | yes  | the roles and patterns it changed, those that name them, and those that read a changed file outside `ansible/`, and no others: a file that `EVERY_SHARD` in `ci_select.py` names (the harness, the lock, the lint config, the workflow and the checks files the shards read) runs the lint and the unit tests and no shard on a pull request, and the schedule covers it; a file under `ansible/` that nothing names runs every shard |
-| merge queue    | yes  | none: the pull request ran them on its own head, so the queue runs the lint and the unit tests only                                                                                                                                                                                                                                                                                                                                   |
-| push to `main` | yes  | none: the delivery workflow runs the harness before it applies anything, over the roles `delivery_select.py` names (every role unless the diff since the last tested delivery says fewer)                                                                                                                                                                                                                                             |
-| schedule       | yes  | every shard, each blocking for the run's own result, once a day and on a manual run; a red scheduled run lists failed shard ids in its run summary                                                                                                                                                                                                                                                                                    |
+| Event          | Lint | Shards                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pull request   | yes  | the roles and patterns it changed, those that name them, those that read a changed file outside `ansible/`, and those whose Molecule scenario names a changed `owner_vars/` file (none today), and no others: a file that `EVERY_SHARD` in `ci_select.py` names (the harness, the lock, the lint config, the workflow and the checks files the shards read) runs the lint and the unit tests and no shard on a pull request, and the schedule covers it; a file under `ansible/` that nothing names runs every shard |
+| merge queue    | yes  | none: the pull request ran them on its own head, so the queue runs the lint and the unit tests only                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| push to `main` | yes  | none: the delivery workflow runs the harness before it applies anything, over the roles `delivery_select.py` names (every role unless the diff since the last tested delivery says fewer)                                                                                                                                                                                                                                                                                                                            |
+| schedule       | yes  | every shard, each blocking for the run's own result, once a day and on a manual run; a red scheduled run lists failed shard ids in its run summary                                                                                                                                                                                                                                                                                                                                                                   |
 
 Every container test (shard) a pull request runs is blocking: it fails the required check
 when it fails. There is no advisory kind. A pull request runs only the shards its own files
@@ -258,8 +258,8 @@ The workflow has these kinds of job:
 
 The `lint` job is a matrix of four legs that run at once: `static` (the
 pins, yamllint, ansible-lint, mypy, ruff and the role program and library
-checks), `checks` (the unit tests of the harness and the tools, and of most of
-the checks), `slow` (the checks' slowest test modules, named in
+checks), `checks` (the unit tests of the harness and of most of
+the checks), `slow` (the unit tests of the tools, and the checks' test modules named in
 `checks/run_check_tests.py`) and `units` (every role's unit tests). Run one
 after the other these took 15 to 20 minutes and a slow runner reached the job's
 limit; run at once the job takes as long as the longest leg, and the job's limit

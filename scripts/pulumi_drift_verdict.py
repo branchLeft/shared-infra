@@ -25,10 +25,9 @@ VERDICTS = frozenset({CLEAN, DRIFT, UNREADABLE, SKIPPED})
 NOT_RED = frozenset({CLEAN, SKIPPED})
 
 # Operations a preview lists that change nothing. `read` is how a StackReference
-# appears, and `refresh` is what a refresh step is called; whether a refreshed
-# resource that did change also lists an update is settled by plan-has-changes,
-# which decides CLEAN, so these two only keep a clean stack from being counted
-# as changed.
+# appears. A `refresh` step lists a resource whether or not it differs, so it is not
+# a change by itself: a live difference shows as an update, replace, create or
+# delete step (pulumi_drift_verdict.md says why).
 UNCHANGING_OPS = frozenset({"same", "read", "refresh"})
 
 # The one hash of nothing (sha256 of empty input): a state export that printed
@@ -44,6 +43,8 @@ JOB_RESULTS = frozenset({"success", "failure", "cancelled", "skipped"})
 OTHER_OP = "other"
 ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 SUMMARY_LIMIT = 120
+# The failed read's status and message, as the overview's Why column shows them.
+GUARD_REASON_LIMIT = 100
 
 # Reasons are fixed text, except the one error diagnostic's first line below,
 # which is cleaned (see summary_line). Nothing else read from the preview, the
@@ -56,6 +57,8 @@ REASON_STATE_CHANGED = "the state changed while the check ran, so its answer is 
 REASON_NO_VERDICT = "plan-has-changes gave no verdict"
 REASON_CLEAN = "the refreshed preview changes nothing"
 REASON_STEPS = "the refreshed preview lists changes"
+REASON_REFRESH_ONLY = "every step is a refresh, read or same: no update, replace, create or delete step"
+REASON_FILTER_UNREADABLE = "the preview without its refresh steps could not be built or read"
 REASON_NO_STEPS = (
     "plan-has-changes says changes, but no resource step changes: "
     "outputs differ or the plan shape was not understood"
@@ -154,6 +157,35 @@ def changing(counts: dict[str, int]) -> int:
     return sum(n for op, n in counts.items() if op not in UNCHANGING_OPS)
 
 
+def without_refresh(text: str) -> str | None:
+    """The preview with its `refresh` steps, and their count in changeSummary, taken out.
+
+    None if the text is not a preview this can read. plan-has-changes returns at the first
+    step that is not `same` or a clean read, so a refresh step would hide its other checks;
+    it is given this copy instead.
+    """
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("steps"), list):
+        return None
+    steps = parsed["steps"]
+    if not all(isinstance(step, dict) for step in steps):
+        return None
+    parsed["steps"] = [step for step in steps if step.get("op") != "refresh"]
+    summary = parsed.get("changeSummary")
+    if isinstance(summary, dict):
+        summary.pop("refresh", None)
+    return json.dumps(parsed)
+
+
+def filtered_matches(text: str, filtered: str | None) -> bool:
+    """Whether `filtered` is the refresh-free copy of the preview `text`, exactly as built above."""
+    expected = without_refresh(text)
+    return expected is not None and filtered == expected
+
+
 def format_counts(counts: dict[str, int]) -> str:
     if not counts:
         return "none"
@@ -170,10 +202,15 @@ def decide(
     has_changes: str,
     state_before: str,
     state_after: str,
+    filtered: str | None = None,
 ) -> Verdict:
     """The verdict. Only a preview that succeeded, parsed, reported no error, left the state
     as it found it, and that plan-has-changes calls wholly unchanged is CLEAN; every other
-    path is red."""
+    path is red.
+
+    plan-has-changes is given the preview without its refresh steps (`filtered`, see
+    without_refresh). Where the preview has refresh steps, that copy must be the one built
+    from it, or the verdict is UNREADABLE."""
     if preview_outcome != "success":
         return Verdict(UNREADABLE, REASON_PREVIEW_FAILED, {})
     parsed: object = None
@@ -192,13 +229,18 @@ def decide(
         return Verdict(UNREADABLE, REASON_NO_FINGERPRINT, counts)
     if state_before != state_after:
         return Verdict(UNREADABLE, REASON_STATE_CHANGED, counts)
+    refreshes = counts.get("refresh", 0)
+    if refreshes and not filtered_matches(preview_text or "", filtered):
+        return Verdict(UNREADABLE, REASON_FILTER_UNREADABLE, counts)
     if has_changes == "false":
         if changing(counts) == 0:
-            return Verdict(CLEAN, REASON_CLEAN, counts)
+            return Verdict(CLEAN, REASON_REFRESH_ONLY if refreshes else REASON_CLEAN, counts)
         return Verdict(DRIFT, REASON_CONTRADICTION, counts)
     if has_changes == "true":
         if changing(counts) > 0:
             return Verdict(DRIFT, REASON_STEPS, counts)
+        # No step changes, yet plan-has-changes finds a difference (a same step, an output, the
+        # plan): on the refresh-free copy, so a refresh step does not hide it.
         return Verdict(DRIFT, REASON_NO_STEPS, counts)
     return Verdict(UNREADABLE, REASON_NO_VERDICT, counts)
 
@@ -244,9 +286,9 @@ def guard_decision(stack: str, runs: list[ActiveRun] | None, reason: str = "") -
     """PROCEED, DEFER to a run, or UNREAD. `runs` is None when an API read failed, and
     `reason` then says what the failed read answered.
 
-    A run that is queued, waiting or in progress defers the stack unless the watched job of
-    that run is listed and completed. A watched job that is not listed yet (the run has not
-    reached it) defers too: the run may still apply.
+    Only an apply (or state change) that is in progress defers the stack. A run queued, or
+    waiting for an approval, has changed nothing yet and does not defer it: a change made
+    while the check runs is caught by the state fingerprint.
     """
     if runs is None:
         return Guard(UNREAD, reason=reason)
@@ -254,8 +296,7 @@ def guard_decision(stack: str, runs: list[ActiveRun] | None, reason: str = "") -
         for run in sorted(runs, key=lambda r: r.run_id):
             if run.workflow != watch.workflow:
                 continue
-            statuses = [status for name, status in run.jobs if name in watch.jobs]
-            if not statuses or any(status != "completed" for status in statuses):
+            if any(status == "in_progress" for name, status in run.jobs if name in watch.jobs):
                 return Guard(DEFER, run.workflow, run.run_id)
     return Guard(PROCEED)
 
@@ -404,7 +445,8 @@ def guard(repo: str, stacks: list[str], github_output: Path) -> int:
     for stack in stacks:
         answer = answers[stack]
         deferred = f"{answer.workflow}:{answer.run_id}" if answer.state == DEFER else ""
-        lines.append(f"{stack}={answer.state}\n{stack}_run={deferred}\n")
+        reason = summary_line(answer.reason) if answer.state == UNREAD and answer.reason.strip() else ""
+        lines.append(f"{stack}={answer.state}\n{stack}_run={deferred}\n{stack}_reason={reason}\n")
         print(f"{stack}: {answer.state} {deferred}".rstrip())
         if answer.state == UNREAD and answer.reason:
             print(f"  {stack}: {answer.reason}")
@@ -419,13 +461,29 @@ def read_preview(path: Path) -> str | None:
         return None
 
 
-def check(stack: str, preview: Path, github_output: Path, github_summary: Path) -> int:
+def filter_refresh(preview: Path, out: Path) -> int:
+    """Write the preview without its refresh steps, for plan-has-changes. Writes nothing if the
+    preview cannot be read; the judge then answers UNREADABLE for a preview with refresh steps."""
+    out.unlink(missing_ok=True)
+    copy = without_refresh(read_preview(preview) or "")
+    if copy is None:
+        print("filter: the preview is not one this can read")
+        return 1
+    out.write_text(copy, encoding="utf-8")
+    print("filter: refresh steps taken out")
+    return 0
+
+
+def check(
+    stack: str, preview: Path, github_output: Path, github_summary: Path, filtered: Path | None = None
+) -> int:
     verdict = decide(
         os.environ.get("PREVIEW_OUTCOME", ""),
         read_preview(preview),
         os.environ.get("HAS_CHANGES", ""),
         os.environ.get("STATE_BEFORE", ""),
         os.environ.get("STATE_AFTER", ""),
+        read_preview(filtered) if filtered is not None else None,
     )
     counts = format_counts(verdict.counts)
     append(
@@ -456,19 +514,28 @@ def deferred_text(deferred: str, repo: str) -> str:
     return f"deferred to {label}, which has an apply or a state change for this stack queued, waiting or running"
 
 
+def guard_detail(guard_reason: str) -> str:
+    """The failed read's status and message for the Why column, cleaned and cut; "" if none."""
+    if not guard_reason.strip():
+        return ""
+    return summary_line(guard_reason)[:GUARD_REASON_LIMIT]
+
+
 def overview_row(
-    guard_state: str, deferred: str, verdict: str, counts: str, result: str, repo: str = ""
+    guard_state: str, deferred: str, verdict: str, counts: str, result: str, repo: str = "", guard_reason: str = ""
 ) -> tuple[str, str, str]:
     """(verdict, counts, why) for one stack; anything not known is UNREADABLE.
 
     The values come from job outputs, so each is checked against its fixed form before it
     is printed. The guard is read first: a stack it deferred is SKIPPED, not red, and a
-    stack it could not judge is never SKIPPED.
+    stack it could not judge is never SKIPPED. An unreadable guard's Why names what the
+    failed read answered, when the guard passed that on.
     """
     if guard_state == DEFER:
         return SKIPPED, "none", deferred_text(deferred, repo)
     if guard_state == UNREAD:
-        return UNREADABLE, "unknown", REASON_GUARD_UNREADABLE
+        detail = guard_detail(guard_reason)
+        return UNREADABLE, "unknown", f"{REASON_GUARD_UNREADABLE}: {detail}" if detail else REASON_GUARD_UNREADABLE
     if guard_state != PROCEED:
         return UNREADABLE, "unknown", REASON_GUARD_MISSING
     safe_result = result if result in JOB_RESULTS else "unknown"
@@ -492,6 +559,7 @@ def overview(stacks: list[str], github_summary: Path) -> int:
             os.environ.get(f"{key}_COUNTS", ""),
             os.environ.get(f"{key}_RESULT", ""),
             repo,
+            os.environ.get(f"{key}_GUARD_REASON", ""),
         )
         red = red or verdict not in NOT_RED
         rows.append(f"| {stack} | {verdict} | {counts} | {why} |")
@@ -529,6 +597,10 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--preview", required=True, type=Path)
     one.add_argument("--github-output", required=True, type=Path)
     one.add_argument("--github-summary", required=True, type=Path)
+    one.add_argument("--filtered", type=Path, default=None, help="the preview without its refresh steps")
+    cut = commands.add_parser("filter", help="write the preview without its refresh steps")
+    cut.add_argument("--preview", required=True, type=Path)
+    cut.add_argument("--out", required=True, type=Path)
     every = commands.add_parser("overview", help="one table over every stack's job")
     every.add_argument("--stack", required=True, action="append", type=stack_name)
     every.add_argument("--github-summary", required=True, type=Path)
@@ -536,7 +608,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "guard":
         return guard(args.repo, args.stack, args.github_output)
     if args.command == "check":
-        return check(args.stack, args.preview, args.github_output, args.github_summary)
+        return check(args.stack, args.preview, args.github_output, args.github_summary, args.filtered)
+    if args.command == "filter":
+        return filter_refresh(args.preview, args.out)
     return overview(args.stack, args.github_summary)
 
 

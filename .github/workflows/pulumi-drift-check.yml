@@ -59,14 +59,19 @@ jobs:
     outputs:
       mail: ${{ steps.guard.outputs.mail }}
       mail_run: ${{ steps.guard.outputs.mail_run }}
+      mail_reason: ${{ steps.guard.outputs.mail_reason }}
       network: ${{ steps.guard.outputs.network }}
       network_run: ${{ steps.guard.outputs.network_run }}
+      network_reason: ${{ steps.guard.outputs.network_reason }}
       estate: ${{ steps.guard.outputs.estate }}
       estate_run: ${{ steps.guard.outputs.estate_run }}
+      estate_reason: ${{ steps.guard.outputs.estate_reason }}
       dns: ${{ steps.guard.outputs.dns }}
       dns_run: ${{ steps.guard.outputs.dns_run }}
+      dns_reason: ${{ steps.guard.outputs.dns_reason }}
       tenants: ${{ steps.guard.outputs.tenants }}
       tenants_run: ${{ steps.guard.outputs.tenants_run }}
+      tenants_reason: ${{ steps.guard.outputs.tenants_reason }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -207,12 +212,19 @@ jobs:
 
       # The same action as the plan job's, which fails closed: only a plan that parsed
       # and is wholly unchanged is `false`.
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: mail
 
@@ -225,7 +237,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../scripts/pulumi_drift_verdict.py check --stack mail --preview preview.json \
+          python3 -I ../scripts/pulumi_drift_verdict.py check --stack mail --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   network:
@@ -339,12 +351,19 @@ jobs:
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner
 
@@ -357,7 +376,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../scripts/pulumi_drift_verdict.py check --stack network --preview preview.json \
+          python3 -I ../scripts/pulumi_drift_verdict.py check --stack network --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   estate:
@@ -472,12 +491,19 @@ jobs:
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner/estate
 
@@ -490,7 +516,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack estate --preview preview.json \
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack estate --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   dns:
@@ -606,12 +632,19 @@ jobs:
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner/dns
 
@@ -624,7 +657,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack dns --preview preview.json \
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack dns --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   tenants:
@@ -744,12 +777,19 @@ jobs:
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner/tenants
 
@@ -762,7 +802,7 @@ jobs:
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack tenants --preview preview.json \
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack tenants --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   # One table over every stack, and the run's red signal. It runs whatever the other jobs
@@ -781,26 +821,31 @@ jobs:
     env:
       MAIL_GUARD: ${{ needs.guard.outputs.mail }}
       MAIL_DEFERRED: ${{ needs.guard.outputs.mail_run }}
+      MAIL_GUARD_REASON: ${{ needs.guard.outputs.mail_reason }}
       MAIL_VERDICT: ${{ needs.mail.outputs.verdict }}
       MAIL_COUNTS: ${{ needs.mail.outputs.counts }}
       MAIL_RESULT: ${{ needs.mail.result }}
       NETWORK_GUARD: ${{ needs.guard.outputs.network }}
       NETWORK_DEFERRED: ${{ needs.guard.outputs.network_run }}
+      NETWORK_GUARD_REASON: ${{ needs.guard.outputs.network_reason }}
       NETWORK_VERDICT: ${{ needs.network.outputs.verdict }}
       NETWORK_COUNTS: ${{ needs.network.outputs.counts }}
       NETWORK_RESULT: ${{ needs.network.result }}
       ESTATE_GUARD: ${{ needs.guard.outputs.estate }}
       ESTATE_DEFERRED: ${{ needs.guard.outputs.estate_run }}
+      ESTATE_GUARD_REASON: ${{ needs.guard.outputs.estate_reason }}
       ESTATE_VERDICT: ${{ needs.estate.outputs.verdict }}
       ESTATE_COUNTS: ${{ needs.estate.outputs.counts }}
       ESTATE_RESULT: ${{ needs.estate.result }}
       DNS_GUARD: ${{ needs.guard.outputs.dns }}
       DNS_DEFERRED: ${{ needs.guard.outputs.dns_run }}
+      DNS_GUARD_REASON: ${{ needs.guard.outputs.dns_reason }}
       DNS_VERDICT: ${{ needs.dns.outputs.verdict }}
       DNS_COUNTS: ${{ needs.dns.outputs.counts }}
       DNS_RESULT: ${{ needs.dns.result }}
       TENANTS_GUARD: ${{ needs.guard.outputs.tenants }}
       TENANTS_DEFERRED: ${{ needs.guard.outputs.tenants_run }}
+      TENANTS_GUARD_REASON: ${{ needs.guard.outputs.tenants_reason }}
       TENANTS_VERDICT: ${{ needs.tenants.outputs.verdict }}
       TENANTS_COUNTS: ${{ needs.tenants.outputs.counts }}
       TENANTS_RESULT: ${{ needs.tenants.result }}

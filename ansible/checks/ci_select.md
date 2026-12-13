@@ -36,11 +36,19 @@ run needs, from the event and the files it changed. The rules, in the order they
 - a changed file under `ansible/` that nothing here recognises executes every shard, on a
   pull request too, because a new kind of file must be named in the program before it may skip
   a shard;
+- a changed `ansible/owner_vars/HOST.yml` (a host's owner values) executes the shards of the
+  roles and patterns whose Molecule scenario names that file, and no others. A comment that
+  names it is no read. No scenario names one today, so such a change executes no shard. The
+  offline render (`ansible-offline.yml`, every pull request that touches `ansible/`) and the
+  host-inputs checks in the lint job's `checks` leg read the owner values and still run on it;
+  the nightly run executes every shard;
 - a changed file in a role or pattern executes that role's or pattern's shards, and the
   shards of every role or pattern that reaches it, followed to the end (a cycle ends). A
   role reaches another when a file of it names it textually (`branchleft.name`, `../name`,
-  `roles/name`, `patterns/name`, a README included), or when the structured scan reads one
-  of these:
+  `roles/name`, `patterns/name`, in a file that is not a `.md` file, is not under its own
+  `tests/unit`, and is outside a comment; a comment is cut first, except in a file with a
+  triple-quoted string, which is read whole), or when the structured scan reads one of
+  these:
   - `include_role` or `import_role` (block, inline `{name: x}` or `name=x`), and a play's
     `roles:` or a role's `dependencies:` (`- x`, `- role: x`, `- { role: x }`, an inline
     list), naming `branchleft.x`, a bare `x`, or a path ending in `x`. A `{{ variable }}` is
@@ -65,6 +73,13 @@ run needs, from the event and the files it changed. The rules, in the order they
   `test_ci_select.py` holds the real tree to none, so a new templated role name that the scan
   cannot place fails there before it sends every pull request to every shard; make the name
   literal, or give it through a variable of the same role with a literal value.
+
+What the textual rule can miss: a Python file that reads a sibling only through a path built
+from parts (`ROOT / "name" / "vars"`) and names it in no other text. When the sibling changes,
+that file's shards are not selected. The nightly run, which executes every shard, is what
+finds a fault such a read lets through, a day late. A unit's own `tests/unit` can name a
+sibling in any form and links nothing, because the lint job runs every unit's suite on each
+change to Ansible (`test_pattern_unit_suites.py` pins that every pattern suite has a step).
 
 A shard that is wrongly left out is a gate that passes without running, so every rule
 above errs towards running more.

@@ -22,3 +22,41 @@ Every other expression stays a finding: another operator, a branch that is not a
 branch, a different literal in the test and the result, the `github`, `inputs` or `vars` context,
 string concatenation, a function such as `format()`, a nested `${{ }}`, or any text before or
 after the expression.
+
+## The release workflow
+
+`check_delivery.py release` (also run by `caller`) holds `.github/workflows/release.yml` to its
+design. It starts on the two schedules of `release_steps.py` and a dispatch with a required
+`expedite` input, and on nothing else. It has the six jobs `decide`, `deliver`, `approve`,
+`deliver-held`, `cut` and `cut-held`, each with the `needs` and the condition the design gives it:
+the condition is held equal to the exact text (so a negated or ORed one is red), and it names the
+switch output, the first attempt (`github.run_attempt == 1`) and, for the two calls, a list that
+is not empty. `deliver-held` needs `needs.approve.result == 'success'`, and so does `cut-held`: a
+held host is tagged only after the owner approved in this same run, from the second call's list
+alone (it reads nothing of the first call); `cut` never tags a held host. Each job's `name:` is
+held equal to `JOB_NAMES` of `release_steps.py`, because `decide` reads an older run's jobs by them.
+`decide` hands on exactly its six outputs, each its own value, and each step is given exactly the
+env named for it (a list wired to another list is red). `deliver` and `deliver-held` pass
+`only-hosts` from `decide`'s outputs alone, an empty one being every host. `decide` and `approve`
+name no secret, the two calls name exactly the twelve of the delivery caller, and the cut jobs name
+one App key alone (`RELEASE_APP_PRIVATE_KEY`, compared without regard to case; the App's id is the
+plain constant `TAG_APP_ID` of `release_steps.py`, never a secret). The cut jobs refuse a later
+attempt and say plainly, before they mint a token or cut, when the key is not set. No environment
+but `ansible-hosts` and `ansible-plan` (the calls), `release-approval` (approve) and `release-cut`
+(the cut jobs) is named. Every action is pinned to a commit, a step runs only one of the fixed
+commands, never an expression, and `TARGET` is `${{ github.sha }}` wherever it is set. There is no
+workflow-level concurrency group. The delivery caller and the release workflow may share
+`ansible-hosts`; no other workflow may name it, `release-approval` or `release-cut` (C4).
+
+Two rules read more than the file. The switch (`DELIVERY_ENABLED` of `release_steps.py`) may not be
+on while `ansible-delivery.yml` still has a `push` trigger: the switch and the removal of the push
+delivery are one change (`caller` accepts the file's absence once the switch is on). The
+schedule is the two day crons of `release_steps.py` and no night one, until the hosts return by
+themselves.
+
+`check_delivery.py main-only --name N --policies P` judges that environment N deploys from `main`
+alone. The daily probe runs it for `release-cut`.
+
+`check_delivery.py approval --environment E --policies P` judges the answers about
+`release-approval`: it exists, has a required reviewer, every reviewer is the `branchleft-admin`
+team, and it deploys from `main` alone. The daily probe runs it once delivery is switched on.

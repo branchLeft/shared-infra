@@ -1,0 +1,9 @@
+[Unit]
+Description=Health gate pattern: a service that stays up
+
+[Service]
+Type=simple
+ExecStart=/bin/sleep infinity
+
+[Install]
+WantedBy=multi-user.target
