@@ -100,6 +100,8 @@ DNS_SECRETS = (
     "PULUMI_PASSPHRASE_HETZNER_DNS",
     "PULUMI_SALT_HETZNER_DNS",
 )
+# The drift check's dns job, the one job in pulumi-drift-check.yml that reads them.
+DRIFT_DNS_JOB = "dns"
 
 # The reviewer App's integration id, as `app.id` on the live rule object.
 REVIEWER_APP_ID = 5090756
@@ -335,7 +337,7 @@ class StructureTests(unittest.TestCase):
                 with self.subTest(job=job):
                     self.assertNotEqual(environment_of(job_block(self.text, job)), "dns-plan")
 
-    def test_the_dns_secrets_are_read_by_the_dns_plan_and_apply_only(self):
+    def test_in_ci_yml_the_dns_secrets_are_read_by_the_dns_plan_and_apply_only(self):
         for job in all_jobs(self.text):
             block = job_block(self.text, job)
             for secret in DNS_SECRETS:
@@ -344,6 +346,26 @@ class StructureTests(unittest.TestCase):
                         self.assertIn(f"secrets.{secret}", block)
                     else:
                         self.assertNotIn(secret, block)
+
+    def test_the_drift_check_reads_the_dns_secrets_in_its_dns_job_alone_and_only_to_plan(self):
+        # pulumi-drift-check.yml is the one other workflow that names them: its dns job runs
+        # `pulumi preview --refresh` in environment dns-plan (read only, no apply), and no
+        # other drift job may name a DNS secret. The mail, network, estate and tenants jobs
+        # hold none of them.
+        drift = (ROOT / ".github" / "workflows" / "pulumi-drift-check.yml").read_text(
+            encoding="utf-8"
+        )
+        for job in job_names(drift):
+            block = job_block(drift, job)
+            for secret in DNS_SECRETS:
+                with self.subTest(job=job, secret=secret):
+                    if job == DRIFT_DNS_JOB:
+                        self.assertIn(f"secrets.{secret}", block)
+                    else:
+                        self.assertNotIn(secret, block)
+        dns = job_block(drift, DRIFT_DNS_JOB)
+        self.assertEqual(environment_of(dns), "dns-plan")
+        self.assertNotIn("pulumi up", dns)
 
     def test_mail_apply_is_the_only_job_in_production_mail(self):
         self.assertEqual(
