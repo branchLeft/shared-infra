@@ -44,6 +44,8 @@ JOB_RESULTS = frozenset({"success", "failure", "cancelled", "skipped"})
 OTHER_OP = "other"
 ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 SUMMARY_LIMIT = 120
+# The failed read's status and message, as the overview's Why column shows them.
+GUARD_REASON_LIMIT = 100
 
 # Reasons are fixed text, except the one error diagnostic's first line below,
 # which is cleaned (see summary_line). Nothing else read from the preview, the
@@ -404,7 +406,8 @@ def guard(repo: str, stacks: list[str], github_output: Path) -> int:
     for stack in stacks:
         answer = answers[stack]
         deferred = f"{answer.workflow}:{answer.run_id}" if answer.state == DEFER else ""
-        lines.append(f"{stack}={answer.state}\n{stack}_run={deferred}\n")
+        reason = summary_line(answer.reason) if answer.state == UNREAD and answer.reason.strip() else ""
+        lines.append(f"{stack}={answer.state}\n{stack}_run={deferred}\n{stack}_reason={reason}\n")
         print(f"{stack}: {answer.state} {deferred}".rstrip())
         if answer.state == UNREAD and answer.reason:
             print(f"  {stack}: {answer.reason}")
@@ -456,19 +459,28 @@ def deferred_text(deferred: str, repo: str) -> str:
     return f"deferred to {label}, which has an apply or a state change for this stack queued, waiting or running"
 
 
+def guard_detail(guard_reason: str) -> str:
+    """The failed read's status and message for the Why column, cleaned and cut; "" if none."""
+    if not guard_reason.strip():
+        return ""
+    return summary_line(guard_reason)[:GUARD_REASON_LIMIT]
+
+
 def overview_row(
-    guard_state: str, deferred: str, verdict: str, counts: str, result: str, repo: str = ""
+    guard_state: str, deferred: str, verdict: str, counts: str, result: str, repo: str = "", guard_reason: str = ""
 ) -> tuple[str, str, str]:
     """(verdict, counts, why) for one stack; anything not known is UNREADABLE.
 
     The values come from job outputs, so each is checked against its fixed form before it
     is printed. The guard is read first: a stack it deferred is SKIPPED, not red, and a
-    stack it could not judge is never SKIPPED.
+    stack it could not judge is never SKIPPED. An unreadable guard's Why names what the
+    failed read answered, when the guard passed that on.
     """
     if guard_state == DEFER:
         return SKIPPED, "none", deferred_text(deferred, repo)
     if guard_state == UNREAD:
-        return UNREADABLE, "unknown", REASON_GUARD_UNREADABLE
+        detail = guard_detail(guard_reason)
+        return UNREADABLE, "unknown", f"{REASON_GUARD_UNREADABLE}: {detail}" if detail else REASON_GUARD_UNREADABLE
     if guard_state != PROCEED:
         return UNREADABLE, "unknown", REASON_GUARD_MISSING
     safe_result = result if result in JOB_RESULTS else "unknown"
@@ -492,6 +504,7 @@ def overview(stacks: list[str], github_summary: Path) -> int:
             os.environ.get(f"{key}_COUNTS", ""),
             os.environ.get(f"{key}_RESULT", ""),
             repo,
+            os.environ.get(f"{key}_GUARD_REASON", ""),
         )
         red = red or verdict not in NOT_RED
         rows.append(f"| {stack} | {verdict} | {counts} | {why} |")

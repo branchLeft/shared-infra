@@ -59,14 +59,19 @@ jobs:
     outputs:
       mail: ${{ steps.guard.outputs.mail }}
       mail_run: ${{ steps.guard.outputs.mail_run }}
+      mail_reason: ${{ steps.guard.outputs.mail_reason }}
       network: ${{ steps.guard.outputs.network }}
       network_run: ${{ steps.guard.outputs.network_run }}
+      network_reason: ${{ steps.guard.outputs.network_reason }}
       estate: ${{ steps.guard.outputs.estate }}
       estate_run: ${{ steps.guard.outputs.estate_run }}
+      estate_reason: ${{ steps.guard.outputs.estate_reason }}
       dns: ${{ steps.guard.outputs.dns }}
       dns_run: ${{ steps.guard.outputs.dns_run }}
+      dns_reason: ${{ steps.guard.outputs.dns_reason }}
       tenants: ${{ steps.guard.outputs.tenants }}
       tenants_run: ${{ steps.guard.outputs.tenants_run }}
+      tenants_reason: ${{ steps.guard.outputs.tenants_reason }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -781,26 +786,31 @@ jobs:
     env:
       MAIL_GUARD: ${{ needs.guard.outputs.mail }}
       MAIL_DEFERRED: ${{ needs.guard.outputs.mail_run }}
+      MAIL_GUARD_REASON: ${{ needs.guard.outputs.mail_reason }}
       MAIL_VERDICT: ${{ needs.mail.outputs.verdict }}
       MAIL_COUNTS: ${{ needs.mail.outputs.counts }}
       MAIL_RESULT: ${{ needs.mail.result }}
       NETWORK_GUARD: ${{ needs.guard.outputs.network }}
       NETWORK_DEFERRED: ${{ needs.guard.outputs.network_run }}
+      NETWORK_GUARD_REASON: ${{ needs.guard.outputs.network_reason }}
       NETWORK_VERDICT: ${{ needs.network.outputs.verdict }}
       NETWORK_COUNTS: ${{ needs.network.outputs.counts }}
       NETWORK_RESULT: ${{ needs.network.result }}
       ESTATE_GUARD: ${{ needs.guard.outputs.estate }}
       ESTATE_DEFERRED: ${{ needs.guard.outputs.estate_run }}
+      ESTATE_GUARD_REASON: ${{ needs.guard.outputs.estate_reason }}
       ESTATE_VERDICT: ${{ needs.estate.outputs.verdict }}
       ESTATE_COUNTS: ${{ needs.estate.outputs.counts }}
       ESTATE_RESULT: ${{ needs.estate.result }}
       DNS_GUARD: ${{ needs.guard.outputs.dns }}
       DNS_DEFERRED: ${{ needs.guard.outputs.dns_run }}
+      DNS_GUARD_REASON: ${{ needs.guard.outputs.dns_reason }}
       DNS_VERDICT: ${{ needs.dns.outputs.verdict }}
       DNS_COUNTS: ${{ needs.dns.outputs.counts }}
       DNS_RESULT: ${{ needs.dns.result }}
       TENANTS_GUARD: ${{ needs.guard.outputs.tenants }}
       TENANTS_DEFERRED: ${{ needs.guard.outputs.tenants_run }}
+      TENANTS_GUARD_REASON: ${{ needs.guard.outputs.tenants_reason }}
       TENANTS_VERDICT: ${{ needs.tenants.outputs.verdict }}
       TENANTS_COUNTS: ${{ needs.tenants.outputs.counts }}
       TENANTS_RESULT: ${{ needs.tenants.result }}

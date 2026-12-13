@@ -415,7 +415,9 @@ class GuardFetchTests(unittest.TestCase):
                 code = verdict.guard(REPO, ["mail", "dns"], output)
             text = output.read_text(encoding="utf-8")
         self.assertEqual(code, 0)
-        self.assertEqual(text, "mail=proceed\nmail_run=\ndns=skipped\ndns_run=ci.yml:555\n")
+        self.assertEqual(
+            text, "mail=proceed\nmail_run=\nmail_reason=\ndns=skipped\ndns_run=ci.yml:555\ndns_reason=\n"
+        )
 
 
 class OverviewTests(unittest.TestCase):
@@ -484,6 +486,41 @@ class OverviewTests(unittest.TestCase):
         code, text = self.run_overview(env)
         self.assertEqual(code, 1)
         self.assertIn("| estate | UNREADABLE | unknown | " + verdict.REASON_GUARD_UNREADABLE, text)
+
+    def guard_reason_of_a_failed_read(self, stderr: str) -> str:
+        """Drive one failed Actions API read through api_failure and guard, as the guard job does."""
+        failure = verdict.api_failure(stderr, "")
+
+        def failing(path: str) -> object:
+            raise failure
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "output"
+            output.write_text("", encoding="utf-8")
+            with mock.patch.object(verdict, "gh_json", failing):
+                verdict.guard(REPO, ["estate"], output)
+            written = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+        return written["estate_reason"]
+
+    def test_an_unreadable_guard_row_names_the_http_status_and_message_of_the_failed_read(self) -> None:
+        reason = self.guard_reason_of_a_failed_read("gh: Resource not accessible by integration (HTTP 403)\n")
+        env = {**self.stack("mail"), **self.stack("estate", guard="unreadable", verdict="", guard_reason=reason)}
+        code, text = self.run_overview({**env, "GITHUB_REPOSITORY": REPO})
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "| estate | UNREADABLE | unknown | " + verdict.REASON_GUARD_UNREADABLE
+            + ": reading ci.yml runs failed: HTTP 403: gh: Resource not accessible by integration |",
+            text,
+        )
+
+    def test_an_unreadable_guard_reason_cannot_break_the_table_row(self) -> None:
+        reason = self.guard_reason_of_a_failed_read("gh: bad | `x` <y> [z] (HTTP 500)\n")
+        env = {**self.stack("mail"), **self.stack("estate", guard="unreadable", verdict="", guard_reason=reason)}
+        _, text = self.run_overview(env)
+        row = next(line for line in text.splitlines() if line.startswith("| estate |"))
+        self.assertEqual(row.count("|"), 5)
+        self.assertNotIn("`", row)
+        self.assertNotIn("<", row)
 
     def test_a_guard_that_gave_no_answer_is_unreadable_and_red(self) -> None:
         for guard in ("", "maybe"):
