@@ -75,39 +75,20 @@ class Probe extends pulumi.dynamic.Resource {
   }
 }
 
-interface BoxConfig {
-  valueA: string;
-  bName: string;
-  dropB: boolean;
-  extra: boolean;
-}
-
-class Box extends pulumi.ComponentResource {
-  constructor(name: string, config: BoxConfig, opts?: pulumi.ComponentResourceOptions) {
-    super('drift:index:Box', name, {}, opts);
-    const child: pulumi.CustomResourceOptions = { parent: this };
-    new Probe(`${name}-a`, 'a.txt', config.valueA, child);
-    if (!config.dropB) {
-      new Probe(`${name}-b`, config.bName, 'bee', child);
-    }
-    if (config.extra) {
-      new Probe(`${name}-c`, 'c.txt', 'see', child);
-    }
-    this.registerOutputs({});
-  }
-}
-
 const config = new pulumi.Config();
 if (config.getBoolean('boom') === true) {
   throw new Error('scratch boom: deliberate program failure');
 }
 
-new Box('box', {
-  valueA: config.get('valueA') ?? 'alpha',
-  bName: config.get('bName') ?? 'b.txt',
-  dropB: config.getBoolean('dropB') ?? false,
-  extra: config.getBoolean('extra') ?? false,
-});
+// The probes are top-level: a ComponentResource in this file would make the StackReference below
+// a finding of the standards' Pulumi check (PUL-5), and the drift check does not need a component.
+new Probe('a', 'a.txt', config.get('valueA') ?? 'alpha');
+if (!config.getBoolean('dropB')) {
+  new Probe('b', config.get('bName') ?? 'b.txt', 'bee');
+}
+if (config.getBoolean('extra')) {
+  new Probe('c', 'c.txt', 'see');
+}
 
 const upstreamRef = config.get('upstreamRef');
 export const shared =

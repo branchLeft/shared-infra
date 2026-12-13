@@ -158,6 +158,7 @@ def setup(ctx: Context, template: Path) -> None:
     ctx.run.mkdir(parents=True)
     (ctx.work / "probe").mkdir()
     (ctx.work / "home" / ".pulumi").mkdir(parents=True)
+    (ctx.work / "state").mkdir()
     shutil.copyfile(template / "index.ts", ctx.project / "index.ts")
     (ctx.project / "package.json").write_text(
         json.dumps({"name": "drift-probe", "private": True, "main": "index.js"}), encoding="utf-8"
