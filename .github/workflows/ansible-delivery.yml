@@ -76,7 +76,7 @@ jobs:
       role-directories: |
         roles/*
         patterns/*
-      python-paths: harness checks
+      python-paths: harness checks tools
       role-test-command: harness/run_harness.py
       prepare-command: ansible/checks/delivery_prepare.py
       run-shards-on-delivery: false
