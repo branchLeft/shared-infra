@@ -695,6 +695,22 @@ nothing and touches nothing), 2 usage. `count` is the number of new reds for red
 known reds for known-red, 0 for green. Every name goes to the journal (syslog tag `health-gate`), a
 tenant stack only as `tenant#INDEX`.
 
+**How it judges.** The gate reads what the host must be running from the manifest, and reads the host
+through one small interface (systemctl, the compose and Docker reads, the socket table). Green needs
+three good reads in a row and sixty seconds in which no restart count rose above its value at the
+first read. A line of host output the reader cannot parse is red.
+
+The baseline is the red set held in the host's last-good record, never the host as it is now. A red
+is `known-red` only if the record holds the same name and the same failure signature. With no
+record every red is red. A compose instance or timer the record holds and the host lacks now is red
+unless a committed removal list (or, for a tenant stack, the file `tenant_compose` writes) names
+it, as is a unit, a port or any name the record holds that the new manifest no longer lists.
+
+The verdict is stored per commit when the host was really observed; a stored red is never turned
+green, and a stored green is replayed only while the last-good record names that same commit. A
+return re-reads the host, never lifts a stored red, and records only the commit the record already
+names.
+
 **The manifest** (`--manifest`, JSON, schema 1, unknown keys refused), repo-public names only. It
 is read without following a link, at most 1 MiB, and only if no one but its owner can write it. An
 empty manifest (no unit, timer, compose instance and port) is refused, since it would pass any host.

@@ -1,3 +1,4 @@
+# docs-lint-disable-next-line DL009 ruff rule codes, not ticket ids
 # ruff: noqa: TRY003, DOC501, S101, S603, S607, PLR2004
 """Tests for the post-release health gate.
 

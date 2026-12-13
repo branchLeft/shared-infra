@@ -1,28 +1,10 @@
 # ruff: noqa: TRY003, DOC501
 """Judge, on one host, whether a release left it healthy, and keep the host's last good record.
 
-Called after a release has been applied (nothing calls it yet). It reads a manifest of what the host
-must be running, reads the host through one small interface (systemctl, the compose and Docker
-reads, the socket table), and prints exactly one line on standard output:
-
-    health=green|red|known-red count=N
-
-Everything else goes to the journal: names of failing things, and tenant stacks only as an index.
-Only ``health=green`` with exit status 0 means healthy. A timeout, a crash or an answer the gate
-cannot read is red; no state of the gate ever prints green by default.
-
-The baseline is the red set held in the host's last-good record, never the host as it is now. A red
-is ``known-red`` only if the record holds the same name and the same failure signature. With no
-record every red is red. A compose instance or timer the record holds and the host lacks now is red
-unless a committed removal list (or, for a tenant stack, the file ``tenant_compose`` writes) names
-it, as is a unit, a port or any name the record holds that the new manifest no longer lists. Green
-needs three good reads in a row and sixty seconds in which no restart count rose above its value at
-the first read. A line of host output the reader cannot parse is red. The verdict is stored per
-commit when the host was really observed; a stored red is never turned green, and a stored green
-is replayed only while the last-good record names that same commit. A return re-reads the host,
-never lifts a stored red, and records only the commit the record already names.
-
-The manifest schema, the record and the exit statuses are in ansible/tools/README.md.
+Called after a release has been applied (nothing calls it yet). It prints exactly one line on
+standard output, ``health=green|red|known-red count=N``, and only ``health=green`` with exit
+status 0 means healthy. How it judges, the manifest schema, the record and the exit statuses are
+in ansible/tools/README.md, section "health_gate.py".
 """
 
 from __future__ import annotations

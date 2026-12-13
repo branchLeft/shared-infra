@@ -134,7 +134,8 @@
         daemon_reload: true
 
     - name: Start the failing service, which fails at once
-      ansible.builtin.command: systemctl start health_gate_bad.service
+      ansible.builtin.command:
+        argv: [systemctl, start, health_gate_bad.service]
       changed_when: false
       failed_when: false
 
@@ -210,11 +211,12 @@
 
     # 5. A unit that keeps restarting is red, though it is "active" in some of the reads.
     - name: Clear the failed service and start the flapping one
-      ansible.builtin.command: '{{ item }}'
+      ansible.builtin.command:
+        argv: '{{ item }}'
       loop:
-        - systemctl stop health_gate_bad.service
-        - systemctl reset-failed health_gate_bad.service
-        - systemctl start health_gate_flap.service
+        - [systemctl, stop, health_gate_bad.service]
+        - [systemctl, reset-failed, health_gate_bad.service]
+        - [systemctl, start, health_gate_flap.service]
       changed_when: false
       failed_when: false
 
@@ -233,7 +235,8 @@
         ask_out_regex: '^health=red count=[12]$'
 
     - name: Stop the flapping service
-      ansible.builtin.command: systemctl stop health_gate_flap.service
+      ansible.builtin.command:
+        argv: [systemctl, stop, health_gate_flap.service]
       changed_when: false
 
     # 6. Everything the gate keeps is root-only.
