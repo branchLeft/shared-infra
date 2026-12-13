@@ -167,10 +167,20 @@ def setup(ctx: Context, template: Path) -> None:
     (ctx.project / "package.json").write_text(
         json.dumps({"name": "drift-probe", "private": True, "main": "index.js"}), encoding="utf-8"
     )
+    # `typescript: false`: the program is compiled to JavaScript below, and the runtime must not look for
+    # a TypeScript loader in the project (typescript 7 has no compiler API for it).
     (ctx.project / "Pulumi.yaml").write_text(
-        "name: drift-probe\nruntime: nodejs\ndescription: CI recording of real previews. Local file backend.\n",
+        "name: drift-probe\n"
+        "runtime:\n"
+        "  name: nodejs\n"
+        "  options:\n"
+        "    typescript: false\n"
+        "description: CI recording of real previews. Local file backend.\n",
         encoding="utf-8",
     )
+    compiler = ctx.work / "compiler"
+    compiler.mkdir()
+    (compiler / "package.json").write_text(json.dumps({"name": "compiler", "private": True}), encoding="utf-8")
     # --legacy-peer-deps: @pulumi/pulumi declares an optional peer typescript below 7, which npm refuses
     # to resolve beside the pinned typescript 7; pnpm in the hetzner project accepts it the same way.
     install = subprocess.run(
@@ -183,7 +193,6 @@ def setup(ctx: Context, template: Path) -> None:
             "--legacy-peer-deps",
             "--save-exact",
             f"@pulumi/pulumi@{PULUMI_VERSION}",
-            f"typescript@{TYPESCRIPT_VERSION}",
         ],
         cwd=ctx.project,
         env=ctx.env,
@@ -191,10 +200,19 @@ def setup(ctx: Context, template: Path) -> None:
         text=True,
         check=False,
     )
-    must(install, "npm install of the pinned packages")
+    must(install, "npm install of the pinned Pulumi SDK")
+    compiler_install = subprocess.run(
+        ["npm", "install", "--no-audit", "--no-fund", "--no-package-lock", "--save-exact", f"typescript@{TYPESCRIPT_VERSION}"],
+        cwd=compiler,
+        env=ctx.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    must(compiler_install, "npm install of the pinned compiler")
     compile_ = subprocess.run(
         [
-            str(ctx.project / "node_modules" / ".bin" / "tsc"),
+            str(compiler / "node_modules" / ".bin" / "tsc"),
             "--strict",
             "--module",
             "nodenext",
