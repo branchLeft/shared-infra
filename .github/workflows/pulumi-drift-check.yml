@@ -496,7 +496,7 @@ jobs:
       - name: Take the refresh steps out of the preview
         if: always()
         continue-on-error: true
-        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
 
       - name: Decide whether the plan changes anything
         id: noop
@@ -637,7 +637,7 @@ jobs:
       - name: Take the refresh steps out of the preview
         if: always()
         continue-on-error: true
-        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
 
       - name: Decide whether the plan changes anything
         id: noop
@@ -782,7 +782,7 @@ jobs:
       - name: Take the refresh steps out of the preview
         if: always()
         continue-on-error: true
-        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
 
       - name: Decide whether the plan changes anything
         id: noop
