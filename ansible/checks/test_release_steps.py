@@ -162,7 +162,7 @@ class FakeRunner:
 
         path = next(item for item in command if item.startswith("repos/"))
         if "/actions/workflows/release.yml/runs" in path:
-            return done(json.dumps(self.release_runs), self.release_runs_status)
+            return done(json.dumps(self.release_run_page(path)), self.release_runs_status)
         if "/actions/runs/" in path and "/jobs" in path:
             run_id = path.split("/actions/runs/")[1].split("/")[0]
             if run_id not in self.jobs:
@@ -180,6 +180,19 @@ class FakeRunner:
             return done("c" * 40 + "\n")
         self.created.append(command[command.index("-f") + 1])
         return done("{}")
+
+    def release_run_page(self, path: str) -> object:
+        """Serve the runs of the release workflow a page at a time, as GitHub does (100 a page)."""
+        listed = (
+            self.release_runs.get("workflow_runs") if isinstance(self.release_runs, dict) else None
+        )
+        runs = self.release_runs
+        if not isinstance(runs, dict) or not isinstance(runs.get("workflow_runs"), list):
+            return runs
+        listed = runs["workflow_runs"]
+        page = int(path.split("&page=")[1].split("&")[0]) if "&page=" in path else 1
+        total = runs.get("total_count", len(listed))
+        return {"workflow_runs": listed[(page - 1) * 100 : page * 100], "total_count": total}
 
     def gate_calls(self) -> list[list[str]]:
         return [c for c, _ in self.calls if len(c) > 1 and Path(c[1]).name == "release_gate.py"]
@@ -700,6 +713,80 @@ class DecideTests(Quiet):
             self.outputs.unlink()
             self.summary.unlink()
 
+    def test_sabotage_an_older_busy_run_on_a_later_page_of_the_list_still_blocks_this_one(
+        self,
+    ) -> None:
+        # 101 runs: the older busy one is the last, on the second page. Only a read of
+        # every page finds it.
+        newer = [release_run(2000 + index, "completed") for index in range(100)]
+        jobs = {
+            "900": {
+                "total_count": 1,
+                "jobs": [job_row(release_steps.JOB_NAMES["deliver"], "queued")],
+            }
+        }
+        _, outputs = self.overlapped([*newer, release_run(900, "in_progress")], jobs)
+        self.assertEqual("off", outputs["switch"])
+        self.assertIn("older release run 900", self.summary.read_text(encoding="utf-8"))
+
+    def test_sabotage_a_run_list_that_is_not_complete_delivers_nothing(self) -> None:
+        # The list says 101 runs exist, but the pages hold only 100: it is not read whole.
+        fake = FakeRunner()
+        fake.release_runs = {
+            "workflow_runs": [release_run(2000 + index, "completed") for index in range(100)],
+            "total_count": 101,
+        }
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            _, outputs = self.decide(fake)
+        self.assertEqual("off", outputs["switch"])
+        self.assertIn("could not be read", self.summary.read_text(encoding="utf-8"))
+
+    def stuck_refusal(
+        self, started: str | None, created: str | None, now: datetime.datetime
+    ) -> str:
+        """Decide at ``now`` beside an older run 900 holding its deliver job; return the refusal."""
+        job: dict[str, object] = {
+            "name": release_steps.JOB_NAMES["deliver"],
+            "status": "in_progress",
+        }
+        if started is not None:
+            job["started_at"] = started
+        older = release_run(900, "in_progress")
+        if created is not None:
+            older["created_at"] = created
+        fake = FakeRunner()
+        fake.release_runs = {"workflow_runs": [older]}
+        fake.jobs = {"900": {"total_count": 1, "jobs": [job]}}
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            with self.assertRaises(release_steps.StepRefused) as caught:
+                self.decide(fake, now=now)
+        return str(caught.exception)
+
+    def test_sabotage_an_older_run_blocking_for_more_than_twelve_hours_ends_this_one_red(
+        self,
+    ) -> None:
+        now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
+        message = self.stuck_refusal("2026-12-12T23:59:00Z", None, now)
+        self.assertIn("older release run 900", message)
+        self.assertIn("twelve hours", message)
+
+    def test_an_older_run_blocking_for_less_than_twelve_hours_only_stops_this_one(self) -> None:
+        now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
+        fake = FakeRunner()
+        fake.release_runs = {"workflow_runs": [release_run(900, "in_progress")]}
+        job = {"name": release_steps.JOB_NAMES["deliver"], "status": "in_progress"}
+        job["started_at"] = "2026-12-13T00:01:00Z"
+        fake.jobs = {"900": {"total_count": 1, "jobs": [job]}}
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            _, outputs = self.decide(fake, now=now)
+        self.assertEqual("off", outputs["switch"])
+
+    def test_a_queued_older_run_is_timed_from_when_it_was_created(self) -> None:
+        now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
+        message = self.stuck_refusal(None, "2026-12-12T23:00:00Z", now)
+        self.assertIn("older release run 900", message)
+        self.assertIn("twelve hours", message)
+
     def test_a_run_id_that_is_not_known_delivers_nothing(self) -> None:
         for value in ("", "x", "10 00"):
             fake = FakeRunner()
@@ -797,6 +884,7 @@ class RecheckTests(Quiet):
             "REPOSITORY": REPOSITORY,
             "HELD_HOSTS": "ops1",
             "HELD_TAGS": "ops1=none",
+            "GITHUB_RUN_ID": "1000",
         }
         env.update(overrides)
         return env
@@ -831,6 +919,91 @@ class RecheckTests(Quiet):
         for held in ("none", "", "OPS1", "ops1,ops1"):
             with self.assertRaises(release_steps.StepRefused):
                 release_steps.recheck(self.env(HELD_HOSTS=held), FakeRunner())
+
+    # ---- a newer release that has got past decide ---------------------------------------------
+
+    def with_newer_run(
+        self, rows: Sequence[Mapping[str, object]], total: object = None
+    ) -> FakeRunner:
+        """A fake whose run 1100 (newer than this run, 1000) has the given jobs."""
+        fake = FakeRunner()
+        fake.release_runs = {"workflow_runs": [release_run(1100, "in_progress")]}
+        fake.jobs = {"1100": {"total_count": len(rows) if total is None else total, "jobs": rows}}
+        return fake
+
+    def test_sabotage_a_newer_run_that_got_past_decide_refuses_the_held_hosts(self) -> None:
+        for family in ("deliver", "deliver-held", "cut", "cut-held"):
+            for status, conclusion in (
+                ("queued", None),
+                ("in_progress", None),
+                ("completed", "success"),
+                ("completed", "failure"),
+            ):
+                row: dict[str, object] = {
+                    "name": release_steps.JOB_NAMES[family],
+                    "status": status,
+                    "conclusion": conclusion,
+                }
+                fake = self.with_newer_run([row])
+                with self.assertRaises(release_steps.StepRefused) as caught:
+                    release_steps.recheck(self.env(), fake)
+                self.assertIn("1100", str(caught.exception), (family, status))
+                self.assertIn("start a new release", str(caught.exception))
+                self.assertEqual([], fake.gate_calls(), (family, status))
+
+    def test_a_newer_run_that_only_decided_and_skipped_its_deliveries_does_not_refuse(self) -> None:
+        rows = [
+            {
+                "name": release_steps.JOB_NAMES["decide"],
+                "status": "completed",
+                "conclusion": "success",
+            },
+            {
+                "name": release_steps.JOB_NAMES["deliver"],
+                "status": "completed",
+                "conclusion": "skipped",
+            },
+            {
+                "name": release_steps.JOB_NAMES["cut"],
+                "status": "completed",
+                "conclusion": "skipped",
+            },
+        ]
+        self.assertEqual(0, release_steps.recheck(self.env(), self.with_newer_run(rows)))
+
+    def test_sabotage_an_older_or_this_run_does_not_refuse_the_recheck(self) -> None:
+        busy = [
+            {"name": release_steps.JOB_NAMES["deliver"], "status": "queued", "conclusion": None}
+        ]
+        for number in (900, 1000):
+            fake = FakeRunner()
+            fake.release_runs = {"workflow_runs": [release_run(number, "in_progress")]}
+            fake.jobs = {str(number): {"total_count": 1, "jobs": busy}}
+            self.assertEqual(0, release_steps.recheck(self.env(), fake), number)
+
+    def test_sabotage_a_newer_run_that_cannot_be_read_refuses_the_recheck(self) -> None:
+        busy = [
+            {
+                "name": release_steps.JOB_NAMES["decide"],
+                "status": "completed",
+                "conclusion": "success",
+            }
+        ]
+        cases: dict[str, FakeRunner] = {}
+        unreadable_runs = FakeRunner()
+        unreadable_runs.release_runs_status = 1
+        cases["the run list call fails"] = unreadable_runs
+        cases["the jobs call fails"] = self.with_newer_run(busy)
+        cases["the jobs call fails"].jobs = {}
+        cases["more jobs than were listed"] = self.with_newer_run(busy, total=150)
+        cases["a run id that is not known"] = self.with_newer_run(busy)
+        for label, fake in cases.items():
+            env = (
+                self.env(GITHUB_RUN_ID="x") if label == "a run id that is not known" else self.env()
+            )
+            with self.assertRaises(release_steps.StepRefused, msg=label):
+                release_steps.recheck(env, fake)
+            self.assertEqual([], fake.gate_calls(), label)
 
 
 class HeldHostTaggedByANewerReleaseTests(unittest.TestCase):
@@ -892,10 +1065,13 @@ class HeldHostTaggedByANewerReleaseTests(unittest.TestCase):
             "REPOSITORY": REPOSITORY,
             "HELD_HOSTS": "ops1",
             "HELD_TAGS": "ops1=none",
+            "GITHUB_RUN_ID": "1000",
         }
         with mock.patch("sys.stdout", io.StringIO()), self.assertRaises(release_steps.StepRefused):
             release_steps.recheck(env, fake)
 
+
+class CutTests(Quiet):
     """The routine cut: the hosts the plan settled, except the hosts held for the owner."""
 
     def env(self, **overrides: str) -> dict[str, str]:

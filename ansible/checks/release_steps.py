@@ -71,6 +71,10 @@ JOB_NAMES = {
 # The jobs that put a commit on a host or a tag on it. While an older run has one of these not
 # finished, a newer release delivers nothing: the older one may apply after the newer one planned.
 BLOCKING_JOBS = ("deliver", "deliver-held", "cut", "cut-held")
+# The runs of this workflow on main are read a page at a time, this many to a page, and no more
+# than this many pages: a list that is not read whole is refused.
+RUNS_PER_PAGE = 100
+MAX_RUN_PAGES = 10
 FINISHED = "completed"
 WAITING = "waiting"
 
@@ -107,6 +111,25 @@ Runner = Callable[[Sequence[str], Mapping[str, str]], "subprocess.CompletedProce
 
 class StepRefused(Exception):  # noqa: N818 - a refusal, named for what the workflow reads
     """A step that cannot continue: the run is red and nothing is delivered."""
+
+
+class StuckRun(StepRefused):
+    """An older release run has held a blocking job too long: this run is red and names it."""
+
+
+# How long an older run may hold a blocking job before every later release is red, naming it.
+STUCK_AFTER = datetime.timedelta(hours=12)
+
+
+def parse_time(text: object) -> datetime.datetime | None:
+    """Return the moment GitHub printed (an ISO 8601 text), or None when it is not one."""
+    if not isinstance(text, str):
+        return None
+    try:
+        moment = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=datetime.UTC)
 
 
 @dataclass(frozen=True)
@@ -424,9 +447,8 @@ def decide(
         message = "the target is not a full commit id"
         raise StepRefused(message)
     repository = required(env, "REPOSITORY")
-    window = choose_window(
-        event, env.get("EVENT_SCHEDULE", ""), now or datetime.datetime.now(datetime.UTC)
-    )
+    clock = now or datetime.datetime.now(datetime.UTC)
+    window = choose_window(event, env.get("EVENT_SCHEDULE", ""), clock)
     justification = check_expedite(event, env.get("EXPEDITE", ""))
     if DELIVERY_ENABLED:
         check_approval_environment(run, env, repository)
@@ -442,7 +464,7 @@ def decide(
     if DELIVERY_ENABLED:
         waiting = (
             night_problem(run, env, event, repository, target) if window == NIGHT else None
-        ) or overlap_problem(run, env, repository)
+        ) or overlap_problem(run, env, repository, clock)
     switch = "on" if DELIVERY_ENABLED and waiting is None else "off"
     summary = [
         f"## Release of {target[:12]}",
@@ -496,6 +518,9 @@ def recheck(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO
     if not parse_list(held_hosts, "held_hosts"):
         message = "no host is held, so there is nothing to approve"
         raise StepRefused(message)
+    newer = newer_problem(run, env, required(env, "REPOSITORY"))
+    if newer is not None:
+        raise StepRefused(newer)
     command = gate_command(
         root,
         required(env, "REPOSITORY"),
@@ -575,7 +600,9 @@ def job_family(name: str) -> str | None:
     return None
 
 
-def overlap_problem(run: Runner, env: Mapping[str, str], repository: str) -> str | None:
+def overlap_problem(
+    run: Runner, env: Mapping[str, str], repository: str, now: datetime.datetime
+) -> str | None:
     """Return why an older run of this workflow stops this one, or None when none does.
 
     Two releases that overlap can leave a wrong tag: W has planned a host but not applied it; X
@@ -584,43 +611,140 @@ def overlap_problem(run: Runner, env: Mapping[str, str], repository: str) -> str
     delivers nothing. An older run that only waits for the owner's click at ``approve`` does not
     stop this one: its ``recheck`` refuses if a newer release tagged one of its held hosts.
     Anything that cannot be read stops this run too.
+
+    Raises:
+        StuckRun: an older run has held its blocking job for more than ``STUCK_AFTER``; this run
+            ends red and names it, rather than waiting silently behind it.
     """
     unreadable = "the other runs of this workflow could not be read, so nothing is delivered"
     current = env.get("GITHUB_RUN_ID", "")
     if not current.isdecimal():
         return unreadable
     try:
-        answer = read_json(
-            run,
-            env,
-            f"repos/{repository}/actions/workflows/{RELEASE_WORKFLOW}/runs?branch=main&per_page=100",
-        )
-        listed = answer.get("workflow_runs") if isinstance(answer, dict) else None
-        if not isinstance(listed, list):
-            return unreadable
-        for item in listed:
-            if not isinstance(item, dict):
-                return unreadable
+        for item in run_list(run, env, repository):
             number, status = item.get("id"), item.get("status")
             if not isinstance(number, int) or not isinstance(status, str):
                 return unreadable
             if status == FINISHED or number >= int(current):
                 continue
-            problem = older_run_problem(run, env, repository, number)
+            problem = older_run_problem(run, env, repository, number, now, item.get("created_at"))
             if problem is not None:
                 return problem
+    except StuckRun:
+        raise
     except StepRefused:
         return unreadable
     return None
 
 
-def older_run_problem(
-    run: Runner, env: Mapping[str, str], repository: str, number: int
+def run_list(run: Runner, env: Mapping[str, str], repository: str) -> list[dict[str, object]]:
+    """Return every run of the release workflow on main, read a page at a time.
+
+    Raises:
+        StepRefused: a page is not shaped as expected, or the list is not read whole within
+            ``MAX_RUN_PAGES`` pages (its total is the count GitHub states for the whole list).
+    """
+    runs: list[dict[str, object]] = []
+    for page in range(1, MAX_RUN_PAGES + 1):
+        answer = read_json(
+            run,
+            env,
+            f"repos/{repository}/actions/workflows/{RELEASE_WORKFLOW}/runs?branch=main"
+            f"&per_page={RUNS_PER_PAGE}&page={page}",
+        )
+        listed = answer.get("workflow_runs") if isinstance(answer, dict) else None
+        total = answer.get("total_count") if isinstance(answer, dict) else None
+        if not isinstance(listed, list) or not isinstance(total, int):
+            message = "the runs of this workflow on main are not shaped as expected"
+            raise StepRefused(message)
+        if not all(isinstance(item, dict) for item in listed):
+            message = "a run of this workflow on main is not read"
+            raise StepRefused(message)
+        runs.extend(item for item in listed if isinstance(item, dict))
+        if len(runs) >= total:
+            return runs
+        if not listed:
+            break
+    message = "the runs of this workflow on main are not read whole"
+    raise StepRefused(message)
+
+
+def newer_problem(run: Runner, env: Mapping[str, str], repository: str) -> str | None:
+    """Return why a newer release has got past ``decide``, or None when none has.
+
+    A held host is tagged or applied only by the run that holds it. If a newer run of this workflow
+    on main has got past ``decide`` (it is delivering, cutting, or has delivered), the hold is no
+    longer safe: this run's held commit could be applied over the newer run's tag. Anything that
+    cannot be read is a reason too.
+    """
+    unreadable = (
+        "the other runs of this workflow could not be read, so the held hosts are not applied; "
+        "start a new release"
+    )
+    current = env.get("GITHUB_RUN_ID", "")
+    if not current.isdecimal():
+        return unreadable
+    try:
+        listed = run_list(run, env, repository)
+        for item in listed:
+            number = item.get("id")
+            if not isinstance(number, int):
+                return unreadable
+            if number <= int(current):
+                continue
+            if past_decide(run, env, repository, number):
+                return (
+                    f"a newer release run {number} has got past its decision and is delivering, "
+                    "cutting or has delivered, so the held hosts are not applied; start a new "
+                    "release"
+                )
+    except StepRefused:
+        return unreadable
+    return None
+
+
+def past_decide(run: Runner, env: Mapping[str, str], repository: str, number: int) -> bool:
+    """Return whether run ``number`` has a delivering or cutting job that is not skipped.
+
+    Raises:
+        StepRefused: its jobs are not read whole or are not shaped as expected.
+    """
+    answer = read_json(run, env, f"repos/{repository}/actions/runs/{number}/jobs?per_page=100")
+    rows = answer.get("jobs") if isinstance(answer, dict) else None
+    total = answer.get("total_count") if isinstance(answer, dict) else None
+    if not isinstance(rows, list) or not isinstance(total, int) or total > len(rows):
+        message = f"the jobs of run {number} are not read whole"
+        raise StepRefused(message)
+    for row in rows:
+        if not isinstance(row, dict):
+            message = f"a job of run {number} is not read"
+            raise StepRefused(message)
+        name, status = row.get("name"), row.get("status")
+        if not isinstance(name, str) or not isinstance(status, str):
+            message = f"a job of run {number} is not read"
+            raise StepRefused(message)
+        skipped = status == FINISHED and row.get("conclusion") == "skipped"
+        if job_family(name) in BLOCKING_JOBS and not skipped:
+            return True
+    return False
+
+
+def older_run_problem(  # noqa: PLR0913 - the older run, the clock and what GitHub says of its start
+    run: Runner,
+    env: Mapping[str, str],
+    repository: str,
+    number: int,
+    now: datetime.datetime,
+    created: object,
 ) -> str | None:
     """Return why the older, unfinished run ``number`` stops this one, or None when it does not.
 
+    A blocking job is timed from its start, or from the run's creation while it is still queued.
+    Held for longer than ``STUCK_AFTER`` it is ``StuckRun``, not a quiet wait.
+
     Raises:
         StepRefused: its jobs cannot be read.
+        StuckRun: the blocking job has been held for more than ``STUCK_AFTER``.
     """
     answer = read_json(run, env, f"repos/{repository}/actions/runs/{number}/jobs?per_page=100")
     rows = answer.get("jobs") if isinstance(answer, dict) else None
@@ -639,6 +763,15 @@ def older_run_problem(
             raise StepRefused(message)
         family = job_family(name)
         if family in BLOCKING_JOBS and status != FINISHED:
+            held_since = parse_time(row.get("started_at")) or parse_time(created)
+            if held_since is not None and now - held_since > STUCK_AFTER:
+                message = (
+                    f"the older release run {number} has held its {JOB_NAMES[family]!r} job "
+                    f"({one_line(status)}) since {held_since:%Y-%m-%d %H:%M} UTC, for more than "
+                    "twelve hours, and it blocks every later release: this release ends red. "
+                    f"Cancel or fix run {number}, then start a new release"
+                )
+                raise StuckRun(message)
             return (
                 f"an older release run {number} is still delivering: its {JOB_NAMES[family]!r} "
                 f"job is {one_line(status)}; the next start carries what is left"

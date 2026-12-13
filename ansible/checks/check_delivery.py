@@ -466,7 +466,7 @@ RELEASE_PERMISSIONS = {
     "decide": {"contents": "read", "actions": "read", "pull-requests": "read"},
     "deliver": {"contents": "read", "actions": "read"},
     "deliver-held": {"contents": "read", "actions": "read"},
-    "approve": {"contents": "read"},
+    "approve": {"contents": "read", "actions": "read"},
     "cut": {"contents": "read"},
     "cut-held": {"contents": "read"},
 }
