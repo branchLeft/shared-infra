@@ -125,6 +125,10 @@ Every label states what the number is counted over, and the summary shows n besi
   `origin/main` up to its tip, never the checked-out head, so a run on a branch does not count its
   own commits. A shallow checkout is reported as not computed, never as a number. The workflow
   checks out with `fetch-depth: 0` for this.
+  A release run is no delivery by its colour, so `release.yml` is listed without a conclusion
+  filter, 100 runs in one call. Its jobs are read newest first, and the read stops at the first
+  run whose routine apply succeeded. Runs that delivered nothing are read and skipped. If the list
+  or the call budget ends first, the figure says "not found within N runs" and gives no number.
 - **Merged to running on the routine hosts.** From `ansible-delivery.yml` and `release.yml`. For
   each first-parent commit of `main` that reaches a routine host, the minutes from the commit's
   merge (its committer time) to the end of the first delivery job whose commit contains it. A
@@ -135,7 +139,8 @@ Every label states what the number is counted over, and the summary shows n besi
   day of that apply: the day's stored figure is the minutes for the commits that apply delivered.
   The 7-day and 14-day figures are the median, p90 and count over those stored values. A commit
   not yet applied is not in the median; "Merged changes not yet on a host" counts it. The applies
-  are the newest ten successful deliveries, so a day older than them is reported as not computed.
+  are the newest ten applied deliveries among the listed release runs, so a day older than them is
+  reported as not computed.
   This is the wait a change spends before a host runs it. It is not delivery time, which starts
   when the delivery run is created. The sampled queue figure leaves 20 calls unspent for this
   number, so the sample cannot use them all first.

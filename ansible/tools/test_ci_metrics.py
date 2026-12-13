@@ -1476,6 +1476,94 @@ class ReleaseMergedToLiveTest(unittest.TestCase):
         self.assertIn("not measured", text)
 
 
+RELEASE_REPO = "branchLeft/shared-infra"
+RELEASE_RUNS_QUERY = f"repos/{RELEASE_REPO}/actions/workflows/2/runs?branch=main"
+RELEASE_DAY_QUERY = f"repos/{RELEASE_REPO}/actions/workflows/2/runs?created=2026-12-07"
+
+
+def stamp_at(minute: int) -> str:
+    moment = datetime(2026, 12, 7, tzinfo=UTC) + timedelta(minutes=minute)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def release_table(runs: list[tuple[int, int, bool]], query: str) -> dict[str, object]:
+    """Runs as (run id, minute, delivered), newest first, as the listing returns them."""
+    listed: list[dict[str, object]] = []
+    table: dict[str, object] = {}
+    for run_id, minute, delivered in runs:
+        stamp = stamp_at(minute)
+        listed.append(
+            {**run_doc(run_id, "push", "completed", "success", stamp), "head_sha": f"sha{run_id}"}
+        )
+        name = "deliver / Apply host one" if delivered else "decide / Decide what this release does"
+        table[f"repos/{RELEASE_REPO}/actions/runs/{run_id}/jobs"] = {
+            "jobs": [job_doc(run_id, name, "success", stamp, stamp, stamp)]
+        }
+    table[query] = {"workflow_runs": listed}
+    return table
+
+
+class QuietReleaseSearchTest(unittest.TestCase):
+    """release.yml runs that deliver nothing must not hide the newest delivery."""
+
+    def test_fifteen_quiet_releases_after_the_last_delivery_still_find_it(self) -> None:
+        runs = [(300 + index, 1000 - index, False) for index in range(15)]
+        runs.append((99, 500, True))
+        source = ScriptedSource(release_table(runs, RELEASE_RUNS_QUERY))
+        candidates = ci_metrics.delivery_candidates(source, RELEASE_REPO, {"release.yml": 2})
+        self.assertEqual(ci_metrics.newest_applied_head(candidates), "sha99")
+
+    def test_a_hundred_and_one_quiet_releases_say_not_found_within_the_hundred_listed(self) -> None:
+        runs = [(300 + index, 1400 - index, False) for index in range(100)]
+        runs.append((99, 500, True))
+        # GitHub lists at most one page of 100 runs for this query, so the delivery is not listed.
+        source = ScriptedSource(release_table(runs[:100], RELEASE_RUNS_QUERY))
+        search = ci_metrics.search_deliveries(source, RELEASE_REPO, {"release.yml": 2}, wanted=1)
+        self.assertIsNone(ci_metrics.newest_applied_head(search.candidates))
+        self.assertEqual(ci_metrics.not_found_note(search), "not found within 100 runs")
+
+    def test_a_budget_used_up_before_one_is_found_says_how_far_the_read_got(self) -> None:
+        runs = [(300 + index, 1000 - index, False) for index in range(15)]
+        runs.append((99, 500, True))
+        source = ci_metrics.Metered(
+            ScriptedSource(release_table(runs, RELEASE_RUNS_QUERY)), ci_metrics.Budget(6, 0)
+        )
+        search = ci_metrics.search_deliveries(source, RELEASE_REPO, {"release.yml": 2}, wanted=1)
+        self.assertIsNone(ci_metrics.newest_applied_head(search.candidates))
+        self.assertEqual(search.examined, 5)
+        self.assertEqual(
+            ci_metrics.not_found_note(search),
+            "not found within 5 runs; the call budget of 6 is used up",
+        )
+
+    def test_a_day_of_sixty_runs_keeps_its_figures_and_its_budget(self) -> None:
+        # The three deliveries are the oldest of the day, so the newest ten runs hold none of them.
+        runs = [(400 + index, 1200 - index * 10, False) for index in range(57)]
+        runs += [(900 + index, 300 + index * 10, True) for index in range(3)]
+        table = release_table(runs, RELEASE_DAY_QUERY)
+        table.update(release_table(runs, RELEASE_RUNS_QUERY))
+        table[f"repos/{RELEASE_REPO}/actions/workflows?"] = {
+            "workflows": [{"id": 2, "path": ".github/workflows/release.yml"}]
+        }
+        source = ScriptedSource(table)
+        budget = ci_metrics.Budget(600, 0)
+        day = collect_day_for(source, budget)
+        self.assertTrue(day.complete)
+        self.assertLessEqual(day.calls_used, 100)
+        self.assertEqual(len(day.release), 3)
+        candidates = ci_metrics.delivery_candidates(source, RELEASE_REPO, {"release.yml": 2})
+        applied = [
+            head
+            for head, workflow, jobs in candidates
+            if ci_metrics.applied_end(workflow, jobs) is not None
+        ]
+        self.assertEqual(sorted(applied), ["sha900", "sha901", "sha902"])
+
+
+def collect_day_for(source: ScriptedSource, budget: ci_metrics.Budget) -> ci_metrics.DayRecord:
+    return ci_metrics.collect_day(source, RELEASE_REPO, date(2026, 12, 7), budget, reserve=0)
+
+
 class WorkflowHistoryTest(unittest.TestCase):
     def test_the_checkout_fetches_the_whole_history(self) -> None:
         path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci-metrics.yml"

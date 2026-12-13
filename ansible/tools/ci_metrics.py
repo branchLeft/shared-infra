@@ -47,6 +47,9 @@ ROUTINE_JOB_PREFIX = "deliver"
 CHECKOUT = Path(__file__).resolve().parents[2]
 DRILL_FILE = Path(__file__).resolve().parent / "return_drills.json"
 CANDIDATE_RUNS = 10
+# release.yml runs most of its days quietly; one call lists this many, and jobs are read newest
+# first only until the wanted number of them delivered.
+RELEASE_LIST_RUNS = 100
 EXTRA_CALLS = 80
 EXTRA_FLOOR = 20
 DYNAMIC_EVENT = "dynamic"
@@ -1136,33 +1139,84 @@ def workflow_ids(source: Source, repo: str) -> dict[str, int]:
     return found
 
 
-def delivery_candidates(
-    source: Source, repo: str, ids: Mapping[str, int]
-) -> list[tuple[str, str, list[Job]]]:
-    """The head commit, workflow and jobs of the newest deliveries on main, newest first.
+@dataclass(frozen=True)
+class DeliverySearch:
+    """The newest deliveries read, newest first, and how far the read got.
 
-    A delivery is a run is_delivery accepts. The jobs are read only for the newest ones.
+    examined counts the runs looked at: the delivery file's runs and the release runs walked.
+    stopped is the budget message when the call budget ended the read first, else None.
     """
-    rows: list[tuple[datetime, str, str, int]] = []
+
+    candidates: list[tuple[str, str, list[Job]]]
+    examined: int
+    stopped: str | None
+
+
+def search_deliveries(
+    source: Source, repo: str, ids: Mapping[str, int], wanted: int = CANDIDATE_RUNS
+) -> DeliverySearch:
+    """Read the newest deliveries on main, newest first, until `wanted` release runs applied.
+
+    The delivery file keeps its read: its newest CANDIDATE_RUNS successful runs, with their jobs.
+    A release's colour is not its delivery, so release.yml is not filtered by conclusion: it lists
+    RELEASE_LIST_RUNS runs in one call, and its jobs are read newest first only until `wanted` of
+    them have a routine apply that succeeded. A run that delivered nothing is read and skipped, so
+    a run of quiet releases cannot hide the newest delivery inside the list.
+    """
+    delivery: list[tuple[datetime, str, str, int]] = []
+    release: list[tuple[datetime, str, str, int]] = []
     for filename, workflow_id in ids.items():
-        # A release's colour is not its delivery: a release whose held hosts failed is red, and
-        # its routine hosts still settled. So release.yml is not filtered by conclusion; its
-        # apply jobs decide what it delivered. The delivery file keeps its filter, as before.
-        status = "" if filename == RELEASE_WORKFLOW else "status=success&"
-        reply = source.get(
-            f"repos/{repo}/actions/workflows/{workflow_id}/runs"
-            f"?{status}branch=main&per_page={CANDIDATE_RUNS}"
-        )
+        if filename == RELEASE_WORKFLOW:
+            query = f"?branch=main&per_page={RELEASE_LIST_RUNS}"
+        else:
+            query = f"?status=success&branch=main&per_page={CANDIDATE_RUNS}"
+        reply = source.get(f"repos/{repo}/actions/workflows/{workflow_id}/runs{query}")
         for raw in _dicts(_as_dict(reply.body, "runs").get("workflow_runs", []), "workflow_runs"):
             found = parse_run(raw, filename)
             head = _text(raw, "head_sha")
             if head and is_delivery(found):
-                rows.append((found.created, head, filename, found.run_id))
-    rows.sort(reverse=True)
-    return [
-        (head, filename, list_jobs(source, repo, run_id))
-        for _created, head, filename, run_id in rows[:CANDIDATE_RUNS]
-    ]
+                row = (found.created, head, filename, found.run_id)
+                (release if filename == RELEASE_WORKFLOW else delivery).append(row)
+    delivery.sort(reverse=True)
+    release.sort(reverse=True)
+    found_runs: list[tuple[datetime, str, str, list[Job]]] = []
+    examined = min(len(delivery), CANDIDATE_RUNS)
+    applied = 0
+    stopped: str | None = None
+    try:
+        for created, head, filename, run_id in delivery[:CANDIDATE_RUNS]:
+            found_runs.append((created, head, filename, list_jobs(source, repo, run_id)))
+        for created, head, filename, run_id in release:
+            if applied >= wanted:
+                break
+            jobs = list_jobs(source, repo, run_id)
+            examined += 1
+            found_runs.append((created, head, filename, jobs))
+            if applied_end(filename, jobs) is not None:
+                applied += 1
+    except RunStopError as stop:
+        stopped = str(stop)
+    found_runs.sort(key=lambda item: item[0], reverse=True)
+    return DeliverySearch(
+        [(head, filename, jobs) for _created, head, filename, jobs in found_runs],
+        examined,
+        stopped,
+    )
+
+
+def not_found_note(search: DeliverySearch) -> str:
+    """Why the newest applied delivery was not found, with the runs looked at. Never a zero."""
+    if search.examined == 0:
+        return "no delivery run is listed for main"
+    reason = f"; {search.stopped}" if search.stopped is not None else ""
+    return f"not found within {search.examined} runs{reason}"
+
+
+def delivery_candidates(
+    source: Source, repo: str, ids: Mapping[str, int]
+) -> list[tuple[str, str, list[Job]]]:
+    """The head commit, workflow and jobs of the newest deliveries on main, newest first."""
+    return search_deliveries(source, repo, ids).candidates
 
 
 def unmerged_commits(root: Path, head: str) -> list[str]:
@@ -1180,10 +1234,10 @@ def measure_merged(root: Path, source: Source, repo: str) -> Outcome:
         NotComputedError: the history, the delivery run or its commit is not available here.
     """
     _require_history(root)
-    head = newest_applied_head(delivery_candidates(source, repo, workflow_ids(source, repo)))
+    search = search_deliveries(source, repo, workflow_ids(source, repo), wanted=1)
+    head = newest_applied_head(search.candidates)
     if head is None:
-        message = f"none of the last {CANDIDATE_RUNS} delivery runs has a successful apply job"
-        raise NotComputedError(message)
+        raise NotComputedError(not_found_note(search))
     if not _git_says_yes(root, "cat-file", "-e", f"{head}^{{commit}}"):
         message = "the commit of the newest applied delivery is not in this checkout"
         raise NotComputedError(message)
@@ -1251,7 +1305,11 @@ def applied_on_main(root: Path, source: Source, repo: str) -> list[tuple[str, da
     """
     _require_history(root)
     found: list[tuple[str, datetime]] = []
-    for head, workflow, jobs in delivery_candidates(source, repo, workflow_ids(source, repo)):
+    search = search_deliveries(source, repo, workflow_ids(source, repo), wanted=CANDIDATE_RUNS)
+    if search.stopped is not None:
+        message = f"the newest deliveries were read within {search.examined} runs: {search.stopped}"
+        raise NotComputedError(message)
+    for head, workflow, jobs in search.candidates:
         end = applied_end(workflow, jobs)
         if end is None:
             continue
