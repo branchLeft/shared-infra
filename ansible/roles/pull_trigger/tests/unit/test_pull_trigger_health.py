@@ -22,7 +22,7 @@ import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import BinaryIO, cast
 from unittest import mock
 
 import pull_trigger as trigger
@@ -339,6 +339,63 @@ class HealthReportTests(unittest.TestCase):
                 self.assertEqual(self.run_lines(plain), self.run_lines(scene))
                 self.assertEqual([], self.health_lines(scene))
 
+    def test_a_fault_of_the_clock_or_of_the_arguments_in_the_report_changes_nothing_of_the_run(
+        self,
+    ) -> None:
+        real_trigger = trigger.Trigger
+
+        def broken_clock_after(calls: int) -> Callable[[], float]:
+            """Return a clock that answers its first calls, then raises as a broken clock would."""
+            made = [0]
+
+            def clock() -> float:
+                made[0] += 1
+                if made[0] > calls:
+                    raise RuntimeError
+                return time.monotonic()
+
+            return clock
+
+        def with_broken_clock(
+            config: trigger.Config,
+            tools: trigger.Tools,
+            relay: BinaryIO,
+            stop: threading.Event,
+            receiving: trigger.Receiving | None = None,
+        ) -> trigger.Trigger:
+            # Made in the program's main: the 1st call is in __init__, the 2nd at the start of
+            # execute, the 3rd is the report's late check.
+            return real_trigger(
+                config,
+                tools,
+                relay,
+                stop,
+                receiving=receiving,
+                monotonic=broken_clock_after(2),
+            )
+
+        cases = [
+            ("clock", mock.patch.object(trigger, "Trigger", side_effect=with_broken_clock)),
+            (
+                "arguments",
+                mock.patch.object(trigger, "run_health_gate", side_effect=TypeError("arguments")),
+            ),
+        ]
+        for name, patch in cases:
+            with self.subTest(fault=name):
+                scene = self.scene()
+                with patch:
+                    result = self.request(scene, self.commits["green"])
+                plain = self.scene(health=False)
+                without = self.request(plain, self.commits["green"])
+                self.assertEqual(without.code, result.code, result.errors)
+                self.assertEqual(without.summary, result.summary)
+                self.assertEqual(self.run_lines(plain), self.run_lines(scene))
+                self.assertEqual(
+                    [f"health-report=none count=0 commit={self.commits['green']} reason=fault"],
+                    self.health_lines(scene),
+                )
+
     def test_a_check_never_asks_the_gate(self) -> None:
         scene = self.scene()
         self.request(scene, self.commits["green"], mode="check")
@@ -406,6 +463,27 @@ class HealthReportTests(unittest.TestCase):
             trigger.parse_config(
                 trigger_config_text(health_report="yes"),
             )
+
+
+def process_alive(pid: int) -> bool:
+    """Return whether a process is running: a zombie, which no one has reaped, is not running.
+
+    A container's init may not reap an orphan, so a killed child can stay a zombie for good; the
+    status on Linux says which. Where there is no ``/proc``, a process that answers a signal is
+    taken as running.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return True
+    try:
+        fields = (proc / str(pid) / "stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+    except OSError:
+        return False
+    return fields[0] != "Z"
 
 
 def trigger_config_text(**changes: object) -> str:
@@ -567,14 +645,67 @@ class HealthGuardTests(unittest.TestCase):
         child = int(pid_file.read_text(encoding="utf-8"))
         deadline = time.monotonic() + 5
         while True:
-            try:
-                os.kill(child, 0)
-            except ProcessLookupError:
+            if not process_alive(child):
                 return
             if time.monotonic() > deadline:
                 os.kill(child, signal.SIGKILL)
                 self.fail("a child of a gate that exited normally was left alive")
             time.sleep(0.05)
+
+    def read_pid(self, pid_file: Path) -> int:
+        """Return the process id a stand-in wrote to a file, once it is written."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            text = pid_file.read_text(encoding="utf-8") if pid_file.exists() else ""
+            if text.strip().isdigit():
+                return int(text)
+            time.sleep(0.05)
+        self.fail(f"the stand-in did not write {pid_file.name}")
+
+    def assert_dead(self, pid: int) -> None:
+        """Assert that a process is gone within five seconds; kill it, and fail, if it is not."""
+        deadline = time.monotonic() + 5
+        while process_alive(pid):
+            if time.monotonic() > deadline:
+                os.kill(pid, signal.SIGKILL)
+                self.fail(f"process {pid} of the gate's group was left alive")
+            time.sleep(0.05)
+
+    def test_a_fault_after_the_gate_starts_kills_its_group_and_its_child(self) -> None:
+        pid_file = self.root / "tree.pid"
+        source = (
+            "import subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(child.pid))\n"
+            "time.sleep(120)\n"
+        )
+
+        def fault_once_started(process: object, stop: object, deadline: float) -> None:
+            self.read_pid(pid_file)
+            raise RuntimeError
+
+        with mock.patch.object(trigger, "_read_gate_output", side_effect=fault_once_started):
+            answer = self.ask(self.fresh(source), timeout=60)
+        self.assertEqual(trigger.none_answer("fault"), answer)
+        self.assert_dead(self.read_pid(pid_file))
+
+    def test_a_child_that_ignores_term_is_killed_when_the_gate_times_out(self) -> None:
+        pid_file = self.root / "stubborn.pid"
+        child_code = (
+            "import os, signal, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(os.getpid()))\n"
+            "time.sleep(120)\n"
+        )
+        source = (
+            "import subprocess, sys, time\n"
+            f"subprocess.Popen([sys.executable, '-c', {child_code!r}])\n"
+            "time.sleep(120)\n"
+        )
+        with mock.patch.object(trigger, "TERMINATE_GRACE_SECONDS", 1):
+            answer = self.ask(self.fresh(source), timeout=5)
+        self.assertEqual(trigger.none_answer("timeout"), answer)
+        self.assert_dead(self.read_pid(pid_file))
 
     def make_trigger(
         self, stop: threading.Event, monotonic: Callable[[], float] = time.monotonic

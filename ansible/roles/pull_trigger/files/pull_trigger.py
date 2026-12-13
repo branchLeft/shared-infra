@@ -2872,13 +2872,15 @@ def _kill_group(process: subprocess.Popen[bytes]) -> None:
 
 
 def _stop_gate(process: subprocess.Popen[bytes]) -> None:
-    """Stop the gate's process group: TERM, then KILL after the grace period, and reap it."""
+    """Stop the gate's group: TERM to all of it, the leader given the grace, then KILL to the group.
+
+    A process that left the group for a session of its own is out of reach of both signals.
+    """
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGTERM)
-    try:
+    with contextlib.suppress(subprocess.TimeoutExpired):
         process.wait(timeout=TERMINATE_GRACE_SECONDS)
-    except subprocess.TimeoutExpired:
-        _kill_group(process)
+    _kill_group(process)
 
 
 def _inside(root: Path, path: Path) -> Path | None:
@@ -3002,15 +3004,18 @@ def _ask_gate(
         )
     except (OSError, StateError):
         return none_answer("crash")
-    output, why = _read_gate_output(process, stop, time.monotonic() + timeout)
-    if why == "":
+    try:
+        output, why = _read_gate_output(process, stop, time.monotonic() + timeout)
+        if why == "":
+            _kill_group(process)
+            return read_health_answer(process.returncode, output)
+        if why == "limit":
+            return none_answer("unreadable")
+        _stop_gate(process)
+        return none_answer(why)
+    finally:
+        # Any fault after the start, or any normal end: the group is gone and the leader reaped.
         _kill_group(process)
-        return read_health_answer(process.returncode, output)
-    if why == "limit":
-        _kill_group(process)
-        return none_answer("unreadable")
-    _stop_gate(process)
-    return none_answer(why)
 
 
 def require_playbook_in_checkout(checkout: Path, playbook: str) -> None:
@@ -3482,9 +3487,8 @@ class Trigger:
         except OSError as error:
             say(f"pull-trigger: the log could not be written: {error.strerror}\n")
         if self._health is not None:
-            # Its own line, after the run's line. A fault in writing it, of any class, changes
-            # nothing else.
-            # Any class of fault: the line is not written, and nothing else changes.
+            # Its own line, after the run's line. A fault in writing it, of any class, writes no
+            # line and changes nothing else.
             with contextlib.suppress(Exception):
                 self._journal.append(self._health.line(commit))
         return verdict
@@ -3847,10 +3851,10 @@ class Trigger:
             self._print_look(declaration)
         verdict = self._verdict_of(result, mode, log_path)
         self._after_run(mode, commit, verdict)
-        # After the records and the proven mark, and before the run's own log line. The gate waits
-        # for the lock, so the checkout is not swept while it reads. A SIGKILL during the gate
-        # loses the report, the run's log line and the summary line; the floor, the proven mark
-        # and the return records are already written. A SIGTERM loses none of them.
+        # After the records and the proven mark, and before the run's own log line. The program
+        # holds the lock while the gate runs, so the checkout is not swept while it reads. A SIGKILL
+        # during the gate loses the report, the run's log line and the summary line; the floor, the
+        # proven mark and the return records are already written. A SIGTERM loses none of them.
         self._health = self._health_answer(mode, checkout, commit, verdict)
         return verdict
 
