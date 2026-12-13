@@ -22,6 +22,7 @@ import threading
 import time
 import unittest
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -701,8 +702,21 @@ raise SystemExit(tool.main(sys.argv[1:], cafile={cafile!r}, read_limit=1.0))
 """
 
 
+def ignore_alarm() -> None:
+    """Runs in the launcher before it execs: SIGALRM ignored, which children inherit."""
+    signal.signal(signal.SIGALRM, signal.SIG_IGN)
+
+
+def block_alarm() -> None:
+    """Runs in the launcher before it execs: SIGALRM blocked, which children inherit."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+
+
 def start_launcher(
-    test: LocalTlsTestCase, prefix: str, names: int
+    test: LocalTlsTestCase,
+    prefix: str,
+    names: int,
+    preexec: Callable[[], None] | None = None,
 ) -> tuple[subprocess.Popen[bytes], str]:
     """Run the probe as its own process, the way CI does, against the drip server."""
     token = uuid.uuid4().hex
@@ -728,6 +742,7 @@ def start_launcher(
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        preexec_fn=preexec,  # noqa: PLW1509
     )
     test.addCleanup(reap, proc)
     return proc, token
@@ -760,9 +775,13 @@ def wait_for_children(token: str, want: int) -> int:
     return count
 
 
-def stop_during_drip(test: LocalTlsTestCase, sig: int) -> tuple[int | None, str, str, float]:
+def stop_during_drip(
+    test: LocalTlsTestCase,
+    sig: int,
+    preexec: Callable[[], None] | None = None,
+) -> tuple[int | None, str, str, float]:
     """Stop the probe during a drip; return its status, output and how long it took to exit."""
-    proc, token = start_launcher(test, "/drip", 3)
+    proc, token = start_launcher(test, "/drip", 3, preexec)
     test.assertEqual(wait_for_children(token, 3), 3)
     started = time.monotonic()
     proc.send_signal(sig)
@@ -771,6 +790,16 @@ def stop_during_drip(test: LocalTlsTestCase, sig: int) -> tuple[int | None, str,
     time.sleep(2.0)
     test.assertEqual(live_children(token), [])
     return proc.returncode, out.decode(), err.decode(), elapsed
+
+
+class InheritedAlarmTests(LocalTlsTestCase):
+    """A parent that ignores or blocks SIGALRM must not stop the children's own timer."""
+
+    def test_child_timer_fires_when_the_parent_ignored_sigalrm(self) -> None:
+        stop_during_drip(self, signal.SIGKILL, preexec=ignore_alarm)
+
+    def test_child_timer_fires_when_the_parent_blocked_sigalrm(self) -> None:
+        stop_during_drip(self, signal.SIGKILL, preexec=block_alarm)
 
 
 class ParentSignalTests(LocalTlsTestCase):
@@ -926,6 +955,16 @@ class ParentAndCountSabotageTests(LocalTlsTestCase):
         )
         self.assertLess(time.monotonic() - started, 4)
         self.assertEqual((code, out), (30, "outside=red count=1\n"))
+
+
+class InheritedAlarmSabotageTests(LocalTlsTestCase):
+    """The two lines that reset SIGALRM in the child. Remove either and its test goes red."""
+
+    def test_sabotage_child_resets_the_sigalrm_action(self) -> None:
+        stop_during_drip(self, signal.SIGKILL, preexec=ignore_alarm)
+
+    def test_sabotage_child_unblocks_sigalrm(self) -> None:
+        stop_during_drip(self, signal.SIGKILL, preexec=block_alarm)
 
 
 if __name__ == "__main__":

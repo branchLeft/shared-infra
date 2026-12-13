@@ -434,6 +434,9 @@ def child_read(args: Sequence[str]) -> int:
         return 3
     # First act: this process ends itself at the limit, whatever happens to the parent. The default
     # SIGALRM action terminates it.
+    # A parent that ignores or blocks SIGALRM passes that on; reset both so the timer can end us.
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
         context = ssl.create_default_context(cafile=cafile or None)
