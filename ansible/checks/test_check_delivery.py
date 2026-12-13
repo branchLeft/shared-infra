@@ -9,6 +9,7 @@ import contextlib
 import copy
 import io
 import json
+import re
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -1238,6 +1239,34 @@ class CommandLineTests(unittest.TestCase):
             status, output = self.run_main(args)
         self.assertEqual(1, status)
         self.assertIn("e.json cannot be read as JSON", output)
+
+
+LINT_COMMANDS = {
+    "mypy": r'bin/mypy" (.*)$',
+    "ruff check": r'bin/ruff" check (.*)$',
+    "ruff format --check": r'bin/ruff" format --check (.*)$',
+}
+
+
+class LintPathsTests(unittest.TestCase):
+    def test_the_pull_request_lint_checks_the_delivery_paths(self) -> None:
+        document, problem = load_yaml(WORKFLOWS / "ansible.yml")
+        self.assertIsNone(problem)
+        steps = mutable(mutable(mutable(document)["jobs"])["lint"])["steps"]
+        if not isinstance(steps, list):
+            self.fail("the lint job has no list of steps")
+        for label, pattern in LINT_COMMANDS.items():
+            found: list[str] = []
+            for step in steps:
+                run = step.get("run") if isinstance(step, dict) else None
+                match = re.search(pattern, run) if isinstance(run, str) else None
+                if match is not None:
+                    found.append(match.group(1))
+            self.assertEqual(
+                [check_delivery.PYTHON_PATHS],
+                found,
+                f"the lint job's {label} step must check exactly {check_delivery.PYTHON_PATHS!r}",
+            )
 
 
 if __name__ == "__main__":

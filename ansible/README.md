@@ -202,9 +202,9 @@ same way:
 ```text
 .venv/bin/python -m unittest discover -b -s harness -p "test_*.py"
 .venv/bin/python -m unittest discover -b -s checks -p "test_*.py"
-.venv/bin/mypy harness checks
-.venv/bin/ruff check harness checks
-.venv/bin/ruff format --check harness checks
+.venv/bin/mypy harness checks tools
+.venv/bin/ruff check harness checks tools
+.venv/bin/ruff format --check harness checks tools
 ```
 
 CI runs the same commands, the pin check, and the harness over every role. The workflow
