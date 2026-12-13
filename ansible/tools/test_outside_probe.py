@@ -12,13 +12,16 @@ import http.server
 import io
 import json
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+import uuid
 from pathlib import Path
 from typing import cast
 
@@ -53,6 +56,24 @@ class PlanHandler(http.server.BaseHTTPRequestHandler):
         server.hits.append(self.path)
         if self.path.startswith("/hang"):
             server.stopping.wait(15)
+            return
+        if self.path.startswith("/bodyhang"):
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"x" * 10)
+            self.wfile.flush()
+            server.stopping.wait(15)
+            return
+        if self.path.startswith("/bigbody"):
+            size = 2 * 1024 * 1024
+            self.send_response(200)
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            try:
+                self.wfile.write(b"x" * size)
+            except OSError:
+                return
             return
         if self.path.startswith("/drip"):
             self.drip(server)
@@ -621,10 +642,10 @@ class BaselineAndJudgeTests(LocalTlsTestCase):
         self.assertNotIn("/down", self.server.hits)
 
     def test_new_red_beside_a_known_red_is_red(self) -> None:
-        self.server.plan = {"/down": [503], "/new": [503]}
-        config = self.config(["/down", "/new"])
-        code, out, _ = self.run_main(self.judge_argv(config, self.baseline(["site0"])))
-        self.assertEqual((code, out), (30, "outside=red count=2\n"))
+        self.server.plan = {"/new": [503]}
+        config = self.config(["/down", "/down2", "/new"])
+        code, out, _ = self.run_main(self.judge_argv(config, self.baseline(["site0", "site1"])))
+        self.assertEqual((code, out), (30, "outside=red count=1\n"))
 
     def test_judge_by_name_checks_only_that_name(self) -> None:
         config = self.config(["/ok", "/other"])
@@ -670,6 +691,152 @@ class BaselineAndJudgeTests(LocalTlsTestCase):
         config = self.config(["/ok", "/ok"])
         code, out, _ = self.run_main(self.judge_argv(config, self.baseline([]), "--deadline", "0"))
         self.assertEqual((code, out), (30, "outside=red count=2\n"))
+
+
+TOOLS_DIR = Path(tool.__file__).resolve().parent
+LAUNCHER = """import sys
+sys.path.insert(0, {tools!r})
+import outside_probe as tool
+raise SystemExit(tool.main(sys.argv[1:], cafile={cafile!r}, read_limit=1.0))
+"""
+
+
+def start_launcher(
+    test: LocalTlsTestCase, prefix: str, names: int
+) -> tuple[subprocess.Popen[bytes], str]:
+    """Run the probe as its own process, the way CI does, against the drip server."""
+    token = uuid.uuid4().hex
+    config = test.config([f"{prefix}-{token}"] * names)
+    launcher = test.work / "launch.py"
+    launcher.write_text(LAUNCHER.format(tools=str(TOOLS_DIR), cafile=test.cafile), encoding="utf-8")
+    # A fixed argument list with no shell; the only variable values are this test's own paths.
+    proc = subprocess.Popen(  # noqa: S603
+        [
+            sys.executable,
+            str(launcher),
+            "judge",
+            "--config",
+            str(config),
+            "--expect-names",
+            str(names),
+            "--baseline",
+            str(test.baseline([])),
+            "--baseline-commit",
+            COMMIT,
+            "--deadline",
+            "60",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    test.addCleanup(reap, proc)
+    return proc, token
+
+
+def reap(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.kill()
+    proc.communicate()
+
+
+def live_children(token: str) -> list[str]:
+    """The probe's read processes for this test, found by the unique path in their command line."""
+    # pgrep is looked up on PATH by design; the argument list has no shell.
+    done = subprocess.run(  # noqa: S603
+        ["pgrep", "-f", f"_read .*/drip-{token}"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.stdout.split()
+
+
+def wait_for_children(token: str, want: int) -> int:
+    end = time.monotonic() + 8
+    count = len(live_children(token))
+    while count < want and time.monotonic() < end:
+        time.sleep(0.1)
+        count = len(live_children(token))
+    return count
+
+
+def stop_during_drip(test: LocalTlsTestCase, sig: int) -> tuple[int | None, str, str, float]:
+    """Stop the probe during a drip; return its status, output and how long it took to exit."""
+    proc, token = start_launcher(test, "/drip", 3)
+    test.assertEqual(wait_for_children(token, 3), 3)
+    started = time.monotonic()
+    proc.send_signal(sig)
+    out, err = proc.communicate(timeout=5)
+    elapsed = time.monotonic() - started
+    time.sleep(2.0)
+    test.assertEqual(live_children(token), [])
+    return proc.returncode, out.decode(), err.decode(), elapsed
+
+
+class ParentSignalTests(LocalTlsTestCase):
+    def test_sigkill_leaves_no_child_after_the_limit(self) -> None:
+        stop_during_drip(self, signal.SIGKILL)
+
+    def test_sigterm_gives_the_red_line_and_leaves_no_child(self) -> None:
+        code, out, err, elapsed = stop_during_drip(self, signal.SIGTERM)
+        self.assertEqual((code, out), (30, "outside=red count=0\n"))
+        self.assertNotIn("Traceback", err)
+        self.assertLess(elapsed, 2.0)
+
+    def test_sigint_gives_the_red_line_and_leaves_no_child(self) -> None:
+        code, out, err, elapsed = stop_during_drip(self, signal.SIGINT)
+        self.assertEqual((code, out), (30, "outside=red count=0\n"))
+        self.assertNotIn("Traceback", err)
+        self.assertLess(elapsed, 2.0)
+
+
+class BodyAndStatusTests(LocalTlsTestCase):
+    def test_body_that_hangs_after_good_headers_is_red(self) -> None:
+        config = self.config(["/bodyhang"])
+        started = time.monotonic()
+        code, out, _ = self.run_main(
+            self.judge_argv(config, self.baseline([]), "--deadline", "60"), read_limit=1.0
+        )
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual((code, out), (30, "outside=red count=1\n"))
+
+    def test_body_over_one_mebibyte_is_good(self) -> None:
+        config = self.config(["/bigbody"])
+        code, out, _ = self.run_main(self.judge_argv(config, self.baseline([])))
+        self.assertEqual((code, out), (0, "outside=green count=0\n"))
+
+    def test_101_is_a_bad_read(self) -> None:
+        self.server.plan = {"/switch": [101]}
+        code, out, _ = self.run_main(self.judge_argv(self.config(["/switch"]), self.baseline([])))
+        self.assertEqual((code, out), (30, "outside=red count=1\n"))
+
+
+class DeepYamlTests(unittest.TestCase):
+    def test_deeply_nested_yaml_gives_the_red_line(self) -> None:
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        config = Path(work.name) / "config.yaml"
+        config.write_text("a: " + "[" * 5000 + "]" * 5000 + "\n", encoding="utf-8")
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tool.main(
+                [
+                    "judge",
+                    "--config",
+                    str(config),
+                    "--expect-names",
+                    "1",
+                    "--baseline",
+                    str(config),
+                    "--baseline-commit",
+                    COMMIT,
+                ],
+                cafile=None,
+                sleep=FakeClock().sleep,
+            )
+        self.assertEqual((code, out.getvalue()), (30, "outside=red count=0\n"))
+        self.assertNotIn("Traceback", err.getvalue())
 
 
 class SabotageTests(LocalTlsTestCase):
@@ -736,6 +903,29 @@ class SabotageTests(LocalTlsTestCase):
         )
         self.assertNotEqual(code, 0)
         self.assertFalse(target.exists())
+
+
+class ParentAndCountSabotageTests(LocalTlsTestCase):
+    """Three more guards, each named by its own test: the child's own timer, the new-red count
+    and the body read. Remove a guard and its test goes red; restore it, green."""
+
+    def test_sabotage_child_kills_itself_at_the_limit(self) -> None:
+        stop_during_drip(self, signal.SIGKILL)
+
+    def test_sabotage_red_count_is_new_reds_only(self) -> None:
+        self.server.plan = {"/new": [503]}
+        config = self.config(["/down", "/down2", "/new"])
+        code, out, _ = self.run_main(self.judge_argv(config, self.baseline(["site0", "site1"])))
+        self.assertEqual((code, out), (30, "outside=red count=1\n"))
+
+    def test_sabotage_body_is_read_within_the_limit(self) -> None:
+        config = self.config(["/bodyhang"])
+        started = time.monotonic()
+        code, out, _ = self.run_main(
+            self.judge_argv(config, self.baseline([]), "--deadline", "60"), read_limit=1.0
+        )
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual((code, out), (30, "outside=red count=1\n"))
 
 
 if __name__ == "__main__":

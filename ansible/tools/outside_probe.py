@@ -25,14 +25,17 @@ import concurrent.futures
 import http.client
 import json
 import re
+import signal
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 from typing import Final, NoReturn
 
 from ruamel.yaml import YAML
@@ -48,6 +51,7 @@ DEFAULT_DEADLINE_SECONDS: Final = 120.0
 BASELINE_VERSION: Final = 1
 TEST_ENDPOINT: Final = "TEST"
 CHILD_MARKER: Final = "_read"
+BODY_LIMIT_BYTES: Final = 1024 * 1024
 USER_AGENT: Final = "outside-probe"
 COMMIT_PATTERN: Final = re.compile(r"[0-9a-f]{40}")
 
@@ -117,7 +121,7 @@ def load_endpoints(path: Path) -> list[Endpoint]:
         raise ProbeError(f"cannot read config: {type(error).__name__}") from error
     try:
         data: object = YAML(typ="safe").load(text)
-    except (YAMLError, ValueError) as error:
+    except (YAMLError, ValueError, RecursionError) as error:
         raise ProbeError("config is not readable YAML") from error
     if not isinstance(data, dict):
         raise ProbeError("config is not a mapping")
@@ -176,7 +180,7 @@ def load_baseline(path: Path) -> tuple[str, frozenset[str]]:
 def read_once(endpoint: Endpoint, *, cafile: str | None, limit: float, deadline: Deadline) -> str:
     """One read in its own child process, killed at the limit or the deadline, whichever first."""
     remaining = deadline.remaining()
-    if remaining <= 0:
+    if remaining <= 0 or _STOP.is_set():
         return CUT
     seconds = min(limit, remaining)
     command = [
@@ -187,26 +191,61 @@ def read_once(endpoint: Endpoint, *, cafile: str | None, limit: float, deadline:
         str(endpoint.port),
         endpoint.path,
         cafile or "",
+        repr(seconds),
     ]
     try:
         # A list with no shell: the values are the committed config's names, paths and hosts.
-        done = subprocess.run(  # noqa: S603
+        process = subprocess.Popen(  # noqa: S603
             command,
-            capture_output=True,
-            timeout=seconds,
-            check=False,
             stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
-    except subprocess.TimeoutExpired:
-        return CUT if seconds < limit else BAD
     except OSError:
         return BAD
-    if done.returncode != 0:
+    with _LIVE_LOCK:
+        _LIVE.add(process)
+        if _STOP.is_set():
+            process.kill()
+    try:
+        stdout, _ = process.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        return CUT if seconds < limit else BAD
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.discard(process)
+    if process.returncode != 0:
         return BAD
-    text = done.stdout.decode("ascii", "replace").strip()
+    text = stdout.decode("ascii", "replace").strip()
     if not text.isdigit():
         return BAD
     return GOOD if 200 <= int(text) <= 299 else BAD
+
+
+_LIVE_LOCK: Final = threading.Lock()
+_LIVE: set[subprocess.Popen[bytes]] = set()
+_STOP: Final = threading.Event()
+
+
+def _stop_children() -> None:
+    """Stop the run: no new read starts, and every read process still running is killed."""
+    with _LIVE_LOCK:
+        _STOP.set()
+        for process in list(_LIVE):
+            process.kill()
+
+
+def _interruptible_sleep(seconds: float) -> None:
+    """Wait between reads, but wake at once when a stop signal arrives."""
+    _STOP.wait(seconds)
+
+
+def _stop(signum: int, frame: FrameType | None) -> NoReturn:
+    """A stop signal: kill the children, then unwind to the one red line."""
+    _stop_children()
+    raise ProbeError(f"stopped by signal {signum}")
 
 
 def probe_name(
@@ -328,11 +367,10 @@ def _run_judge(args: argparse.Namespace, cafile: str | None, limit: float, sleep
     new_red = sorted(name for name, outcome in results.items() if outcome != GOOD)
     for name in new_red:
         print(f"red: {name}", file=sys.stderr)
-    red_count = len(new_red) + len(known_in)
     if new_red:
-        return _verdict("red", red_count, EXIT_RED)
+        return _verdict("red", len(new_red), EXIT_RED)
     if known_in:
-        return _verdict("known-red", red_count, EXIT_KNOWN_RED)
+        return _verdict("known-red", len(known_in), EXIT_KNOWN_RED)
     return _verdict("green", 0, EXIT_GREEN)
 
 
@@ -345,10 +383,27 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     cafile: str | None = None,
-    sleep: Sleep = time.sleep,
+    sleep: Sleep = _interruptible_sleep,
     read_limit: float = READ_LIMIT_SECONDS,
 ) -> int:
-    """Run one mode. Standard output is the one line; bad input gives the red line and a reason."""
+    """Run one mode. Standard output is the one line; a stop signal kills the reads first."""
+    _STOP.clear()
+    previous = {sig: signal.signal(sig, _stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        return _run_words(argv, cafile=cafile, sleep=sleep, read_limit=read_limit)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+
+
+def _run_words(
+    argv: Sequence[str] | None,
+    *,
+    cafile: str | None,
+    sleep: Sleep,
+    read_limit: float,
+) -> int:
+    """Parse the words and run the mode. Bad input gives the red line and a reason."""
     words = list(sys.argv[1:] if argv is None else argv)
     if "-h" in words or "--help" in words:
         print("usage: outside_probe.py {baseline,judge} [options]", file=sys.stderr)
@@ -370,9 +425,16 @@ def main(
 
 def child_read(args: Sequence[str]) -> int:
     """The child process: one read, the status code on standard output and nothing else."""
-    if len(args) != 4:
+    if len(args) != 5:
         return 3
-    host, port_text, path, cafile = args
+    host, port_text, path, cafile, seconds_text = args
+    try:
+        seconds = float(seconds_text)
+    except ValueError:
+        return 3
+    # First act: this process ends itself at the limit, whatever happens to the parent. The default
+    # SIGALRM action terminates it.
+    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
         context = ssl.create_default_context(cafile=cafile or None)
         connection = http.client.HTTPSConnection(
@@ -381,6 +443,7 @@ def child_read(args: Sequence[str]) -> int:
         connection.request("GET", path, headers={"User-Agent": USER_AGENT, "Connection": "close"})
         response = connection.getresponse()
         status = response.status
+        response.read(BODY_LIMIT_BYTES)
         response.close()
         connection.close()
     except (OSError, http.client.HTTPException, ValueError):
