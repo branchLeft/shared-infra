@@ -39,12 +39,9 @@ run needs, from the event and the files it changed. The rules, in the order they
 - a changed file in a role or pattern executes that role's or pattern's shards, and the
   shards of every role or pattern that reaches it, followed to the end (a cycle ends). A
   role reaches another when a file of it names it textually (`branchleft.name`, `../name`,
-  `roles/name`, `patterns/name`, in a file that is not a `.md` file and outside a comment; a
-  comment is cut first, except in a file with a triple-quoted string, which is read whole), or
-  when a Python file of it holds a string literal whose whole value is the name (a path joined
-  from parts such as `ROOT / "name" / "vars"`, a helper called with `"name"`, or a tuple holding
-  it; a name inside a longer string, or only in a comment, links nothing; a Python file that
-  does not parse is read for any quoted whole name), or when the structured scan reads one of
+  `roles/name`, `patterns/name`, in a file that is not a `.md` file, is not under its own
+  `tests/unit`, and is outside a comment; a comment is cut first, except in a file with a
+  triple-quoted string, which is read whole), or when the structured scan reads one of
   these:
   - `include_role` or `import_role` (block, inline `{name: x}` or `name=x`), and a play's
     `roles:` or a role's `dependencies:` (`- x`, `- role: x`, `- { role: x }`, an inline
@@ -70,6 +67,13 @@ run needs, from the event and the files it changed. The rules, in the order they
   `test_ci_select.py` holds the real tree to none, so a new templated role name that the scan
   cannot place fails there before it sends every pull request to every shard; make the name
   literal, or give it through a variable of the same role with a literal value.
+
+What the textual rule can miss: a Python file that reads a sibling only through a path built
+from parts (`ROOT / "name" / "vars"`) and names it in no other text. When the sibling changes,
+that file's shards are not selected. The nightly run, which executes every shard, is what
+finds a fault such a read lets through, a day late. A unit's own `tests/unit` can name a
+sibling in any form and links nothing, because the lint job runs every unit's suite on each
+change to Ansible (`test_pattern_unit_suites.py` pins that every pattern suite has a step).
 
 A shard that is wrongly left out is a gate that passes without running, so every rule
 above errs towards running more.

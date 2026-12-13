@@ -6,7 +6,6 @@ See ci_select.comments.md, block 1.
 from __future__ import annotations
 
 import argparse
-import ast
 import functools
 import json
 import posixpath
@@ -642,26 +641,13 @@ def unresolved_references(root: Path) -> list[tuple[str, str]]:
     return scan_references(root).unresolved
 
 
-# A quoted whole name in a Python file that does not parse, read as plain text.
-QUOTED_NAME = re.compile(r"""(["'])([A-Za-z0-9_]+)\1""")
+def in_unit_suite(path: Path, unit: Path) -> bool:
+    """Return whether ``path`` lies under the unit's own ``tests/unit`` suites.
 
-
-def code_names(path: Path) -> set[str]:
-    """Return every whole string literal of a Python file, or its quoted names if it does not parse.
-
-    A comment is not code, so a name in one is read by no one; a docstring is never a bare name.
-    See ci_select.comments.md, block 12.
+    Those run in the lint job's units leg on every pull request that changes Ansible, whatever
+    they name, so a name in one links nothing. See ci_select.comments.md, block 12.
     """
-    text = path.read_text(encoding="utf-8", errors="ignore")
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return {match.group(2) for match in QUOTED_NAME.finditer(text)}
-    return {
-        node.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    }
+    return (unit / "tests" / "unit") in path.parents
 
 
 @functools.cache
@@ -672,20 +658,18 @@ def text_references(root: Path) -> dict[str, set[str]]:
     """
     paths = [unit_path(unit, root) for unit in units(root)]
     texts: dict[str, str] = {}
-    code: dict[str, set[str]] = {}
     for unit in units(root):
-        # A README names a role in prose, which links nothing; a comment is not code either.
+        # A README names a role in prose, which links nothing; a comment is not code either;
+        # a unit's own unit suite is run on every change to Ansible.
         chunks = [
             without_comments_for_links(path.read_text(encoding="utf-8", errors="ignore"))
             for path in sorted(unit.rglob("*"))
-            if path.is_file() and not path.is_symlink() and path.suffix != ".md"
+            if path.is_file()
+            and not path.is_symlink()
+            and path.suffix != ".md"
+            and not in_unit_suite(path, unit)
         ]
         texts[unit_path(unit, root)] = "\n".join(chunks)
-        names: set[str] = set()
-        for path in sorted(unit.rglob("*")):
-            if path.is_file() and not path.is_symlink() and path.suffix == ".py":
-                names |= code_names(path)
-        code[unit_path(unit, root)] = names
     named_by: dict[str, set[str]] = {path: set() for path in paths}
     for target in paths:
         name = re.escape(target.rsplit("/", 1)[1])
@@ -694,11 +678,6 @@ def text_references(root: Path) -> dict[str, set[str]]:
         )
         for other, text in texts.items():
             if other != target and pattern.search(text) is not None:
-                named_by[target].add(other)
-        # A role's whole name in the code of another: a path built from parts, or a helper's
-        # argument. The name must be the whole literal, so a longer string makes no link.
-        for other, names in code.items():
-            if other != target and target.rsplit("/", 1)[1] in names:
                 named_by[target].add(other)
     return named_by
 

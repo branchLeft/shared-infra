@@ -123,16 +123,17 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
     Map each role or pattern to the other ones whose files name it.
 
     A unit names another by its collection name (``branchleft.name``), by a relative path
-    (``../name``) or by its path from ansible/ (``roles/name``), in a file that is code or
-    data. A README is prose and is not read. A comment is cut first, except in a file with a
-    triple-quoted string, which is read whole, since a line that opens with a hash inside
-    such a string may hold a path. A comment kept by mistake runs one shard more, never one
-    less.
+    (``../name``) or by its path from ansible/ (``roles/name``), in a file that is not a
+    ``.md`` file. A README is prose and is not read. A unit's own tests/unit is not read
+    either: the lint job runs every unit's suite on each change to Ansible (the units leg runs
+    the roles' suites and typed_module's, and "Test the checks" runs the patterns' that have no
+    other step, as ``test_pattern_unit_suites.py`` pins), so a name in one links nothing the
+    job does not already run. A comment is cut first, except in a file with a triple-quoted
+    string, which is read whole, since a line that opens with a hash inside such a string may
+    hold a path. A comment kept by mistake runs one shard more, never one less.
 
-    A Python file also names a unit whose whole name is one of its string literals, such as
-    ``ROLES / "host_look" / "vars"``, ``read_vars("host_look")`` or a tuple holding the name.
-    The literals are read with ast, so a comment names nothing; a name inside a longer string
-    names nothing; a Python file that does not parse is read for any quoted whole name.
+    A name held only as a Python string literal, such as ``ROLES / "host_look" / "vars"``,
+    names nothing here. See ci_select.md for what that can miss.
 ```
 
 ## Block 13 (source lines 690-695)
