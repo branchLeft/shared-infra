@@ -8,6 +8,7 @@ nothing. See test_pulumi_drift_check_workflow.comments.md, block 1.
 from __future__ import annotations
 
 import copy
+import os
 import pathlib
 import re
 import unittest
@@ -178,6 +179,51 @@ def problems(drift: Mapping, ci: Mapping, others: set[str] | None = None) -> lis
 
 def parsed() -> tuple[Mapping, Mapping]:
     return load(DRIFT.read_text(encoding="utf-8")), load(CI.read_text(encoding="utf-8"))
+
+
+SCRIPT_IN_RUN = re.compile(r"python3 -I (\S*pulumi_drift_verdict\.py)")
+FILE_FLAG = re.compile(r"--(preview|filtered|out) (\S+)")
+
+
+def script_problems(drift: Mapping) -> list[str]:
+    """Each script a run step calls must exist, resolved from the step's working directory (its
+    own, else the job's defaults, else the repository root). Each file a verdict flag names must
+    be a plain file name in that directory: the step that writes it and the step that reads it
+    run in the same folder."""
+    found: list[str] = []
+    for name, job in drift["jobs"].items():
+        job_dir = ((job.get("defaults") or {}).get("run") or {}).get("working-directory", ".")
+        for step in job.get("steps", []):
+            run = step.get("run")
+            if not isinstance(run, str):
+                continue
+            where = step.get("working-directory", job_dir)
+            for script in SCRIPT_IN_RUN.findall(run):
+                resolved = os.path.normpath(os.path.join(where, script))
+                if not (ROOT / resolved).is_file():
+                    found.append(f"{name}: {script} run from {where} is not {resolved}")
+            for flag, value in FILE_FLAG.findall(run):
+                if "/" in value:
+                    found.append(f"{name}: --{flag} {value} is not a plain file in {where}")
+    return found
+
+
+def plan_input_problems(drift: Mapping) -> list[str]:
+    """The plan-has-changes step of each job reads the copy its own job's filter step wrote:
+    the same folder as the job's, and the same file name."""
+    found: list[str] = []
+    for name, job in drift["jobs"].items():
+        job_dir = ((job.get("defaults") or {}).get("run") or {}).get("working-directory", ".")
+        written = {m[1] for s in job.get("steps", []) if isinstance(s.get("run"), str) for m in FILE_FLAG.findall(s["run"]) if m[0] == "out"}
+        for step in job.get("steps", []):
+            if "plan-has-changes" not in str(step.get("uses", "")):
+                continue
+            inputs = step.get("with", {})
+            if os.path.normpath(inputs.get("working-directory", ".")) != os.path.normpath(job_dir):
+                found.append(f"{name}: plan-has-changes working-directory is not {job_dir}")
+            if inputs.get("preview-json") not in written:
+                found.append(f"{name}: plan-has-changes reads {inputs.get('preview-json')}, which no filter step writes")
+    return found
 
 
 class DriftWorkflowTests(unittest.TestCase):
@@ -369,6 +415,23 @@ class SabotageTests(unittest.TestCase):
             step["with"] = {"pulumi-version": "3.0.0"}
 
         self.assertFound(change, "Pulumi CLI is not")
+
+
+class DriftPathTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.drift, _ = parsed()
+
+    def test_every_script_a_run_step_calls_exists_from_its_working_directory(self) -> None:
+        self.assertEqual(script_problems(self.drift), [])
+
+    def test_each_stack_judge_and_its_copy_share_the_job_folder(self) -> None:
+        self.assertEqual(plan_input_problems(self.drift), [])
+
+    def test_a_script_path_one_folder_short_is_found(self) -> None:
+        mine = copy.deepcopy(self.drift)
+        step = next(s for s in mine["jobs"]["estate"]["steps"] if s.get("name") == "Take the refresh steps out of the preview")
+        step["run"] = step["run"].replace("../../scripts/", "../scripts/")
+        self.assertNotEqual(script_problems(mine), [])
 
 
 if __name__ == "__main__":
