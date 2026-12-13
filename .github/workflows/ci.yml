@@ -504,6 +504,81 @@ jobs:
       - name: Verify the address plan against its shell-side literals
         run: python3 hetzner/scripts/check-address-plan-drift.py
 
+  # The real previews the nightly drift check judges, recorded (scripts/pulumi_real_preview_cases.py).
+  # Each case brings a throwaway stack up against a file backend under the runner's temporary
+  # directory, runs the drift check's own preview commands, judges the result with the drift
+  # check's own scripts (the verdict script under test, and plan-has-changes.py from the revision
+  # the drift check pins), and asserts the verdict the case must get. No secret, no environment,
+  # no credential: it reads this repository and that pinned revision, and nothing else.
+  pulumi-real-preview:
+    name: Real Pulumi previews (drift check cases)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Decides from the changed paths whether the steps below need to run (scripts/ci_skip.md).
+      - name: Decide whether this job's inputs changed
+        id: skip
+        uses: ./.github/actions/ci-skip
+        with:
+          unit: pulumi-real-preview
+
+      # The plan-has-changes script the drift check runs, at the same revision the drift check
+      # pins. This job runs the script and does not copy it.
+      - name: Checkout plan-has-changes at the drift check's pinned revision
+        if: steps.skip.outputs.run != 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: branchLeft/github-workflows
+          ref: 97d842affb6ca6a556cc727d1a56dcac15db76af
+          path: github-workflows
+          persist-credentials: false
+
+      # The same CLI version as the drift check's preview steps.
+      - name: Install Pulumi CLI
+        if: steps.skip.outputs.run != 'false'
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      # The Node version of hetzner, whose lock pins the SDK and the compiler this job uses.
+      - name: Setup Node
+        if: steps.skip.outputs.run != 'false'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+
+      - name: Record each case's preview and assert its verdict
+        if: steps.skip.outputs.run != 'false'
+        run: |
+          python3 -I scripts/pulumi_real_preview_cases.py \
+            --work "$RUNNER_TEMP/pulumi-real-preview" \
+            --record-dir "$RUNNER_TEMP/pulumi-real-preview-record" \
+            --template scripts/pulumi_real_preview \
+            --verdict-script scripts/pulumi_drift_verdict.py \
+            --plan-checkout github-workflows \
+            --workflow .github/workflows/pulumi-drift-check.yml
+
+      - name: Write the recorded table to the job summary
+        if: always() && steps.skip.outputs.run != 'false'
+        run: cat "$RUNNER_TEMP/pulumi-real-preview-record/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload the recorded previews
+        if: always() && steps.skip.outputs.run != 'false'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pulumi-real-preview
+          path: ${{ runner.temp }}/pulumi-real-preview-record
+          retention-days: 3
+          if-no-files-found: warn
+
   scripts-tests:
     name: Test (scripts)
     runs-on: ubuntu-latest
@@ -534,6 +609,7 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
           python3 -m mypy --strict .github/scripts/secret_alert_pager.py
           python3 -m mypy --strict scripts/pulumi_drift_verdict.py
+          python3 -m mypy --strict scripts/pulumi_real_preview_cases.py
 
       # demo1's roles carry ghost-platform files and hold each to a sha256 in this
       # repository, which a change to a file and its pin together passes. This fetches
