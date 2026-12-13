@@ -618,15 +618,48 @@ def _resolve_tool(root: Path, file: str, line: int, tail: str) -> ToolReference:
 
 
 def tool_reference_problems(root: Path, rules: Rules) -> list[str]:
-    """Return one line per reference into ansible/tools/ that the list does not cover."""
+    """Return one line per reference into ansible/tools/ that the list does not cover.
+
+    A reference to a directory is covered only when the directory is below ansible/tools/ itself,
+    holds at least one file, and every entry in it, at any depth, is a regular file on the list.
+    Ansible/tools/ itself, and a link anywhere in the directory, are never covered.
+    """
     problems: list[str] = []
     for ref in tool_references(root, rules):
-        if ref.status != "file":
+        if ref.status == "directory":
+            problems.extend(_directory_problems(root, ref, rules))
+        elif ref.status != "file":
             problems.append(f"{ref.file}:{ref.line}: {ref.status} reference to {ref.target}")
         elif ref.target not in rules.installed_tools:
             problems.append(
                 f"{ref.file}:{ref.line}: {ref.target} is read on a host, not on the list"
             )
+    return problems
+
+
+def _directory_problems(root: Path, ref: ToolReference, rules: Rules) -> list[str]:
+    """Return what keeps a reference to a directory from being covered by the list, one line each.
+
+    An empty result means every file in the directory is on the list. A file on a host that is
+    not listed is named, so the problem names the file to add.
+    """
+    name = ref.target.rstrip("/")
+    whole = f"{ref.file}:{ref.line}: directory reference to {ref.target}"
+    if name == TOOLS_PREFIX.rstrip("/") or not name.startswith(TOOLS_PREFIX):
+        return [f"{whole}, which is not a directory of ansible/tools/ that the list can take whole"]
+    base = root / name
+    if not base.is_dir() or base.is_symlink():
+        return [f"{whole}, which is not a directory"]
+    entries = sorted(base.rglob("*"))
+    if not any(not path.is_dir() or path.is_symlink() for path in entries):
+        return [f"{whole}, which holds no file"]
+    problems: list[str] = []
+    for path in entries:
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            problems.append(f"{ref.file}:{ref.line}: {relative} is a link in the directory")
+        elif not path.is_dir() and relative not in rules.installed_tools:
+            problems.append(f"{ref.file}:{ref.line}: {relative} is read on a host, not on the list")
     return problems
 
 

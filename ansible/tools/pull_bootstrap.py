@@ -131,9 +131,14 @@ TASK_VARS_READ: Final = frozenset({CONFIG_VARIABLE, SOURCE_VARIABLE})
 SOURCE_EXPRESSION: Final = (
     "{{ ({'source': 'bundle'} if (enrolled_host | default('')) in pull_trigger_bundle_hosts"
     " else {}) | ansible.builtin.combine({'return_enabled': true}"
-    " if pull_trigger_return_enabled | bool else {}) }}"
+    " if pull_trigger_return_enabled | bool else {})"
+    " | ansible.builtin.combine({'health_report': true}"
+    " if pull_trigger_health == 'report' else {}) }}"
 )
 BUNDLE_HOSTS: Final = "pull_trigger_bundle_hosts"
+# The role's variable that asks for the health report. A new host is bootstrapped with it off, so
+# the file this tool renders never carries the key; a role default that turns it on is refused.
+HEALTH_VARIABLE: Final = "pull_trigger_health"
 # The role's variable that makes a host take return requests. A new host is bootstrapped with it
 # off, so the file this tool renders never carries the key; a role default that turns it on is
 # refused rather than rendered.
@@ -297,6 +302,9 @@ def source_of(expression: object, variables: Mapping[str, object]) -> dict[str, 
         raise BootstrapError(message)
     if variables.get(RETURN_ENABLED) is not False:
         message = f"{RETURN_ENABLED} is not false: a new host is bootstrapped with returns off"
+        raise BootstrapError(message)
+    if variables.get(HEALTH_VARIABLE) != "off":
+        message = f"{HEALTH_VARIABLE} is not off: a new host is bootstrapped with the report off"
         raise BootstrapError(message)
     return {"source": "bundle"} if ENROLLED_HOST in hosts else {}
 

@@ -627,6 +627,24 @@ class ReturnFlowTests(ReturnTestCase):
         self.assertEqual(f"{host.commit('c3')}\n", host.read("returned-from"))
         self.assertEqual(f"{host.commit('c2')} returnable=no proven=yes\n", host.read("present"))
 
+    def health_lines(self, host: Harness) -> list[str]:
+        """Return the health report lines in the host's log."""
+        path = host.logs / "pull-trigger.log"
+        if not path.exists():
+            return []
+        text = path.read_text(encoding="utf-8")
+        return [line for line in text.splitlines() if line.startswith("health-report=")]
+
+    def test_a_return_never_asks_the_health_gate_even_with_the_report_on(self) -> None:
+        host = self.host(health_report=True)
+        failed = host.good_flow()
+        self.assertEqual(30, failed.code, failed.summary)
+        before = self.health_lines(host)
+        result = host.send_return("c2")
+        self.assertEqual(10, result.code, result.summary + result.errors)
+        self.assertEqual(f"{host.commit('c2')}\n", host.read("last-good"))
+        self.assertEqual(before, self.health_lines(host), "the return asked the gate")
+
     def test_any_older_commit_that_is_not_the_record_is_refused_and_nothing_changes(self) -> None:
         host = self.host()
         host.good_flow()

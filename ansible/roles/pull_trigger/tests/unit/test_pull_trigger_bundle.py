@@ -1142,6 +1142,8 @@ class ConfigSourceTests(unittest.TestCase):
         # ``release_signers`` and ``require_release_tag`` are the release-tag route's two keys
         # (test_pull_trigger_release_tag); a host that does not use it carries neither.
         # ``return_enabled`` is the return route's one key (test_pull_trigger_return).
+        # ``health_report`` and ``health_timeout_seconds`` are the health report's two keys
+        # (test_pull_trigger_health); a host that does not ask for the report carries neither.
         self.assertEqual(
             {
                 "steps",
@@ -1150,6 +1152,8 @@ class ConfigSourceTests(unittest.TestCase):
                 "require_release_tag",
                 "lock_wait_seconds",
                 "return_enabled",
+                "health_report",
+                "health_timeout_seconds",
             },
             set(trigger.OPTIONAL_CONFIG_KEYS),
         )

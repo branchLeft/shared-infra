@@ -1577,6 +1577,7 @@
         - /var/tmp/ptt-unit/tests
         - /var/tmp/ptt-unit/tests/unit
         - /var/tmp/ptt-unit/meta
+        - /var/tmp/ptt-unit/defaults
 
     - name: Copy the program, its argument spec and its unit tests into the container
       ansible.builtin.copy:
@@ -1590,10 +1591,14 @@
           dest: /var/tmp/ptt-unit/files/pull_trigger.py
         - src: '{{ verify_role_directory }}/meta/argument_specs.yml'
           dest: /var/tmp/ptt-unit/meta/argument_specs.yml
+        - src: '{{ verify_role_directory }}/defaults/main.yml'
+          dest: /var/tmp/ptt-unit/defaults/main.yml
         - src: '{{ verify_role_directory }}/tests/unit/test_pull_trigger.py'
           dest: /var/tmp/ptt-unit/tests/unit/test_pull_trigger.py
         - src: '{{ verify_role_directory }}/tests/unit/test_pull_trigger_bundle.py'
           dest: /var/tmp/ptt-unit/tests/unit/test_pull_trigger_bundle.py
+        - src: '{{ verify_role_directory }}/tests/unit/test_pull_trigger_health.py'
+          dest: /var/tmp/ptt-unit/tests/unit/test_pull_trigger_health.py
       loop_control:
         label: '{{ item.dest }}'
 
@@ -1624,3 +1629,7 @@
           - "'OK' in pull_trigger_unit.stderr"
         fail_msg: 'unit tests failed: {{ pull_trigger_unit.stderr }}'
         success_msg: the unit tests pass
+
+    # ------------------------------------------------------------ health report
+    - name: The health report, on the production release
+      ansible.builtin.include_tasks: tasks/health.yml

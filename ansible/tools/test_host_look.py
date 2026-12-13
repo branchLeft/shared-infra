@@ -890,6 +890,26 @@ class FieldTests(unittest.TestCase):
             for plant in PLANTS:
                 self.assertNotIn(plant, text)
 
+    def test_the_health_line_is_not_a_run_and_its_newest_shows_as_its_own_fields(self) -> None:
+        run = "verdict=unchanged exit=0 reason=ok mode=apply commit=" + "a" * 40
+        health_old = "health-report=red count=2 commit=" + "b" * 40
+        health_new = "health-report=known-red count=1 commit=" + "c" * 40 + " reason=none"
+
+        class LogFiles(HostileFiles):
+            """The hostile files, with a delivery log of two runs and two health lines."""
+
+            def tail(self, path: str) -> look.Raw:
+                if path.endswith("pull-trigger.log"):
+                    return look.Raw(0, (run, health_old, run, health_new))
+                return super().tail(path)
+
+        text = look.run_check("delivery", hostile_runner, LogFiles())
+        got = dict(allowed_lines("delivery", text))
+        self.assertEqual(got["runs_logged"], "2")
+        self.assertEqual(got["health_report_last_word"], "known-red")
+        self.assertEqual(got["health_report_last_count"], "1")
+        self.assertEqual(got["health_report_last_commit"], "c" * 12)
+
     def test_delivery_names_the_floor_the_last_runs_and_the_digests(self) -> None:
         got = self.fields("delivery")
         self.assertEqual(got["last_applied_commit"], "e" * 40)

@@ -120,13 +120,23 @@ class RealList(unittest.TestCase):
                 self.assertEqual(UNPROVABLE, found[0].cls)
                 self.assertIn(role, found[0].rule)
 
-    def test_the_list_names_the_four_installed_tools(self) -> None:
+    def test_the_list_names_every_installed_tool(self) -> None:
         self.assertEqual(
             {
                 "ansible/tools/host_look.py",
                 "ansible/tools/look_known_hosts",
                 "ansible/tools/look/facts.json",
                 "ansible/tools/seed_host_inputs.py",
+                "ansible/tools/health_gate.py",
+                "ansible/tools/health/app1.json",
+                "ansible/tools/health/appt1.json",
+                "ansible/tools/health/db1.json",
+                "ansible/tools/health/dbt1.json",
+                "ansible/tools/health/demo1.json",
+                "ansible/tools/health/edge1.json",
+                "ansible/tools/health/edget.json",
+                "ansible/tools/health/explained.json",
+                "ansible/tools/health/ops1.json",
             },
             set(REAL.installed_tools),
         )

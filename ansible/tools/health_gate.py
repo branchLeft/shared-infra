@@ -32,15 +32,16 @@ SCHEMA: Final = 1
 # The one value an optional timer ``last_run`` key may carry: the timer's service is run from
 # outside the host (a feed it reads is outside), so its last run's result is not judged.
 LAST_RUN_OUTSIDE: Final = "outside"
-GATE_DEADLINE_SECONDS: Final = 300
+GATE_DEADLINE_SECONDS: Final = 150
 BACKSTOP_MARGIN_SECONDS: Final = 10
+VERDICT_KEEP: Final = 20
 SETTLE_SECONDS: Final = 15
 READ_INTERVAL_SECONDS: Final = 5
 GOOD_READS_NEEDED: Final = 3
 STABLE_SECONDS: Final = 60
 DEFAULT_WINDOW_SECONDS: Final = 120
 MIN_WINDOW_SECONDS: Final = 70
-MAX_WINDOW_SECONDS: Final = 280
+MAX_WINDOW_SECONDS: Final = 120
 READ_TIMEOUT_SECONDS: Final = 30
 KILL_WAIT_SECONDS: Final = 2
 LOCK_POLL_SECONDS: Final = 1
@@ -603,6 +604,30 @@ class VerdictStore:
             "count": verdict.count,
         }
         write_private(self._path(verdict.commit), json.dumps(body, sort_keys=True) + "\n")
+        # A failure to prune is ignored: the verdict is saved, and the next save prunes again.
+        with contextlib.suppress(OSError):
+            self.prune()
+
+    def prune(self) -> None:
+        """Keep the newest VERDICT_KEEP verdict files and delete the rest, in this directory only.
+
+        Only regular files named for a commit are counted or removed. A link, or anything else in
+        the directory, is never followed and never removed.
+        """
+        suffix = ".json"
+        found: list[tuple[int, str, Path]] = []
+        with os.scandir(self._dir) as entries:
+            for entry in entries:
+                stem = entry.name[: -len(suffix)] if entry.name.endswith(suffix) else ""
+                if COMMIT_PATTERN.fullmatch(stem) is None:
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                moment = entry.stat(follow_symlinks=False).st_mtime_ns
+                found.append((moment, entry.name, Path(entry.path)))
+        found.sort(reverse=True)
+        for _, _, path in found[VERDICT_KEEP:]:
+            path.unlink(missing_ok=True)
 
     def discard(self, commit: str) -> None:
         """Delete the stored verdict of ``commit``, durably. No verdict is not an error."""
