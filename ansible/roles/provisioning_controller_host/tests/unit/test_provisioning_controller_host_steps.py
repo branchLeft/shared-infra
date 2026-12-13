@@ -42,6 +42,8 @@ INPUTS: dict[str, object] = {
     "bucket": "bucket-a",
     "folder": "demo-tenant",
 }
+# What the controller sends once the host's port and uid are not its inputs: the host allocates both.
+NO_HOST_NUMBERS: dict[str, object] = {k: v for k, v in INPUTS.items() if k not in ("port", "uid")}
 CONFIRM = "confirm-register-assignment"
 ESCROW = "escrow-stack-passphrase"
 
@@ -75,6 +77,31 @@ class ConfirmTests(Case):
     def test_the_delivered_entry_passes(self) -> None:
         self.write_register(ENTRY)
         self.assertEqual(self.step(CONFIRM, INPUTS), program.EXIT_OK)
+
+    def test_inputs_with_no_port_or_uid_pass_whatever_the_register_holds(self) -> None:
+        """A controller that plans without the host's numbers is not refused for leaving them out."""
+        self.write_register(ENTRY)
+        self.assertEqual(self.step(CONFIRM, NO_HOST_NUMBERS), program.EXIT_OK)
+        without = {k: v for k, v in ENTRY.items() if k not in ("appHostPort", "appHostUid")}
+        self.write_register(without)
+        self.assertEqual(self.step(CONFIRM, NO_HOST_NUMBERS), program.EXIT_OK)
+
+    def test_two_entries_the_host_has_not_numbered_yet_do_not_clash(self) -> None:
+        """A missing number is not a shared one: only a number two entries both hold is refused."""
+        both = [
+            {k: v for k, v in e.items() if k not in ("appHostPort", "appHostUid")}
+            for e in (ENTRY, OTHER)
+        ]
+        self.write_register(*both)
+        self.assertEqual(self.step(CONFIRM, NO_HOST_NUMBERS), program.EXIT_OK)
+
+    def test_a_number_the_controller_does_send_must_still_match(self) -> None:
+        """A controller still planning with port and uid is held to them, as before."""
+        self.write_register(ENTRY)
+        for name in ("port", "uid"):
+            with self.subTest(name):
+                self.assertEqual(self.step(CONFIRM, {**NO_HOST_NUMBERS, name: 1}), program.EXIT_REFUSED)
+        self.assertEqual(self.step(CONFIRM, {**NO_HOST_NUMBERS, "port": None}), program.EXIT_REFUSED)
 
     def test_each_number_that_differs_is_refused_for_good(self) -> None:
         self.write_register(ENTRY)

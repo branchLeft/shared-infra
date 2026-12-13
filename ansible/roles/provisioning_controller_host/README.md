@@ -179,8 +179,10 @@ builder asked this role to decide how `ops1` provides each, in no-touch form:
 
 - `confirm-register-assignment`: provided by `provisioning-controller-steps`, a small typed program
   the role installs. It reads the delivered register and answers the step's inputs: exit 0 when the
-  slot's entry exists once with the same port, uid, bucket and folder; exit 3 (permanent) otherwise,
-  and also when another entry holds the same port, uid, bucket, folder or state folder. A refused
+  slot's entry exists once with the same bucket and folder (and the same port and uid, when the
+  controller sends them: the app host allocates both, and a controller that plans without them is not
+  refused); exit 3 (permanent) otherwise, and also when another entry holds the same bucket, folder or
+  state folder, or the same port or uid that this entry holds. A refused
   register is a bad assignment and is never retried.
 - `escrow-stack-passphrase`: provided by the same program. It makes one 43-character random
   passphrase per `STACK_PASSPHRASE_<slot>` name, writes it to a `0600` file in the escrow directory
