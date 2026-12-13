@@ -48,6 +48,7 @@ HOSTS: Final[tuple[str, ...]] = (
     "demo1",
     "edge1",
     "edget",
+    "micros1",
     "ops1",
 )
 NEVER_HOSTS: Final[tuple[str, ...]] = ("mx1",)

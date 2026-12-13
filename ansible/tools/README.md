@@ -359,7 +359,7 @@ check's fixed steps, then prints named fields from them. The answer is in the jo
 world-readable because this repository is public, so it holds fixed fields and nothing else (below).
 
 **One home.** `host_look.py` holds the list of hosts (`app1`, `appt1`, `db1`, `dbt1`, `demo1`,
-`edge1`, `edget`, `ops1`; never `mx1`), the table of checks and the schema of the fields
+`edge1`, `edget`, `micros1`, `ops1`; never `mx1`), the table of checks and the schema of the fields
 each may print. The jump chain is cut by host name: `edge1` connects with no jump, `edget` connects
 through `edge1` alone, and every other host through the full chain. The target's address must be the one
 its own jump secret names (`SSH_JUMP_HOST` for `edge1`, `SSH_JUMP2_HOST` for `edget`); a mismatch is
