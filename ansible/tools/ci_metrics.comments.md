@@ -41,7 +41,12 @@ to spare.
 - The workflow list is read once, then the runs of each workflow for the day. Listing by
   workflow keeps it to a few calls.
 - Jobs are read for the runs a number needs: pull request and scheduled runs of `ansible.yml`,
-  and push runs of `ansible-delivery.yml`.
+  and the deliveries (see below).
+- A delivery is a run on `main`: a push of `ansible-delivery.yml`, or a push, scheduled or
+  hand-started run of `release.yml`, whose head branch is `main`. A run started on another branch
+  is not a delivery, whatever its event, in the day figures or in a late re-read. A run whose
+  answer names no branch is not a delivery either. Such a run is not read in full; it is sampled
+  with the other runs, the same as any run that is not needed.
 - The other completed runs of the day are sampled for the waited ratio. The sample takes every
   Nth run, in run id order, where N is the smallest whole number that fits the calls left. The
   day file states N, the runs sampled, how many other runs there were, and whether the sample
@@ -109,8 +114,8 @@ Every label states what the number is counted over, and the summary shows n besi
   or never finished is not in it. n is runs. The clock starts at run creation, not at the pull
   request's opening.
 - **Delivery time to apply finished.** Over the delivery runs (push runs of `ansible-delivery.yml`,
-  and push, scheduled or hand-started runs of `release.yml`), the routine apply jobs that
-  succeeded: minutes from the run being created to the apply job finishing. A held apply job
+  and push, scheduled or hand-started runs of `release.yml`, all on `main`), the routine apply
+  jobs that succeeded: minutes from the run being created to the apply job finishing. A held apply job
   (`HELD_APPLY_JOB`, the owner-approved hosts) is left out: its wait is the owner's, and it is in
   the waited figure instead. A `release.yml` apply job is one of the two named in
   `RELEASE_APPLY_JOBS`, by its full name as GitHub lists it (caller job, then called job); a test
