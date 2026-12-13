@@ -1,0 +1,6 @@
+[Unit]
+Description=Health gate pattern: the oneshot service the timer starts
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true

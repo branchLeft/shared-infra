@@ -678,6 +678,144 @@ the `backup_worker` role); wiring a host to call this tool is a separate change.
 alone (the Professional site is not first, red) and against the tool (first, green). The tests also
 hold the default window to 7 and a wider window to be a parameter, not a constant.
 
+## health_gate.py: is the host healthy after a release?
+
+    health_gate.py --mode apply|step|return|check --commit SHA --manifest FILE --state-dir DIR
+                   [--tenants-file FILE]
+
+Runs on the host, from the checkout being applied, after a release. Nothing calls it yet: the
+pull program is wired to it in a later change. Standard library only, no network.
+
+**The answer.** Standard output is exactly one line, `health=green|red|known-red count=N`. Only
+`health=green` with exit status 0 is healthy: a missing line, a usage error, a timeout, a crash or
+an answer the gate cannot read is never green. `--help`, a mistyped option or a missing one prints
+nothing on standard output (argparse's usage goes to standard error) and exits 2. Exit status: 0
+green, 10 known-red, 30 red, 20 refused (`--mode check`: the gate never runs in a plan, prints
+nothing and touches nothing), 2 usage. `count` is the number of new reds for red, the number of
+known reds for known-red, 0 for green. Every name goes to the journal (syslog tag `health-gate`), a
+tenant stack only as `tenant#INDEX`.
+
+**How it judges.** The gate reads what the host must be running from the manifest, and reads the host
+through one small interface (systemctl, the compose and Docker reads, the socket table). Green needs
+three good reads in a row and sixty seconds in which no restart count rose above its value at the
+first read. A line of host output the reader cannot parse is red.
+
+The baseline is the red set held in the host's last-good record, never the host as it is now. A red
+is `known-red` only if the record holds the same name and the same failure signature. With no
+record every red is red. A compose instance or timer the record holds and the host lacks now is red
+unless a committed removal list (or, for a tenant stack, the file `tenant_compose` writes) names
+it, as is a unit, a port or any name the record holds that the new manifest no longer lists.
+
+The verdict is stored per commit when the host was really observed; a stored red is never turned
+green, and a stored green is replayed only while the last-good record names that same commit. A
+return re-reads the host, never lifts a stored red, and records only the commit the record already
+names.
+
+**The manifest** (`--manifest`, JSON, schema 1, unknown keys refused), repo-public names only. It
+is read without following a link, at most 1 MiB, and only if no one but its owner can write it. An
+empty manifest (no unit, timer, compose instance and port) is refused, since it would pass any host.
+
+- `schema` (1), `host` (a short name), `tenants` (true where the host runs tenant stacks).
+- `units`: services that must be active. `timers`: `{timer, service}` pairs, the timer active and
+  the service's last run not failed. `ports`: TCP ports that must be listening.
+- `compose`: `{instance, services}`, one `branchleft-compose@INSTANCE` unit active and each listed
+  service running and not unhealthy (an empty list judges every container of the instance).
+- `removed`: `{compose, timers, units, ports}`, all four lists required (they may be empty): the
+  committed list that lets a name the record holds be gone from the manifest. A removed name may
+  not also be declared.
+- `window_seconds` (optional, 70 to 280, default 120): how long reads may go on while looking for
+  the quiet minute and three good reads.
+
+**What it reads, and what is red.** One small interface (`Reader`) over `systemctl show`,
+`systemctl list-units`, `docker ps` and `docker inspect` by compose project label,
+`docker compose config --services`, and `ss`; the tests use a fake and the real one is
+`SystemReader`. Red: a declared unit, timer, instance or service missing, not active, failed,
+unhealthy or not running; a port closed; a failed unit nobody declared; a failed compose unit
+nobody declared (an undeclared stopped one is ignored); a restart count that moved; and any line
+of a `systemctl` listing the reader cannot parse (for example a failed unit whose name has an
+escaped character), which is counted and named only in the journal.
+
+**Tenant stacks** are the file `tenant_compose` writes (`--tenants-file`, default
+`/etc/branchleft/tenant-compose-desired.json`): JSON `{"schema": 1, "slugs": [...], "removed":
+[...]}`, root-only. Where the manifest says the host has tenants, a missing or unreadable file is
+red; otherwise it is not read. An instance is good only when every service its compose file
+defines (read by Compose itself from the stack's directory) has a container that is running and
+not unhealthy. A container that exited 0 is good only where that service's restart policy is
+`no`; a service defined and never created is red; a compose file that defines no service is red.
+
+**Green** is three good reads in a row, five seconds apart, after a fifteen second settle, and at
+least 60 seconds with no restart count above its value at the first read after the settle. Any
+change of a count starts that minute again (the new value then holds), so a unit that restarts
+every 20 seconds is red though no two reads in a row catch it twice. A red read starts the count
+of good reads again; the window ends the reading, and a window without both is red. The whole gate
+has 300 seconds. Each read is a command in its own process group and is killed with it when its
+time is spent; the real entry also arms a signal backstop just past the deadline that answers red
+and leaves. A timeout is red. **A service that restarts less often than once a minute is not
+seen**: one that restarts every two minutes can pass.
+
+**The record** is `DIR/health-record.json`, one root-only file, written whole and durably (a
+synced temporary file renamed over it) and only for a green or known-red verdict:
+`{"schema", "commit", "red": [{"name", "signature"}], "present": ["compose:X", "tenant:X",
+"timer:X", "unit:X", "port:N"]}`. `present` holds every unit, timer, compose instance, tenant
+stack and port the release judged. The baseline of a release is the record's `red` set and
+nothing else, never the host as it is. A red is `known-red` only with the same name and the same
+failure signature (a unit's is `ActiveState.SubState.Result` and its exit status); with no record
+every red is red; a damaged record is red and is left alone. A name in `present` that the new
+manifest no longer judges, or the host lacks now, is red (`absent`, never known) unless `removed`
+or, for a tenant stack, the tenant file's `removed` names it. So a release cannot hide a break by
+dropping the thing from its own manifest.
+
+**The verdict** is `DIR/health-verdicts/COMMIT.json`, written before the record. A red that was
+seen on the host is kept: asking again about that commit gets the same red, so a cut session
+asked twice cannot turn a red green. A red that is the gate's own trouble (an unreadable manifest
+or record, a timeout, a crash, a return to a commit the record does not name) is answered red but
+not kept, and the commit may be judged again. If a run ends in a timeout or an unreadable read and
+its latest complete read was red, that red is kept with the trouble; a red seen early and followed
+by complete good reads is a slow start and is not. A stored green or known-red is replayed only
+while the last-good record exists, reads cleanly and names that same commit; otherwise the host
+is judged again, and the older verdict of that commit is deleted before the new judging starts (if
+the deletion fails the answer is red), so a crash, timeout or kill later leaves nothing to
+replay. The verdict is written first and the record second, so a write that fails between
+them (a full disk, a kill) leaves a green no record names, which is never replayed. `--mode return`
+reads the host again and never lifts a stored red, and it records last good only for the commit
+the record already names; a return to any other commit is red and records nothing. A damaged
+verdict file is red. Files are mode 0600 in a directory of mode 0700 owned by the user running the
+gate; a link, another owner or any group or other bit is refused. One file lock serialises the gate.
+
+**Standing faults: strict, and no way to admit one.** A host with a fault that was there before
+the gate (a failed unit, a closed port) is red until the fault is fixed; only a record already
+holding the same name and signature makes it known-red, and no flag or file admits one. So before
+the pull program acts on the answer, the gate runs on each host in **report-only mode** (called
+after an apply, its answer logged and ignored), so standing faults are found and fixed first.
+
+**For the wiring change** (the pull program calls the gate): call it only after an apply of that
+exact commit succeeded; treat anything other than exit 0 plus the exact line `health=green
+count=0` as red; ask again at most once; put the manifests and their `removed` lists under
+CODEOWNERS, since a release that edits its own manifest chooses what is judged; and measure, on a
+real host with tenants, how long `docker compose config --services` takes per read, reading it
+once per run instead if it is slow.
+
+**How the record fits the pull program.** The pull program keeps `last-good` in the same kind of
+private directory, but as a bare commit it captures when the _next_ apply starts, from a release
+that proved itself with a clean second pass. The gate's record is written at the end of an apply by
+the gate, holds the red set and the present names, and is a separate file; the pull program does
+not read it and the gate does not read `last-good`.
+
+**What a container run cannot show here.** The `docker` and `systemctl` argument lists and the
+shape of what they print are read from the tool's own tests with canned answers; the pattern
+`ansible/patterns/health_gate` runs the gate against a real systemd. `docker compose config
+--services` run from the stack's directory with its image pin file is not run against a real
+tenant stack.
+
+**Sabotage.** `test_health_gate.py` breaks one mechanism at a time and requires the test that
+guards it to go red: a baseline read from live state, a vanished tenant stack ignored, a hung read
+left running, a re-ask that reads again, a name on standard output, one good read counted as
+green, a baseline that compares names only, a crash loop passing on three reads, unreadable lines
+dropped, a green replayed with no record naming it, a return that records another commit, a clean
+exit counted good whatever the policy, only the containers that exist judged, a manifest that
+hides a break or is empty, help on standard output, a manifest read through a link, and a crash
+kept as a permanent red.
+
 ## service_register.py: the check of the service register
 
     service_register.py check [--register FILE]

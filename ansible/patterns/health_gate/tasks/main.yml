@@ -1,0 +1,64 @@
+---
+- name: Make the directory the manifest lives in
+  ansible.builtin.file:
+    path: '{{ health_gate_manifest_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# The gate makes its own state directory under this one, root-only. The parent is root-only too,
+# so nothing else can reach the record or the verdicts through it.
+- name: Make the directory the gate keeps its record under
+  ansible.builtin.file:
+    path: '{{ health_gate_state_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Deliver the manifest the gate reads
+  ansible.builtin.copy:
+    src: manifest.json
+    dest: '{{ health_gate_manifest_dir }}/manifest.json'
+    owner: root
+    group: root
+    mode: '0644'
+    validate: python3 -m json.tool %s
+
+- name: Deliver the unit files
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '/etc/systemd/system/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - health_gate_ok.service
+    - health_gate_job.service
+    - health_gate_job.timer
+  notify: Reload systemd manager
+
+- name: Load queued unit changes before any unit is started
+  ansible.builtin.meta: flush_handlers
+
+# Check mode writes no unit file, so on a fresh host systemd cannot know the unit and the enable
+# below would fail. The stat module runs in check mode as in a real run, so the enable and start
+# run whenever the unit file is really on disk.
+- name: Read back the unit files
+  ansible.builtin.stat:
+    path: '/etc/systemd/system/{{ item }}'
+  loop:
+    - health_gate_ok.service
+    - health_gate_job.timer
+  register: health_gate_unit_files
+
+- name: Enable and start the service and the timer
+  ansible.builtin.systemd_service:
+    name: '{{ item.item }}'
+    enabled: true
+    state: started
+  loop: '{{ health_gate_unit_files.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: item.stat.exists
