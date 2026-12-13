@@ -17,7 +17,9 @@ pipeline's route rests on (the 2 Nov ruling):
   cannot be sent from edge1 straight to a tenants host and must go on through edge-t;
 * edget's own address is the one the address plan gives edge-t, and each of its other
   destinations is a tenants address whose host has an enrolled playbook (the logical name is the
-  TENANTS_HOST_IPS name in lower case: dbT1 is dbt1, edgeT is edget).
+  address plan's name in lower case: dbT1 is dbt1, edgeT is edget). The address may be in
+  TENANTS_RESERVED_HOST_IPS (micros1: enrolled, but not yet a scrape target), and edge1's list
+  refuses it as it refuses every tenants address.
 
 It holds one more rule, for the hosts the gated run pushes to: a host that takes its commit as a
 pushed bundle (pull_trigger_bundle_hosts, demo1 today) is a leaf of the route, never a hop. It is

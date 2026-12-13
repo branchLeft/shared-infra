@@ -1,0 +1,22 @@
+---
+# What the stand-in recorded, and what is on the host, now. Every fact is set afresh.
+- name: Read the calls the stand-in docker recorded
+  ansible.builtin.slurp:
+    src: /var/tmp/fake-docker/calls.jsonl
+  register: control_plane_case_calls_raw
+  no_log: true
+
+- name: Take the calls as a list
+  ansible.builtin.set_fact:
+    control_plane_case_calls: "{{ (control_plane_case_calls_raw.content | ansible.builtin.b64decode).splitlines() | map('ansible.builtin.from_json') | list }}"
+  no_log: true
+
+- name: Look at the identifiers file and the scratch directory
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: true
+  loop:
+    - /etc/branchleft/control-plane/identity-outputs.json
+    - /var/lib/branchleft/control-plane/identity-work
+  register: control_plane_case_stats
+  no_log: true

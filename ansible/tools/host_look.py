@@ -48,6 +48,7 @@ HOSTS: Final[tuple[str, ...]] = (
     "demo1",
     "edge1",
     "edget",
+    "micros1",
     "ops1",
 )
 NEVER_HOSTS: Final[tuple[str, ...]] = ("mx1",)
@@ -114,6 +115,9 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-control-plane-backup-failed.service",
     "warmup-controller.service",
     "warmup-controller.timer",
+    # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
+    # "not-found" and "inactive", as any absent unit does.
+    "branchleft-compose@demo-tenant.service",
 )
 BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
@@ -439,7 +443,17 @@ INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
 # The one text a fixed-name inspect asks for: the reference the container was started from, of which
 # only the `sha256:` digest after the `@` is ever kept (never the name before it).
 CONFIG_IMAGE_FORMAT: Final = "{{.Config.Image}}"
-CONFIG_IMAGE_FORMATS: Final[frozenset[str]] = frozenset({CONFIG_IMAGE_FORMAT})
+# Whether the owner login's secret file is mounted in a portal-stack container: the mounts'
+# destination paths are compared, and the template prints only the fixed words `checked` and
+# `owner-secret`. It reads no source, name, environment or label, so no value or host path can be
+# printed.
+OWNER_FILE_MOUNT: Final = "/run/secrets/console-database-url"
+OWNER_SECRET_FORMAT: Final = (
+    'checked{{range .Mounts}}{{if eq .Destination "'
+    + OWNER_FILE_MOUNT
+    + '"}} owner-secret{{end}}{{end}}'
+)
+CONFIG_IMAGE_FORMATS: Final[frozenset[str]] = frozenset({CONFIG_IMAGE_FORMAT, OWNER_SECRET_FORMAT})
 PS_FORMAT: Final = "{{.Names}}\t{{.Image}}\t{{.Status}}"
 IMAGE_FORMAT: Final = "{{.Repository}}:{{.Tag}}\t{{.Digest}}\t{{.ID}}"
 # The one label an image inspect may read: the commit an image was built from. The text is a name of
@@ -666,6 +680,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         NamedContainers(CONFIG_IMAGE_FORMAT),
         Pin(CONTROL_PLANE_PIN_PATH),
         *(Names(directory) for directory in SLOT_VOLUME_DIRECTORIES),
+        # Last: the portal stack's containers, whether the owner login's secret is mounted in each.
+        NamedContainers(OWNER_SECRET_FORMAT),
     ),
     # The images, the digest each demo image pin names, and the registry credentials docker holds.
     "image-digests": (
@@ -999,6 +1015,10 @@ LOG_REASON: Final = (
     "playbook-failed", "no-recap", "internal-error",
 )  # fmt: skip
 RUN_STATUS: Final = ("complete", "stopped")
+# Where each known plan step stands in the last run: done in it, done before it (skipped), not
+# applicable, the step the run stopped at, or not reached.
+STEP_PLACES: Final = ("ran", "skipped", "not-applicable", "stopped", "not-reached")
+OWNER_SECRET_STATES: Final = ("yes", "no", "not-running", "unreadable")
 # The verbs of the app host's entry point (`STEPS` in branchleft_tenant_entry.py) and the three
 # results a request line ends in. A line of any other verb or result is not counted.
 ENTRY_VERBS: Final = ("status", "claim", "secrets", "stack", "enable", "key", "owner", "restack")
@@ -1486,6 +1506,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         },
         _SLOT_VOLUME_SCHEMA,
         _PORTAL_STACK_SCHEMA,
+        {"provisioning_owner_login_secret_mounted": _enum(*OWNER_SECRET_STATES)},
     ),
     "image-digests": _schema(
         {
@@ -1583,6 +1604,11 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "controller_run_#_report_failures": _INT,
             "controller_run_#_stop_reason": _enum(*STOP_REASON),
             "controller_run_#_stopped_step": _enum(*CONTROLLER_STEPS, "none", OTHER),
+            # The last run's place for each known step, by the closed list (no field when no run).
+            **{
+                f"controller_last_run_step_{_slug(step)}": _enum(*STEP_PLACES)
+                for step in CONTROLLER_STEPS
+            },
             # The `step-failed` events in the journal: by step and by why, as counts.
             **{f"controller_step_failed_{slug}": _INT for slug in _CONTROLLER_STEP_SLUGS},
             "controller_step_failed_other": _INT,
@@ -2379,12 +2405,37 @@ def _portal_stack(out: Out, named: Raw, pin: Raw) -> None:
             )
 
 
+_OWNER_SECRET_LINE: Final = re.compile(r"checked( owner-secret)?")
+
+
+def _owner_secret(out: Out, raw: Raw) -> None:
+    """Whether the provisioning service has the owner login's secret mounted: yes or no, or why not.
+    The line must be exactly the format's words; any other text is `unreadable`, never printed."""
+    if raw.code != 0:
+        out.put("provisioning_owner_login_secret_mounted", "unreadable")
+        return
+    service = next(
+        (line.partition(" ")[2] for line in raw.lines if line.startswith("provisioning ")),
+        None,
+    )
+    if service is None or service == "absent":
+        out.put("provisioning_owner_login_secret_mounted", "not-running")
+        return
+    found = _OWNER_SECRET_LINE.fullmatch(service.strip())
+    if found is None:
+        out.put("provisioning_owner_login_secret_mounted", "unreadable")
+    else:
+        out.put("provisioning_owner_login_secret_mounted", "yes" if found[1] else "no")
+
+
 def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     """Per container, by position: image id, state, health, restart count, start time, and its
     named volumes (name and destination in the container); then the demo slots' volumes."""
-    inspected, volume_list, named, pin, *directories = results
+    inspected, volume_list, named, pin, *rest = results
+    *directories, owner_secret = rest
     _slot_volumes(out, volume_list, directories)
     _portal_stack(out, named, pin)
+    _owner_secret(out, owner_secret)
     _exit(out, "containers_exit", inspected)
     if inspected.code != 0:
         return
@@ -2839,10 +2890,38 @@ def _readable_approvals(out: Out, records: Sequence[dict[str, object]]) -> None:
         out.put("readable_approvals", "refused")
 
 
+def _step_set(run: Mapping[str, object], name: str) -> set[str]:
+    listed = run.get(name)
+    return {_step_of(key) for key in listed} if isinstance(listed, list) else set()
+
+
+def _last_run_places(out: Out, run: Mapping[str, object]) -> None:
+    """Each known plan step's place in the last run, by the controller's own lists. A key of any
+    other step is never printed, and matches no field of this check."""
+    ran = _step_set(run, "ran")
+    skipped = _step_set(run, "skipped")
+    not_applicable = _step_set(run, "notApplicable")
+    stopped = _stopped_step(run.get("stoppedAt"))
+    for step in CONTROLLER_STEPS:
+        if step in ran:
+            place = "ran"
+        elif step in skipped:
+            place = "skipped"
+        elif step in not_applicable:
+            place = "not-applicable"
+        elif step == stopped:
+            place = "stopped"
+        else:
+            place = "not-reached"
+        out.put(f"controller_last_run_step_{_slug(step)}", place)
+
+
 def _controller(out: Out, raw: Raw) -> None:
     records = _controller_records(raw)
     _readable_approvals(out, records)
     runs = [record for record in records if record.get("status") in RUN_STATUS]
+    if runs:
+        _last_run_places(out, runs[-1])
     errors = [record for record in records if "error" in record and "status" not in record]
     out.put("controller_runs", len(runs))
     for status in RUN_STATUS:
