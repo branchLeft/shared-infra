@@ -78,6 +78,17 @@ argument_specs:
           is a host decision of the owner. It never makes a host accept a return by itself: the key and
           the account that send one are separate, and no host's inventory file sets this today.
         default: false
+      pull_trigger_health:
+        type: str
+        choices: ['off', 'report']
+        description: >-
+          `off` (the default) changes nothing: the configuration is byte for byte what it was and the
+          program asks no gate. `report` makes the program ask the health gate of the checkout it has
+          just applied, after an apply whose playbook ended with success and never in check mode, for a
+          step, for a return or after a failure, and write the answer to its log as one line. The answer
+          changes no exit status, no summary line and no record. A host list for the host must exist in
+          the commit; otherwise the answer is `none`. Turned on for no host by this change.
+        default: 'off'
       pull_trigger_steps:
         type: list
         elements: dict

@@ -81,19 +81,20 @@ The variables, their types, choices and defaults are in `meta/argument_specs.yml
 and the same defaults are in `defaults/main.yml`. Ansible checks them when the
 role starts.
 
-| Variable                         | Meaning                                                                                                          |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `pull_trigger_remote_url`        | The read-only remote: an `https://` or `file://` URL, no credential in it.                                       |
-| `pull_trigger_signers`           | Non-empty list of `{format, key}`: `ssh` (one public key line) or `openpgp` (an armoured public key block).      |
-| `pull_trigger_playbooks`         | The playbook allowlist: plain relative paths under `ansible/playbooks/`.                                         |
-| `pull_trigger_playbook`          | The one playbook this host runs; must be on the allowlist.                                                       |
-| `pull_trigger_ansible_playbook`  | Absolute path of `ansible-playbook` (default `/usr/local/bin/ansible-playbook`).                                 |
-| `pull_trigger_timeout_seconds`   | Time after which a playbook run is stopped (default 3600).                                                       |
-| `pull_trigger_lock_wait_seconds` | How long a request waits for a held host lock before it is answered busy (default 1200, 0 refuses at once).      |
-| `pull_trigger_keep_runs`         | How many runs' output files to keep (default 50).                                                                |
-| `pull_trigger_steps`             | The step allow-list: a list of `{id, tag, word}` (default empty, which allows no step). See "Step requests".     |
-| `pull_trigger_floor_seed`        | A commit id written to the rollback floor only if the host has none (default empty). See "Push receiver".        |
-| `pull_trigger_return_enabled`    | Whether the host takes return requests and keeps the records they need (default `false`). See "Return requests". |
+| Variable                         | Meaning                                                                                                                                         |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pull_trigger_remote_url`        | The read-only remote: an `https://` or `file://` URL, no credential in it.                                                                      |
+| `pull_trigger_signers`           | Non-empty list of `{format, key}`: `ssh` (one public key line) or `openpgp` (an armoured public key block).                                     |
+| `pull_trigger_playbooks`         | The playbook allowlist: plain relative paths under `ansible/playbooks/`.                                                                        |
+| `pull_trigger_playbook`          | The one playbook this host runs; must be on the allowlist.                                                                                      |
+| `pull_trigger_ansible_playbook`  | Absolute path of `ansible-playbook` (default `/usr/local/bin/ansible-playbook`).                                                                |
+| `pull_trigger_timeout_seconds`   | Time after which a playbook run is stopped (default 3600).                                                                                      |
+| `pull_trigger_lock_wait_seconds` | How long a request waits for a held host lock before it is answered busy (default 1200, 0 refuses at once).                                     |
+| `pull_trigger_keep_runs`         | How many runs' output files to keep (default 50).                                                                                               |
+| `pull_trigger_steps`             | The step allow-list: a list of `{id, tag, word}` (default empty, which allows no step). See "Step requests".                                    |
+| `pull_trigger_floor_seed`        | A commit id written to the rollback floor only if the host has none (default empty). See "Push receiver".                                       |
+| `pull_trigger_return_enabled`    | Whether the host takes return requests and keeps the records they need (default `false`). See "Return requests".                                |
+| `pull_trigger_health`            | `off` (default) or `report`: after a good apply, ask the health gate of that checkout and write the answer to the log. See "The health report". |
 
 No variable is a secret. The signers are public keys, and the configuration is
 world-readable by design, so the role leaves the diff of the configuration
@@ -133,7 +134,9 @@ lives beneath it and a Unix socket path has a short limit.
   `pull_trigger_floor_seed` if there is none (never replaced if there is one). On a host that
   enables returns also three small records, `last-good`, `present` and `returned-from` (see
   "Return requests"); a host that does not enable them never has these files, and its
-  configuration is byte for byte what it was.
+  configuration is byte for byte what it was. On a host that asks for the health report
+  (`pull_trigger_health: report`) also a private `health` directory for the gate's own state; the
+  configuration then holds `health_report: true`, and nothing else changes.
 - `/var/log/pull-trigger/` (root, 0700): `pull-trigger.log` (one line per run)
   and `runs/` (the playbook output of each run, newest `keep_runs` kept).
 
@@ -689,6 +692,46 @@ not create: both are separate roles, and nothing here enables a return on any ho
 
 **Compatibility.** A program rolled back to a version before returns still reads the
 configuration (a host that does not enable them never gets the key) and ignores the records.
+
+### The health report
+
+With `pull_trigger_health: report` (default `off`, set on no host), a successful apply is followed
+by a question to the health gate `ansible/tools/health_gate.py` of the checkout it has just applied,
+and the answer is written to `pull-trigger.log` as one more line:
+
+```text
+health-report=green|red|known-red|none count=N commit=<40 hex> [reason=WORD]
+```
+
+- **When.** Only after `--mode apply` whose playbook ended with success (exit 0 or 10). Never in
+  check mode, never for a step or a return, never after a failed, timed-out or stopped playbook.
+- **How.** The gate of that checkout (never a copy from elsewhere), with the host's own Python in
+  isolated mode (`-I`), an argument list and no shell, a clean environment, no standard input and
+  standard error discarded, in its own process group. Its manifest is `ansible/tools/health/HOST.json`
+  in the same checkout, where `HOST` is the playbook's own name (`ansible/playbooks/db1.yml` gives
+  `db1`). Its state is a private directory `health` under the state directory. It is killed at
+  `health_timeout_seconds` (default 330, a little above the gate's 300).
+- **What the answer is.** Only a line of the gate's shape whose word agrees with its exit status
+  (0 green, 10 known-red, 30 red) is believed. `none` is written with a reason: `no-gate` (the commit
+  has no gate), `no-list` (no list for the host), `timeout` (killed), `crash` (the status and the word
+  disagree or the program could not run) or `unreadable` (no answer of the shape).
+- **What it changes.** Nothing else. The exit status, the one summary line on standard output, the
+  rollback floor, the last-good and return records and the playbook's own output are exactly what
+  they are without the report. The line is appended after the run's own line. A fault in writing it
+  is ignored.
+- **Cost.** The gate takes up to its own 300 seconds, and the host lock is held while it runs, so a
+  request that arrives meanwhile waits for it, up to `pull_trigger_lock_wait_seconds`. A gate that
+  finishes in a few seconds adds that many seconds to each apply.
+- **Configuration.** The key `health_report` is written for `report` and for no other value, so a
+  host on `off` keeps a configuration byte for byte as it was. `health_timeout_seconds` is optional
+  and is never written by this role; the harness uses it to make a hang short.
+- **What it cannot do.** It does not act on the answer: a red gate does not return the host, stop
+  a release or page anyone. Acting on it is a later change, after the answers have been read on
+  real hosts. It also does not check the second pass or the playbook's result beyond what the gate
+  reads.
+- **Reading it.** The host look's `delivery` check reads the last five lines of this log, but only
+  the named run fields, and it would count a health line as a run. Nothing reads the health line
+  yet. Before `report` is turned on anywhere, the look must skip a health line and show it.
 
 ### Exit codes
 

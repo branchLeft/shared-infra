@@ -683,8 +683,10 @@ hold the default window to 7 and a wider window to be a parameter, not a constan
     health_gate.py --mode apply|step|return|check --commit SHA --manifest FILE --state-dir DIR
                    [--tenants-file FILE]
 
-Runs on the host, from the checkout being applied, after a release. Nothing calls it yet: the
-pull program is wired to it in a later change. Standard library only, no network.
+Runs on the host, from the checkout being applied, after a release. The pull program calls it only on a
+host whose `pull_trigger_health` is `report` (see `ansible/roles/pull_trigger/README.md`, "The health
+report"), and it writes the answer to its log and changes nothing else. No host sets that yet. Standard
+library only, no network.
 
 **The answer.** Standard output is exactly one line, `health=green|red|known-red count=N`. Only
 `health=green` with exit status 0 is healthy: a missing line, a usage error, a timeout, a crash or

@@ -182,6 +182,8 @@ OPTIONAL_CONFIG_KEYS: Final = frozenset(
         "require_release_tag",
         "lock_wait_seconds",
         "return_enabled",
+        "health_report",
+        "health_timeout_seconds",
     }
 )
 
@@ -326,6 +328,24 @@ LOOK_LINE: Final = re.compile(
     rf"result=(?:[0-9a-f]{{64}}|[0-9]{{3}}|[a-z]+(?:-[a-z]+)*|(?:{LOOK_SSH_KEY_TYPE_PATTERN}) "
     rf"{LOOK_SSH_KEY_BLOB}|(?:{LOOK_UPTIME_PAIR} )*{LOOK_UTC_TIME})"
 )
+
+# The health report: after an apply that ended with success, and only when the configuration says
+# so, the program asks the gate of the checkout it has just applied (ansible/tools/health_gate.py)
+# whether the host is healthy, and writes the answer down. The answer changes nothing else: not
+# the exit status, not the summary line, not the rollback floor or the return records.
+HEALTH_GATE_PATH: Final = "ansible/tools/health_gate.py"
+HEALTH_LIST_DIR: Final = "ansible/tools/health"
+HEALTH_STATE_NAME: Final = "health"
+# The gate's own deadline is 300 seconds; this is a little above it, so a gate that finishes is
+# never cut short and one that hangs is killed.
+HEALTH_GATE_TIMEOUT_SECONDS: Final = 330
+HEALTH_HOST_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
+HEALTH_ANSWER: Final = re.compile(
+    r"health=(?P<word>green|red|known-red) count=(?P<count>[0-9]{1,6})\n"
+)
+# The exit status the gate gives for each word (health_gate.py, EXIT_FOR). An answer that disagrees
+# with its status is not believed.
+HEALTH_EXIT: Final[Mapping[str, int]] = {"green": 0, "known-red": 10, "red": 30}
 
 Clock = Callable[[], datetime]
 
@@ -529,6 +549,7 @@ class Why(enum.Enum):
     RELEASE_TAG_ABSENT = "no release tag signed by a release key names this commit"
     RELEASE_TAG_FLOOD = "more release tags name this commit than the limit"
     CONFIG_RETURN_FLAG = "return_enabled must be true or false"
+    CONFIG_HEALTH_FLAG = "health_report must be true or false"
     RETURNABLE_SHAPE = "the returnable word must be returnable=yes or returnable=no"
     RETURNABLE_APPLY_ONLY = "a returnable word is only for an apply request"
     RETURN_NOT_ENABLED = "this host does not take return requests"
@@ -1062,6 +1083,8 @@ class Config:
     require_release_tag: bool = False
     lock_wait_seconds: int = DEFAULT_LOCK_WAIT_SECONDS
     return_enabled: bool = False
+    health_report: bool = False
+    health_timeout_seconds: int = HEALTH_GATE_TIMEOUT_SECONDS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1479,6 +1502,14 @@ def parse_config(text: str) -> Config:
     return_enabled = data.get("return_enabled", False)
     if not isinstance(return_enabled, bool):
         raise ConfigError(Why.CONFIG_RETURN_FLAG)
+    health_report = data.get("health_report", False)
+    if not isinstance(health_report, bool):
+        raise ConfigError(Why.CONFIG_HEALTH_FLAG)
+    health_timeout = (
+        _whole(data, "health_timeout_seconds", 1, 3_600)
+        if "health_timeout_seconds" in data
+        else HEALTH_GATE_TIMEOUT_SECONDS
+    )
     return Config(
         remote_url=url,
         signers=tuple(_signer_from(entry) for entry in signers_value),
@@ -1499,6 +1530,8 @@ def parse_config(text: str) -> Config:
             else DEFAULT_LOCK_WAIT_SECONDS
         ),
         return_enabled=return_enabled,
+        health_report=health_report,
+        health_timeout_seconds=health_timeout,
     )
 
 
@@ -2628,6 +2661,11 @@ class Journal:
         line = f"{fields} started={stamp(entry.started)} finished={stamp(entry.finished)}"
         if entry.note:
             line = f"{line} {entry.note}"
+        self.append(line)
+        return line
+
+    def append(self, line: str) -> None:
+        """Append one line to the log, which only this program writes, and never through a link."""
         descriptor = os.open(
             self._dir / "pull-trigger.log",
             os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
@@ -2635,7 +2673,6 @@ class Journal:
         )
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
-        return line
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2774,6 +2811,107 @@ def changed_count(log_path: Path) -> int | None:
     if not lines:
         return None
     return sum(int(line["changed"]) for line in lines)
+
+
+@dataclasses.dataclass(frozen=True)
+class HealthAnswer:
+    """What the health report writes down for one run: a word, a count, and a reason for none."""
+
+    word: str
+    count: int = 0
+    reason: str = ""
+
+    def line(self, commit: str) -> str:
+        """Return the one line the log holds for the answer."""
+        fields = f"health-report={self.word} count={self.count} commit={commit}"
+        return f"{fields} reason={self.reason}" if self.word == "none" else fields
+
+
+def none_answer(reason: str) -> HealthAnswer:
+    """Return the answer that says no health answer was obtained, and why."""
+    return HealthAnswer("none", 0, reason)
+
+
+def read_health_answer(returncode: int, output: bytes) -> HealthAnswer:
+    """Turn the gate's standard output and status into an answer; anything unclear is ``none``.
+
+    The answer must be exactly one line of the gate's shape, and its status must be the one the
+    gate gives for that word. Nothing else is believed.
+    """
+    try:
+        text = output.decode("ascii")
+    except UnicodeDecodeError:
+        return none_answer("unreadable")
+    match = HEALTH_ANSWER.fullmatch(text)
+    if match is None:
+        return none_answer("unreadable")
+    word = match["word"]
+    if returncode != HEALTH_EXIT[word]:
+        return none_answer("crash")
+    return HealthAnswer(word, int(match["count"]))
+
+
+def _stop_gate(process: subprocess.Popen[bytes]) -> None:
+    """Stop the gate's process group: TERM, then KILL after the grace period, and reap it."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    try:
+        process.wait(timeout=TERMINATE_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+
+def run_health_gate(
+    checkout: Path, playbook: str, commit: str, state_dir: Path, timeout: int
+) -> HealthAnswer:
+    """Ask the gate of the checkout just applied, and return its answer.
+
+    The gate is the one in the checkout (never a copy from elsewhere), run as an argument list with
+    the host's own Python in isolated mode, in its own process group, with a clean environment and
+    no standard input, and its standard error discarded so nothing reaches the caller. The
+    manifest is the one the checkout holds for this host, whose name is the playbook's own name.
+    It is killed at ``timeout``. Nothing here raises: every fault is a ``none`` answer.
+    """
+    gate = checkout / HEALTH_GATE_PATH
+    if not gate.is_file() or gate.is_symlink():
+        return none_answer("no-gate")
+    host = PurePosixPath(playbook).stem
+    manifest = checkout / HEALTH_LIST_DIR / f"{host}.json"
+    if HEALTH_HOST_NAME.fullmatch(host) is None or not manifest.is_file() or manifest.is_symlink():
+        return none_answer("no-list")
+    try:
+        ensure_private_dir(state_dir)
+        process = subprocess.Popen(  # noqa: S603 - constants, and paths this program made
+            [
+                sys.executable,
+                "-I",
+                str(gate),
+                "--mode",
+                "apply",
+                "--commit",
+                commit,
+                "--manifest",
+                str(manifest),
+                "--state-dir",
+                str(state_dir),
+            ],
+            cwd=checkout,
+            env={"PATH": SEARCH_PATH, "LC_ALL": "C.UTF-8", "TZ": "UTC"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except (OSError, StateError):
+        return none_answer("crash")
+    try:
+        output, _ = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_gate(process)
+        return none_answer("timeout")
+    return read_health_answer(process.returncode, output)
 
 
 def require_playbook_in_checkout(checkout: Path, playbook: str) -> None:
@@ -3164,6 +3302,8 @@ class Trigger:
         self._note = ""
         # Set when this run could not remove a last-good record it had to remove.
         self._last_good_stuck = False
+        # The health report of this run, when one was asked for; written to the log after the run.
+        self._health: HealthAnswer | None = None
 
     @property
     def playbook_label(self) -> str:
@@ -3237,6 +3377,10 @@ class Trigger:
             )
         except OSError as error:
             say(f"pull-trigger: the log could not be written: {error.strerror}\n")
+        if self._health is not None:
+            # Its own line, after the run's line. A fault writing it changes nothing else.
+            with contextlib.suppress(OSError):
+                self._journal.append(self._health.line(commit))
         return verdict
 
     def _guarded_bundle(self, mode: Mode, request: BundleRequest) -> Verdict:
@@ -3596,8 +3740,29 @@ class Trigger:
         if declaration is not None and not (result.timed_out or result.interrupted):
             self._print_look(declaration)
         verdict = self._verdict_of(result, mode, log_path)
+        self._health = self._health_answer(mode, checkout, commit, verdict)
         self._after_run(mode, commit, verdict)
         return verdict
+
+    def _health_answer(
+        self, mode: Mode, checkout: Path, commit: str, verdict: Verdict
+    ) -> HealthAnswer | None:
+        """Ask the gate of the checkout, but only after an apply whose playbook ended with success.
+
+        Never in check mode, never for a step or a return, never after a failure, a timeout or a
+        stop. The answer is returned for the log only; the verdict is what it was before.
+        """
+        if not self._config.health_report or mode is not Mode.APPLY:
+            return None
+        if verdict.exit_code not in (Exit.UNCHANGED, Exit.APPLIED):
+            return None
+        return run_health_gate(
+            checkout,
+            self._config.playbook,
+            commit,
+            self._workspace.root / HEALTH_STATE_NAME,
+            self._config.health_timeout_seconds,
+        )
 
     @staticmethod
     def _verdict_of(result: PlaybookResult, mode: Mode, log_path: Path) -> Verdict:
