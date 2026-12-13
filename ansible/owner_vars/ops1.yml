@@ -83,10 +83,7 @@ ring_controller_host_bundle_url: ''
 # four host keys are set here; the two jump account names are not in this file. They are host inputs
 # (ops1's private inputs file, seeded by seed_host_inputs.py). The six route inputs, the names
 # included, are set all together or not at all.
-# FILL BEFORE MERGE: the SHA-256 of the 0.1.3 bundle, from the release's own .sha256 file once the
-# tag's workflow has published it. Until it is filled the value is not 64 hex digits, so the role
-# refuses the plan; an empty value would be taken as "inert" and would stop the controller.
-provisioning_controller_host_bundle_sha256: 'SHA256-OF-THE-0.1.3-BUNDLE-NOT-YET-FILLED'
+provisioning_controller_host_bundle_sha256: '15c90ee1dd59a5b50707ac9401de93786598ae633acfbe6122324ec3f0c83716'
 provisioning_controller_host_bundle_url:
   "https://github.com/branchLeft/ghost-platform/releases/download/\
   provisioning-controller-v0.1.3/provisioning-controller-bundle-0.1.3.tgz"
