@@ -933,7 +933,7 @@ class IncompleteReplyTest(unittest.TestCase):
 
 class ReleaseByTagTest(unittest.TestCase):
     def test_a_release_run_counts_in_the_release_numbers_and_as_a_tag(self) -> None:
-        release = run(ci_metrics.RELEASE_WORKFLOW, "push")
+        release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
         jobs = [job("deliver / Apply host one", 1, "success", 0, 1, 40)]
         part = ci_metrics.contribution([release], {1: jobs})
         self.assertEqual(part.release, (40.0,))
@@ -946,7 +946,7 @@ class ReleaseByTagTest(unittest.TestCase):
         self.assertEqual(part.release_by_tag, 0)
 
     def test_a_release_apply_job_must_be_named_deliver_or_deliver_held(self) -> None:
-        release = run(ci_metrics.RELEASE_WORKFLOW, "push")
+        release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
         jobs = [
             job("other / Apply host one", 1, "success", 0, 1, 40),
             job("deliver-held / Apply host two", 1, "success", 0, 1, 30),
@@ -1027,6 +1027,137 @@ class ReturnDrillFileTest(unittest.TestCase):
     def test_a_malformed_entry_is_refused(self) -> None:
         with self.assertRaises(TypeError):
             ci_metrics.read_drills(self.write('[{"host": "h1"}]'))
+
+
+class ReleaseDeliveryTest(unittest.TestCase):
+    """A delivery is a push of ansible-delivery.yml, or a scheduled or manual release.yml run."""
+
+    def test_only_a_schedule_or_a_manual_release_run_is_a_delivery(self) -> None:
+        self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "schedule")))
+        self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")))
+        self.assertFalse(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "push")))
+
+    def test_a_release_run_that_only_decided_is_not_a_delivery(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
+        jobs = [
+            job("decide / Decide what this release does", 1, "success", 0, 1, 2),
+            job("deliver / Plan every host, apply the routine hosts", 1, "skipped", 0, 1, 1),
+        ]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual((part.release, part.release_failed, part.release_by_tag), ((), (), 0))
+
+    def test_a_skipped_apply_job_of_a_release_is_not_counted(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
+        jobs = [job("deliver / Apply host one", 1, "skipped", 0, 1, 30)]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual((part.release, part.release_failed), ((), ()))
+
+    def test_a_manual_release_whose_apply_failed_counts_as_a_failed_delivery(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
+        part = ci_metrics.contribution(
+            [release], {1: [job("deliver / Apply host one", 1, "failure", 0, 1, 30)]}
+        )
+        self.assertEqual(part.release_failed, (30.0,))
+
+
+SCHEDULE_TIMES = {
+    10: "2026-12-07T10:00:00Z",
+    21: "2026-12-07T10:30:00Z",
+    20: "2026-12-07T11:00:00Z",
+}
+
+
+class ScriptedSource:
+    """A source that answers from a table of path prefixes, as a recorded API would."""
+
+    def __init__(self, table: dict[str, object]) -> None:
+        self._table = table
+
+    def get(self, path: str) -> ci_metrics.Reply:
+        for prefix, body in self._table.items():
+            if path.startswith(prefix):
+                return ci_metrics.Reply(body, None)
+        message = f"no reply for {path}"
+        raise ci_metrics.ApiError(message, status=404)
+
+
+class NewestDeliveryTest(unittest.TestCase):
+    def test_the_newest_applied_delivery_may_be_a_release_run(self) -> None:
+        repo = "branchLeft/shared-infra"
+        source = ScriptedSource(
+            {
+                f"repos/{repo}/actions/workflows?": {
+                    "workflows": [
+                        {"id": 1, "path": ".github/workflows/ansible-delivery.yml"},
+                        {"id": 2, "path": ".github/workflows/release.yml"},
+                    ]
+                },
+                # Run 10: an older push of the delivery workflow, applied.
+                f"repos/{repo}/actions/workflows/1/runs?": {
+                    "workflow_runs": [
+                        {
+                            **run_doc(10, "push", "completed", "success", SCHEDULE_TIMES[10]),
+                            "head_sha": "sha10",
+                        }
+                    ]
+                },
+                # Run 21: a manual release that applied, newer than run 10.
+                # Run 20: a scheduled release that only decided, newest of all.
+                f"repos/{repo}/actions/workflows/2/runs?": {
+                    "workflow_runs": [
+                        {
+                            **run_doc(20, "schedule", "completed", "success", SCHEDULE_TIMES[20]),
+                            "head_sha": "sha20",
+                        },
+                        {
+                            **run_doc(
+                                21, "workflow_dispatch", "completed", "success", SCHEDULE_TIMES[21]
+                            ),
+                            "head_sha": "sha21",
+                        },
+                    ]
+                },
+                f"repos/{repo}/actions/runs/10/jobs": {
+                    "jobs": [
+                        job_doc(
+                            10,
+                            APPLY,
+                            "success",
+                            SCHEDULE_TIMES[10],
+                            SCHEDULE_TIMES[10],
+                            SCHEDULE_TIMES[10],
+                        )
+                    ]
+                },
+                f"repos/{repo}/actions/runs/21/jobs": {
+                    "jobs": [
+                        job_doc(
+                            21,
+                            "deliver / Apply host one",
+                            "success",
+                            SCHEDULE_TIMES[21],
+                            SCHEDULE_TIMES[21],
+                            SCHEDULE_TIMES[21],
+                        )
+                    ]
+                },
+                f"repos/{repo}/actions/runs/20/jobs": {
+                    "jobs": [
+                        job_doc(
+                            20,
+                            "decide / Decide what this release does",
+                            "success",
+                            SCHEDULE_TIMES[20],
+                            SCHEDULE_TIMES[20],
+                            SCHEDULE_TIMES[20],
+                        )
+                    ]
+                },
+            }
+        )
+        workflow_ids = ci_metrics.workflow_ids(source, repo)
+        candidates = ci_metrics.delivery_candidates(source, repo, workflow_ids)
+        self.assertEqual(ci_metrics.newest_applied_head(candidates), "sha21")
 
 
 if __name__ == "__main__":

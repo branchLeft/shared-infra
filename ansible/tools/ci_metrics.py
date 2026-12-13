@@ -40,6 +40,7 @@ GATE_JOB = "Lint and test the Ansible roles"
 PR_WORKFLOW = "ansible.yml"
 DELIVERY_WORKFLOW = "ansible-delivery.yml"
 RELEASE_WORKFLOW = "release.yml"
+RELEASE_EVENTS = ("schedule", "workflow_dispatch")
 RELEASE_JOB_PREFIXES = ("deliver", "deliver-held")
 CHECKOUT = Path(__file__).resolve().parents[2]
 DRILL_FILE = Path(__file__).resolve().parent / "return_drills.json"
@@ -438,13 +439,24 @@ def is_apply_job(name: str) -> bool:
     return name.rsplit(" / ", 1)[-1].lower().startswith("apply")
 
 
+def is_delivery(run: Run) -> bool:
+    """A delivery: a push of ansible-delivery.yml, or a scheduled or manual run of release.yml.
+
+    A run of either that decided and delivered nothing is still a run; whether it applied is
+    what its apply jobs say, and the day figures count only those.
+    """
+    if run.workflow == DELIVERY_WORKFLOW:
+        return run.event == "push"
+    if run.workflow == RELEASE_WORKFLOW:
+        return run.event in RELEASE_EVENTS
+    return False
+
+
 def is_needed(run: Run) -> bool:
     """The runs whose jobs a number needs: gate, release, nights and the waited ratio."""
     if run.workflow == PR_WORKFLOW:
         return run.event in ("pull_request", "schedule")
-    if run.workflow == RELEASE_WORKFLOW:
-        return run.event == "push"
-    return run.workflow == DELIVERY_WORKFLOW and run.event == "push"
+    return is_delivery(run)
 
 
 def counts_as_apply(run: Run, job: Job) -> bool:
@@ -479,7 +491,7 @@ def day_release(
     """
     values: list[float] = []
     for run in runs:
-        if run.workflow not in (DELIVERY_WORKFLOW, RELEASE_WORKFLOW):
+        if not is_delivery(run):
             continue
         for job in latest_attempt(jobs.get(run.run_id, [])):
             if counts_as_apply(run, job) and job.conclusion == outcome:
@@ -494,7 +506,7 @@ def day_release_by_tag(runs: list[Run], jobs: dict[int, list[Job]]) -> int:
     return sum(
         1
         for run in runs
-        if run.workflow == RELEASE_WORKFLOW
+        if run.workflow == RELEASE_WORKFLOW and is_delivery(run)
         for job in latest_attempt(jobs.get(run.run_id, []))
         if counts_as_apply(run, job)
         and job.conclusion == "success"
@@ -1062,29 +1074,42 @@ def _host_reach(root: Path) -> Callable[[tuple[str, ...]], tuple[str, ...]]:
     return hosts
 
 
-def _workflow_id(source: Source, repo: str, filename: str) -> int:
-    for workflow_id, name in list_workflows(source, repo):
-        if name == filename:
-            return workflow_id
-    message = f"{filename} is not a workflow of {repo}"
-    raise NotComputedError(message)
+def workflow_ids(source: Source, repo: str) -> dict[str, int]:
+    """The ids of the delivery workflow files that GitHub still lists: each one that exists.
+
+    Raises:
+        NotComputedError: neither delivery workflow file is listed.
+    """
+    listed = {name: workflow_id for workflow_id, name in list_workflows(source, repo)}
+    found = {name: listed[name] for name in (DELIVERY_WORKFLOW, RELEASE_WORKFLOW) if name in listed}
+    if not found:
+        message = f"neither {DELIVERY_WORKFLOW} nor {RELEASE_WORKFLOW} is a workflow of {repo}"
+        raise NotComputedError(message)
+    return found
 
 
-def _delivery_candidates(
-    source: Source, repo: str, workflow_id: int
+def delivery_candidates(
+    source: Source, repo: str, ids: Mapping[str, int]
 ) -> list[tuple[str, list[Job]]]:
-    """The head commit and jobs of the newest successful pushes to main, newest first."""
-    reply = source.get(
-        f"repos/{repo}/actions/workflows/{workflow_id}/runs"
-        f"?event=push&status=success&branch=main&per_page={CANDIDATE_RUNS}"
-    )
-    rows = _dicts(_as_dict(reply.body, "runs").get("workflow_runs", []), "workflow_runs")
-    candidates: list[tuple[str, list[Job]]] = []
-    for raw in rows:
-        head = _text(raw, "head_sha")
-        if head:
-            candidates.append((head, list_jobs(source, repo, _number(raw, "id"))))
-    return candidates
+    """The head commit and jobs of the newest deliveries on main, both workflows, newest first.
+
+    A delivery is a run is_delivery accepts. The jobs are read only for the newest ones.
+    """
+    rows: list[tuple[datetime, str, int]] = []
+    for filename, workflow_id in ids.items():
+        reply = source.get(
+            f"repos/{repo}/actions/workflows/{workflow_id}/runs"
+            f"?status=success&branch=main&per_page={CANDIDATE_RUNS}"
+        )
+        for raw in _dicts(_as_dict(reply.body, "runs").get("workflow_runs", []), "workflow_runs"):
+            found = parse_run(raw, filename)
+            head = _text(raw, "head_sha")
+            if head and is_delivery(found):
+                rows.append((found.created, head, found.run_id))
+    rows.sort(reverse=True)
+    return [
+        (head, list_jobs(source, repo, run_id)) for _created, head, run_id in rows[:CANDIDATE_RUNS]
+    ]
 
 
 def measure_merged(root: Path, source: Source, repo: str) -> Outcome:
@@ -1094,8 +1119,7 @@ def measure_merged(root: Path, source: Source, repo: str) -> Outcome:
         NotComputedError: the history, the delivery run or its commit is not available here.
     """
     _require_history(root)
-    workflow_id = _workflow_id(source, repo, DELIVERY_WORKFLOW)
-    head = newest_applied_head(_delivery_candidates(source, repo, workflow_id))
+    head = newest_applied_head(delivery_candidates(source, repo, workflow_ids(source, repo)))
     if head is None:
         message = f"none of the last {CANDIDATE_RUNS} delivery runs has a successful apply job"
         raise NotComputedError(message)
