@@ -329,8 +329,8 @@ jobs:
   # minutes (ansible-lint about 4, the checks' tests 6 to 9, the role unit tests about 4) and a
   # slow runner reached the 20 minute limit. The tests of the checks alone took 7 to 12 minutes
   # in one leg, so they run in two (`checks` and `slow`, see run_check_tests.py). The two legs
-  # are balanced by moving whole modules: `slow` runs the modules run_check_tests.py names, and
-  # `Test the tools` (about two minutes). Each leg restores the same tool environment; a
+  # take about the same time: `slow` runs the modules that run_check_tests.py names and the step
+  # "Test the tools" (about two minutes). Each leg restores the same tool environment; a
   # step carries `if: matrix.part == '<leg>'` and a step with no condition runs in every leg.
   # test_ci_gate_order.py holds every condition to a leg of the matrix, so a typo cannot
   # skip a step in all of them. `needs.lint.result` is success only when every leg is.
