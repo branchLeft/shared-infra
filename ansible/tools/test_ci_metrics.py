@@ -955,6 +955,15 @@ class ReleaseByTagTest(unittest.TestCase):
         self.assertEqual(part.release, (30.0,))
         self.assertEqual(part.release_by_tag, 1)
 
+    def test_a_release_run_that_reached_two_hosts_is_one_release_by_tag(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
+        jobs = [
+            job("deliver / Apply host one", 1, "success", 0, 1, 40),
+            job("deliver / Apply host two", 1, "success", 0, 1, 45),
+        ]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual(part.release_by_tag, 1)
+
     def test_the_tag_count_is_stored_and_summed_over_the_window(self) -> None:
         record = replace(make_day(DAY, 10.0), release_by_tag=2)
         self.assertEqual(ci_metrics.day_from_json(ci_metrics.day_to_json(record)).release_by_tag, 2)
@@ -1018,10 +1027,10 @@ class ReturnDrillFileTest(unittest.TestCase):
 class ReleaseDeliveryTest(unittest.TestCase):
     """A delivery is a push of ansible-delivery.yml, or a scheduled or manual release.yml run."""
 
-    def test_only_a_schedule_or_a_manual_release_run_is_a_delivery(self) -> None:
+    def test_a_push_schedule_or_manual_release_run_is_a_delivery(self) -> None:
         self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "schedule")))
         self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")))
-        self.assertFalse(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "push")))
+        self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "push")))
 
     def test_a_release_run_that_only_decided_is_not_a_delivery(self) -> None:
         release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
@@ -1190,7 +1199,7 @@ class DayNumbersTest(unittest.TestCase):
         self.assertEqual(ci_metrics.day_from_json(document).day, DAY)
 
     def test_the_merged_label_says_a_multi_host_delivery_ends_with_its_last_host(self) -> None:
-        self.assertIn("last of them has finished", ci_metrics.MERGED_HOST_LABEL)
+        self.assertIn("its last routine host", ci_metrics.MERGED_HOST_LABEL)
 
 
 class IndependentNumbersTest(unittest.TestCase):
@@ -1270,13 +1279,29 @@ class ApplyEndTest(unittest.TestCase):
         ]
         self.assertIsNone(ci_metrics.applied_end(ci_metrics.DELIVERY_WORKFLOW, jobs))
 
-    def test_a_release_by_tag_counts_deliver_and_deliver_held_only(self) -> None:
+    def test_a_release_by_tag_ends_with_its_last_routine_host_not_a_held_one(self) -> None:
         jobs = [
             job("deliver / Apply host one", 1, "success", 0, 1, 10),
             job("deliver-held / Apply host two", 1, "success", 0, 1, 30),
             job("other / Apply host three", 1, "success", 0, 1, 50),
         ]
-        self.assertEqual(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, jobs), at(30))
+        self.assertEqual(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, jobs), at(10))
+
+    def test_a_partial_release_counts_its_routine_hosts_when_a_held_host_failed(self) -> None:
+        # Some routine, some held: the routine hosts settled, the held one failed.
+        jobs = [
+            job("deliver / Apply host one", 1, "success", 0, 1, 10),
+            job("deliver-held / Apply host two", 1, "failure", 0, 1, 30),
+        ]
+        self.assertEqual(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, jobs), at(10))
+
+    def test_a_release_that_delivered_nothing_to_a_routine_host_has_no_end(self) -> None:
+        jobs = [
+            job("decide / Decide what this release does", 1, "success", 0, 1, 2),
+            job("deliver / Plan every host, apply the routine hosts", 1, "skipped", 0, 1, 1),
+            job("deliver-held / Apply host two", 1, "success", 0, 1, 30),
+        ]
+        self.assertIsNone(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, jobs))
 
 
 class GitReplyTest(unittest.TestCase):
@@ -1303,6 +1328,152 @@ class SamplingReserveTest(unittest.TestCase):
         self.assertTrue(record.complete)
         self.assertEqual(record.sampled_runs, 1)
         self.assertGreaterEqual(budget.left(), ci_metrics.MERGED_RESERVE_CALLS)
+
+
+class ReleaseMergedToLiveTest(unittest.TestCase):
+    """Merge to live for a change that reaches a routine host, from both delivery workflows."""
+
+    def test_a_burst_of_five_merges_in_one_release_each_counts_with_its_own_time(self) -> None:
+        applied = [("h0", at_utc(11, 10)), ("h1", at_utc(12, 10))]
+        burst = [("c1", at_utc(12, 9, 0)), ("c2", at_utc(12, 9, 10)), ("c3", at_utc(12, 9, 20))]
+        burst += [("c4", at_utc(12, 9, 30)), ("c5", at_utc(12, 9, 40))]
+        values = ci_metrics.running_minutes(
+            applied, date(2026, 12, 12), lambda _previous, _head: burst
+        )
+        self.assertEqual(values, [60.0, 50.0, 40.0, 30.0, 20.0])
+
+    def test_a_green_release_that_delivered_nothing_counts_for_none(self) -> None:
+        jobs = [
+            job("decide / Decide what this release does", 1, "success", 0, 1, 2),
+            job("deliver / Plan every host, apply the routine hosts", 1, "skipped", 0, 1, 1),
+            job("approve / Wait for the owner", 1, "skipped", 0, 1, 1),
+        ]
+        self.assertIsNone(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, jobs))
+
+    def test_a_window_holding_both_workflows_counts_both_deliveries(self) -> None:
+        repo = "branchLeft/shared-infra"
+        source = ScriptedSource(
+            {
+                f"repos/{repo}/actions/workflows?": {
+                    "workflows": [
+                        {"id": 1, "path": ".github/workflows/ansible-delivery.yml"},
+                        {"id": 2, "path": ".github/workflows/release.yml"},
+                    ]
+                },
+                f"repos/{repo}/actions/workflows/1/runs?": {
+                    "workflow_runs": [
+                        {
+                            **run_doc(10, "push", "completed", "success", SCHEDULE_TIMES[10]),
+                            "head_sha": "sha10",
+                        }
+                    ]
+                },
+                f"repos/{repo}/actions/workflows/2/runs?": {
+                    "workflow_runs": [
+                        {
+                            **run_doc(21, "push", "completed", "success", SCHEDULE_TIMES[21]),
+                            "head_sha": "sha21",
+                        }
+                    ]
+                },
+                f"repos/{repo}/actions/runs/10/jobs": {
+                    "jobs": [
+                        job_doc(
+                            10,
+                            APPLY,
+                            "success",
+                            SCHEDULE_TIMES[10],
+                            SCHEDULE_TIMES[10],
+                            SCHEDULE_TIMES[10],
+                        )
+                    ]
+                },
+                f"repos/{repo}/actions/runs/21/jobs": {
+                    "jobs": [
+                        job_doc(
+                            21,
+                            "deliver / Apply host one",
+                            "success",
+                            SCHEDULE_TIMES[21],
+                            SCHEDULE_TIMES[21],
+                            SCHEDULE_TIMES[21],
+                        )
+                    ]
+                },
+            }
+        )
+        ids = {"ansible-delivery.yml": 1, "release.yml": 2}
+        heads = [head for head, _wf, _jobs in ci_metrics.delivery_candidates(source, repo, ids)]
+        self.assertEqual(heads, ["sha21", "sha10"])
+
+    def test_a_release_only_repository_still_counts_its_push_delivery(self) -> None:
+        # The old delivery file is gone: only release.yml is listed, and its push delivered.
+        repo = "branchLeft/shared-infra"
+        source = ScriptedSource(
+            {
+                f"repos/{repo}/actions/workflows/2/runs?": {
+                    "workflow_runs": [
+                        {
+                            **run_doc(21, "push", "completed", "success", SCHEDULE_TIMES[21]),
+                            "head_sha": "sha21",
+                        }
+                    ]
+                },
+                f"repos/{repo}/actions/runs/21/jobs": {
+                    "jobs": [
+                        job_doc(
+                            21,
+                            "deliver / Apply host one",
+                            "success",
+                            SCHEDULE_TIMES[21],
+                            SCHEDULE_TIMES[21],
+                            SCHEDULE_TIMES[21],
+                        )
+                    ]
+                },
+            }
+        )
+        heads = [
+            head
+            for head, _wf, _jobs in ci_metrics.delivery_candidates(source, repo, {"release.yml": 2})
+        ]
+        self.assertEqual(heads, ["sha21"])
+
+    def test_a_red_release_run_is_still_a_candidate_but_a_red_delivery_is_not(self) -> None:
+        # A partial release is red, yet its routine hosts settled: its run must be asked for
+        # without a success filter. The delivery file keeps its filter, as before.
+        repo = "branchLeft/shared-infra"
+        asked: list[str] = []
+
+        class Recording(ScriptedSource):
+            def get(self, path: str) -> ci_metrics.Reply:
+                asked.append(path)
+                return super().get(path)
+
+        source = Recording(
+            {
+                f"repos/{repo}/actions/workflows/1/runs?": {"workflow_runs": []},
+                f"repos/{repo}/actions/workflows/2/runs?": {"workflow_runs": []},
+            }
+        )
+        ci_metrics.delivery_candidates(source, repo, {"ansible-delivery.yml": 1, "release.yml": 2})
+        release_query = next(path for path in asked if "/workflows/2/runs" in path)
+        delivery_query = next(path for path in asked if "/workflows/1/runs" in path)
+        self.assertNotIn("status=success", release_query)
+        self.assertIn("status=success", delivery_query)
+
+    def test_a_history_that_cannot_be_read_raises_rather_than_counting_zero(self) -> None:
+        repo = "branchLeft/shared-infra"
+        source = ScriptedSource({})
+        with self.assertRaises(ci_metrics.ApiError):
+            ci_metrics.delivery_candidates(source, repo, {"release.yml": 2})
+
+    def test_the_text_names_both_workflows_and_says_the_owner_wait_is_not_measured(self) -> None:
+        report = ci_metrics.build_report(REPO, DAY, NOW, {DAY: make_day(DAY, 10.0)})
+        text = report.to_markdown()
+        self.assertIn("ansible-delivery.yml and release.yml", text)
+        self.assertIn("Changes that waited for the owner", text)
+        self.assertIn("not measured", text)
 
 
 class WorkflowHistoryTest(unittest.TestCase):

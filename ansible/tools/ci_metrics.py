@@ -39,8 +39,11 @@ GATE_JOB = "Lint and test the Ansible roles"
 PR_WORKFLOW = "ansible.yml"
 DELIVERY_WORKFLOW = "ansible-delivery.yml"
 RELEASE_WORKFLOW = "release.yml"
-RELEASE_EVENTS = ("schedule", "workflow_dispatch")
+RELEASE_EVENTS = ("push", "schedule", "workflow_dispatch")
 RELEASE_JOB_PREFIXES = ("deliver", "deliver-held")
+# The routine hosts' apply job of a release run. Hosts held for the owner are in deliver-held, and
+# the merge-to-live number ends with the routine hosts only.
+ROUTINE_JOB_PREFIX = "deliver"
 CHECKOUT = Path(__file__).resolve().parents[2]
 DRILL_FILE = Path(__file__).resolve().parent / "return_drills.json"
 CANDIDATE_RUNS = 10
@@ -449,10 +452,11 @@ def is_apply_job(name: str) -> bool:
 
 
 def is_delivery(run: Run) -> bool:
-    """A delivery: a push of ansible-delivery.yml, or a scheduled or manual run of release.yml.
+    """A delivery: a push of ansible-delivery.yml, or a run of release.yml (push, schedule or hand).
 
     A run of either that decided and delivered nothing is still a run; whether it applied is
-    what its apply jobs say, and the day figures count only those.
+    what its apply jobs say, and the day figures count only those. The old delivery file may be
+    gone from the repository: then only release.yml runs are deliveries.
     """
     if run.workflow == DELIVERY_WORKFLOW:
         return run.event == "push"
@@ -511,15 +515,20 @@ def day_release(
 
 
 def day_release_by_tag(runs: list[Run], jobs: dict[int, list[Job]]) -> int:
-    """How many successful apply jobs of the day's release-by-tag runs are in the figures."""
+    """How many release.yml runs of the day had a successful apply job in the figures.
+
+    A run that reached two hosts is one release, so it counts once.
+    """
     return sum(
         1
         for run in runs
         if run.workflow == RELEASE_WORKFLOW and is_delivery(run)
-        for job in latest_attempt(jobs.get(run.run_id, []))
-        if counts_as_apply(run, job)
-        and job.conclusion == "success"
-        and minutes_between(run.created, job.completed) is not None
+        if any(
+            counts_as_apply(run, job)
+            and job.conclusion == "success"
+            and minutes_between(run.created, job.completed) is not None
+            for job in latest_attempt(jobs.get(run.run_id, []))
+        )
     )
 
 
@@ -1017,16 +1026,18 @@ def count_not_on_host(commits: Sequence[Commit], reaches: Reaches) -> int:
 
 
 def applied_end(workflow: str, jobs: list[Job]) -> datetime | None:
-    """When a delivery reached every host: its last apply job to finish, if every apply succeeded.
+    """When a delivery reached its routine hosts: the last routine apply job to finish, if all ok.
 
-    A release by tag counts its deliver and deliver-held apply jobs and no others. A delivery
-    with one failed apply job has not reached every host, so it has no end.
+    A release by tag counts its deliver apply jobs only: the hosts held for the owner (deliver-held)
+    are not in the merge-to-live number, so a release whose held hosts failed still has an end. A
+    release with no routine apply job delivered nothing to a routine host and has no end. A
+    delivery with one failed routine apply job has not reached every routine host, so it has no end.
     """
     applies: list[datetime] = []
     for job in latest_attempt(jobs):
         if not is_apply_job(job.name):
             continue
-        if workflow == RELEASE_WORKFLOW and job.name.split(" / ", 1)[0] not in RELEASE_JOB_PREFIXES:
+        if workflow == RELEASE_WORKFLOW and job.name.split(" / ", 1)[0] != ROUTINE_JOB_PREFIX:
             continue
         if job.conclusion != "success" or job.completed is None:
             return None
@@ -1134,9 +1145,13 @@ def delivery_candidates(
     """
     rows: list[tuple[datetime, str, str, int]] = []
     for filename, workflow_id in ids.items():
+        # A release's colour is not its delivery: a release whose held hosts failed is red, and
+        # its routine hosts still settled. So release.yml is not filtered by conclusion; its
+        # apply jobs decide what it delivered. The delivery file keeps its filter, as before.
+        status = "" if filename == RELEASE_WORKFLOW else "status=success&"
         reply = source.get(
             f"repos/{repo}/actions/workflows/{workflow_id}/runs"
-            f"?status=success&branch=main&per_page={CANDIDATE_RUNS}"
+            f"?{status}branch=main&per_page={CANDIDATE_RUNS}"
         )
         for raw in _dicts(_as_dict(reply.body, "runs").get("workflow_runs", []), "workflow_runs"):
             found = parse_run(raw, filename)
@@ -1528,12 +1543,12 @@ RELEASE_LABEL = (
     "job ends, not when a host last changed. n is apply jobs."
 )
 MERGED_HOST_LABEL = (
-    "Merged to running on the host: median minutes from a commit's merge to the end of the first "
-    "apply that contains it, for the commits that reach a host, counted on the day of that apply. "
-    "A delivery that reaches several hosts ends when the last of them has finished, and only a "
-    "delivery whose apply jobs all succeeded counts; a release by tag counts its deliver and "
-    "deliver-held jobs. A commit not yet applied is not in it; see 'Merged changes not yet on a "
-    "host'. n is commits."
+    "Merged to running on the routine hosts, from ansible-delivery.yml and release.yml: median "
+    "minutes from a commit's merge to the end of the job that delivered it to its last routine "
+    "host, for the commits that reach a routine host, counted on the day of that delivery. A "
+    "delivery whose routine apply jobs all succeeded counts; a release that delivered nothing to a "
+    "routine host counts for none. Hosts held for the owner are not in it. A commit not yet "
+    "delivered is not in it; see 'Merged changes not yet on a host'. n is commits."
 )
 RELEASE_FAILED_LABEL = (
     "Median minutes from a delivery run being created to its apply job failing, failed apply "
@@ -1689,16 +1704,24 @@ class Report:
                 None,
             ),
             _row(
-                "Merged to running on the host, median (commit merged to the first successful "
-                "apply that contains it; counted on the apply's day)",
+                "Merged to running on the routine hosts, median (from ansible-delivery.yml and "
+                "release.yml; commit merged to the end of the delivery job that reached its last "
+                "routine host; counted on that delivery's day)",
                 _mins(s.merged.median, s.merged.n, "commits"),
                 _mins(lo.merged.median, lo.merged.n, "commits"),
                 None,
             ),
             _row(
-                "Merged to running on the host, p90",
+                "Merged to running on the routine hosts, p90 (from ansible-delivery.yml and "
+                "release.yml)",
                 _mins(s.merged.p90, s.merged.n, "commits"),
                 _mins(lo.merged.p90, lo.merged.n, "commits"),
+                None,
+            ),
+            _row(
+                "Changes that waited for the owner (held hosts; not in the routine time above)",
+                "not measured",
+                "not measured",
                 None,
             ),
             _row(
@@ -1729,9 +1752,10 @@ class Report:
             _row(MERGED_LABEL, _outcome_text(self.extras.merged, "commits"), "-", None),
             _row(DRILL_LABEL, _outcome_text(self.extras.drill, "drills"), "-", None),
             _row(
-                "Releases by tag: apply jobs of release runs counted in the delivery time figures",
-                f"{s.release_by_tag} apply jobs",
-                f"{lo.release_by_tag} apply jobs",
+                "Releases by tag: release.yml runs with a successful apply job (counted in the "
+                "delivery time figures and the merged-to-routine-hosts figures)",
+                f"{s.release_by_tag} releases",
+                f"{lo.release_by_tag} releases",
                 None,
             ),
         ]
@@ -1754,8 +1778,9 @@ class Report:
             f"`{GATE_JOB}` succeeded, minutes from the run being created to that job finishing "
             "(latest attempt). Pull requests whose gate failed, or never finished, are not in it. "
             "Lower is better.",
-            "- Delivery time to apply finished or failed: for a push run of ansible-delivery.yml, "
-            "minutes from the run being created to its apply job ending, split by how the apply "
+            "- Delivery time to apply finished or failed: for a run of ansible-delivery.yml (a "
+            "push) or release.yml (a push, a schedule or by hand), minutes from the run being "
+            "created to its apply job ending, split by how the apply "
             "job ended. It is not merge-to-host time: the clock starts at the run, after the "
             "merge, and stops when the apply job ends, not when a host last changed. Cancelled "
             "apply jobs are in neither row. Lower is better.",
@@ -1770,18 +1795,22 @@ class Report:
             "newest delivery run whose apply job succeeded, counted when release_select says they "
             "change something a host applies. Needs the full history of main in the checkout; "
             "a shallow checkout gives the reason instead of a number. Lower is better.",
-            "- Merged to running on the host: for each commit of main that reaches a host, the "
-            "minutes from its merge to the end of the first apply whose commit contains it, where "
-            "a multi-host apply ends when its last host has finished. Each commit is counted on "
-            "the day of that apply, so a commit not yet applied is "
-            "not in the median. This is the wait a change spends before a host runs it. It is not "
-            "the same as delivery time, which starts when the delivery run is created. Lower is "
-            "better.",
+            "- Merged to running on the routine hosts: from ansible-delivery.yml and release.yml. "
+            "For each commit of main that reaches a routine host, the minutes from its merge to "
+            "the end of the first delivery job that contains it, where the delivery ends when its "
+            "last routine host has finished. Hosts held for the owner are not in it. Each commit "
+            "is counted on the day of that delivery, so a commit not yet delivered is not in the "
+            "median. It is not the same as delivery time, which starts when the run is created. "
+            "Lower is better.",
+            "- Changes that waited for the owner: a change that reached a host held for the owner "
+            "is not in the routine time. How many waited, and for how long, is not measured here: "
+            "GitHub's run data does not say which commits a held host kept waiting on.",
             "- Last return drill: the latest entry in ansible/tools/return_drills.json, a list of "
             "host, date and run. `none yet` until a drill is recorded there.",
-            "- Releases by tag: release.yml runs (a release by tag) whose deliver or deliver-held "
-            "apply jobs succeeded. They are already in the delivery time figures; this counts "
-            "them. `none yet` in the sense of zero until release.yml has runs on main.",
+            "- Releases by tag: release.yml runs with a successful deliver or deliver-held apply "
+            "job, counted once per run. They are already in the delivery time figures; this counts "
+            "the runs. A run that failed is not counted, and a run that could not be read is not "
+            "a zero: it is said in the data quality notes.",
             "- Trend column: the number rose on each of the last three days. It needs a complete "
             f"day for each of the last {TREND_POINTS} days, and says `not enough days` until "
             "then.",
@@ -1807,6 +1836,8 @@ class Report:
             "",
             "- Apply seconds for each host. One apply job applies every host and the job data "
             "does not split it by host.",
+            "- Changes that waited for the owner, and how long: not measured. The run data does "
+            "not say which commits a held host waited on.",
             f"- Last restore drill: {drill}.",
             "",
         ]
