@@ -488,12 +488,14 @@ def check_container(root: Path, manifest: health_gate.Manifest, units_file: Path
     delivered = _covered(delivery.units)
     problems: list[str] = []
     unnamed = 0
+    shown = 0
     for item in units:
         if not isinstance(item, dict) or item.get("active") != "active":
             continue
         name = item.get("unit")
         if not isinstance(name, str) or not name.endswith((".service", ".timer")):
             continue
+        shown += 1
         compose = COMPOSE_TOKEN.fullmatch(name)
         if compose is not None:
             instance = compose.group(1)
@@ -516,6 +518,10 @@ def check_container(root: Path, manifest: health_gate.Manifest, units_file: Path
             )
         else:
             unnamed += 1
+    if shown == 0:
+        problems.append(
+            f"host={manifest.host}: the container shows no active unit or timer: compared nothing"
+        )
     if unnamed:
         problems.append(
             f"host={manifest.host} kind=unit: {unnamed} active unit(s) the repository does not "
@@ -538,6 +544,61 @@ def not_running_count(manifest: health_gate.Manifest, units_file: Path) -> int:
     listed = _listed_units(manifest)
     compose_names = {f"branchleft-compose@{spec.instance}.service" for spec in manifest.compose}
     return len(listed - active) + len(compose_names - active)
+
+
+def _active_units(units_file: Path) -> list[str]:
+    """The active unit and timer names a container's units.json shows, in the order written."""
+    body = health_gate.load_json(units_file.read_text(encoding="utf-8"))
+    if not isinstance(body, dict) or not isinstance(body.get("units"), list):
+        raise CheckError("the units file has no units list")
+    names: list[str] = []
+    for item in body["units"]:
+        if not isinstance(item, dict) or item.get("active") != "active":
+            continue
+        name = item.get("unit")
+        if isinstance(name, str) and name.endswith((".service", ".timer")):
+            names.append(name)
+    return names
+
+
+def judged_line(root: Path, units_file: Path) -> str:
+    """One line for the log and the summary: what the comparison judged, by counts only.
+
+    Names are never printed here (the log is public). A container with no active unit or timer
+    is said to have compared nothing.
+    """
+    host = units_file_host(units_file)
+    if host is None:
+        return "judged: nothing; the units file is empty, unreadable or names no host"
+    try:
+        manifest = load_list(root, host)
+        mine = [entry.name for entry in load_explained(root) if entry.host == host]
+        active = _active_units(units_file)
+    except CheckError as error:
+        return f"judged: nothing for host={host}: {error}"
+    except (OSError, ValueError) as error:
+        return f"judged: nothing for host={host}: the units file is unreadable: {error}"
+    if not active:
+        return (
+            f"judged: host={host}: the container shows 0 active units or timers: compared nothing"
+        )
+    covered_units = _covered(_listed_units(manifest))
+    listed_compose = {spec.instance for spec in manifest.compose}
+    explained = set(mine)
+    covered = 0
+    for name in active:
+        compose = COMPOSE_TOKEN.fullmatch(name)
+        if compose is not None:
+            found = compose.group(1) in listed_compose or compose.group(1) in explained
+        else:
+            found = (
+                name in covered_units or template_key(name) in covered_units or name in explained
+            )
+        covered += found
+    return (
+        f"judged: host={host}: the container shows {len(active)} active unit(s) and timer(s); "
+        f"the list or the explained file covers {covered}, and {len(active) - covered} are new"
+    )
 
 
 def judge(
@@ -605,18 +666,32 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--if-present",
         action="store_true",
-        help="with --units: say so and exit 0 when the units file does not exist",
+        help="with --units: a missing units file is 'not compared' (green) unless the round "
+        "trip succeeded, which makes it red",
+    )
+    run.add_argument(
+        "--round-trip",
+        default=None,
+        help="with --units: the round trip step's outcome (success, failure, cancelled, skipped)",
     )
     return parser
 
 
 def main(argv: Sequence[str]) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
     hosts: Sequence[str] = HOSTS if args.host is None else (args.host,)
+    if args.units is not None and args.round_trip is None:
+        parser.error("--units needs --round-trip, the round trip step's outcome")
     if args.units is None:
         problems, notes = judge(ROOT, hosts=hosts)
     elif args.if_present and not args.units.is_file():
         sys.stdout.write(HEADING.format(host=args.host or "all hosts"))
+        if args.round_trip == "success":
+            sys.stdout.write(
+                "Red: the round trip succeeded but wrote no units.json, so nothing was compared.\n"
+            )
+            return 1
         sys.stdout.write(
             "Not compared: the round trip wrote no units.json, so no list was judged.\n"
         )
@@ -632,6 +707,7 @@ def main(argv: Sequence[str]) -> int:
         sys.stdout.write(HEADING.format(host=args.host or "all hosts"))
     if args.units is not None:
         sys.stdout.write("```text\n")
+        sys.stdout.write(judged_line(ROOT, args.units) + "\n")
     for line in problems:
         sys.stdout.write(line + "\n")
     for line in notes:

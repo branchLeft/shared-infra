@@ -212,6 +212,7 @@ DOWNLOAD_WITH = {
     "path": "${{ runner.temp }}/proofs",
     "merge-multiple": True,
 }
+HEALTH_LOG_PIPE = '| tee -a "$GITHUB_STEP_SUMMARY"'
 TALLY_RUN = 'python3 ansible/tools/host_roundtrip_tally.py "$RUNNER_TEMP/proofs" "$LEGS" >> "$GITHUB_STEP_SUMMARY"'
 
 
@@ -288,11 +289,32 @@ def health_compare_problems(steps: list[dict]) -> list[str]:
         found.append("the health list step does not name its host and its units.json")
     if step.get("if") != f"always() && {HAS_PAIR}":
         found.append("the health list step does not run whatever the round trip found")
-    if MASKING.search(run):
-        found.append("the health list step could mask its own exit")
     tool = [i for i, s in enumerate(steps) if "host_roundtrip.py" in str(s.get("run", ""))]
     if not tool or steps.index(step) <= tool[0]:
         found.append("the health list step does not follow the round trip")
+    rest = run
+    if "set -o pipefail\n" not in run:
+        found.append(
+            "the health list step does not set pipefail, so a red would not fail it"
+        )
+    else:
+        rest = rest.replace("set -o pipefail\n", "", 1)
+    if HEALTH_LOG_PIPE not in run:
+        found.append(
+            "the health list step's text does not also reach the job log (tee -a)"
+        )
+    else:
+        rest = rest.replace(HEALTH_LOG_PIPE, "", 1)
+    if "--round-trip" not in run.split() or "${{ steps.roundtrip.outcome }}" not in str(
+        step.get("env", {})
+    ):
+        found.append("the health list step is not given the round trip's outcome")
+    if tool and steps[tool[0]].get("id") != "roundtrip":
+        found.append(
+            "the round trip step has no id roundtrip for the health list step to read"
+        )
+    if MASKING.search(rest):
+        found.append("the health list step could mask its own exit")
     return found
 
 
@@ -481,6 +503,19 @@ class WorkflowShapeTest(unittest.TestCase):
                 '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"\n',
                 '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"; exit 0\n',
             ),
+            "the health list outcome not passed": (
+                "          ROUNDTRIP: ${{ steps.roundtrip.outcome }}\n",
+                "",
+            ),
+            "the round trip step without its id": ("        id: roundtrip\n", ""),
+            "pipefail gone from the health list step": (
+                "          set -o pipefail\n",
+                "",
+            ),
+            "the health list text kept from the job log": (
+                ' | tee -a "$GITHUB_STEP_SUMMARY"',
+                ' >> "$GITHUB_STEP_SUMMARY"',
+            ),
             "a schedule on the hour": ("'27 1 * * *'", "'0 1 * * *'"),
             "another workflow's time": ("'27 1 * * *'", "'41 2 * * *'"),
             "a second input missing": ("      newer:\n", "      newest:\n"),
@@ -516,9 +551,11 @@ class WorkflowShapeTest(unittest.TestCase):
                 '          --record "$RUNNER_TEMP/proof/pick-$LEG.json"\n', ""
             ),
             "the token given to the tool step": (
-                "      - name: Round trip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n",
-                "      - name: Round trip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n"
-                "          GITHUB_TOKEN: ${{ github.token }}\n",
+                "      - name: Round trip\n        id: roundtrip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n",
+                (
+                    "      - name: Round trip\n        id: roundtrip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n"
+                    "          GITHUB_TOKEN: ${{ github.token }}\n"
+                ),
             ),
             "a token anywhere but the pair step": (
                 "    timeout-minutes: 45\n",
