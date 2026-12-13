@@ -32,7 +32,6 @@
 /.github/actions/                                            @branchLeft/branchleft-admin
 /.github/scripts/                                            @branchLeft/branchleft-admin
 /.github/workflows/                                           @branchLeft/branchleft-admin
-/.github/workflows/ansible-delivery.yml                      @branchLeft/branchleft-admin
 /.github/workflows/ansible-drift-check.yml                   @branchLeft/branchleft-admin
 /.github/workflows/ansible-environment-probe.yml             @branchLeft/branchleft-admin
 /.github/workflows/ansible.yml                               @branchLeft/branchleft-admin

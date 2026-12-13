@@ -133,7 +133,7 @@ class WatchedPathsTest(unittest.TestCase):
             ".ansible-lint",
             ".yamllint",
             ".github/workflows/ansible.yml",
-            ".github/workflows/ansible-delivery.yml",
+            ".github/workflows/release.yml",
             "hetzner-host/cloudInit.ts",
             "hetzner-host/pullBootstrapFixed.json",
         ):

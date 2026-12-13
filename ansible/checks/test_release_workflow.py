@@ -11,6 +11,7 @@ import contextlib
 import copy
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -991,16 +992,25 @@ class SwitchBesidePushDeliveryTests(unittest.TestCase):
     """The switch and the removal of the push delivery are one change."""
 
     def caller(self) -> object:
+        """Return the push delivery as committed, or None once it is removed.
+
+        Raises:
+            OSError: the push delivery is present but cannot be read as YAML.
+        """
+        if not (ROOT / check_delivery.CALLER).exists():
+            return None
         document, problem = load_yaml(ROOT / check_delivery.CALLER)
         if problem is not None:
             raise OSError(problem)
         return document
 
-    def test_the_committed_tree_is_green_with_the_switch_off(self) -> None:
-        self.assertEqual([], check_delivery.switch_findings(enabled=False, caller=self.caller()))
+    def test_the_committed_tree_is_green_with_the_switch_on(self) -> None:
+        self.assertTrue(release_steps.DELIVERY_ENABLED)
+        self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=self.caller()))
 
     def test_sabotage_a_switch_that_is_on_beside_the_push_delivery_is_red(self) -> None:
-        found = check_delivery.switch_findings(enabled=True, caller=self.caller())
+        push = {"on": {"push": {"branches": ["main"]}}, "jobs": {}}
+        found = check_delivery.switch_findings(enabled=True, caller=push)
         self.assertEqual(1, len(found), found)
         self.assertIn("push", found[0])
         self.assertIn("one change", found[0])
@@ -1011,15 +1021,28 @@ class SwitchBesidePushDeliveryTests(unittest.TestCase):
         self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=scheduled))
 
     def test_the_committed_check_reads_the_switch_and_the_caller(self) -> None:
-        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
-            found = check_delivery.check_release(ROOT)
+        # The committed release.yml beside a push caller that is still there: the switch is red.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflows = root / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            shutil.copy(
+                ROOT / check_delivery.RELEASE, workflows / Path(check_delivery.RELEASE).name
+            )
+            (workflows / Path(check_delivery.CALLER).name).write_text(
+                "on:\n  push:\n    branches: [main]\njobs: {}\n", encoding="utf-8"
+            )
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                found = check_delivery.check_release(root)
         self.assertTrue(any("push" in item and "one change" in item for item in found), found)
+        self.assertEqual([], check_delivery.check_release(ROOT))
 
     def test_the_delivery_caller_may_be_absent_once_the_switch_is_on(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / ".github" / "workflows").mkdir(parents=True)
-            self.assertNotEqual([], check_delivery.check_caller(root))
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", False):
+                self.assertNotEqual([], check_delivery.check_caller(root))
             with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
                 self.assertEqual([], check_delivery.check_caller(root))
 
