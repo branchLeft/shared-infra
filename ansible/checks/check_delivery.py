@@ -593,10 +593,20 @@ CHECKOUT_WITH = {
     "cut": FULL_CHECKOUT,
     "cut-held": FULL_CHECKOUT,
 }
-CUT_GROUPS = {
-    "cut": "release-cut",
-    "cut-held": "release-cut-held",
+# The one concurrency block each job of release.yml may hold, and no other job may hold one. decide
+# queues one run at a time and never cancels a running one (GitHub drops an older waiting one).
+# approve lets a newer release that needs the owner replace one still waiting for the owner: it
+# reaches no host. The cut jobs never cancel, and each has its own queue, so a waiting job is never
+# dropped for the other cut.
+CONCURRENCY: dict[str, dict[str, object]] = {
+    "decide": {"group": "release-decide", "cancel-in-progress": False},
+    "approve": {"group": "release-approve", "cancel-in-progress": True},
+    "cut": {"group": "release-cut", "cancel-in-progress": False},
+    "cut-held": {"group": "release-cut-held", "cancel-in-progress": False},
 }
+# The jobs that change a host or write a tag: a newer run must never cancel one that has begun, and
+# the workflow itself may not hold a cancelling block either.
+NEVER_CANCELLED = ("deliver", "deliver-held", "cut", "cut-held")
 # The actions the release workflow may use, each pinned to a full commit.
 ACTION_PIN = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9a-f]{40}", re.ASCII)
 RELEASE_ACTIONS = frozenset({"actions/checkout", "actions/create-github-app-token"})
@@ -878,16 +888,47 @@ def release_job_findings(name: str, job: dict[str, object]) -> list[str]:
         )
         if "||" in folded:
             findings.append(f"the condition of job {name} has ||, which could let it run unasked")
-    if name not in CUT_JOBS and "concurrency" in job:
-        findings.append(f"job {name} has a concurrency group: only the cut jobs have one")
-    if name in CUT_JOBS and job.get("concurrency") != {
-        "group": CUT_GROUPS[name],
-        "cancel-in-progress": False,
-    }:
+    if name not in CONCURRENCY and "concurrency" in job:
         findings.append(
-            f"job {name} must hold the group {CUT_GROUPS[name]} (its own: one queue that drops a "
-            "waiting job would drop the other cut) and never cancel"
+            f"job {name} has a concurrency group: only {', '.join(CONCURRENCY)} may have one"
         )
+    if name in CONCURRENCY and job.get("concurrency") != CONCURRENCY[name]:
+        wanted = CONCURRENCY[name]
+        findings.append(
+            f"job {name} must hold the group {wanted['group']} with cancel-in-progress: "
+            f"{str(wanted['cancel-in-progress']).lower()}, got {job.get('concurrency')!r}"
+        )
+    return findings
+
+
+def may_cancel(concurrency: object) -> bool:
+    """Return True when a concurrency block lets a newer run cancel what it sets.
+
+    An absent block, or one with no cancel-in-progress, cancels nothing; any value but false does.
+    """
+    mapping = as_mapping(concurrency)
+    return mapping is not None and mapping.get("cancel-in-progress", False) is not False
+
+
+def cancel_findings(top: dict[str, object], jobs: dict[str, object]) -> list[str]:
+    """Return a finding for the workflow, or a host-changing job, that a newer run may cancel."""
+    findings: list[str] = []
+    workflow_concurrency = as_mapping(top.get("concurrency")) or {}
+    if may_cancel(workflow_concurrency):
+        value = workflow_concurrency.get("cancel-in-progress")
+        findings.append(
+            f"the workflow has cancel-in-progress: {'true' if value is True else repr(value)}: a "
+            "newer run must never cancel a run that has begun changing a host"
+        )
+    for name in NEVER_CANCELLED:
+        job_mapping = as_mapping(jobs.get(name))
+        if job_mapping is not None and may_cancel(job_mapping.get("concurrency")):
+            concurrency = as_mapping(job_mapping["concurrency"]) or {}
+            value = concurrency.get("cancel-in-progress")
+            findings.append(
+                f"job {name} has cancel-in-progress: {'true' if value is True else repr(value)}: "
+                "a newer run must never cancel a job that changes a host or writes a tag"
+            )
     return findings
 
 
@@ -987,6 +1028,7 @@ def release_findings(workflow: object, others: frozenset[str]) -> list[str]:
         cutting = as_mapping(jobs[name])
         if cutting is not None:
             findings.extend(cut_token_findings(name, cutting))
+    findings.extend(cancel_findings(top, jobs))
     findings.extend(named_environment_findings(jobs))
     return findings
 

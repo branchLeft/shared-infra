@@ -472,10 +472,64 @@ class ReleaseWorkflowTests(unittest.TestCase):
             document["concurrency"] = {"group": "release", "cancel-in-progress": True}
 
         def on_a_call(document: dict[str, object]) -> None:
-            job(document, "approve")["concurrency"] = {"group": "release"}
+            job(document, "deliver")["concurrency"] = {"group": "release"}
 
         self.assert_red(add, "the workflow has concurrency, which is not allowed")
-        self.assert_red(on_a_call, "job approve has a concurrency group")
+        self.assert_red(on_a_call, "job deliver has a concurrency group")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_decide_must_hold_its_group_and_never_cancel(self) -> None:
+        decide = "job decide must hold the group release-decide with cancel-in-progress: false"
+        self.assert_red(remove_key("decide", "concurrency"), decide)
+        self.assert_red(
+            set_key("decide", "concurrency", {"group": "release-decide"}),
+            decide,
+        )
+        self.assert_red(
+            set_key(
+                "decide", "concurrency", {"group": "release-decide", "cancel-in-progress": True}
+            ),
+            decide,
+        )
+        self.assert_red(
+            set_key("decide", "concurrency", {"group": "release-cut", "cancel-in-progress": False}),
+            "job decide must hold the group release-decide",
+        )
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_approve_must_hold_its_group_and_cancel_an_older_waiting_one(self) -> None:
+        approve = "job approve must hold the group release-approve with cancel-in-progress: true"
+        self.assert_red(remove_key("approve", "concurrency"), approve)
+        self.assert_red(
+            set_key("approve", "concurrency", {"group": "release-approve"}),
+            approve,
+        )
+        self.assert_red(
+            set_key(
+                "approve", "concurrency", {"group": "release-approve", "cancel-in-progress": False}
+            ),
+            approve,
+        )
+        self.assert_red(
+            set_key(
+                "approve", "concurrency", {"group": "release-decide", "cancel-in-progress": True}
+            ),
+            "job approve must hold the group release-approve",
+        )
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_no_job_that_changes_a_host_may_be_cancelled(self) -> None:
+        cancelling = {"group": "release-x", "cancel-in-progress": True}
+
+        def top(document: dict[str, object]) -> None:
+            document["concurrency"] = {"group": "release", "cancel-in-progress": True}
+
+        self.assert_red(top, "the workflow has cancel-in-progress: true")
+        for name in ("deliver", "deliver-held", "cut", "cut-held"):
+            self.assert_red(
+                set_key(name, "concurrency", cancelling),
+                f"job {name} has cancel-in-progress: true",
+            )
         self.assertEqual([], self.findings())
 
     def test_sabotage_an_expression_inside_a_script(self) -> None:

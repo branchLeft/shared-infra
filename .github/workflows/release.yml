@@ -72,6 +72,11 @@ jobs:
     # CI runner image pin"); the other runner jobs of this file are pinned the same way.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # One decide runs at a time; the newest waits, and GitHub drops an older waiting one. Never
+    # cancels a running decide: a run that has begun reading is left to finish.
+    concurrency:
+      group: release-decide
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: read
@@ -162,6 +167,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-approval
+    # A newer release that needs the owner replaces an older one still waiting for the owner, so
+    # there is never more than one approval to give. It reaches no host.
+    concurrency:
+      group: release-approve
+      cancel-in-progress: true
     permissions:
       contents: read
       actions: read

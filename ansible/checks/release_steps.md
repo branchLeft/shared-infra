@@ -67,6 +67,26 @@ ignored. Anything that cannot be read (the run list, the jobs of an older run, t
 nothing. The run list is read page by page (`run_list`, 100 a page) until the total GitHub states
 is reached, at most ten pages; a list not read whole delivers nothing.
 
+### Queueing: which runs wait, and which are cancelled
+
+`decide` and `approve` are the two jobs where a newer run acts on an older one. The two cut jobs hold
+their own groups, which never cancel; the two call jobs hold no group at all.
+
+- `decide` (group `release-decide`, never cancels): one decide runs at a time. A newer run's decide
+  waits, and GitHub drops an older one still waiting. A dropped run's decide is cancelled, so every
+  later job of it is skipped (`cut` and `cut-held` need `decide` to have succeeded), nothing reaches a
+  host, and `overlap_problem` and `past_decide` read it as finished and not delivered.
+- `approve` (group `release-approve`, cancels): a newer release that gets to its own `approve`
+  replaces an older run still waiting for the owner's click, so there is never more than one
+  approval to give. A cancelled `approve` means `deliver-held` and `cut-held` do not run (each needs
+  `approve` to have succeeded), while `cut` for the routine hosts of the same run is unaffected (it
+  needs only `decide` and `deliver`). `approve` reaches no host, so cancelling it changes no host.
+- `deliver`, `deliver-held`, `cut` and `cut-held` never cancel a run that has begun, and the workflow
+  holds no cancelling group. `check_delivery.py release` refuses each of these settings.
+
+A waiting older run that has not yet got past `decide` is read by a later run as not waiting for the
+owner: it blocks that later run until it finishes, which is the safe direction.
+
 An older run that has held its blocking job for more than twelve hours (`STUCK_AFTER`, timed from
 the job's start, or from the run's creation while it is queued) is not a quiet wait: this run ends
 red and names it (`StuckRun`), and later releases do the same until that run is cancelled or fixed.

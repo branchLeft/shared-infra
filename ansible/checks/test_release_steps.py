@@ -96,6 +96,11 @@ def job_row(name: str, status: str) -> dict[str, object]:
     return {"name": name, "status": status}
 
 
+def finished_row(name: str, conclusion: str) -> dict[str, object]:
+    """One finished job of a run, with the conclusion GitHub gives it, as GitHub lists it."""
+    return {"name": name, "status": "completed", "conclusion": conclusion}
+
+
 class Quiet(unittest.TestCase):
     """A test case whose steps print their summary to nowhere."""
 
@@ -719,6 +724,68 @@ class DecideTests(Quiet):
         self.assertEqual("on", outputs["switch"])
         asked = [c[-1] for c, _ in fake.calls if "/actions/runs/" in c[-1]]
         self.assertEqual([], asked, "only an older run that is not finished has its jobs read")
+
+    def test_a_run_whose_decide_was_dropped_neither_blocks_nor_counts_as_delivered(self) -> None:
+        # A newer pending run displaced this run's decide from release-decide: GitHub cancels that
+        # job, and every job after it is skipped, so nothing reached a host.
+        rows = [
+            finished_row(release_steps.JOB_NAMES["decide"], "cancelled"),
+            *(
+                finished_row(release_steps.JOB_NAMES[name], "skipped")
+                for name in ("deliver", "approve", "deliver-held", "cut", "cut-held")
+            ),
+        ]
+        fake = FakeRunner()
+        fake.jobs = {"900": {"total_count": len(rows), "jobs": rows}}
+        self.assertFalse(release_steps.past_decide(fake, {}, REPOSITORY, 900))
+        _, outputs = self.overlapped([release_run(900, "completed")], {})
+        self.assertEqual("on", outputs["switch"])
+
+    def test_a_run_whose_approve_was_cancelled_counts_as_delivered_only_for_what_it_applied(
+        self,
+    ) -> None:
+        # approve is not a job that changes a host: its cancellation alone is no delivery.
+        nothing_applied = [
+            finished_row(release_steps.JOB_NAMES["decide"], "success"),
+            finished_row(release_steps.JOB_NAMES["approve"], "cancelled"),
+            finished_row(release_steps.JOB_NAMES["deliver-held"], "skipped"),
+            finished_row(release_steps.JOB_NAMES["cut-held"], "skipped"),
+        ]
+        fake = FakeRunner()
+        fake.jobs = {"900": {"total_count": len(nothing_applied), "jobs": nothing_applied}}
+        self.assertFalse(release_steps.past_decide(fake, {}, REPOSITORY, 900))
+        # The routine delivery before it did reach hosts, so that run counts as delivered.
+        applied = [
+            *nothing_applied,
+            finished_row(release_steps.JOB_NAMES["deliver"], "success"),
+        ]
+        fake.jobs = {"900": {"total_count": len(applied), "jobs": applied}}
+        self.assertTrue(release_steps.past_decide(fake, {}, REPOSITORY, 900))
+
+    def test_an_older_run_whose_approve_was_cancelled_does_not_block_a_later_one(self) -> None:
+        rows = [
+            finished_row(release_steps.JOB_NAMES["decide"], "success"),
+            finished_row(release_steps.JOB_NAMES["approve"], "cancelled"),
+        ]
+        _, outputs = self.overlapped(
+            [release_run(900, "completed")],
+            {"900": {"total_count": len(rows), "jobs": rows}},
+        )
+        self.assertEqual("on", outputs["switch"])
+
+    def test_an_older_run_still_waiting_for_the_decide_slot_blocks_a_later_run(self) -> None:
+        # Not finished, and not waiting at approve: it may still deliver, so the later run waits.
+        jobs = {
+            "900": {
+                "total_count": 1,
+                "jobs": [job_row(release_steps.JOB_NAMES["decide"], "queued")],
+            }
+        }
+        _, outputs = self.overlapped([release_run(900, "queued")], jobs)
+        self.assertEqual("off", outputs["switch"])
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertIn("older release run 900", text)
+        self.assertIn("not waiting for the owner", text)
 
     def test_sabotage_what_cannot_be_read_delivers_nothing(self) -> None:
         busy_rows = {"total_count": 1, "jobs": [job_row("Something else", "completed")]}
