@@ -556,7 +556,7 @@ jobs:
       # The no-op gate's contract is checked by the shared action, which reads
       # only this workflow file, so this repo keeps no test of its own for it.
       - name: Check the no-op gate contract
-        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@00fb9fc63b23e9cd77459f1c4d8010deb5950beb # v1.8.0
+        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@bbe80d9cb286c42a88da610aca6e9893dc841c6b # v1.8.0
         with:
           workflow: .github/workflows/ci.yml
           pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply hetzner-release-records-plan:hetzner-release-records-apply
