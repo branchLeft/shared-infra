@@ -51,6 +51,9 @@ LOGICAL_OPS = frozenset({"create", "update", "delete", "replace"})
 # carries). Applied to the whole message before its first line is taken.
 IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 IPV6 = re.compile(r"\b(?:[0-9A-Fa-f]{0,4}:){3,}[0-9A-Fa-f]{0,4}\b")
+# A compressed address (`fe80::1`): hex groups around `::`, with a digit in it, so that a name such as
+# `a::b` (letters only) is not one.
+IPV6_COMPRESSED = re.compile(r"\b(?=[0-9A-Fa-f:]*\d)[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4})*::(?:[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4})*)?")
 MAIL_ADDRESS = re.compile(r"\S+@\S+")
 SECRET_RUN = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
 NAME_LIMIT = 80
@@ -171,7 +174,7 @@ def redact(message: object) -> object:
     first line is taken (so a secret cut at the line's end is still whole when it is replaced)."""
     if not isinstance(message, str):
         return message
-    for pattern in (MAIL_ADDRESS, IPV4, IPV6, SECRET_RUN):
+    for pattern in (MAIL_ADDRESS, IPV4, IPV6, IPV6_COMPRESSED, SECRET_RUN):
         message = pattern.sub("?", message)
     return message
 

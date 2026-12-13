@@ -233,6 +233,18 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(result.reason, verdict.REASON_NO_STEP_CHANGES)
         self.assertEqual(result.detail, "plan-has-changes: plan-shape: unrecognised goal key(s): id")
 
+    def test_no_verdict_from_plan_has_changes_is_never_clean(self) -> None:
+        for value in ("", "maybe", "True", "FALSE"):
+            for stack in ("mail", "estate"):
+                with self.subTest(value=value, stack=stack):
+                    result = verdict.decide("success", ROOT_ONLY, value, BEFORE, AFTER, None, stack)
+                    self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_NO_VERDICT))
+
+    def test_a_replace_the_summary_counts_that_no_step_lists_is_unreadable(self) -> None:
+        listed = json.dumps({"steps": [root_step()], "changeSummary": {"replace": 1}})
+        result = decide(text=listed, has_changes="false")
+        self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_COUNT_MISMATCH))
+
     def test_an_unknown_kind_of_step_is_unreadable_and_its_name_is_not_printed(self) -> None:
         for op in ("read-replacement", "import", "Bad Op; rm"):
             with self.subTest(op=op):
@@ -385,6 +397,24 @@ class RedactionTests(unittest.TestCase):
         reason = self.failed(f"login failed with {secret}")
         self.assertNotIn("bPxRfi", reason)
         self.assertNotIn("K7MDENG", reason)
+
+    def test_a_secret_at_the_end_of_a_long_error_line_is_never_printed(self) -> None:
+        # The line is cut at 120 characters: a secret redacted only after the cut would leave its first
+        # characters, which are too short to match a run.
+        secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        reason = self.failed("step " * 22 + "key " + secret)
+        self.assertNotIn(secret[:10], reason)
+        self.assertNotIn("wJalrX", reason)
+
+    def test_a_compressed_ipv6_address_is_never_printed(self) -> None:
+        for address in ("fe80::1", "2a01::1"):
+            with self.subTest(address=address):
+                self.assertNotIn(address, self.failed(f"route {address} failed"))
+
+    def test_names_with_a_double_colon_and_no_digit_stay_readable(self) -> None:
+        for text in ("a::b", "urn:pulumi:x::y::z", "hcloud:index/server:Server"):
+            with self.subTest(text=text):
+                self.assertEqual(verdict.redact(text), text)
 
     def test_an_ordinary_error_line_is_kept(self) -> None:
         self.assertEqual(self.failed("no such stack: production"), f"{verdict.REASON_PREVIEW_FAILED}: no such stack: production")

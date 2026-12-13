@@ -196,7 +196,8 @@ jobs:
       # The update plan is saved by a second preview, as the plan job does, for the
       # no-change check. If this version of the CLI refuses a plan saved with a refresh, the
       # plan is saved without one: the check then compares a refreshed preview with a plan
-      # from the stored state, and any difference reads as a change, never as clean.
+      # from the stored state. plan-has-changes' answer is a note on every stack except network and
+      # estate, where `true` with no changing step is DRIFT (pulumi_drift_verdict.md).
       - name: Save the update plan for the no-change check
         continue-on-error: true
         run: |

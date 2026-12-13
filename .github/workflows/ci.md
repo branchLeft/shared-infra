@@ -265,6 +265,6 @@ change merged and waiting for its apply approval is `SKIPPED` while that run wai
 once the apply has finished, the next night's check compares the running state with the code. An
 `UNREADABLE` whose `Why` says a step of a kind the check does not know, or that the change summary
 does not count the steps, is a preview the check could not read in full, not a change. The first night after this
-check was added may be red on every stack, because the shared action has never read a preview taken
-with `--refresh`: read each stack's job summary for the action's reason line, which names what it did
-not recognise.
+check was added may be red on network and estate, where the shared action's `true` with no changing
+step is DRIFT, because the shared action has never read a preview taken with `--refresh`: read each
+stack's job summary for the action's reason line, which names what it did not recognise.
