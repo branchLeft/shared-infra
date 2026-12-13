@@ -41,7 +41,11 @@ run needs, from the event and the files it changed. The rules, in the order they
   role reaches another when a file of it names it textually (`branchleft.name`, `../name`,
   `roles/name`, `patterns/name`, in a file that is not a `.md` file and outside a comment; a
   comment is cut first, except in a file with a triple-quoted string, which is read whole), or
-  when the structured scan reads one of these:
+  when a Python file of it holds a string literal whose whole value is the name (a path joined
+  from parts such as `ROOT / "name" / "vars"`, a helper called with `"name"`, or a tuple holding
+  it; a name inside a longer string, or only in a comment, links nothing; a Python file that
+  does not parse is read for any quoted whole name), or when the structured scan reads one of
+  these:
   - `include_role` or `import_role` (block, inline `{name: x}` or `name=x`), and a play's
     `roles:` or a role's `dependencies:` (`- x`, `- role: x`, `- { role: x }`, an inline
     list), naming `branchleft.x`, a bare `x`, or a path ending in `x`. A `{{ variable }}` is

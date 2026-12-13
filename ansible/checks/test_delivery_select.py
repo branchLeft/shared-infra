@@ -569,7 +569,8 @@ class SelectDeliveryTest(unittest.TestCase):
     def test_a_comment_only_edit_beside_a_role_runs_only_that_role(self) -> None:
         selection = self.selected([".yamllint", ROLE_FILE], comment_only=True)
         self.assertTrue(selection.run_shards)
-        self.assertEqual(("roles/ci_login",), selection.directories)
+        # ci_jump's unit test holds "ci_login" as an owner key, a whole-name literal, so it links.
+        self.assertEqual(("roles/ci_jump", "roles/ci_login"), selection.directories)
 
     def test_a_real_lint_setting_edit_still_runs_every_shard(self) -> None:
         for name in delivery_select.LINT_SETTINGS:

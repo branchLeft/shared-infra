@@ -93,9 +93,9 @@ class SelectionTest(unittest.TestCase):
                 self.assertEqual(self.shards, self.queue_entry("ansible/roles/egress_nat/x", path))
 
     def test_a_merge_queue_entry_that_changed_one_role_runs_that_role_alone(self) -> None:
-        chosen = self.queue_entry("ansible/roles/egress_nat/tasks/main.yml")
-        self.assertEqual({"ansible/roles/egress_nat"}, paths_of(chosen))
-        self.assertEqual(self.pull_request("ansible/roles/egress_nat/tasks/main.yml"), chosen)
+        chosen = self.queue_entry("ansible/roles/storage_gateway/tasks/main.yml")
+        self.assertEqual({"ansible/roles/storage_gateway"}, paths_of(chosen))
+        self.assertEqual(self.pull_request("ansible/roles/storage_gateway/tasks/main.yml"), chosen)
 
     def test_a_merge_queue_entry_is_narrowed_as_a_pull_request_is(self) -> None:
         # A control that the two events share one set of rules, on every kind of file.
@@ -131,9 +131,9 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(self.shards, ci_select.select("workflow_dispatch", [], self.shards, ROOT))
 
     def test_a_role_change_runs_that_role_alone(self) -> None:
-        chosen = self.pull_request("ansible/roles/egress_nat/tasks/main.yml")
-        self.assertEqual({"ansible/roles/egress_nat"}, paths_of(chosen))
-        every = [s for s in self.shards if s["path"] == "ansible/roles/egress_nat"]
+        chosen = self.pull_request("ansible/roles/storage_gateway/tasks/main.yml")
+        self.assertEqual({"ansible/roles/storage_gateway"}, paths_of(chosen))
+        every = [s for s in self.shards if s["path"] == "ansible/roles/storage_gateway"]
         self.assertEqual(every, chosen)
 
     def test_a_change_in_every_role_and_pattern_runs_all_of_its_scenarios(self) -> None:
@@ -206,9 +206,9 @@ class SelectionTest(unittest.TestCase):
 
     def test_a_role_file_change_still_runs_that_roles_shard(self) -> None:
         # The narrowing the issue says works for roles must keep working, on both events.
-        path = "ansible/roles/egress_nat/tasks/main.yml"
-        own = [shard for shard in self.shards if shard["path"] == "ansible/roles/egress_nat"]
-        self.assertTrue(own, "egress_nat has no shard to test")
+        path = "ansible/roles/storage_gateway/tasks/main.yml"
+        own = [shard for shard in self.shards if shard["path"] == "ansible/roles/storage_gateway"]
+        self.assertTrue(own, "storage_gateway has no shard to test")
         self.assertEqual(own, self.pull_request(path))
         self.assertEqual(own, self.queue_entry(path))
 
@@ -223,9 +223,9 @@ class SelectionTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertEqual([], self.pull_request(path))
-        own = [shard for shard in self.shards if shard["path"] == "ansible/roles/egress_nat"]
+        own = [shard for shard in self.shards if shard["path"] == "ansible/roles/storage_gateway"]
         chosen = self.pull_request(
-            "ansible/roles/egress_nat/tasks/main.yml", "ansible/checks/host_roles/edge1.yml"
+            "ansible/roles/storage_gateway/tasks/main.yml", "ansible/checks/host_roles/edge1.yml"
         )
         self.assertEqual(own, chosen)
 
@@ -322,8 +322,8 @@ class SelectionTest(unittest.TestCase):
     def test_a_role_that_nothing_names_runs_alone(self) -> None:
         # The control of the test above: the closure does not widen a selection that has nothing
         # to add.
-        chosen = self.pull_request("ansible/roles/egress_nat/tasks/main.yml")
-        self.assertEqual({"ansible/roles/egress_nat"}, paths_of(chosen))
+        chosen = self.pull_request("ansible/roles/storage_gateway/tasks/main.yml")
+        self.assertEqual({"ansible/roles/storage_gateway"}, paths_of(chosen))
 
     def test_every_file_a_role_reads_outside_ansible_runs_that_role(self) -> None:
         reads = ci_select.reads_by_path(ROOT)
@@ -1254,6 +1254,86 @@ class TextReferenceSabotageTest(unittest.TestCase):
         self.assertEqual(["a"], chosen_by(mutant, case))
 
 
+class CodeNameLinkTest(unittest.TestCase):
+    """A Python file that holds a role's whole name in code links to that role."""
+
+    def selected(self, text: str) -> list[str]:
+        case = Case({**PLAIN, role_file("b", "tests/test_x.py"): text}, (role_file("a"),), None)
+        return chosen_by(ci_select, case)
+
+    def test_a_path_joined_from_parts_links(self) -> None:
+        self.assertEqual(["a", "b"], self.selected('VARS = ROOT / "a" / "vars"\n'))
+
+    def test_a_helper_called_with_the_name_links(self) -> None:
+        self.assertEqual(["a", "b"], self.selected('def load():\n    return read_vars("a")\n'))
+
+    def test_a_tuple_holding_the_name_links(self) -> None:
+        self.assertEqual(["a", "b"], self.selected('SOURCES = (("a", "vars"),)\n'))
+
+    def test_a_name_inside_a_longer_string_makes_no_link(self) -> None:
+        self.assertEqual(["a"], self.selected('NAME = "a_extra"\n'))
+
+    def test_a_comment_with_a_quoted_name_makes_no_link(self) -> None:
+        self.assertEqual(["a"], self.selected('# loads the "a" vars\nVALUE = 1\n'))
+
+    def test_a_file_that_does_not_parse_still_links(self) -> None:
+        self.assertEqual(
+            ["a", "b"], self.selected('def broken(:\n    return ROOT / "a" / "vars"\n')
+        )
+
+
+class CodeNameSabotageTest(unittest.TestCase):
+    """The code-name rule and its fallback, broken in the source, each turn their case red."""
+
+    def mutant(self, marker: str, replacement: str) -> types.ModuleType:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        # A marker that matched nothing, or twice, would make the mutation a no-op or a mess.
+        self.assertEqual(1, source.count(marker), marker)
+        return load_variant(source.replace(marker, replacement))
+
+    def test_dropping_the_code_name_rule_loses_a_joined_path(self) -> None:
+        mutant = self.mutant(
+            "        for other, names in code.items():\n",
+            "        for other, names in {}.items():\n",
+        )
+        case = Case(
+            {**PLAIN, role_file("b", "tests/test_x.py"): 'VARS = ROOT / "a" / "vars"\n'},
+            (role_file("a"),),
+            ["a", "b"],
+        )
+        self.assertEqual(["a", "b"], chosen_by(ci_select, case))
+        self.assertEqual(["a"], chosen_by(mutant, case))
+
+    def test_dropping_the_fallback_loses_a_file_that_does_not_parse(self) -> None:
+        mutant = self.mutant(
+            "        return {match.group(2) for match in QUOTED_NAME.finditer(text)}\n",
+            "        return set()\n",
+        )
+        case = Case(
+            {**PLAIN, role_file("b", "tests/test_x.py"): 'def broken(:\n    x = "a"\n'},
+            (role_file("a"),),
+            ["a", "b"],
+        )
+        self.assertEqual(["a", "b"], chosen_by(ci_select, case))
+        self.assertEqual(["a"], chosen_by(mutant, case))
+
+
+class CodeNameRealTreeTest(unittest.TestCase):
+    """Two roles whose tests read a sibling role by its name, on this repository."""
+
+    def test_a_vars_change_in_host_look_selects_demo1_build(self) -> None:
+        chosen = ci_select.select(
+            "pull_request", ["ansible/roles/host_look/vars/main.yml"], real_shards(), ROOT
+        )
+        self.assertIn("ansible/roles/demo1_build", paths_of(chosen))
+
+    def test_a_vars_change_in_export_bundler_selects_demo1_build(self) -> None:
+        chosen = ci_select.select(
+            "pull_request", ["ansible/roles/export_bundler/vars/main.yml"], real_shards(), ROOT
+        )
+        self.assertIn("ansible/roles/demo1_build", paths_of(chosen))
+
+
 class RealTreeScanTest(unittest.TestCase):
     """The structured scan on this repository, where one new templated name must not slip by."""
 
@@ -1297,9 +1377,15 @@ class RealTreeScanTest(unittest.TestCase):
         shards = real_shards()
         changed = "ansible/roles/node_exporter/handlers/main.yml"
         chosen = paths_of(ci_select.select("pull_request", [changed], shards, ROOT))
-        expected = {"ansible/roles/node_exporter"} | ci_select.references(ROOT)[
-            "ansible/roles/node_exporter"
-        ]
+        # Every role that names the changed one, and every role that names those, as the
+        # selection closes over the graph.
+        graph = ci_select.references(ROOT)
+        expected = {"ansible/roles/node_exporter"}
+        pending = ["ansible/roles/node_exporter"]
+        while pending:
+            for dependent in graph.get(pending.pop(), set()) - expected:
+                expected.add(dependent)
+                pending.append(dependent)
         self.assertEqual(expected, chosen)
 
 

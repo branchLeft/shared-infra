@@ -117,7 +117,7 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
     of these may be a way the changed unit is reached that the selection cannot see.
 ```
 
-## Block 12 (source lines 645-650)
+## Block 12 (source lines 668-673)
 
 ```text
     Map each role or pattern to the other ones whose files name it.
@@ -128,6 +128,11 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
     triple-quoted string, which is read whole, since a line that opens with a hash inside
     such a string may hold a path. A comment kept by mistake runs one shard more, never one
     less.
+
+    A Python file also names a unit whose whole name is one of its string literals, such as
+    ``ROLES / "host_look" / "vars"``, ``read_vars("host_look")`` or a tuple holding the name.
+    The literals are read with ast, so a comment names nothing; a name inside a longer string
+    names nothing; a Python file that does not parse is read for any quoted whole name.
 ```
 
 ## Block 13 (source lines 690-695)
