@@ -18,9 +18,8 @@ name: Ansible drift check
 # SSH_PUSH_HOSTS, is optional: empty means every host is pulled. The same environment holds the
 # plan job's secrets of ansible-delivery.yml.
 # The job grants actions: read to the drift job, and contents: read, which the reusable
-# workflow's own top-level permission also carries. The grant issues: write is kept because
-# test_drift_caller.py requires exactly these three grants. The reusable workflow at v1.9.0 opens no
-# issue (its alert job is gone), so that grant is unused; removing it needs that test changed.
+# workflow's own top-level permission also carries. No issues grant: the reusable workflow at
+# v1.9.0 opens no issue, and test_drift_caller.py refuses one.
 
 on:
   schedule:
@@ -30,7 +29,6 @@ on:
 permissions:
   actions: read
   contents: read
-  issues: write
 
 jobs:
   drift-check:

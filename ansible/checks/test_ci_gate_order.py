@@ -570,10 +570,10 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
 
 SUMMARY_PERMISSIONS = {"contents": "read", "actions": "read"}
 SUMMARY_CONDITION = "always() && github.event_name == 'schedule' && needs.roles.result == 'failure'"
-# The only workflow files that may grant issues: write. The drift caller's alert job opens its
-# drift issue through a reusable workflow in branchLeft/github-workflows. The CrowdSec pin check
-# opens or updates one issue with its own token and writes nothing else.
-ISSUE_WRITE_ALLOWLIST = frozenset({"ansible-drift-check.yml", "crowdsec-hub-pin-check.yml"})
+# The only workflow files that may grant issues: write. The CrowdSec pin check opens or updates
+# one issue with its own token and writes nothing else. The drift caller grants no issues: write
+# (its reusable workflow opens no issue since v1.9.0), so it is not listed.
+ISSUE_WRITE_ALLOWLIST = frozenset({"crowdsec-hub-pin-check.yml"})
 # What a step of this workflow must never contain: nothing here starts, wakes or prompts an
 # agent, or dispatches another workflow. The summary of a red daily run is read by a person.
 FORBIDDEN_IN_STEPS = (
@@ -657,15 +657,14 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
             summary_job_problems(wider),
         )
 
-    def test_no_workflow_grants_issues_write_except_the_allowlisted_drift_caller(self) -> None:
+    def test_no_workflow_grants_issues_write_except_the_allowlisted_crowdsec_check(self) -> None:
         # A workflow's own token files an issue in this repository, outside the one place issues
-        # live. The one allowlisted caller is moved by a change in github-workflows first.
+        # live. The drift caller is not on the list: a grant there is found here as well.
         writers = issue_writers(WORKFLOWS)
         self.assertEqual(
             [],
             [entry for entry in writers if entry.split(":")[0] not in ISSUE_WRITE_ALLOWLIST],
         )
-        self.assertIn("ansible-drift-check.yml:workflow", writers, "a control: the scan sees it")
 
     def test_the_issue_write_scan_sees_a_job_a_workflow_and_write_all(self) -> None:
         # The control of the test above, on files made here: each way of granting the write is found
