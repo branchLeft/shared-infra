@@ -10,9 +10,22 @@
     {
       "timer": "provisioning-controller.timer",
       "service": "provisioning-controller.service"
+    },
+    {
+      "timer": "branchleft-docker-image-prune.timer",
+      "service": "branchleft-docker-image-prune.service"
     }
   ],
-  "compose": [],
+  "compose": [
+    {
+      "instance": "control-plane",
+      "services": ["db", "zitadel", "portal", "console", "provisioning"]
+    },
+    {
+      "instance": "nextcloud1",
+      "services": ["app", "db", "redis"]
+    }
+  ],
   "ports": [],
   "tenants": false,
   "removed": {

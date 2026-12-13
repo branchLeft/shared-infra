@@ -6,9 +6,18 @@
     {
       "timer": "snds-collector.timer",
       "service": "snds-collector.service"
+    },
+    {
+      "timer": "branchleft-docker-image-prune.timer",
+      "service": "branchleft-docker-image-prune.service"
     }
   ],
-  "compose": [],
+  "compose": [
+    {
+      "instance": "edge",
+      "services": ["caddy", "crowdsec"]
+    }
+  ],
   "ports": [],
   "tenants": false,
   "removed": {

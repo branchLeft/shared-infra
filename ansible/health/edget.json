@@ -2,7 +2,12 @@
   "schema": 1,
   "host": "edget",
   "units": ["node_exporter.service"],
-  "timers": [],
+  "timers": [
+    {
+      "timer": "branchleft-docker-image-prune.timer",
+      "service": "branchleft-docker-image-prune.service"
+    }
+  ],
   "compose": [],
   "ports": [],
   "tenants": false,

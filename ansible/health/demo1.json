@@ -12,7 +12,12 @@
     "branchleft-health-router@6.service"
   ],
   "timers": [],
-  "compose": [],
+  "compose": [
+    {
+      "instance": "mail-spool",
+      "services": ["mail-spool"]
+    }
+  ],
   "ports": [],
   "tenants": false,
   "removed": {

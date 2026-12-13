@@ -14,6 +14,14 @@
     {
       "timer": "branchleft-slot-image-textfile.timer",
       "service": "branchleft-slot-image-textfile.service"
+    },
+    {
+      "timer": "branchleft-docker-image-prune.timer",
+      "service": "branchleft-docker-image-prune.service"
+    },
+    {
+      "timer": "branchleft-docker-user-watch.timer",
+      "service": "branchleft-docker-user-watch.service"
     }
   ],
   "compose": [
