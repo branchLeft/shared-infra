@@ -107,13 +107,36 @@ Every label states what the number is counted over, and the summary shows n besi
   in the program: `return-drill.yml` and `restore-drill.yml`) in the stored days within 30 days.
   A run is a drill by its workflow file, not by the words in its name. Null means none is stored.
 
+- **Releases by tag.** The same apply jobs, from push runs of `release.yml` whose job name, before
+  the first `/`, is `deliver` or `deliver-held`. Each one is in the delivery time figures and
+  is also counted on its own (`releases_by_tag`). Until `release.yml` has runs, the count is 0.
+- **Merged changes not yet on a host.** Read once a day from GitHub and from the checkout: the
+  commits on `main` after the head commit of the newest push run of `ansible-delivery.yml` whose
+  apply job succeeded (the run's `head_sha`), counted when `release_select.decide` says the commit's
+  changed paths reach a host. It needs the full history of `main`, and it counts the commits of
+  `origin/main` up to its tip, never the checked-out head, so a run on a branch does not count its
+  own commits. A shallow checkout is reported as not computed, never as a number. The workflow
+  checks out with `fetch-depth: 0` for this.
+- **Merged to running on the host.** For each first-parent commit of `main` that reaches a host,
+  the minutes from the commit's merge (its committer time) to the end of the first apply whose
+  commit contains it. A delivery that reaches several hosts ends when the last of them has
+  finished, and only a delivery whose apply jobs all succeeded counts. A release by tag counts its
+  `deliver` and `deliver-held` apply jobs and no others. Each commit is counted once, on the UTC
+  day of that apply: the day's stored figure is the minutes for the commits that apply delivered.
+  The 7-day and 14-day figures are the median, p90 and count over those stored values. A commit
+  not yet applied is not in the median; "Merged changes not yet on a host" counts it. The applies
+  are the newest ten successful deliveries, so a day older than them is reported as not computed.
+  This is the wait a change spends before a host runs it. It is not delivery time, which starts
+  when the delivery run is created. The sampled queue figure leaves 20 calls unspent for this
+  number, so the sample cannot use them all first.
+- **Last return drill.** The latest entry in `ansible/tools/return_drills.json` (`host`, `date`,
+  `run`). It reads "none yet" while the list is empty.
+
 Workflows are matched by their file, from the workflow list. The run's display name is not used,
 because it is free text.
 
 ## Not measured
 
-- Merged changes not yet on a host need the workspace's `state.py`, which lives in another
-  repository. That number is null, with a note.
 - Apply seconds for each host. One apply job applies every host, and the job data (its steps and
   times) does not split it by host; the per-host verdicts are only in the job log. That is not
   read, so the number is not measured.
@@ -138,4 +161,6 @@ The summary has a section that says, for the last 14 days: how many days are sto
 are partial and why; whether any day reached the 1,000-runs cap; how many runs could not be
 read and on which days; how many runs were open when read, how many are still being re-read,
 how many were given up and how many a re-read has added; the share of other runs sampled and
-the 1-in-N used; and the days whose sample was cut short or skipped for want of budget.
+the 1-in-N used; the days whose sample was cut short or skipped for want of budget; and, for each
+day, any per-day number (merged to running on the host) that could not be computed, with the
+reason. Such a number never stops the others.

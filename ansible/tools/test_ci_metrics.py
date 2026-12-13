@@ -3,14 +3,17 @@ touch the network."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import tempfile
 import unittest
 import urllib.parse
+import urllib.request
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 import ci_metrics
 
@@ -104,11 +107,11 @@ def _list(value: object) -> list[object]:
 
 
 def collect(
-    budget_limit: int, floor: int = 50, remaining: int | None = 4000
+    budget_limit: int, floor: int = 50, remaining: int | None = 4000, reserve: int = 0
 ) -> ci_metrics.DayRecord:
     budget = ci_metrics.Budget(budget_limit, floor)
     source = ci_metrics.Metered(RecordedSource(remaining), budget)
-    return ci_metrics.collect_day(source, REPO, DAY, budget)
+    return ci_metrics.collect_day(source, REPO, DAY, budget, reserve=reserve)
 
 
 def make_day(
@@ -353,9 +356,7 @@ class ReportTest(unittest.TestCase):
         text = ci_metrics.build_report(REPO, DAY, NOW, days).to_markdown()
         self.assertIn("Days with data so far: 1 of 7", text)
         self.assertIn("Moving the wrong way three days running?", text)
-        self.assertIn(
-            "Merged changes not yet on a host. This needs the workspace's state.py.", text
-        )
+        self.assertIn("| Merged changes not yet on a host | Not computed:", text)
         self.assertIn("Last restore drill: none stored in the last 30 days.", text)
 
 
@@ -906,6 +907,408 @@ class MainTest(unittest.TestCase):
             self.assertEqual(
                 ci_metrics.main(["not a repo", "--out-dir", out]), ci_metrics.EXIT_USAGE
             )
+
+
+class _CutShort:
+    """A reply whose body stops early, as a dropped connection leaves it."""
+
+    def __enter__(self) -> _CutShort:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        raise http.client.IncompleteRead(b"", 357520)
+
+
+class IncompleteReplyTest(unittest.TestCase):
+    def test_a_reply_cut_short_is_an_api_error_not_a_crash(self) -> None:
+        with (
+            mock.patch.object(urllib.request, "urlopen", return_value=_CutShort()),
+            self.assertRaises(ci_metrics.ApiError),
+        ):
+            ci_metrics.GitHub("token").get("repos/branchLeft/shared-infra/actions/runs")
+
+
+class ReleaseByTagTest(unittest.TestCase):
+    def test_a_release_run_counts_in_the_release_numbers_and_as_a_tag(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
+        jobs = [job("deliver / Apply host one", 1, "success", 0, 1, 40)]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual(part.release, (40.0,))
+        self.assertEqual(part.release_by_tag, 1)
+
+    def test_a_delivery_run_is_not_counted_as_a_tag(self) -> None:
+        delivery = run("ansible-delivery.yml", "push")
+        part = ci_metrics.contribution([delivery], {1: [job(APPLY, 1, "success", 0, 1, 50)]})
+        self.assertEqual(part.release, (50.0,))
+        self.assertEqual(part.release_by_tag, 0)
+
+    def test_a_release_apply_job_must_be_named_deliver_or_deliver_held(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
+        jobs = [
+            job("other / Apply host one", 1, "success", 0, 1, 40),
+            job("deliver-held / Apply host two", 1, "success", 0, 1, 30),
+        ]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual(part.release, (30.0,))
+        self.assertEqual(part.release_by_tag, 1)
+
+    def test_the_tag_count_is_stored_and_summed_over_the_window(self) -> None:
+        record = replace(make_day(DAY, 10.0), release_by_tag=2)
+        self.assertEqual(ci_metrics.day_from_json(ci_metrics.day_to_json(record)).release_by_tag, 2)
+        self.assertEqual(ci_metrics.window_figures({DAY: record}, DAY, 7).release_by_tag, 2)
+
+
+def under_ansible(paths: tuple[str, ...]) -> bool:
+    """A stand-in for the real reach test: a change under ansible/ reaches a host."""
+    return any(path.startswith("ansible/") for path in paths)
+
+
+class MergedNotOnHostTest(unittest.TestCase):
+    def test_only_commits_that_reach_a_host_are_counted(self) -> None:
+        commits = (
+            ("a", ("ansible/roles/x/tasks/main.yml",)),
+            ("b", ("README.md",)),
+            ("c", ("ansible/roles/y/tasks/main.yml",)),
+        )
+        self.assertEqual(ci_metrics.count_not_on_host(commits, under_ansible), 2)
+
+    def test_the_delivery_head_is_the_newest_run_whose_apply_succeeded(self) -> None:
+        delivery = ci_metrics.DELIVERY_WORKFLOW
+        candidates = [
+            ("newest", delivery, [job(APPLY, 1, "failure", 0, 1, 5)]),
+            ("older", delivery, [job(APPLY, 1, "success", 0, 1, 5)]),
+            ("oldest", delivery, [job(APPLY, 1, "success", 0, 1, 5)]),
+        ]
+        self.assertEqual(ci_metrics.newest_applied_head(candidates), "older")
+        self.assertIsNone(ci_metrics.newest_applied_head(candidates[:1]))
+
+
+class ReturnDrillFileTest(unittest.TestCase):
+    def write(self, text: str) -> Path:
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        with handle:
+            handle.write(text)
+        self.addCleanup(Path(handle.name).unlink)
+        return Path(handle.name)
+
+    def test_an_empty_list_means_no_drill_yet(self) -> None:
+        self.assertIsNone(ci_metrics.latest_drill(ci_metrics.read_drills(self.write("[]"))))
+
+    def test_the_latest_drill_is_the_one_with_the_latest_date(self) -> None:
+        text = json.dumps(
+            [
+                {"host": "h1", "date": "2026-11-01", "run": 5},
+                {"host": "h2", "date": "2026-12-01", "run": 9},
+            ]
+        )
+        latest = ci_metrics.latest_drill(ci_metrics.read_drills(self.write(text)))
+        self.assertEqual(latest, ci_metrics.Drill("h2", date(2026, 12, 1), 9))
+
+    def test_the_committed_drill_file_parses(self) -> None:
+        self.assertIsInstance(ci_metrics.read_drills(ci_metrics.DRILL_FILE), tuple)
+
+    def test_a_malformed_entry_is_refused(self) -> None:
+        with self.assertRaises(TypeError):
+            ci_metrics.read_drills(self.write('[{"host": "h1"}]'))
+
+
+class ReleaseDeliveryTest(unittest.TestCase):
+    """A delivery is a push of ansible-delivery.yml, or a scheduled or manual release.yml run."""
+
+    def test_only_a_schedule_or_a_manual_release_run_is_a_delivery(self) -> None:
+        self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "schedule")))
+        self.assertTrue(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")))
+        self.assertFalse(ci_metrics.is_needed(run(ci_metrics.RELEASE_WORKFLOW, "push")))
+
+    def test_a_release_run_that_only_decided_is_not_a_delivery(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "schedule")
+        jobs = [
+            job("decide / Decide what this release does", 1, "success", 0, 1, 2),
+            job("deliver / Plan every host, apply the routine hosts", 1, "skipped", 0, 1, 1),
+        ]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual((part.release, part.release_failed, part.release_by_tag), ((), (), 0))
+
+    def test_a_skipped_apply_job_of_a_release_is_not_counted(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
+        jobs = [job("deliver / Apply host one", 1, "skipped", 0, 1, 30)]
+        part = ci_metrics.contribution([release], {1: jobs})
+        self.assertEqual((part.release, part.release_failed), ((), ()))
+
+    def test_a_manual_release_whose_apply_failed_counts_as_a_failed_delivery(self) -> None:
+        release = run(ci_metrics.RELEASE_WORKFLOW, "workflow_dispatch")
+        part = ci_metrics.contribution(
+            [release], {1: [job("deliver / Apply host one", 1, "failure", 0, 1, 30)]}
+        )
+        self.assertEqual(part.release_failed, (30.0,))
+
+
+SCHEDULE_TIMES = {
+    10: "2026-12-07T10:00:00Z",
+    21: "2026-12-07T10:30:00Z",
+    20: "2026-12-07T11:00:00Z",
+}
+
+
+class ScriptedSource:
+    """A source that answers from a table of path prefixes, as a recorded API would."""
+
+    def __init__(self, table: dict[str, object]) -> None:
+        self._table = table
+
+    def get(self, path: str) -> ci_metrics.Reply:
+        for prefix, body in self._table.items():
+            if path.startswith(prefix):
+                return ci_metrics.Reply(body, None)
+        message = f"no reply for {path}"
+        raise ci_metrics.ApiError(message, status=404)
+
+
+class NewestDeliveryTest(unittest.TestCase):
+    def test_the_newest_applied_delivery_may_be_a_release_run(self) -> None:
+        repo = "branchLeft/shared-infra"
+        source = ScriptedSource(
+            {
+                f"repos/{repo}/actions/workflows?": {
+                    "workflows": [
+                        {"id": 1, "path": ".github/workflows/ansible-delivery.yml"},
+                        {"id": 2, "path": ".github/workflows/release.yml"},
+                    ]
+                },
+                # Run 10: an older push of the delivery workflow, applied.
+                f"repos/{repo}/actions/workflows/1/runs?": {
+                    "workflow_runs": [
+                        {
+                            **run_doc(10, "push", "completed", "success", SCHEDULE_TIMES[10]),
+                            "head_sha": "sha10",
+                        }
+                    ]
+                },
+                # Run 21: a manual release that applied, newer than run 10.
+                # Run 20: a scheduled release that only decided, newest of all.
+                f"repos/{repo}/actions/workflows/2/runs?": {
+                    "workflow_runs": [
+                        {
+                            **run_doc(20, "schedule", "completed", "success", SCHEDULE_TIMES[20]),
+                            "head_sha": "sha20",
+                        },
+                        {
+                            **run_doc(
+                                21, "workflow_dispatch", "completed", "success", SCHEDULE_TIMES[21]
+                            ),
+                            "head_sha": "sha21",
+                        },
+                    ]
+                },
+                f"repos/{repo}/actions/runs/10/jobs": {
+                    "jobs": [
+                        job_doc(
+                            10,
+                            APPLY,
+                            "success",
+                            SCHEDULE_TIMES[10],
+                            SCHEDULE_TIMES[10],
+                            SCHEDULE_TIMES[10],
+                        )
+                    ]
+                },
+                f"repos/{repo}/actions/runs/21/jobs": {
+                    "jobs": [
+                        job_doc(
+                            21,
+                            "deliver / Apply host one",
+                            "success",
+                            SCHEDULE_TIMES[21],
+                            SCHEDULE_TIMES[21],
+                            SCHEDULE_TIMES[21],
+                        )
+                    ]
+                },
+                f"repos/{repo}/actions/runs/20/jobs": {
+                    "jobs": [
+                        job_doc(
+                            20,
+                            "decide / Decide what this release does",
+                            "success",
+                            SCHEDULE_TIMES[20],
+                            SCHEDULE_TIMES[20],
+                            SCHEDULE_TIMES[20],
+                        )
+                    ]
+                },
+            }
+        )
+        workflow_ids = ci_metrics.workflow_ids(source, repo)
+        candidates = ci_metrics.delivery_candidates(source, repo, workflow_ids)
+        self.assertEqual(ci_metrics.newest_applied_head(candidates), "sha21")
+
+
+def at_utc(day: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 12, day, hour, minute, tzinfo=UTC)
+
+
+class MergedToHostTest(unittest.TestCase):
+    def test_each_commit_counts_once_from_the_first_apply_that_contains_it(self) -> None:
+        applied = [("h0", at_utc(11, 10)), ("h1", at_utc(12, 10)), ("h2", at_utc(12, 14))]
+        between = {
+            "h1": [("a", at_utc(12, 9))],
+            "h2": [("b", at_utc(12, 11))],
+        }
+        values = ci_metrics.running_minutes(
+            applied, date(2026, 12, 12), lambda _previous, head: between[head]
+        )
+        self.assertEqual(values, [60.0, 180.0])
+
+    def test_a_day_without_an_apply_has_no_values(self) -> None:
+        applied = [("h0", at_utc(11, 10)), ("h1", at_utc(12, 10))]
+        values = ci_metrics.running_minutes(applied, date(2026, 12, 13), lambda _p, _h: [])
+        self.assertEqual(values, [])
+
+    def test_a_day_older_than_the_window_is_not_computed(self) -> None:
+        applied = [("h0", at_utc(11, 10)), ("h1", at_utc(12, 10))]
+        with self.assertRaises(ci_metrics.NotComputedError):
+            ci_metrics.running_minutes(applied, date(2026, 12, 10), lambda _p, _h: [])
+
+    def test_the_oldest_apply_in_the_window_has_no_start_so_it_is_not_computed(self) -> None:
+        applied = [("h0", at_utc(11, 10)), ("h1", at_utc(12, 10))]
+        with self.assertRaises(ci_metrics.NotComputedError):
+            ci_metrics.running_minutes(applied, date(2026, 12, 11), lambda _p, _h: [])
+
+
+class DayNumbersTest(unittest.TestCase):
+    def test_the_day_counts_round_trip_through_the_day_file(self) -> None:
+        record = replace(make_day(DAY, 10.0), merged_minutes=(60.0, 180.0))
+        again = ci_metrics.day_from_json(ci_metrics.day_to_json(record))
+        self.assertEqual(again.merged_minutes, (60.0, 180.0))
+
+    def test_a_day_file_that_holds_the_retired_returnable_field_still_loads(self) -> None:
+        document = ci_metrics.day_to_json(make_day(DAY, 10.0))
+        document["returnable"] = {"returnable": 2, "pairs": 3, "note": None}
+        self.assertEqual(ci_metrics.day_from_json(document).day, DAY)
+
+    def test_the_merged_label_says_a_multi_host_delivery_ends_with_its_last_host(self) -> None:
+        self.assertIn("last of them has finished", ci_metrics.MERGED_HOST_LABEL)
+
+
+class IndependentNumbersTest(unittest.TestCase):
+    def test_a_number_that_cannot_be_computed_leaves_the_others_published(self) -> None:
+        record = replace(make_day(DAY, 10.0), merged_note="Not computed: no earlier delivery")
+        report = ci_metrics.build_report(REPO, DAY, NOW, {DAY: record})
+        text = report.to_markdown()
+        self.assertIn("Not computed: no earlier delivery", text)
+        self.assertIn("10.0 min", text)
+        numbers = as_dict(as_dict(report.to_json())["numbers"])
+        self.assertIn("merged_to_host_minutes", numbers)
+        self.assertNotIn("returnable_share", numbers)
+
+    def test_a_missing_checkout_says_why_and_stops_no_number(self) -> None:
+        missing = Path("/nonexistent-ci-metrics-checkout")
+        merged = ci_metrics.measure_merged_days(missing, RecordedSource(), REPO, [DAY])
+        self.assertIsNone(merged[DAY][0])
+        self.assertTrue(str(merged[DAY][1]).startswith("Not computed:"))
+
+    def test_an_unexpected_exception_still_leaves_the_day_stored(self) -> None:
+        days = {DAY: make_day(DAY, 10.0)}
+        with tempfile.TemporaryDirectory() as directory:
+            out_dir = Path(directory)
+            failing = mock.patch.object(
+                ci_metrics, "measure_merged_days", side_effect=RuntimeError("not published")
+            )
+            with failing, self.assertRaises(RuntimeError):
+                ci_metrics.measure_and_store(out_dir, REPO, RecordedSource(), days, [DAY])
+            stored = ci_metrics.load_history([out_dir])
+        self.assertEqual(stored[DAY].gate, (10.0,))
+        self.assertIsNone(stored[DAY].merged_minutes)
+
+
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "commit.gpgsign",
+    "GIT_CONFIG_VALUE_0": "false",
+}
+
+
+class MergedFromMainTest(unittest.TestCase):
+    def test_commits_are_counted_from_main_and_not_from_the_checked_out_branch(self) -> None:
+        git = ci_metrics._git
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, IDENTITY):
+            root = Path(directory)
+            git(root, "init", "-q", "-b", "main")
+            (root / "f").write_text("1", encoding="utf-8")
+            git(root, "add", "f")
+            git(root, "commit", "-q", "-m", "one")
+            applied = git(root, "rev-parse", "HEAD").strip()
+            (root / "f").write_text("2", encoding="utf-8")
+            git(root, "commit", "-q", "-am", "two")
+            main_tip = git(root, "rev-parse", "HEAD").strip()
+            git(root, "update-ref", "refs/remotes/origin/main", main_tip)
+            git(root, "checkout", "-q", "-b", "branch", applied)
+            (root / "f").write_text("3", encoding="utf-8")
+            git(root, "commit", "-q", "-am", "three on the branch")
+            self.assertEqual(ci_metrics.unmerged_commits(root, applied), [main_tip])
+
+
+class ApplyEndTest(unittest.TestCase):
+    def test_a_multi_host_delivery_ends_when_its_last_apply_finishes(self) -> None:
+        jobs = [
+            job("delivery / Apply host one", 1, "success", 0, 1, 10),
+            job("delivery / Apply host two", 1, "success", 0, 1, 20),
+        ]
+        self.assertEqual(ci_metrics.applied_end(ci_metrics.DELIVERY_WORKFLOW, jobs), at(20))
+
+    def test_a_delivery_with_one_failed_apply_has_not_reached_every_host(self) -> None:
+        jobs = [
+            job("delivery / Apply host one", 1, "success", 0, 1, 10),
+            job("delivery / Apply host two", 1, "failure", 0, 1, 20),
+        ]
+        self.assertIsNone(ci_metrics.applied_end(ci_metrics.DELIVERY_WORKFLOW, jobs))
+
+    def test_a_release_by_tag_counts_deliver_and_deliver_held_only(self) -> None:
+        jobs = [
+            job("deliver / Apply host one", 1, "success", 0, 1, 10),
+            job("deliver-held / Apply host two", 1, "success", 0, 1, 30),
+            job("other / Apply host three", 1, "success", 0, 1, 50),
+        ]
+        self.assertEqual(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, jobs), at(30))
+
+
+class GitReplyTest(unittest.TestCase):
+    def test_a_reply_cut_short_in_its_json_body_is_an_api_error(self) -> None:
+        response = mock.MagicMock()
+        response.read.return_value = b'{"jobs": ['
+        response.headers.get.return_value = None
+        opened = mock.MagicMock()
+        opened.__enter__.return_value = response
+        with mock.patch("urllib.request.urlopen", return_value=opened):
+            with self.assertRaises(ci_metrics.ApiError):
+                ci_metrics.GitHub("token").get("repos/branchLeft/shared-infra/actions/runs")
+
+
+class SamplingReserveTest(unittest.TestCase):
+    def test_the_sample_leaves_the_calls_the_merged_number_needs(self) -> None:
+        # The recorded day reads its two other runs at one call each: the needed reads cost
+        # the rest. The budget then leaves exactly one call above the reserve for the sample.
+        full = collect(600, reserve=0)
+        needed = full.calls_used - full.other_runs
+        budget = ci_metrics.Budget(needed + ci_metrics.MERGED_RESERVE_CALLS + 1, 0)
+        source = ci_metrics.Metered(RecordedSource(None), budget)
+        record = ci_metrics.collect_day(source, REPO, DAY, budget)
+        self.assertTrue(record.complete)
+        self.assertEqual(record.sampled_runs, 1)
+        self.assertGreaterEqual(budget.left(), ci_metrics.MERGED_RESERVE_CALLS)
+
+
+class WorkflowHistoryTest(unittest.TestCase):
+    def test_the_checkout_fetches_the_whole_history(self) -> None:
+        path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci-metrics.yml"
+        self.assertIn("fetch-depth: 0", path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
