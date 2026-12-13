@@ -246,17 +246,17 @@ class DecideTests(Quiet):
 
     # ---- the switch -----------------------------------------------------------------------
 
-    def test_the_switch_ships_off(self) -> None:
+    def test_the_switch_is_on_in_the_committed_tree(self) -> None:
         self.assertEqual([], switch_pin_findings(release_steps.DELIVERY_ENABLED))
 
-    def test_sabotage_the_switch_on_by_default(self) -> None:
+    def test_sabotage_the_switch_off_in_the_committed_tree_is_refused(self) -> None:
         self.assertEqual(
-            ["the delivery switch is on in the committed tree"], switch_pin_findings(True)
+            ["the delivery switch is off in the committed tree"], switch_pin_findings(False)
         )
-        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", False):
             self.assertNotEqual([], switch_pin_findings(release_steps.DELIVERY_ENABLED))
             _, outputs = self.decide()
-            self.assertEqual("on", outputs["switch"])
+            self.assertEqual("off", outputs["switch"])
         self.assertEqual([], switch_pin_findings(release_steps.DELIVERY_ENABLED))
 
     def test_a_scheduled_run_with_the_switch_off_only_prints_what_it_would_do(self) -> None:
@@ -817,8 +817,8 @@ class DecideTests(Quiet):
 
 
 def switch_pin_findings(enabled: bool) -> list[str]:
-    """The pin the committed tree is held to: delivery is not switched on until the owner says."""
-    return ["the delivery switch is on in the committed tree"] if enabled else []
+    """The pin the committed tree is held to: the release delivers, so the switch is on."""
+    return [] if enabled else ["the delivery switch is off in the committed tree"]
 
 
 class ParseSplitTests(unittest.TestCase):

@@ -865,9 +865,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_sabotage_the_two_cuts_share_a_queue_that_may_drop_one(self) -> None:
         def same_group(document: dict[str, object]) -> None:
-            mapping(job(document, "cut-held")["concurrency"])["group"] = (
-                "release-cut-${{ github.repository }}"
-            )
+            mapping(job(document, "cut-held")["concurrency"])["group"] = "release-cut"
 
         def held_cancels(document: dict[str, object]) -> None:
             mapping(job(document, "cut-held")["concurrency"])["cancel-in-progress"] = True

@@ -1,12 +1,12 @@
 # delivery_select.py: which shards a delivery runs
 
-`delivery_prepare.py` runs this program on a push to `main`, inside the discover job of the
-reusable workflow (its `prepare-command` input), and the workflow takes its two answers:
+Nothing calls this program now: `release.yml` runs no shard, so it passes no `prepare-command`.
+The program prints the two answers below, which the shard rules of the checks read:
 `shards` (`true` when any shard must run) and `directories` (the globs it tests in place of the
 `role-directories` input, one directory per line). The files it
 asks `ci_select.py` about are those changed since a base commit, with the pull request rules
 (`ci_select.select`, event `pull_request`), so a delivery and the gate read one rulebook.
-On top of them, a change to `ansible-delivery.yml` or to `delivery_select.py` runs every
+On top of them, a change to `delivery_select.py` runs every
 shard. The fresh-role skeleton is not a delivery shard (the delivery's globs never matched
 it), so a change to it alone selects none.
 
@@ -23,10 +23,9 @@ it), so a change to it alone selects none.
   pass. No such commit within reach selects every shard.
 - **A release run on main counts as a delivery run.** The same test is applied to the runs of
   `.github/workflows/release.yml` whose event is `schedule` or `workflow_dispatch` and whose head
-  branch is `main`, so a base is found once releases replace the push delivery. A change to that
-  file runs every shard, as a change to `ansible-delivery.yml` does. Its run list is read after the
-  delivery's, and a failure reading it (the file may not exist yet) is no evidence, never an error:
-  less evidence gives an older base and so more shards.
+  branch is `main`, so a base is found from the releases. A change to that file runs every shard.
+  Its run list is read after the delivery's, and a failure reading it is no evidence, never an
+  error: less evidence gives an older base and so more shards.
 - **A comment-only edit of a lint setting is not a change.** `.ansible-lint` and `.yamllint` are
   read by every shard, so `ci_select.py` runs every shard for any change to them. A delivery
   reads their text at the base and at the pushed commit, and drops the file from the changed

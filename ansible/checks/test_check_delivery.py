@@ -20,6 +20,10 @@ from test_ci_watched_paths import parse_watched
 
 ROOT = check_delivery.REPO_ROOT
 WORKFLOWS = ROOT / ".github" / "workflows"
+# The push delivery's file is removed with the release switch. The classes that read it run again
+# on a revert that restores the file, and are skipped while it is absent.
+PUSH_CALLER_ABSENT = not (ROOT / check_delivery.CALLER).exists()
+PUSH_CALLER_REASON = "the push delivery file is removed with the release switch"
 GOOD_TAG = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.0.11"
 
 
@@ -130,13 +134,12 @@ UNREADABLE_EXPRESSIONS = {
 }
 
 
+@unittest.skipIf(PUSH_CALLER_ABSENT, PUSH_CALLER_REASON)
 class CallerTests(unittest.TestCase):
     """The caller as committed passes, and each weakening of it is named."""
 
     def setUp(self) -> None:
-        self.others, problems = check_delivery.environments_used(
-            WORKFLOWS, check_delivery.CALLERS
-        )
+        self.others, problems = check_delivery.environments_used(WORKFLOWS, check_delivery.CALLERS)
         self.assertEqual([], problems)
 
     def weakened(self, change: Callable[[dict[str, object]], None]) -> list[str]:
@@ -782,6 +785,7 @@ WITH_KEY: dict[str, object] = {
 }
 
 
+@unittest.skipIf(PUSH_CALLER_ABSENT, PUSH_CALLER_REASON)
 class ChosenEnvironmentTests(unittest.TestCase):
     """C4 reads the one closed expression for an environment name, and refuses every other."""
 

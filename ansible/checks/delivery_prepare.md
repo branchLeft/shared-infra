@@ -1,11 +1,9 @@
 # delivery_prepare.py: the one preparation of a delivery
 
-The delivery used to find out two things in jobs of their own before the reusable workflow
-began: whether the merge queue passed the pushed commit, and which Molecule shards the push
-calls for. Each job waited for a runner, and the reusable workflow's first job waited for another
-after them. This program does both in one answer, and the reusable workflow runs it inside its
-first job (the `discover` job, through the `prepare-command` input of `ansible-delivery.yml`),
-so the delivery waits for one runner before its checks.
+Nothing calls this program now: `release.yml` passes no `prepare-command` input and runs no
+Molecule shard (`run-shards-on-delivery: false`), so a release does not wait for it. It answers two
+questions in one call: whether the merge queue passed the commit, and which Molecule shards a
+change calls for.
 
 It prints, in the form of `$GITHUB_OUTPUT`:
 

@@ -276,8 +276,8 @@ repository.
   the harness over each role and pattern in its own shard. A pull request runs this
   shard when its diff changes this pattern or a shared file (the harness, the lock, or
   the checks that select shards); a merge-queue entry runs no shard, because the pull
-  request ran it; the weekly sweep runs every shard; a push to `main` runs none here,
-  because the delivery workflow runs every shard before it applies anything.
+  request ran it; the nightly sweep runs every shard; a release (`release.yml`) runs none,
+  because the sweep and the pull request cover them.
   [`ansible/checks/ci_select.md`](../../checks/ci_select.md) gives the rules.
 - The settings in `molecule.yml` are measured on two hosts: Docker Desktop (the
   owner's machine) and a GitHub `ubuntu-24.04` runner (cgroup v2, Docker 28.0.4), where
@@ -297,11 +297,11 @@ repository.
 ## How it is delivered
 
 A role reaches a host only through the gated workflow (ANS-17). In shared-infra that
-workflow is [`.github/workflows/ansible-delivery.yml`](../../../.github/workflows/ansible-delivery.yml).
-It runs on a push to `main` and on nothing else. It calls a reusable workflow,
-`ansible-gated-apply.yml` at tag `v1.1.0` of `branchLeft/github-workflows`, which lints
-and runs Molecule over every role and pattern (`roles/*` and `patterns/*`). Two of its
-jobs matter here:
+workflow is [`.github/workflows/release.yml`](../../../.github/workflows/release.yml).
+It runs twice a day on a schedule (08:30 and 13:30 UTC) and on a manual request, and on
+nothing else. It calls a reusable workflow, `ansible-gated-apply.yml` at tag `v1.7.0` of
+`branchLeft/github-workflows`, which lints the roles and patterns; a release runs no Molecule
+shard. Two of its jobs matter here:
 
 - **Plan the apply (check mode on each host)**, the plan job. It asks each host, through
   a restricted route that accepts one commit id and nothing else, what an apply of that
@@ -315,7 +315,7 @@ jobs matter here:
 The protected environment is a GitHub deployment environment with one required reviewer
 (the owner, alone), prevent self-review on, deployment branches limited to `main`, and
 the apply key held as an environment secret. The header of
-`.github/workflows/ansible-delivery.yml` lists these settings, and
+`.github/workflows/release.yml` lists these settings, and
 [`ansible/checks/check_delivery.py`](../../checks/check_delivery.py) fails if one of them
 is weakened. Nothing is applied from a laptop.
 

@@ -550,7 +550,7 @@ runner  --ssh -F config -o ProxyJump=jump_hop-->  edge1 (the jump account's key 
     (`inventories/README.md`), and a pushed host is named by the secret host list.
   - The jump lock allowing it: one line in `ci_jump_destinations` of `owner_vars/edge1.yml`, demo1's
     public address. That address is the owner's data and an agent never writes it.
-  - The workflow reaching it: the pin in `.github/workflows/ansible-delivery.yml` and
+  - The workflow reaching it: the pin in `.github/workflows/release.yml` and
     `ansible-drift-check.yml`, held at or above the floor `MIN_RELEASE` by `check_delivery.py`.
   - The host lists, the push list and the keys: secrets the owner sets (shapes next).
 - **The secrets of the route, and their shapes.** A GitHub secret cannot be read back, so each is

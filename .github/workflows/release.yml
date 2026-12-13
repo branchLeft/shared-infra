@@ -5,11 +5,10 @@ name: Release
 # an environment that holds no key. Rules: ansible/checks/check_delivery.py `release` (which reads
 # this file), ansible/checks/release_steps.py and release_gate.py (which the steps call).
 #
-# DELIVERY IS OFF. Until the owner has made the release-approval environment and turned the switch
-# on, every run does only the first job: it reads, prints what it would do in the run summary, and
-# stops. The one switch is DELIVERY_ENABLED in ansible/checks/release_steps.py (default False,
-# pinned by test_release_steps.py): the decide job prints it as the output `switch`, and every later
-# job runs only when that output is `on`. A start that arrives outside the day window (08:00 to
+# The one switch is DELIVERY_ENABLED in ansible/checks/release_steps.py (True, pinned by
+# test_release_steps.py): the decide job prints it as the output `switch`, and every later job runs
+# only when that output is `on`. With the switch off, a run does only the first job: it reads,
+# prints what it would do in the run summary, and stops. A start that arrives outside the day window (08:00 to
 # 20:00 UTC) is night and delivers nothing, and says why; only a manual run may release at night,
 # and only when the nightly sweep (ansible.yml) finished green at this same commit. A day release
 # does not wait for the sweep.
@@ -38,11 +37,10 @@ name: Release
 # an older run that only waits for the owner at approve does not block, and its recheck refuses
 # if a newer release tagged one of its held hosts. Anything unreadable delivers nothing.
 #
-# The push to main still delivers through ansible-delivery.yml while DELIVERY_ENABLED is False,
-# and only then: the switch is turned on in the same change that removes that workflow, and
-# check_delivery.py refuses a switch that is on beside it. Two deliveries that can both tag would
-# let a push delivery apply a commit a release had already tagged, so a host would run one commit
-# and carry the tag of another. While both exist, the release only reads and prints.
+# Nothing delivers on a push: the push delivery (ansible-delivery.yml) was removed with the switch
+# turned on, because two deliveries that can both tag would let a push apply a commit a release had
+# already tagged, so a host would run one commit and carry the tag of another. check_delivery.py
+# still refuses a switch that is on beside a push trigger.
 # This file sets no workflow-level concurrency group: a newer run's plan must stay readable. The
 # reusable workflow's own groups (ansible-plan-<repo>, ansible-apply-<repo>-ansible-hosts) queue one
 # plan and one apply per repository, and a queued plan is replaced by a newer queued plan, so a
@@ -237,7 +235,7 @@ jobs:
     timeout-minutes: 15
     environment: release-cut
     concurrency:
-      group: release-cut-${{ github.repository }}
+      group: release-cut
       cancel-in-progress: false
     permissions:
       contents: read
@@ -303,7 +301,7 @@ jobs:
     timeout-minutes: 15
     environment: release-cut
     concurrency:
-      group: release-cut-held-${{ github.repository }}
+      group: release-cut-held
       cancel-in-progress: false
     permissions:
       contents: read

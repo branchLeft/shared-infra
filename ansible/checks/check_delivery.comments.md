@@ -7,7 +7,7 @@ The source keeps a pointer to each block here.
 ```text
 Check the caller of the gated apply, and the environment that gates it (ANS-17).
 
-``caller`` reads .github/workflows/ansible-delivery.yml and fails on anything that
+``caller`` reads .github/workflows/ansible-delivery.yml while it exists (it is removed once the switch is on, and that absence is accepted) and fails on anything that
 would let a pull request, a schedule or a manual run reach a host, float on a moved
 workflow, hand the call any secret but the two it names, pass a push playbook other than the
 one fixed here, add a job or a ``needs`` to the one call (the preparation is the reusable

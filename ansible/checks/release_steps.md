@@ -7,8 +7,8 @@ cannot read is a refusal, the step exits 1, and nothing after it runs.
 - `release_steps.py switch` prints `switch=on` or `switch=off`.
 - `release_steps.py decide` is the first job. It asks `release_gate.py split` (by its command line
   only) and hands the lists on as job outputs.
-- `release_steps.py recheck` is the first step of `approve`, after the owner's wait. It asks
-  `release_gate.py recheck`.
+- `release_steps.py recheck` is the first step of `approve`, after the owner's wait. It refuses if
+  a newer run of this workflow has got past `decide`, then asks `release_gate.py recheck`.
 - `release_steps.py attempt` is the first step of both cut jobs, and `decide` makes the same
   check. Only the first attempt of a run may release: a re-run of failed jobs reuses the
   approval and the lists of the attempt before it, so a later attempt is refused with a message
@@ -24,22 +24,18 @@ cannot read is a refusal, the step exits 1, and nothing after it runs.
 
 ## The switch
 
-`DELIVERY_ENABLED` is `False`. While it is, `decide` runs, asks the gate, prints in the run summary
-what the run would do (window, the three lists, a reason for every host) and says
-`Delivery is switched off`. Its output `switch` is `off`, and every later job of `release.yml` has
-`needs.decide.outputs.switch == 'on'` in its condition (`check_delivery.py release` requires that
-text), so none starts: no host is asked and no tag is cut. `test_release_steps.py` pins the
-constant off, and a sabotage test shows it going red when it is on.
+`DELIVERY_ENABLED` is `True`, and a day run of `release.yml` delivers. `decide` asks
+`release_gate.py split` and prints the run summary (window, the three lists, a reason for every
+host). `deliver` applies the routine hosts; `approve` waits for the owner when a held host would
+change; `deliver-held` applies the held hosts the owner approved; `cut` and `cut-held` tag what the
+calls settled. Every later job of `release.yml` has `needs.decide.outputs.switch == 'on'` in its
+condition (`check_delivery.py release` requires that text). With the switch `False`, `decide` still
+reads and prints, and no later job starts: no host is asked and no tag is cut.
 
-Turning delivery on is one change: `DELIVERY_ENABLED = True`, with the matching line of the pin in
-`test_release_steps.py`, **and the removal of `ansible-delivery.yml`**, in a pull request the owner
-merges (the whole of `ansible/checks/` is owned). While the push delivery still delivers, a
-release of X that reverts a waiting push W plans clean and tags X without applying, and then W
-applies: the host runs W under X's tag. `check_delivery.py release` therefore refuses a switch
-that is on while `ansible-delivery.yml` still has a `push` trigger, and `check_delivery.py caller`
-accepts the file's absence once the switch is on. The owner's steps come first; see the pull
-request that added this file. Once on, `decide` also reads `release-approval` and refuses unless
-it exists with a reviewer (`approval_findings`, which the daily probe uses too).
+The push delivery is gone: `ansible-delivery.yml` is removed from the repository, so no push
+delivers to a host, and the releases are the only route. `check_delivery.py caller` accepts the
+file's absence. Once the switch is on, `decide` also reads `release-approval` and refuses unless it
+exists with a reviewer (`approval_findings`, which the daily probe uses too).
 
 ### Day starts only, and a late start
 
@@ -67,13 +63,21 @@ the owner, this run delivers nothing: `switch` is `off`, the run is green, and t
 the older run and the job. The jobs are found by the names in `JOB_NAMES` (a call lists its inner
 jobs as `<name> / <inner job>`), which `check_delivery.py release` holds equal to the `name:` of
 each job of `release.yml`. A run that was started after this one, this run, and finished runs are
-ignored. Anything that cannot be read (the run list, the jobs of an older run, this run's id, a
-list longer than one page) delivers nothing.
+ignored. Anything that cannot be read (the run list, the jobs of an older run, this run's id) delivers
+nothing. The run list is read page by page (`run_list`, 100 a page) until the total GitHub states
+is reached, at most ten pages; a list not read whole delivers nothing.
+
+An older run that has held its blocking job for more than twelve hours (`STUCK_AFTER`, timed from
+the job's start, or from the run's creation while it is queued) is not a quiet wait: this run ends
+red and names it (`StuckRun`), and later releases do the same until that run is cancelled or fixed.
 
 An older run that only waits at `approve` for the owner's click does not block. Its `recheck` reads
 the newest tag of each held host from GitHub and refuses if one changed since `decide` recorded it,
 so a held host that a newer release tagged is refused (`test_release_gate.py` has the case, and
-`HeldHostTaggedByANewerReleaseTests` runs the gate's `recheck` on it).
+`HeldHostTaggedByANewerReleaseTests` runs the gate's `recheck` on it). `recheck` also refuses when
+a newer run of `release.yml` on main has a `deliver`, `deliver-held`, `cut` or `cut-held` job that
+is not skipped (it got past `decide`), or when the runs cannot be read (`newer_problem`): the owner
+is told to start a new release, so a held commit is never applied over a newer release's tag.
 
 ## What `decide` hands on
 

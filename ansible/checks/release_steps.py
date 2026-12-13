@@ -25,15 +25,12 @@ CHECKS = REPO_ROOT / "ansible" / "checks"
 SCHEDULE_EVENT = "schedule"
 DISPATCH_EVENT = "workflow_dispatch"
 
-# The one switch. While it is False every run of the release workflow only reads and prints what it
-# would do: no job after ``decide`` starts, so no host is asked and no tag is cut. Turning delivery
-# on is changing this one constant (and the line of test_release_steps.py that pins it off) in a
-# pull request the owner merges, after the owner has made the ``release-approval`` environment.
-# That same pull request removes ansible-delivery.yml, the push delivery: while it still delivers a
-# push, a release can tag a commit whose apply a waiting push delivery then replaces, so
-# check_delivery.py refuses a switch that is on beside it. The switch and the removal are one
-# change.
-DELIVERY_ENABLED = False
+# The one switch. While it is True a day run of the release workflow delivers: it applies the
+# routine hosts, asks the owner about the held ones, and tags what it settled. While it is False
+# every run only reads and prints what it would do: no job after ``decide`` starts, so no host is
+# asked and no tag is cut. The push delivery is gone (ansible-delivery.yml is removed), so turning
+# the switch off stops releases and nothing else delivers.
+DELIVERY_ENABLED = True
 
 # The two day starts of the clock, UTC, as release.yml's schedule lists them (check_delivery.py
 # holds the workflow's schedule equal to these two). There is no night schedule: GitHub starts our

@@ -5,7 +5,7 @@
 # The host never fetches: its commit arrives by push, a git bundle that CI sends through edge1
 # and the trigger checks against this host's trust file (pull_trigger_bundle_hosts in
 # roles/pull_trigger/vars/main.yml is the one place that says so). The push route is built:
-# ansible-delivery.yml runs this playbook through the gated apply's push-playbook input. The
+# release.yml runs this playbook through the gated apply's push-playbook input. The
 # two demo1 roles carry the files they pin (their files/ghost-platform) and set the spool's
 # Compose service never to pull, so no role reaches GitHub or a container registry;
 # ansible/checks/test_demo1_no_github_fetch.py holds that.

@@ -49,8 +49,8 @@ workflow-level concurrency group. The delivery caller and the release workflow m
 `ansible-hosts`; no other workflow may name it, `release-approval` or `release-cut` (C4).
 
 Two rules read more than the file. The switch (`DELIVERY_ENABLED` of `release_steps.py`) may not be
-on while `ansible-delivery.yml` still has a `push` trigger: the switch and the removal of the push
-delivery are one change (`caller` accepts the file's absence once the switch is on). The
+on while `ansible-delivery.yml` still has a `push` trigger; that file is removed, and the rule stays
+as a guard against its return. `caller` accepts the file's absence once the switch is on. The
 schedule is the two day crons of `release_steps.py` and no night one, until the hosts return by
 themselves.
 
