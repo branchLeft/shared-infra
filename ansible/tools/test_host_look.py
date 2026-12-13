@@ -2044,6 +2044,30 @@ class NewFieldTests(unittest.TestCase):
             self.assertIn(unit, look.UNITS)
             self.assertRegex(unit, look.UNIT_NAME)
 
+    def test_the_demo_tenant_slot_unit_is_read_for_its_three_states(self) -> None:
+        unit = "branchleft-compose@demo-tenant.service"
+        self.assertIn(unit, look.UNITS)
+        self.assertRegex(unit, look.UNIT_NAME)
+        got = _fields("unit-status")
+        slug = look._slug(unit)
+        self.assertEqual(got[f"unit_{slug}_load"], "loaded")
+        self.assertEqual(got[f"unit_{slug}_active"], "active")
+        self.assertEqual(got[f"unit_{slug}_sub"], "running")
+
+    def test_a_host_without_the_demo_tenant_unit_reads_not_found_and_inactive(self) -> None:
+        unit = "branchleft-compose@demo-tenant.service"
+        absent = "LoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n"
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[-1] == unit and look.SYSTEMCTL in argv and "show" in argv:
+                return 0, absent
+            return hostile_runner(argv, timeout)
+
+        got = _fields("unit-status", runner=runner)
+        slug = look._slug(unit)
+        self.assertEqual(got[f"unit_{slug}_load"], "not-found")
+        self.assertEqual(got[f"unit_{slug}_active"], "inactive")
+
     def test_the_broker_sandbox_is_counts_and_two_facts_never_a_path(self) -> None:
         got = _fields("unit-status")
         self.assertEqual(got["broker_sandbox_protect_system"], "strict")
@@ -4766,6 +4790,124 @@ class CommittedHostKeyTests(unittest.TestCase):
         self.assertIsNotNone(shape)
         assert shape is not None  # noqa: S101 (narrows the type for mypy)
         self.assertEqual(client.KEY_SHAPE, shape.group(1))
+
+
+# The last controller run, one record per step place (ws#4173): the record of a run is the closed
+# step list of the controller, and a step key of any other name is never printed.
+LAST_RUN = {
+    "status": "stopped",
+    "approvalId": "a3",
+    "tenantId": TENANT,
+    "ran": [f"{TENANT}/confirm-register-assignment", f"{TENANT}/{SECRET_FILE}"],
+    "skipped": [f"{TENANT}/escrow-stack-passphrase"],
+    "notApplicable": [f"{TENANT}/create-database"],
+    "stoppedAt": {"key": f"{TENANT}/render-host-secrets", "reason": "step-failed"},
+    "reportFailures": 0,
+}
+
+
+def _controller_output(records: Sequence[dict[str, object]]) -> str:
+    text = _journal_text("provisioning-controller.service", [json.dumps(r) for r in records])
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.JOURNALCTL and argv[2] == "provisioning-controller.service":
+            return 0, text
+        return hostile_runner(argv, timeout)
+
+    return look.run_check("controller-pass", runner, HostileFiles())
+
+
+# The provisioning service's container, read for one fact (ws#4749): whether the owner login's
+# secret file is mounted in it. The inspect answers with the format's own words, or with nothing.
+PROVISIONING = look.PORTAL_STACK_CONTAINERS["provisioning"]
+
+
+def _secret_runner(*, running: bool, answer: str, code: int = 0) -> look.Runner:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if tuple(argv) == (look.DOCKER, "ps", "--format", "{{.Names}}"):
+            return 0, (f"{PROVISIONING}\n" if running else "")
+        if tuple(argv[:2]) == (look.DOCKER, "inspect") and look.OWNER_SECRET_FORMAT in argv:
+            return code, answer
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+def _secret_fields(runner: look.Runner) -> dict[str, str]:
+    text = look.run_check("container-health", runner, HostileFiles())
+    return dict(allowed_lines("container-health", text))
+
+
+class Town2FactTests(unittest.TestCase):
+    """The facts added for the Town 2 issues. Each is red before its change, green after."""
+
+    def test_the_last_run_gives_each_known_step_its_place(self) -> None:
+        got = dict(allowed_lines("controller-pass", _controller_output([RUN_COMPLETE, LAST_RUN])))
+        self.assertEqual(got["controller_last_run_step_confirm_register_assignment"], "ran")
+        self.assertEqual(got["controller_last_run_step_escrow_stack_passphrase"], "skipped")
+        self.assertEqual(got["controller_last_run_step_create_database"], "not-applicable")
+        self.assertEqual(got["controller_last_run_step_render_host_secrets"], "stopped")
+        self.assertEqual(got["controller_last_run_step_publish_mail_dns"], "not-reached")
+
+    def test_only_the_last_run_is_reported(self) -> None:
+        got = dict(allowed_lines("controller-pass", _controller_output([LAST_RUN, RUN_COMPLETE])))
+        self.assertEqual(got["controller_last_run_step_confirm_register_assignment"], "not-reached")
+        self.assertEqual(got["controller_last_run_step_create_database"], "not-reached")
+
+    def test_no_run_prints_no_step_place(self) -> None:
+        text = _controller_output([])
+        self.assertNotIn("controller_last_run_step_", text)
+
+    def test_a_step_key_outside_the_list_is_never_printed(self) -> None:
+        text = _controller_output([LAST_RUN])
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn(SECRET_FILE, text)
+
+    def test_every_step_place_is_a_field_of_the_check(self) -> None:
+        text = _controller_output([LAST_RUN])
+        for step in look.CONTROLLER_STEPS:
+            self.assertIn(f"controller_last_run_step_{look._slug(step)}: ", text)
+
+    def test_the_secret_mount_is_yes_when_the_destination_is_mounted(self) -> None:
+        got = _secret_fields(_secret_runner(running=True, answer="checked owner-secret\n"))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "yes")
+
+    def test_the_secret_mount_is_no_when_the_destination_is_not_mounted(self) -> None:
+        got = _secret_fields(_secret_runner(running=True, answer="checked\n"))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "no")
+
+    def test_the_secret_mount_is_not_running_when_the_container_is_not(self) -> None:
+        got = _secret_fields(_secret_runner(running=False, answer=""))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "not-running")
+
+    def test_an_inspect_that_fails_is_unreadable(self) -> None:
+        got = _secret_fields(_secret_runner(running=True, answer="", code=1))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "unreadable")
+
+    def test_text_that_is_not_the_format_is_unreadable_and_never_printed(self) -> None:
+        hostile = "checked owner-secret " + " ".join(PLANTS)
+        text = look.run_check(
+            "container-health",
+            _secret_runner(running=True, answer=hostile + "\n"),
+            HostileFiles(),
+        )
+        self.assertIn("provisioning_owner_login_secret_mounted: unreadable", text)
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+
+    def test_the_format_reads_the_destination_of_mounts_and_nothing_else(self) -> None:
+        fmt = look.OWNER_SECRET_FORMAT
+        self.assertIn(".Mounts", fmt)
+        self.assertIn(".Destination", fmt)
+        self.assertIn(look.OWNER_FILE_MOUNT, fmt)
+        for forbidden in (".Source", ".Name", ".Env", ".Labels", ".HostConfig", ".Config"):
+            self.assertNotIn(forbidden, fmt)
+        look.assert_read_only(look.NamedContainers(fmt))
+
+    def test_the_guard_accepts_only_the_exact_format_words(self) -> None:
+        self.assertIsNotNone(look._OWNER_SECRET_LINE.fullmatch("checked"))
+        self.assertIsNotNone(look._OWNER_SECRET_LINE.fullmatch("checked owner-secret"))
+        self.assertIsNone(look._OWNER_SECRET_LINE.fullmatch("checked owner-secret PLANT"))
 
 
 if __name__ == "__main__":

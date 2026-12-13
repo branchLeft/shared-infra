@@ -1048,7 +1048,10 @@
     - name: Run the undo case with a stand-in for the docker command
       vars:
         verify_old_rules: "# rules that were in force before this run\nlocal all all peer\n"
+        verify_old_compose: "# compose file in force before this run\nservices: {}\n"
+        verify_old_env: "# interpolation file in force before this run\n"
         verify_rules_path: '{{ verify_project_dir }}/postgres/pg_hba.conf'
+        verify_sentinel_compose: "# compose file in force before this run\nservices: {}\n"
       block:
         - name: Create the stand-in's directory
           ansible.builtin.file:
@@ -1112,6 +1115,248 @@
             group: root
             mode: '0644'
 
+        # The three compose secret files the role does not write are absent on the instance, as on
+        # a host whose database steps have not run. The stand-in answers the portal container's
+        # id, so the stack is deployed: 8 Dec's case (the login existed, its file did not). The
+        # run must stop before it delivers anything, name those paths and leave the compose file
+        # and the rules on disk as they were.
+        - name: Put another compose file on disk, as the one in force before a run that replaces it
+          ansible.builtin.copy:
+            content: '{{ verify_sentinel_compose }}'
+            dest: '{{ verify_project_dir }}/compose.yml'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run the role with the units switched on, where compose secret files are absent
+          block:
+            - name: Apply the role
+              ansible.builtin.include_role:
+                name: branchleft.control_plane
+              vars:
+                control_plane_start_units: true
+                control_plane_preflight_reads_host: false
+            - name: Fail if the role went on
+              ansible.builtin.fail:
+                msg: The role went on although compose secret files are absent.
+          rescue:
+            - name: Record the message the run stopped with
+              ansible.builtin.set_fact:
+                control_plane_verify_message: '{{ ansible_failed_result.msg | default("") }}'
+
+        - name: Read the rules and the compose file on disk after the refused run
+          ansible.builtin.slurp:
+            src: '{{ item }}'
+          loop:
+            - '{{ verify_rules_path }}'
+            - '{{ verify_project_dir }}/compose.yml'
+          register: control_plane_verify_refused_files
+          no_log: true
+
+        - name: Assert the run refused by name, listed the absent files and left the rules alone
+          ansible.builtin.assert:
+            that:
+              - "control_plane_verify_message.startswith('control_plane[secret-file-missing]: ')"
+              - "'/etc/branchleft/control-plane/identity-outputs.json' in control_plane_verify_message"
+              - "'/etc/branchleft/control-plane/portal-database-url' in control_plane_verify_message"
+              - "'/etc/branchleft/control-plane/console-database-url' in control_plane_verify_message"
+              - "'zitadel-masterkey' not in control_plane_verify_message"
+              - (control_plane_verify_refused_files.results[0].content | ansible.builtin.b64decode) == verify_old_rules
+              - (control_plane_verify_refused_files.results[1].content | ansible.builtin.b64decode) == verify_sentinel_compose
+            quiet: true
+            fail_msg: >-
+              The refusal was not the secret-file refusal, or the rules or the compose file changed:
+              {{ control_plane_verify_message | truncate(300) }}
+
+        # A first install: no portal container, and the same files absent. The refusal must not
+        # fire, or the host could never be brought up, because the steps that make those files
+        # need the database this role starts. The run goes on and replaces the compose file; it
+        # then fails on the stand-in, which cannot bring a stack up, and that failure is not
+        # the refusal. Where the role also puts the replaced files back after a failed start, the
+        # message of that undo ('undone]') shows the run got as far as the delivery.
+        - name: Say that no stack runs
+          ansible.builtin.copy:
+            content: ''
+            dest: /var/lib/docker-stub/ps
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run the role as a first install, where the compose secret files are absent
+          block:
+            - name: Apply the role
+              ansible.builtin.include_role:
+                name: branchleft.control_plane
+              vars:
+                control_plane_start_units: true
+                control_plane_preflight_reads_host: false
+                control_plane_app_image: '{{ verify_running_image }}'
+            - name: Say that the role went on
+              ansible.builtin.set_fact:
+                control_plane_verify_fresh_message: the role went on
+          rescue:
+            - name: Record the message the run stopped with
+              ansible.builtin.set_fact:
+                control_plane_verify_fresh_message: '{{ ansible_failed_result.msg | default("") }}'
+
+        - name: Read the compose file on disk after the first install
+          ansible.builtin.slurp:
+            src: '{{ verify_project_dir }}/compose.yml'
+          register: control_plane_verify_fresh_compose
+          no_log: true
+
+        - name: Assert the first install was not refused and delivered the compose file
+          ansible.builtin.assert:
+            that:
+              - "not control_plane_verify_fresh_message.startswith('control_plane[secret-file-missing]')"
+              - >-
+                (control_plane_verify_fresh_compose.content | ansible.builtin.b64decode) != verify_sentinel_compose
+                or 'undone]' in control_plane_verify_fresh_message
+            quiet: true
+            fail_msg: >-
+              A first install was refused by the secret-file refusal, or went nowhere:
+              {{ control_plane_verify_fresh_message | truncate(300) }}
+
+        - name: Say again that the stack runs
+          ansible.builtin.copy:
+            content: "0123456789ab\n"
+            dest: /var/lib/docker-stub/ps
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Place the three compose secret files the database steps write on a real host
+          ansible.builtin.copy:
+            content: ''
+            dest: '{{ item }}'
+            owner: root
+            group: '1000'
+            mode: '0640'
+          loop:
+            - /etc/branchleft/control-plane/identity-outputs.json
+            - /etc/branchleft/control-plane/portal-database-url
+            - /etc/branchleft/control-plane/console-database-url
+
+        # A step fails after the deploy wrapper exited clean. The wrapper is a stand-in that
+        # exits 0 and the unit a template that records each start; the stack's unit is then not
+        # active, which the role refuses. The stack is up as far as the wrapper says, so the run
+        # must end red and leave the delivered compose file and the unit alone: no old file put
+        # back under the new pin, no start of the unit.
+        - name: Put another compose file on disk, as the one in force before a run that replaces it
+          ansible.builtin.copy:
+            content: '{{ verify_sentinel_compose }}'
+            dest: '{{ verify_project_dir }}/compose.yml'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Install a stand-in for the deploy wrapper that exits clean, and a unit that records its starts
+          ansible.builtin.copy:
+            content: '{{ item.content }}'
+            dest: '{{ item.dest }}'
+            owner: root
+            group: root
+            mode: '{{ item.mode }}'
+          loop:
+            - dest: /usr/local/sbin/branchleft-deploy
+              mode: '0755'
+              content: "#!/bin/sh\nexit 0\n"
+            - dest: /etc/systemd/system/branchleft-compose@.service
+              mode: '0644'
+              content: |
+                [Unit]
+                Description=Stand-in for the stack's unit
+                [Service]
+                Type=oneshot
+                ExecStart=/bin/sh -c 'echo started >> /var/lib/docker-stub/unit-starts'
+                [Install]
+                WantedBy=multi-user.target
+          loop_control:
+            label: '{{ item.dest }}'
+
+        - name: Load the stand-in unit
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+        - name: Run the role with the units switched on, where a step fails after a clean wrapper
+          block:
+            - name: Apply the role
+              ansible.builtin.include_role:
+                name: branchleft.control_plane
+              vars:
+                control_plane_start_units: true
+                control_plane_preflight_reads_host: false
+            - name: Fail if the role went on
+              ansible.builtin.fail:
+                msg: The role went on although the stack's unit is not active.
+          rescue:
+            - name: Record the message the run stopped with
+              ansible.builtin.set_fact:
+                control_plane_verify_message: '{{ ansible_failed_result.msg | default("") }}'
+
+        - name: Read the compose file on disk after the run that failed after a clean wrapper
+          ansible.builtin.slurp:
+            src: '{{ verify_project_dir }}/compose.yml'
+          register: control_plane_verify_clean_compose
+          no_log: true
+
+        - name: Look for a kept copy of the stack files and for a start of the stand-in unit
+          ansible.builtin.find:
+            paths: '{{ item.path }}'
+            patterns: '{{ item.patterns }}'
+            hidden: true
+          loop:
+            - path: '{{ verify_project_dir }}'
+              patterns: ['compose.yml.*', '.env.*']
+            - path: /var/lib/docker-stub
+              patterns: ['unit-starts']
+          loop_control:
+            label: '{{ item.path }}'
+          register: control_plane_verify_clean_found
+
+        - name: Assert the run ended red, left the delivered compose file and did not start the unit
+          ansible.builtin.assert:
+            that:
+              - "control_plane_verify_message.startswith('control_plane[delivery-undone]: ')"
+              - "'left as they are' in control_plane_verify_message"
+              - (control_plane_verify_clean_compose.content | ansible.builtin.b64decode) != verify_sentinel_compose
+              - control_plane_verify_clean_found.results[0].matched == 0
+              - control_plane_verify_clean_found.results[1].matched == 0
+            quiet: true
+            fail_msg: >-
+              A failure after a clean wrapper put the old compose file back, started the unit again, or
+              left a kept copy: {{ control_plane_verify_message | truncate(400) }}
+
+        - name: Remove the stand-in for the deploy wrapper and the stand-in unit
+          ansible.builtin.file:
+            path: '{{ item }}'
+            state: absent
+          loop:
+            - /usr/local/sbin/branchleft-deploy
+            - /etc/systemd/system/branchleft-compose@.service
+            - /etc/systemd/system/multi-user.target.wants/branchleft-compose@control-plane.service
+
+        - name: Unload the stand-in unit
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+        # The compose file and the interpolation file too: other content on disk, as the files in
+        # force before a run that replaces them. The failed run must put them back.
+        - name: Put other stack files on disk, as the files in force before a run that replaces them
+          ansible.builtin.copy:
+            content: '{{ item.content }}'
+            dest: '{{ verify_project_dir }}/{{ item.name }}'
+            owner: root
+            group: root
+            mode: '0644'
+          loop:
+            - name: compose.yml
+              content: '{{ verify_old_compose }}'
+            - name: .env
+              content: '{{ verify_old_env }}'
+          loop_control:
+            label: '{{ item.name }}'
+
         - name: Run the role with the units switched on, where a step after the delivery fails
           block:
             - name: Apply the role
@@ -1147,10 +1392,41 @@
             src: /var/lib/docker-stub/calls
           register: control_plane_verify_undo_calls
 
+        - name: Read the stack files on disk after the failed run
+          ansible.builtin.slurp:
+            src: '{{ verify_project_dir }}/{{ item }}'
+          loop:
+            - compose.yml
+            - .env
+          register: control_plane_verify_stack_after
+          no_log: true
+
+        - name: Look for a kept copy of the stack files after the failed run
+          ansible.builtin.find:
+            paths: '{{ verify_project_dir }}'
+            patterns:
+              - 'compose.yml.*'
+              - '.env.*'
+            hidden: true
+          register: control_plane_verify_stack_kept_after
+
+        - name: Assert the stack files that were on disk are back and no copy of them is left
+          ansible.builtin.assert:
+            that:
+              - (control_plane_verify_stack_after.results[0].content | ansible.builtin.b64decode) == verify_old_compose
+              - (control_plane_verify_stack_after.results[1].content | ansible.builtin.b64decode) == verify_old_env
+              - control_plane_verify_stack_kept_after.matched == 0
+              - "'control_plane_stack_restart rc' in control_plane_verify_message"
+            quiet: true
+            fail_msg: >-
+              A failed step after the delivery left the delivered compose file or interpolation file on
+              disk, left a kept copy, or did not try to start the stack again:
+              {{ control_plane_verify_message | truncate(400) }}
+
         - name: Assert the rules that were on disk are back, no copy is left and the reload was asked for
           ansible.builtin.assert:
             that:
-              - "control_plane_verify_message.startswith('control_plane[hba-undone]: ')"
+              - "control_plane_verify_message.startswith('control_plane[delivery-undone]: ')"
               - (control_plane_verify_rules_after.content | ansible.builtin.b64decode) == verify_old_rules
               - control_plane_verify_kept_after.matched == 0
               - "'exec --interactive control-plane-db-1 sh -s' in (control_plane_verify_undo_calls.content | ansible.builtin.b64decode)"
@@ -1177,11 +1453,21 @@
             patterns: 'pg_hba.conf.*'
           register: control_plane_verify_kept_final
 
+        - name: Look for a kept copy of the stack files after the run that went through
+          ansible.builtin.find:
+            paths: '{{ verify_project_dir }}'
+            patterns:
+              - 'compose.yml.*'
+              - '.env.*'
+            hidden: true
+          register: control_plane_verify_stack_kept_final
+
         - name: Assert the repository's rules are on disk and no kept copy is left
           ansible.builtin.assert:
             that:
               - (control_plane_verify_rules_final.content | ansible.builtin.b64decode) == control_plane_verify_sources['postgres/pg_hba.conf']
               - control_plane_verify_kept_final.matched == 0
+              - control_plane_verify_stack_kept_final.matched == 0
             quiet: true
             fail_msg: The run that went through did not leave the repository's access rules on disk with no kept copy.
       always:

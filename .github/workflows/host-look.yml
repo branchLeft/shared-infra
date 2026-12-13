@@ -36,6 +36,7 @@ on:
           - demo1
           - edge1
           - edget
+          - micros1
           - ops1
       check:
         description: The read-only check to run.

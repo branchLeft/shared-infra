@@ -23,7 +23,8 @@
     "target": {"user": {{ provisioning_controller_host_app_entry_user | to_json }}, "host": {{ provisioning_controller_host_app_t1_address | to_json }}},
     "inputs": {
       "secretsFile": {{ provisioning_controller_host_secrets_file | to_json }},
-      "stackFile": {{ provisioning_controller_host_stack_file | to_json }}
+      "stackFile": {{ provisioning_controller_host_stack_file | to_json }}{% if provisioning_controller_host_owners_key_enabled %},
+      "ownersFile": {{ provisioning_controller_host_owners_file | to_json }}{% endif %}
     }
   },
   "dbEntry": {

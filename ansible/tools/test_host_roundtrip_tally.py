@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from collections.abc import Sequence
@@ -11,6 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import host_roundtrip_choice as choice
 import host_roundtrip_summary as summary
 import host_roundtrip_tally as tally
 
@@ -25,11 +27,23 @@ def proofs(*standings: str, extra: dict[str, str] | None = None) -> Path:
     return root
 
 
-def run(argv: Sequence[str]) -> tuple[int, str]:
+def run(argv: Sequence[str], repository: str = "o/r") -> tuple[int, str]:
     out = io.StringIO()
-    with redirect_stdout(out), redirect_stderr(io.StringIO()):
+    with (
+        mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": repository}),
+        redirect_stdout(out),
+        redirect_stderr(io.StringIO()),
+    ):
         code = tally.main(argv)
     return code, out.getvalue()
+
+
+def run_with(root: Path, repository: str) -> tuple[int, str]:
+    return run([str(root), json.dumps(["a1"])], repository)
+
+
+def run_tally(root: Path, legs: list[str]) -> tuple[int, str]:
+    return run([str(root), json.dumps(legs)])
 
 
 LEGS = json.dumps(["a1", "b1", "c1", "d1"])
@@ -118,6 +132,180 @@ class TallyTest(unittest.TestCase):
     def test_the_wrong_number_of_arguments_is_refused(self) -> None:
         self.assertEqual(run([])[0], 2)
         self.assertEqual(run(["only"])[0], 2)
+
+    def test_each_host_says_which_pair_ran_and_why_it_was_chosen(self) -> None:
+        root = proofs("clean", "no pair")
+        picks = {
+            "pick-0.json": choice.Choice(
+                "a1",
+                choice.OUTCOME_PAIR,
+                "a" * 40,
+                "b" * 40,
+                {choice.EMPTY: 2, choice.TESTED: 1},
+                4,
+                choice.HISTORY_READ,
+            ),
+            "pick-1.json": choice.Choice(
+                "b1", choice.OUTCOME_NONE, "", "", {choice.TESTED: 5}, 9, choice.HISTORY_READ
+            ),
+        }
+        for name, found in picks.items():
+            choice.write(root / name, found)
+        _, text = run([str(root), json.dumps(["a1", "b1"])])
+        self.assertIn("### Which pair each host ran, and why", text)
+        self.assertIn("- `a1`: `aaaaaaaa -> bbbbbbbb`: the newest pair whose newer commit", text)
+        self.assertIn("passed over 3 newer: 2 changed nothing the host applies", text)
+        self.assertIn("- `b1`: `no pair`: no pair to run: of the 9 newest pairs read", text)
+        self.assertIn("- 1 had no pair that changes the host", text)
+        self.assertIn("**1 of 2 legs proved something.**", text)
+
+    def test_each_leftover_the_legs_read_is_named_with_its_run_and_leaves_a_green_run_green(
+        self,
+    ) -> None:
+        root = proofs("clean", "clean")
+        run = "https://github.com/o/r/actions/runs/7"
+        for name, host, lefts in (
+            ("pick-0.json", "a1", (choice.Leftover("c" * 40, "d" * 40, run),)),
+            ("pick-1.json", "b1", ()),
+        ):
+            choice.write(
+                root / name,
+                choice.Choice(
+                    host,
+                    choice.OUTCOME_PAIR,
+                    "a" * 40,
+                    "b" * 40,
+                    {},
+                    1,
+                    choice.HISTORY_READ,
+                    leftovers=lefts,
+                ),  # fmt: skip
+            )
+        code, text = run_tally(root, ["a1", "b1"])
+        self.assertEqual(code, 0)
+        self.assertIn(
+            f"- `a1`: `cccccccc -> dddddddd` [run]({run}): left something behind; not re-run, "
+            "the commits are fixed",
+            text,
+        )
+        self.assertEqual(text.count("left something behind"), 1)
+        self.assertIn("**2 of 2 legs proved something.**", text)
+        self.assertNotIn("No leg proved anything", text)
+
+    def test_each_host_says_how_many_changing_pairs_were_seen_and_not_tested(self) -> None:
+        def check() -> None:
+            root = proofs("clean")
+            choice.write(
+                root / "pick-0.json",
+                choice.Choice(
+                    "a1",
+                    choice.OUTCOME_PAIR,
+                    "a" * 40,
+                    "b" * 40,
+                    {},
+                    1,
+                    choice.HISTORY_READ,
+                    coverage=choice.Coverage(6, 5, True, 9),
+                ),  # fmt: skip
+            )
+            _, text = run_tally(root, ["a1"])
+            if "6 pairs that change this host since last night's run, 5 not tested" not in text:
+                self.fail("fail-open: the tally did not say how many pairs were not tested")
+
+        check()
+        with (
+            mock.patch.object(choice, "coverage_words", return_value="said nothing"),
+            self.assertRaisesRegex(AssertionError, "fail-open: the tally did not say"),
+        ):
+            check()
+
+    def test_a_leftover_link_to_another_repository_is_never_printed(self) -> None:
+        root = proofs("clean")
+        run = "https://github.com/someone/else/actions/runs/7"
+        choice.write(
+            root / "pick-0.json",
+            choice.Choice(
+                "a1",
+                choice.OUTCOME_PAIR,
+                "a" * 40,
+                "b" * 40,
+                {},
+                1,
+                choice.HISTORY_READ,
+                leftovers=(choice.Leftover("c" * 40, "d" * 40, run),),
+            ),  # fmt: skip
+        )
+        for repository in ("o/r", ""):
+            with self.subTest(repository):
+                _, text = run_with(root, repository)
+                self.assertNotIn("someone/else", text)
+                self.assertIn("- 1 left a pick file that could not be read", text)
+
+    def test_sabotage_a_leftover_that_vanishes_from_the_tally_is_red(self) -> None:
+        def check() -> None:
+            root = proofs("clean")
+            run = "https://github.com/o/r/actions/runs/7"
+            choice.write(
+                root / "pick-0.json",
+                choice.Choice(
+                    "a1",
+                    choice.OUTCOME_PAIR,
+                    "a" * 40,
+                    "b" * 40,
+                    {},
+                    1,
+                    choice.HISTORY_READ,
+                    leftovers=(choice.Leftover("c" * 40, "d" * 40, run),),
+                ),  # fmt: skip
+            )
+            _, text = run_tally(root, ["a1"])
+            if "left something behind" not in text:
+                self.fail("fail-open: a leftover was dropped from the tally")
+
+        check()
+        with (
+            mock.patch.object(tally, "leftover_lines", return_value=[]),
+            self.assertRaisesRegex(AssertionError, "fail-open: a leftover was dropped"),
+        ):
+            check()
+
+    def test_nothing_proven_tonight_still_fires_when_every_leg_chose_a_pair_that_changed_nothing(
+        self,
+    ) -> None:
+        root = proofs("nothing changed", "no pair")
+        choice.write(
+            root / "pick-0.json",
+            choice.Choice(
+                "a1", choice.OUTCOME_PAIR, "a" * 40, "b" * 40, {}, 1, choice.HISTORY_READ
+            ),
+        )
+        _, text = run([str(root), json.dumps(["a1", "b1"])])
+        self.assertEqual(text.count("No leg proved anything tonight."), 1)
+        self.assertIn("**0 of 2 legs proved something.**", text)
+
+    def test_a_pick_file_that_is_not_a_record_is_said_and_never_printed(self) -> None:
+        root = proofs("clean")
+        (root / "pick-0.json").write_text('{"host": "x; rm -rf"}', encoding="utf-8")
+        (root / "pick-1.json").write_text("not json", encoding="utf-8")
+        _, text = run([str(root), json.dumps(["a1"])])
+        self.assertIn("- 2 left a pick file that could not be read", text)
+        self.assertNotIn("rm -rf", text)
+
+    def test_a_pick_file_is_never_counted_as_a_proof(self) -> None:
+        root = proofs("clean")
+        choice.write(
+            root / "pick-0.json",
+            choice.Choice(
+                "a1", choice.OUTCOME_PAIR, "a" * 40, "b" * 40, {}, 1, choice.HISTORY_READ
+            ),
+        )
+        _, text = run([str(root), json.dumps(["a1"])])
+        self.assertIn("**1 of 1 legs proved something.**", text)
+        self.assertNotIn("could not be read", text.replace("pick file", ""))
+
+    def test_a_run_with_no_pick_file_prints_no_section(self) -> None:
+        _, text = run([str(proofs("clean")), json.dumps(["a1"])])
+        self.assertNotIn("Which pair", text)
 
     def test_every_standing_has_words_so_none_is_dropped(self) -> None:
         for standing in summary.STANDINGS:

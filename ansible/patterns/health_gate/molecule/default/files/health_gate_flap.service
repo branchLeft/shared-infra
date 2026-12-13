@@ -1,0 +1,10 @@
+[Unit]
+Description=Health gate pattern test: a service that fails and is restarted again and again
+# No start limit, so systemd keeps restarting it for the whole gate window.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'sleep 2; exit 1'
+Restart=always
+RestartSec=1

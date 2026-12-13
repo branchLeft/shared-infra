@@ -5,6 +5,7 @@ Reasons: ansible/checks/test_ci_gate_order.md.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -569,10 +570,10 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
 
 SUMMARY_PERMISSIONS = {"contents": "read", "actions": "read"}
 SUMMARY_CONDITION = "always() && github.event_name == 'schedule' && needs.roles.result == 'failure'"
-# The only workflow file that may still grant issues: write. It calls a reusable workflow whose
-# alert job opens the drift issue; moving that off this repository needs a change in
-# branchLeft/github-workflows and a new tag, so it is the next slice, not this one.
-ISSUE_WRITE_ALLOWLIST = frozenset({"ansible-drift-check.yml"})
+# The only workflow files that may grant issues: write. The drift caller's alert job opens its
+# drift issue through a reusable workflow in branchLeft/github-workflows. The CrowdSec pin check
+# opens or updates one issue with its own token and writes nothing else.
+ISSUE_WRITE_ALLOWLIST = frozenset({"ansible-drift-check.yml", "crowdsec-hub-pin-check.yml"})
 # What a step of this workflow must never contain: nothing here starts, wakes or prompts an
 # agent, or dispatches another workflow. The summary of a red daily run is read by a person.
 FORBIDDEN_IN_STEPS = (
@@ -720,23 +721,157 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
         )
 
 
+# Stand-ins for gh and curl, first on PATH, so the report step runs for real with no network.
+# Each call is logged as its argument list; gh answers an issue list with the number the test set.
+GH_SHIM = """#!/usr/bin/env python3
+import json
+import os
+import sys
+
+with open(os.environ["SHIM_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1:3] == ["issue", "list"]:
+    sys.stdout.write(os.environ.get("SHIM_OPEN_ISSUE", ""))
+"""
+CURL_SHIM = """#!/usr/bin/env python3
+import sys
+
+if "version.crowdsec.net" in " ".join(sys.argv[1:]):
+    print('{"name": "v1.7.0"}')
+elif "auth.docker.io" in " ".join(sys.argv[1:]):
+    print('{"token": "test"}')
+elif "--head" in sys.argv:
+    print("Docker-Content-Digest: sha256:" + "b" * 64)
+else:
+    sys.exit(22)
+"""
+PIN_DIGEST = "sha256:" + "a" * 64
+ISSUE_LABEL = "crowdsec-pin-stale"
+
+
 class CrowdsecPinCheckTest(unittest.TestCase):
     workflow = load(WORKFLOWS / "crowdsec-hub-pin-check.yml")
 
-    def test_the_job_can_open_a_pull_request_with_its_own_token(self) -> None:
-        job = only_job(self.workflow)
-        self.assertEqual("write", get(job, "permissions", "pull-requests"))
-        self.assertEqual("write", get(job, "permissions", "contents"))
-
-    def test_the_pull_request_step_runs_only_for_a_stale_pin(self) -> None:
+    def step(self, name_part: str) -> object:
         steps = [
             step
             for step in items(get(only_job(self.workflow), "steps"))
-            if "pull request" in str(get(step, "name"))
+            if name_part in str(get(step, "name"))
         ]
-        self.assertEqual(1, len(steps))
-        self.assertEqual("steps.check.outputs.status == '1'", get(steps[0], "if"))
-        self.assertEqual("${{ secrets.GITHUB_TOKEN }}", get(steps[0], "env", "GH_TOKEN"))
+        self.assertEqual(1, len(steps), name_part)
+        return steps[0]
+
+    def run_step(self, name_part: str, open_issue: str) -> tuple[int, list[list[str]], str]:
+        """Run one step's script in a scratch repository and return its status, calls and body."""
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "bash is needed to run the step")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            compose = root / "hetzner" / "edge" / "stack" / "compose.yml"
+            compose.parent.mkdir(parents=True)
+            compose.write_text(
+                "services:\n  crowdsec:\n"
+                f"    image: docker.io/crowdsecurity/crowdsec:v1.6.0@{PIN_DIGEST}\n",
+                encoding="utf-8",
+            )
+            shims = root / "bin"
+            shims.mkdir()
+            for name, source in (("gh", GH_SHIM), ("curl", CURL_SHIM)):
+                (shims / name).write_text(source, encoding="utf-8")
+                (shims / name).chmod(0o755)
+            runner = root / "runner"
+            runner.mkdir()
+            log = root / "calls.log"
+            environment = {
+                "PATH": f"{shims}{os.pathsep}{os.environ.get('PATH', '')}",
+                "SHIM_LOG": str(log),
+                "SHIM_OPEN_ISSUE": open_issue,
+                "GH_TOKEN": "test-token",
+                "REPOSITORY": "branchLeft/shared-infra",
+                "LABEL": ISSUE_LABEL,
+                "RUN_URL": "https://example.invalid/run/1",
+                "RUNNER_TEMP": str(runner),
+            }
+            done = subprocess.run(  # noqa: S603 - the workflow's own step, run with fixed values
+                [str(bash), "-c", str(get(self.step(name_part), "run"))],
+                cwd=root,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+            calls = (
+                [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+                if log.exists()
+                else []
+            )
+            body = runner / "pin-issue-body.md"
+            text = body.read_text(encoding="utf-8") if body.exists() else ""
+            self.assertEqual(0, done.returncode, done.stderr)
+            return done.returncode, calls, text
+
+    def test_the_workflow_token_reads_and_files_an_issue_and_nothing_else(self) -> None:
+        self.assertEqual(
+            {"contents": "read", "issues": "write"}, get(only_job(self.workflow), "permissions")
+        )
+        self.assertIsNone(get(only_job(self.workflow), "environment"))
+
+    def test_nothing_in_the_workflow_uses_an_app_key_or_a_pull_request_token(self) -> None:
+        text = (WORKFLOWS / "crowdsec-hub-pin-check.yml").read_text(encoding="utf-8")
+        for word in ("create-github-app-token", "RELEASE_APP", "pull-requests", "gh pr "):
+            with self.subTest(word=word):
+                self.assertNotIn(word, text)
+
+    def test_the_report_step_runs_only_for_a_stale_pin_and_closes_nothing_else(self) -> None:
+        self.assertEqual(
+            "steps.check.outputs.status == '1'", get(self.step("Report the stale pin"), "if")
+        )
+        self.assertEqual(
+            "steps.check.outputs.status == '0'", get(self.step("Close the pin issue"), "if")
+        )
+
+    def test_values_reach_the_shell_through_env_not_inside_the_script(self) -> None:
+        for step in items(get(only_job(self.workflow), "steps")):
+            if get(step, "run") is not None:
+                with self.subTest(step=get(step, "name")):
+                    self.assertNotIn("${{", str(get(step, "run")))
+
+    def test_a_stale_pin_with_no_open_issue_opens_one_that_names_the_pin(self) -> None:
+        status, calls, body = self.run_step("Report the stale pin", open_issue="")
+        self.assertEqual(0, status)
+        verbs = {tuple(call[:2]) for call in calls}
+        self.assertIn(("issue", "create"), verbs)
+        self.assertNotIn(("issue", "edit"), verbs)
+        create = [call for call in calls if call[:2] == ["issue", "create"]][0]
+        self.assertIn(ISSUE_LABEL, create)
+        self.assertIn("CrowdSec image pin is behind upstream", create)
+        new_digest = "sha256:" + "b" * 64
+        for expected in ("line 3", "`v1.6.0`", f"`{PIN_DIGEST}`", "`v1.7.0`", f"`{new_digest}`"):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, body)
+
+    def test_a_stale_pin_with_an_open_issue_updates_that_issue(self) -> None:
+        status, calls, _ = self.run_step("Report the stale pin", open_issue="7")
+        self.assertEqual(0, status)
+        verbs = {tuple(call[:2]) for call in calls}
+        self.assertIn(("issue", "edit"), verbs)
+        self.assertNotIn(("issue", "create"), verbs)
+        edit = [call for call in calls if call[:2] == ["issue", "edit"]]
+        self.assertEqual(["issue", "edit", "7"], edit[0][:3])
+
+    def test_a_current_pin_with_an_open_issue_closes_it(self) -> None:
+        status, calls, _ = self.run_step("Close the pin issue", open_issue="7")
+        self.assertEqual(0, status)
+        close = [call for call in calls if call[:2] == ["issue", "close"]]
+        self.assertEqual(1, len(close))
+        self.assertEqual("7", close[0][2])
+
+    def test_a_current_pin_with_no_open_issue_writes_nothing(self) -> None:
+        status, calls, _ = self.run_step("Close the pin issue", open_issue="")
+        self.assertEqual(0, status)
+        writes = [call for call in calls if call[:1] == ["issue"] and call[1] != "list"]
+        self.assertEqual([], writes)
 
     def test_a_check_that_could_not_run_still_goes_red(self) -> None:
         text = script(only_job(self.workflow))

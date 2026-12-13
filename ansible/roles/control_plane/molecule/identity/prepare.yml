@@ -1,0 +1,44 @@
+---
+# What the role expects to find on a host before the reconciler runs: the service account's token,
+# which the sign-in service writes on its first start, made here the way it writes it, and a docker
+# command that answers the reconciler's container (files/fake_docker.py). Everything else is the role's.
+- name: Prepare the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create the directory the sign-in service keeps its token in
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: '1000'
+        group: '1000'
+        mode: '0700'
+      loop:
+        - /var/lib/branchleft/control-plane/zitadel-state
+
+    # A throwaway made from the harness's run id, never committed. The verify play looks for it in
+    # every call the stand-in recorded and in the run's whole log.
+    - name: Write the service account token the sign-in service writes
+      ansible.builtin.copy:
+        content: "THROWAWAY-TOKEN-{{ lookup('ansible.builtin.env', 'ROLE_TEST_RUN_ID') }}\n"
+        dest: /var/lib/branchleft/control-plane/zitadel-state/reconciler.pat
+        owner: '1000'
+        group: '1000'
+        mode: '0600'
+      no_log: true
+
+    - name: Install the stand-in docker command
+      ansible.builtin.copy:
+        src: fake_docker.py
+        dest: /usr/local/bin/docker
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create the stand-in's state directory
+      ansible.builtin.file:
+        path: /var/tmp/fake-docker
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'

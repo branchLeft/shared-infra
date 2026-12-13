@@ -36,6 +36,12 @@ run needs, from the event and the files it changed. The rules, in the order they
 - a changed file under `ansible/` that nothing here recognises executes every shard, on a
   pull request too, because a new kind of file must be named in the program before it may skip
   a shard;
+- a changed `ansible/owner_vars/HOST.yml` (a host's owner values) executes the shards of the
+  roles and patterns whose Molecule scenario names that file, and no others. A comment that
+  names it is no read. No scenario names one today, so such a change executes no shard. The
+  offline render (`ansible-offline.yml`, every pull request that touches `ansible/`) and the
+  host-inputs checks in the lint job's `checks` leg read the owner values and still run on it;
+  the nightly run executes every shard;
 - a changed file in a role or pattern executes that role's or pattern's shards, and the
   shards of every role or pattern that reaches it, followed to the end (a cycle ends). A
   role reaches another when a file of it names it textually (`branchleft.name`, `../name`,
