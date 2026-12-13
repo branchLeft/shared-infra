@@ -9,9 +9,11 @@ Standard library only.
 
 Usage: host_roundtrip_summary.py RESULT_JSON [--older ID --newer ID] [--annotate] [--proof PATH]
   --older, --newer  the pair the leg ran, named when the result does not carry it.
-  --annotate        print only a workflow notice for a leg that proved nothing (a pair that
-                    changed nothing on the host); the leg stays green, a failure is never
-                    replaced by it.
+  --annotate        print only workflow notices: one for a leg that proved nothing (a pair that
+                    changed nothing on the host; the leg stays green, a failure is never
+                    replaced by it), and, with --older and --newer as full ids, one naming the
+                    pair of a leg that returned clean or changed nothing, which a later night's
+                    host_roundtrip_pick.py reads so the same pair is not run again.
   --proof PATH      write what the leg proved (one standing, and whether it proved something)
                     for the job that counts the legs.
 """
@@ -104,6 +106,8 @@ STAND_NOTHING_CHANGED: Final = "nothing changed"
 STAND_NOT_PROVEN: Final = "not proven"
 STAND_NO_RESULT: Final = "no result"
 STAND_NOT_UNDERSTOOD: Final = "not understood"
+# The leg found no pair to run (host_roundtrip_pick.py), so no container was started.
+STAND_NO_PAIR: Final = "no pair"
 STANDINGS: Final = (
     STAND_CLEAN,
     STAND_LEFTOVER,
@@ -111,7 +115,15 @@ STANDINGS: Final = (
     STAND_NOT_PROVEN,
     STAND_NO_RESULT,
     STAND_NOT_UNDERSTOOD,
+    STAND_NO_PAIR,
 )
+# A leg that returned clean, whose pair changed nothing, or that found a leftover names its pair in
+# a notice that GitHub keeps on the job; a later night's host_roundtrip_pick.py reads it. Such a
+# pair is tested and never picked again: its commits are fixed, so another
+# run could only say the same.
+TESTED_TITLE: Final = "Round trip pair tested"
+TESTED_STANDINGS: Final = (STAND_CLEAN, STAND_NOTHING_CHANGED, STAND_LEFTOVER)
+FULL_COMMIT: Final = re.compile(r"[0-9a-f]{40}\Z")
 # Only a clean return and a leftover the comparison named prove something.
 PROVING: Final = (STAND_CLEAN, STAND_LEFTOVER)
 NOTICE: Final = (
@@ -635,6 +647,13 @@ def load(path: Path) -> tuple[dict[str, object] | None, str]:
     return loaded, ""
 
 
+def tested_notice(stood: str, older: str, newer: str) -> str:
+    """The notice that names the pair this leg proved, or nothing when the ids are not full."""
+    if not (FULL_COMMIT.fullmatch(older) and FULL_COMMIT.fullmatch(newer)):
+        return ""
+    return f"::notice title={TESTED_TITLE}::standing={stood} older={older} newer={newer}\n"
+
+
 def write_proof(path: Path, stood: str) -> None:
     """Write what the leg stood at and whether that proved something, for the leg count."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -664,6 +683,8 @@ def main(argv: Sequence[str]) -> int:
     if options.annotate:
         if stood == STAND_NOTHING_CHANGED:
             sys.stdout.write(NOTICE + "\n")
+        if stood in TESTED_STANDINGS and pair is not None:
+            sys.stdout.write(tested_notice(stood, *pair))
     elif loaded is None:
         sys.stdout.write(missing(why, pair))
     else:
