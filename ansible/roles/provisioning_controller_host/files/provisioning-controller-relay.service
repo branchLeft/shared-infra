@@ -1,5 +1,6 @@
-# One pass of the approvals relay: copy the API's new approvals into the controller's ledger. Started
-# by provisioning-controller-relay.path when the API's ledger changes, and once at boot (enabled by
+# One pass of the approvals relay: copy the API's new approvals into the controller's ledger, and its
+# owners file into the controller's inputs. Started by provisioning-controller-relay.path when either
+# file changes, and once at boot (enabled by
 # the role, not started by it). Root runs it because only root may read the API's directory. It
 # writes the controller's ledger as the controller's account and nothing else.
 [Unit]
@@ -9,6 +10,10 @@ Description=Provisioning approvals relay, one copy of recorded approvals into th
 Type=oneshot
 User=root
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+# The owners copy runs first and its failure is ignored (the "-"): a refused owners file leaves the
+# controller's copy as it was, and the approvals still reach the ledger. The controller then stops at
+# the secrets step for a paying tenant with no entry, naming it, and never sends an address.
+ExecStart=-/opt/branchleft/provisioning-controller/provisioning-controller-relay --owners --source /var/lib/branchleft/control-plane/provisioning/owners.json --target /var/lib/branchleft/provisioning-controller/inputs/owners.json --account provisioning-controller
 ExecStart=/opt/branchleft/provisioning-controller/provisioning-controller-relay --source /var/lib/branchleft/control-plane/provisioning/approvals.json --ledger /var/lib/branchleft/provisioning-controller/approvals.json --account provisioning-controller
 ProtectSystem=strict
 ProtectHome=yes
