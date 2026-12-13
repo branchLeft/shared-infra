@@ -440,6 +440,8 @@ class DayRecord:
     # that apply delivered on this day. None when the day could not be measured; note says why.
     merged_minutes: tuple[float, ...] | None = None
     merged_note: str | None = None
+    # The same for the commits that waited for the owner: their first delivery was a held tag.
+    merged_held_minutes: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -473,6 +475,7 @@ class Figures:
     nights: Nights
     release_by_tag: int = 0
     merged: Summary = Summary(0, None, None)
+    merged_waited: Summary = Summary(0, None, None)
 
 
 @dataclass(frozen=True)
@@ -953,6 +956,11 @@ def day_to_json(record: DayRecord) -> dict[str, object]:
             "minutes": None if record.merged_minutes is None else list(record.merged_minutes),
             "note": record.merged_note,
         },
+        "merged_waited": {
+            "minutes": None
+            if record.merged_held_minutes is None
+            else list(record.merged_held_minutes),
+        },
         "refreshed_runs": record.refreshed_runs,
         "open_runs": [
             {
@@ -1033,6 +1041,7 @@ def day_from_json(document: dict[str, object]) -> DayRecord:
         release_by_tag=_number(document, "release_by_tag") if "release_by_tag" in document else 0,
         merged_minutes=_merged_minutes(document.get("merged_to_host")),
         merged_note=_note(document.get("merged_to_host")),
+        merged_held_minutes=_merged_minutes(document.get("merged_waited")),
     )
 
 
@@ -1115,6 +1124,14 @@ def window_figures(days: dict[date, DayRecord], as_of: date, length: int) -> Fig
                 for record in members
                 if record.merged_minutes is not None
                 for value in record.merged_minutes
+            ]
+        ),
+        merged_waited=summarise(
+            [
+                value
+                for record in members
+                if record.merged_held_minutes is not None
+                for value in record.merged_held_minutes
             ]
         ),
     )
@@ -1458,6 +1475,161 @@ def measure_merged_days(
     return found
 
 
+TAG_LOOKBACK_DAYS = 7
+Holds = Callable[[str, str], bool]  # holds(delivered, commit): commit is delivered or its ancestor
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """A delivery that holds commits: one host's release tag, or a successful apply (hosts None)."""
+
+    commit: str
+    at: datetime
+    held: bool
+    hosts: frozenset[str] | None
+
+
+@dataclass(frozen=True)
+class Merge:
+    """A commit of main's first-parent history: when it merged, and the hosts it reaches."""
+
+    commit: str
+    merged: datetime
+    reached: tuple[str, ...]
+
+
+def landing(
+    merge: Merge, deliveries: Sequence[Delivery], holds: Holds
+) -> tuple[datetime, bool] | None:
+    """When a commit was on every host it reaches, and whether it waited for the owner.
+
+    Each reached host's first delivery that holds the commit counts; the commit is live at the
+    latest of those. None when some reached host has no such delivery yet. It waited when any of
+    those first deliveries is a held tag. A commit that reaches no host has no landing.
+    """
+    if not merge.reached:
+        return None
+    live: datetime | None = None
+    waited = False
+    for host in merge.reached:
+        first: Delivery | None = None
+        for delivery in deliveries:
+            if delivery.hosts is not None and host not in delivery.hosts:
+                continue
+            if not holds(delivery.commit, merge.commit):
+                continue
+            if first is None or (delivery.at, delivery.held) < (first.at, first.held):
+                first = delivery
+        if first is None:
+            return None
+        waited = waited or first.held
+        live = first.at if live is None else max(live, first.at)
+    if live is None:
+        return None
+    return live, waited
+
+
+def newest_commits(hosts: Sequence[str], deliveries: Sequence[Delivery]) -> dict[str, str]:
+    """The newest commit delivered to each host, from its own tags and from every apply."""
+    newest: dict[str, Delivery] = {}
+    for delivery in deliveries:
+        for host in hosts if delivery.hosts is None else sorted(delivery.hosts):
+            if host not in newest or delivery.at > newest[host].at:
+                newest[host] = delivery
+    return {host: delivery.commit for host, delivery in newest.items()}
+
+
+def count_not_landed(merges: Sequence[Merge], newest: Mapping[str, str], holds: Holds) -> int:
+    """How many commits reach a host whose newest delivery does not hold them (or has none)."""
+    return sum(
+        1
+        for merge in merges
+        if any(
+            host not in newest or not holds(newest[host], merge.commit) for host in merge.reached
+        )
+    )
+
+
+@dataclass(frozen=True)
+class LandedRead:
+    """Every commit's landing, for the day figures, and the count not yet on a host."""
+
+    rows: tuple[tuple[date, float, bool], ...]  # (the day it went live, minutes, waited)
+    not_landed: int
+    commits: int
+    note: str
+
+
+def landed_day(read: LandedRead, day: date) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """The routine minutes and the waited minutes of the commits that went live on the day."""
+    routine = tuple(minutes for live, minutes, waited in read.rows if live == day and not waited)
+    waited = tuple(minutes for live, minutes, held in read.rows if live == day and held)
+    return routine, waited
+
+
+def read_landed(
+    root: Path, source: Metered, repo: str, send: Callable[[str], Reply]
+) -> LandedRead | None:
+    """Read the release tags, then compute each commit's landing. None when no host has a tag.
+
+    Raises:
+        NotComputedError: the history is shallow, or the tags are unread (the reason is named).
+    """
+    _require_history(root)
+    hosts = sorted(release_select.build_graph(root).hosts)
+    try:
+        tags = fetch_host_tags(send, source, repo, hosts)
+    except TagsUnreadError as error:
+        message = f"the release tags are unread: {error}"
+        raise NotComputedError(message) from error
+    if not any(found.tags for found in tags.values()):
+        return None
+    deliveries = [
+        Delivery(tag.commit, tag.at, tag.held, frozenset({tag.host}))
+        for found in tags.values()
+        for tag in found.tags
+    ]
+    ids = workflow_ids(source, repo)
+    if DELIVERY_WORKFLOW in ids:
+        candidates = delivery_candidates(source, repo, {DELIVERY_WORKFLOW: ids[DELIVERY_WORKFLOW]})
+        for head, workflow, jobs in candidates:
+            end = applied_end(workflow, jobs)
+            if end is not None and _git_says_yes(root, "cat-file", "-e", f"{head}^{{commit}}"):
+                deliveries.append(Delivery(head, end, False, None))
+    oldest = min(delivery.at for delivery in deliveries)
+    since = (oldest - timedelta(days=TAG_LOOKBACK_DAYS)).isoformat()
+    listed = _git(root, "log", "--first-parent", "--format=%H %cI", f"--since={since}", MAIN_REF)
+    order = _git(root, "rev-list", "--first-parent", MAIN_REF).split()
+    position = {sha: index for index, sha in enumerate(order)}
+
+    def holds(delivered: str, commit: str) -> bool:
+        # On main's first-parent line the newer commit has the smaller index, so one lookup says it.
+        if delivered in position and commit in position:
+            return position[commit] >= position[delivered]
+        return _git_says_yes(root, "merge-base", "--is-ancestor", commit, delivered)
+
+    reach = _host_reach(root)
+    merges: list[Merge] = []
+    for line in listed.splitlines():
+        sha, _, stamp = line.partition(" ")
+        merges.append(Merge(sha, datetime.fromisoformat(stamp), reach(_commit_paths(root, sha))))
+    rows: list[tuple[date, float, bool]] = []
+    for merge in merges:
+        found = landing(merge, deliveries, holds)
+        if found is None:
+            continue
+        live, waited = found
+        minutes = round((live - merge.merged).total_seconds() / 60, 1)
+        rows.append((live.date(), minutes, waited))
+    newest = newest_commits(hosts, deliveries)
+    return LandedRead(
+        tuple(rows),
+        count_not_landed(merges, newest, holds),
+        len(merges),
+        f"Commits merged since {oldest.date().isoformat()}, minus {TAG_LOOKBACK_DAYS} days.",
+    )
+
+
 def measure_drill(path: Path) -> Outcome:
     drills = read_drills(path)
     latest = latest_drill(drills)
@@ -1483,12 +1655,25 @@ def _measured(action: Callable[[], Outcome]) -> Outcome:
         return Outcome(None, None, f"Not computed: {error}")
 
 
-def measure_extras(root: Path, repo: str, token: str) -> Extras:
+def measure_merged_outcome(
+    root: Path, source: Metered, repo: str, send: Callable[[str], Reply] | None
+) -> Outcome:
+    """Commits not yet on a host: from the tags when any host has one, else the old apply read."""
+    if send is not None:
+        read = read_landed(root, source, repo, send)
+        if read is not None:
+            return Outcome(read.not_landed, read.commits, read.note)
+    return measure_merged(root, source, repo)
+
+
+def measure_extras(
+    root: Path, repo: str, token: str, send: Callable[[str], Reply] | None = None
+) -> Extras:
     """The numbers that are not window figures. Each one is computed or says why it is not."""
     budget = Budget(EXTRA_CALLS, EXTRA_FLOOR)
     source = Metered(GitHub(token), budget)
     return Extras(
-        merged=_measured(lambda: measure_merged(root, source, repo)),
+        merged=_measured(lambda: measure_merged_outcome(root, source, repo, send)),
         drill=_measured(lambda: measure_drill(DRILL_FILE)),
     )
 
@@ -2103,16 +2288,49 @@ def build_report(
 
 
 def measure_collected(
-    repo: str, source: Source, days: dict[date, DayRecord], collected: Sequence[date]
+    repo: str,
+    source: Metered,
+    days: dict[date, DayRecord],
+    collected: Sequence[date],
+    send: Callable[[str], Reply] | None = None,
 ) -> None:
-    """Add the per-day number to the days read in this run. It is computed or says why."""
+    """Add the per-day numbers to the days read in this run. Each is computed or says why.
+
+    With a send function, the release tags are read: once any host has one, the landing figures
+    come from the tags and the first applies; with none, the figures are the old apply read.
+    """
     fresh = [day for day in collected if days[day].complete]
     if not fresh:
         return
-    merged = measure_merged_days(CHECKOUT, source, repo, fresh)
+    read: LandedRead | None = None
+    if send is not None:
+        try:
+            read = read_landed(CHECKOUT, source, repo, send)
+        except MEASURE_ERRORS as error:
+            for day in fresh:
+                days[day] = replace(
+                    days[day],
+                    merged_minutes=None,
+                    merged_note=f"Not computed: {error}",
+                    merged_held_minutes=None,
+                )
+            return
+    if read is None:
+        merged = measure_merged_days(CHECKOUT, source, repo, fresh)
+        for day in fresh:
+            minutes, merged_note = merged[day]
+            days[day] = replace(
+                days[day],
+                merged_minutes=minutes,
+                merged_note=merged_note,
+                merged_held_minutes=None,
+            )
+        return
     for day in fresh:
-        minutes, merged_note = merged[day]
-        days[day] = replace(days[day], merged_minutes=minutes, merged_note=merged_note)
+        routine, waited = landed_day(read, day)
+        days[day] = replace(
+            days[day], merged_minutes=routine, merged_note=None, merged_held_minutes=waited
+        )
 
 
 def write_day(directory: Path, record: DayRecord) -> None:
@@ -2123,9 +2341,10 @@ def write_day(directory: Path, record: DayRecord) -> None:
 def measure_and_store(
     directory: Path,
     repo: str,
-    source: Source,
+    source: Metered,
     days: dict[date, DayRecord],
     collected: Sequence[date],
+    send: Callable[[str], Reply] | None = None,
 ) -> None:
     """Store every day, add the numbers measured from git and GitHub, then store them again.
 
@@ -2134,7 +2353,7 @@ def measure_and_store(
     """
     for record in days.values():
         write_day(directory, record)
-    measure_collected(repo, source, days, collected)
+    measure_collected(repo, source, days, collected, send)
     for record in days.values():
         write_day(directory, record)
 
@@ -2166,7 +2385,8 @@ def main(argv: list[str] | None = None) -> int:
     target = date.fromisoformat(args.day) if args.day else now.date() - timedelta(days=1)
     days = load_history(args.history_dir)
     budget = Budget(args.budget, args.rate_floor)
-    source = Metered(GitHub(token), budget)
+    github = GitHub(token)
+    source = Metered(github, budget)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     stopped: str | None = None
     collected: list[date] = []
@@ -2186,12 +2406,13 @@ def main(argv: list[str] | None = None) -> int:
         if not record.complete and not record.capped_workflows:
             stopped = f"{day.isoformat()}: {record.stopped_reason}"
             break
-    measure_and_store(args.out_dir, args.repo, source, days, collected)
+    measure_and_store(args.out_dir, args.repo, source, days, collected, github.graphql)
     if stopped is not None:
         print(f"ci_metrics stopped with a partial result: {stopped}", file=sys.stderr)
         print(f"calls used {budget.used} of {budget.limit}", file=sys.stderr)
         return EXIT_STOPPED
-    report = build_report(args.repo, target, now, days, measure_extras(CHECKOUT, args.repo, token))
+    extras = measure_extras(CHECKOUT, args.repo, token, github.graphql)
+    report = build_report(args.repo, target, now, days, extras)
     stem = f"ci-metrics-{target.isoformat()}"
     json_path = args.out_dir / f"{stem}.json"
     markdown_path = args.out_dir / f"{stem}.md"
