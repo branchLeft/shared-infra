@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 ROLES_DIR = Path("ansible/roles")
 VENDORED = Path("files/ghost-platform")
 # The roles that carry upstream files. The pin of each is `<role>_source_sha` in its defaults.
-ROLES = ("demo1_build", "demo1_egress_spool", "health_collector_host")
+ROLES = ("demo1_build", "demo1_egress_spool", "health_collector_host", "provisioning_controller_host")
 UPSTREAM_URL = "https://github.com/branchLeft/ghost-platform.git"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 GIT_TIMEOUT_SECONDS = 120
@@ -62,23 +62,26 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 
 def read_pin(role_dir: Path, role: str) -> str:
-    """Return the commit ``<role>_source_sha`` names in the role's defaults.
+    """Return the commit ``<role>_source_sha`` names in the role's defaults or vars.
 
-    See check_vendored_ghost_platform.comments.md, block 4.
+    A role whose defaults must hold only empty host inputs keeps its pin in vars. See
+    check_vendored_ghost_platform.comments.md, block 4.
 
     Raises:
-        VendoredCheckError: the defaults are missing or do not hold exactly one 40-hex pin.
+        VendoredCheckError: the files are missing or do not hold exactly one 40-hex pin.
     """
-    path = role_dir / "defaults" / "main.yml"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as error:
-        refuse(f"{path} cannot be read: {type(error).__name__}")
-    found: list[str] = re.findall(
-        rf"^{role}_source_sha:\s*['\"]?([^'\"\s#]+)['\"]?\s*(?:#.*)?$", text, re.M
-    )
+    found: list[str] = []
+    for name in ("defaults", "vars"):
+        path = role_dir / name / "main.yml"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            refuse(f"{path} cannot be read: {type(error).__name__}")
+        found += re.findall(
+            rf"^{role}_source_sha:\s*['\"]?([^'\"\s#]+)['\"]?\s*(?:#.*)?$", text, re.M
+        )
     if len(found) != 1 or not SHA_PATTERN.fullmatch(found[0]):
-        refuse(f"{path} does not set {role}_source_sha to one 40-hex commit")
+        refuse(f"{role_dir} does not set {role}_source_sha to one 40-hex commit")
     return found[0]
 
 

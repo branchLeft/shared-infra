@@ -172,3 +172,13 @@ provisioning_controller_host_secrets_template: |
   GHOST_S3_ACCESS_KEY_ID=
   GHOST_S3_SECRET_ACCESS_KEY=
   GHOST_OWNER_EMAIL=
+
+# The placement recorder: the program that hands the controller's placement report to the portal.
+# Installed root's, mode 0700, by tasks/main.yml after its sha256 is checked. Installing it starts nothing;
+# its units come in a later change.
+# The ghost-platform commit the vendored recorder (files/ghost-platform) is taken from. The checker
+# ansible/checks/check_vendored_ghost_platform.py fetches it and fails on any byte that differs.
+provisioning_controller_host_source_sha: 5c2519bf785d670f753ba131af674c3fc5da8a5b
+provisioning_controller_host_recorder_source: ghost-platform/portal/host/branchleft-placement-record.py
+provisioning_controller_host_recorder_program: /usr/local/sbin/branchleft-placement-record
+provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015fb7370e2a9bae52f40b27fd7d5a97c9
