@@ -47,9 +47,9 @@ keeps its credential root-only". There is no step for the owner, ever. A plain a
    configuration directory is absent, the database is not running (the first provision of a new stack stays
    the owner's step), or the database is not running on the access rules the stack delivered (the check
    `provision` makes, `tasks/_hba.yml`, over the four logins this migration connects as and
-   not the documents reader, whose rule only the `control_plane` role's later delivery can bring: the delivery runs
-   before that role, so a rule added in the same apply is never in the host's copy yet; `provision` still requires
-   all five). Nothing is held back: the stack never starts a digest whose marker is absent.
+   not the documents reader or the prospect login, whose rules only the `control_plane` role's later delivery can bring:
+   the delivery runs before that role, so a rule added in the same apply is never in the host's copy yet; `provision`
+   still requires all six). Nothing is held back: the stack never starts a digest whose marker is absent.
 3. It makes the migration login with the module `control_plane_db_login`: a login that is not a superuser,
    cannot create roles or databases, and has no BYPASSRLS or replication; its password is a SCRAM-SHA-256
    verifier made by the module and sent over standard input of `docker exec ... psql` in the `db` container,
@@ -87,9 +87,9 @@ SQL: the program holds the manifest, and with none absent it reads and writes no
   `control_plane_db_new_login` asks the server (as the administrator, through the `db` container, the same way)
   whether each of the three logins the mode can add, `portal_provisioner_login`, `portal_prospect_login` and `portal_documents_reader_login`, exists. For a
   login that does not, it makes a password, keeps it in a connection URL file (`provisioner-database-url`,
-  `prospect-database-url`: root:root 0600, in the configuration directory, never mounted into a container; the
-  documents reader's `documents-reader-database-url` is root, group 1000, 0640, because the provisioning service reads
-  it by file as a compose secret) and stages the password as the file the program is told about
+  `prospect-database-url`: root:root 0600 as made, in the configuration directory; see below for the one a container
+  reads; the documents reader's `documents-reader-database-url` is root, group 1000, 0640, because the provisioning
+  service reads it by file as a compose secret) and stages the password as the file the program is told about
   (`provision/provisioner-new-password`, `provision/prospect-new-password`,
   `provision/documents-reader-new-password`: root, group 1000, 0640, not the names a full provision reads, and removed on every
   way out). The program creates the login with that password. A login that exists is not touched: its password is not
@@ -104,11 +104,20 @@ SQL: the program holds the manifest, and with none absent it reads and writes no
   placed and saved, and writes no URL file for it, so an existing provisioner login with no file is one the owner
   holds. A credential file that names the login and is well formed while the login is still absent
   (a run that stopped before the program created it) keeps its password, so a retry never makes a second one.
-  Nothing deployed connects as the provisioner or the prospect login today (the lifecycle worker that would use the
-  provisioner login is not built; the access rules admit the prospect login to nothing); the credential is kept so
-  that the first thing that does need none of the owner's hands. The documents reader is the exception: it can read
-  the published documents and the acceptance kinds and versions, nothing else, and its rule is in `pg_hba.conf`, so the
-  provisioning service's documents gate connects as it from the file the delivery kept.
+  Nothing deployed connects as the provisioner login today (the provisioning controller on ops1 holds HTTP credentials
+  only, and the lifecycle worker that would use it is not built); the credential is kept so that the first thing
+  that does need none of the owner's hands. The prospect login is the front door's, and its credential is the one
+  kept credential a container reads (next paragraph). The documents reader is the exception: it can read the published
+  documents and the acceptance kinds and versions, nothing else, and its rule is in `pg_hba.conf`, so the provisioning
+  service's documents gate connects as it from the file the delivery kept.
+- **The front door's credential.** The front door (the control plane's `frontdoor` service) mounts
+  `prospect-database-url` as a read-only secret and reads it as the applications image's user, through the group, as
+  the console reads its own connection file. So a plain apply, after the delivery above and whether or not a
+  migration ran, looks at that file and, when it exists, sets it to root:1000 0640 (`tasks/main.yml`, the two tasks
+  after the delivery). It sets attributes only and never reads the content. A file the delivery made root:root 0600,
+  or one kept before the front door existed, is brought to the same state by the next apply, and a second apply changes
+  nothing. A file that is absent is left absent: the `control_plane` role refuses to start the stack with the front
+  door and no credential, by name. No other kept credential is given a group or a mode.
 - A run that does not end clean (the program's refusal, or a `db` container with no password) stops the apply by
   name before the migration, leaves no staged copy and no marker, and the stack is not moved.
 - An image that predates the mode skips the step (the image check is optional here), and the migration then refuses by
@@ -125,7 +134,8 @@ allowed, and whether a step may run at all.
 
 Before `provision` reads any input it checks the database's access rules (`tasks/_hba.yml`).
 It reads the `pg_hba.conf` the `control_plane` role delivered and requires an accepting rule
-for each of the five portal logins in it. It then reads the file the running `db` container
+for each of the six portal logins in it (the tenant, owner, provisioner, migrator, documents reader and prospect logins).
+It then reads the file the running `db` container
 actually holds, with `docker exec ... cat`, and requires it to equal the delivered file byte
 for byte. It then asks the server what it has loaded (`files/server_loaded_hba.sh`, run inside
 the `db` container with the container's own `POSTGRES_PASSWORD`, which the role never holds):
@@ -166,7 +176,7 @@ checks before and after it acts and refuses to repair.
 | `portal_tenant_login`           | Member of `portal_tenant` alone: the tenant portal's access; no BYPASSRLS; nothing beyond the manifest.                                           | The program's manifest, created by `provision`                                                                | The tenant portal's URL file; `pg_hba.conf`: `portal` only                                                                                                                                |
 | `portal_owner_login`            | Member of `portal_owner` alone: the operator console's access; the role (not the login) with BYPASSRLS.                                           | The program's manifest, created by `provision`                                                                | The console's URL file; `pg_hba.conf`: `portal` only                                                                                                                                      |
 | `portal_provisioner_login`      | Member of `portal_provisioner` alone: INSERT and SELECT on the demo-state and hostname-register tables only.                                      | The program's manifest, created by `provision`, or by the delivery's principals step with a password it keeps | `provisioner-database-url` when the delivery created it, else none; provisioning connects as it once; `pg_hba.conf`: `portal` only                                                        |
-| `portal_prospect_login`         | Member of `portal_prospect` alone: INSERT and a column-limited SELECT on the demo-request tables only.                                            | The program's manifest, created by the delivery's principals step on a database that lacked it                | `prospect-database-url`, root:root 0600, kept by the delivery; `pg_hba.conf` admits it to nothing until the front door that uses it is built                                              |
+| `portal_prospect_login`         | Member of `portal_prospect` alone: INSERT and a column-limited SELECT on the demo-request tables only.                                            | The program's manifest, created by the delivery's principals step on a database that lacked it                | `prospect-database-url`, kept by the delivery and set to root:1000 0640 for the front door to read; `pg_hba.conf` admits it to the `portal` database only |
 | `portal_documents_reader_login` | Member of `portal_documents_reader` alone: SELECT on the published documents and on the tenant, kind and version columns of the acceptances only. | The program's manifest, created by the delivery's principals step on a database that lacked it                | `documents-reader-database-url`, root:1000 0640, kept by the delivery and read by the provisioning service as a compose secret; `pg_hba.conf`: `portal` only                              |
 | `portal_migrator_login`         | Not a superuser, no BYPASSRLS. Owns the `portal` database and its objects: applies migrations and the manifest's grants, and nothing else.        | The delivery's module `control_plane_db_login`, or the program's manifest through `provision`                 | `migrator-database-url`, root:root 0600, made by the delivery and staged as `migrator-url` for each migration then removed; `provision` connects as it once; `pg_hba.conf`: `portal` only |
 
@@ -299,7 +309,7 @@ those edits.
 | C19 a working directory this run did not make is not removed                                                                                                                                                                                  | remove it unconditionally                                                                       | `identity_refusals`                                                    |
 | C20 a check-mode request starts no container and writes no marker                                                                                                                                                                             | not shown to fail: the container tasks are skipped in check mode                                | `check_mode` section (asserts the outcome only)                        |
 | C21 the running server has loaded the delivered rules                                                                                                                                                                                         | drop the byte comparison, or the load-time comparison in `server_loaded_hba.sh`, or the ask     | `provision_hba` section (not-reloaded case), unit test                 |
-| C22 the delivered rules admit each of the five portal logins                                                                                                                                                                                  | drop the per-login rule check in `_hba.yml`, or the migrator from `control_plane_db_hba_logins` | `provision_hba` section, unit test                                     |
+| C22 the delivered rules admit each of the six portal logins                                                                                                                                                                                   | drop the per-login rule check in `_hba.yml`, or the migrator or prospect login from `control_plane_db_hba_logins` | `provision_hba` section, unit test                                     |
 | C23 the rules are checked before any secret file is looked at or read                                                                                                                                                                         | move the import after the input check in `_provision.yml`                                       | unit test (task order)                                                 |
 | C24 migrate is given the migrator's URL file and never the administrator's                                                                                                                                                                    | put the administrator's mount or `PORTAL_ADMIN_URL_FILE` back into `_migrate.yml`               | `migrate` section (exact argument and environment list), unit test     |
 | C25 the migrator's URL file is removed on every exit of migrate                                                                                                                                                                               | drop the `always` removal of `migrator-url` in `_migrate.yml`                                   | `migrate_failures` section, unit test                                  |
