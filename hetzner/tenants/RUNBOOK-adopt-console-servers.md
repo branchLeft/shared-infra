@@ -1182,14 +1182,40 @@ approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each en
    public IPv6 address is the way back in if the private path fails, so this step proves the private
    path first and deletes second.
 
-   **Prove the private path on its own.** `micros1` has no public IPv4 address (case B, as the Console
-   showed), so an IPv4 reply from the internet can only have come
-   back through `edge-t`'s masquerade. Both commands go through `edge-t` to the private address
-   and name no public address of `micros1`, and neither uses IPv6. The first reaches the host over SSH
-   by its private address and reads its default route:
+   **First, look (read only; it changes nothing).** Check that main runbook step 11 has run, so the
+   temporary SSH firewall is gone, and which firewall `micros1` carries:
 
    ```bash
-   ssh -i ~/.ssh/id_ed25519_hetzner -o ProxyCommand="ssh -i ~/.ssh/id_ed25519_hetzner -W %h:%p root@${EDGET_IPV4}" root@10.20.1.202 'hostname; ip -4 route show default'
+   hcloud firewall list
+   ```
+
+   Good is no row named `bootstrap-ssh-edge-t`. If that row is still there, main runbook step 11 has
+   not run: stop here, and do not go on to the probes below.
+
+   ```bash
+   hcloud server describe "${MICROS1_SERVER_ID}" -o format='{{range .PublicNet.Firewalls}}{{.Firewall.ID}}{{"\n"}}{{end}}'
+   ```
+
+   Good is the one ID step 1 read for `hold-no-inbound`, and no other line. Any other firewall ID is a
+   stop: leave the IPv6 address alone and say which ID it is.
+
+   **Prove the private path on its own.** `micros1` has no public IPv4 address (case B, as the Console
+   showed), so an IPv4 reply from the internet can only have come
+   back through `edge-t`'s masquerade. Both commands go through two hops, `edge1` then `edge-t`, to the
+   private address, as the enrolment route does (`ansible-enrol-host-for-ci-runbook.md`, micros1 step
+   M0.1). After main runbook step 11 the workstation cannot reach `edge-t` directly (its SSH is refused
+   there; `edge1` is accepted), so a single hop through `edge-t` no longer works. Neither command names
+   a public address of `micros1`, and neither uses IPv6. Read `edge1`'s public IPv4 first, with the
+   value it has in the Console or in your own notes for `edge1`:
+
+   ```bash
+   read -r EDGE1_IPV4
+   ```
+
+   The first reaches the host over SSH by its private address and reads its default route:
+
+   ```bash
+   ssh -i ~/.ssh/id_ed25519_hetzner -J root@${EDGE1_IPV4},root@${EDGET_IPV4} root@10.20.1.202 'hostname; ip -4 route show default'
    ```
 
    Good is `micros1`, then one line starting `default via`. No output, a timeout, or no `default`
@@ -1199,7 +1225,7 @@ approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each en
    gateway (the NAT path through `edge-t`), and says what it got back:
 
    ```bash
-   ssh -i ~/.ssh/id_ed25519_hetzner -o ProxyCommand="ssh -i ~/.ssh/id_ed25519_hetzner -W %h:%p root@${EDGET_IPV4}" root@10.20.1.202 'curl -4 -fsS --max-time 20 -o /dev/null -w "%{http_code}\n" https://api.github.com/zen'
+   ssh -i ~/.ssh/id_ed25519_hetzner -J root@${EDGE1_IPV4},root@${EDGET_IPV4} root@10.20.1.202 'curl -4 -fsS --max-time 20 -o /dev/null -w "%{http_code}\n" https://api.github.com/zen'
    ```
 
    Good is exactly `200`. A `curl:` error, a timeout or any other number is a stop: the gateway is
