@@ -1361,15 +1361,16 @@ class PrincipalsTests(unittest.TestCase):
         entries = cast(list[dict[str, str]], constants["control_plane_db_new_logins"])
         prospect = next(e for e in entries if e["login"].endswith("prospect_login }}"))
         self.assertEqual(prospect["credential"], "{{ control_plane_db_prospect_credential_file }}")
-        # The module still makes every kept credential root:root 0600;
-        # the front door's is relaxed after.
+        # The module makes a kept credential root:root 0600 unless the login's entry names a group and
+        # mode (the documents reader's does); the front door's entry names none, so the plain apply relaxes it after.
         keep = self._task(
             "Keep the credential of each login the database lacks "
             "and stage its password for the program"
         )
         module = cast(Task, keep["control_plane_db_new_login"])
         self.assertEqual(
-            (module["owner"], module["group"], module["mode"]), ("root", "root", "0600")
+            (module["owner"], module["group"], module["mode"]),
+            ("root", '{{ item.credential_group | default("root") }}', '{{ item.credential_mode | default("0600") }}'),
         )
 
     def test_a_plain_apply_sets_the_front_doors_credential_when_it_exists_and_never_reads_it(
