@@ -80,6 +80,12 @@ JOB_NAMES = {
 # The jobs that put a commit on a host or a tag on it. While an older run has one of these not
 # finished, a newer release delivers nothing: the older one may apply after the newer one planned.
 BLOCKING_JOBS = ("deliver", "deliver-held", "cut", "cut-held")
+# The conclusions that say a delivering job did not settle its hosts. A host it did not settle has
+# no tag, so the next run would read its tag as older and send it the same commits again. A
+# follow-on whose own run has one of these does not start; a push or a day start still carries it.
+FAILED_CONCLUSIONS = frozenset(
+    {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
+)
 # The jobs that only start a later release when main has moved on. They change no host, so an older
 # run with only these unfinished never stops a newer one: that later release is what carries them.
 FOLLOW_ON_JOBS = ("follow-on", "follow-on-held")
@@ -1339,6 +1345,38 @@ def main_tip(run: Runner, env: Mapping[str, str], repository: str) -> str:
     return sha
 
 
+def failed_delivery(
+    run: Runner, env: Mapping[str, str], repository: str, run_id: str
+) -> str | None:
+    """Return the delivering job of this run that did not settle its hosts, or None when none did.
+
+    The jobs are read from GitHub for this run, which the follow-on job holds ``actions: write`` to
+    read. A job with no conclusion yet (waiting for the owner, say) is not a failure here.
+
+    Raises:
+        StepRefused: the jobs of this run are not read whole.
+    """
+    answer = read_json(run, env, f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100")
+    rows = answer.get("jobs") if isinstance(answer, dict) else None
+    total = answer.get("total_count") if isinstance(answer, dict) else None
+    if not isinstance(rows, list) or not isinstance(total, int) or total > len(rows):
+        message = "the jobs of this run are not read whole"
+        raise StepRefused(message)
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+            message = "a job of this run is not read"
+            raise StepRefused(message)
+        family = job_family(str(row["name"]))
+        conclusion = row.get("conclusion")
+        if (
+            family in BLOCKING_JOBS
+            and isinstance(conclusion, str)
+            and conclusion in FAILED_CONCLUSIONS
+        ):
+            return f"job {JOB_NAMES[family]!r} ended {conclusion}"
+    return None
+
+
 def follow_plan(
     env: Mapping[str, str],
     run: Runner = run_command,
@@ -1367,6 +1405,18 @@ def follow_plan(
     tip = main_tip(run, env, repository)
     if tip == target:
         write_summary(summary, ["## Follow-on", "Nothing has merged since this release began."])
+        return None
+    failed = failed_delivery(run, env, repository, run_id)
+    if failed is not None:
+        write_summary(
+            summary,
+            [
+                "## Follow-on",
+                f"main moved on to {tip[:12]}, but this run's {failed}, so the follow-on is not "
+                "started: a host that this release did not settle would get the same commits "
+                "again. A new push, or the next day start, carries the merge.",
+            ],
+        )
         return None
     clock = now or datetime.datetime.now(datetime.UTC)
     if choose_window(DISPATCH_EVENT, clock) != DAY:

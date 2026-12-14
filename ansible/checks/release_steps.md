@@ -135,6 +135,13 @@ run's deliveries have ended (`deliver` and `cut`, in any way), its `follow-on` j
 `release_steps.py follow-on`: it reads main's tip from GitHub, and then:
 
 - if the tip is the commit the run started on, it says "nothing has merged since" and stops;
+- if this run's own `deliver`, `cut`, `deliver-held` or `cut-held` job ended `failure`, `cancelled`
+  or `timed_out` (read from GitHub for this run), it says so and stops: a host that run did not
+  settle has no tag, and a follow-on would apply the same commits to it again. This rule stops only
+  the follow-on. A new push starts its own run and is not stopped by it. A scheduled start is not
+  stopped by it either: the gate still routes a failed host by its old tag, so a scheduled day start
+  can apply the same commits to that host. A job still running or waiting for the owner is not a
+  failure here;
 - if the clock is outside the day window, it says so and stops;
 - otherwise it starts `release.yml` on `main` by `workflow_dispatch`, with `expedite` set to one line
   naming this run and the two commits. It does not look at other runs at that tip: a second run

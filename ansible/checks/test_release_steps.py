@@ -2297,6 +2297,47 @@ class FollowOnTests(Quiet):
         self.assertEqual([], world.dispatched)
         self.assertIn("outside the day window", text)
 
+    def test_a_failed_delivery_starts_no_follow_on_for_the_same_hosts(self) -> None:
+        # A host whose apply failed or answered unhealthy has no tag, and the next run would read
+        # its tag as older and send it the same commits again. The failed run's follow-on stops.
+        world, first = self.start_world()
+        first.deliver = "failed"
+        world.merge()
+        text = self.follow(world, first)
+        self.assertEqual([], world.dispatched, text)
+        self.assertIn("not started", text)
+
+    def test_a_failed_cut_starts_no_follow_on(self) -> None:
+        world, first = self.start_world()
+        first.cut = "failed"
+        world.merge()
+        text = self.follow(world, first)
+        self.assertEqual([], world.dispatched, text)
+        self.assertIn("not started", text)
+
+    def test_a_failed_held_delivery_starts_no_follow_on_held(self) -> None:
+        world, first = self.start_world()
+        first.hold = True
+        world.deliver_done(first)
+        first.approve = "success"
+        first.dheld = "failed"
+        world.merge()
+        text = self.follow(world, first)
+        self.assertEqual([], world.dispatched, text)
+        self.assertIn("not started", text)
+
+    def test_sabotage_no_failed_conclusions_lets_a_failed_delivery_start_the_follow_on(
+        self,
+    ) -> None:
+        # Break the mechanism: with no conclusion counted as a failure, the same failed release
+        # starts its follow-on again. The scenario above rests on FAILED_CONCLUSIONS and goes red.
+        world, first = self.start_world()
+        first.deliver = "failed"
+        world.merge()
+        with mock.patch.object(release_steps, "FAILED_CONCLUSIONS", frozenset()):
+            text = self.follow(world, first)
+        self.assertEqual(1, len(world.dispatched), text)
+
     def test_a_refused_start_is_red(self) -> None:
         world, first = self.start_world()
         world.merge()
