@@ -82,10 +82,16 @@ JOB_NAMES = {
 BLOCKING_JOBS = ("deliver", "deliver-held", "cut", "cut-held")
 # The conclusions that say a delivering job did not settle its hosts. A host it did not settle has
 # no tag, so the next run would read its tag as older and send it the same commits again. A
-# follow-on whose own run has one of these does not start; a push or a day start still carries it.
+# follow-on whose own run has one of these does not start. A push or a manual start still carries
+# the merge; a scheduled start does not while the newest run that delivered failed (scheduled_hold).
 FAILED_CONCLUSIONS = frozenset(
     {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
 )
+# What holds a scheduled start: the failures without a cancel. A cancelled delivery is most often
+# one that a newer run superseded, and it must not hold every later schedule for ever. The newest
+# run that delivered decides, so a later delivery that ended well releases the hold.
+HELD_CONCLUSIONS = FAILED_CONCLUSIONS - {"cancelled"}
+DELIVERING_JOBS = ("deliver", "deliver-held")
 # The jobs that only start a later release when main has moved on. They change no host, so an older
 # run with only these unfinished never stops a newer one: that later release is what carries them.
 FOLLOW_ON_JOBS = ("follow-on", "follow-on-held")
@@ -547,8 +553,14 @@ def decide(
     waiting = None
     if DELIVERY_ENABLED:
         waiting = (
-            night_problem(run, env, event, repository, target) if window == NIGHT else None
-        ) or overlap_problem(run, env, repository, clock, wait)
+            (night_problem(run, env, event, repository, target) if window == NIGHT else None)
+            or (
+                scheduled_hold(run, env, repository, env.get("GITHUB_RUN_ID", "").strip())
+                if event == SCHEDULE_EVENT
+                else None
+            )
+            or overlap_problem(run, env, repository, clock, wait)
+        )
     switch = "on" if DELIVERY_ENABLED and waiting is None else "off"
     changes = UNCHANGED if unchanged(answer) else CHANGED
     summary = [
@@ -670,13 +682,15 @@ def night_problem(
         reason: str | None = (
             f"this {event} arrived outside the day window ({DAY_FROM_HOUR:02d}:00 to "
             f"{DAY_UNTIL_HOUR:02d}:00 UTC), and until the hosts return by themselves nothing is "
-            "delivered at night; the next day start carries it"
+            "delivered at night; the next push carries it, and so does a scheduled day start "
+            "unless the newest run that delivered failed"
         )
     elif env.get("TRIGGERING_ACTOR") == BOT_ACTOR:
         reason = (
             f"this start was made by {BOT_ACTOR}, so it is a follow-on, and a follow-on delivers "
-            f"by day only ({DAY_FROM_HOUR:02d}:00 to {DAY_UNTIL_HOUR:02d}:00 UTC); the next day "
-            "start carries it"
+            f"by day only ({DAY_FROM_HOUR:02d}:00 to {DAY_UNTIL_HOUR:02d}:00 UTC); the next push "
+            "carries it, and so does a scheduled day start unless the newest run that delivered "
+            "failed"
         )
     else:
         reason = sweep_problem(run, env, repository, target)
@@ -751,7 +765,8 @@ def other_reads(
             if failures >= READ_ATTEMPTS:
                 message = (
                     f"{failure}, on each of {READ_ATTEMPTS} tries, so nothing is delivered by this "
-                    "run; the next scheduled day start carries the merge"
+                    "run; the next push carries the merge, and so does a scheduled day start "
+                    "unless the newest run that delivered failed"
                 )
                 raise StepRefused(message) from failure
             yield float(READ_RETRY_SECONDS)
@@ -1345,35 +1360,100 @@ def main_tip(run: Runner, env: Mapping[str, str], repository: str) -> str:
     return sha
 
 
-def failed_delivery(
+def run_jobs(
     run: Runner, env: Mapping[str, str], repository: str, run_id: str
-) -> str | None:
-    """Return the delivering job of this run that did not settle its hosts, or None when none did.
-
-    The jobs are read from GitHub for this run, which the follow-on job holds ``actions: write`` to
-    read. A job with no conclusion yet (waiting for the owner, say) is not a failure here.
+) -> list[dict[str, object]]:
+    """Return every job of run ``run_id``, read whole, each with its name and conclusion.
 
     Raises:
-        StepRefused: the jobs of this run are not read whole.
+        StepRefused: the jobs are not read whole, or one is not shaped as expected.
     """
     answer = read_json(run, env, f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100")
     rows = answer.get("jobs") if isinstance(answer, dict) else None
     total = answer.get("total_count") if isinstance(answer, dict) else None
     if not isinstance(rows, list) or not isinstance(total, int) or total > len(rows):
-        message = "the jobs of this run are not read whole"
+        message = f"the jobs of run {run_id} are not read whole"
         raise StepRefused(message)
+    if not all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in rows):
+        message = f"a job of run {run_id} is not read"
+        raise StepRefused(message)
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def failed_in(rows: Sequence[Mapping[str, object]], conclusions: frozenset[str]) -> str | None:
+    """Return the first delivering job of ``rows`` with a conclusion in ``conclusions``, or None."""
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
-            message = "a job of this run is not read"
-            raise StepRefused(message)
-        family = job_family(str(row["name"]))
+        family = job_family(str(row.get("name")))
         conclusion = row.get("conclusion")
-        if (
-            family in BLOCKING_JOBS
-            and isinstance(conclusion, str)
-            and conclusion in FAILED_CONCLUSIONS
-        ):
+        if family in BLOCKING_JOBS and isinstance(conclusion, str) and conclusion in conclusions:
             return f"job {JOB_NAMES[family]!r} ended {conclusion}"
+    return None
+
+
+def failed_delivery(
+    run: Runner,
+    env: Mapping[str, str],
+    repository: str,
+    run_id: str,
+    conclusions: frozenset[str] | None = None,
+) -> str | None:
+    """Return the delivering job of run ``run_id`` that did not settle its hosts, or None.
+
+    ``conclusions`` defaults to FAILED_CONCLUSIONS, read when called. A job with no conclusion yet
+    (waiting for the owner, say) is not a failure here.
+
+    Raises:
+        StepRefused: the jobs of the run are not read whole.
+    """
+    wanted = FAILED_CONCLUSIONS if conclusions is None else conclusions
+    return failed_in(run_jobs(run, env, repository, run_id), wanted)
+
+
+def scheduled_hold(
+    run: Runner, env: Mapping[str, str], repository: str, current: str
+) -> str | None:
+    """Return why a scheduled start delivers nothing, or None when it may deliver.
+
+    The newest earlier run of this workflow that delivered decides: a run whose deliver or
+    deliver-held job ran (not skipped). If that run's delivering job ended in HELD_CONCLUSIONS, a
+    host it did not settle has no tag, and a schedule would send it the same commits again. Runs
+    that delivered nothing do not hide it, and a later delivery that ended well releases it. A run
+    that cannot be read whole holds the schedule: nothing is delivered.
+    """
+    unreadable = (
+        "the earlier runs of this workflow could not be read whole, so a scheduled start delivers "
+        "nothing"
+    )
+    if not current.isdecimal():
+        return unreadable
+    try:
+        listed = run_list(run, env, repository)
+        numbers: list[int] = []
+        for item in listed:
+            number = item.get("id")
+            if not isinstance(number, int):
+                return unreadable
+            if number < int(current):
+                numbers.append(number)
+        for number in sorted(numbers, reverse=True):
+            rows = run_jobs(run, env, repository, str(number))
+            delivered = any(
+                job_family(str(row.get("name"))) in DELIVERING_JOBS
+                and row.get("conclusion") not in (None, "skipped")
+                for row in rows
+            )
+            if not delivered:
+                continue
+            failed = failed_in(rows, HELD_CONCLUSIONS)
+            if failed is None:
+                return None
+            return (
+                f"the newest run that delivered is run {number}, and its {failed}: a host that run "
+                "did not settle has no tag, so a scheduled start delivers nothing. A new merge "
+                "or a manual start is needed"
+            )
+    except StepRefused:
+        return unreadable
     return None
 
 
@@ -1414,7 +1494,8 @@ def follow_plan(
                 "## Follow-on",
                 f"main moved on to {tip[:12]}, but this run's {failed}, so the follow-on is not "
                 "started: a host that this release did not settle would get the same commits "
-                "again. A new push, or the next day start, carries the merge.",
+                "again. A new push, or a manual start, carries the merge; a scheduled start "
+                "delivers nothing while the newest run that delivered has failed.",
             ],
         )
         return None
@@ -1426,7 +1507,8 @@ def follow_plan(
                 "## Follow-on",
                 f"main moved on to {tip[:12]}, but the time is outside the day window "
                 f"({DAY_FROM_HOUR:02d}:00 to {DAY_UNTIL_HOUR:02d}:00 UTC), so nothing is started; "
-                "the next scheduled day start carries it.",
+                "the next push carries it, and so does a scheduled day start unless the newest run "
+                "that delivered failed.",
             ],
         )
         return None

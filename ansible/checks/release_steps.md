@@ -45,23 +45,36 @@ switch is on, `decide` also reads `release-approval` and refuses unless it exist
 A push, a scheduled start or a manual run reads the clock when it starts: the day window is
 `DAY_FROM_HOUR` to `DAY_UNTIL_HOUR` (08:00 to 20:00 UTC), and anything else is night. A push or a
 scheduled start at night is read, printed and green, and delivers nothing: `switch` is `off` and the
-summary says why. A night merge is carried by the next day start, since main's tip is what a release
-delivers.
+summary says why. A night merge is carried by the next push, or by a scheduled day start unless the
+hold described under the backstop applies, since main's tip is what a release delivers.
 
 The backstop is `on.schedule` with exactly the four crons `SCHEDULE_CRONS`, evenly spaced six hours
 apart from 00:30 UTC (00:30, 06:30, 12:30 and 18:30). GitHub starts each scheduled run late, and each
 start is late by its own amount, so no single delay stands for all of them. A scheduled start obeys
 the same rules as a push: it delivers by day only, and is refused in words while another run is
 busy. The backstop carries a merge that a refused run left behind. It is the only start that carries
-a merge made at night.
+a merge made at night, unless the newest run that delivered failed (next paragraph).
+
+**A scheduled start after a failed delivery.** A scheduled start reads the other runs of this
+workflow on main, newest first (`scheduled_hold`). The newest run that delivered decides: a run
+whose `deliver` or `deliver-held` job ran and was not skipped. If one of that run's `deliver`,
+`cut`, `deliver-held` or `cut-held` jobs ended `failure`, `timed_out`, `startup_failure` or
+`action_required`, the scheduled start delivers nothing, and its summary names that run and says a
+new merge or a manual start is needed. A host that run did not settle has no tag, so a schedule
+would otherwise send it the same commits again by itself. A cancelled job is not read as a failure
+here: a delivery cancelled because a newer run superseded it must not hold schedules for ever. Runs
+that delivered nothing do not hide a failure, and a later delivery that ended well releases the
+hold. A push and a manual start are not held by this. If the runs or their jobs cannot be read
+whole, the scheduled start delivers nothing.
 
 **The backstop is a likely bound, not a promise.** A merge waits for the next start that lands in the
 day window. `test_release_steps.py` (`BackstopTests`) holds that each start is read on its own, that
 one worked case has a whole day with no delivering start, and that over 10,000 seeded random weeks,
 with each start late by 8 to 19 hours, the longest wait stays within `BACKSTOP_LIKELY_WAIT_HOURS`
 (36). Any later merge also carries what was left, so a merge that waits is delivered with the next
-merge or the next start that lands by day. A release that fails is red: the failure stays on the run
-list until a later run carries the merge.
+merge or the next start that lands by day, unless the failure described above holds the scheduled
+starts. A release that fails is red: the failure stays on the run list until a later push or manual
+start carries the merge.
 
 How the count was chosen. A calculator (not shipped) drew each start's lateness on its own, in whole
 minutes, over 10,000 random weeks, for 2, 4 and 8 evenly spaced starts a day from 00:30. The longest
@@ -108,7 +121,8 @@ names in `JOB_NAMES` (a call lists its inner jobs as `<name> / <inner job>`), wh
 started after this one, this run, and finished runs are ignored. Anything that cannot be read (the
 run list, the jobs of an older run, this run's id) is read again, three tries in all, ten seconds
 apart (`READ_ATTEMPTS`, `READ_RETRY_SECONDS`). If the last try fails too, the job ends red and says
-nothing was delivered by this run and that the next day start carries the merge. A refusal because
+nothing was delivered by this run and that the next push carries the merge, and so does a scheduled
+day start unless the newest run that delivered failed. A refusal because
 an older run is busy stays green. The run list is read page by
 page (`run_list`, 100 a page) until the total GitHub states is reached, at most ten pages; a list
 not read whole delivers nothing.
@@ -138,9 +152,8 @@ run's deliveries have ended (`deliver` and `cut`, in any way), its `follow-on` j
 - if this run's own `deliver`, `cut`, `deliver-held` or `cut-held` job ended `failure`, `cancelled`
   or `timed_out` (read from GitHub for this run), it says so and stops: a host that run did not
   settle has no tag, and a follow-on would apply the same commits to it again. This rule stops only
-  the follow-on. A new push starts its own run and is not stopped by it. A scheduled start is not
-  stopped by it either: the gate still routes a failed host by its old tag, so a scheduled day start
-  can apply the same commits to that host. A job still running or waiting for the owner is not a
+  the follow-on. A new push starts its own run and is not stopped by it. A scheduled start has its
+  own hold (`scheduled_hold`, above). A job still running or waiting for the owner is not a
   failure here;
 - if the clock is outside the day window, it says so and stops;
 - otherwise it starts `release.yml` on `main` by `workflow_dispatch`, with `expedite` set to one line
@@ -151,10 +164,10 @@ run's deliveries have ended (`deliver` and `cut`, in any way), its `follow-on` j
 `follow-on-held` does the same after `approve`, `deliver-held` and `cut-held` have ended, when
 `approve` was not skipped: a merge that landed while the held hosts waited. Both jobs hold
 `contents: read` and `actions: write`, and no secret, no environment and no host. A commit that
-A merge whose release failed is not lost by itself: the next day start carries it, and that is
-the backstop schedule when nothing else starts a run. Until one runs, a failed merge waits. A
-release whose plan GitHub's queue replaces with the drift check's plan ends red and waits the same
-way, for the next merge or the backstop.
+A merge whose release failed is carried by a new push or a manual start. A scheduled start delivers
+nothing while the newest run that delivered has failed, so until one of those runs, a failed merge
+waits. A release whose plan GitHub's queue replaces with the drift check's plan ends red and waits
+the same way, for the next merge or a manual start.
 
 ### Queueing: which runs wait, and which are cancelled
 

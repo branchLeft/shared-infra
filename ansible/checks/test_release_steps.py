@@ -2348,6 +2348,119 @@ class FollowOnTests(Quiet):
                 release_steps.follow_on(env, world, DAY)
 
 
+class ScheduledAfterFailureTests(Quiet):
+    """A scheduled start delivers nothing while the newest run that delivered has failed.
+
+    A host that run did not settle has no tag, so a schedule would read its older tag and send it
+    the same commits again by itself. A push or a manual start is not held by this.
+    """
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.outputs = Path(directory.name) / "outputs"
+        self.summary = Path(directory.name) / "summary"
+
+    @staticmethod
+    def jobs(**conclusions: str | None) -> dict[str, object]:
+        """The jobs of one earlier run: each keyword is a job family, with _ for -."""
+        listed = [
+            {
+                "name": release_steps.JOB_NAMES[key.replace("_", "-")],
+                "status": "completed" if value is not None else "in_progress",
+                "conclusion": value,
+            }
+            for key, value in conclusions.items()
+        ]
+        return {"total_count": len(listed), "jobs": listed}
+
+    FAILED = {"decide": "success", "deliver": "failure", "cut": "success"}
+    NOTHING = {
+        "decide": "success",
+        "deliver": "skipped",
+        "cut": "skipped",
+        "deliver_held": "skipped",
+        "cut_held": "skipped",
+    }
+    DELIVERED = {"decide": "success", "deliver": "success", "cut": "success"}
+
+    def fake(self, earlier: Mapping[int, Mapping[str, str | None]]) -> FakeRunner:
+        fake = FakeRunner()
+        fake.release_runs = {
+            "total_count": len(earlier),
+            "workflow_runs": [
+                {"id": number, "status": "completed", "created_at": "2026-12-12T08:00:00Z"}
+                for number in earlier
+            ],
+        }
+        fake.jobs = {str(number): self.jobs(**row) for number, row in earlier.items()}
+        return fake
+
+    def decide(
+        self, fake: FakeRunner, event: str = "schedule", now: datetime.datetime = DAY
+    ) -> dict[str, str]:
+        env = release_env(GITHUB_OUTPUT=str(self.outputs), GITHUB_STEP_SUMMARY=str(self.summary))
+        env["EVENT_NAME"] = event
+        if event == "workflow_dispatch":
+            env["EXPEDITE"] = "the fix must go out"
+        self.assertEqual(0, release_steps.decide(env, fake, now, pause=FakeClock().pause()))
+        return read_outputs(self.outputs)
+
+    def test_a_scheduled_start_after_a_failed_delivery_delivers_nothing(self) -> None:
+        outputs = self.decide(self.fake({999: self.FAILED}))
+        self.assertEqual("off", outputs["switch"])
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertIn("999", text)
+        self.assertIn("manual start", text)
+
+    def test_a_push_after_a_failed_delivery_is_not_held(self) -> None:
+        self.assertEqual("on", self.decide(self.fake({999: self.FAILED}), event="push")["switch"])
+
+    def test_a_manual_start_after_a_failed_delivery_is_not_held(self) -> None:
+        outputs = self.decide(self.fake({999: self.FAILED}), event="workflow_dispatch")
+        self.assertEqual("on", outputs["switch"])
+
+    def test_an_intervening_run_that_delivered_nothing_does_not_hide_the_failure(self) -> None:
+        outputs = self.decide(self.fake({998: self.FAILED, 999: self.NOTHING}))
+        self.assertEqual("off", outputs["switch"])
+
+    def test_a_later_delivery_that_succeeded_releases_the_hold(self) -> None:
+        outputs = self.decide(self.fake({998: self.FAILED, 999: self.DELIVERED}))
+        self.assertEqual("on", outputs["switch"])
+
+    def test_a_delivery_cancelled_by_a_newer_run_does_not_block_schedules_for_ever(self) -> None:
+        # The newest run that delivered decides: a cancel that a newer run superseded is not a
+        # failure, and an older failure under it is not read past it.
+        cancelled = {"decide": "success", "deliver": "cancelled", "cut": "skipped"}
+        outputs = self.decide(self.fake({998: self.FAILED, 999: cancelled}))
+        self.assertEqual("on", outputs["switch"])
+
+    def test_sabotage_a_cancel_counted_as_a_failure_holds_schedules_for_ever(self) -> None:
+        # Break the mechanism: with cancel counted as a failure, the superseded cancel holds every
+        # later schedule. The scenario above rests on HELD_CONCLUSIONS and goes red.
+        cancelled = {"decide": "success", "deliver": "cancelled", "cut": "skipped"}
+        with mock.patch.object(release_steps, "HELD_CONCLUSIONS", release_steps.FAILED_CONCLUSIONS):
+            outputs = self.decide(self.fake({999: cancelled}))
+        self.assertEqual("off", outputs["switch"])
+
+    def test_no_earlier_delivery_means_a_scheduled_start_delivers(self) -> None:
+        self.assertEqual("on", self.decide(self.fake({999: self.NOTHING}))["switch"])
+
+    def test_an_unreadable_list_of_runs_delivers_nothing(self) -> None:
+        fake = self.fake({999: self.FAILED})
+        fake.release_runs_status = 1
+        outputs = self.decide(fake)
+        self.assertEqual("off", outputs["switch"])
+        self.assertIn("could not be read", self.summary.read_text(encoding="utf-8"))
+
+    def test_a_job_list_not_read_whole_delivers_nothing(self) -> None:
+        fake = self.fake({999: self.FAILED})
+        listed = self.jobs(**self.FAILED)
+        listed["total_count"] = 9
+        fake.jobs["999"] = listed
+        self.assertEqual("off", self.decide(fake)["switch"])
+
+
 class BetweenJobsRetryTests(Quiet):
     """An older run between jobs is read again for two minutes, and only then refuses."""
 
@@ -2668,7 +2781,7 @@ class ReadRetryTests(Quiet):
                 world, world.env(run), REPOSITORY, DAY, world.clock.pause()
             )
         self.assertIn("nothing is delivered", str(caught.exception))
-        self.assertIn("scheduled day start carries the merge", str(caught.exception))
+        self.assertIn("the next push carries the merge", str(caught.exception))
         self.assertEqual(release_steps.READ_ATTEMPTS - 1, world.clock.sleeps)
 
     def test_the_retry_is_three_tries_in_all(self) -> None:
