@@ -2078,7 +2078,7 @@
         # The provisioner's credential stays root-only. The prospect login's and the documents reader's are the front door's
         # and the documents gate's: each container reads it through the group, so the plain apply that kept it set it to
         # root:1000 0640 (tasks/main.yml).
-        - name: Assert the provisioner's credential is root-only, the prospect's and the documents reader's are the image user's to read, and the staged passwords are gone
+        - name: Assert the provisioner's credential is root-only, the other two are the image user's to read, and no staged password is left
           ansible.builtin.assert:
             that:
               - control_plane_db_verify_new_login_stats.results[0].stat.exists
