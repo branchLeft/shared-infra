@@ -566,6 +566,12 @@ jobs:
             --plan-checkout github-workflows \
             --workflow .github/workflows/pulumi-drift-check.yml
 
+      # Proof of the plan-failure step on a real failing preview: the throws case is a program that
+      # raises, so its recorded preview holds an error diagnostic, shown here masked as a plan job shows it.
+      - name: Show the masked reason of the throws case
+        if: always() && steps.skip.outputs.run != 'false'
+        run: python3 scripts/pulumi_plan_error.py "$RUNNER_TEMP/pulumi-real-preview-record/throws/preview.json" "Record each case's preview and assert its verdict"
+
       - name: Write the recorded table to the job summary
         if: always() && steps.skip.outputs.run != 'false'
         run: cat "$RUNNER_TEMP/pulumi-real-preview-record/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
@@ -965,7 +971,17 @@ jobs:
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_MAIL" >> Pulumi.production.yaml
 
       - name: Preview the plan
+        id: preview
         run: pulumi preview --stack production --json > preview.json
+
+      # A failed preview's JSON stays out of the log, which is public. The masked first lines of
+      # its error diagnostics are shown instead; then preview.json is removed, so the job summary
+      # prints no raw plan. See scripts/pulumi_plan_error.py.
+      - name: Show why the preview failed
+        if: failure() && steps.preview.outcome == 'failure'
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/pulumi_plan_error.py" preview.json "Preview the plan"
+          rm -f preview.json
 
       # The update plan is saved by a second preview, apart from the one above,
       # so the preview.json the delete guard reads and the owner reviews is
@@ -1292,6 +1308,15 @@ jobs:
       - name: Preview the plan
         id: preview
         run: pulumi preview --stack production --json > preview.json
+
+      # A failed preview's JSON stays out of the log, which is public. The masked first lines of
+      # its error diagnostics are shown instead; then preview.json is removed, so the job summary
+      # prints no raw plan. See scripts/pulumi_plan_error.py.
+      - name: Show why the preview failed
+        if: failure() && steps.preview.outcome == 'failure'
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/pulumi_plan_error.py" preview.json "Preview the plan"
+          rm -f preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
@@ -1726,6 +1751,15 @@ jobs:
         id: preview
         run: pulumi preview --stack production --json > preview.json
 
+      # A failed preview's JSON stays out of the log, which is public. The masked first lines of
+      # its error diagnostics are shown instead; then preview.json is removed, so the job summary
+      # prints no raw plan. See scripts/pulumi_plan_error.py.
+      - name: Show why the preview failed
+        if: failure() && steps.preview.outcome == 'failure'
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/pulumi_plan_error.py" preview.json "Preview the plan"
+          rm -f preview.json
+
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
         continue-on-error: true
@@ -2132,7 +2166,17 @@ jobs:
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_DNS" >> Pulumi.production.yaml
 
       - name: Preview the plan
+        id: preview
         run: pulumi preview --stack production --json > preview.json
+
+      # A failed preview's JSON stays out of the log, which is public. The masked first lines of
+      # its error diagnostics are shown instead; then preview.json is removed, so the job summary
+      # prints no raw plan. See scripts/pulumi_plan_error.py.
+      - name: Show why the preview failed
+        if: failure() && steps.preview.outcome == 'failure'
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/pulumi_plan_error.py" preview.json "Preview the plan"
+          rm -f preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
@@ -2479,6 +2523,15 @@ jobs:
       - name: Preview the plan
         id: preview
         run: pulumi preview --stack production --json > preview.json
+
+      # A failed preview's JSON stays out of the log, which is public. The masked first lines of
+      # its error diagnostics are shown instead; then preview.json is removed, so the job summary
+      # prints no raw plan. See scripts/pulumi_plan_error.py.
+      - name: Show why the preview failed
+        if: failure() && steps.preview.outcome == 'failure'
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/pulumi_plan_error.py" preview.json "Preview the plan"
+          rm -f preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
@@ -2876,6 +2929,15 @@ jobs:
       - name: Preview the plan
         id: preview
         run: pulumi preview --stack production --json > preview.json
+
+      # A failed preview's JSON stays out of the log, which is public. The masked first lines of
+      # its error diagnostics are shown instead; then preview.json is removed, so the job summary
+      # prints no raw plan. See scripts/pulumi_plan_error.py.
+      - name: Show why the preview failed
+        if: failure() && steps.preview.outcome == 'failure'
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/pulumi_plan_error.py" preview.json "Preview the plan"
+          rm -f preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
