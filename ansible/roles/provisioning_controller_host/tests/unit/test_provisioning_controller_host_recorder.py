@@ -68,18 +68,21 @@ class InstallTests(unittest.TestCase):
     def test_the_program_is_checked_against_its_pin_before_it_is_written(self) -> None:
         names = [cast("str", task["name"]) for task in tasks()]
         check = next(
-            index for index, name in enumerate(names) if "placement recorder" in name.lower()
-            and name.lower().startswith("refuse")
+            index
+            for index, name in enumerate(names)
+            if "placement recorder" in name.lower() and name.lower().startswith("refuse")
         )
         install = next(
-            index for index, name in enumerate(names)
+            index
+            for index, name in enumerate(names)
             if "install the placement recorder" in name.lower()
         )
         self.assertLess(check, install)
 
     def test_the_pin_condition_is_the_checksum_test_and_a_wrong_digest_fails_it(self) -> None:
         [refuse] = [
-            task for task in tasks()
+            task
+            for task in tasks()
             if cast("str", task["name"]).lower().startswith("refuse a placement recorder")
         ]
         assertion = cast("dict[str, object]", refuse["ansible.builtin.assert"])
@@ -98,7 +101,8 @@ class InstallTests(unittest.TestCase):
 
     def test_the_install_is_root_only_and_closed_to_everyone_else(self) -> None:
         [install] = [
-            task for task in recorder_tasks()
+            task
+            for task in recorder_tasks()
             if cast("str", task["name"]).lower().startswith("install the placement recorder")
         ]
         copy = cast("dict[str, object]", install["ansible.builtin.copy"])
