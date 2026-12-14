@@ -29,7 +29,8 @@ job output, and exits 1 unless the verdict is `CLEAN`.
 The steps are the answer, not `plan-has-changes`. The engine lists what each resource would do, so:
 
 - `CLEAN`: the preview succeeded and parsed, it reports no error diagnostic, the state's fingerprint
-  is the same before and after, it has exactly one root stack step, `maybeCorrupt` is absent or
+  is the same before and after, it lists the root stack once with its real operation, beside at most
+  one `refresh` of it (the real shape, below), `maybeCorrupt` is absent or
   `false`, every operation its `changeSummary` names is one this check knows, and no step creates,
   updates, replaces or deletes a resource. `plan-has-changes` is then a note, whatever it says: its
   reason is printed in the `Why` cell (`plan-has-changes: ...`). The preview does not say which
@@ -47,7 +48,8 @@ The steps are the answer, not `plan-has-changes`. The engine lists what each res
 - `UNREADABLE`: the preview failed or is not a preview, it reports an `error` diagnostic, a fingerprint
   is missing, the state changed while the check ran, the preview has refresh steps and its copy
   without them is missing or still has one, a step is of a kind this check does not know, the
-  preview does not list exactly one root stack step (an empty preview has none), `maybeCorrupt` is
+  preview does not list exactly one root stack step that is not a refresh, or lists more than one
+  `refresh` of the root (an empty preview has none), `maybeCorrupt` is
   anything but absent or `false`, the `changeSummary` is missing, does not count the logical steps it
   lists (a bool is not a count), or counts an operation this check does not know, or `plan-has-changes`
   gave no verdict. A failed preview's `Why` cell carries its error diagnostic's first line. That line
@@ -68,11 +70,17 @@ and new states are the same recorded state, so comparing them finds nothing. A l
 shows as an update, replace, create or delete step, which `DRIFT` counts. So the check ignores
 refresh steps and reads the rest.
 
+The root stack's real shape. With `--refresh` the engine lists the root stack (`pulumi:pulumi:Stack`)
+twice: once with op `refresh`, and once with its real op (`same` when nothing changed). The
+recording job's previews (`pulumi_drift_fixtures/`) show this for every case. So the check takes exactly
+one root step that is not a refresh, and at most one `refresh` of the root beside it. Zero such steps,
+two, or two refreshes of the root are UNREADABLE.
+
 Why `plan-has-changes` is given the copy without refresh steps: it returns at the first step that
 is not `same` or a clean `read`, so one refresh step would stop it before its checks on the `same`
 steps, the root outputs, `maybeCorrupt` and the plan. The copy is written by `filter`, and the
-judge checks it is exactly the copy of the preview it was built from. Its `changeSummary` loses the
-`refresh` count too.
+judge checks it is exactly the copy of the preview it was built from. A recorded `changeSummary` has
+no `refresh` count to lose: the engine counts logical steps only, so the copy keeps the summary as it is.
 
 `overview` reads each stack's guard answer and job result from the environment (`<STACK>_GUARD`,
 `<STACK>_DEFERRED`, `<STACK>_VERDICT`, `<STACK>_COUNTS`, `<STACK>_RESULT`), prints one table, and

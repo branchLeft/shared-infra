@@ -99,7 +99,7 @@ REASON_OUTPUTS_CONSUMED = (
 REASON_UNKNOWN_STEP = "a step of a kind this check does not know, so the steps cannot be judged"
 REASON_COUNT_MISMATCH = "the change summary does not count the steps it lists"
 REASON_SUMMARY_UNKNOWN = "the change summary counts an operation this check does not know"
-REASON_NO_ROOT = "the preview does not list exactly one root stack step"
+REASON_NO_ROOT = "the preview does not list exactly one root stack step (not counting its refresh)"
 REASON_CORRUPT = "the preview says it may be corrupt (maybeCorrupt)"
 REASON_CONTRADICTION = "plan-has-changes says clean, but the preview lists changes"
 REASON_JOB = "the drift job gave no verdict"
@@ -348,9 +348,20 @@ def state_section_or_none(state: object, section: str) -> object:
     return state.get(section)
 
 
+def is_root_stack(step: dict[str, object]) -> bool:
+    return urn_type_and_name(step.get("urn"))[0] == STACK_TYPE
+
+
 def root_steps(steps: list[dict[str, object]]) -> list[dict[str, object]]:
-    """The steps of the root stack. A preview has exactly one; the output rule reads no other step."""
-    return [step for step in steps if urn_type_and_name(step.get("urn"))[0] == STACK_TYPE]
+    """The root stack's steps that are not refreshes. A preview has exactly one. With `--refresh` the
+    engine lists the root stack twice: once as `refresh`, and once with its real operation (`same`
+    when nothing changed). The verdict reads no value of this step; the outputs are plan-has-changes'."""
+    return [step for step in steps if is_root_stack(step) and step.get("op") != "refresh"]
+
+
+def root_refreshes(steps: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The root stack's refresh steps. A preview has at most one, beside its real root step."""
+    return [step for step in steps if is_root_stack(step) and step.get("op") == "refresh"]
 
 
 def plan_note(path: str) -> str:
@@ -403,7 +414,7 @@ def decide(
     if any(op not in KNOWN_OPS for op in counts):
         return Verdict(UNREADABLE, REASON_UNKNOWN_STEP, counts)
     steps = preview_steps(parsed)
-    if len(root_steps(steps)) != 1:
+    if len(root_steps(steps)) != 1 or len(root_refreshes(steps)) > 1:
         return Verdict(UNREADABLE, REASON_NO_ROOT, counts)
     if isinstance(parsed, dict) and parsed.get("maybeCorrupt", False) is not False:
         return Verdict(UNREADABLE, REASON_CORRUPT, counts)

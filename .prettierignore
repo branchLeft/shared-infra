@@ -55,6 +55,11 @@ hetzner/edge-t/stack/crowdsec/scenarios/http-admin-interface-probing.yaml
 # rewrote one would break its pin.
 ansible/roles/*/files/ghost-platform/
 
+# Previews recorded by the Pulumi real-preview job (scripts/pulumi_real_preview_cases.py) from a made-up
+# project, which the drift verdict's tests are written against. They are what the engine wrote, so a
+# formatter would change the record it is meant to keep.
+scripts/pulumi_drift_fixtures/
+
 # The carried broker release bundle (broker_deploy's files/releases/VERSION/): a pinned,
 # attested artifact. Its sha256 pins in defaults/main.yml break if a formatter rewrites a byte.
 ansible/roles/broker_deploy/files/releases/

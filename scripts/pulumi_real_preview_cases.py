@@ -61,7 +61,8 @@ CASES = (
     Case("create", "DRIFT", config=(("extra", "true"),)),
     Case("delete", "DRIFT", config=(("dropB", "true"),)),
     Case("replace", "DRIFT", config=(("bName", "b2.txt"),)),
-    Case("output_only", "DRIFT", config=(("message", "bye"),)),
+    # The recorded stack is read by no other stack, so only its outputs changing is CLEAN with a note.
+    Case("output_only", "CLEAN", config=(("message", "bye"),)),
     Case("throws", "UNREADABLE", config=(("boom", "true"),)),
     Case("behind_back", "DRIFT", behind_back="tampered"),
 )

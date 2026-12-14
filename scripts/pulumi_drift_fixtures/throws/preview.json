@@ -1,0 +1,411 @@
+{
+    "config": {
+        "drift-probe:boom": "true",
+        "drift-probe:upstreamRef": "upstream"
+    },
+    "steps": [
+        {
+            "op": "refresh",
+            "urn": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+            "oldState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "custom": false,
+                "type": "pulumi:pulumi:Stack",
+                "outputs": {
+                    "count": 2,
+                    "message": "hello",
+                    "shared": "from-upstream"
+                },
+                "created": "2026-12-13T23:48:31.94645742Z",
+                "modified": "2026-12-13T23:48:31.94645742Z",
+                "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#38,19",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#38,19"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#601,38"
+                    }
+                ]
+            },
+            "newState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "custom": false,
+                "type": "pulumi:pulumi:Stack",
+                "outputs": {
+                    "count": 2,
+                    "message": "hello",
+                    "shared": "from-upstream"
+                },
+                "created": "2026-12-13T23:48:31.94645742Z",
+                "modified": "2026-12-13T23:48:31.94645742Z",
+                "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#38,19",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#38,19"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#601,38"
+                    }
+                ]
+            },
+            "detailedDiff": null
+        },
+        {
+            "op": "refresh",
+            "urn": "urn:pulumi:production::drift-probe::pulumi-nodejs:dynamic:Resource::a",
+            "provider": "urn:pulumi:production::drift-probe::pulumi:providers:pulumi-nodejs::default::15fe7d8a-44cf-4129-b002-853672cd5795",
+            "oldState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi-nodejs:dynamic:Resource::a",
+                "custom": true,
+                "id": "a.txt",
+                "type": "pulumi-nodejs:dynamic:Resource",
+                "inputs": {
+                    "__provider": "exports.handler = __f0;\n\nvar __provider_proto = {};\nObject.defineProperty(__f1, \"prototype\", { value: __provider_proto });\nObject.defineProperty(__provider_proto, \"constructor\", { configurable: true, writable: true, value: __f1 });\nObject.defineProperty(__provider_proto, \"create\", { configurable: true, writable: true, value: __f2 });\nObject.defineProperty(__provider_proto, \"read\", { configurable: true, writable: true, value: __f3 });\nObject.defineProperty(__provider_proto, \"diff\", { configurable: true, writable: true, value: __f4 });\nObject.defineProperty(__provider_proto, \"update\", { configurable: true, writable: true, value: __f5 });\nObject.defineProperty(__provider_proto, \"delete\", { configurable: true, writable: true, value: __f6 });\nvar __provider = Object.create(__provider_proto);\n\nfunction __f1() {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn function /*constructor*/() { };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst path = require(\"path/posix\");\n\nfunction __probePath(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn function /*probePath*/(fileName) {\n    const dir = process.env.PROBE_DIR;\n    if (dir === undefined || dir === '') {\n        throw new Error('PROBE_DIR is not set');\n    }\n    return path.join(dir, fileName);\n};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst fs = require(\"fs\");\n\nfunction __f2(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(inputs) {\n        fs.writeFileSync(probePath(inputs.fileName), inputs.contents, 'utf8');\n        return { id: inputs.fileName, outs: { fileName: inputs.fileName, contents: inputs.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*read*/(id, props) {\n        let contents;\n        try {\n            contents = fs.readFileSync(probePath(props.fileName), 'utf8');\n        }\n        catch {\n            contents = '\u003cmissing\u003e';\n        }\n        return { id, props: { fileName: props.fileName, contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f4(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(_id, olds, news) {\n        const replaces = olds.fileName !== news.fileName ? ['fileName'] : [];\n        const changes = replaces.length \u003e 0 || olds.contents !== news.contents;\n        return { changes, replaces, deleteBeforeReplace: true };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f5(__0, __1, __2) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(_id, _olds, news) {\n        fs.writeFileSync(probePath(news.fileName), news.contents, 'utf8');\n        return { outs: { fileName: news.fileName, contents: news.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f6(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*delete*/(_id, props) {\n        fs.rmSync(probePath(props.fileName), { force: true });\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () =\u003e provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+                    "contents": "alpha",
+                    "fileName": "a.txt"
+                },
+                "outputs": {
+                    "__provider": "exports.handler = __f0;\n\nvar __provider_proto = {};\nObject.defineProperty(__f1, \"prototype\", { value: __provider_proto });\nObject.defineProperty(__provider_proto, \"constructor\", { configurable: true, writable: true, value: __f1 });\nObject.defineProperty(__provider_proto, \"create\", { configurable: true, writable: true, value: __f2 });\nObject.defineProperty(__provider_proto, \"read\", { configurable: true, writable: true, value: __f3 });\nObject.defineProperty(__provider_proto, \"diff\", { configurable: true, writable: true, value: __f4 });\nObject.defineProperty(__provider_proto, \"update\", { configurable: true, writable: true, value: __f5 });\nObject.defineProperty(__provider_proto, \"delete\", { configurable: true, writable: true, value: __f6 });\nvar __provider = Object.create(__provider_proto);\n\nfunction __f1() {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn function /*constructor*/() { };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst path = require(\"path/posix\");\n\nfunction __probePath(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn function /*probePath*/(fileName) {\n    const dir = process.env.PROBE_DIR;\n    if (dir === undefined || dir === '') {\n        throw new Error('PROBE_DIR is not set');\n    }\n    return path.join(dir, fileName);\n};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst fs = require(\"fs\");\n\nfunction __f2(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(inputs) {\n        fs.writeFileSync(probePath(inputs.fileName), inputs.contents, 'utf8');\n        return { id: inputs.fileName, outs: { fileName: inputs.fileName, contents: inputs.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*read*/(id, props) {\n        let contents;\n        try {\n            contents = fs.readFileSync(probePath(props.fileName), 'utf8');\n        }\n        catch {\n            contents = '\u003cmissing\u003e';\n        }\n        return { id, props: { fileName: props.fileName, contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f4(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(_id, olds, news) {\n        const replaces = olds.fileName !== news.fileName ? ['fileName'] : [];\n        const changes = replaces.length \u003e 0 || olds.contents !== news.contents;\n        return { changes, replaces, deleteBeforeReplace: true };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f5(__0, __1, __2) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(_id, _olds, news) {\n        fs.writeFileSync(probePath(news.fileName), news.contents, 'utf8');\n        return { outs: { fileName: news.fileName, contents: news.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f6(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*delete*/(_id, props) {\n        fs.rmSync(probePath(props.fileName), { force: true });\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () =\u003e provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+                    "contents": "alpha",
+                    "fileName": "a.txt"
+                },
+                "parent": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "provider": "urn:pulumi:production::drift-probe::pulumi:providers:pulumi-nodejs::default::15fe7d8a-44cf-4129-b002-853672cd5795",
+                "propertyDependencies": {
+                    "__provider": [],
+                    "contents": [],
+                    "fileName": []
+                },
+                "created": "2026-12-13T23:48:32.600154311Z",
+                "modified": "2026-12-13T23:48:32.600154311Z",
+                "sourcePosition": "project:///index.js#83,9",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///index.js#83,9"
+                    },
+                    {
+                        "sourcePosition": "project:///index.js#92,1"
+                    },
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#541,33"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#79,28"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/resource.ts#1611,22"
+                    }
+                ]
+            },
+            "newState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi-nodejs:dynamic:Resource::a",
+                "custom": true,
+                "id": "a.txt",
+                "type": "pulumi-nodejs:dynamic:Resource",
+                "inputs": {
+                    "__provider": "exports.handler = __f0;\n\nvar __provider_proto = {};\nObject.defineProperty(__f1, \"prototype\", { value: __provider_proto });\nObject.defineProperty(__provider_proto, \"constructor\", { configurable: true, writable: true, value: __f1 });\nObject.defineProperty(__provider_proto, \"create\", { configurable: true, writable: true, value: __f2 });\nObject.defineProperty(__provider_proto, \"read\", { configurable: true, writable: true, value: __f3 });\nObject.defineProperty(__provider_proto, \"diff\", { configurable: true, writable: true, value: __f4 });\nObject.defineProperty(__provider_proto, \"update\", { configurable: true, writable: true, value: __f5 });\nObject.defineProperty(__provider_proto, \"delete\", { configurable: true, writable: true, value: __f6 });\nvar __provider = Object.create(__provider_proto);\n\nfunction __f1() {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn function /*constructor*/() { };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst path = require(\"path/posix\");\n\nfunction __probePath(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn function /*probePath*/(fileName) {\n    const dir = process.env.PROBE_DIR;\n    if (dir === undefined || dir === '') {\n        throw new Error('PROBE_DIR is not set');\n    }\n    return path.join(dir, fileName);\n};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst fs = require(\"fs\");\n\nfunction __f2(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(inputs) {\n        fs.writeFileSync(probePath(inputs.fileName), inputs.contents, 'utf8');\n        return { id: inputs.fileName, outs: { fileName: inputs.fileName, contents: inputs.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*read*/(id, props) {\n        let contents;\n        try {\n            contents = fs.readFileSync(probePath(props.fileName), 'utf8');\n        }\n        catch {\n            contents = '\u003cmissing\u003e';\n        }\n        return { id, props: { fileName: props.fileName, contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f4(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(_id, olds, news) {\n        const replaces = olds.fileName !== news.fileName ? ['fileName'] : [];\n        const changes = replaces.length \u003e 0 || olds.contents !== news.contents;\n        return { changes, replaces, deleteBeforeReplace: true };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f5(__0, __1, __2) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(_id, _olds, news) {\n        fs.writeFileSync(probePath(news.fileName), news.contents, 'utf8');\n        return { outs: { fileName: news.fileName, contents: news.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f6(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*delete*/(_id, props) {\n        fs.rmSync(probePath(props.fileName), { force: true });\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () =\u003e provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+                    "contents": "alpha",
+                    "fileName": "a.txt"
+                },
+                "outputs": {
+                    "__provider": "exports.handler = __f0;\n\nvar __provider_proto = {};\nObject.defineProperty(__f1, \"prototype\", { value: __provider_proto });\nObject.defineProperty(__provider_proto, \"constructor\", { configurable: true, writable: true, value: __f1 });\nObject.defineProperty(__provider_proto, \"create\", { configurable: true, writable: true, value: __f2 });\nObject.defineProperty(__provider_proto, \"read\", { configurable: true, writable: true, value: __f3 });\nObject.defineProperty(__provider_proto, \"diff\", { configurable: true, writable: true, value: __f4 });\nObject.defineProperty(__provider_proto, \"update\", { configurable: true, writable: true, value: __f5 });\nObject.defineProperty(__provider_proto, \"delete\", { configurable: true, writable: true, value: __f6 });\nvar __provider = Object.create(__provider_proto);\n\nfunction __f1() {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn function /*constructor*/() { };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst path = require(\"path/posix\");\n\nfunction __probePath(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn function /*probePath*/(fileName) {\n    const dir = process.env.PROBE_DIR;\n    if (dir === undefined || dir === '') {\n        throw new Error('PROBE_DIR is not set');\n    }\n    return path.join(dir, fileName);\n};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst fs = require(\"fs\");\n\nfunction __f2(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(inputs) {\n        fs.writeFileSync(probePath(inputs.fileName), inputs.contents, 'utf8');\n        return { id: inputs.fileName, outs: { fileName: inputs.fileName, contents: inputs.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*read*/(id, props) {\n        let contents;\n        try {\n            contents = fs.readFileSync(probePath(props.fileName), 'utf8');\n        }\n        catch {\n            contents = '\u003cmissing\u003e';\n        }\n        return { id, props: { fileName: props.fileName, contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f4(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(_id, olds, news) {\n        const replaces = olds.fileName !== news.fileName ? ['fileName'] : [];\n        const changes = replaces.length \u003e 0 || olds.contents !== news.contents;\n        return { changes, replaces, deleteBeforeReplace: true };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f5(__0, __1, __2) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(_id, _olds, news) {\n        fs.writeFileSync(probePath(news.fileName), news.contents, 'utf8');\n        return { outs: { fileName: news.fileName, contents: news.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f6(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*delete*/(_id, props) {\n        fs.rmSync(probePath(props.fileName), { force: true });\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () =\u003e provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+                    "contents": "alpha",
+                    "fileName": "a.txt"
+                },
+                "parent": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "provider": "urn:pulumi:production::drift-probe::pulumi:providers:pulumi-nodejs::default::15fe7d8a-44cf-4129-b002-853672cd5795",
+                "propertyDependencies": {
+                    "__provider": [],
+                    "contents": [],
+                    "fileName": []
+                },
+                "created": "2026-12-13T23:48:32.600154311Z",
+                "modified": "2026-12-13T23:48:32.600154311Z",
+                "sourcePosition": "project:///index.js#83,9",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///index.js#83,9"
+                    },
+                    {
+                        "sourcePosition": "project:///index.js#92,1"
+                    },
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#541,33"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#79,28"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/resource.ts#1611,22"
+                    }
+                ]
+            },
+            "detailedDiff": null
+        },
+        {
+            "op": "refresh",
+            "urn": "urn:pulumi:production::drift-probe::pulumi-nodejs:dynamic:Resource::b",
+            "provider": "urn:pulumi:production::drift-probe::pulumi:providers:pulumi-nodejs::default::15fe7d8a-44cf-4129-b002-853672cd5795",
+            "oldState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi-nodejs:dynamic:Resource::b",
+                "custom": true,
+                "id": "b.txt",
+                "type": "pulumi-nodejs:dynamic:Resource",
+                "inputs": {
+                    "__provider": "exports.handler = __f0;\n\nvar __provider_proto = {};\nObject.defineProperty(__f1, \"prototype\", { value: __provider_proto });\nObject.defineProperty(__provider_proto, \"constructor\", { configurable: true, writable: true, value: __f1 });\nObject.defineProperty(__provider_proto, \"create\", { configurable: true, writable: true, value: __f2 });\nObject.defineProperty(__provider_proto, \"read\", { configurable: true, writable: true, value: __f3 });\nObject.defineProperty(__provider_proto, \"diff\", { configurable: true, writable: true, value: __f4 });\nObject.defineProperty(__provider_proto, \"update\", { configurable: true, writable: true, value: __f5 });\nObject.defineProperty(__provider_proto, \"delete\", { configurable: true, writable: true, value: __f6 });\nvar __provider = Object.create(__provider_proto);\n\nfunction __f1() {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn function /*constructor*/() { };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst path = require(\"path/posix\");\n\nfunction __probePath(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn function /*probePath*/(fileName) {\n    const dir = process.env.PROBE_DIR;\n    if (dir === undefined || dir === '') {\n        throw new Error('PROBE_DIR is not set');\n    }\n    return path.join(dir, fileName);\n};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst fs = require(\"fs\");\n\nfunction __f2(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(inputs) {\n        fs.writeFileSync(probePath(inputs.fileName), inputs.contents, 'utf8');\n        return { id: inputs.fileName, outs: { fileName: inputs.fileName, contents: inputs.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*read*/(id, props) {\n        let contents;\n        try {\n            contents = fs.readFileSync(probePath(props.fileName), 'utf8');\n        }\n        catch {\n            contents = '\u003cmissing\u003e';\n        }\n        return { id, props: { fileName: props.fileName, contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f4(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(_id, olds, news) {\n        const replaces = olds.fileName !== news.fileName ? ['fileName'] : [];\n        const changes = replaces.length \u003e 0 || olds.contents !== news.contents;\n        return { changes, replaces, deleteBeforeReplace: true };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f5(__0, __1, __2) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(_id, _olds, news) {\n        fs.writeFileSync(probePath(news.fileName), news.contents, 'utf8');\n        return { outs: { fileName: news.fileName, contents: news.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f6(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*delete*/(_id, props) {\n        fs.rmSync(probePath(props.fileName), { force: true });\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () =\u003e provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+                    "contents": "bee",
+                    "fileName": "b.txt"
+                },
+                "outputs": {
+                    "__provider": "exports.handler = __f0;\n\nvar __provider_proto = {};\nObject.defineProperty(__f1, \"prototype\", { value: __provider_proto });\nObject.defineProperty(__provider_proto, \"constructor\", { configurable: true, writable: true, value: __f1 });\nObject.defineProperty(__provider_proto, \"create\", { configurable: true, writable: true, value: __f2 });\nObject.defineProperty(__provider_proto, \"read\", { configurable: true, writable: true, value: __f3 });\nObject.defineProperty(__provider_proto, \"diff\", { configurable: true, writable: true, value: __f4 });\nObject.defineProperty(__provider_proto, \"update\", { configurable: true, writable: true, value: __f5 });\nObject.defineProperty(__provider_proto, \"delete\", { configurable: true, writable: true, value: __f6 });\nvar __provider = Object.create(__provider_proto);\n\nfunction __f1() {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn function /*constructor*/() { };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst path = require(\"path/posix\");\n\nfunction __probePath(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn function /*probePath*/(fileName) {\n    const dir = process.env.PROBE_DIR;\n    if (dir === undefined || dir === '') {\n        throw new Error('PROBE_DIR is not set');\n    }\n    return path.join(dir, fileName);\n};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst fs = require(\"fs\");\n\nfunction __f2(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(inputs) {\n        fs.writeFileSync(probePath(inputs.fileName), inputs.contents, 'utf8');\n        return { id: inputs.fileName, outs: { fileName: inputs.fileName, contents: inputs.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*read*/(id, props) {\n        let contents;\n        try {\n            contents = fs.readFileSync(probePath(props.fileName), 'utf8');\n        }\n        catch {\n            contents = '\u003cmissing\u003e';\n        }\n        return { id, props: { fileName: props.fileName, contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f4(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(_id, olds, news) {\n        const replaces = olds.fileName !== news.fileName ? ['fileName'] : [];\n        const changes = replaces.length \u003e 0 || olds.contents !== news.contents;\n        return { changes, replaces, deleteBeforeReplace: true };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f5(__0, __1, __2) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(_id, _olds, news) {\n        fs.writeFileSync(probePath(news.fileName), news.contents, 'utf8');\n        return { outs: { fileName: news.fileName, contents: news.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f6(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*delete*/(_id, props) {\n        fs.rmSync(probePath(props.fileName), { force: true });\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () =\u003e provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+                    "contents": "bee",
+                    "fileName": "b.txt"
+                },
+                "parent": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "provider": "urn:pulumi:production::drift-probe::pulumi:providers:pulumi-nodejs::default::15fe7d8a-44cf-4129-b002-853672cd5795",
+                "propertyDependencies": {
+                    "__provider": [],
+                    "contents": [],
+                    "fileName": []
+                },
+                "created": "2026-12-13T23:48:32.598192272Z",
+                "modified": "2026-12-13T23:48:32.598192272Z",
+                "sourcePosition": "project:///index.js#83,9",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///index.js#83,9"
+                    },
+                    {
+                        "sourcePosition": "project:///index.js#94,5"
+                    },
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#541,33"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#79,28"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/resource.ts#1611,22"
+                    }
+                ]
+            },
+            "newState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi-nodejs:dynamic:Resource::b",
+                "custom": true,
+                "id": "b.txt",
+                "type": "pulumi-nodejs:dynamic:Resource",
+                "inputs": {
+                    "__provider": "exports.handler = __f0;\n\nvar __provider_proto = {};\nObject.defineProperty(__f1, \"prototype\", { value: __provider_proto });\nObject.defineProperty(__provider_proto, \"constructor\", { configurable: true, writable: true, value: __f1 });\nObject.defineProperty(__provider_proto, \"create\", { configurable: true, writable: true, value: __f2 });\nObject.defineProperty(__provider_proto, \"read\", { configurable: true, writable: true, value: __f3 });\nObject.defineProperty(__provider_proto, \"diff\", { configurable: true, writable: true, value: __f4 });\nObject.defineProperty(__provider_proto, \"update\", { configurable: true, writable: true, value: __f5 });\nObject.defineProperty(__provider_proto, \"delete\", { configurable: true, writable: true, value: __f6 });\nvar __provider = Object.create(__provider_proto);\n\nfunction __f1() {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn function /*constructor*/() { };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst path = require(\"path/posix\");\n\nfunction __probePath(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn function /*probePath*/(fileName) {\n    const dir = process.env.PROBE_DIR;\n    if (dir === undefined || dir === '') {\n        throw new Error('PROBE_DIR is not set');\n    }\n    return path.join(dir, fileName);\n};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst fs = require(\"fs\");\n\nfunction __f2(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(inputs) {\n        fs.writeFileSync(probePath(inputs.fileName), inputs.contents, 'utf8');\n        return { id: inputs.fileName, outs: { fileName: inputs.fileName, contents: inputs.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*read*/(id, props) {\n        let contents;\n        try {\n            contents = fs.readFileSync(probePath(props.fileName), 'utf8');\n        }\n        catch {\n            contents = '\u003cmissing\u003e';\n        }\n        return { id, props: { fileName: props.fileName, contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f4(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(_id, olds, news) {\n        const replaces = olds.fileName !== news.fileName ? ['fileName'] : [];\n        const changes = replaces.length \u003e 0 || olds.contents !== news.contents;\n        return { changes, replaces, deleteBeforeReplace: true };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f5(__0, __1, __2) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(_id, _olds, news) {\n        fs.writeFileSync(probePath(news.fileName), news.contents, 'utf8');\n        return { outs: { fileName: news.fileName, contents: news.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f6(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*delete*/(_id, props) {\n        fs.rmSync(probePath(props.fileName), { force: true });\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () =\u003e provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+                    "contents": "bee",
+                    "fileName": "b.txt"
+                },
+                "outputs": {
+                    "__provider": "exports.handler = __f0;\n\nvar __provider_proto = {};\nObject.defineProperty(__f1, \"prototype\", { value: __provider_proto });\nObject.defineProperty(__provider_proto, \"constructor\", { configurable: true, writable: true, value: __f1 });\nObject.defineProperty(__provider_proto, \"create\", { configurable: true, writable: true, value: __f2 });\nObject.defineProperty(__provider_proto, \"read\", { configurable: true, writable: true, value: __f3 });\nObject.defineProperty(__provider_proto, \"diff\", { configurable: true, writable: true, value: __f4 });\nObject.defineProperty(__provider_proto, \"update\", { configurable: true, writable: true, value: __f5 });\nObject.defineProperty(__provider_proto, \"delete\", { configurable: true, writable: true, value: __f6 });\nvar __provider = Object.create(__provider_proto);\n\nfunction __f1() {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn function /*constructor*/() { };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst path = require(\"path/posix\");\n\nfunction __probePath(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn function /*probePath*/(fileName) {\n    const dir = process.env.PROBE_DIR;\n    if (dir === undefined || dir === '') {\n        throw new Error('PROBE_DIR is not set');\n    }\n    return path.join(dir, fileName);\n};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\nconst fs = require(\"fs\");\n\nfunction __f2(__0) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(inputs) {\n        fs.writeFileSync(probePath(inputs.fileName), inputs.contents, 'utf8');\n        return { id: inputs.fileName, outs: { fileName: inputs.fileName, contents: inputs.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*read*/(id, props) {\n        let contents;\n        try {\n            contents = fs.readFileSync(probePath(props.fileName), 'utf8');\n        }\n        catch {\n            contents = '\u003cmissing\u003e';\n        }\n        return { id, props: { fileName: props.fileName, contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f4(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(_id, olds, news) {\n        const replaces = olds.fileName !== news.fileName ? ['fileName'] : [];\n        const changes = replaces.length \u003e 0 || olds.contents !== news.contents;\n        return { changes, replaces, deleteBeforeReplace: true };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f5(__0, __1, __2) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(_id, _olds, news) {\n        fs.writeFileSync(probePath(news.fileName), news.contents, 'utf8');\n        return { outs: { fileName: news.fileName, contents: news.contents } };\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f6(__0, __1) {\n  return (function() {\n    with({ probePath: __probePath, this: undefined, arguments: undefined }) {\n\nreturn async function /*delete*/(_id, props) {\n        fs.rmSync(probePath(props.fileName), { force: true });\n    };\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () =\u003e provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+                    "contents": "bee",
+                    "fileName": "b.txt"
+                },
+                "parent": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "provider": "urn:pulumi:production::drift-probe::pulumi:providers:pulumi-nodejs::default::15fe7d8a-44cf-4129-b002-853672cd5795",
+                "propertyDependencies": {
+                    "__provider": [],
+                    "contents": [],
+                    "fileName": []
+                },
+                "created": "2026-12-13T23:48:32.598192272Z",
+                "modified": "2026-12-13T23:48:32.598192272Z",
+                "sourcePosition": "project:///index.js#83,9",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///index.js#83,9"
+                    },
+                    {
+                        "sourcePosition": "project:///index.js#94,5"
+                    },
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#541,33"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#79,28"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/resource.ts#1611,22"
+                    }
+                ]
+            },
+            "detailedDiff": null
+        },
+        {
+            "op": "refresh",
+            "urn": "urn:pulumi:production::drift-probe::pulumi:pulumi:StackReference::upstream",
+            "provider": "urn:pulumi:production::drift-probe::pulumi:providers:pulumi::default::d15fbb8f-756e-44ce-a639-17436e5c6807",
+            "oldState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi:pulumi:StackReference::upstream",
+                "custom": true,
+                "id": "upstream",
+                "type": "pulumi:pulumi:StackReference",
+                "inputs": {
+                    "name": "upstream"
+                },
+                "outputs": {
+                    "name": "upstream",
+                    "outputs": {
+                        "count": 2,
+                        "message": "hello",
+                        "shared": "from-upstream"
+                    },
+                    "secretOutputNames": []
+                },
+                "parent": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "external": true,
+                "provider": "urn:pulumi:production::drift-probe::pulumi:providers:pulumi::default::d15fbb8f-756e-44ce-a639-17436e5c6807",
+                "sourcePosition": "project:///index.js#102,7",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///index.js#102,7"
+                    },
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#541,33"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#79,28"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/resource.ts#1611,22"
+                    }
+                ]
+            },
+            "newState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi:pulumi:StackReference::upstream",
+                "custom": true,
+                "id": "upstream",
+                "type": "pulumi:pulumi:StackReference",
+                "inputs": {
+                    "name": "upstream"
+                },
+                "outputs": {
+                    "name": "upstream",
+                    "outputs": {
+                        "count": 2,
+                        "message": "hello",
+                        "shared": "from-upstream"
+                    },
+                    "secretOutputNames": []
+                },
+                "parent": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "external": true,
+                "provider": "urn:pulumi:production::drift-probe::pulumi:providers:pulumi::default::d15fbb8f-756e-44ce-a639-17436e5c6807",
+                "sourcePosition": "project:///index.js#102,7",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///index.js#102,7"
+                    },
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#541,33"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#79,28"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/resource.ts#1611,22"
+                    }
+                ]
+            },
+            "detailedDiff": null
+        },
+        {
+            "op": "same",
+            "urn": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+            "oldState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "custom": false,
+                "type": "pulumi:pulumi:Stack",
+                "outputs": {
+                    "count": 2,
+                    "message": "hello",
+                    "shared": "from-upstream"
+                },
+                "created": "2026-12-13T23:48:31.94645742Z",
+                "modified": "2026-12-13T23:48:31.94645742Z",
+                "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#38,19",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#38,19"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#601,38"
+                    }
+                ]
+            },
+            "newState": {
+                "urn": "urn:pulumi:production::drift-probe::pulumi:pulumi:Stack::drift-probe-production",
+                "custom": false,
+                "type": "pulumi:pulumi:Stack",
+                "created": "2026-12-13T23:48:31.94645742Z",
+                "modified": "2026-12-13T23:48:31.94645742Z",
+                "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#38,19",
+                "stackTrace": [
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/runtime/stack.ts#38,19"
+                    },
+                    {
+                        "sourcePosition": "project:///node_modules/@pulumi/cmd/run/run.ts#601,38"
+                    }
+                ]
+            },
+            "detailedDiff": null
+        }
+    ],
+    "diagnostics": [
+        {
+            "message": "error: Running program '/home/runner/work/_temp/pulumi-real-preview/project/index.js' failed with an unhandled exception:\nError: scratch boom: deliberate program failure\n    at Object.\u003canonymous\u003e \u001b[90m(/home/runner/work/_temp/pulumi-real-preview/project/\u001b[39mindex.js:88:11\u001b[90m)\u001b[39m\n\u001b[90m    at Module._compile (node:internal/modules/cjs/loader:1934:14)\u001b[39m\n\u001b[90m    at Object..js (node:internal/modules/cjs/loader:2074:10)\u001b[39m\n\u001b[90m    at Module.load (node:internal/modules/cjs/loader:1656:32)\u001b[39m\n\u001b[90m    at Module._load (node:internal/modules/cjs/loader:1448:12)\u001b[39m\n\u001b[90m    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\u001b[39m\n\u001b[90m    at Module.require (node:internal/modules/cjs/loader:1679:12)\u001b[39m\n\u001b[90m    at require (node:internal/modules/helpers:196:16)\u001b[39m\n    at Object.runProgram [as init] \u001b[90m(/home/runner/work/_temp/pulumi-real-preview/project/\u001b[39mnode_modules/\u001b[4m@pulumi/cmd\u001b[24m/run/run.ts:541:33\u001b[90m)\u001b[39m\n    at Stack.initialize \u001b[90m(/home/runner/work/_temp/pulumi-real-preview/project/\u001b[39mnode_modules/\u001b[4m@pulumi/runtime\u001b[24m/stack.ts:79:28\u001b[90m)\u001b[39m\n",
+            "severity": "error"
+        }
+    ],
+    "duration": 1047639799,
+    "changeSummary": {
+        "same": 1
+    }
+}
