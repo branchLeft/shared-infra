@@ -7,7 +7,6 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { request } from 'node:https';
@@ -347,6 +346,13 @@ describe.skipIf(!engine.up)(
       try {
         await removeByName(names.caddy);
         await removeByName(names.backends);
+        // The socket's directory is root's and 0700, as the role makes it: the runner cannot
+        // delete it, so a root container removes it first.
+        await client(
+          ['run', '--rm', '-v', `${dir}:/work`, PYTHON_IMAGE, 'rm', '-rf', '/work/admin'],
+          '',
+          60_000
+        );
         await docker(['network', 'rm', names.network], 10_000);
       } finally {
         slot?.release();
@@ -634,10 +640,31 @@ describe.skipIf(!engine.up)(
         expect(inside.status).not.toBe(0);
         const published = await docker(['port', names.caddy], 15_000);
         expect(published.stdout).not.toContain('2019');
-        const socket = statSync(join(admin, 'admin.sock'));
-        expect(socket.isSocket()).toBe(true);
-        expect(socket.mode & 0o077).toBe(0);
-        expect(statSync(admin).mode & 0o077).toBe(0);
+        // The directory is root's and 0700, so the runner cannot stat the socket in it. Read the
+        // type and mode from a root container on the same mount, which can.
+        const look = await client(
+          [
+            'run',
+            '--rm',
+            '-v',
+            `${admin}:/admin`,
+            PYTHON_IMAGE,
+            'stat',
+            '-c',
+            '%F|%a',
+            '/admin',
+            '/admin/admin.sock',
+          ],
+          '',
+          60_000
+        );
+        expect(look.status).toBe(0);
+        const [dirLine, sockLine] = look.stdout.trim().split('\n');
+        const [sockType, sockMode] = sockLine.split('|');
+        const [, dirMode] = dirLine.split('|');
+        expect(sockType).toBe('socket');
+        expect(Number.parseInt(sockMode, 8) & 0o077).toBe(0);
+        expect(Number.parseInt(dirMode, 8) & 0o077).toBe(0);
       },
       T
     );
