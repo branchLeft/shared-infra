@@ -69,8 +69,8 @@ ALLOWED_PREFIXES = (
     "/etc/systemd/system/provisioning-controller.",
     # The approvals relay's own units (test_provisioning_controller_relay_units.py).
     "/etc/systemd/system/provisioning-controller-relay.",
-    # The placement recorder's program, installed where its own header documents it (the
-    # placement recorder test, test_provisioning_controller_host_recorder.py). Exact, not a directory.
+    # The placement recorder's program, installed where its own header documents it (see
+    # test_provisioning_controller_host_recorder.py). A prefix match: longer names also pass.
     "/usr/local/sbin/branchleft-placement-record",
 )
 # The words a model key or an agent program would bring. The unit and the programs hold none.
