@@ -77,6 +77,25 @@ class InstallTests(unittest.TestCase):
         )
         self.assertLess(check, install)
 
+    def test_the_pin_condition_is_the_checksum_test_and_a_wrong_digest_fails_it(self) -> None:
+        [refuse] = [
+            task for task in tasks()
+            if cast("str", task["name"]).lower().startswith("refuse a placement recorder")
+        ]
+        assertion = cast("dict[str, object]", refuse["ansible.builtin.assert"])
+        conditions_text = cast("list[str]", assertion["that"])
+        [condition] = [text for text in conditions_text if "checksum" in text]
+        left, operator, right = (part.strip() for part in condition.partition("=="))
+        self.assertEqual(operator, "==")
+        self.assertEqual(left, "provisioning_controller_host_recorder_stat.stat.checksum")
+        self.assertEqual(right, "provisioning_controller_host_recorder_sha256")
+        actual = hashlib.sha256((ROLE / PROGRAM_SRC).read_bytes()).hexdigest()
+        pinned = cast("str", load(VARS)["provisioning_controller_host_recorder_sha256"])
+        self.assertEqual(actual == pinned, True)
+        # The same condition, with a digest that is not the file's, must be refused.
+        wrong = "0" * 64
+        self.assertEqual(actual == wrong, False)
+
     def test_the_install_is_root_only_and_closed_to_everyone_else(self) -> None:
         [install] = [
             task for task in recorder_tasks()

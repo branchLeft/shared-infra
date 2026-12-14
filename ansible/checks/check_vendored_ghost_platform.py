@@ -64,22 +64,30 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 def read_pin(role_dir: Path, role: str) -> str:
     """Return the commit ``<role>_source_sha`` names in the role's defaults or vars.
 
-    A role whose defaults must hold only empty host inputs keeps its pin in vars. See
-    check_vendored_ghost_platform.comments.md, block 4.
+    A role whose defaults must hold only empty host inputs keeps its pin in vars. A file that is
+    absent is not read; at least one of the two must exist, and the pin must be in exactly one
+    place across both. See check_vendored_ghost_platform.comments.md, block 4.
 
     Raises:
-        VendoredCheckError: the files are missing or do not hold exactly one 40-hex pin.
+        VendoredCheckError: neither file exists, one cannot be read, or the pin is not exactly one
+            40-hex commit across both.
     """
     found: list[str] = []
+    present = 0
     for name in ("defaults", "vars"):
         path = role_dir / name / "main.yml"
         try:
             text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
         except OSError as error:
             refuse(f"{path} cannot be read: {type(error).__name__}")
+        present += 1
         found += re.findall(
             rf"^{role}_source_sha:\s*['\"]?([^'\"\s#]+)['\"]?\s*(?:#.*)?$", text, re.M
         )
+    if present == 0:
+        refuse(f"{role_dir} has neither defaults/main.yml nor vars/main.yml")
     if len(found) != 1 or not SHA_PATTERN.fullmatch(found[0]):
         refuse(f"{role_dir} does not set {role}_source_sha to one 40-hex commit")
     return found[0]
