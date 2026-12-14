@@ -47,7 +47,7 @@ BUNDLE_HOSTS = "pull_trigger_bundle_hosts"
 # The secrets of the route that the role's README documents the shape of, and the workflow that
 # passes them.
 README = f"{ROLE_DIR}/README.md"
-DELIVERY = ".github/workflows/ansible-delivery.yml"
+DELIVERY = ".github/workflows/release.yml"
 ROUTE_SECRETS = (
     "SSH_HOSTS",
     "SSH_PUSH_HOSTS",
@@ -717,7 +717,10 @@ class Sabotage(unittest.TestCase):
         self._expect(f"{README} does not document the secret SSH_HOST_APPLY_KEYS")
 
     def test_a_secret_the_delivery_no_longer_passes_is_red(self) -> None:
-        self._edit(DELIVERY, "secrets.SSH_HOST_APPLY_KEYS", "secrets.SSH_HOST_KEYS")
+        # release.yml passes the secret in each of its two calls, so every one is changed.
+        text = (self.root / DELIVERY).read_text(encoding="utf-8")
+        for _ in range(text.count("secrets.SSH_HOST_APPLY_KEYS")):
+            self._edit(DELIVERY, "secrets.SSH_HOST_APPLY_KEYS", "secrets.SSH_HOST_KEYS")
         self._expect(f"{DELIVERY} does not pass the secret SSH_HOST_APPLY_KEYS")
 
     def test_an_environment_secret_the_delivery_no_longer_names_is_red(self) -> None:

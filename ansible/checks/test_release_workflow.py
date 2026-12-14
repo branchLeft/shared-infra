@@ -11,10 +11,12 @@ import contextlib
 import copy
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 from unittest import mock
 
 import check_delivery
@@ -429,22 +431,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     # ---- sabotage: what may start it and what it may run -----------------------------------
 
-    def test_sabotage_a_trigger_that_is_not_the_two_schedules_and_a_dispatch(self) -> None:
-        def push(document: dict[str, object]) -> None:
-            mapping(document["on"])["push"] = {"branches": ["main"]}
-
+    def test_sabotage_a_trigger_that_is_not_a_push_to_main_and_a_dispatch(self) -> None:
         def pull_request(document: dict[str, object]) -> None:
             mapping(document["on"])["pull_request"] = {}
 
-        def third_cron(document: dict[str, object]) -> None:
-            schedule = mapping(document["on"])["schedule"]
-            schedule = listing(schedule)
-            schedule.append({"cron": "5 5 * * *"})
+        def schedule(document: dict[str, object]) -> None:
+            mapping(document["on"])["schedule"] = [{"cron": "30 8 * * *"}]
 
-        def other_cron(document: dict[str, object]) -> None:
-            schedule = mapping(document["on"])["schedule"]
-            schedule = listing(schedule)
-            schedule[0] = {"cron": "0 0 * * *"}
+        def push_with_a_path(document: dict[str, object]) -> None:
+            mapping(document["on"])["push"] = {"branches": ["main"], "paths": ["ansible/**"]}
+
+        def push_to_another_branch(document: dict[str, object]) -> None:
+            mapping(document["on"])["push"] = {"branches": ["dev"]}
 
         def optional_expedite(document: dict[str, object]) -> None:
             dispatch = mapping(mapping(document["on"])["workflow_dispatch"])
@@ -457,10 +455,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
             dispatch = mapping(mapping(document["on"])["workflow_dispatch"])
             mapping(dispatch["inputs"])["hosts"] = {"type": "string"}
 
-        self.assert_red(push, "on must be the schedule and workflow_dispatch alone")
-        self.assert_red(pull_request, "on must be the schedule and workflow_dispatch alone")
-        self.assert_red(third_cron, "on.schedule must be the two day crons")
-        self.assert_red(other_cron, "on.schedule must be the two day crons")
+        self.assert_red(
+            pull_request, "on must be the push, the schedule and workflow_dispatch alone"
+        )
+        self.assert_red(schedule, "on.schedule must be exactly the backstop crons")
+        self.assert_red(push_with_a_path, "on.push must name the branch main alone")
+        self.assert_red(push_to_another_branch, "on.push must name the branch main alone")
         self.assert_red(optional_expedite, "the expedite input must be a required string")
         self.assert_red(no_expedite, "on.workflow_dispatch must take the one input expedite")
         self.assert_red(extra_input, "on.workflow_dispatch must take the one input expedite")
@@ -471,10 +471,64 @@ class ReleaseWorkflowTests(unittest.TestCase):
             document["concurrency"] = {"group": "release", "cancel-in-progress": True}
 
         def on_a_call(document: dict[str, object]) -> None:
-            job(document, "approve")["concurrency"] = {"group": "release"}
+            job(document, "deliver")["concurrency"] = {"group": "release"}
 
         self.assert_red(add, "the workflow has concurrency, which is not allowed")
-        self.assert_red(on_a_call, "job approve has a concurrency group")
+        self.assert_red(on_a_call, "job deliver has a concurrency group")
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_decide_must_hold_its_group_and_never_cancel(self) -> None:
+        decide = "job decide must hold the group release-decide with cancel-in-progress: false"
+        self.assert_red(remove_key("decide", "concurrency"), decide)
+        self.assert_red(
+            set_key("decide", "concurrency", {"group": "release-decide"}),
+            decide,
+        )
+        self.assert_red(
+            set_key(
+                "decide", "concurrency", {"group": "release-decide", "cancel-in-progress": True}
+            ),
+            decide,
+        )
+        self.assert_red(
+            set_key("decide", "concurrency", {"group": "release-cut", "cancel-in-progress": False}),
+            "job decide must hold the group release-decide",
+        )
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_approve_must_hold_its_group_and_cancel_an_older_waiting_one(self) -> None:
+        approve = "job approve must hold the group release-approve with cancel-in-progress: true"
+        self.assert_red(remove_key("approve", "concurrency"), approve)
+        self.assert_red(
+            set_key("approve", "concurrency", {"group": "release-approve"}),
+            approve,
+        )
+        self.assert_red(
+            set_key(
+                "approve", "concurrency", {"group": "release-approve", "cancel-in-progress": False}
+            ),
+            approve,
+        )
+        self.assert_red(
+            set_key(
+                "approve", "concurrency", {"group": "release-decide", "cancel-in-progress": True}
+            ),
+            "job approve must hold the group release-approve",
+        )
+        self.assertEqual([], self.findings())
+
+    def test_sabotage_no_job_that_changes_a_host_may_be_cancelled(self) -> None:
+        cancelling = {"group": "release-x", "cancel-in-progress": True}
+
+        def top(document: dict[str, object]) -> None:
+            document["concurrency"] = {"group": "release", "cancel-in-progress": True}
+
+        self.assert_red(top, "the workflow has cancel-in-progress: true")
+        for name in ("deliver", "deliver-held", "cut", "cut-held"):
+            self.assert_red(
+                set_key(name, "concurrency", cancelling),
+                f"job {name} has cancel-in-progress: true",
+            )
         self.assertEqual([], self.findings())
 
     def test_sabotage_an_expression_inside_a_script(self) -> None:
@@ -612,14 +666,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     # ---- sabotage: what decide hands on and what each step is given ------------------------
 
-    def test_sabotage_the_outputs_of_decide_are_the_six_and_each_its_own(self) -> None:
+    def test_sabotage_the_outputs_of_decide_are_the_seven_and_each_its_own(self) -> None:
         def output(name: str) -> str:
             return "${{ steps.decide.outputs." + name + " }}"
 
         wrong: dict[str, dict[str, str] | None] = {
             "a dropped routine_only": {
                 key: output(key)
-                for key in ("switch", "window", "held_only", "held_hosts", "held_tags")
+                for key in ("switch", "changes", "window", "held_only", "held_hosts", "held_tags")
+            },
+            "changes mapped to switch": {
+                key: output("switch" if key == "changes" else key)
+                for key in check_delivery.DECIDE_OUTPUTS
             },
             "a mistyped routine_only": {
                 key: output("routine_onyl" if key == "routine_only" else key)
@@ -865,9 +923,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_sabotage_the_two_cuts_share_a_queue_that_may_drop_one(self) -> None:
         def same_group(document: dict[str, object]) -> None:
-            mapping(job(document, "cut-held")["concurrency"])["group"] = (
-                "release-cut-${{ github.repository }}"
-            )
+            mapping(job(document, "cut-held")["concurrency"])["group"] = "release-cut"
 
         def held_cancels(document: dict[str, object]) -> None:
             mapping(job(document, "cut-held")["concurrency"])["cancel-in-progress"] = True
@@ -993,70 +1049,165 @@ class SwitchBesidePushDeliveryTests(unittest.TestCase):
     """The switch and the removal of the push delivery are one change."""
 
     def caller(self) -> object:
+        """Return the push delivery as committed, or None once it is removed.
+
+        Raises:
+            OSError: the push delivery is present but cannot be read as YAML.
+        """
+        if not (ROOT / check_delivery.CALLER).exists():
+            return None
         document, problem = load_yaml(ROOT / check_delivery.CALLER)
         if problem is not None:
             raise OSError(problem)
         return document
 
-    def test_the_committed_tree_is_green_with_the_switch_off(self) -> None:
-        self.assertEqual([], check_delivery.switch_findings(enabled=False, caller=self.caller()))
+    def test_the_committed_tree_is_green_with_the_switch_on(self) -> None:
+        self.assertTrue(release_steps.DELIVERY_ENABLED)
+        self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=self.caller()))
 
-    def test_sabotage_a_switch_that_is_on_beside_the_push_delivery_is_red(self) -> None:
-        found = check_delivery.switch_findings(enabled=True, caller=self.caller())
+    def test_sabotage_a_switch_that_is_on_beside_another_push_delivery_is_red(self) -> None:
+        push = {"on": {"push": {"branches": ["main"]}}, "jobs": {}}
+        found = check_delivery.switch_findings(enabled=True, caller=push, where="ci-other.yml")
         self.assertEqual(1, len(found), found)
-        self.assertIn("push", found[0])
-        self.assertIn("one change", found[0])
+        self.assertIn("ci-other.yml", found[0])
+        self.assertIn("still has a push trigger and delivers", found[0])
+        self.assertIn("only .github/workflows/release.yml may deliver on a push", found[0])
 
     def test_a_switch_that_is_on_with_the_push_delivery_removed_is_green(self) -> None:
         self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=None))
         scheduled = {"on": {"schedule": [{"cron": "0 0 * * *"}]}, "jobs": {}}
         self.assertEqual([], check_delivery.switch_findings(enabled=True, caller=scheduled))
 
-    def test_the_committed_check_reads_the_switch_and_the_caller(self) -> None:
-        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
-            found = check_delivery.check_release(ROOT)
-        self.assertTrue(any("push" in item and "one change" in item for item in found), found)
+    def test_the_committed_check_reads_the_switch_and_every_other_delivering_caller(self) -> None:
+        # A second workflow that calls the gated apply on a push, beside the committed release.yml,
+        # is red with the switch on. The same push trigger in a workflow that delivers is not.
+        delivering = (
+            "on:\n  push:\n    branches: [main]\njobs:\n  deliver:\n    uses: "
+            "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.7.0\n"
+        )
+        quiet = "on:\n  push:\n    branches: [main]\njobs:\n  lint:\n    runs-on: x\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflows = root / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            shutil.copy(
+                ROOT / check_delivery.RELEASE, workflows / Path(check_delivery.RELEASE).name
+            )
+            (workflows / "ci-other.yml").write_text(delivering, encoding="utf-8")
+            (workflows / "ci-quiet.yml").write_text(quiet, encoding="utf-8")
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                found = check_delivery.check_release(root)
+        self.assertTrue(any("ci-other.yml" in item for item in found), found)
+        self.assertFalse(any("ci-quiet.yml" in item for item in found), found)
+        self.assertEqual([], check_delivery.check_release(ROOT))
 
     def test_the_delivery_caller_may_be_absent_once_the_switch_is_on(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / ".github" / "workflows").mkdir(parents=True)
-            self.assertNotEqual([], check_delivery.check_caller(root))
+            with mock.patch.object(release_steps, "DELIVERY_ENABLED", False):
+                self.assertNotEqual([], check_delivery.check_caller(root))
             with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
                 self.assertEqual([], check_delivery.check_caller(root))
 
 
-class DayScheduleTests(unittest.TestCase):
-    """The workflow has day starts only until the hosts return by themselves."""
+class FollowOnCheckTests(unittest.TestCase):
+    """Only the two follow-on jobs may start a run: they alone hold actions write, and no secret."""
 
-    def starts(self) -> list[object]:
-        document = committed()
-        schedule = listing(mapping(document["on"])["schedule"])
-        return [mapping(item).get("cron") for item in schedule]
-
-    def test_the_committed_starts_are_the_two_day_starts(self) -> None:
-        self.assertEqual(["30 8 * * *", "30 13 * * *"], self.starts())
-
-    def test_both_starts_are_inside_the_day_window(self) -> None:
-        for cron in self.starts():
-            hour = int(str(cron).split()[1])
-            self.assertTrue(release_steps.DAY_FROM_HOUR <= hour < release_steps.DAY_UNTIL_HOUR)
-
-    def test_sabotage_a_night_start_or_a_single_start_is_red(self) -> None:
+    def checker(self) -> ReleaseWorkflowTests:
         checker = ReleaseWorkflowTests("test_the_workflow_as_committed_has_no_finding")
         checker.setUp()
-        for label, crons in (
-            ("the old night start", ["30 5 * * *", "30 13 * * *"]),
-            ("a third start", ["30 8 * * *", "30 13 * * *", "30 5 * * *"]),
-            ("one start only", ["30 8 * * *"]),
-            ("the old day start", ["0 10 * * *", "30 13 * * *"]),
+        return checker
+
+    def test_sabotage_actions_write_on_any_other_job_is_red(self) -> None:
+        checker = self.checker()
+        for name in ("deliver", "cut", "decide"):
+
+            def grant(document: dict[str, object], name: str = name) -> None:
+                job = mapping(mapping(document["jobs"])[name])
+                job["permissions"] = {**mapping(job["permissions"]), "actions": "write"}
+
+            with self.subTest(name):
+                checker.assert_red(grant, f"job {name} must have exactly the permissions")
+        self.assertEqual([], checker.findings())
+
+    def test_sabotage_a_follow_on_that_names_a_secret_or_an_environment_is_red(self) -> None:
+        checker = self.checker()
+
+        def secret(document: dict[str, object]) -> None:
+            job = mapping(mapping(document["jobs"])["follow-on"])
+            job["env"] = {"TOKEN": "${{ secrets.SSH_HOSTS }}"}
+
+        def environment(document: dict[str, object]) -> None:
+            mapping(mapping(document["jobs"])["follow-on"])["environment"] = "ansible-hosts"
+
+        checker.assert_red(secret, "this job holds no secret")
+        checker.assert_red(environment, "it runs in none")
+        self.assertEqual([], checker.findings())
+
+    def test_sabotage_a_follow_on_that_cancels_a_run_is_red(self) -> None:
+        checker = self.checker()
+
+        def cancelling(document: dict[str, object]) -> None:
+            mapping(mapping(document["jobs"])["follow-on-held"])["concurrency"] = {
+                "group": "release-follow-on",
+                "cancel-in-progress": True,
+            }
+
+        checker.assert_red(cancelling, "job follow-on-held has a concurrency group")
+        self.assertEqual([], checker.findings())
+
+    def test_sabotage_follow_on_held_runs_when_approve_was_cancelled_is_red(self) -> None:
+        # A cancelled approve was replaced by a newer release; a start here would duplicate its
+        # release at the same tip and cancel its approval. Only success or failure may start it.
+        checker = self.checker()
+        switch = check_delivery.SWITCH_ON
+        for condition in (
+            f"always() && {switch} && needs.approve.result != 'skipped'",
+            f"always() && {switch}",
+            f"always() && {switch} && (needs.approve.result == 'success'"
+            " || needs.approve.result == 'failure' || needs.approve.result == 'cancelled')",
+            f"always() && {switch} && (needs.approve.result != 'skipped' || true)",
         ):
 
-            def change(document: dict[str, object], crons: list[str] = crons) -> None:
-                mapping(document["on"])["schedule"] = [{"cron": cron} for cron in crons]
+            def change(document: dict[str, object], condition: str = condition) -> None:
+                mapping(mapping(document["jobs"])["follow-on-held"])["if"] = condition
 
-            with self.subTest(label):
-                checker.assert_red(change, "on.schedule must be the two day crons")
+            checker.assert_red(change, "the condition of job follow-on-held must be exactly")
+        self.assertEqual([], checker.findings())
+
+
+class PushStartTests(unittest.TestCase):
+    """The release starts on a push to main, on the backstop schedules, and by hand."""
+
+    def test_the_committed_push_names_main_alone(self) -> None:
+        self.assertEqual({"branches": ["main"]}, mapping(committed()["on"])["push"])
+
+    def test_the_committed_schedule_is_exactly_the_backstop_crons(self) -> None:
+        entries = cast("list[dict[str, str]]", mapping(committed()["on"])["schedule"])
+        crons = [entry["cron"] for entry in entries]
+        self.assertEqual(list(release_steps.SCHEDULE_CRONS), crons)
+
+    def test_sabotage_a_schedule_of_one_cron_beside_the_push_is_red(self) -> None:
+        checker = ReleaseWorkflowTests("test_the_workflow_as_committed_has_no_finding")
+        checker.setUp()
+
+        def one_cron(document: dict[str, object]) -> None:
+            mapping(document["on"])["schedule"] = [{"cron": "30 8 * * *"}]
+
+        checker.assert_red(one_cron, "on.schedule must be exactly the backstop crons")
+        self.assertEqual([], checker.findings())
+
+    def test_sabotage_a_third_cron_is_red(self) -> None:
+        checker = ReleaseWorkflowTests("test_the_workflow_as_committed_has_no_finding")
+        checker.setUp()
+
+        def third(document: dict[str, object]) -> None:
+            mapping(document["on"])["schedule"] = [
+                {"cron": cron} for cron in (*release_steps.SCHEDULE_CRONS, "0 12 * * *")
+            ]
+
+        checker.assert_red(third, "on.schedule must be exactly the backstop crons")
         self.assertEqual([], checker.findings())
 
 

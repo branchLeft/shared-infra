@@ -111,6 +111,7 @@ KEPT_PATHS = (
     "ansible/checks/risk_class.py",
     "ansible/checks/return_never.json",
     "ansible/checks/return_never.py",
+    ".github/workflows/release.yml",
     ".github/workflows/ansible-delivery.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/publish-edge-caddy.yml",

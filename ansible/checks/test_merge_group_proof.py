@@ -122,7 +122,7 @@ class ProofTests(unittest.TestCase):
 
     def test_the_run_must_be_of_the_ansible_workflow(self) -> None:
         for path in (
-            ".github/workflows/ansible-delivery.yml",
+            ".github/workflows/release.yml",
             ".github/workflows/other.yml",
             ".github/workflows/ansible.yml@refs/heads/main",
             "ansible.yml",

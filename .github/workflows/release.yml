@@ -1,23 +1,36 @@
 name: Release
 
-# Releases the tip of main to the delivered hosts on two day schedules, and on request with a
-# justification. It checks, then delivers; only a host that waits for the owner waits, at
-# an environment that holds no key. Rules: ansible/checks/check_delivery.py `release` (which reads
-# this file), ansible/checks/release_steps.py and release_gate.py (which the steps call).
+# Releases the tip of main to the delivered hosts. Three things start a run: a push to main, the
+# backstop schedules at 00:30, 06:30, 12:30 and 18:30 UTC, and a manual run with a justification.
+# A run delivers only in the day window (08:00 to 20:00 UTC). A push or a scheduled start that lands at night
+# delivers nothing and says why. Only a manual run may release at night, and only when the nightly
+# sweep (ansible.yml) finished green at this same commit. A day release does not wait for the sweep.
+# Rules: ansible/checks/check_delivery.py `release` (which reads this file), ansible/checks/
+# release_steps.py and release_gate.py (which the steps call).
 #
-# DELIVERY IS OFF. Until the owner has made the release-approval environment and turned the switch
-# on, every run does only the first job: it reads, prints what it would do in the run summary, and
-# stops. The one switch is DELIVERY_ENABLED in ansible/checks/release_steps.py (default False,
-# pinned by test_release_steps.py): the decide job prints it as the output `switch`, and every later
-# job runs only when that output is `on`. A start that arrives outside the day window (08:00 to
-# 20:00 UTC) is night and delivers nothing, and says why; only a manual run may release at night,
-# and only when the nightly sweep (ansible.yml) finished green at this same commit. A day release
-# does not wait for the sweep.
+# The one switch is DELIVERY_ENABLED in ansible/checks/release_steps.py (True, pinned by
+# test_release_steps.py): the decide job prints it as the output `switch`, and every later job runs
+# only when that output is `on`. With the switch off, a run does only the first job: it reads,
+# prints what it would do in the run summary, and stops.
+#
+# Carrying a merge. A merge that lands while a release is busy is not dropped by the run that found
+# the busy one: that run is refused, says which run it waited for, and stays green. Its follow-on
+# job starts one run of main's tip whenever main's tip is not the commit this run was started on,
+# and the time is in the day window. A failed release is not lost by itself: the next day start
+# (a push, or a backstop schedule) carries the merge. Until a day start runs, a merge whose release
+# failed waits. A release whose plan GitHub's queue replaces with the drift check's plan ends red
+# and waits the same way, for the next merge or the backstop. Two runs at the same tip are harmless:
+# the second is refused while the first delivers, or finds every host at its target.
+#
+# An unreadable list of the other runs is read three times in all, ten seconds apart. If the last
+# read fails too, the job ends red and says nothing was delivered by this run and that the next
+# day start carries the merge. A refusal because an older run is busy stays green.
 #
 # The jobs, in order:
 #   decide        reads main and every host tag, holds no secret, and prints the host lists. A list
 #                 with no host is the word `none`, never an empty value: an empty `only-hosts`
-#                 means every host downstream.
+#                 means every host downstream. It also prints `changes`: `no` when every host is
+#                 already at the target, `yes` otherwise.
 #   deliver       plans every host and applies only the routine hosts, through ansible-hosts.
 #   approve       the wait for the owner, in release-approval (no secret). It runs only by day and
 #                 only when a host that is held would change. Its first step re-reads the held
@@ -27,6 +40,15 @@ name: Release
 #                 release_cut.py, in release-cut.
 #   cut-held      writes the tag of each held host that settled, only when approve passed in this
 #                 same run: a clean plan alone never clears a hold.
+#   follow-on     after deliver and cut have ended, starts the next release when main moved on
+#                 since this run read it. It holds no secret and reaches no host.
+#   follow-on-held after approve, deliver-held and cut-held have ended, only when approve succeeded or
+#                 failed (never when it was skipped or cancelled): the same check, for a merge that
+#                 landed while the held hosts waited.
+#
+# When decide finds every host already at its target (`changes` is `no`), deliver, approve,
+# deliver-held, cut and cut-held are skipped. Only decide and the follow-on jobs run, and no job
+# after decide reaches a host.
 #
 # Only the first attempt of a run may release. A re-run of failed jobs would reuse the approval and
 # the lists of the attempt before it, so every job after decide stops on a later attempt (the call
@@ -34,29 +56,39 @@ name: Release
 #
 # Overlap: decide reads the older runs of this workflow on main (by the job names below, which
 # release_steps.py JOB_NAMES holds equal). While an older run has a deliver, deliver-held, cut or
-# cut-held job not finished, or is between jobs, this run delivers nothing and says which run;
-# an older run that only waits for the owner at approve does not block, and its recheck refuses
-# if a newer release tagged one of its held hosts. Anything unreadable delivers nothing.
+# cut-held job not finished, this run delivers nothing and says which run. An older run that is
+# between jobs is read again for two minutes before it counts. An older run that only waits for the
+# owner at approve, or has only follow-on jobs left, does not block; its recheck refuses if a newer
+# release tagged one of its held hosts, and its follow-on carries any merge it could not. Anything
+# unreadable is retried as above, then refused.
 #
-# The push to main still delivers through ansible-delivery.yml while DELIVERY_ENABLED is False,
-# and only then: the switch is turned on in the same change that removes that workflow, and
-# check_delivery.py refuses a switch that is on beside it. Two deliveries that can both tag would
-# let a push delivery apply a commit a release had already tagged, so a host would run one commit
-# and carry the tag of another. While both exist, the release only reads and prints.
+# Only this workflow delivers on a push. Two deliveries that can both tag would let a push apply a
+# commit a release had already tagged, so check_delivery.py refuses a switch that is on beside any
+# other workflow that delivers on a push.
+#
 # This file sets no workflow-level concurrency group: a newer run's plan must stay readable. The
 # reusable workflow's own groups (ansible-plan-<repo>, ansible-apply-<repo>-ansible-hosts) queue one
 # plan and one apply per repository, and a queued plan is replaced by a newer queued plan, so a
 # release's plan can be replaced by a later one and the run then ends red with nothing applied.
+#
+# Waiting deliveries are not cancelled. The one exception is the approve job, which cancels an
+# older approve job still waiting for the owner: a newer release has passed its deliver job, which
+# needs a green plan, so it replaces that approval. The two follow-on jobs hold `actions: write`
+# only to start the next run of this workflow; they hold no environment and no secret, and the
+# script they run cancels, reruns and deletes nothing. Pinned by scripts/test_workflow_concurrency.py.
 #
 # Every job's token is the least it needs, every action is pinned to a commit, and no `run:` holds
 # an expression: values reach a script only through `env:`. TARGET is always github.sha, the
 # commit this run was started on, never a branch name or a fresh read of main.
 
 on:
+  push:
+    branches: [main]
   schedule:
-    # Day starts only until automatic return is live (GitHub starts runs hours late, a night failure pages the owner); two, so one lost start is not a lost day.
-    - cron: '30 8 * * *'
-    - cron: '30 13 * * *'
+    - cron: '30 0 * * *'
+    - cron: '30 6 * * *'
+    - cron: '30 12 * * *'
+    - cron: '30 18 * * *'
   workflow_dispatch:
     inputs:
       expedite:
@@ -74,12 +106,18 @@ jobs:
     # CI runner image pin"); the other runner jobs of this file are pinned the same way.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # One decide runs at a time; the newest waits, and GitHub drops an older waiting one. Never
+    # cancels a running decide: a run that has begun reading is left to finish.
+    concurrency:
+      group: release-decide
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: read
       pull-requests: read
     outputs:
       switch: ${{ steps.decide.outputs.switch }}
+      changes: ${{ steps.decide.outputs.changes }}
       window: ${{ steps.decide.outputs.window }}
       routine_only: ${{ steps.decide.outputs.routine_only }}
       held_only: ${{ steps.decide.outputs.held_only }}
@@ -102,7 +140,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          EVENT_SCHEDULE: ${{ github.event.schedule }}
           REF: ${{ github.ref }}
           TARGET: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
@@ -119,6 +156,7 @@ jobs:
     if: >-
       needs.decide.outputs.switch == 'on'
       && github.run_attempt == 1
+      && needs.decide.outputs.changes == 'yes'
       && needs.decide.outputs.routine_only != ''
     permissions:
       contents: read
@@ -157,6 +195,7 @@ jobs:
     if: >-
       needs.decide.outputs.switch == 'on'
       && github.run_attempt == 1
+      && needs.decide.outputs.changes == 'yes'
       && needs.decide.outputs.window == 'day'
       && needs.decide.outputs.held_hosts != 'none'
       && needs.deliver.result == 'success'
@@ -164,8 +203,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-approval
+    # A newer release that needs the owner replaces an older one still waiting for the owner, so
+    # there is never more than one approval to give. It reaches no host.
+    concurrency:
+      group: release-approve
+      cancel-in-progress: true
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -188,6 +233,7 @@ jobs:
     if: >-
       needs.decide.outputs.switch == 'on'
       && github.run_attempt == 1
+      && needs.decide.outputs.changes == 'yes'
       && needs.approve.result == 'success'
       && needs.decide.outputs.held_only != ''
     permissions:
@@ -230,6 +276,7 @@ jobs:
     if: >-
       !cancelled()
       && needs.decide.outputs.switch == 'on'
+      && needs.decide.outputs.changes == 'yes'
       && needs.decide.result == 'success'
       && (github.run_attempt != 1 || needs.deliver.outputs.settled_hosts != '')
     runs-on: ubuntu-24.04
@@ -295,6 +342,7 @@ jobs:
     if: >-
       !cancelled()
       && needs.decide.outputs.switch == 'on'
+      && needs.decide.outputs.changes == 'yes'
       && needs.decide.result == 'success'
       && needs.approve.result == 'success'
       && (github.run_attempt != 1 || needs.deliver-held.outputs.settled_hosts != '')
@@ -346,3 +394,53 @@ jobs:
           SETTLED_HELD: ${{ needs.deliver-held.outputs.settled_hosts }}
           HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
         run: python3 ansible/checks/release_steps.py cut-held
+
+  # After the deliveries and the cuts have ended in any way: a merge that landed while this run
+  # delivered starts the next release. Holds no secret and no environment, and reaches no host.
+  follow-on:
+    name: Start the next release when main moved on
+    needs: [decide, deliver, cut]
+    if: always() && needs.decide.outputs.switch == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start the next release if main moved on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 ansible/checks/release_steps.py follow-on
+
+  # The same check after the owner's approval: a merge that landed while the held hosts waited.
+  # It runs only when approve succeeded or failed: not when it was skipped (a run that never asked the
+  # owner) and not when it was cancelled (a newer release replaced its approval, and that run has its
+  # own follow-on jobs), so a cancelled approval never starts a second run at the same tip.
+  follow-on-held:
+    name: Start the next release when main moved on after the approval
+    needs: [decide, approve, deliver-held, cut-held]
+    if: always() && needs.decide.outputs.switch == 'on' && (needs.approve.result == 'success' || needs.approve.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start the next release if main moved on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 ansible/checks/release_steps.py follow-on

@@ -59,6 +59,7 @@
     "keep": [
       "ansible/checks/risk_class.json",
       "ansible/checks/risk_class.py",
+      ".github/workflows/release.yml",
       ".github/workflows/ansible-delivery.yml",
       ".github/workflows/ci.yml",
       ".github/workflows/publish-edge-caddy.yml",

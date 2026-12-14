@@ -356,7 +356,7 @@ class UnprovableClass(unittest.TestCase):
 
     def test_a_delivery_or_release_workflow_is_unprovable(self) -> None:
         self.assertEqual(UNPROVABLE, _cls([".github/workflows/publish-edge-caddy.yml"]))
-        self.assertEqual(UNPROVABLE, _cls([".github/workflows/ansible-delivery.yml"]))
+        self.assertEqual(UNPROVABLE, _cls([".github/workflows/release.yml"]))
 
     def test_the_list_and_its_check_are_unprovable(self) -> None:
         self.assertEqual(UNPROVABLE, _cls(["ansible/checks/risk_class.json"]))

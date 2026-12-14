@@ -7,7 +7,7 @@ run needs, from the event and the files it changed. The rules, in the order they
   what finds drift in an external image or collection, which no diff shows;
 - a push to `main` executes none, and runs no lint: the pushed tree is the tree the merge
   queue tested, and the delivery workflow runs its own checks before it applies anything
-  (`delivery_select.py` picks its shards, with these same rules; see `delivery_select.md`);
+  (it chooses no shard: `delivery_select.py` keeps only git helpers, see `delivery_select.md`);
 - a pull request is compared with the commit it would merge into, not with the base sha
   of the event, which goes stale as the branch moves and then lists other pull requests'
   files. The checkout is the test merge: when HEAD has exactly two parents and the second
@@ -23,8 +23,8 @@ run needs, from the event and the files it changed. The rules, in the order they
 - a changed file that is part of the harness, the lock, the lint config, the workflow, or one
   of the three checks files the shards read (`ci_select.py`, `check_pins.py`,
   `pip-requirements.txt`) decides what every role is held to, so `select()` executes every
-  shard for it. The merge queue (whose shard job is skipped) and the delivery workflow
-  (`delivery_select.py`) read that answer. The shard job of a pull request does not: it reads
+  shard for it. The merge queue (whose shard job is skipped) reads that answer. The shard job
+  of a pull request does not: it reads
   `gate_shards()`, which leaves such a file out and runs only the shards the pull request's
   other files select. The lint job and the unit tests run on it, and the nightly run executes
   every shard, so a fault such a file lets into a role the pull request did not touch is found

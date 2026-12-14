@@ -32,9 +32,6 @@ REUSABLE = re.compile(
 )
 # See check_delivery.comments.md, block 2.
 MIN_RELEASE = (1, 0, 23)
-# The first release that declares the prepare-command input and starts the plan beside the lint and
-# the shards. The delivery call is held to it; the drift caller is not.
-PREPARE_RELEASE = (1, 3, 0)
 # The first release whose plan job runs in the plan-environment input and whose drift check runs in
 # the environment input (and declares no secret required). The delivery call is held to it, and the
 # drift caller's test imports it. A call that passes an input the called workflow does not declare
@@ -48,9 +45,8 @@ PLAN_ENVIRONMENT = "ansible-plan"
 # every pushed host (the workflow takes one path), held here once: both callers pass it and the
 # drift caller's test imports it.
 PUSH_PLAYBOOK = "ansible/playbooks/demo1.yml"
-# What the delivery tests when it tests every role and pattern. delivery_select.py prints the same
-# two lines as its full answer. The call passes them as the input, and the reusable workflow tests
-# them whenever the preparation names no fewer (it takes the preparation's list in their place).
+# The role-directories input both release calls pass: every role and pattern. Each call sets
+# run-shards-on-delivery to false, so no shard runs with these globs; they state the full set.
 ROLE_DIRECTORIES = ["roles/*", "patterns/*"]
 # See check_delivery.comments.md, block 3.
 ENVIRONMENT_LITERAL = r"[A-Za-z0-9][A-Za-z0-9._-]*"
@@ -99,9 +95,6 @@ WORKFLOW_KEYS = frozenset({"name", "on", "permissions", "jobs"})
 JOB_KEYS = frozenset({"uses", "with", "secrets"})
 PLAN_ENVIRONMENT_INPUT = "plan-environment"
 SKIP_INPUT = "skip-rerun-after-merge-group"
-PREPARE_INPUT = "prepare-command"
-# Only the boolean false: a delivery runs no Molecule shard, and lint always runs on it.
-RUN_SHARDS_INPUT = "run-shards-on-delivery"
 CHECK_NAME_INPUT = "merge-group-check-name"
 PUSH_PLAYBOOK_INPUT = "push-playbook"
 # The one value this input may carry is the boolean true (owner's per-host apply, Desk answer
@@ -119,8 +112,6 @@ INPUT_KEYS = frozenset(
         "python-paths",
         "role-test-command",
         SKIP_INPUT,
-        PREPARE_INPUT,
-        RUN_SHARDS_INPUT,
         CHECK_NAME_INPUT,
         "shard-timeout-minutes",
         PUSH_PLAYBOOK_INPUT,
@@ -128,8 +119,6 @@ INPUT_KEYS = frozenset(
         CONTINUE_INPUT,
     }
 )
-# See check_delivery.comments.md, block 4.
-PREPARE_SCRIPT = "ansible/checks/delivery_prepare.py"
 # The check run the merge queue publishes for the gate: the name of the gate job of ansible.yml
 # (test_check_delivery.py reads it from there). The reusable workflow looks for it by this name.
 GATE_CHECK_NAME = "Lint and test the Ansible roles"
@@ -238,12 +227,6 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
             "request gate runs, so a delivery tests a role as the gate does, got "
             f"{given.get('role-test-command')!r}"
         )
-    if given.get(PREPARE_INPUT) != PREPARE_SCRIPT:
-        findings.append(
-            f"with.{PREPARE_INPUT} must be {PREPARE_SCRIPT!r}, the program that proves the merge "
-            "queue passed this commit and chooses the shards, so neither costs a job of its "
-            f"own, got {given.get(PREPARE_INPUT)!r}"
-        )
     # `is not True` also refuses 1 and "true": the reusable workflow skips the re-test only when its
     # preparation says no shard is called for and the merge queue passed this commit. An
     # expression here would let a job's answer stand in for that rule.
@@ -252,13 +235,6 @@ def input_findings(inputs: object, other_environments: frozenset[str]) -> list[s
             f"with.{SKIP_INPUT} must be the boolean true, so the re-test is skipped only when "
             f"the preparation said no shard is called for and the merge queue passed this commit, "
             f"got {given.get(SKIP_INPUT)!r}"
-        )
-    # `is not False` also refuses 0 and "false", and an absent input: its default is true.
-    if given.get(RUN_SHARDS_INPUT) is not False:
-        findings.append(
-            f"with.{RUN_SHARDS_INPUT} must be the boolean false, so a delivery runs no Molecule "
-            f"shard (the container tests stay in the nightly sweep and the pull request), got "
-            f"{given.get(RUN_SHARDS_INPUT)!r}"
         )
     if given.get(CHECK_NAME_INPUT) != GATE_CHECK_NAME:
         findings.append(
@@ -322,12 +298,8 @@ def job_findings(jobs: object, other_environments: frozenset[str]) -> list[str]:
             f"job {JOB} must call ansible-gated-apply.yml of branchLeft/github-workflows at an "
             f"exact tag vMAJOR.MINOR.PATCH (CI-5), got {uses!r}"
         )
-    elif tuple(int(part) for part in pinned.groups()) < max(
-        MIN_RELEASE, PREPARE_RELEASE, PLAN_ENVIRONMENT_RELEASE
-    ):
-        floor = ".".join(
-            str(part) for part in max(MIN_RELEASE, PREPARE_RELEASE, PLAN_ENVIRONMENT_RELEASE)
-        )
+    elif tuple(int(part) for part in pinned.groups()) < max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE):
+        floor = ".".join(str(part) for part in max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE))
         findings.append(
             f"job {JOB} calls {uses!r}, older than v{floor}, the first release that declares the "
             f"{PLAN_ENVIRONMENT_INPUT} input and runs the plan in it: a call that passes an input "
@@ -365,10 +337,38 @@ def chosen_environments(expression: str) -> tuple[str, str] | None:
     return found["first"], found["second"]
 
 
+QUOTED = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+
+
+def guarded_names(document: object) -> set[str]:
+    """Return each guarded environment name that any value of ``document`` names.
+
+    A value counts when, trimmed and in any case, it is the name, or when the name is a quoted
+    literal inside an expression (``${{ 'ansible-hosts' }}``). Keys are not values and are not read,
+    so a run script that mentions a URL with the name in it is not a use of the environment.
+    """
+    folded = {name.casefold() for name in CLAIMED_ENVIRONMENTS}
+    found: set[str] = set()
+    for text in walk_strings(document):
+        trimmed = text.strip()
+        if trimmed.casefold() in folded:
+            found.add(trimmed)
+        if "${{" in text:
+            for single, double in QUOTED.findall(text):
+                literal = (single or double).strip()
+                if literal.casefold() in folded:
+                    found.add(literal)
+    return found
+
+
 def environments_used(
     workflows: Path, skip: str | Collection[str]
 ) -> tuple[frozenset[str], list[str]]:
     """Return the environments every other workflow's jobs run in, and what could not be read.
+
+    The skipped workflows are the callers of the gated apply: they name ansible-hosts on purpose,
+    and they are the only ones that may. Every other workflow is read in every value (see
+    guarded_names), not only in its job environments and with.environment.
 
     See check_delivery.comments.md, block 7.
     """
@@ -382,6 +382,7 @@ def environments_used(
         if problem is not None:
             findings.append(problem)
             continue
+        names.update(guarded_names(document))
         top = as_mapping(document)
         jobs = as_mapping(top.get("jobs")) if top is not None else None
         for job in (jobs or {}).values():
@@ -438,7 +439,16 @@ RELEASE_ENVIRONMENTS = {
 CLAIMED_ENVIRONMENTS = frozenset({ENVIRONMENT, APPROVAL_ENVIRONMENT, CUT_ENVIRONMENT})
 RELEASE_CALL_ENVIRONMENTS = frozenset({ENVIRONMENT, PLAN_ENVIRONMENT})
 RELEASE_WORKFLOW_KEYS = frozenset({"name", "on", "permissions", "jobs"})
-RELEASE_JOBS = ("decide", "deliver", "approve", "deliver-held", "cut", "cut-held")
+RELEASE_JOBS = (
+    "decide",
+    "deliver",
+    "approve",
+    "deliver-held",
+    "cut",
+    "cut-held",
+    "follow-on",
+    "follow-on-held",
+)
 RELEASE_NEEDS = {
     "decide": set(),
     "deliver": {"decide"},
@@ -447,6 +457,9 @@ RELEASE_NEEDS = {
     # The routine cut never waits for the owner; the held cut needs the approval of this run.
     "cut": {"decide", "deliver"},
     "cut-held": {"decide", "approve", "deliver-held"},
+    # A follow-on waits for the deliveries and the cuts, never for the owner.
+    "follow-on": {"decide", "deliver", "cut"},
+    "follow-on-held": {"decide", "approve", "deliver-held", "cut-held"},
 }
 CALL_JOBS = ("deliver", "deliver-held")
 CUT_JOBS = ("cut", "cut-held")
@@ -454,7 +467,15 @@ CUT_JOBS = ("cut", "cut-held")
 # dropped or wired to another one is an empty or the wrong only-hosts downstream.
 DECIDE_OUTPUTS = {
     name: "${{ steps.decide.outputs." + name + " }}"
-    for name in ("switch", "window", "routine_only", "held_only", "held_hosts", "held_tags")
+    for name in (
+        "switch",
+        "changes",
+        "window",
+        "routine_only",
+        "held_only",
+        "held_hosts",
+        "held_tags",
+    )
 }
 CALL_JOB_KEYS = frozenset({"name", "needs", "if", "permissions", "uses", "with", "secrets"})
 RUNNER_JOB_KEYS = frozenset(
@@ -476,17 +497,29 @@ RELEASE_PERMISSIONS = {
     "decide": {"contents": "read", "actions": "read", "pull-requests": "read"},
     "deliver": {"contents": "read", "actions": "read"},
     "deliver-held": {"contents": "read", "actions": "read"},
-    "approve": {"contents": "read"},
+    "approve": {"contents": "read", "actions": "read"},
     "cut": {"contents": "read"},
     "cut-held": {"contents": "read"},
+    # The only two jobs that may start a run: each holds actions: write and nothing else.
+    "follow-on": {"contents": "read", "actions": "write"},
+    "follow-on-held": {"contents": "read", "actions": "write"},
 }
 SWITCH_ON = "needs.decide.outputs.switch == 'on'"
+# A run whose every host is already at its target starts no job that reaches a host: the only job
+# after decide is then the follow-on.
+CHANGED_YES = "needs.decide.outputs.changes == 'yes'"
 FIRST_ATTEMPT = "github.run_attempt == 1"
 # What each job's `if` must say, as plain fragments of the condition with its spaces folded.
 RELEASE_CONDITIONS = {
-    "deliver": [SWITCH_ON, FIRST_ATTEMPT, "needs.decide.outputs.routine_only != ''"],
+    "deliver": [
+        SWITCH_ON,
+        CHANGED_YES,
+        FIRST_ATTEMPT,
+        "needs.decide.outputs.routine_only != ''",
+    ],
     "approve": [
         SWITCH_ON,
+        CHANGED_YES,
         FIRST_ATTEMPT,
         "needs.decide.outputs.window == 'day'",
         "needs.decide.outputs.held_hosts != 'none'",
@@ -495,13 +528,15 @@ RELEASE_CONDITIONS = {
     ],
     "deliver-held": [
         SWITCH_ON,
+        CHANGED_YES,
         FIRST_ATTEMPT,
         "needs.approve.result == 'success'",
         "needs.decide.outputs.held_only != ''",
     ],
-    "cut": [SWITCH_ON, "!cancelled()", "needs.decide.result == 'success'"],
+    "cut": [SWITCH_ON, CHANGED_YES, "!cancelled()", "needs.decide.result == 'success'"],
     "cut-held": [
         SWITCH_ON,
+        CHANGED_YES,
         "!cancelled()",
         "needs.decide.result == 'success'",
         "needs.approve.result == 'success'",
@@ -512,25 +547,36 @@ RELEASE_CONDITIONS = {
 # a held host is tagged only when approve passed in this run; a later attempt starts only the two
 # cut jobs, which then refuse it in words.
 RELEASE_IF = {
-    "deliver": f"{SWITCH_ON} && {FIRST_ATTEMPT} && needs.decide.outputs.routine_only != ''",
+    "deliver": (
+        f"{SWITCH_ON} && {FIRST_ATTEMPT} && {CHANGED_YES}"
+        " && needs.decide.outputs.routine_only != ''"
+    ),
     "approve": (
-        f"{SWITCH_ON} && {FIRST_ATTEMPT} && needs.decide.outputs.window == 'day'"
+        f"{SWITCH_ON} && {FIRST_ATTEMPT} && {CHANGED_YES} && needs.decide.outputs.window == 'day'"
         " && needs.decide.outputs.held_hosts != 'none'"
         " && needs.deliver.result == 'success'"
         " && needs.deliver.outputs.unnamed_changing_hosts != ''"
     ),
     "deliver-held": (
-        f"{SWITCH_ON} && {FIRST_ATTEMPT} && needs.approve.result == 'success'"
+        f"{SWITCH_ON} && {FIRST_ATTEMPT} && {CHANGED_YES} && needs.approve.result == 'success'"
         " && needs.decide.outputs.held_only != ''"
     ),
     "cut": (
-        f"!cancelled() && {SWITCH_ON} && needs.decide.result == 'success'"
+        f"!cancelled() && {SWITCH_ON} && {CHANGED_YES} && needs.decide.result == 'success'"
         " && (github.run_attempt != 1 || needs.deliver.outputs.settled_hosts != '')"
     ),
     "cut-held": (
-        f"!cancelled() && {SWITCH_ON} && needs.decide.result == 'success'"
+        f"!cancelled() && {SWITCH_ON} && {CHANGED_YES} && needs.decide.result == 'success'"
         " && needs.approve.result == 'success'"
         " && (github.run_attempt != 1 || needs.deliver-held.outputs.settled_hosts != '')"
+    ),
+    "follow-on": f"always() && {SWITCH_ON}",
+    # Not when approve was skipped or cancelled: a cancelled approve was replaced by a newer
+    # release, whose own follow-on jobs carry any merge; a second start here would only cancel
+    # that release's approval.
+    "follow-on-held": (
+        f"always() && {SWITCH_ON} && (needs.approve.result == 'success'"
+        " || needs.approve.result == 'failure')"
     ),
 }
 # A status function or an OR in these conditions could let the job run when an earlier one did not
@@ -563,6 +609,8 @@ STEP_RUNS = {
     "approve": "python3 ansible/checks/release_steps.py recheck",
     "cut": "python3 ansible/checks/release_steps.py cut",
     "cut-held": "python3 ansible/checks/release_steps.py cut-held",
+    "follow-on": "python3 ansible/checks/release_steps.py follow-on",
+    "follow-on-held": "python3 ansible/checks/release_steps.py follow-on",
 }
 ATTEMPT_RUN = "python3 ansible/checks/release_steps.py attempt"
 KEY_RUN = "python3 ansible/checks/release_steps.py check-key"
@@ -587,7 +635,6 @@ STEP_ENVS: dict[tuple[str, str], dict[str, str]] = {
     ("decide", STEP_RUNS["decide"]): {
         "GH_TOKEN": TOKEN_EXPRESSION,
         "EVENT_NAME": "${{ github.event_name }}",
-        "EVENT_SCHEDULE": "${{ github.event.schedule }}",
         "REF": "${{ github.ref }}",
         "TARGET": TARGET_EXPRESSION,
         "REPOSITORY": "${{ github.repository }}",
@@ -609,6 +656,16 @@ STEP_ENVS: dict[tuple[str, str], dict[str, str]] = {
         **{key: value for key, value in CUT_ENV.items() if key != "SETTLED_ROUTINE"},
         "SETTLED_HELD": "${{ needs.deliver-held.outputs.settled_hosts }}",
     },
+    # A follow-on reads main's tip and starts a run: it needs only the commit it started on and the
+    # repository, never a secret.
+    **{
+        (name, STEP_RUNS["follow-on"]): {
+            "GH_TOKEN": TOKEN_EXPRESSION,
+            "TARGET": TARGET_EXPRESSION,
+            "REPOSITORY": "${{ github.repository }}",
+        }
+        for name in ("follow-on", "follow-on-held")
+    },
     **{(name, ATTEMPT_RUN): {"RUN_ATTEMPT": ATTEMPT_EXPRESSION} for name in CUT_JOBS},
     **{(name, KEY_RUN): {"KEY_SET": KEY_SET_EXPRESSION} for name in CUT_JOBS},
 }
@@ -619,11 +676,23 @@ CHECKOUT_WITH = {
     "approve": {"persist-credentials": False},
     "cut": FULL_CHECKOUT,
     "cut-held": FULL_CHECKOUT,
+    "follow-on": {"persist-credentials": False},
+    "follow-on-held": {"persist-credentials": False},
 }
-CUT_GROUPS = {
-    "cut": "release-cut",
-    "cut-held": "release-cut-held",
+# The one concurrency block each job of release.yml may hold, and no other job may hold one. decide
+# queues one run at a time and never cancels a running one (GitHub drops an older waiting one).
+# approve lets a newer release that needs the owner replace one still waiting for the owner: it
+# reaches no host. The cut jobs never cancel, and each has its own queue, so a waiting job is never
+# dropped for the other cut.
+CONCURRENCY: dict[str, dict[str, object]] = {
+    "decide": {"group": "release-decide", "cancel-in-progress": False},
+    "approve": {"group": "release-approve", "cancel-in-progress": True},
+    "cut": {"group": "release-cut", "cancel-in-progress": False},
+    "cut-held": {"group": "release-cut-held", "cancel-in-progress": False},
 }
+# The jobs that change a host or write a tag: a newer run must never cancel one that has begun, and
+# the workflow itself may not hold a cancelling block either.
+NEVER_CANCELLED = ("deliver", "deliver-held", "cut", "cut-held")
 # The actions the release workflow may use, each pinned to a full commit.
 ACTION_PIN = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9a-f]{40}", re.ASCII)
 RELEASE_ACTIONS = frozenset({"actions/checkout", "actions/create-github-app-token"})
@@ -664,22 +733,30 @@ def steps_of(job: dict[str, object]) -> list[dict[str, object]]:
 
 
 def release_trigger_findings(on: object) -> list[str]:
-    """Check the workflow starts on the two day schedules and a manual run with a justification."""
+    """Check the workflow starts on a push to main, the backstop schedules, and a manual run.
+
+    Nothing else may start it: a pull request or any other event is a finding, and so is any cron
+    but the release_steps.SCHEDULE_CRONS, which are the backstop a night merge waits for.
+    """
     events = as_mapping(on)
-    if events is None or sorted(events) != ["schedule", "workflow_dispatch"]:
+    if events is None or sorted(events) != ["push", "schedule", "workflow_dispatch"]:
         return [
-            "on must be the schedule and workflow_dispatch alone: a push or a pull request "
-            f"must not start a release, got {on!r}"
+            "on must be the push, the schedule and workflow_dispatch alone: a pull request or any "
+            f"other event must not start a release, got {on!r}"
         ]
     findings: list[str] = []
-    schedule = events.get("schedule")
-    crons = [as_mapping(item) for item in schedule] if isinstance(schedule, list) else [None]
-    wanted = set(release_steps.DAY_CRONS)
-    if len(crons) != len(wanted) or {(item or {}).get("cron") for item in crons} != wanted:
+    push = events.get("push")
+    if push != {"branches": ["main"]}:
         findings.append(
-            "on.schedule must be the two day crons of release_steps.py, "
-            f"{sorted(wanted)}, and no other (there is no night schedule until the hosts return "
-            f"by themselves), got {schedule!r}"
+            "on.push must name the branch main alone and no path filter (a path filter would skip "
+            f"a merge the release must carry), got {push!r}"
+        )
+    schedule = [{"cron": cron} for cron in release_steps.SCHEDULE_CRONS]
+    if events.get("schedule") != schedule:
+        findings.append(
+            "on.schedule must be exactly the backstop crons "
+            f"{list(release_steps.SCHEDULE_CRONS)!r},"
+            f" got {events.get('schedule')!r}"
         )
     dispatch = as_mapping(events.get("workflow_dispatch"))
     inputs = as_mapping(dispatch.get("inputs")) if dispatch is not None else None
@@ -842,7 +919,7 @@ def release_call_findings(name: str, job: dict[str, object]) -> list[str]:
     if not isinstance(directories, str) or directories.split() != ROLE_DIRECTORIES:
         findings.append(f"with.role-directories of job {name} must be {ROLE_DIRECTORIES!r}")
     # false, because the container shards ran on the pull request and the push delivery tests the
-    # merged tree; a release that ran every shard twice a day would hold the whole runner pool.
+    # merged tree; a release that ran every shard four times a day would hold the whole runner pool.
     if given.get("run-shards-on-delivery") is not False:
         findings.append(f"with.run-shards-on-delivery of job {name} must be the boolean false")
     for key in TRUE_ONLY_INPUTS:
@@ -905,16 +982,47 @@ def release_job_findings(name: str, job: dict[str, object]) -> list[str]:
         )
         if "||" in folded:
             findings.append(f"the condition of job {name} has ||, which could let it run unasked")
-    if name not in CUT_JOBS and "concurrency" in job:
-        findings.append(f"job {name} has a concurrency group: only the cut jobs have one")
-    if name in CUT_JOBS and job.get("concurrency") != {
-        "group": CUT_GROUPS[name],
-        "cancel-in-progress": False,
-    }:
+    if name not in CONCURRENCY and "concurrency" in job:
         findings.append(
-            f"job {name} must hold the group {CUT_GROUPS[name]} (its own: one queue that drops a "
-            "waiting job would drop the other cut) and never cancel"
+            f"job {name} has a concurrency group: only {', '.join(CONCURRENCY)} may have one"
         )
+    if name in CONCURRENCY and job.get("concurrency") != CONCURRENCY[name]:
+        wanted = CONCURRENCY[name]
+        findings.append(
+            f"job {name} must hold the group {wanted['group']} with cancel-in-progress: "
+            f"{str(wanted['cancel-in-progress']).lower()}, got {job.get('concurrency')!r}"
+        )
+    return findings
+
+
+def may_cancel(concurrency: object) -> bool:
+    """Return True when a concurrency block lets a newer run cancel what it sets.
+
+    An absent block, or one with no cancel-in-progress, cancels nothing; any value but false does.
+    """
+    mapping = as_mapping(concurrency)
+    return mapping is not None and mapping.get("cancel-in-progress", False) is not False
+
+
+def cancel_findings(top: dict[str, object], jobs: dict[str, object]) -> list[str]:
+    """Return a finding for the workflow, or a host-changing job, that a newer run may cancel."""
+    findings: list[str] = []
+    workflow_concurrency = as_mapping(top.get("concurrency")) or {}
+    if may_cancel(workflow_concurrency):
+        value = workflow_concurrency.get("cancel-in-progress")
+        findings.append(
+            f"the workflow has cancel-in-progress: {'true' if value is True else repr(value)}: a "
+            "newer run must never cancel a run that has begun changing a host"
+        )
+    for name in NEVER_CANCELLED:
+        job_mapping = as_mapping(jobs.get(name))
+        if job_mapping is not None and may_cancel(job_mapping.get("concurrency")):
+            concurrency = as_mapping(job_mapping["concurrency"]) or {}
+            value = concurrency.get("cancel-in-progress")
+            findings.append(
+                f"job {name} has cancel-in-progress: {'true' if value is True else repr(value)}: "
+                "a newer run must never cancel a job that changes a host or writes a tag"
+            )
     return findings
 
 
@@ -1014,6 +1122,7 @@ def release_findings(workflow: object, others: frozenset[str]) -> list[str]:
         cutting = as_mapping(jobs[name])
         if cutting is not None:
             findings.extend(cut_token_findings(name, cutting))
+    findings.extend(cancel_findings(top, jobs))
     findings.extend(named_environment_findings(jobs))
     return findings
 
@@ -1043,23 +1152,39 @@ def named_environment_findings(jobs: dict[str, object]) -> list[str]:
     return findings
 
 
-def switch_findings(*, enabled: bool, caller: object) -> list[str]:
-    """Refuse a delivery switch that is on while the push delivery still has its push trigger.
+def switch_findings(*, enabled: bool, caller: object, where: str = CALLER) -> list[str]:
+    """Refuse a push trigger on any other workflow that delivers, while the switch is on.
 
     A release and a push delivery that can both tag would let the push apply a commit a release had
     already tagged (push W waits; a release of X reverts W, plans clean and tags X without applying;
-    then W applies and the host runs W under X's tag). So the switch and the removal of the push
-    delivery are one change. A caller that is absent (None) has no push trigger.
+    then W applies and the host runs W under X's tag). So only the release workflow may deliver on a
+    push: its own push trigger is the one allowed. A workflow that is absent (None) has no trigger.
     """
     top = as_mapping(caller) or {}
     events = as_mapping(top.get("on"))
     if enabled and events is not None and "push" in events:
         return [
-            f"the delivery switch is on while {CALLER} still has a push trigger: the switch and "
-            "the removal of the push delivery are one change, because a push delivery and a "
-            "release that can both tag can leave a host running one commit under another's tag"
+            f"the delivery switch is on while {where} still has a push trigger and delivers: only "
+            f"{RELEASE} may deliver on a push, because a push delivery and a release that can both "
+            "tag can leave a host running one commit under another's tag"
         ]
     return []
+
+
+def other_delivering_callers(root: Path) -> list[tuple[str, object]]:
+    """Return each workflow under ``root`` other than the release, that calls the gated apply.
+
+    The text is read first, so a workflow that does not call the gated apply is never parsed here.
+    """
+    listed: list[tuple[str, object]] = []
+    for path in sorted((root / ".github" / "workflows").glob("*.yml")):
+        if path.name == Path(RELEASE).name:
+            continue
+        if "ansible-gated-apply.yml@" not in path.read_text(encoding="utf-8"):
+            continue
+        document, _ = load_yaml(path)
+        listed.append((f".github/workflows/{path.name}", document))
+    return listed
 
 
 def check_release(root: Path) -> list[str]:
@@ -1069,14 +1194,12 @@ def check_release(root: Path) -> list[str]:
     document, problem = load_yaml(root / RELEASE)
     if problem is not None:
         return [*findings, problem]
-    caller: object = None
-    if (root / CALLER).exists():
-        caller, _ = load_yaml(root / CALLER)
-    return [
-        *findings,
-        *release_findings(document, others),
-        *switch_findings(enabled=release_steps.DELIVERY_ENABLED, caller=caller),
-    ]
+    switch: list[str] = []
+    for where, other in other_delivering_callers(root):
+        switch.extend(
+            switch_findings(enabled=release_steps.DELIVERY_ENABLED, caller=other, where=where)
+        )
+    return [*findings, *release_findings(document, others), *switch]
 
 
 def app_rule_present(protection_rules: object | None) -> bool:
@@ -1099,39 +1222,69 @@ def app_rule_present(protection_rules: object | None) -> bool:
     return False
 
 
-def environment_findings(
-    name: str,
-    environment: object,
-    policies: object,
-    secrets: object | None,
-    protection_rules: object | None = None,
-) -> list[str]:
-    """Judge the answers of the environment, branch-policy, secret-list and protection-rule calls.
+def no_wait_findings(name: str, rules: object, protection_rules: object | None) -> list[str]:
+    """Return the findings of an environment that must not make a routine release wait.
 
-    See check_delivery.comments.md, block 9.
+    With delivery switched on, the wait for the owner is in release-approval alone, so the
+    environment holds no required reviewers rule and no enabled custom protection rule. Any
+    answer that cannot be read is a finding, never a pass.
     """
-    described = as_mapping(environment)
-    if described is None or described.get("name") != name:
-        return [
-            f"environment {name} was not returned (a missing one answers 404), and the first "
-            "run that names a missing environment creates it with no protection"
-        ]
     findings: list[str] = []
-    # The administrator bypass must be ticked, so the owner is never blocked from taking an apply.
-    # Ruling: the owner's, on record.
-    # Only exactly True passes; a missing key or any other value is a finding.
-    if described.get("can_admins_bypass") is not True:
+    if not isinstance(rules, list):
         findings.append(
-            f"environment {name} does not let administrators bypass its protection rules: 'Allow "
-            "administrators to bypass configured protection rules' must be on, so the owner is "
-            "never blocked from an administrator bypass to take an apply"
+            f"environment {name} has no readable protection rules list: the probe cannot prove "
+            "the apply does not wait"
         )
-    rules = described.get("protection_rules")
-    reviewer_rules = [
-        rule
-        for rule in (as_mapping(item) for item in (rules if isinstance(rules, list) else []))
-        if rule is not None and rule.get("type") == "required_reviewers"
-    ]
+    else:
+        for item in rules:
+            rule = as_mapping(item)
+            if rule is None:
+                findings.append(f"environment {name} lists a protection rule that cannot be read")
+            elif rule.get("type") == "required_reviewers":
+                findings.append(
+                    f"environment {name} still has a required reviewers rule: routine releases "
+                    "would wait for nobody"
+                )
+            elif rule.get("type") == "wait_timer":
+                # A timer holds a release as a reviewer would, whatever its length.
+                findings.append(
+                    f"environment {name} still has a wait timer: routine releases would wait "
+                    "for nobody"
+                )
+    listed = as_mapping(protection_rules)
+    entries = listed.get("custom_deployment_protection_rules") if listed is not None else None
+    if not isinstance(entries, list):
+        findings.append(
+            f"environment {name} has no readable custom protection rules answer: the probe "
+            "cannot prove the apply does not wait"
+        )
+        return findings
+    for item in entries:
+        rule = as_mapping(item)
+        if rule is None or not isinstance(rule.get("enabled"), bool):
+            findings.append(
+                f"environment {name} lists a custom protection rule whose enabled flag "
+                "cannot be read"
+            )
+        elif rule["enabled"]:
+            app = as_mapping(rule.get("app"))
+            slug = app.get("slug") if app is not None else None
+            label = slug if isinstance(slug, str) else "an unreadable app"
+            findings.append(
+                f"environment {name} still has an enabled custom protection rule of the {label} "
+                "app: routine releases would wait for nobody"
+            )
+    return findings
+
+
+def reviewer_wait_findings(
+    name: str, reviewer_rules: list[dict[str, object]], protection_rules: object | None
+) -> list[str]:
+    """Return the findings of an environment that must make the apply wait for the owner.
+
+    Delivery switched off: a required reviewers rule or the App's rule makes the apply wait.
+    """
+    findings: list[str] = []
     if not reviewer_rules and not app_rule_present(protection_rules):
         findings.append(
             f"environment {name} has no required reviewers rule and no enabled protection rule "
@@ -1158,11 +1311,62 @@ def environment_findings(
                     f"environment {name} lets {who[0]} {who[1]} approve: only the branchleft-admin "
                     "team may"
                 )
+    return findings
+
+
+def environment_findings(
+    name: str,
+    environment: object,
+    policies: object,
+    secrets: object | None,
+    protection_rules: object | None = None,
+    *,
+    delivery_enabled: bool | None = None,
+) -> list[str]:
+    """Judge the answers of the environment, branch-policy, secret-list and protection-rule calls.
+
+    ``delivery_enabled`` defaults to release_steps.DELIVERY_ENABLED, read at call time. Switched on,
+    the environment must not make a routine release wait (see no_wait_findings); switched off, it
+    must make the apply wait (see reviewer_wait_findings). See check_delivery.comments.md, block 9.
+    """
+    switched_on = release_steps.DELIVERY_ENABLED if delivery_enabled is None else delivery_enabled
+    described = as_mapping(environment)
+    if described is None or described.get("name") != name:
+        return [
+            f"environment {name} was not returned (a missing one answers 404), and the first "
+            "run that names a missing environment creates it with no protection"
+        ]
+    findings: list[str] = []
+    # The administrator bypass must be ticked, so the owner is never blocked from taking an apply.
+    # Ruling: the owner's, on record.
+    # Only exactly True passes; a missing key or any other value is a finding.
+    if described.get("can_admins_bypass") is not True:
+        findings.append(
+            f"environment {name} does not let administrators bypass its protection rules: 'Allow "
+            "administrators to bypass configured protection rules' must be on, so the owner is "
+            "never blocked from an administrator bypass to take an apply"
+        )
+    rules = described.get("protection_rules")
+    reviewer_rules = [
+        rule
+        for rule in (as_mapping(item) for item in (rules if isinstance(rules, list) else []))
+        if rule is not None and rule.get("type") == "required_reviewers"
+    ]
+    findings.extend(
+        page_findings(
+            name, protection_rules, "custom_deployment_protection_rules", "protection rules"
+        )
+    )
+    if switched_on:
+        findings.extend(no_wait_findings(name, rules, protection_rules))
+    else:
+        findings.extend(reviewer_wait_findings(name, reviewer_rules, protection_rules))
     policy = as_mapping(described.get("deployment_branch_policy"))
     if policy is None or policy.get("custom_branch_policies") is not True:
         findings.append(f"environment {name} has no custom branch policy: any branch could deploy")
     findings.extend(branch_policy_findings(name, policies))
     if secrets is not None:
+        findings.extend(page_findings(name, secrets, "secrets", "secrets"))
         listed_secrets = as_mapping(secrets)
         entries = listed_secrets.get("secrets") if listed_secrets is not None else None
         held = {
@@ -1192,12 +1396,34 @@ def reviewer_identity(entry: dict[str, object] | None) -> tuple[str, str]:
     return (kind, label) if isinstance(label, str) else ("unreadable", "")
 
 
+def page_findings(name: str, answer: object, key: str, what: str) -> list[str]:
+    """Return a finding when an answer's total_count is not the length of the list it names.
+
+    A list that GitHub pages holds fewer items than its total: the rest are on a second page this
+    probe does not read, so the answer is not whole. An answer with no total_count is not judged.
+    """
+    listed = as_mapping(answer)
+    entries = listed.get(key) if listed is not None else None
+    total = listed.get("total_count") if listed is not None else None
+    if not isinstance(entries, list) or not isinstance(total, int) or isinstance(total, bool):
+        return []
+    if total != len(entries):
+        return [
+            f"environment {name} answers a total of {total} {what} but lists {len(entries)}: "
+            "the rest are on a second page, which this check did not read"
+        ]
+    return []
+
+
 def branch_policy_findings(name: str, policies: object) -> list[str]:
     """Check the environment deploys from the default branch only."""
     listed = as_mapping(policies)
     entries = listed.get("branch_policies") if listed is not None else None
     if not isinstance(entries, list):
         return [f"environment {name} has no branch policy list (a missing policy answers 404)"]
+    paged = page_findings(name, policies, "branch_policies", "branch policies")
+    if paged:
+        return paged
     pairs = [
         (entry.get("name"), entry.get("type"))
         for entry in (as_mapping(item) for item in entries)

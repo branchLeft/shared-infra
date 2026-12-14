@@ -203,7 +203,7 @@ jobs:
             .ansible-lint
             .yamllint
             .github/workflows/ansible.yml
-            .github/workflows/ansible-delivery.yml
+            .github/workflows/release.yml
             hetzner-host/addressPlan.ts
             hetzner-host/cloudInit.ts
             hetzner-host/pullBootstrapFixed.json

@@ -205,6 +205,6 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
     On a pull request that changed a run-everything file this is ``direct_selection``: the
     shards of its own files, none when it has only run-everything files. Every other case is
     ``select``. ``select`` itself keeps answering every shard for a run-everything file,
-    because the merge queue and ``delivery_select.py`` read it: the delivery tests everything
-    when the harness or the lock changes, and must go on doing so.
+    because the merge queue reads it: the queue tests everything when the harness or the lock
+    changes, and must go on doing so.
 ```
