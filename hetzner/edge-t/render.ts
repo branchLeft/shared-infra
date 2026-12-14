@@ -29,7 +29,12 @@ import {
   renderMediaCaddyfileSections,
   type MediaShard,
 } from './media';
-import { renderTenantHttpsBlock, tenantGlobalOptions, tenantRedirectLines } from './tenants';
+import {
+  renderTenantHttpsBlock,
+  tenantAdminOption,
+  tenantGlobalOptions,
+  tenantRedirectLines,
+} from './tenants';
 
 // Why: the tenant edge's profile of the estate renderer. Pure strings, committed to
 // stack/. It takes no hostname and no registry: every name it serves is a tenant's and
@@ -96,6 +101,7 @@ export function renderTenantCaddyfile(
     ...TENANT_BANNER.split('\n'),
     ...options.slice(0, -1),
     ...mediaGlobalOptions(),
+    ...tenantAdminOption(),
     ...tenantGlobalOptions(),
     ...options.slice(-1),
   ];

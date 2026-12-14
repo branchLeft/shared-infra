@@ -5,10 +5,13 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+  TENANT_ADMIN_DIR,
+  TENANT_ADMIN_SOCKET,
   TENANT_ASK_URL,
   TENANT_DATA_DIR,
   TENANT_ROUTES_GLOB,
   TENANT_SERVER,
+  TENANT_UPSTREAM,
   renderTenantHttpsBlock,
   tenantGlobalOptions,
 } from './tenants';
@@ -92,6 +95,40 @@ describe('both ports read the same routes file', () => {
 
   it('mounts the directory the entry program writes, read-only', () => {
     expect(compose).toContain(`- /etc/branchleft/edge-tenants:${TENANT_DATA_DIR}:ro`);
+  });
+});
+
+describe('a change reaches Caddy through an admin socket nothing else can reach', () => {
+  const program = readFileSync(path.join(__dirname, 'entry', 'branchleft_edge_entry.py'), 'utf8');
+  const constant = (name: string): string => {
+    const found = new RegExp(`^${name} = "([^"]+)"$`, 'm').exec(program);
+    expect(found, `the program defines ${name}`).not.toBeNull();
+    return (found as RegExpExecArray)[1] as string;
+  };
+
+  it('moves the admin interface to one unix socket that only root can open', () => {
+    expect(count(caddyfile, `\tadmin unix/${TENANT_ADMIN_SOCKET}|0600\n`)).toBe(1);
+    expect(count(caddyfile, '\tadmin ')).toBe(1);
+  });
+
+  it('listens on no address, publishes no port for it, and gives nothing else the socket', () => {
+    expect(caddyfile).not.toMatch(/2019|admin off|admin (?!unix\/)/);
+    expect(compose).not.toContain('2019');
+    // One mount only, read-write because Caddy makes the socket there; no other service has it.
+    expect(count(compose, TENANT_ADMIN_DIR)).toBe(1);
+    expect(compose).toContain(`- /var/lib/branchleft/edge-admin:${TENANT_ADMIN_DIR}\n`);
+  });
+
+  it('is held equal to the entry program: the socket, the Caddyfile it loads, the lookup it reads back', () => {
+    const socket = constant('ADMIN_SOCKET');
+    expect(path.posix.dirname(socket)).toBe('/var/lib/branchleft/edge-admin');
+    expect(path.posix.basename(socket)).toBe(path.posix.basename(TENANT_ADMIN_SOCKET));
+    expect(compose).toContain(`- ${path.posix.dirname(socket)}:${TENANT_ADMIN_DIR}\n`);
+    // The Caddyfile the program loads is the one the container started from (`./caddy:/etc/caddy`).
+    expect(compose).toContain('- ./caddy:/etc/caddy:ro');
+    expect(constant('CADDYFILE')).toBe('/opt/branchleft/edge/caddy/Caddyfile');
+    expect(constant('UPSTREAM_PLACEHOLDER')).toBe(`{${TENANT_UPSTREAM}}`);
+    expect(count(caddyfile, `map {http.request.host} {${TENANT_UPSTREAM}} {`)).toBe(2);
   });
 });
 
