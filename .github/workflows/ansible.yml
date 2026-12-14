@@ -73,9 +73,11 @@ on:
   # moved, so once a day every shard runs on `main` as it stands, each one deciding
   # this run's result. Only the default branch is scheduled, so this is also the run whose
   # cache every other run can read. The minute is off the hour so it does not queue with
-  # every other job that starts on it. It replaces the weekly sweep.
+  # every other job that starts on it. It replaces the weekly sweep. The time is 17:20 UTC,
+  # not an early hour: GitHub starts scheduled runs 8 to 17 hours late, and a late start from
+  # 17:20 lands in the idle stretch (00:00 to 12:00 UTC), not in the busy evening.
   schedule:
-    - cron: '41 2 * * *'
+    - cron: '20 17 * * *'
   # The same sweep by hand, to seed the cache or to check a drift report.
   workflow_dispatch:
 

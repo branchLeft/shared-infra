@@ -516,8 +516,8 @@ class WorkflowShapeTest(unittest.TestCase):
                 ' | tee -a "$GITHUB_STEP_SUMMARY"',
                 ' >> "$GITHUB_STEP_SUMMARY"',
             ),
-            "a schedule on the hour": ("'27 1 * * *'", "'0 1 * * *'"),
-            "another workflow's time": ("'27 1 * * *'", "'41 2 * * *'"),
+            "a schedule on the hour": ("'27 16 * * *'", "'0 16 * * *'"),
+            "another workflow's time": ("'27 16 * * *'", "'20 17 * * *'"),
             "a second input missing": ("      newer:\n", "      newest:\n"),
             "|| true on the tool": (
                 '--out "$RUNNER_TEMP/roundtrip-out"\n',

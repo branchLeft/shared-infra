@@ -30,10 +30,11 @@ name: host-roundtrip
 
 on:
   schedule:
-    # 01:27 UTC: off the top of the hour, and clear of the other scheduled workflows (ansible 02:41,
+    # 16:27 UTC: off the top of the hour, and clear of the other scheduled workflows (ansible 17:20,
     # ansible-drift-check 03:17, ci-metrics 04:21, pulumi-drift-check 04:23, ansible-environment-probe 05:41,
     # crowdsec-hub-pin-check 06:17, ghost-pin-lag 06:41, secret-alert-pager every five minutes).
-    - cron: '27 1 * * *'
+    # A late start (8 to 17 hours) lands in the idle stretch, 00:00 to 12:00 UTC.
+    - cron: '27 16 * * *'
   workflow_dispatch:
     inputs:
       host:
