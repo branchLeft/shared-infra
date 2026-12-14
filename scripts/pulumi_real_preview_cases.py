@@ -269,10 +269,17 @@ def run_tool(ctx: Context, name: str, script: Path, args: list[str], env: dict[s
     (ctx.run / f"{name}.log").write_text(text, encoding="utf-8")
 
 
+def fresh_directory(path: Path) -> None:
+    """An empty directory at `path`: nothing a case left behind (a plan answer, a summary) can answer for the next."""
+    shutil.rmtree(path, ignore_errors=True)
+    path.mkdir(parents=True)
+
+
 def judge(ctx: Context, case: Case) -> dict[str, str]:
     """One case's preview, as the drift check's steps record it, then its judgement."""
     apply_case(ctx, case)
     run = ctx.run
+    fresh_directory(run)
     before = fingerprint(ctx)
     preview = cli(ctx, "preview", "--stack", STACK, "--refresh", "--json")
     outcome = "success" if preview.returncode == 0 else "failure"

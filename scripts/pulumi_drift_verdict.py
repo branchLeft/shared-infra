@@ -29,8 +29,12 @@ NOT_RED = frozenset({CLEAN, SKIPPED})
 # a change by itself: a live difference shows as an update, replace, create or
 # delete step (pulumi_drift_verdict.md says why).
 UNCHANGING_OPS = frozenset({"same", "read", "refresh"})
-# Operations that create, change or remove a resource. An apply runs each of them.
-CHANGING_OPS = frozenset({"create", "update", "delete", "replace", "create-replacement", "delete-replaced"})
+# Operations that create, change or remove a resource, or bring one under management. An apply runs each
+# of them. The engine's names are in pkg/resource/deploy/step.go at the Pulumi version CI pins (v3.278.0):
+# `import` and `import-replacement` are its import steps, and an apply runs them.
+CHANGING_OPS = frozenset(
+    {"create", "update", "delete", "replace", "create-replacement", "delete-replaced", "import", "import-replacement"}
+)
 # Every operation this check knows. A step of any other kind cannot be judged, so it is UNREADABLE.
 KNOWN_OPS = UNCHANGING_OPS | CHANGING_OPS
 # Stacks whose outputs another stack reads through a StackReference (test_pulumi_drift_verdict.py
@@ -43,18 +47,23 @@ STACK_TYPE = "pulumi:pulumi:Stack"
 NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._:/-]")
 # A run of letters and digits, 20 or more long, with a digit in it, reads as a token: never printed.
 TOKEN_RUN = re.compile(r"(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{20,}")
-# The operations changeSummary counts: the engine counts a step only when it is logical. Create and
-# delete are not logical while they replace a resource, so a replace is counted once, as `replace`.
-LOGICAL_OPS = frozenset({"create", "update", "delete", "replace"})
-# What an error line never prints: an IPv4 or IPv6 address, a mail address as a whole, and a run of 20 or
-# more characters that a secret is made of (letters, digits and the `/`, `+`, `=`, `_`, `-` a secret
-# carries). Applied to the whole message before its first line is taken.
+# The operations changeSummary counts: the engine counts a step only when it is logical. Create, delete and
+# import are not logical while they replace a resource, so a replace is counted once, as `replace`
+# (ImportStep.Logical and CreateStep.Logical in pkg/resource/deploy/step.go at v3.278.0).
+LOGICAL_OPS = frozenset({"create", "update", "delete", "replace", "import"})
+# What an error line never prints: a URL, a host name, an IPv4 or IPv6 address, a mail address as a whole,
+# and a run of 20 or more characters that a secret is made of (letters, digits and the `/`, `+`, `=`, `_`,
+# `-` a secret carries). Applied to the whole message before its first line is taken.
 IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 IPV6 = re.compile(r"\b(?:[0-9A-Fa-f]{0,4}:){3,}[0-9A-Fa-f]{0,4}\b")
 # A compressed address (`fe80::1`): hex groups around `::`, with a digit in it, so that a name such as
 # `a::b` (letters only) is not one.
 IPV6_COMPRESSED = re.compile(r"\b(?=[0-9A-Fa-f:]*\d)[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4})*::(?:[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4})*)?")
 MAIL_ADDRESS = re.compile(r"\S+@\S+")
+# A URL (its scheme and everything after it) and a host name (labels, then a letters-only top-level name, so a
+# version such as `3.278.0` is not one). Masked in an error line, as an address is.
+URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+")
+HOST_NAME = re.compile(r"\b(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}\b")
 SECRET_RUN = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
 NAME_LIMIT = 80
 MAX_LISTED_STEPS = 10
@@ -100,6 +109,7 @@ REASON_UNKNOWN_STEP = "a step of a kind this check does not know, so the steps c
 REASON_COUNT_MISMATCH = "the change summary does not count the steps it lists"
 REASON_SUMMARY_UNKNOWN = "the change summary counts an operation this check does not know"
 REASON_NO_ROOT = "the preview does not list exactly one root stack step (not counting its refresh)"
+REASON_NO_REFRESH = "the preview did not look at the real resources: it has no refresh step of the root stack"
 REASON_CORRUPT = "the preview says it may be corrupt (maybeCorrupt)"
 REASON_CONTRADICTION = "plan-has-changes says clean, but the preview lists changes"
 REASON_JOB = "the drift job gave no verdict"
@@ -170,11 +180,12 @@ def error_summary(preview: object) -> str | None:
 
 
 def redact(message: object) -> object:
-    """The message with every address, mail address and secret-shaped run replaced by `?`, before its
-    first line is taken (so a secret cut at the line's end is still whole when it is replaced)."""
+    """The message with every URL, host name, IP address, mail address and secret-shaped run replaced by `?`,
+    before its first line is taken (so a secret cut at the line's end is still whole when it is replaced).
+    A URL goes first, so the host inside it is not left behind."""
     if not isinstance(message, str):
         return message
-    for pattern in (MAIL_ADDRESS, IPV4, IPV6, IPV6_COMPRESSED, SECRET_RUN):
+    for pattern in (URL, MAIL_ADDRESS, HOST_NAME, IPV4, IPV6, IPV6_COMPRESSED, SECRET_RUN):
         message = pattern.sub("?", message)
     return message
 
@@ -416,6 +427,9 @@ def decide(
     steps = preview_steps(parsed)
     if len(root_steps(steps)) != 1 or len(root_refreshes(steps)) > 1:
         return Verdict(UNREADABLE, REASON_NO_ROOT, counts)
+    # This check exists to look at the real resources. A preview with no refresh of the root did not look.
+    if not root_refreshes(steps):
+        return Verdict(UNREADABLE, REASON_NO_REFRESH, counts)
     if isinstance(parsed, dict) and parsed.get("maybeCorrupt", False) is not False:
         return Verdict(UNREADABLE, REASON_CORRUPT, counts)
     problem = summary_problem(parsed, counts)

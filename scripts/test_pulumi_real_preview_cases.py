@@ -7,6 +7,7 @@ the cases and their expected verdicts, the refusal, and the state fingerprint.
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import unittest
@@ -51,6 +52,20 @@ class PinnedCommandsTest(unittest.TestCase):
         self.assertIn(f"'@pulumi/pulumi@{cases.PULUMI_VERSION}':", lock)
         self.assertIn(f"typescript@{cases.TYPESCRIPT_VERSION}:", lock)
 
+    def test_the_recorder_checks_out_the_plan_has_changes_revision_the_drift_check_uses(self) -> None:
+        # Every `uses:` of plan-has-changes in the drift check names one revision, and the recording job
+        # checks out the same one: if the two were bumped apart, the recording would judge with another script.
+        drift = WORKFLOW.read_text(encoding="utf-8")
+        uses = set(re.findall(r"plan-has-changes@([0-9a-f]{40})", drift))
+        self.assertEqual(len(uses), 1)
+        recorder = re.search(
+            r"Checkout plan-has-changes at the drift check's pinned revision.*?ref: ([0-9a-f]{40})",
+            (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"),
+            re.DOTALL,
+        )
+        self.assertIsNotNone(recorder)
+        self.assertEqual({recorder.group(1)}, uses)
+
     def test_the_pulumi_version_is_the_drift_check_action_pin(self) -> None:
         self.assertIn(f"pulumi-version: '{cases.PULUMI_VERSION}'", (ROOT / ".github/workflows/ci.yml").read_text())
 
@@ -78,6 +93,17 @@ class CasesTest(unittest.TestCase):
 
     def test_the_template_program_exists_beside_the_script(self) -> None:
         self.assertTrue((ROOT / "scripts" / "pulumi_real_preview" / "index.ts").is_file())
+
+
+class FreshDirectoryTest(unittest.TestCase):
+    def test_a_file_a_previous_case_left_is_gone_before_the_next_case(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            run = Path(scratch) / "run"
+            run.mkdir()
+            (run / "has-changes.txt").write_text("has_changes=true\n", encoding="utf-8")
+            cases.fresh_directory(run)
+            self.assertTrue(run.is_dir())
+            self.assertEqual(list(run.iterdir()), [])
 
 
 class StateFingerprintTest(unittest.TestCase):
