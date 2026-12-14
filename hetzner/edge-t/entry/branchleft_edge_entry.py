@@ -43,9 +43,12 @@ SLUG = re.compile(r"\A[a-z0-9-]{1,63}\Z")
 LABEL = re.compile(r"\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\Z")
 NUMERIC_LAST_LABEL = re.compile(r"\A(0x[0-9a-f]+|[0-9]+)\Z", re.IGNORECASE)
 MAX_FQDN = 253
-# A tenant's backend ports start at 40000 on the app host; nothing below 1024 is one.
-MIN_PORT = 1024
-MAX_PORT = 65535
+# The ports the app host's claim gives to customer sites: 250 blocks of four from 40000, so 40000 to
+# 40999 (the tenant_entry role's PORT_BASE, PORT_BLOCKS and PORT_BLOCK_SIZE, which a test holds this
+# equal to). Colour a and colour b of any block are inside it. Any other port on an app host is an
+# exporter, a database or a service of the host's own, and no name may be routed to it.
+MIN_PORT = 40000
+MAX_PORT = 40999
 # RFC 1918 only: Python's is_private also admits 0.0.0.0, loopback and link-local ranges.
 PRIVATE_NETWORKS = tuple(
     ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -229,7 +232,7 @@ def backend_of(descriptor: Dict[str, Any], zones: Zones) -> str:
     ports = descriptor.get("ports")
     port = ports.get("a") if isinstance(ports, dict) else None
     if not isinstance(port, int) or isinstance(port, bool) or not MIN_PORT <= port <= MAX_PORT:
-        raise EntryError("ports.a must be a whole number from 1024 to 65535")
+        raise EntryError("ports.a must be a whole number from 40000 to 40999")
     return f"{address}:{port}"
 
 

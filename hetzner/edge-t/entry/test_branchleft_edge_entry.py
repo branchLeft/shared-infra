@@ -10,6 +10,7 @@ import http.server
 import io
 import json
 import os
+import re
 import shutil
 import socketserver
 import stat
@@ -708,6 +709,37 @@ class RefusalTests(Base):
                 value = descriptor("blog")
                 value["ports"]["a"] = port
                 self.refused("blog", value, "ports")
+
+    def test_only_the_ports_the_platform_gives_to_customer_sites_are_routed(self) -> None:
+        # An exporter, a database, one below and one past the range, and the ends of the old 1024 to 65535.
+        for port in (9100, 5432, 2368, 1024, 39999, 41000, 65535):
+            with self.subTest(port=port):
+                value = descriptor("blog", port=port)
+                self.refused("blog", value, "ports.a")
+        for port in (40000, 40999):
+            with self.subTest(port=port):
+                self.assertEqual(self.publish("blog", descriptor("blog", port=port))[0], 0)
+                self.assertEqual(self.caddy.running, {"blog.sites.example.test": f"10.20.1.201:{port}"})
+
+    def test_the_range_is_the_one_the_host_allocator_gives_out(self) -> None:
+        # The allocator on the app host is the one definition: a base, a number of blocks and a block size.
+        entry = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            *[".."] * 3,
+            "ansible",
+            "roles",
+            "tenant_entry",
+            "files",
+            "branchleft_tenant_entry.py",
+        )
+        with open(entry, encoding="utf-8") as handle:
+            source = handle.read()
+        found = {
+            name: int(re.search(rf"^{name}: Final = (\d+)$", source, re.M).group(1))  # type: ignore[union-attr]
+            for name in ("PORT_BASE", "PORT_BLOCKS", "PORT_BLOCK_SIZE")
+        }
+        self.assertEqual(bee.MIN_PORT, found["PORT_BASE"])
+        self.assertEqual(bee.MAX_PORT, found["PORT_BASE"] + found["PORT_BLOCKS"] * found["PORT_BLOCK_SIZE"] - 1)
 
     def test_missing_or_misshapen_fields_are_refused(self) -> None:
         for key in ("kind", "slug", "siteUrl", "hostname", "appHostIp", "ports"):
