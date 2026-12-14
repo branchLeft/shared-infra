@@ -1451,7 +1451,7 @@ meant is read by no canary, and review of the rule list remains the control for 
 ### Nightly and on demand: `.github/workflows/host-roundtrip.yml`
 
 The workflow runs the tool on GitHub-hosted x86-64 runners (`ubuntu-24.04`, the image the other
-Ansible workflows hold; see "The CI runner image pin" in `ansible/README.md`) at 01:27 UTC each day
+Ansible workflows hold; see "The CI runner image pin" in `ansible/README.md`) at 16:27 UTC each day
 and on `workflow_dispatch`. It has no `pull_request` or `push` trigger, is not a required check and
 gates nothing. It has a read-only token, no secret and no environment.
 
