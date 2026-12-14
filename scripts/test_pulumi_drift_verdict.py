@@ -2,8 +2,9 @@
 """Tests for pulumi_drift_verdict: only one input combination is CLEAN, every other is red,
 and a stack is SKIPPED only when the guard read the Actions API and found an apply in flight.
 
-The preview shapes here are the engine's: a root stack step whose new state holds no outputs
-(preview-real-shape-no-op.json in branchLeft/github-workflows, pinned at the SHA the check uses),
+The preview shapes here are the engine's: with `--refresh` the root stack is listed twice, a `refresh`
+step and then its real step, whose new state holds no outputs (the recorded previews in
+pulumi_drift_fixtures are the real shape; the hand-made ones here copy it),
 a replace of three steps counted once as `replace`, and a changeSummary that counts only the
 logical operations (pkg/resource/deploy/step.go: Create and Delete are not logical when replacing).
 Each test below changes one input from the clean combination. See pulumi_drift_verdict.md.
@@ -52,13 +53,21 @@ REAL_NO_OP = json.dumps(
         "changeSummary": {"same": 4},
     }
 )
+# The same preview with the refresh of its root stack that `--refresh` adds beside the root's own step.
+# The recording's previews are that shape; REAL_NO_OP above, taken from a run without --refresh, is not.
+REAL_NO_OP_REFRESHED = json.dumps(
+    {
+        **json.loads(REAL_NO_OP),
+        "steps": [{**json.loads(REAL_NO_OP)["steps"][0], "op": "refresh"}, json.loads(REAL_NO_OP)["steps"][0]],
+    }
+)
 NETWORK_URN = "urn:pulumi:production::hetzner-network::pulumi:pulumi:Stack::hetzner-network-production"
 ESTATE_URN = "urn:pulumi:production::hetzner-estate::pulumi:pulumi:Stack::hetzner-estate-production"
 TENANTS_URN = "urn:pulumi:production::hetzner-tenants::pulumi:pulumi:Stack::hetzner-tenants-production"
 RESOURCE_URN = "urn:pulumi:production::example::hcloud:index/example:Example::example-resource"
 PROVIDER_URN = "urn:pulumi:production::example::pulumi:providers:hcloud::default_5_0_0"
 # The operations changeSummary counts: a step counts only when the engine calls it logical.
-LOGICAL = frozenset({"create", "update", "delete", "replace"})
+LOGICAL = frozenset({"create", "update", "delete", "replace", "import"})
 
 
 def summarised(ops: list[str] | tuple[str, ...]) -> dict[str, int]:
@@ -80,13 +89,23 @@ def root_step(urn: str = NETWORK_URN, ip: str = "10.0.0.1") -> dict[str, object]
     }
 
 
+def root_refresh(ip: str = "10.0.0.1", urn: str = NETWORK_URN) -> dict[str, object]:
+    """The root stack's refresh step, which `--refresh` writes beside its real step: the refreshed state
+    is both its old and its new state, and it carries the outputs."""
+    refreshed = root_step(urn, ip)["oldState"]
+    return {"op": "refresh", "urn": urn, "oldState": refreshed, "newState": refreshed}
+
+
 def preview(*ops: str) -> str:
-    steps: list[dict[str, object]] = [root_step()]
+    steps: list[dict[str, object]] = [root_refresh(), root_step()]
     steps.extend({"op": op, "urn": "urn:x"} for op in ops)
     return json.dumps({"steps": steps, "changeSummary": summarised(ops)})
 
 
-ROOT_ONLY = json.dumps({"steps": [root_step()], "changeSummary": {}})
+ROOT_ONLY = json.dumps({"steps": [root_refresh(), root_step()], "changeSummary": {}})
+
+
+AUTO = object()
 
 
 def decide(
@@ -95,8 +114,12 @@ def decide(
     has_changes: str = "false",
     before: str = BEFORE,
     after: str = AFTER,
-    filtered: str | None = None,
+    filtered: object = AUTO,
 ) -> verdict.Verdict:
+    """The verdict, with the refresh-free copy the check would build from `text` unless a test gives one
+    (None, to test a missing copy)."""
+    if filtered is AUTO:
+        filtered = verdict.without_refresh(text) if text is not None else None
     return verdict.decide(outcome, text, has_changes, before, after, filtered)
 
 
@@ -133,42 +156,42 @@ def checked(text: str, has_changes: str) -> verdict.Verdict:
 
 class RefreshStepTests(unittest.TestCase):
     def test_only_refresh_and_same_steps_are_clean(self) -> None:
-        result = checked(preview_with(stack_same(), network_refresh()), "false")
+        result = checked(preview_with(root_refresh(), stack_same(), network_refresh()), "false")
         self.assertEqual(result.verdict, verdict.CLEAN)
         self.assertEqual(result.reason, verdict.REASON_REFRESH_ONLY)
 
     def test_a_refresh_step_plus_an_update_is_drift(self) -> None:
         update = step("update", RESOURCE_URN, network_state(), network_state("10.1.0.0/16"))
-        result = checked(preview_with(stack_same(), network_refresh(), update), "true")
+        result = checked(preview_with(root_refresh(), stack_same(), network_refresh(), update), "true")
         self.assertEqual(result.verdict, verdict.DRIFT)
         self.assertEqual(result.reason, verdict.REASON_STEPS)
 
     def test_a_refresh_step_plus_a_same_step_with_a_difference_is_clean_with_a_note(self) -> None:
         # The engine lists this resource as `same`: no step changes it, so the stack is in step.
         differs = step("same", RESOURCE_URN, network_state("10.0.0.0/16"), network_state("10.1.0.0/16"))
-        result = checked(preview_with(stack_same(), network_refresh(), differs), "true")
+        result = checked(preview_with(root_refresh(), stack_same(), network_refresh(), differs), "true")
         self.assertEqual(result.verdict, verdict.CLEAN)
         self.assertEqual(result.reason, verdict.REASON_NO_STEP_CHANGES)
 
     def test_refresh_steps_do_not_change_the_answer_of_a_no_op(self) -> None:
-        with_refresh = checked(preview_with(stack_same(), network_refresh()), "true")
-        without_refresh = checked(preview_with(stack_same()), "true")
+        with_refresh = checked(preview_with(root_refresh(), stack_same(), network_refresh()), "true")
+        without_refresh = checked(preview_with(root_refresh(), stack_same()), "true")
         self.assertEqual((with_refresh.verdict, with_refresh.reason), (without_refresh.verdict, without_refresh.reason))
         self.assertEqual(with_refresh.verdict, verdict.CLEAN)
 
     def test_a_refresh_with_no_refresh_free_copy_is_unreadable(self) -> None:
-        result = decide(text=preview_with(stack_same(), network_refresh()), has_changes="false", filtered=None)
+        result = decide(text=preview_with(root_refresh(), stack_same(), network_refresh()), has_changes="false", filtered=None)
         self.assertEqual(result.verdict, verdict.UNREADABLE)
         self.assertEqual(result.reason, verdict.REASON_FILTER_UNREADABLE)
 
     def test_a_refresh_free_copy_that_still_has_a_refresh_is_unreadable(self) -> None:
-        text = preview_with(stack_same(), network_refresh())
+        text = preview_with(root_refresh(), stack_same(), network_refresh())
         result = decide(text=text, has_changes="false", filtered=text)
         self.assertEqual(result.verdict, verdict.UNREADABLE)
         self.assertEqual(result.reason, verdict.REASON_FILTER_UNREADABLE)
 
     def test_a_broken_preview_with_a_refresh_is_unreadable(self) -> None:
-        text = preview_with(stack_same(), network_refresh())
+        text = preview_with(root_refresh(), stack_same(), network_refresh())
         self.assertEqual(checked("{not json", "false").verdict, verdict.UNREADABLE)
         failed = decide(outcome="failure", text=text, has_changes="false", filtered=verdict.without_refresh(text))
         self.assertEqual((failed.verdict, failed.reason), (verdict.UNREADABLE, verdict.REASON_PREVIEW_FAILED))
@@ -177,7 +200,7 @@ class RefreshStepTests(unittest.TestCase):
 class WithoutRefreshTests(unittest.TestCase):
     def test_the_refresh_steps_and_their_count_are_taken_out_and_nothing_else(self) -> None:
         update = step("update", RESOURCE_URN, network_state(), network_state("10.1.0.0/16"))
-        data = json.loads(verdict.without_refresh(preview_with(stack_same(), network_refresh(), update)) or "null")
+        data = json.loads(verdict.without_refresh(preview_with(root_refresh(), stack_same(), network_refresh(), update)) or "null")
         self.assertEqual([entry["op"] for entry in data["steps"]], ["same", "update"])
         self.assertEqual(data["changeSummary"], {"update": 1})
 
@@ -214,10 +237,29 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(result.reason, verdict.REASON_STATE_CHANGED)
 
     def test_each_changing_operation_is_drift(self) -> None:
-        for op in ("create", "update", "replace", "delete", "create-replacement", "delete-replaced"):
+        for op in ("create", "update", "replace", "delete", "create-replacement", "delete-replaced", "import", "import-replacement"):
             with self.subTest(op=op):
                 result = decide(text=preview(op), has_changes="true")
                 self.assertEqual(result.verdict, verdict.DRIFT)
+
+    def test_an_import_is_drift_and_is_named_like_the_others(self) -> None:
+        # An import brings a resource under management, so an apply changes the stack: DRIFT, named by its step.
+        imported = step("import", RESOURCE_URN, None, network_state())
+        result = checked(preview_with(root_refresh(), stack_same(), imported), "true")
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_STEPS))
+        self.assertTrue(result.detail.startswith("import hcloud:index/example:Example example-resource"), result.detail)
+
+    def test_an_import_is_counted_as_logical_so_the_summary_must_count_it(self) -> None:
+        imported = step("import", RESOURCE_URN, None, network_state())
+        listed = json.dumps({"steps": [root_refresh(), stack_same(), imported], "changeSummary": {"import": 1, "same": 2}})
+        self.assertEqual(checked(listed, "true").verdict, verdict.DRIFT)
+        missing = json.dumps({"steps": [root_refresh(), stack_same(), imported], "changeSummary": {}})
+        self.assertEqual(checked(missing, "true").reason, verdict.REASON_COUNT_MISMATCH)
+
+    def test_a_preview_with_no_refresh_of_its_root_is_unreadable_even_with_no_change(self) -> None:
+        # A preview that did not look at the real resources cannot be CLEAN.
+        result = checked(preview_with(stack_same()), "false")
+        self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_NO_REFRESH))
 
     def test_a_clean_verdict_that_contradicts_the_steps_is_drift(self) -> None:
         result = decide(text=preview("update"), has_changes="false")
@@ -227,7 +269,8 @@ class DecideTests(unittest.TestCase):
     def test_plan_has_changes_alone_is_a_note_not_drift(self) -> None:
         # The steps are the answer. Its reason (here the plan's shape it could not read) is kept as a note.
         result = verdict.decide(
-            "success", ROOT_ONLY, "true", BEFORE, AFTER, note="plan-shape: unrecognised goal key(s): id"
+            "success", ROOT_ONLY, "true", BEFORE, AFTER, verdict.without_refresh(ROOT_ONLY),
+            note="plan-shape: unrecognised goal key(s): id",
         )
         self.assertEqual(result.verdict, verdict.CLEAN)
         self.assertEqual(result.reason, verdict.REASON_NO_STEP_CHANGES)
@@ -237,16 +280,16 @@ class DecideTests(unittest.TestCase):
         for value in ("", "maybe", "True", "FALSE"):
             for stack in ("mail", "estate"):
                 with self.subTest(value=value, stack=stack):
-                    result = verdict.decide("success", ROOT_ONLY, value, BEFORE, AFTER, None, stack)
+                    result = verdict.decide("success", ROOT_ONLY, value, BEFORE, AFTER, verdict.without_refresh(ROOT_ONLY), stack)
                     self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_NO_VERDICT))
 
     def test_a_replace_the_summary_counts_that_no_step_lists_is_unreadable(self) -> None:
-        listed = json.dumps({"steps": [root_step()], "changeSummary": {"replace": 1}})
+        listed = json.dumps({"steps": [root_refresh(), root_step()], "changeSummary": {"replace": 1}})
         result = decide(text=listed, has_changes="false")
         self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_COUNT_MISMATCH))
 
     def test_an_unknown_kind_of_step_is_unreadable_and_its_name_is_not_printed(self) -> None:
-        for op in ("read-replacement", "import", "Bad Op; rm"):
+        for op in ("read-replacement", "discard-replaced", "Bad Op; rm"):
             with self.subTest(op=op):
                 result = decide(text=preview(op), has_changes="true")
                 self.assertEqual(result.verdict, verdict.UNREADABLE)
@@ -254,23 +297,23 @@ class DecideTests(unittest.TestCase):
                 self.assertNotIn("rm", result.reason + result.detail)
 
     def test_a_change_summary_that_does_not_count_the_steps_is_unreadable(self) -> None:
-        listed = json.dumps({"steps": [root_step(), {"op": "update", "urn": "urn:x"}], "changeSummary": {"same": 1}})
+        listed = json.dumps({"steps": [root_refresh(), root_step(),{"op": "update", "urn": "urn:x"}], "changeSummary": {"same": 1}})
         result = decide(text=listed, has_changes="true")
         self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_COUNT_MISMATCH))
 
     def test_a_preview_with_no_change_summary_is_unreadable(self) -> None:
-        bare = json.dumps({"steps": [root_step()]})
+        bare = json.dumps({"steps": [root_refresh(), root_step()]})
         self.assertEqual(decide(text=bare, has_changes="false").verdict, verdict.UNREADABLE)
 
     def test_counts_are_by_operation_and_leave_same_out(self) -> None:
         result = decide(text=preview("update", "update", "delete"), has_changes="true")
-        self.assertEqual(result.counts, {"update": 2, "delete": 1})
-        self.assertEqual(verdict.format_counts(result.counts), "delete=1 update=2")
+        self.assertEqual(result.counts, {"refresh": 1, "update": 2, "delete": 1})
+        self.assertEqual(verdict.format_counts(result.counts), "delete=1 refresh=1 update=2")
         self.assertEqual(verdict.format_counts({}), "none")
 
     def test_an_odd_operation_name_is_counted_as_other_and_never_printed(self) -> None:
         result = decide(text=preview("update", "Bad Op; rm"), has_changes="true")
-        self.assertEqual(result.counts, {"update": 1, "other": 1})
+        self.assertEqual(result.counts, {"refresh": 1, "update": 1, "other": 1})
         self.assertEqual(result.verdict, verdict.UNREADABLE)
         self.assertNotIn("Bad", result.reason + result.detail)
 
@@ -279,6 +322,7 @@ class DecideTests(unittest.TestCase):
         text = json.dumps(
             {
                 "steps": [
+                    root_refresh(),
                     root_step(),
                     step("create-replacement", RESOURCE_URN, network_state(), network_state("10.1.0.0/16")),
                     step("replace", RESOURCE_URN, network_state(), network_state("10.1.0.0/16")),
@@ -293,12 +337,12 @@ class DecideTests(unittest.TestCase):
         self.assertIn("replace hcloud:index/example:Example example-resource (properties: ip_range)", result.detail)
 
     def test_a_summary_of_a_bool_is_not_a_count(self) -> None:
-        text = json.dumps({"steps": [root_step(), {"op": "update", "urn": "urn:x"}], "changeSummary": {"update": True}})
+        text = json.dumps({"steps": [root_refresh(), root_step(),{"op": "update", "urn": "urn:x"}], "changeSummary": {"update": True}})
         result = decide(text=text, has_changes="true")
         self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_COUNT_MISMATCH))
 
     def test_an_operation_the_summary_counts_that_is_unknown_is_unreadable(self) -> None:
-        text = json.dumps({"steps": [root_step()], "changeSummary": {"discard": 1}})
+        text = json.dumps({"steps": [root_refresh(), root_step()], "changeSummary": {"discard": 1}})
         result = decide(text=text, has_changes="false")
         self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_SUMMARY_UNKNOWN))
 
@@ -312,22 +356,38 @@ class DecideTests(unittest.TestCase):
         self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_NO_ROOT))
 
     def test_a_preview_with_two_root_stack_steps_is_unreadable(self) -> None:
-        listed = json.dumps({"steps": [root_step(), root_step(ESTATE_URN)], "changeSummary": {}})
+        listed = json.dumps({"steps": [root_refresh(), root_step(),root_step(ESTATE_URN)], "changeSummary": {}})
         result = decide(text=listed, has_changes="false")
+        self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_NO_ROOT))
+
+    def test_the_real_root_shape_is_one_refresh_beside_one_real_root_step_and_is_clean(self) -> None:
+        result = checked(preview_with(root_refresh(), stack_same()), "false")
+        self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_REFRESH_ONLY))
+
+    def test_a_root_refresh_with_no_real_root_step_is_unreadable(self) -> None:
+        result = checked(preview_with(root_refresh()), "false")
+        self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_NO_ROOT))
+
+    def test_two_root_refresh_steps_beside_the_real_root_step_are_unreadable(self) -> None:
+        result = checked(preview_with(root_refresh(), root_refresh(), stack_same()), "false")
+        self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_NO_ROOT))
+
+    def test_two_real_root_steps_beside_a_root_refresh_are_unreadable(self) -> None:
+        result = checked(preview_with(root_refresh(), stack_same(), stack_same(urn=ESTATE_URN)), "false")
         self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_NO_ROOT))
 
     def test_maybe_corrupt_is_unreadable_unless_it_is_absent_or_false(self) -> None:
         for flag in (True, "yes", 1, None):
             with self.subTest(flag=flag):
-                text = json.dumps({"steps": [root_step()], "changeSummary": {}, "maybeCorrupt": flag})
+                text = json.dumps({"steps": [root_refresh(), root_step()], "changeSummary": {}, "maybeCorrupt": flag})
                 result = decide(text=text, has_changes="false")
                 self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_CORRUPT))
-        self.assertEqual(decide(text=json.dumps({"steps": [root_step()], "changeSummary": {}, "maybeCorrupt": False}), has_changes="false").verdict, verdict.CLEAN)
-        self.assertEqual(decide(text=json.dumps({"steps": [root_step()], "changeSummary": {}}), has_changes="false").verdict, verdict.CLEAN)
+        self.assertEqual(decide(text=json.dumps({"steps": [root_refresh(), root_step()], "changeSummary": {}, "maybeCorrupt": False}), has_changes="false").verdict, verdict.CLEAN)
+        self.assertEqual(decide(text=json.dumps({"steps": [root_refresh(), root_step()], "changeSummary": {}}), has_changes="false").verdict, verdict.CLEAN)
 
 
 def with_diagnostics(*diagnostics: object, ops: tuple[str, ...] = ()) -> str:
-    steps: list[dict[str, object]] = [root_step()]
+    steps: list[dict[str, object]] = [root_refresh(), root_step()]
     steps.extend({"op": op} for op in ops)
     return json.dumps({"steps": steps, "changeSummary": summarised(ops), "diagnostics": list(diagnostics)})
 
@@ -378,6 +438,21 @@ class RedactionTests(unittest.TestCase):
     def failed(self, message: str) -> str:
         return decide(outcome="failure", text=with_diagnostics({"severity": "error", "message": message})).reason
 
+    def test_a_host_name_and_a_url_are_never_printed(self) -> None:
+        for message, leaked in (
+            ("failed to reach t-appt1.example.co.uk", "example"),
+            ("GET https://secret-host.example.com/path?token=1 failed", "secret-host"),
+            ("GET https://secret-host.example.com/path?token=1 failed", "token=1"),
+        ):
+            with self.subTest(message=message):
+                summary = verdict.error_summary({"diagnostics": [{"severity": "error", "message": message}]})
+                self.assertIsNotNone(summary)
+                self.assertNotIn(leaked, summary or "")
+
+    def test_a_version_number_is_not_a_host_name_and_stays_readable(self) -> None:
+        summary = verdict.error_summary({"diagnostics": [{"severity": "error", "message": "needs Pulumi 3.278.0"}]})
+        self.assertEqual(summary, "needs Pulumi 3.278.0")
+
     def test_an_ip_address_is_never_printed(self) -> None:
         reason = self.failed("cannot reach 203.0.113.7 from the edge")
         self.assertNotIn("203.0.113.7", reason)
@@ -425,13 +500,19 @@ class FilesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             path = root / "preview.json"
+            filtered = root / "preview-no-refresh.json"
+            copy = None
             if text is not None:
                 path.write_text(text, encoding="utf-8")
+                # The refresh-free copy the workflow's filter step writes beside the preview.
+                copy = verdict.without_refresh(text)
+                if copy is not None:
+                    filtered.write_text(copy, encoding="utf-8")
             output, summary = root / "output", root / "summary"
             output.touch()
             summary.touch()
             with mock.patch.dict(os.environ, env, clear=True):
-                code = verdict.check("mail", path, output, summary)
+                code = verdict.check("mail", path, output, summary, filtered if copy is not None else None)
             return code, output.read_text(encoding="utf-8"), summary.read_text(encoding="utf-8")
 
     def good_env(self) -> dict[str, str]:
@@ -446,15 +527,15 @@ class FilesTests(unittest.TestCase):
         code, output, summary = self.run_check(ROOT_ONLY, self.good_env())
         self.assertEqual(code, 0)
         self.assertIn("verdict=CLEAN\n", output)
-        self.assertIn("counts=none\n", output)
-        self.assertIn("| mail | CLEAN | none |", summary)
+        self.assertIn("counts=refresh=1\n", output)
+        self.assertIn("| mail | CLEAN | refresh=1 |", summary)
 
     def test_drift_exits_one(self) -> None:
         env = dict(self.good_env(), HAS_CHANGES="true")
         code, output, summary = self.run_check(preview("update"), env)
         self.assertEqual(code, 1)
         self.assertIn("verdict=DRIFT\n", output)
-        self.assertIn("| mail | DRIFT | update=1 |", summary)
+        self.assertIn("| mail | DRIFT | refresh=1 update=1 |", summary)
 
     def test_a_missing_preview_file_is_unreadable_and_exits_one(self) -> None:
         code, output, _ = self.run_check(None, self.good_env())
@@ -481,7 +562,7 @@ class FilesTests(unittest.TestCase):
             "oldState": {"inputs": {"example-property": "203.0.113.7"}},
             "newState": {"inputs": {"example-property": "198.51.100.9"}},
         }
-        text = json.dumps({"steps": [root_step(), update], "changeSummary": {"update": 1}})
+        text = json.dumps({"steps": [root_refresh(), root_step(),update], "changeSummary": {"update": 1}})
         _, output, summary = self.run_check(text, dict(self.good_env(), HAS_CHANGES="true"))
         expected = "update hcloud:index/example:Example example-resource (properties: example-property)"
         self.assertIn(expected, summary)
@@ -493,9 +574,10 @@ class FilesTests(unittest.TestCase):
 def recorded(
     counts: dict[str, int], changed: list[dict[str, object]] | None = None, root: str = NETWORK_URN
 ) -> str:
-    """A preview shaped like a recorded run's: `counts` steps per operation, then the changed steps,
-    with the stack's root step. changeSummary counts the logical operations only, as the engine does."""
-    steps: list[dict[str, object]] = [root_step(root)]
+    """A preview shaped like a recorded run's: the root stack's refresh and its real step, then `counts`
+    steps per operation, then the changed steps. changeSummary counts the logical operations only, as the
+    engine does."""
+    steps: list[dict[str, object]] = [root_refresh(urn=root), root_step(root)]
     for op, n in counts.items():
         for i in range(n):
             steps.append({"op": op, "urn": f"urn:pulumi:production::example::hcloud:index/example:Example::{op}-{i}"})
@@ -533,21 +615,26 @@ class RecordedRunTests(unittest.TestCase):
         result = verdict.decide("success", text, "false", BEFORE, AFTER, verdict.without_refresh(text), "network")
         self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_REFRESH_ONLY))
 
+    def test_a_real_no_op_preview_without_a_refresh_of_its_root_is_unreadable(self) -> None:
+        # The run without --refresh: nothing looked at the resources, so it cannot be CLEAN.
+        result = verdict.decide("success", REAL_NO_OP, "false", BEFORE, AFTER, verdict.without_refresh(REAL_NO_OP), "dns")
+        self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_NO_REFRESH))
+
     def test_a_real_no_op_preview_is_in_step_for_a_stack_nobody_reads(self) -> None:
-        result = verdict.decide("success", REAL_NO_OP, "false", BEFORE, AFTER, None, "dns")
-        self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_CLEAN))
+        result = verdict.decide("success", REAL_NO_OP_REFRESHED, "false", BEFORE, AFTER, verdict.without_refresh(REAL_NO_OP_REFRESHED), "dns")
+        self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_REFRESH_ONLY))
 
     def test_a_real_no_op_preview_with_plan_has_changes_true_is_clean_for_a_stack_nobody_reads(self) -> None:
-        result = verdict.decide("success", REAL_NO_OP, "true", BEFORE, AFTER, None, "tenants", "output-changed")
+        result = verdict.decide("success", REAL_NO_OP_REFRESHED, "true", BEFORE, AFTER, verdict.without_refresh(REAL_NO_OP_REFRESHED), "tenants", "output-changed")
         self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_NO_STEP_CHANGES))
 
     def test_a_real_no_op_preview_with_plan_has_changes_true_is_drift_for_a_stack_others_read(self) -> None:
-        result = verdict.decide("success", REAL_NO_OP, "true", BEFORE, AFTER, None, "estate", "output-changed")
+        result = verdict.decide("success", REAL_NO_OP_REFRESHED, "true", BEFORE, AFTER, verdict.without_refresh(REAL_NO_OP_REFRESHED), "estate", "output-changed")
         self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_OUTPUTS_CONSUMED))
 
     def test_a_real_no_op_preview_is_never_drift_for_a_root_output_it_does_not_hold(self) -> None:
         # A new state that holds no outputs must not make every old output read as changed.
-        result = verdict.decide("success", REAL_NO_OP, "false", BEFORE, AFTER, None, "network")
+        result = verdict.decide("success", REAL_NO_OP_REFRESHED, "false", BEFORE, AFTER, verdict.without_refresh(REAL_NO_OP_REFRESHED), "network")
         self.assertEqual(result.verdict, verdict.CLEAN)
 
     def test_mail_style_update_is_drift_naming_the_resource_and_the_property(self) -> None:
@@ -564,13 +651,92 @@ class RecordedRunTests(unittest.TestCase):
             result.detail, "update hcloud:index/example:Example example-resource (properties: example-property)"
         )
         self.assertNotIn("example-output", result.detail)
-        self.assertEqual(result.counts, {"read": 2, "refresh": 3, "update": 1})
+        self.assertEqual(result.counts, {"read": 2, "refresh": 4, "update": 1})
 
     def test_dns_failed_preview_says_the_first_line_of_its_error(self) -> None:
         text = with_diagnostics({"severity": "error", "message": "no such stack: production\nsecond line"})
         result = verdict.decide("failure", text, "true", BEFORE, AFTER)
         self.assertEqual(result.verdict, verdict.UNREADABLE)
         self.assertEqual(result.reason, f"{verdict.REASON_PREVIEW_FAILED}: no such stack: production")
+
+
+REAL_FIXTURES = Path(__file__).resolve().parent / "pulumi_drift_fixtures"
+RECORDED_CASES = ("unchanged", "update", "create", "delete", "replace", "output_only", "throws", "behind_back")
+
+
+def recorded_case(name: str) -> tuple[str, str]:
+    """The preview and its refresh-free copy, as the recording job wrote them for one case."""
+    folder = REAL_FIXTURES / name
+    return (
+        (folder / "preview.json").read_text(encoding="utf-8"),
+        (folder / "preview-no-refresh.json").read_text(encoding="utf-8"),
+    )
+
+
+class RecordedCaseTests(unittest.TestCase):
+    """The eight cases the recording job wrote from a made-up project (pulumi_drift_fixtures), judged as
+    the drift check judges them. `production` is read by no other stack; `network` stands in for a stack
+    that others read. plan-has-changes' answer is each case's own, as its plan.log recorded it."""
+
+    def judge(self, name: str, outcome: str, has_changes: str, stack: str = "production", note: str = "") -> verdict.Verdict:
+        text, _ = recorded_case(name)
+        # The judge's own refresh-free copy, which the committed copy must equal as JSON (below).
+        return verdict.decide(outcome, text, has_changes, BEFORE, AFTER, verdict.without_refresh(text), stack, note)
+
+    def test_each_recorded_preview_has_one_real_root_step_and_one_refresh_of_it(self) -> None:
+        for name in RECORDED_CASES:
+            with self.subTest(case=name):
+                text, committed_copy = recorded_case(name)
+                steps = json.loads(text)["steps"]
+                self.assertEqual(len(verdict.root_steps(steps)), 1)
+                self.assertEqual(len(verdict.root_refreshes(steps)), 1)
+                copy = verdict.without_refresh(text)
+                self.assertEqual(json.loads(committed_copy), json.loads(copy or "null"))
+
+    def test_unchanged_is_clean(self) -> None:
+        result = self.judge("unchanged", "success", "false")
+        self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_REFRESH_ONLY))
+
+    def test_update_is_drift_and_names_the_resource_and_what_differs(self) -> None:
+        result = self.judge("update", "success", "true")
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_STEPS))
+        self.assertEqual(result.detail, "update pulumi-nodejs:dynamic:Resource a (properties: contents)")
+
+    def test_create_is_drift_and_names_the_resource(self) -> None:
+        result = self.judge("create", "success", "true")
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_STEPS))
+        self.assertTrue(result.detail.startswith("create pulumi-nodejs:dynamic:Resource c"), result.detail)
+
+    def test_delete_is_drift_and_names_the_resource(self) -> None:
+        result = self.judge("delete", "success", "true")
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_STEPS))
+        self.assertTrue(result.detail.startswith("delete pulumi-nodejs:dynamic:Resource b"), result.detail)
+
+    def test_replace_is_drift_and_is_named_by_its_replace_step(self) -> None:
+        result = self.judge("replace", "success", "true")
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_STEPS))
+        self.assertTrue(result.detail.startswith("replace pulumi-nodejs:dynamic:Resource b"), result.detail)
+        self.assertEqual(result.counts, {"read": 1, "refresh": 4, "replace": 1})
+
+    def test_output_only_is_clean_with_its_note_for_a_stack_nobody_reads(self) -> None:
+        result = self.judge("output_only", "success", "true", note="output-changed")
+        self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_NO_STEP_CHANGES))
+        self.assertEqual(result.detail, "plan-has-changes: output-changed")
+
+    def test_output_only_is_drift_for_a_stack_others_read(self) -> None:
+        result = self.judge("output_only", "success", "true", stack="network", note="output-changed")
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_OUTPUTS_CONSUMED))
+
+    def test_throws_is_unreadable_with_the_first_line_of_its_error(self) -> None:
+        result = self.judge("throws", "failure", "true")
+        self.assertEqual(result.verdict, verdict.UNREADABLE)
+        self.assertTrue(result.reason.startswith(verdict.REASON_PREVIEW_FAILED + ": error: Running program"), result.reason)
+
+    def test_behind_back_is_drift_and_names_the_resource_it_changed(self) -> None:
+        # The change is in the outputs, and the engine's new state holds none: no property can be named.
+        result = self.judge("behind_back", "success", "true")
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_STEPS))
+        self.assertEqual(result.detail, "update pulumi-nodejs:dynamic:Resource a")
 
 
 class FragmentTests(unittest.TestCase):
@@ -582,7 +748,7 @@ class FragmentTests(unittest.TestCase):
                 self.assertEqual(decide(text=text, has_changes="false").verdict, verdict.UNREADABLE)
 
     def test_a_cut_steps_list_whose_summary_still_lists_the_change_is_unreadable(self) -> None:
-        cut = json.dumps({"steps": [root_step()], "changeSummary": {"update": 1}})
+        cut = json.dumps({"steps": [root_refresh(), root_step()], "changeSummary": {"update": 1}})
         result = decide(text=cut, has_changes="false")
         self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_COUNT_MISMATCH))
 
@@ -609,7 +775,8 @@ class DetailTests(unittest.TestCase):
 
     def test_an_unreadable_urn_is_printed_as_question_marks(self) -> None:
         changed = [{"op": "update", "urn": "junk"}]
-        result = verdict.decide("success", recorded({}, changed), "true", BEFORE, AFTER)
+        text = recorded({}, changed)
+        result = verdict.decide("success", text, "true", BEFORE, AFTER, verdict.without_refresh(text))
         self.assertEqual(result.detail, "update ? ?")
 
     def test_plan_note_is_the_last_line_of_the_action_summary(self) -> None:

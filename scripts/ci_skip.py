@@ -17,6 +17,13 @@ import sys
 # trace_reads.py check the map against its steps and Python, so it cannot drift.
 UNITS: dict[str, tuple[str, ...]] = {
     "mail-typecheck": ("mail/",),
+    "pulumi-real-preview": (
+        "scripts/pulumi_drift_verdict.py",
+        "scripts/pulumi_real_preview_cases.py",
+        "scripts/pulumi_real_preview/",
+        ".github/workflows/pulumi-drift-check.yml",
+        "hetzner/.nvmrc",
+    ),
     "mail-provision-checks": (
         "mail/",
         "hetzner/dns/zone.json",

@@ -29,14 +29,18 @@ job output, and exits 1 unless the verdict is `CLEAN`.
 The steps are the answer, not `plan-has-changes`. The engine lists what each resource would do, so:
 
 - `CLEAN`: the preview succeeded and parsed, it reports no error diagnostic, the state's fingerprint
-  is the same before and after, it has exactly one root stack step, `maybeCorrupt` is absent or
+  is the same before and after, it lists the root stack once with its real operation, beside exactly
+  one `refresh` of it (the real shape, below), `maybeCorrupt` is absent or
   `false`, every operation its `changeSummary` names is one this check knows, and no step creates,
   updates, replaces or deletes a resource. `plan-has-changes` is then a note, whatever it says: its
   reason is printed in the `Why` cell (`plan-has-changes: ...`). The preview does not say which
   output differs, because a new state holds no outputs; so an output difference is never read from
   the preview. It is seen only as `plan-has-changes` saying `true`.
-- `DRIFT`: the preview lists an update, replace, create or delete (or `replace`'s `create-replacement`
-  and `delete-replaced`). The `Why` cell names each one: its operation, its type and name, and the
+- `DRIFT`: the preview lists an update, replace, create, delete or import (or `replace`'s
+  `create-replacement` and `delete-replaced`, or `import-replacement`). An import brings a resource
+  under management, so an apply changes the stack. The engine's step names are in
+  pkg/resource/deploy/step.go at the Pulumi version CI pins, v3.278.0
+  (https://github.com/pulumi/pulumi/blob/v3.278.0/pkg/resource/deploy/step.go). The `Why` cell names each one: its operation, its type and name, and the
   NAMES of the inputs that differ, for example `update ... (properties: rules)`. Never a value. A
   real replace is three steps and one count: it is named by its `replace` step.
   Also DRIFT, by stack: a stack that another stack reads through a StackReference
@@ -47,18 +51,20 @@ The steps are the answer, not `plan-has-changes`. The engine lists what each res
 - `UNREADABLE`: the preview failed or is not a preview, it reports an `error` diagnostic, a fingerprint
   is missing, the state changed while the check ran, the preview has refresh steps and its copy
   without them is missing or still has one, a step is of a kind this check does not know, the
-  preview does not list exactly one root stack step (an empty preview has none), `maybeCorrupt` is
+  preview does not list exactly one root stack step that is not a refresh, or lists more than one
+  `refresh` of the root (an empty preview has none), or lists no `refresh` of the root at all (a
+  preview that did not look at the real resources cannot be CLEAN), `maybeCorrupt` is
   anything but absent or `false`, the `changeSummary` is missing, does not count the logical steps it
   lists (a bool is not a count), or counts an operation this check does not know, or `plan-has-changes`
   gave no verdict. A failed preview's `Why` cell carries its error diagnostic's first line. That line
-  is not value-free: it is cleaned, and an IP address, a mail address as a whole, and a run of 20 or
+  is not value-free: it is cleaned, and a URL, a host name, an IP address, a mail address as a whole, and a run of 20 or
   more secret-shaped characters (letters, digits, `/`, `+`, `=`, `_`, `-`) are replaced by `?`, but
   any other text of the error is printed as the provider wrote it. Never read as clean.
 
 Names printed for a resource, a property are only the characters `A-Za-z0-9._:/-`; any other
 character is `?`, and a run of 20 or more letters and digits with a digit in it is `?`.
 
-`changeSummary` counts the logical steps only (`create`, `update`, `delete`, `replace`), as the
+`changeSummary` counts the logical steps only (`create`, `update`, `delete`, `replace`, `import`), as the
 engine counts them: create and delete are not logical while they replace a resource. A `same` step
 whose inputs differ from its state is not a change to a server; it is named nowhere.
 
@@ -68,11 +74,17 @@ and new states are the same recorded state, so comparing them finds nothing. A l
 shows as an update, replace, create or delete step, which `DRIFT` counts. So the check ignores
 refresh steps and reads the rest.
 
+The root stack's real shape. With `--refresh` the engine lists the root stack (`pulumi:pulumi:Stack`)
+twice: once with op `refresh`, and once with its real op (`same` when nothing changed). The
+recording job's previews (`pulumi_drift_fixtures/`) show this for every case. So the check takes exactly
+one root step that is not a refresh, and exactly one `refresh` of the root beside it. Zero such steps,
+two, two refreshes of the root, or no refresh of the root are UNREADABLE.
+
 Why `plan-has-changes` is given the copy without refresh steps: it returns at the first step that
 is not `same` or a clean `read`, so one refresh step would stop it before its checks on the `same`
 steps, the root outputs, `maybeCorrupt` and the plan. The copy is written by `filter`, and the
-judge checks it is exactly the copy of the preview it was built from. Its `changeSummary` loses the
-`refresh` count too.
+judge checks it is exactly the copy of the preview it was built from. A recorded `changeSummary` has
+no `refresh` count to lose: the engine counts logical steps only, so the copy keeps the summary as it is.
 
 `overview` reads each stack's guard answer and job result from the environment (`<STACK>_GUARD`,
 `<STACK>_DEFERRED`, `<STACK>_VERDICT`, `<STACK>_COUNTS`, `<STACK>_RESULT`), prints one table, and
@@ -85,8 +97,8 @@ files no issue.
 What is printed: operation names as counts, fixed reason text, the names of the resources a drift
 lists (type and name), the names of the properties that differ, and the one cleaned first line of an
 error diagnostic (printable ASCII only, anything that could break a table or a link replaced, cut at
-120 characters, addresses and secret-shaped runs replaced first). Never a property value, and never
-an address. A job output the overview reads is matched against its fixed form first; the reason and
+120 characters, URLs, host names, addresses and secret-shaped runs replaced first). Never a property value,
+and never an IP address, a mail address, a host name or a URL in an error line. A job output the overview reads is matched against its fixed form first; the reason and
 the detail are passed through `table_text` again before the table.
 
 The `check` step reads `PLAN_SUMMARY`, the path of plan-has-changes' summary file, for its note. It
