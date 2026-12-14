@@ -1167,8 +1167,12 @@ approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each en
    `micros1` playbook, trust file and enrolment rows in `shared-infra`, `10.20.1.202` in
    `ci_jump_destinations` in `ansible/owner_vars/edget.yml`, and a `micros1` section in
    [`ansible-enrol-host-for-ci-runbook.md`](https://github.com/branchLeft/ghost-platform-docs/blob/main/ansible-enrol-host-for-ci-runbook.md)
-   in `ghost-platform-docs`. None of them exists yet: the host's role list is only
-   `ansible/checks/host_roles/micros1.yml`, which the playbook will be held to. Do not run that
+   in `ghost-platform-docs`. The section exists: it is `## Host section: micros1` (Steps M0.1 to M3.3,
+   then Parts 0 to 5 of that page). The playbook `ansible/playbooks/micros1.yml`, the trust file
+   `ansible/trust/micros1.yml` and the host's role list `ansible/checks/host_roles/micros1.yml`
+   also exist. Still missing: `10.20.1.202` in `ci_jump_destinations` in `ansible/owner_vars/edget.yml`
+   (it holds `10.20.1.210`, `.200` and `.201`). The gated run waits on that line and on the
+   enrolment steps. Do not run that
    page's host steps for this host, and do not install the storage gateway or any service by hand:
    the roles install the same files, and a hand copy would be a second writer of them. Good is
    nothing to do here today. Steps 7 to 9 do not depend on it.
