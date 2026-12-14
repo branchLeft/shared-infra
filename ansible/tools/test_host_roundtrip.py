@@ -14,6 +14,8 @@ import fnmatch
 import io
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1144,6 +1146,152 @@ class RunTest(unittest.TestCase):
         with mock.patch.object(subprocess, "run", side_effect=OSError("gone")):
             make_runner(engine).run()
         self.assertEqual(engine.removed_images, ["hostrt-fake-prepared"])
+
+
+class StoppedRunner(FakeRunner):
+    """The interrupted case: the newer apply is killed at its stop point, with these handlers
+    pending. `pending` None is a run that never reached the stop point and ended by itself."""
+
+    interrupt = rt.INTERRUPT_NOTIFY
+    pending: list[str] | None = ["restart the thing"]  # noqa: RUF012
+
+    def play(self, step: str, tree: rt.Tree, playbook: Path) -> rt.Apply:
+        if step != "newer":
+            return super().play(step, tree, playbook)
+        self.steps.append(step)
+        killed = self.pending is not None
+        return rt.Apply(
+            step,
+            0.0,
+            -signal.SIGKILL if killed else 0,
+            changed=1,
+            changed_tasks=["alpha : write the thing"],
+            recap=False,
+            stopped_pending=self.pending,
+        )
+
+
+class InterruptTest(unittest.TestCase):
+    def run_stopped(self, states: Sequence[rt.State], runner: type[FakeRunner]) -> rt.Result:
+        return make_runner(FakeEngine(states), runner).run()
+
+    def test_a_return_from_a_stopped_newer_release_is_compared_with_the_clean_older(self) -> None:
+        base = complete_state()
+        result = self.run_stopped([base, {**base, "file:/etc/new": "x"}, base, base], StoppedRunner)
+        self.assertEqual(result.verdict, "clean")
+        self.assertEqual(result.interrupt, "notify")
+        self.assertEqual(result.interrupt_pending, ["restart the thing"])
+        self.assertEqual(result.captures_compared, 4)
+        text = rt.render(result)
+        self.assertIn(
+            "interrupted (notify) after a changed task, before handlers: "
+            "pending, not run: restart the thing",
+            text,
+        )
+        data = json.loads(rt.result_json(result))
+        self.assertEqual(data["interrupt"], "notify")
+        self.assertEqual(data["interrupt_pending"], ["restart the thing"])
+        self.assertIn("stopped part way", result.unit_refusal)
+
+    def test_a_newer_release_that_never_reaches_its_stop_point_is_not_proven(self) -> None:
+        class Finished(StoppedRunner):
+            pending = None
+
+        base = complete_state()
+        result = self.run_stopped([base, base, base, base], Finished)
+        self.assertEqual(result.verdict, "not proven")
+        self.assertIn("did not reach the stop point", result.reason)
+        self.assertEqual(result.exit_code, 3)
+
+    def test_the_pending_handlers_are_read_only_from_a_marker_that_says_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "interrupt.json"
+            self.assertIsNone(rt.read_pending(marker))
+            marker.write_text(json.dumps({"pending": ["restart the thing"]}), encoding="utf-8")
+            self.assertEqual(rt.read_pending(marker), ["restart the thing"])
+            for bad in ("not json", json.dumps({"pending": []}), json.dumps({"pending": [1]})):
+                marker.write_text(bad, encoding="utf-8")
+                self.assertIsNone(rt.read_pending(marker), bad)
+
+    def test_a_changed_file_with_a_pending_restart_is_seen_at_the_stop_point(self) -> None:
+        # A small local play, not a container: a task changes a file and notifies a handler, and
+        # the stop is taken after that task. The file holds the new content, the handler did not
+        # run, and the marker names the handler. It needs the tool's Ansible on the PATH.
+        ansible = shutil.which("ansible-playbook") or str(
+            Path(sys.executable).parent / "ansible-playbook"
+        )
+        if not Path(ansible).exists():
+            self.skipTest("ansible-playbook is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "conf"
+            handler_out = root / "handler-ran"
+            playbook = root / "play.yml"
+            playbook.write_text(
+                "- hosts: localhost\n"
+                "  gather_facts: false\n"
+                "  connection: local\n"
+                "  tasks:\n"
+                "    - name: write the config\n"
+                "      ansible.builtin.copy:\n"
+                '        content: "new\\n"\n'
+                f"        dest: {target}\n"
+                "      notify: restart the thing\n"
+                "    - name: after the notifying task\n"
+                "      ansible.builtin.debug:\n"
+                "        msg: later\n"
+                "  handlers:\n"
+                "    - name: restart the thing\n"
+                "      ansible.builtin.copy:\n"
+                '        content: "restarted\\n"\n'
+                f"        dest: {handler_out}\n",
+                encoding="utf-8",
+            )
+            marker = root / "interrupt.json"
+            env = {**os.environ, **rt.interrupt_callback_env(marker)}
+            env["ANSIBLE_CALLBACK_PLUGINS"] = str(rt.CALLBACK_DIR)
+            env["ANSIBLE_LOCALHOST_WARNING"] = "False"
+            env["ANSIBLE_INTERPRETER_PYTHON"] = sys.executable
+            code, out = rt.sh([ansible, "-i", "localhost,", str(playbook)], root, env, 120)
+            self.assertEqual(code, -signal.SIGKILL, out[-400:])
+            self.assertEqual(target.read_text(encoding="utf-8"), "new\n")
+            self.assertFalse(handler_out.exists(), "the handler ran after the stop")
+            self.assertEqual(rt.read_pending(marker), ["restart the thing"])
+            self.assertNotIn("TASK [after the notifying task]", out)
+
+    def test_the_same_play_without_the_stop_runs_its_handler(self) -> None:
+        ansible = shutil.which("ansible-playbook") or str(
+            Path(sys.executable).parent / "ansible-playbook"
+        )
+        if not Path(ansible).exists():
+            self.skipTest("ansible-playbook is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            playbook = root / "play.yml"
+            handler_out = root / "handler-ran"
+            playbook.write_text(
+                "- hosts: localhost\n"
+                "  gather_facts: false\n"
+                "  connection: local\n"
+                "  tasks:\n"
+                "    - name: write the config\n"
+                "      ansible.builtin.copy:\n"
+                '        content: "new\\n"\n'
+                f"        dest: {root / 'conf'}\n"
+                "      notify: restart the thing\n"
+                "  handlers:\n"
+                "    - name: restart the thing\n"
+                "      ansible.builtin.copy:\n"
+                '        content: "restarted\\n"\n'
+                f"        dest: {handler_out}\n",
+                encoding="utf-8",
+            )
+            env = {**os.environ, "ANSIBLE_CALLBACK_PLUGINS": str(rt.CALLBACK_DIR)}
+            env["ANSIBLE_LOCALHOST_WARNING"] = "False"
+            env["ANSIBLE_INTERPRETER_PYTHON"] = sys.executable
+            code, _ = rt.sh([ansible, "-i", "localhost,", str(playbook)], root, env, 120)
+            self.assertEqual(code, 0)
+            self.assertTrue(handler_out.exists(), "without the stop the handler must run")
 
 
 class MainTest(unittest.TestCase):
