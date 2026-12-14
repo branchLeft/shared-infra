@@ -230,14 +230,19 @@ ROWS = (
 )
 
 
-def run_suites(role: Path, suites: tuple[str, ...] = SUITES) -> subprocess.CompletedProcess[str]:
+def run_suites(
+    role: Path, suites: tuple[str, ...] = SUITES, holders: tuple[str, ...] = ()
+) -> subprocess.CompletedProcess[str]:
     env = {
         **os.environ,
         "CI_JUMP_ROLE_DIR": str(role),
         "PYTHONPATH": os.pathsep.join([str(role / "library"), str(role / "tests" / "unit")]),
     }
+    # A row's control is held by one named test, so its probe runs that test alone: the full
+    # files would start ansible-playbook for every test in them, once per row.
+    selection = [arg for holder in holders for arg in ("-k", holder)]
     return subprocess.run(  # noqa: S603
-        [sys.executable, "-m", "unittest", "-b", *suites],
+        [sys.executable, "-m", "unittest", "-b", *selection, *suites],
         cwd=role,
         env=env,
         capture_output=True,
@@ -256,8 +261,15 @@ class Sabotage(unittest.TestCase):
         return target
 
     def test_the_unbroken_copy_is_green(self) -> None:
-        done = run_suites(self.copy_of_role())
+        role = self.copy_of_role()
+        done = run_suites(role)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # Each holder, run alone on the unbroken copy, must be exactly one test and pass: a holder
+        # that matches none, or fails for another reason, cannot hold a control.
+        holders = tuple(sorted({row.red for row in ROWS}))
+        held = run_suites(role, SUITES, holders)
+        self.assertEqual(held.returncode, 0, held.stdout + held.stderr)
+        self.assertIn(f"Ran {len(holders)} test", held.stderr, held.stdout + held.stderr)
 
     def test_each_control_turns_the_test_that_holds_it_red(self) -> None:
         for row in ROWS:
@@ -267,7 +279,7 @@ class Sabotage(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 self.assertEqual(text.count(row.old), 1, f"the break does not fit: {row.control}")
                 path.write_text(text.replace(row.old, row.new), encoding="utf-8")
-                done = run_suites(role, row.suites)
+                done = run_suites(role, row.suites, (row.red,))
                 self.assertNotEqual(done.returncode, 0, f"still green: {row.control}")
                 self.assertIn(row.red, done.stdout + done.stderr, row.control)
 
