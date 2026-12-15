@@ -31,9 +31,57 @@
             quiet: true
             fail_msg: The role failed on the missing destination file for a reason other than that file.
 
+    # The control case for the names the program needs: the file is present but
+    # holds no value, so the role must refuse and name the variables missing. The
+    # refusal reports names only; no value is ever printed. The empty file is
+    # removed in every case, so the next block starts from no file.
+    - name: Prove the timer is refused while a needed state-copy variable is empty
+      when: not ansible_check_mode
+      block:
+        - name: Make the directory of the stand-in, as the host baseline does
+          ansible.builtin.file:
+            path: /etc/branchleft
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+          changed_when: false
+        - name: Place an empty state-copy environment file
+          ansible.builtin.copy:
+            content: ''
+            dest: /etc/branchleft/state-copy.env
+            owner: root
+            group: root
+            mode: '0600'
+            force: true
+          no_log: true
+          changed_when: false
+        - name: Apply the role with the timer asked for and an empty file
+          ansible.builtin.include_role:
+            name: branchleft.control_plane_backup
+          vars:
+            control_plane_backup_timer_enabled: true
+        - name: Fail if the timer was accepted
+          ansible.builtin.fail:
+            msg: The role enabled the timer with an empty state-copy environment file.
+      rescue:
+        - name: Assert the refusal named the missing variables
+          ansible.builtin.assert:
+            that:
+              - "'has no value for' in (ansible_failed_result | string)"
+              - "'STATE_COPY_RECIPIENT' in (ansible_failed_result | string)"
+            quiet: true
+            fail_msg: The role did not refuse the empty file by naming the variables it needs.
+      always:
+        - name: Remove the empty state-copy environment file
+          ansible.builtin.file:
+            path: /etc/branchleft/state-copy.env
+            state: absent
+          changed_when: false
+
     # The enable and the disable are test setup, not role tasks, so they report no
     # change; the idempotence step measures the role. Check mode skips this block:
-    # nothing is enabled there. The placeholder holds no value and is removed.
+    # nothing is enabled there. The stand-in holds only fake values and is removed.
     - name: Prove the defaults leave an enabled timer on, and the timer path runs
       when: not ansible_check_mode
       block:
@@ -70,14 +118,21 @@
             mode: '0755'
           changed_when: false
 
-        - name: Place an empty stand-in for the state-copy environment file
+        - name: Place a complete fake stand-in for the state-copy environment file
           ansible.builtin.copy:
-            content: ''
+            content: |
+              STATE_COPY_RECIPIENT=age1fakerecipientforconvergeonly
+              STATE_COPY_DEST_BUCKET=fake-bucket
+              STATE_COPY_DEST_ENDPOINT=fake-endpoint.invalid
+              STATE_COPY_DEST_REGION=fake-region
+              STATE_COPY_DEST_ACCESS_KEY_ID=fake-access-key-id
+              STATE_COPY_DEST_SECRET_ACCESS_KEY=fake-secret-access-key
             dest: /etc/branchleft/state-copy.env
             owner: root
             group: root
             mode: '0600'
-            force: false
+            force: true
+          no_log: true
           changed_when: false
 
         - name: Apply the role with the timer asked for
