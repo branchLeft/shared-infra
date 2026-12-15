@@ -100,8 +100,9 @@ PUSH_PLAYBOOK_INPUT = "push-playbook"
 # The one value this input may carry is the boolean true (owner's per-host apply, Desk answer
 # ws2857-per-host-apply). A host that fails its plan is then left out, and the others are delivered.
 SKIP_FAILED_INPUT = "skip-failed-hosts"
-# continue-past-failed-apply (github-workflows v1.2.7) is not true-only: the release calls hold it to
-# the boolean false, so the first failed server stops the servers after it (release_call_findings).
+# continue-past-failed-apply (github-workflows v1.2.7) is not true-only: the release calls hold
+# it to the boolean false, so the first failed server stops the servers after it
+# (release_call_findings).
 CONTINUE_INPUT = "continue-past-failed-apply"
 TRUE_ONLY_INPUTS = (SKIP_FAILED_INPUT,)
 INPUT_KEYS = frozenset(
