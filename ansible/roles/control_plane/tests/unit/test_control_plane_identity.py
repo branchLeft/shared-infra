@@ -521,7 +521,9 @@ class OrderingAndImageTests(unittest.TestCase):
         self.assertLess(names.index(APPLY_JOURNEY_STAT), names.index(RUN))
 
     def test_the_apply_journey_stat_is_not_at_the_outer_level(self) -> None:
-        outer = [str(task.get("name")) for task in _tasks(IDENTITY)[0]["block"]]
+        outer_block = _tasks(IDENTITY)[0].get("block")
+        assert isinstance(outer_block, list)  # noqa: S101
+        outer = [str(task.get("name")) for task in outer_block if isinstance(task, dict)]
         self.assertNotIn(APPLY_JOURNEY_STAT, outer)
 
     def test_the_plan_reads_the_installed_journey_file_with_its_own_stat(self) -> None:
@@ -548,7 +550,7 @@ class OrderingAndImageTests(unittest.TestCase):
         skip = _by_name()[CHECK_IMAGE_SKIP]
         self.assertEqual(skip["when"], "control_plane_identity_check_image.rc | default(-1) != 0")
         self.assertEqual(
-            _by_name()[CHECK_IMAGE_SKIP]["ansible.builtin.debug"]["msg"],
+            _section(_by_name()[CHECK_IMAGE_SKIP], "ansible.builtin.debug")["msg"],
             "check skipped: image not on host",
         )
         gate = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == CHECK_GATE)
