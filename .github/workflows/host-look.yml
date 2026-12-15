@@ -43,6 +43,7 @@ on:
         required: true
         type: choice
         options:
+          - backup-status
           - container-health
           - containers
           - controller-pass

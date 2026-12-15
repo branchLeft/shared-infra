@@ -556,6 +556,13 @@ flags `database_approval_table`, `database_controller_role` (`portal_controller`
 hash and a time, so names cannot be printed. Any other answer prints `database_status: unreadable`
 and nothing else.
 
+`backup-status` (ops1, branchLeft/workspace#5003) is one named read, no command: the two metric
+files the control-plane backup program writes in `/var/lib/branchleft/backup-worker-exporter`. It
+prints the metric file states, the UTC times of the last `shipped_offsite` and `verified_on_host`
+stages, the age of the newest stored copy in whole hours (`backup_shipped_offsite_age_hours`), the
+last failure time, and `backup_failed_after_last_ship`. A file that is not `ok` prints its state word
+and no time. The program records no restore or offsite-check result on the host, so none is printed.
+
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
 and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,

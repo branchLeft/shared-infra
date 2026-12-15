@@ -19,6 +19,7 @@ import re
 import tempfile
 import unittest
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -777,6 +778,7 @@ class HostileFiles(look.Files):
             "resolver": ("ok", RESOLV_CONF),
             "owners": OWNER_LINES,
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
+            "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
         }
         return look.Raw(0, texts[name])
 
@@ -1296,6 +1298,8 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += hostile_runner(step.argv, 1)[1]
                 elif isinstance(step, look.EachContainer):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
+                elif isinstance(step, look.Fact):
+                    raw_text += "".join(HostileFiles().fact(step.name).lines)
             if check not in ("delivery", "files-sha256", "etc-branchleft"):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -2443,6 +2447,10 @@ class NamedReadGuardTests(unittest.TestCase):
             "/run/branchleft",
         ),
         "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
+        "backup-status": (
+            "/var/lib/branchleft/backup-worker-exporter/control_plane_backup.prom",
+            "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
+        ),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
@@ -5046,6 +5054,119 @@ class Town2FactTests(unittest.TestCase):
         self.assertIsNotNone(look._OWNER_SECRET_LINE.fullmatch("checked"))
         self.assertIsNotNone(look._OWNER_SECRET_LINE.fullmatch("checked owner-secret"))
         self.assertIsNone(look._OWNER_SECRET_LINE.fullmatch("checked owner-secret PLANT"))
+
+
+SHIPPED_AT = 1765700000
+VERIFIED_AT = 1765699000
+FAILED_AT = 1765600000
+BACKUP_METRICS = (
+    "# HELP control_plane_backup_last_success_timestamp_seconds Unix time of the last success.\n"
+    "# TYPE control_plane_backup_last_success_timestamp_seconds gauge\n"
+    f'control_plane_backup_last_success_timestamp_seconds{{stage="shipped_offsite"}} {SHIPPED_AT}\n'
+    "control_plane_backup_last_success_timestamp_seconds"
+    f'{{stage="verified_on_host"}} {VERIFIED_AT}\n'
+    f'control_plane_backup_last_success_timestamp_seconds{{stage="{TENANT}"}} 1\n'
+)
+BACKUP_FAILURE = (
+    "# HELP control_plane_backup_last_failure_timestamp_seconds Unix time of a failure.\n"
+    "# TYPE control_plane_backup_last_failure_timestamp_seconds gauge\n"
+    f"control_plane_backup_last_failure_timestamp_seconds {FAILED_AT}\n"
+)
+
+
+def _stamp(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:
+    out = look.Out(look.SCHEMAS["backup-status"])
+    look._backup_status(out, look.Raw(0, ("ok", metrics[0], "ok", metrics[1])), now)
+    return dict(allowed_lines("backup-status", out.text()))
+
+
+class BackupStatusTests(unittest.TestCase):
+    """The newest stored portal copy's age and the backup timer's last results, read from the
+    program's own metric files on ops1. Red before the check, green after."""
+
+    def test_the_check_reads_exactly_the_two_metric_files(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["backup-status"],
+            (
+                f"{look.BACKUP_METRICS_DIR}/control_plane_backup.prom",
+                f"{look.BACKUP_METRICS_DIR}/control_plane_backup_failed.prom",
+            ),
+        )
+        for path in look.FACT_FILES["backup-status"]:
+            look.assert_fact_path(path, "backup-status")
+
+    def test_the_program_writes_the_two_files_this_check_reads(self) -> None:
+        program = (
+            ROOT / "ansible" / "roles" / "control_plane_backup" / "files"
+            / "branchleft_control_plane_backup.py"
+        ).read_text()
+        self.assertIn(f'METRICS_DIR = pathlib.Path("{look.BACKUP_METRICS_DIR}")', program)
+        self.assertIn('METRICS_FILE = "control_plane_backup.prom"', program)
+        self.assertIn('FAILED_METRICS_FILE = "control_plane_backup_failed.prom"', program)
+        success = "control_plane_backup_last_success_timestamp_seconds"
+        failure = "control_plane_backup_last_failure_timestamp_seconds"
+        self.assertIn(f'SUCCESS_METRIC = "{success}"', program)
+        self.assertIn(f'FAILURE_METRIC = "{failure}"', program)
+
+    def test_the_check_is_one_named_read_and_no_command(self) -> None:
+        self.assertEqual(look.CHECKS["backup-status"], (look.Fact("backup-status"),))
+
+    def test_the_age_of_the_newest_copy_is_whole_hours_from_its_ship_time(self) -> None:
+        now = SHIPPED_AT + 5 * 3600 + 1800
+        got = _backup_fields((BACKUP_METRICS, BACKUP_FAILURE), now)
+        self.assertEqual(got["backup_metrics_status"], "ok")
+        self.assertEqual(got["backup_shipped_offsite_last"], _stamp(SHIPPED_AT))
+        self.assertEqual(got["backup_shipped_offsite_age_hours"], "5")
+        self.assertEqual(got["backup_verified_on_host_last"], _stamp(VERIFIED_AT))
+        self.assertEqual(got["backup_failure_status"], "ok")
+        self.assertEqual(got["backup_failure_last"], _stamp(FAILED_AT))
+        self.assertEqual(got["backup_failed_after_last_ship"], "false")
+
+    def test_a_failure_after_the_last_copy_is_flagged(self) -> None:
+        later = f"control_plane_backup_last_failure_timestamp_seconds {SHIPPED_AT + 60}\n"
+        got = _backup_fields((BACKUP_METRICS, later), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_failed_after_last_ship"], "true")
+
+    def test_absent_metric_files_print_their_state_and_no_time(self) -> None:
+        out = look.Out(look.SCHEMAS["backup-status"])
+        look._backup_status(out, look.Raw(0, ("absent", "", "absent", "")), SHIPPED_AT)
+        got = dict(allowed_lines("backup-status", out.text()))
+        self.assertEqual(
+            got, {"backup_metrics_status": "absent", "backup_failure_status": "absent"}
+        )
+
+    def test_no_shipped_copy_prints_none_and_no_age(self) -> None:
+        only_verified = "".join(
+            line for line in BACKUP_METRICS.splitlines(True) if "shipped_offsite" not in line
+        )
+        got = _backup_fields((only_verified, ""), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_shipped_offsite_last"], "none")
+        self.assertNotIn("backup_shipped_offsite_age_hours", got)
+
+    def test_text_outside_the_two_metric_lines_is_never_printed(self) -> None:
+        out = look.Out(look.SCHEMAS["backup-status"])
+        look._backup_status(
+            out, look.Raw(0, ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE)), SHIPPED_AT
+        )
+        text = out.text()
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn("stage=", text)
+
+    def test_the_check_runs_through_run_check_with_the_planted_files(self) -> None:
+        class Planted(look.Files):
+            def fact(self, name: str) -> look.Raw:
+                assert name == "backup-status"
+                return look.Raw(0, ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE))
+
+        text = look.run_check("backup-status", hostile_runner, Planted())
+        self.assertIn("backup_shipped_offsite_last: ", text)
+        for line in text.splitlines():
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["backup-status"], name, value), line)
 
 
 if __name__ == "__main__":

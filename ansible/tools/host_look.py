@@ -385,6 +385,11 @@ TAIL_PATHS: Final[Mapping[str, int]] = {
     "/var/lib/pull-trigger/last-applied": 1,
     "/var/log/pull-trigger/pull-trigger.log": 5,
 }
+# The backup program's metric files (its `METRICS_DIR`, written by `record_success` and
+# `record_failure`). Named here so the read and the program's paths are checked by a test.
+BACKUP_METRICS_DIR: Final = "/var/lib/branchleft/backup-worker-exporter"
+BACKUP_METRICS_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup.prom"
+BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.prom"
 # The named reads: a fixed list of files whose text this program reads and prints only as counts,
 # booleans and closed words (never a line, an id, an address or a path). A read is a name; its files
 # are fixed here, one exact path each, never a directory and never a pattern. `assert_fact_path`
@@ -422,6 +427,11 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # their forwarding options. Read for the controller's line alone, by key fingerprint, and only
     # its fingerprint and the closed labels of its `permitopen` targets are printed.
     "jump-keys": (JUMP_KEY_FILE,),
+    # ops1: the backup program's two metric files in the exporter directory it writes to. The
+    # success file holds the UTC times of its last verified and shipped stages; the failure file
+    # holds the time its nightly unit last failed. Read for the age of the newest stored copy and
+    # the last results; the text is never printed.
+    "backup-status": (BACKUP_METRICS_FILE, BACKUP_FAILED_FILE),
 }
 # The one named read that may hold a path the secret rule would refuse, and that exact path. The
 # directory of the file is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The rule
@@ -765,6 +775,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Fact("run-state"),
         Run(PORTAL_DB_ARGV),
     ),
+    # The newest stored portal copy's age and the backup's last results, from the metric files the
+    # backup program writes on ops1 (`FACT_FILES["backup-status"]`). One named read, no command.
+    "backup-status": (Fact("backup-status"),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -1488,6 +1501,16 @@ _PORTAL_DATABASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "database_controller_login": _BOOL,
 }
 
+_BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "backup_metrics_status": _enum(*READ_STATUS),
+    "backup_shipped_offsite_last": _TS,
+    "backup_shipped_offsite_age_hours": _INT,
+    "backup_verified_on_host_last": _TS,
+    "backup_failure_status": _enum(*READ_STATUS),
+    "backup_failure_last": _TS,
+    "backup_failed_after_last_ship": _BOOL,
+}
+
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
         {
@@ -1695,6 +1718,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _TENANT_IDS_SCHEMA,
         _PORTAL_DATABASE_SCHEMA,
     ),
+    "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
 }
 
 HEADER: Final = re.compile(r"host-look check=[a-z][a-z0-9-]{0,31}\Z")
@@ -3264,6 +3288,58 @@ def fmt_portal_database(out: Out, raw: Raw) -> None:
     out.put("database_controller_login", login == "1")
 
 
+_BACKUP_STAGE_LINE: Final = re.compile(
+    r"control_plane_backup_last_success_timestamp_seconds"
+    r'\{stage="(shipped_offsite|verified_on_host)"\} (\d{1,10})'
+)
+_BACKUP_FAILURE_LINE: Final = re.compile(
+    r"control_plane_backup_last_failure_timestamp_seconds (\d{1,10})"
+)
+
+
+def _backup_stamp(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _backup_status(out: Out, raw: Raw, now: float) -> None:
+    """The newest stored copy's age, and the last verified, shipped and failed times of the backup.
+
+    Only the program's own stage and failure lines are read; any other line is ignored. A file
+    that is not `ok` prints its state word and no time. The age is whole hours at `now`.
+    """
+    m_state, m_text, f_state, f_text = raw.lines
+    stages: dict[str, int] = {}
+    for line in m_text.splitlines():
+        match = _BACKUP_STAGE_LINE.fullmatch(line)
+        if match:
+            stages[match[1]] = int(match[2])
+    failure: int | None = None
+    for line in f_text.splitlines():
+        match = _BACKUP_FAILURE_LINE.fullmatch(line)
+        if match:
+            failure = int(match[1])
+    out.put("backup_metrics_status", _pick(m_state, READ_STATUS, "unreadable"))
+    out.put("backup_failure_status", _pick(f_state, READ_STATUS, "unreadable"))
+    shipped = stages.get("shipped_offsite")
+    if m_state == "ok":
+        verified = stages.get("verified_on_host")
+        shipped_text = _backup_stamp(shipped) if shipped is not None else "none"
+        verified_text = _backup_stamp(verified) if verified is not None else "none"
+        out.put("backup_shipped_offsite_last", shipped_text)
+        if shipped is not None:
+            out.put("backup_shipped_offsite_age_hours", max(0, int(now - shipped)) // 3600)
+        out.put("backup_verified_on_host_last", verified_text)
+    if f_state == "ok":
+        out.put("backup_failure_last", _backup_stamp(failure) if failure is not None else "none")
+    if failure is not None and shipped is not None:
+        out.put("backup_failed_after_last_ship", failure > shipped)
+
+
+def fmt_backup_status(out: Out, results: Sequence[Raw]) -> None:
+    """The backup's copy age and last results, read at the moment of the look."""
+    _backup_status(out, results[0], datetime.now(UTC).timestamp())
+
+
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
     unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db = results
@@ -3519,6 +3595,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
     "controller-pass": fmt_controller_pass,
+    "backup-status": fmt_backup_status,
 }
 
 
