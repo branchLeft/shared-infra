@@ -1154,16 +1154,21 @@ class StoppedRunner(FakeRunner):
 
     interrupt = rt.INTERRUPT_NOTIFY
     pending: list[str] | None = ["restart the thing"]  # noqa: RUF012
+    # The newer apply's exit status; None is the kill the callback makes at the stop point.
+    exit_code: int | None = None
 
     def play(self, step: str, tree: rt.Tree, playbook: Path) -> rt.Apply:
         if step != "newer":
             return super().play(step, tree, playbook)
         self.steps.append(step)
         killed = self.pending is not None
+        status = self.exit_code
+        if status is None:
+            status = -signal.SIGKILL if killed else 0
         return rt.Apply(
             step,
             0.0,
-            -signal.SIGKILL if killed else 0,
+            status,
             changed=1,
             changed_tasks=["alpha : write the thing"],
             recap=False,
@@ -1202,6 +1207,59 @@ class InterruptTest(unittest.TestCase):
         self.assertEqual(result.verdict, "not proven")
         self.assertIn("did not reach the stop point", result.reason)
         self.assertEqual(result.exit_code, 3)
+
+    def test_an_apply_that_ends_without_the_kill_is_not_stopped(self) -> None:
+        # Pending handlers in the marker are not enough: only a run the callback killed is stopped.
+        class Ended(StoppedRunner):
+            exit_code = 0
+
+        base = complete_state()
+        result = self.run_stopped([base, base, base, base], Ended)
+        self.assertEqual(result.verdict, "not proven")
+        self.assertIn("did not reach the stop point", result.reason)
+        self.assertEqual(result.exit_code, 3)
+
+    def test_a_notifying_task_that_changed_nothing_does_not_stop_the_run(self) -> None:
+        # The target already holds the new content, so the notifying copy changes nothing: the
+        # callback must let the run finish, write no marker and run no handler.
+        ansible = shutil.which("ansible-playbook") or str(
+            Path(sys.executable).parent / "ansible-playbook"
+        )
+        if not Path(ansible).exists():
+            self.skipTest("ansible-playbook is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "conf"
+            target.write_text("new\n", encoding="utf-8")
+            handler_out = root / "handler-ran"
+            playbook = root / "play.yml"
+            playbook.write_text(
+                "- hosts: localhost\n"
+                "  gather_facts: false\n"
+                "  connection: local\n"
+                "  tasks:\n"
+                "    - name: write the config\n"
+                "      ansible.builtin.copy:\n"
+                '        content: "new\\n"\n'
+                f"        dest: {target}\n"
+                "      notify: restart the thing\n"
+                "  handlers:\n"
+                "    - name: restart the thing\n"
+                "      ansible.builtin.copy:\n"
+                '        content: "restarted\\n"\n'
+                f"        dest: {handler_out}\n",
+                encoding="utf-8",
+            )
+            marker = root / "interrupt.json"
+            env = {**os.environ, **rt.interrupt_callback_env(marker)}
+            env["ANSIBLE_CALLBACK_PLUGINS"] = str(rt.CALLBACK_DIR)
+            env["ANSIBLE_LOCALHOST_WARNING"] = "False"
+            env["ANSIBLE_INTERPRETER_PYTHON"] = sys.executable
+            code, out = rt.sh([ansible, "-i", "localhost,", str(playbook)], root, env, 120)
+            self.assertEqual(code, 0, out[-400:])
+            self.assertIsNone(rt.read_pending(marker))
+            self.assertFalse(marker.exists(), "a run that changed nothing wrote a stop marker")
+            self.assertFalse(handler_out.exists())
 
     def test_the_pending_handlers_are_read_only_from_a_marker_that_says_them(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
