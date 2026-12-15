@@ -135,6 +135,14 @@
           no_log: true
           changed_when: false
 
+        - name: Read the size of the stand-in (diagnostic, size only)
+          ansible.builtin.stat:
+            path: /etc/branchleft/state-copy.env
+            get_checksum: false
+          register: control_plane_backup_diag_stat
+        - name: Show the stand-in size (diagnostic)
+          ansible.builtin.debug:
+            msg: "stand-in size {{ control_plane_backup_diag_stat.stat.size }}"
         - name: Apply the role with the timer asked for
           ansible.builtin.include_role:
             name: branchleft.control_plane_backup
