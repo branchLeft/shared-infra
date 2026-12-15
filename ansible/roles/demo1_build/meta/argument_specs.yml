@@ -27,7 +27,7 @@ argument_specs:
           together with the files under files/ghost-platform and every checksum
           in demo1_build_release_files. It must be at or after the commit that
           moved the drain flags to /var/lib/branchleft-broker/drain-flags.
-        default: 567033aad2e12092935e295691f18b1b0c7a401c
+        default: 6961cd79d24d11a3b68d71bdad8fb8aa2b9f2a0f
       demo1_build_release_files:
         type: list
         elements: dict
