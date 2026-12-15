@@ -469,7 +469,9 @@ class ClaimTests(EntryTestCase):
     def test_claim_takes_the_first_free_uid_and_ports_and_makes_the_volumes(self) -> None:
         code, out, err = self.host.request(f"claim {SLUG}")
         self.assertEqual((code, err), (entry.EXIT_DONE, ""))
-        self.assertEqual(out, "claimed uid=30000 port_a=40000 port_b=40001 port_health=40002\n")
+        self.assertEqual(
+            out, "claimed uid=30000 port_a=40000 port_b=40001 port_health=40002 port_front=40003\n"
+        )
         self.assertEqual(self.host.claims, {SLUG: 30000})
         self.assertEqual(
             self.host.calls[-1].argv, ["/fake/volume", "--uid", "30000", SLUG], self.host.calls
@@ -483,7 +485,9 @@ class ClaimTests(EntryTestCase):
         self.host.claims["example-hand2"] = 30002
         code, out, _err = self.host.request(f"claim {OTHER}")
         self.assertEqual(code, entry.EXIT_DONE)
-        self.assertEqual(out, "claimed uid=30003 port_a=40004 port_b=40005 port_health=40006\n")
+        self.assertEqual(
+            out, "claimed uid=30003 port_a=40004 port_b=40005 port_health=40006 port_front=40007\n"
+        )
 
     def test_a_slug_that_exists_anywhere_is_refused_and_nothing_is_written(self) -> None:
         # Guard: slug_in_use and the claim check. A tenant set up by hand is never touched.
@@ -1846,12 +1850,14 @@ class StatusTests(EntryTestCase):
         self.assertEqual(
             self.host.request(f"status {SLUG}")[1],
             "claimed-here=yes\nuid=30000\nport_a=40000\nport_b=40001\nport_health=40002\n"
+            "port_front=40003\n"
             "volumes=yes\nsecrets=no\nstack=no\nenabled=no\nslot=no\nunit=inactive\n",
         )
         self.host.get_to("key")
         self.assertEqual(
             self.host.request(f"status {SLUG}")[1],
             "claimed-here=yes\nuid=30000\nport_a=40000\nport_b=40001\nport_health=40002\n"
+            "port_front=40003\n"
             "volumes=yes\nsecrets=yes\nstack=no\nenabled=yes\nslot=yes\nunit=inactive\n",
         )
 

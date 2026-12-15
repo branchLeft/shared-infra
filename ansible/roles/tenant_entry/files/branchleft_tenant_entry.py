@@ -34,7 +34,8 @@ STEP_TIMEOUT_SECONDS: Final = 120
 # The tenant uid range is the volume program's own (TENANT_UID_MIN, TENANT_UID_MAX).
 UID_MIN: Final = 30000
 UID_MAX: Final = 30999
-# Four ports to a tenant: colour a, colour b, the health router, and one left spare.
+# Four ports to a tenant: colour a, colour b, the health router, and port_front, reserved for the
+# per-tenant front that the swap will later write (nothing listens on it yet).
 PORT_BASE: Final = 40000
 PORT_BLOCKS: Final = 250
 PORT_BLOCK_SIZE: Final = 4
@@ -641,7 +642,10 @@ def step_claim(host: Host, slug: str) -> list[str]:
     if outcome.returncode != 0:
         release_unclaimed_marker(host, slug)
         fail("volumes", detail_of(outcome))
-    return [f"claimed uid={uid} port_a={port} port_b={port + 1} port_health={port + 2}"]
+    return [
+        f"claimed uid={uid} port_a={port} port_b={port + 1} port_health={port + 2} "
+        f"port_front={port + 3}"
+    ]
 
 
 def release_orphan_marker(host: Host, slug: str) -> None:
@@ -1297,6 +1301,7 @@ def step_status(host: Host, slug: str) -> list[str]:
         f"port_a={port}",
         f"port_b={port + 1}",
         f"port_health={port + 2}",
+        f"port_front={port + 3}",
         f"volumes={'yes' if slug in list_claims(host) else 'no'}",
         f"secrets={'yes' if file_is_closed(host, env_path(host, slug)) else 'no'}",
         f"stack={'yes' if stack_is_in_place(host, slug) else 'no'}",
