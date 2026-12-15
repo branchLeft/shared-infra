@@ -3370,9 +3370,7 @@ def fmt_backup_status(out: Out, results: Sequence[Raw]) -> None:
     _backup_status(out, results[0], datetime.now(UTC).timestamp())
 
 
-_MEMINFO_LINE: Final = re.compile(
-    r"(MemTotal|MemAvailable|SwapTotal|SwapFree):[ \t]+(\d{1,15}) kB"
-)
+_MEMINFO_LINE: Final = re.compile(r"(MemTotal|MemAvailable|SwapTotal|SwapFree):[ \t]+(\d{1,15}) kB")
 _MEMINFO_FIELDS: Final[tuple[tuple[str, str], ...]] = (
     ("MemTotal", "mem_total_mib"),
     ("MemAvailable", "mem_available_mib"),
