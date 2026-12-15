@@ -52,8 +52,10 @@ demo1_build_wrapper_path: "{{ broker_deploy_wrapper_path | default('/usr/local/s
 
 # The base domain of the demo's one wildcard site (*.<base>): every demo hostname is one
 # label below it. Empty turns the production candidate off, and the plan and apply say
-# so. Lower-case, at least two labels, no wildcard character.
-demo1_build_wildcard_base: ''
+# so. Lower-case, at least two labels, no wildcard character. trypublicpress.co.uk is the demo
+# domain (branchLeft/workspace#1254, comment 7733356691; HLD D5). Setting it turns on candidate
+# staging at the next apply.
+demo1_build_wildcard_base: trypublicpress.co.uk
 
 # The root-only file the owner places once, holding the DNS-01 token of the demo's own
 # DNS project. The role never reads it: it only looks at the file's owner and mode, and
