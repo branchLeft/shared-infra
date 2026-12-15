@@ -5100,10 +5100,8 @@ class BackupStatusTests(unittest.TestCase):
             look.assert_fact_path(path, "backup-status")
 
     def test_the_program_writes_the_two_files_this_check_reads(self) -> None:
-        program = (
-            ROOT / "ansible" / "roles" / "control_plane_backup" / "files"
-            / "branchleft_control_plane_backup.py"
-        ).read_text()
+        files_dir = ROOT / "ansible" / "roles" / "control_plane_backup" / "files"
+        program = (files_dir / "branchleft_control_plane_backup.py").read_text()
         self.assertIn(f'METRICS_DIR = pathlib.Path("{look.BACKUP_METRICS_DIR}")', program)
         self.assertIn('METRICS_FILE = "control_plane_backup.prom"', program)
         self.assertIn('FAILED_METRICS_FILE = "control_plane_backup_failed.prom"', program)
