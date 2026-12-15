@@ -141,6 +141,16 @@
           vars:
             control_plane_backup_timer_enabled: true
 
+        # The role must not keep the file's secret text after its check, even on a
+        # success. The value is never printed: only the emptiness is asserted.
+        - name: Assert the role left no state-copy file content in play memory
+          ansible.builtin.assert:
+            that:
+              - (control_plane_backup_env_content | default({})).content | default('') | length == 0
+            quiet: true
+            fail_msg: The role kept the state-copy environment file content after its check.
+          no_log: true
+
         - name: Remove the stand-in
           ansible.builtin.file:
             path: /etc/branchleft/state-copy.env
