@@ -25,7 +25,7 @@
       ansible.builtin.assert:
         that:
           - owner_login_keys_lines | select('equalto', scenario_old_public) | list | length == 1
-          - owner_login_keys_lines | select('equalto', '# scenario: a line the role must not touch') | list | length == 1
+          - "owner_login_keys_lines | select('equalto', '# scenario: a line the role must not touch') | list | length == 1"
           - owner_login_keys_role_vars.owner_login_keys_public_keys | difference(owner_login_keys_lines) | length == 0
           - owner_login_keys_lines | length == 2 + (owner_login_keys_role_vars.owner_login_keys_public_keys | length)
         quiet: true
