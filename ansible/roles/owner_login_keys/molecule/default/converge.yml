@@ -1,0 +1,47 @@
+---
+- name: Check mode first, which must change nothing
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Run the role in check mode
+      check_mode: true
+      ansible.builtin.include_role:
+        name: branchleft.owner_login_keys
+
+    - name: Read root's authorised keys after the check-mode run
+      ansible.builtin.slurp:
+        src: /root/.ssh/authorized_keys
+      register: owner_login_keys_after_check
+      no_log: true
+
+    - name: Read the role's own list of keys
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../vars/main.yml'
+        name: owner_login_keys_role_vars
+      no_log: true
+
+    - name: Assert the check-mode run left every owner key out of the file
+      ansible.builtin.assert:
+        that:
+          - owner_login_keys_role_vars.owner_login_keys_public_keys | select('in', (owner_login_keys_after_check.content | b64decode).splitlines()) | list | length == 0
+        quiet: true
+        fail_msg: The check-mode run changed root's authorised keys.
+      no_log: true
+
+- name: Converge the role
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.owner_login_keys
+
+    # The control case for the log check in verify.yml: a task with no no_log that is given a
+    # known value. If the log did not show it, an empty scan would mean nothing.
+    - name: Run a harmless command that is given a canary argument
+      ansible.builtin.command:
+        argv:
+          - /bin/true
+          - OWNER_LOGIN_KEYS_CANARY
+      changed_when: false
+      check_mode: false

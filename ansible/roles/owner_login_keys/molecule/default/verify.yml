@@ -1,0 +1,52 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read the role's own list of keys
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../vars/main.yml'
+        name: owner_login_keys_role_vars
+      no_log: true
+
+    - name: Read root's authorised keys
+      ansible.builtin.slurp:
+        src: /root/.ssh/authorized_keys
+      register: owner_login_keys_file
+      no_log: true
+
+    - name: Split the file into lines
+      ansible.builtin.set_fact:
+        owner_login_keys_lines: "{{ (owner_login_keys_file.content | b64decode).splitlines() }}"
+      no_log: true
+
+    # Three lines: the old key, the scenario comment, and the owner key. A duplicate or a lost line fails here.
+    - name: Assert the old key is kept, the other line is untouched, and each owner key is present once
+      ansible.builtin.assert:
+        that:
+          - owner_login_keys_lines | select('equalto', scenario_old_public) | list | length == 1
+          - owner_login_keys_lines | select('equalto', '# scenario: a line the role must not touch') | list | length == 1
+          - owner_login_keys_role_vars.owner_login_keys_public_keys | difference(owner_login_keys_lines) | length == 0
+          - owner_login_keys_lines | length == 2 + (owner_login_keys_role_vars.owner_login_keys_public_keys | length)
+        quiet: true
+        fail_msg: Root's authorised keys do not hold the old key kept once, the other line, and each owner key once.
+      no_log: true
+
+    # ANS-16 proof: the canary must be in the log, so an empty scan means something, and no key body may be.
+    - name: Read the scenario log on the controller
+      ansible.builtin.set_fact:
+        owner_login_keys_log: "{{ lookup('ansible.builtin.file', scenario_log_path) }}"
+      delegate_to: localhost
+      run_once: true
+      no_log: true
+
+    - name: Assert the canary reached the log and no key body did
+      ansible.builtin.assert:
+        that:
+          - "'OWNER_LOGIN_KEYS_CANARY' in owner_login_keys_log"
+          - "scenario_old_public.split(' ')[1] not in owner_login_keys_log"
+          - "owner_login_keys_role_vars.owner_login_keys_public_keys | map('split', ' ') | map('last') | list | select('in', owner_login_keys_log) | list | length == 0"
+        quiet: true
+        fail_msg: The log does not show the canary, or it shows a key body.
+      run_once: true
+      no_log: true

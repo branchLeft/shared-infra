@@ -1,0 +1,12 @@
+---
+# Not part of the interface: role vars outrank inventory and play vars, so a caller cannot move these.
+owner_login_keys_user: root
+# One ed25519 public key on one line, with an optional comment of printable ASCII and nothing in front.
+owner_login_keys_key_pattern: '^ssh-ed25519 [A-Za-z0-9+/]{68}( [ -~]+)?\Z'
+
+# The owner's public login keys, one line each. These are public keys, not secrets. The role adds
+# each one to root's authorised keys and removes no line (exclusive is false in tasks/main.yml), so
+# the owner's existing key keeps working. A later change makes this list the whole file (exclusive
+# true) only in a PR of its own, once the new key has been proven on every server.
+owner_login_keys_public_keys:
+  - 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGjQUfZTeF93a8kayx/i8NuJmjyVqTuoNmhveqd6+VCF owner-workstation-2026-12'

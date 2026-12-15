@@ -1,0 +1,39 @@
+---
+# Every input is checked before root's authorised keys file is touched. The messages name the
+# entry that is wrong and never print a key.
+- name: Refuse an empty key list
+  ansible.builtin.assert:
+    that:
+      - owner_login_keys_public_keys | length > 0
+    quiet: true
+    fail_msg: owner_login_keys_public_keys is empty. The role refuses to run with nothing to add.
+
+- name: Refuse a key entry that is not one ed25519 public key on one line
+  ansible.builtin.assert:
+    that:
+      - owner_login_keys_public_keys | select('match', owner_login_keys_key_pattern) | list | length == owner_login_keys_public_keys | length
+    quiet: true
+    fail_msg: An entry of owner_login_keys_public_keys is not one ed25519 public key on one line, with no options in front.
+  no_log: true
+
+- name: Refuse the same key listed twice
+  ansible.builtin.assert:
+    that:
+      - owner_login_keys_public_keys | unique | list | length == owner_login_keys_public_keys | length
+    quiet: true
+    fail_msg: owner_login_keys_public_keys lists the same key more than once.
+
+# Additive on purpose: exclusive is false, so every line already in root's file stays, the owner's
+# existing key included. Each key is one loop item; with exclusive false a loop is safe, as it is
+# not the exclusive write that loses the earlier items.
+- name: Add each owner public key to root's authorised keys, removing no line
+  ansible.posix.authorized_key:
+    user: '{{ owner_login_keys_user }}'
+    key: '{{ item }}'
+    exclusive: false
+    manage_dir: true
+  loop: '{{ owner_login_keys_public_keys }}'
+  loop_control:
+    label: owner public key
+  no_log: true
+  diff: false
