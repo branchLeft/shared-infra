@@ -2457,7 +2457,7 @@ class ScheduledAfterFailureTests(Quiet):
         fake = self.fake({999: self.FAILED})
         listed = self.jobs(**self.FAILED)
         listed["total_count"] = 9
-        fake.jobs["999"] = listed
+        fake.jobs = {**fake.jobs, "999": listed}
         self.assertEqual("off", self.decide(fake)["switch"])
 
 

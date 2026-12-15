@@ -87,9 +87,9 @@ BLOCKING_JOBS = ("deliver", "deliver-held", "cut", "cut-held")
 FAILED_CONCLUSIONS = frozenset(
     {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
 )
-# What holds a scheduled start: the failures without a cancel. A cancelled delivery is most often
-# one that a newer run superseded, and it must not hold every later schedule for ever. The newest
-# run that delivered decides, so a later delivery that ended well releases the hold.
+# What holds a scheduled start: the failures without a cancel, so a cancelled delivery holds no
+# schedule. The newest run that delivered decides, so a later delivery that ended well releases
+# the hold.
 HELD_CONCLUSIONS = FAILED_CONCLUSIONS - {"cancelled"}
 DELIVERING_JOBS = ("deliver", "deliver-held")
 # The jobs that only start a later release when main has moved on. They change no host, so an older

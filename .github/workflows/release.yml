@@ -16,15 +16,16 @@ name: Release
 # Carrying a merge. A merge that lands while a release is busy is not dropped by the run that found
 # the busy one: that run is refused, says which run it waited for, and stays green. Its follow-on
 # job starts one run of main's tip whenever main's tip is not the commit this run was started on,
-# and the time is in the day window. A failed release is not lost by itself: the next day start
-# (a push, or a backstop schedule) carries the merge. Until a day start runs, a merge whose release
-# failed waits. A release whose plan GitHub's queue replaces with the drift check's plan ends red
-# and waits the same way, for the next merge or the backstop. Two runs at the same tip are harmless:
-# the second is refused while the first delivers, or finds every host at its target.
+# and the time is in the day window, unless this run's own delivering job failed. A failed release
+# is carried by a new push or a manual start. A scheduled start delivers nothing while the newest
+# run that delivered has failed, so a merge whose release failed waits for one of those. A release
+# whose plan GitHub's queue replaces with the drift check's plan ends red and waits the same way,
+# for the next merge or a manual start. Two runs at the same tip are harmless: the second is refused
+# while the first delivers, or finds every host at its target.
 #
 # An unreadable list of the other runs is read three times in all, ten seconds apart. If the last
 # read fails too, the job ends red and says nothing was delivered by this run and that the next
-# day start carries the merge. A refusal because an older run is busy stays green.
+# push carries the merge. A refusal because an older run is busy stays green.
 #
 # The jobs, in order:
 #   decide        reads main and every host tag, holds no secret, and prints the host lists. A list

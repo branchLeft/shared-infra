@@ -62,9 +62,8 @@ whose `deliver` or `deliver-held` job ran and was not skipped. If one of that ru
 `action_required`, the scheduled start delivers nothing, and its summary names that run and says a
 new merge or a manual start is needed. A host that run did not settle has no tag, so a schedule
 would otherwise send it the same commits again by itself. A cancelled job is not read as a failure
-here: a delivery cancelled because a newer run superseded it must not hold schedules for ever. Runs
-that delivered nothing do not hide a failure, and a later delivery that ended well releases the
-hold. A push and a manual start are not held by this. If the runs or their jobs cannot be read
+here, so a cancelled delivery holds no schedule. Runs that delivered nothing do not hide a failure:
+the newest run that delivered decides, so a later delivery that ended well releases the hold. A push and a manual start are not held by this. If the runs or their jobs cannot be read
 whole, the scheduled start delivers nothing.
 
 **The backstop is a likely bound, not a promise.** A merge waits for the next start that lands in the
