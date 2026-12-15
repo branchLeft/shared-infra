@@ -42,6 +42,18 @@ CHECK_RUN = "Run the identity reconciler's --check on the configuration it reads
 CHECK_SHOW = "Show what the identity check finds for each object"
 CHECK_DRIFT = "Refuse a plan that finds drift or an object the reconciler would create"
 CHECK_FAILED = "Refuse a plan whose identity check did not run clean"
+CHECK_GATE = "Check the identity configuration only when its image is on the host"
+CHECK_IMAGE = "Look for the check image on this host"
+CHECK_IMAGE_SKIP = "Say that the check is skipped because its image is not on the host"
+CHECK_JOURNEY_STAT = "Look for the installed journey password file, for the plan's check"
+APPLY_BLOCK = (
+    "Reconcile the identity configuration, then clear the scratch directory and the run's output"
+)
+APPLY_JOURNEY_STAT = "Look for the installed journey password file"
+WRITE_CONFIG = "Write the reconciler's configuration"
+EARLIER_INSTALL = (
+    "Install a journey password an earlier run left, root-only, never over an installed one"
+)
 PAT_REFUSAL = (
     "Refuse a service account token that is absent, a link, not the image user's, or open to others"
 )
@@ -56,6 +68,7 @@ QUIET = {
     "Write the reconciler's configuration",
     "Remove the scratch directory",
     CHECK_RUN,
+    CHECK_IMAGE,
 }
 
 
@@ -394,7 +407,17 @@ class CheckPlanTests(unittest.TestCase):
             "ansible_check_mode and control_plane_identity_check_supported | ansible.builtin.bool",
         )
         self.assertEqual(
-            _block_names(CHECK_BLOCK), [CHECK_RUN, CHECK_SHOW, CHECK_DRIFT, CHECK_FAILED]
+            _block_names(CHECK_BLOCK),
+            [
+                CHECK_IMAGE,
+                CHECK_IMAGE_SKIP,
+                CHECK_JOURNEY_STAT,
+                CHECK_GATE,
+                CHECK_RUN,
+                CHECK_SHOW,
+                CHECK_DRIFT,
+                CHECK_FAILED,
+            ],
         )
         names = list(_by_name())
         self.assertLess(names.index(CHECK_BLOCK), names.index(RUN))
@@ -484,6 +507,69 @@ class CheckPlanTests(unittest.TestCase):
         names = list(by_name)
         self.assertLess(names.index(PAT_REFUSAL), names.index(CHECK_BLOCK))
         self.assertLess(names.index(PAT_REFUSAL), names.index(RUN))
+
+
+class OrderingAndImageTests(unittest.TestCase):
+    """The apply's journey reads keep their main order; the plan's check has its own read, its
+    image is checked first, and the runs keep the flags that keep them safe."""
+
+    def test_the_apply_reads_the_installed_journey_file_after_the_earlier_install(self) -> None:
+        names = _block_names(APPLY_BLOCK)
+        self.assertIn(APPLY_JOURNEY_STAT, names)
+        self.assertLess(names.index(WRITE_CONFIG), names.index(APPLY_JOURNEY_STAT))
+        self.assertLess(names.index(EARLIER_INSTALL), names.index(APPLY_JOURNEY_STAT))
+        self.assertLess(names.index(APPLY_JOURNEY_STAT), names.index(RUN))
+
+    def test_the_apply_journey_stat_is_not_at_the_outer_level(self) -> None:
+        outer = [str(task.get("name")) for task in _tasks(IDENTITY)[0]["block"]]
+        self.assertNotIn(APPLY_JOURNEY_STAT, outer)
+
+    def test_the_plan_reads_the_installed_journey_file_with_its_own_stat(self) -> None:
+        self.assertIn(CHECK_JOURNEY_STAT, _block_names(CHECK_BLOCK))
+        self.assertNotIn(CHECK_JOURNEY_STAT, _block_names(APPLY_BLOCK))
+        check_run = str(_section(_by_name()[CHECK_RUN], "ansible.builtin.command"))
+        apply_run = str(_section(_by_name()[RUN], "ansible.builtin.command"))
+        self.assertIn("control_plane_identity_check_journey_stat.stat.exists", check_run)
+        self.assertNotIn("control_plane_identity_journey_installed_stat", check_run)
+        self.assertIn("control_plane_identity_journey_installed_stat.stat.exists", apply_run)
+
+    def test_the_check_image_is_inspected_first_and_read_only(self) -> None:
+        image = _section(_by_name()[CHECK_IMAGE], "ansible.builtin.command")
+        self.assertEqual(
+            image["argv"], ["docker", "image", "inspect", "{{ control_plane_effective_image }}"]
+        )
+        self.assertIs(_by_name()[CHECK_IMAGE]["check_mode"], False)
+        self.assertIs(_by_name()[CHECK_IMAGE]["changed_when"], False)
+        self.assertIs(_by_name()[CHECK_IMAGE]["failed_when"], False)
+        names = _block_names(CHECK_BLOCK)
+        self.assertLess(names.index(CHECK_IMAGE), names.index(CHECK_RUN))
+
+    def test_a_missing_image_skips_the_check_and_does_not_fail_the_plan(self) -> None:
+        skip = _by_name()[CHECK_IMAGE_SKIP]
+        self.assertEqual(skip["when"], "control_plane_identity_check_image.rc | default(-1) != 0")
+        self.assertEqual(
+            _by_name()[CHECK_IMAGE_SKIP]["ansible.builtin.debug"]["msg"],
+            "check skipped: image not on host",
+        )
+        gate = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == CHECK_GATE)
+        self.assertEqual(gate["when"], "control_plane_identity_check_image.rc | default(-1) == 0")
+        self.assertEqual(
+            _block_names(CHECK_GATE), [CHECK_RUN, CHECK_SHOW, CHECK_DRIFT, CHECK_FAILED]
+        )
+
+    def test_the_runs_remove_their_container_and_join_the_host_network(self) -> None:
+        for name in (RUN, CHECK_RUN):
+            run = str(_section(_by_name()[name], "ansible.builtin.command"))
+            self.assertIn("'--rm'", run, name)
+            self.assertIn("'--network', 'host'", run, name)
+
+    def test_the_journey_password_is_mounted_read_only_in_both_runs(self) -> None:
+        mount = (
+            "control_plane_identity_journey_password_file ~ ':/journey/' "
+            "~ control_plane_identity_journey_password_name ~ ':ro'"
+        )
+        for name in (RUN, CHECK_RUN):
+            self.assertIn(mount, str(_section(_by_name()[name], "ansible.builtin.command")), name)
 
 
 class ConstantsTests(unittest.TestCase):
