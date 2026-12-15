@@ -55,9 +55,10 @@ demo1_build_wrapper_path: "{{ broker_deploy_wrapper_path | default('/usr/local/s
 # so. Lower-case, at least two labels, no wildcard character.
 demo1_build_wildcard_base: ''
 
-# The root-only file the owner places once, holding the DNS-01 token of the demo's own
-# DNS project. The role never reads it: it only looks at the file's owner and mode, and
-# gives Caddy the path. A file directly in /etc/branchleft/secrets.
+# The root-only file holding the DNS-01 token of the demo's own DNS project, written
+# from what the gated delivery brings. The role never reads it into a variable: it looks
+# at the file's owner and mode, and gives Caddy the path. A file directly in
+# /etc/branchleft/secrets.
 demo1_build_dns_token_file: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
 
 # The Caddy image that judges the production candidate: the demo edge's image, with the
