@@ -210,7 +210,7 @@ _OCCUPANCY_RECORD_READ_BYTES = 64
 # broker's `BROKER_DEMO_MAIL_DOMAIN` (shared-infra's broker env template), and
 # `start` refuses a slot whose compose file names another one, so a drift is a
 # refusal and never a silent 401 on every send.
-DEMO_MAIL_DOMAIN = "demo.trypublicpress.co.uk"
+DEMO_MAIL_DOMAIN = "trypublicpress.co.uk"
 # The compose file's own environment file, which holds the spool's drain token,
 # so `docker compose` can read the file at all. Never the slot's key.
 SPOOL_ENV_PATH = "/etc/branchleft/mail-spool.env"
