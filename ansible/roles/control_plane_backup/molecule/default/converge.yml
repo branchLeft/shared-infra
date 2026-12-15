@@ -98,3 +98,9 @@
             enabled: false
             state: stopped
           changed_when: false
+
+        # The timer-asked apply above wrote the switch file as 1. Apply the defaults again so the
+        # file reads 0 before the idempotence run, which must change nothing.
+        - name: Apply the role with the defaults again, so the timer switch reads zero
+          ansible.builtin.include_role:
+            name: branchleft.control_plane_backup
