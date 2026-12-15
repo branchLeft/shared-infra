@@ -13,6 +13,7 @@
 - nextcloud_stack
 - backup_worker
 - backup_restore
+- control_plane_backup
 - control_plane_db
 - node_exporter
 - mail_collector_inputs
