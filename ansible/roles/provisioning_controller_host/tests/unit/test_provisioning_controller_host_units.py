@@ -69,6 +69,9 @@ ALLOWED_PREFIXES = (
     "/etc/systemd/system/provisioning-controller.",
     # The approvals relay's own units (test_provisioning_controller_relay_units.py).
     "/etc/systemd/system/provisioning-controller-relay.",
+    # The placement recorder's program, installed where its own header documents it (see
+    # test_provisioning_controller_host_recorder.py). A prefix match: longer names also pass.
+    "/usr/local/sbin/branchleft-placement-record",
 )
 # The words a model key or an agent program would bring. The unit and the programs hold none.
 AGENT_WORDS = ("ANTHROPIC", "OPENAI", "claude", "codex", "API_KEY")
@@ -135,7 +138,8 @@ def tasks() -> list[dict[str, object]]:
 def module_of(task: dict[str, object]) -> str:
     """Return the short name of the module a task calls."""
     reserved = {"name", "when", "register", "notify", "loop", "loop_control", "no_log", "diff",
-                "failed_when", "changed_when", "vars", "check_mode", "tags"}  # fmt: skip
+                "failed_when", "changed_when", "vars", "check_mode", "tags",
+                "delegate_to", "become"}  # fmt: skip
     (name,) = [k for k in task if k not in reserved]
     return name.rsplit(".", 1)[-1]
 
