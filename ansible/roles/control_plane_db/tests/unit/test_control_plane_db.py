@@ -1360,9 +1360,7 @@ class PrincipalsTests(unittest.TestCase):
         )
         entries = cast(list[dict[str, str]], constants["control_plane_db_new_logins"])
         prospect = next(e for e in entries if e["login"].endswith("prospect_login }}"))
-        self.assertEqual(
-            prospect["credential"], "{{ control_plane_db_prospect_credential_file }}"
-        )
+        self.assertEqual(prospect["credential"], "{{ control_plane_db_prospect_credential_file }}")
         # The module makes a kept credential root:root 0600 unless the login's entry names a group
         # and mode (the documents reader's does); the front door's entry names none, so the plain
         # apply relaxes it after.
