@@ -99,3 +99,11 @@ argument_specs:
           still run), refuses identifiers that would drop a tenant the installed ones name, installs
           /etc/branchleft/control-plane/identity-outputs.json (root, group 1000, 0640) and restarts the
           portal and the console only when that file changed. A plan runs nothing and says so. Not a secret.
+      control_plane_identity_check_supported:
+        type: bool
+        default: false
+        description: >-
+          Whether the image the stack runs has the reconciler's --check. On, a plan runs the read-only check
+          on this host (the configuration on stdin, the token mounted read-only, no file written) and prints
+          the word and the kind and name of each object; drift or an object to create fails the plan. Off, a
+          plan runs nothing. Set only with the pin that has --check. Not a secret.
