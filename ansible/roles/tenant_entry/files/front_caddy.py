@@ -45,13 +45,17 @@ class ListenAddressError(FrontCaddyError):
 
 
 def _port(name: str, value: int) -> int:
-    if isinstance(value, bool) or not PORT_MIN <= value <= PORT_MAX:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise PortOutOfRangeError(name)
+    if not PORT_MIN <= value <= PORT_MAX:
         raise PortOutOfRangeError(name)
     return value
 
 
 def render_front_caddyfile(front_port: int, live_port: int, listen: str) -> str:
     """Return the Caddyfile text for a front on `listen`:`front_port`, proxying to `live_port`.
+
+    The site address names no host, and a bind directive names the listen address.
 
     The site is plain HTTP: TLS is the edge's job, and the front sits behind it on the private
     network. The front and the live colour must be different ports, or the front would proxy to
@@ -70,4 +74,6 @@ def render_front_caddyfile(front_port: int, live_port: int, listen: str) -> str:
         address = ipaddress.IPv4Address(listen)
     except ValueError as error:
         raise ListenAddressError(listen) from error
-    return f"http://{address}:{front} {{\n\treverse_proxy {UPSTREAM_HOST}:{live}\n}}\n"
+    # A host-agnostic site address with a bind: the listener binds `listen`, and the site matches
+    # every Host header, so the edge's forwarded requests reach the live colour.
+    return f"http://:{front} {{\n\tbind {address}\n\treverse_proxy {UPSTREAM_HOST}:{live}\n}}\n"
