@@ -20,10 +20,15 @@
         name: owner_login_keys_role_vars
       no_log: true
 
+    - name: Split root's authorised keys after the check-mode run into lines
+      ansible.builtin.set_fact:
+        owner_login_keys_after_lines: "{{ (owner_login_keys_after_check.content | b64decode).splitlines() }}"
+      no_log: true
+
     - name: Assert the check-mode run left every owner key out of the file
       ansible.builtin.assert:
         that:
-          - owner_login_keys_role_vars.owner_login_keys_public_keys | select('in', (owner_login_keys_after_check.content | b64decode).splitlines()) | list | length == 0
+          - owner_login_keys_role_vars.owner_login_keys_public_keys | select('in', owner_login_keys_after_lines) | list | length == 0
         quiet: true
         fail_msg: The check-mode run changed root's authorised keys.
       no_log: true

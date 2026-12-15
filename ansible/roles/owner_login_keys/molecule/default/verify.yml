@@ -32,6 +32,11 @@
         fail_msg: Root's authorised keys do not hold the old key kept once, the other line, and each owner key once.
       no_log: true
 
+    - name: Collect the key bodies the log must not hold
+      ansible.builtin.set_fact:
+        owner_login_keys_bodies: "{{ owner_login_keys_role_vars.owner_login_keys_public_keys | map('split', ' ') | map('last') | list }}"
+      no_log: true
+
     # ANS-16 proof: the canary must be in the log, so an empty scan means something, and no key body may be.
     - name: Read the scenario log on the controller
       ansible.builtin.set_fact:
@@ -45,7 +50,7 @@
         that:
           - "'OWNER_LOGIN_KEYS_CANARY' in owner_login_keys_log"
           - "scenario_old_public.split(' ')[1] not in owner_login_keys_log"
-          - "owner_login_keys_role_vars.owner_login_keys_public_keys | map('split', ' ') | map('last') | list | select('in', owner_login_keys_log) | list | length == 0"
+          - owner_login_keys_bodies | select('in', owner_login_keys_log) | list | length == 0
         quiet: true
         fail_msg: The log does not show the canary, or it shows a key body.
       run_once: true
