@@ -623,6 +623,26 @@ groups:
             for the reason; a run by hand with systemctl start clears it once
             it ships. The previous proven copies are still on the host.
 
+      - alert: ControlPlaneBackupNoRecentSuccess
+        expr: >-
+          (min_over_time(control_plane_backup_enabled{host="ops1"}[129600s]) == 1)
+          and on()
+          (absent_over_time(control_plane_backup_last_success_timestamp_seconds{host="ops1"}[129600s])
+          or time() - control_plane_backup_last_success_timestamp_seconds{host="ops1"} > 129600)
+        labels:
+          severity: warning
+        annotations:
+          summary: "The control-plane backup timer is on but has published no success time for 36 hours."
+          description: >-
+            control_plane_backup_enabled is 1 while the control_plane_backup role
+            asks for its nightly timer, and is written at every apply, so it exists
+            before any run. This rule holds while that switch has been 1 for the
+            whole window and no success time is recorded in it, or the newest one
+            is older than the same 129600s bound ControlPlaneBackupStale uses. It is
+            the rule for a timer that has never run, which ControlPlaneBackupStale
+            cannot see. Warning, never page. On ops1, read journalctl -u
+            branchleft-control-plane-backup.service and systemctl list-timers.
+
       - alert: BinlogPullGap
         expr: >-
           binlog_pull_gap_logs{host="ops1"} > 0 or binlog_pull_unshipped_logs{host="ops1"} > 0

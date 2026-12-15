@@ -271,6 +271,7 @@ otherwise flat.
 | ----------------------------- | -------------------------------------------------------------------------- | ------ |
 | `ControlPlaneBackupStale`     | a stage's last success is over 129600s (36h) old, per `stage` label        | none   |
 | `ControlPlaneBackupRunFailed` | the unit last failed more recently than the last `shipped_offsite` success | none   |
+| `ControlPlaneBackupNoRecentSuccess` | the timer switch is 1 and no success time is in the last 129600s, or the newest is older | none   |
 
 `ControlPlaneBackupStale` reads `control_plane_backup_last_success_timestamp_seconds`,
 which the program advances per stage: `verified_on_host` after the copy has been
@@ -291,10 +292,15 @@ be seen at all. The mark holds while it is strictly newer than the last
 restore that proved a newer copy on the host does not, and a failure that comes
 after a ship (the prune that follows it) is not hidden by that ship.
 
-Named limits. Neither rule uses `absent()`: the role's timer stays off until the
-owner's apply turns it on, and a rule that fired for a backup nobody has switched
-on would be noise from the day it is deployed. So a timer that has never run, and
-never failed, is not seen. The names are not emitted by a collector under this
+`ControlPlaneBackupNoRecentSuccess` covers a timer that has never run. The role writes
+`control_plane_backup_enabled` (1 while the timer is asked on, 0 while off) at every apply,
+into the exporter's directory and its own file. The rule holds only while that switch has been
+1 for the whole 129600s window and no success time is in it, or the newest is older than the
+bound. So a switch that is off, or on for less than the window, is silent.
+
+Named limits. `ControlPlaneBackupStale` does not use `absent()`, so a timer that has never run,
+and never failed, is seen only by `ControlPlaneBackupNoRecentSuccess`. A timer turned on by hand
+while the role says 0 is not seen by it, because the switch follows the variable, not the unit. The names are not emitted by a collector under this
 directory, so `metricCrosscheck.ts` lists them under `EXTERNAL_METRICS`, and a unit
 test in the role pins both names and the `shipped_offsite` stage to these
 expressions.

@@ -1105,6 +1105,31 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            for the reason; a run by hand with systemctl start clears it once',
     '            it ships. The previous proven copies are still on the host.',
     '',
+    // The switch is written on every apply of the control_plane_backup role (1 when the timer is
+    // asked on, 0 when off), so a host whose timer is on and never wrote a success is seen. The
+    // window is the stale bound itself: a success older than it, or none in that window, holds
+    // the rule. It is silent for the first window after a switch goes on, because the 0 samples
+    // from before it are still in the window, so the first night (about 02:40 UTC) has time to run.
+    '      - alert: ControlPlaneBackupNoRecentSuccess',
+    '        expr: >-',
+    `          (min_over_time(control_plane_backup_enabled{${OPS1_SERIES}}[${CONTROL_PLANE_BACKUP_STALE_SECONDS}s]) == 1)`,
+    '          and on()',
+    `          (absent_over_time(control_plane_backup_last_success_timestamp_seconds{${OPS1_SERIES}}[${CONTROL_PLANE_BACKUP_STALE_SECONDS}s])`,
+    `          or time() - control_plane_backup_last_success_timestamp_seconds{${OPS1_SERIES}} > ${CONTROL_PLANE_BACKUP_STALE_SECONDS})`,
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The control-plane backup timer is on but has published no success time for 36 hours."',
+    '          description: >-',
+    '            control_plane_backup_enabled is 1 while the control_plane_backup role',
+    '            asks for its nightly timer, and is written at every apply, so it exists',
+    '            before any run. This rule holds while that switch has been 1 for the',
+    '            whole window and no success time is recorded in it, or the newest one',
+    '            is older than the same 129600s bound ControlPlaneBackupStale uses. It is',
+    '            the rule for a timer that has never run, which ControlPlaneBackupStale',
+    '            cannot see. Warning, never page. On ops1, read journalctl -u',
+    '            branchleft-control-plane-backup.service and systemctl list-timers.',
+    '',
     // See render.comments.md, block 39.
     '      - alert: BinlogPullGap',
     '        expr: >-',

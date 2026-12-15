@@ -2875,6 +2875,73 @@ tests:
         eval_time: 50h
         exp_samples: []
 
+  # ControlPlaneBackupNoRecentSuccess: the switch is on (1) and no success time has come in for the
+  # whole 36h window, so a timer that has never run is seen. FIRES: on, and no success series at all.
+  - interval: 1h
+    input_series:
+      - series: 'control_plane_backup_enabled{job="node", host="ops1"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ControlPlaneBackupNoRecentSuccess", alertstate="firing"}
+        eval_time: 40h
+        exp_samples:
+          - labels: 'ALERTS{alertname="ControlPlaneBackupNoRecentSuccess", alertstate="firing", severity="warning", job="node", host="ops1"}'
+            value: 1
+
+  # SILENT when present: on, and a success written every hour, so the newest is never older than
+  # the bound and no window is empty.
+  - interval: 1h
+    input_series:
+      - series: 'control_plane_backup_enabled{job="node", host="ops1"}'
+        values: '1x60'
+      - series: 'control_plane_backup_last_success_timestamp_seconds{job="node", host="ops1", stage="shipped_offsite"}'
+        values: '0+3600x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ControlPlaneBackupNoRecentSuccess", alertstate="firing"}
+        eval_time: 40h
+        exp_samples: []
+
+  # SILENT when off: the switch reads 0, with no success series at all. A host whose timer is not
+  # asked for is never seen by this rule, whatever its success series says.
+  - interval: 1h
+    input_series:
+      - series: 'control_plane_backup_enabled{job="node", host="ops1"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ControlPlaneBackupNoRecentSuccess", alertstate="firing"}
+        eval_time: 40h
+        exp_samples: []
+
+  # SILENT for the first window after the switch goes on: the zeros from before it are still in the
+  # window at 60h, so the first night has time to run. Fires at 70h, once the window is all ones.
+  - interval: 1h
+    input_series:
+      - series: 'control_plane_backup_enabled{job="node", host="ops1"}'
+        values: '0x30 1x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ControlPlaneBackupNoRecentSuccess", alertstate="firing"}
+        eval_time: 60h
+        exp_samples: []
+      - expr: ALERTS{alertname="ControlPlaneBackupNoRecentSuccess", alertstate="firing"}
+        eval_time: 70h
+        exp_samples:
+          - labels: 'ALERTS{alertname="ControlPlaneBackupNoRecentSuccess", alertstate="firing", severity="warning", job="node", host="ops1"}'
+            value: 1
+
+  # FIRES when stale: on, and the only success time is 0 (the epoch), older than the bound at 50h.
+  - interval: 1h
+    input_series:
+      - series: 'control_plane_backup_enabled{job="node", host="ops1"}'
+        values: '1x60'
+      - series: 'control_plane_backup_last_success_timestamp_seconds{job="node", host="ops1", stage="shipped_offsite"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ControlPlaneBackupNoRecentSuccess", alertstate="firing"}
+        eval_time: 50h
+        exp_samples:
+          - labels: 'ALERTS{alertname="ControlPlaneBackupNoRecentSuccess", alertstate="firing", severity="warning", job="node", host="ops1"}'
+            value: 1
+
   # ControlPlaneBackupRunFailed: the failure time is written by the unit OnFailure= starts. A
   # failure with no success ever recorded (a crash on the first night) fires.
   - interval: 1m
