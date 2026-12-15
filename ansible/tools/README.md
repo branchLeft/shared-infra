@@ -546,6 +546,16 @@ the controller's journal. A number is a non-negative integer of at most nine dig
 in `fields_rejected`. No line, row, id, tenant or database message is printed. A journal with no such
 line prints no field (a controller that does not print it yet).
 
+`controller-pass` also reads the portal database once, by `docker exec` of a fixed `sh -c` script into
+`control-plane-db-1` (the one `docker exec` the look runs; `PORTAL_DB_ARGVS` holds it by exact match).
+The script passes the password by its variable name inside the container, asks the server for a
+read-only session, and prints one line that is read, never shown: `database_migrations_applied` (the
+count in drizzle's migration table), `database_migrations_last_applied` (its last UTC time), and the
+flags `database_approval_table`, `database_controller_role` (`portal_controller`) and
+`database_controller_login` (`portal_controller_login`). drizzle keeps no migration names, only a
+hash and a time, so names cannot be printed. Any other answer prints `database_status: unreadable`
+and nothing else.
+
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
 and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,

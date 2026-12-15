@@ -70,7 +70,10 @@ class TableTests(unittest.TestCase):
         for steps in look.CHECKS.values():
             for step in steps:
                 # The one exception: the exact volume listing, allowed by exact match.
-                if isinstance(step, look.Run) and step.argv != look.VOLUME_LS_ARGV:
+                if isinstance(step, look.Run) and step.argv not in (
+                    *look.PORTAL_DB_ARGVS,
+                    look.VOLUME_LS_ARGV,
+                ):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
@@ -526,6 +529,7 @@ CONTROLLER_MESSAGES = (
 )
 DIGEST_A = "a" * 64
 # A volume listing: two of the demo slots' fixed names, and volumes named for a tenant and a secret.
+DB_OUT = "12|2026-12-14T21:12:03Z|1|1|0\n"
 VOLUME_LIST = (
     f"ghost-slot-0-content\nghost-demo-30001-data\nghost-{TENANT}-content\n{SECRET_FILE}\n"
     f"{CONTAINER}-data\n"
@@ -592,6 +596,8 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, f"27.5.1+{TENANT}\n"
     if program == look.DOCKER and rest[:2] == ("image", "inspect"):
         return 0, f"{REVISION}\n"
+    if tuple(argv) == look.PORTAL_DB_ARGV:
+        return 0, DB_OUT
     if program == look.DOCKER and rest[:2] == ("volume", "ls"):
         return 0, VOLUME_LIST
     if program == look.DOCKER:
@@ -1494,6 +1500,112 @@ class ClientTests(unittest.TestCase):
         self.assertTrue(out.getvalue().startswith("::add-mask::ansible-look@198.51.100.7\n"))
 
 
+class PortalDatabaseTests(unittest.TestCase):
+    """The portal database's migrations, approval table and controller roles, by one fixed query.
+
+    The read runs inside the database container as the server's own superuser login, with the
+    password taken from the container's environment by name (never its value), and the session is
+    forced read-only by the server. Red then green: the exec guard widened lets a write script
+    through, and the real guard refuses it.
+    """
+
+    def test_the_read_is_one_fixed_argument_list_into_the_database_container(self) -> None:
+        self.assertEqual(
+            look.PORTAL_DB_ARGV,
+            (
+                look.DOCKER,
+                "exec",
+                look.CONTROL_PLANE_DB_CONTAINER,
+                "sh",
+                "-c",
+                look.PORTAL_DB_SCRIPT,
+            ),
+        )
+        self.assertEqual(look.CONTROL_PLANE_DB_CONTAINER, "control-plane-db-1")
+
+    def test_the_script_asks_the_server_for_a_read_only_session_and_names_no_write(self) -> None:
+        self.assertIn("default_transaction_read_only=on", look.PORTAL_DB_SCRIPT)
+        writes = re.compile(r"\b(insert|update|delete|create|alter|drop|grant|truncate)\b", re.I)
+        self.assertIsNone(writes.search(look.PORTAL_DB_SCRIPT))
+
+    def test_the_password_is_named_by_its_variable_and_its_value_is_never_in_the_script(
+        self,
+    ) -> None:
+        self.assertIn('"$POSTGRES_PASSWORD"', look.PORTAL_DB_SCRIPT)
+        self.assertNotIn("PGPASSWORD=sk", look.PORTAL_DB_SCRIPT)
+
+    def test_any_other_exec_is_refused(self) -> None:
+        for argv in (
+            (look.DOCKER, "exec", "other-container", "sh", "-c", look.PORTAL_DB_SCRIPT),
+            (look.DOCKER, "exec", "-i", look.CONTROL_PLANE_DB_CONTAINER, "sh", "-s"),
+            (
+                look.DOCKER,
+                "exec",
+                look.CONTROL_PLANE_DB_CONTAINER,
+                "sh",
+                "-c",
+                look.PORTAL_DB_SCRIPT + "; psql -c 'drop table portal.approval'",
+            ),
+        ):
+            with self.subTest(argv=argv[2:4]), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Run(argv))
+
+    def test_the_answer_prints_counts_a_time_and_flags_and_nothing_else(self) -> None:
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look.fmt_portal_database(out, look.Raw(0, (DB_OUT.strip(),)))
+        got = dict(allowed_lines("controller-pass", out.text()))
+        self.assertEqual(got["database_status"], "read")
+        self.assertEqual(got["database_migrations_applied"], "12")
+        self.assertEqual(got["database_migrations_last_applied"], "2026-12-14T21:12:03Z")
+        self.assertEqual(got["database_approval_table"], "true")
+        self.assertEqual(got["database_controller_role"], "true")
+        self.assertEqual(got["database_controller_login"], "false")
+
+    def test_an_error_or_an_odd_answer_prints_unreadable_and_no_text(self) -> None:
+        for answer in (
+            "",
+            "ERROR: password authentication failed for user postgres",
+            "12|not-a-time|1|1|1",
+            "12|2026-12-14T21:12:03Z|1|1",
+        ):
+            with self.subTest(answer=answer[:20]):
+                out = look.Out(look.SCHEMAS["controller-pass"])
+                look.fmt_portal_database(out, look.Raw(0, (answer,)) if answer else look.Raw(1))
+                text = out.text()
+                self.assertIn("database_status: unreadable", text)
+                self.assertNotIn("database_migrations_applied", text)
+                self.assertNotIn("password", text)
+                self.assertNotIn("ERROR", text)
+
+    def test_the_read_reaches_the_controller_pass_output_through_its_one_step(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.PORTAL_DB_ARGV:
+                return 0, DB_OUT
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("controller-pass", runner, HostileFiles())
+        self.assertIn("database_controller_role: true\n", text)
+        self.assertIn("database_migrations_applied: 12\n", text)
+
+    def test_red_then_green_an_exec_guard_that_allows_any_exec_lets_a_write_script_through(
+        self,
+    ) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'drop table portal.approval'",
+        )
+        # Red: with the guard widened to take the write, the write is accepted.
+        with mock.patch.object(look, "PORTAL_DB_ARGVS", look.PORTAL_DB_ARGVS | {write}):
+            look.assert_read_only(look.Run(write))
+        # Green: the real guard refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+
 class WorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text = WORKFLOW.read_text()
@@ -1815,6 +1927,12 @@ SLOT_FIELDS = tuple(
 NEW_FIELDS: dict[str, tuple[str, ...]] = {
     "controller-pass": (
         "tenant_ids_controller_status",
+        "database_status",
+        "database_migrations_applied",
+        "database_migrations_last_applied",
+        "database_approval_table",
+        "database_controller_role",
+        "database_controller_login",
         "tenant_ids_controller_parse",
         "tenant_ids_controller_entries",
         "tenant_ids_controller_demo_slot_entries",

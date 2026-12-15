@@ -593,6 +593,41 @@ SSHD_EFFECTIVE_ARGV: Final[tuple[str, ...]] = (SSHD, "-T")
 SSHD_VERSION_ARGV: Final[tuple[str, ...]] = (SSHD, "-V")
 SSHD_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset({SSHD_EFFECTIVE_ARGV, SSHD_VERSION_ARGV})
 VOLUME_LS_ARGV: Final[tuple[str, ...]] = (DOCKER, "volume", "ls", "--format", "{{.Name}}")
+# The one database read: the portal database's migrations, its approval table and the controller's
+# two roles, inside the database container. `sh -c` runs this fixed script and nothing else, and the
+# argument list is held to exactly this tuple (`PORTAL_DB_ARGVS`). The script names the password's
+# variable, never its value, and asks the server for a read-only session, so the server refuses a
+# write whatever it says. It prints one line: the count of applied migrations, the UTC time of the
+# last one (or `none`), then three flags, 1 or 0. drizzle keeps no migration names, only a hash and
+# a time, so the count and the last time are what can be read.
+CONTROL_PLANE_DB_CONTAINER: Final = "control-plane-db-1"
+PORTAL_DB_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations)"
+    " || '|' || coalesce((SELECT to_char(t, 'YYYY-MM-DD') || 'T' || to_char(t, 'HH24:MI:SS') || 'Z'"
+    " FROM (SELECT to_timestamp(max(created_at) / 1000.0) AT TIME ZONE 'UTC' AS t"
+    " FROM drizzle.__drizzle_migrations) AS latest), 'none')"
+    " || '|' || (SELECT count(*) FROM pg_tables"
+    " WHERE schemaname = 'portal' AND tablename = 'approval')"
+    " || '|' || (SELECT count(*) FROM pg_roles WHERE rolname = 'portal_controller')"
+    " || '|' || (SELECT count(*) FROM pg_roles WHERE rolname = 'portal_controller_login')"
+)
+PORTAL_DB_SCRIPT: Final = (
+    'PGOPTIONS="-c default_transaction_read_only=on" PGPASSWORD="$POSTGRES_PASSWORD" '
+    "psql --username=postgres --dbname=portal --no-password --no-psqlrc -X -q -t -A "
+    f'--set=ON_ERROR_STOP=1 --command="{PORTAL_DB_QUERY}"'
+)
+PORTAL_DB_ARGV: Final[tuple[str, ...]] = (
+    DOCKER,
+    "exec",
+    CONTROL_PLANE_DB_CONTAINER,
+    "sh",
+    "-c",
+    PORTAL_DB_SCRIPT,
+)
+PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset({PORTAL_DB_ARGV})
+_PORTAL_DB_LINE: Final = re.compile(
+    r"(\d{1,9})\|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\|([01])\|([01])\|([01])\Z"
+)
 
 
 SHOW_PROPERTY_FLAG: Final = (
@@ -728,6 +763,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         _journal_unit("ssh.service", 100),
         Fact("tenant-ids"),
         Fact("run-state"),
+        Run(PORTAL_DB_ARGV),
     ),
 }
 
@@ -829,6 +865,10 @@ def assert_read_only(step: Step) -> None:
 def _assert_command(argv: Sequence[str]) -> None:
     if not argv or not argv[0].startswith("/"):
         raise NotReadOnly("a-command-starts-with-an-absolute-path")
+    if tuple(argv) in PORTAL_DB_ARGVS:
+        # The one `docker exec`: the fixed database read above, by exact match. Any other exec, any
+        # other script, or the same script with one more word, is refused below.
+        return
     if tuple(argv) == VOLUME_LS_ARGV:
         # The one `docker volume` command: a listing of names, in exactly this shape. Every other
         # use of the word `volume` is still refused below.
@@ -1439,6 +1479,15 @@ _RUN_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "run_state_#_last_record": _TS,
 }
 
+_PORTAL_DATABASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "database_status": _enum("read", "unreadable"),
+    "database_migrations_applied": _INT,
+    "database_migrations_last_applied": _TS,
+    "database_approval_table": _BOOL,
+    "database_controller_role": _BOOL,
+    "database_controller_login": _BOOL,
+}
+
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
         {
@@ -1644,6 +1693,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "entry_owner_last_reason": _enum(*OWNER_REASONS),
         },
         _TENANT_IDS_SCHEMA,
+        _PORTAL_DATABASE_SCHEMA,
     ),
 }
 
@@ -3194,9 +3244,29 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
         out.put(f"{prefix}_last_record", history[-1].at)
 
 
+def fmt_portal_database(out: Out, raw: Raw) -> None:
+    """The portal database's migrations and its controller roles: counts, a UTC time and flags.
+
+    The answer is one line of the fixed query. Any other answer, including a failed read whose
+    text is never printed, is the word `unreadable` and nothing more.
+    """
+    single = raw.code == 0 and len(raw.lines) == 1
+    match = _PORTAL_DB_LINE.fullmatch(raw.lines[0]) if single else None
+    if match is None:
+        out.put("database_status", "unreadable")
+        return
+    applied, last, approval, role, login = match.groups()
+    out.put("database_status", "read")
+    out.put("database_migrations_applied", applied)
+    out.put("database_migrations_last_applied", last)
+    out.put("database_approval_table", approval == "1")
+    out.put("database_controller_role", role == "1")
+    out.put("database_controller_login", login == "1")
+
+
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
-    unit, relay, entry, db_entry, ssh, tenant_ids, run_state = results
+    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db = results
     _tenant_ids(out, tenant_ids)
     _run_state(out, run_state, Raw(0, tenant_ids.lines[:2]))
     _controller(out, unit)
@@ -3209,6 +3279,7 @@ def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     _journal(out, "journal_entry", entry)
     _journal(out, "journal_db_entry", db_entry)
     _journal(out, "journal_ssh", ssh, ssh=True)
+    fmt_portal_database(out, portal_db)
 
 
 def _docker_version(out: Out, raw: Raw) -> None:
