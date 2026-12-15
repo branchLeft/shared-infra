@@ -432,6 +432,10 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # holds the time its nightly unit last failed. Read for the age of the newest stored copy and
     # the last results; the text is never printed.
     "backup-status": (BACKUP_METRICS_FILE, BACKUP_FAILED_FILE),
+    # Any host: the memory file, then the root filesystem and the two directories' filesystems.
+    # Each path is read by `statvfs` (totals and free bytes, never the path) and `/` is allowed for
+    # this read alone (`assert_fact_path`). Free is the space an unprivileged user may use.
+    "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
 }
 # The one named read that may hold a path the secret rule would refuse, and that exact path. The
 # directory of the file is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The rule
@@ -778,6 +782,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The newest stored portal copy's age and the backup's last results, from the metric files the
     # backup program writes on ops1 (`FACT_FILES["backup-status"]`). One named read, no command.
     "backup-status": (Fact("backup-status"),),
+    # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
+    # One named read, no command and no input.
+    "resources": (Fact("resources"),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -977,6 +984,8 @@ def assert_fact_path(path: str, name: str = "") -> None:
         NotReadOnly: for a relative path, an empty, `.` or `..` component, a trailing slash, or any
             component that `SECRET_FILE_NAME` matches (the exempted read's own path apart).
     """
+    if path == "/" and name == "resources":
+        return  # the root filesystem, the one path with no component; no other read may name it
     parts = path.split("/")
     if parts[0] != "" or len(parts) < 2 or any(part in ("", ".", "..") for part in parts[1:]):
         raise NotReadOnly("fact-path-is-not-a-clean-absolute-path")
@@ -1511,6 +1520,23 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_failed_after_last_ship": _BOOL,
 }
 
+_MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
+_RESOURCES_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    name: _MIB_OR_ABSENT
+    for name in (
+        "mem_total_mib",
+        "mem_available_mib",
+        "swap_total_mib",
+        "swap_free_mib",
+        "disk_root_total_mib",
+        "disk_root_free_mib",
+        "disk_var_backups_total_mib",
+        "disk_var_backups_free_mib",
+        "disk_var_lib_docker_total_mib",
+        "disk_var_lib_docker_free_mib",
+    )
+}
+
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
         {
@@ -1719,6 +1745,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _PORTAL_DATABASE_SCHEMA,
     ),
     "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
+    "resources": _schema(_RESOURCES_SCHEMA),
 }
 
 HEADER: Final = re.compile(r"host-look check=[a-z][a-z0-9-]{0,31}\Z")
@@ -1914,6 +1941,9 @@ class Files:
         paths = FACT_FILES[name]
         if name == "owners":
             return Raw(0, tuple(_owner_line(path) for path in paths))
+        if name == "resources":
+            state, text = _read_text(paths[0])
+            return Raw(0, (state, text, *(_statvfs_line(path) for path in paths[1:])))
         lines: list[str] = []
         for path in paths:
             state, text = _read_text(path, follow=name in FOLLOWED_FACTS)
@@ -3340,6 +3370,63 @@ def fmt_backup_status(out: Out, results: Sequence[Raw]) -> None:
     _backup_status(out, results[0], datetime.now(UTC).timestamp())
 
 
+_MEMINFO_LINE: Final = re.compile(
+    r"(MemTotal|MemAvailable|SwapTotal|SwapFree):[ \t]+(\d{1,15}) kB"
+)
+_MEMINFO_FIELDS: Final[tuple[tuple[str, str], ...]] = (
+    ("MemTotal", "mem_total_mib"),
+    ("MemAvailable", "mem_available_mib"),
+    ("SwapTotal", "swap_total_mib"),
+    ("SwapFree", "swap_free_mib"),
+)
+_FILESYSTEM_FIELDS: Final[tuple[str, ...]] = (
+    "disk_root",
+    "disk_var_backups",
+    "disk_var_lib_docker",
+)
+_MIB: Final = 1024 * 1024
+
+
+def _statvfs_line(path: str) -> str:
+    """`STATE TOTAL FREE` of one filesystem, in bytes, by `statvfs`; the path is never printed."""
+    try:
+        info = os.statvfs(path)
+    except FileNotFoundError:
+        return "absent none none"
+    except OSError:
+        return "unreadable none none"
+    return f"ok {info.f_blocks * info.f_frsize} {info.f_bavail * info.f_frsize}"
+
+
+def _resources(out: Out, raw: Raw) -> None:
+    """Memory and swap in MiB from the meminfo file, and each filesystem's total and free MiB.
+
+    Only the four named meminfo lines are parsed. A value that cannot be read prints `absent`.
+    """
+    m_state, m_text, *mounts = raw.lines
+    kib: dict[str, int] = {}
+    if m_state == "ok":
+        for line in m_text.splitlines():
+            match = _MEMINFO_LINE.fullmatch(line)
+            if match:
+                kib[match[1]] = int(match[2])
+    for label, key in _MEMINFO_FIELDS:
+        out.put(key, kib[label] // 1024 if label in kib else "absent")
+    for prefix, line in zip(_FILESYSTEM_FIELDS, mounts, strict=True):
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == "ok" and parts[1].isdigit() and parts[2].isdigit():
+            out.put(f"{prefix}_total_mib", int(parts[1]) // _MIB)
+            out.put(f"{prefix}_free_mib", int(parts[2]) // _MIB)
+        else:
+            out.put(f"{prefix}_total_mib", "absent")
+            out.put(f"{prefix}_free_mib", "absent")
+
+
+def fmt_resources(out: Out, results: Sequence[Raw]) -> None:
+    """Memory, swap and the filesystems' totals and free MiB, read at the moment of the look."""
+    _resources(out, results[0])
+
+
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
     unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db = results
@@ -3596,6 +3683,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-ring": _journal_formatter("journal_ring"),
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
+    "resources": fmt_resources,
 }
 
 
