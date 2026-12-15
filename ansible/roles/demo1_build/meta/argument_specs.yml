@@ -103,12 +103,13 @@ argument_specs:
       demo1_build_dns_token_file:
         type: str
         description: >-
-          Path of the root-only file the owner places once, holding the DNS-01
+          Path of the root-only file holding the DNS-01
           token of the demo's own DNS project and nothing else. A file directly
           in /etc/branchleft/secrets, named with letters, digits, dot, underscore
-          and hyphen. The role never reads it, never takes a checksum of it and
-          never copies it: it looks at the file's type, owner, mode and size, and
-          the candidate names the path for Caddy. A file that is not placed yet
+          and hyphen. The role writes it from what the gated delivery brought,
+          and otherwise leaves its content alone. It never reads it into a
+          variable or a log: it looks at the file's type, owner, mode and size,
+          and the candidate names the path for Caddy. A file that is not placed yet
           is a stated skip, not a failure. A link, a directory, a file not owned
           by root:root, a file with a group or other bit or an execute bit, and
           an empty file are each refused.

@@ -1,14 +1,14 @@
 ---
 # Internal to the role, included from _site_candidates.yml before anything is rendered.
-# The DNS token is the owner's: placed once, root's alone. The role never reads it, not
-# even to fingerprint it: Caddy reads the file when it runs, and this step only looks at
-# the file itself. get_checksum and get_mime are off because each opens the file, and
-# follow is off so a link is seen as a link (ANS-16).
+# The DNS token is root's alone. The role never reads it, not even to fingerprint it:
+# Caddy reads the file when it runs, and this step only looks at the file itself.
+# get_checksum and get_mime are off because each opens the file, and follow is off so a
+# link is seen as a link (ANS-16). _dns_file_delivery.yml is what writes it.
 #
-# The one thing the role does to the file is its owner and mode, never its content: it
+# The one thing this step does to the file is its owner and mode, never its content: it
 # leaves the file root:65532, mode 0640, so that the demo edge image, which runs Caddy as
-# uid and gid 65532 and not as root, can read the token through its group. The owner places
-# the file root:root 0600; this converges it. Nothing but root and that one group can read it.
+# uid and gid 65532 and not as root, can read the token through its group. A new file is
+# root:root 0600; this converges it. Nothing but root and that one group can read it.
 #
 # A base that is not set or a token that is not placed yet is a stated skip, not a
 # failure (_site_candidates.yml says so). A token that is placed and is not a plain
