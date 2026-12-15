@@ -97,7 +97,6 @@
           changed_when: false
 
         - name: Disable the timer again for the later steps
-          tags: [molecule-idempotence-notest]
           ansible.builtin.systemd_service:
             name: branchleft-control-plane-backup.timer
             enabled: false
