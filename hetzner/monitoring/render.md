@@ -267,10 +267,10 @@ Both select on `host="ops1"`, are warnings on the same route as the rest of the
 group, and carry no `for:`, because the files are written once per run and are
 otherwise flat.
 
-| Alert                         | Fires when                                                                 | `for:` |
-| ----------------------------- | -------------------------------------------------------------------------- | ------ |
-| `ControlPlaneBackupStale`     | a stage's last success is over 129600s (36h) old, per `stage` label        | none   |
-| `ControlPlaneBackupRunFailed` | the unit last failed more recently than the last `shipped_offsite` success | none   |
+| Alert                               | Fires when                                                                               | `for:` |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- | ------ |
+| `ControlPlaneBackupStale`           | a stage's last success is over 129600s (36h) old, per `stage` label                      | none   |
+| `ControlPlaneBackupRunFailed`       | the unit last failed more recently than the last `shipped_offsite` success               | none   |
 | `ControlPlaneBackupNoRecentSuccess` | the timer switch is 1 and no success time is in the last 129600s, or the newest is older | none   |
 
 `ControlPlaneBackupStale` reads `control_plane_backup_last_success_timestamp_seconds`,

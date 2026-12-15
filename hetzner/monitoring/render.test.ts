@@ -730,9 +730,13 @@ describe('the rendered alert rules', () => {
     expect(block).toContain('severity: warning');
     expect(block).not.toContain('for:');
     // The switch the role writes: 1 only while the timer is asked on, read over the same window.
-    expect(block).toContain('min_over_time(control_plane_backup_enabled{host="ops1"}[129600s]) == 1');
+    expect(block).toContain(
+      'min_over_time(control_plane_backup_enabled{host="ops1"}[129600s]) == 1'
+    );
     // No success in the window, or the newest one older than the bound ControlPlaneBackupStale uses.
-    expect(block).toContain('absent_over_time(control_plane_backup_last_success_timestamp_seconds{host="ops1"}[129600s])');
+    expect(block).toContain(
+      'absent_over_time(control_plane_backup_last_success_timestamp_seconds{host="ops1"}[129600s])'
+    );
     expect(block).toContain(
       'time() - control_plane_backup_last_success_timestamp_seconds{host="ops1"} > 129600'
     );
