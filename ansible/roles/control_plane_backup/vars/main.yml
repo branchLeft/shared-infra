@@ -12,6 +12,16 @@ control_plane_backup_root: /var/backups/branchleft/control-plane
 # backup_restore role writes it; this role never reads or writes its content.
 control_plane_backup_env_file: /etc/branchleft/state-copy.env
 
+# The names the program refuses without a non-empty value (the program's
+# target_of and recipient_of). Checked by name only: no value is read into a log.
+control_plane_backup_env_required:
+  - STATE_COPY_RECIPIENT
+  - STATE_COPY_DEST_BUCKET
+  - STATE_COPY_DEST_ENDPOINT
+  - STATE_COPY_DEST_REGION
+  - STATE_COPY_DEST_ACCESS_KEY_ID
+  - STATE_COPY_DEST_SECRET_ACCESS_KEY
+
 control_plane_backup_unit_dir: /etc/systemd/system
 control_plane_backup_service_unit: branchleft-control-plane-backup.service
 control_plane_backup_timer_unit: branchleft-control-plane-backup.timer
