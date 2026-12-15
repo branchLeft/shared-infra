@@ -924,6 +924,8 @@ prove.
 
     host_roundtrip.py --host micros1 --older OLDER --newer NEWER [--out DIR]
 
+`--interrupt notify` is the interrupted case: the newer apply is stopped just after the first changed task that notifies a handler, before any handler runs, then the older is applied again and compared as above. The pending names it prints are the `notify` values as written, which may be a `listen` topic rather than a handler name.
+
 Result and exit code:
 
 | Result                                               | Exit | Means                                                                                                                                                                                                 |

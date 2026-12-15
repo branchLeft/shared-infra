@@ -48,6 +48,14 @@ PLANT: Final = TOOLS_DIR / "host_roundtrip_plant.py"
 CALLBACK_DIR: Final = TOOLS_DIR / "host_roundtrip_callbacks"
 CALLBACK_NAME: Final = "roundtrip_failures"
 FAILURES_VARIABLE: Final = "HOST_ROUNDTRIP_FAILURES"
+# The interrupted case (`--interrupt notify`): the newer release is stopped by the callback of the
+# same name just after the first changed task that notifies a handler, before any handler runs.
+# The callback writes the handlers pending to the file named by INTERRUPT_FILE_VARIABLE.
+INTERRUPT_CALLBACK_NAME: Final = "roundtrip_interrupt"
+INTERRUPT_NOTIFY: Final = "notify"
+INTERRUPT_STEP: Final = "newer"
+INTERRUPT_MODE_VARIABLE: Final = "HOST_ROUNDTRIP_INTERRUPT"
+INTERRUPT_FILE_VARIABLE: Final = "HOST_ROUNDTRIP_INTERRUPT_FILE"
 IMAGE_SOURCE: Final = "roles/host_baseline/molecule/default/molecule.yml"
 IMAGE_PATTERN: Final = re.compile(r"^[a-z0-9./_-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}\Z")
 CAPABILITY: Final = re.compile(r"[A-Z][A-Z_]+\Z")
@@ -311,6 +319,9 @@ class Apply:
     rescued: int | None = None
     # The kind of runner trouble `guard.classify_apply` read from a failed apply, or empty.
     infrastructure: str = ""
+    # For the interrupted step: the handlers its callback found pending when it stopped the run;
+    # None when the run was not stopped at the stop point.
+    stopped_pending: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -1480,6 +1491,30 @@ def failure_callback_env(failures: Path) -> dict[str, str]:
     }
 
 
+def interrupt_callback_env(marker: Path) -> dict[str, str]:
+    """The environment that loads the interrupt callback beside the failure one, and stops the
+    run after the first changed task that notifies a handler, writing the pending handlers to
+    `marker`."""
+    return {
+        "ANSIBLE_CALLBACKS_ENABLED": f"{CALLBACK_NAME},{INTERRUPT_CALLBACK_NAME}",
+        INTERRUPT_MODE_VARIABLE: INTERRUPT_NOTIFY,
+        INTERRUPT_FILE_VARIABLE: str(marker),
+    }
+
+
+def read_pending(marker: Path) -> list[str] | None:
+    """The handlers pending in the marker the interrupt callback wrote, or None when there is no
+    marker or it does not read as one. Names are printed; nothing else of the file is."""
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    names = data.get("pending") if isinstance(data, dict) else None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names) or not names:
+        return None
+    return list(names)
+
+
 def write_inventory(path: Path, host: str, container: str) -> None:
     """Write the one-host inventory: the logical host name, reached through the container."""
     path.write_text(
@@ -1522,6 +1557,10 @@ class Result:
     exclusion_rules: list[tuple[str, str]] = field(default_factory=list)
     not_proven: str = ""
     seconds: float = 0.0
+    # `--interrupt notify`: the case this result is for, and the handlers pending when the newer
+    # release was stopped. Empty for the plain round trip.
+    interrupt: str = ""
+    interrupt_pending: list[str] = field(default_factory=list)
     # The canaries planted after the real verdict, to show the comparison would have seen a
     # leftover. A run that plants them is not proven unless every one was named.
     canary_required: bool = False
@@ -1703,6 +1742,9 @@ class Runner:
     # Sample the runner's disk and memory around each step, pull the image first and hold the disk
     # to the floor. `round_trip` turns it on; a runner built by hand leaves it off.
     watching: guard.Watch | None = None
+    # `INTERRUPT_NOTIFY` when the newer release is stopped part way (the interrupted case); None
+    # for the plain round trip. Set by `round_trip` from the option.
+    interrupt: str | None = None
 
     def __init__(
         self,
@@ -1774,9 +1816,16 @@ class Runner:
         failures = self.work / f"failures-{self.logs + 1:02d}.jsonl"
         guard.remove_record(failures, self.work)
         env.update(failure_callback_env(failures))
+        stopping = self.interrupting(step)
+        marker = self.work / f"interrupt-{self.logs + 1:02d}.json"
+        if stopping:
+            guard.remove_record(marker, self.work)
+            env.update(interrupt_callback_env(marker))
         try:
             code, out = sh(argv, tree.ansible, env, APPLY_SECONDS)
             done = parse_apply(step, out, code, time.monotonic() - started)
+            if stopping:
+                done.stopped_pending = read_pending(marker)
             done.infrastructure = (
                 guard.classify_apply(
                     guard.read_failures(failures),
@@ -1844,8 +1893,32 @@ class Runner:
         self.watch("after the stand-in play", floor=False)
         self.result.stand_in_play = self.scenario.prepare.name
 
+    def interrupting(self, step: str) -> bool:
+        """Whether this step is the one the interrupted case stops part way."""
+        return self.interrupt == INTERRUPT_NOTIFY and step == INTERRUPT_STEP
+
+    def apply_interrupted(self, step: str, tree: Tree) -> None:
+        """Apply the newer release and stop it just after the first changed task that notifies a
+        handler. The run must have stopped there, the process killed by its callback: a run that
+        finished, or stopped with no pending handler, did not reach the stop point, so the result
+        is not proven. A run that failed before the stop point is a failure, as any apply is."""
+        self.watch(f"before {step}")
+        done = self.play(step, tree, self.playbook(tree))
+        self.result.applies.append(done)
+        if done.stopped_pending is None or done.returncode != -signal.SIGKILL:
+            if done.returncode != 0:
+                self.fail_step(step, done)
+            raise RoundTripError(
+                f"{step} did not reach the stop point: no changed task notified a handler"
+            )
+        self.result.interrupt_pending = list(done.stopped_pending)
+        self.watch(f"after {step}", floor=False)
+
     def apply(self, step: str, tree: Tree) -> None:
         """Apply the whole playbook at a commit; a failure, or a run with no recap, ends the run."""
+        if self.interrupting(step):
+            self.apply_interrupted(step, tree)
+            return
         self.watch(f"before {step}")
         done = self.play(step, tree, self.playbook(tree))
         self.result.applies.append(done)
@@ -1934,6 +2007,13 @@ class Runner:
 
     def record_units(self, newer: State) -> None:
         """Make the units.json document for the newer release as applied, or say why not."""
+        if self.interrupt is not None:
+            # The newer release was stopped part way: its state is not the release's, so no
+            # document describes the release.
+            self.result.unit_refusal = (
+                "the newer release was stopped part way, so no units were read"
+            )
+            return
         if self.prepared_state is None:
             if not self.result.unit_refusal:
                 self.result.unit_refusal = REFUSED_BEFORE_FIRST_APPLY
@@ -2072,6 +2152,7 @@ class Runner:
         rules = self.scenario.excludes + DEFAULT_EXCLUDES
         try:
             self.result.roles_skipped = dict(self.scenario.skip_roles)
+            self.result.interrupt = self.interrupt or ""
             self.result.scope = scope_report(self.scenario)
             self.result.exclusion_rules = list(rules)
             self.playbook(self.older)
@@ -2175,6 +2256,14 @@ def render(result: Result) -> str:
     lines.append(f"state names the newer release changed: {result.newer_changed_state}")
     lines.append(f"tasks the newer release changed: {len(result.newer_changed_tasks)}")
     lines += [f"  changed by the newer release: {task}" for task in result.newer_changed_tasks]
+    if result.interrupt:
+        # What the stop left behind: the newer release's changes are in the container, and these
+        # handlers are the ones it had queued and never ran. Whether a service runs the old file
+        # or the new one is not in the captures; see the README.
+        lines.append(
+            f"interrupted ({result.interrupt}) after a changed task, before handlers: "
+            f"pending, not run: {', '.join(result.interrupt_pending) or 'none'}"
+        )
     lines.append(f"roles applied: {', '.join(result.roles_applied)}")
     lines.append(f"roles skipped: {', '.join(result.roles_skipped) or 'none'}")
     lines += [
@@ -2408,6 +2497,8 @@ def result_json(result: Result) -> str:
             },
             "docker_layer": result.docker_layer or "not read",
             "stand_in_play": result.stand_in_play,
+            "interrupt": result.interrupt,
+            "interrupt_pending": result.interrupt_pending,
             "roles_applied": result.roles_applied,
             "roles_skipped": result.roles_skipped,
             "role_notes": result.role_notes,
@@ -2507,6 +2598,7 @@ def round_trip(
                 refuse_global_settings(tree, kept)
         driver = runner(engine, scenario, trees[0], trees[1], work, run_env)
         driver.canaries = True
+        driver.interrupt = getattr(args, "interrupt", None)
         driver.publish = publish
         driver.watching = guard.Watch(guard.Meter(lambda: watched_places(engine, work)), floor_mib)
         driver.result.harness_hash = guard.fingerprint(guard.harness_files(TOOLS_DIR), TOOLS_DIR)
@@ -2542,6 +2634,13 @@ def execute(
     parser.add_argument("--newer", required=True, help="the commit the release applies")
     parser.add_argument("--repo", type=Path, default=REPO_ROOT)
     parser.add_argument("--out", type=Path, help="where the logs and result.json go")
+    parser.add_argument(
+        "--interrupt",
+        choices=[INTERRUPT_NOTIFY],
+        help="the interrupted case: stop the newer release just after the first changed task that "
+        "notifies a handler, before any handler runs, then apply the older again and compare it "
+        "with the clean older as the plain round trip does",
+    )
     parser.add_argument(
         "--min-free-mib",
         type=int,
