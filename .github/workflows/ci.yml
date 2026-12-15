@@ -608,6 +608,7 @@ jobs:
           python3 -m pip install --quiet mypy==2.4.1
           python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
           python3 -m mypy --strict .github/scripts/secret_alert_pager.py
+          python3 -m mypy --strict .github/scripts/release_failure_page.py
           python3 -m mypy --strict scripts/pulumi_drift_verdict.py
           python3 -m mypy --strict scripts/pulumi_real_preview_cases.py
 

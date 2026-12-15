@@ -922,9 +922,16 @@ def release_call_findings(name: str, job: dict[str, object]) -> list[str]:
     # merged tree; a release that ran every shard four times a day would hold the whole runner pool.
     if given.get("run-shards-on-delivery") is not False:
         findings.append(f"with.run-shards-on-delivery of job {name} must be the boolean false")
-    for key in TRUE_ONLY_INPUTS:
-        if given.get(key) is not True:
-            findings.append(f"with.{key} of job {name} must be the boolean true")
+    # The calls go one server at a time: the first failed apply stops the servers after it, so no
+    # hop is left behind a failure. That is the boolean false of continue-past-failed-apply, set
+    # explicitly. (true would apply the servers in waves, and the wave order is not this file's.)
+    if given.get(SKIP_FAILED_INPUT) is not True:
+        findings.append(f"with.{SKIP_FAILED_INPUT} of job {name} must be the boolean true")
+    if given.get(CONTINUE_INPUT) is not False:
+        findings.append(
+            f"with.{CONTINUE_INPUT} of job {name} must be the boolean false: a failed server "
+            "must stop the servers after it"
+        )
     findings.extend(secret_findings(job.get("secrets")))
     return findings
 

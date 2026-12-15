@@ -140,6 +140,27 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(0, status)
         self.assertIn("0 finding(s)", output.getvalue())
 
+    def test_the_calls_stop_at_the_first_failed_server(self) -> None:
+        # One server at a time: the first failed apply stops the servers after it. The setting is
+        # the boolean false in both calls, so a failure never leaves a later server applied.
+        document = committed()
+        for name in ("deliver", "deliver-held"):
+            given = mapping(job(document, name)["with"])
+            self.assertIs(False, given["continue-past-failed-apply"], name)
+
+    def test_sabotage_a_call_that_continues_past_a_failed_server_is_red(self) -> None:
+        for name in ("deliver", "deliver-held"):
+
+            def true(document: dict[str, object], name: str = name) -> None:
+                mapping(job(document, name)["with"])["continue-past-failed-apply"] = True
+
+            def missing(document: dict[str, object], name: str = name) -> None:
+                mapping(job(document, name)["with"]).pop("continue-past-failed-apply")
+
+            self.assert_red(true, "with.continue-past-failed-apply of job")
+            self.assert_red(missing, "with.continue-past-failed-apply of job")
+        self.assertEqual([], self.findings())
+
     # ---- sabotage: the order of the jobs ---------------------------------------------------
 
     def test_sabotage_needs_dropped_on_approve(self) -> None:

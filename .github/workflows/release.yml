@@ -174,7 +174,7 @@ jobs:
       role-test-command: harness/run_harness.py
       run-shards-on-delivery: false
       skip-failed-hosts: true
-      continue-past-failed-apply: true
+      continue-past-failed-apply: false
       only-hosts: ${{ needs.decide.outputs.routine_only }}
     secrets:
       ssh_hosts: ${{ secrets.SSH_HOSTS }}
@@ -252,7 +252,7 @@ jobs:
       role-test-command: harness/run_harness.py
       run-shards-on-delivery: false
       skip-failed-hosts: true
-      continue-past-failed-apply: true
+      continue-past-failed-apply: false
       only-hosts: ${{ needs.decide.outputs.held_only }}
     secrets:
       ssh_hosts: ${{ secrets.SSH_HOSTS }}
