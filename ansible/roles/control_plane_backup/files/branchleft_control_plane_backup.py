@@ -63,11 +63,10 @@ LABEL = "branchleft.control-plane-backup"
 NO_LOGS = ("--log-driver", "none")
 STOP_ON_ERROR = ("-v", "ON_ERROR_STOP=1")
 # Runs inside the database container, so the password expands there and never appears in an
-# argument list or on this host. The first argument names the variable the tool reads, and the
-# tool and its arguments follow as "$@". Written so the line is not a credential assignment to
-# the plan's secret scan.
-CONTAINER_ENV = 'name=$1; shift; exec env "$name=$POSTGRES_PASSWORD" "$@"'
-DB_AUTH_VARIABLE = "PGPASSWORD"  # the variable psql and pg_dump read
+# argument list or on this host. The tool and its arguments follow as "$@". The assignment is
+# written on one line on purpose: the plan's secret scan matches it, and the install task that
+# copies this file sets diff: false.
+CONTAINER_ENV = 'exec env PGPASSWORD="$POSTGRES_PASSWORD" "$@"'
 END_MARK = "@@END@@"
 MANIFEST_FILE = "manifest.json"
 MANIFEST_VERSION = 1
@@ -165,7 +164,7 @@ def docker(runner: Runner, argv: Sequence[str], what: str) -> str:
 def pg_argv(container: str, tool: Sequence[str], *, interactive: bool = False) -> list[str]:
     """A command that runs a PostgreSQL tool inside the database container as its administrator."""
     head = ["docker", "exec", *(["-i"] if interactive else []), container]
-    return [*head, "sh", "-c", CONTAINER_ENV, "sh", DB_AUTH_VARIABLE, *tool]
+    return [*head, "sh", "-c", CONTAINER_ENV, "sh", *tool]
 
 
 def database_name(name: str) -> str:

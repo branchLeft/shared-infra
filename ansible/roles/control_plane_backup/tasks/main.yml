@@ -32,6 +32,9 @@
 
 # The copy runs the program's own install-time check on a temporary file first, so a
 # program that does not load is never installed and the previous one stays.
+# diff: false (ANS-16): the program's container-exec line matches the plan's secret scan
+# and its diff would be withheld. That line reads the database password inside the
+# container's environment; the password is never on this host or in an argument list.
 - name: Install the program after its own check passes
   ansible.builtin.copy:
     src: '{{ control_plane_backup_program_name }}'
@@ -40,6 +43,7 @@
     group: root
     mode: '0755'
     validate: /usr/bin/python3 -I %s --check
+  diff: false
 
 # The failure unit is first, so the service never names a unit that is not yet there.
 - name: Install the service, the failure unit and the timer units

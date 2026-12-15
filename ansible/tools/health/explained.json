@@ -406,6 +406,27 @@
       "name": "node-exporter.service",
       "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
       "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-control-plane-backup.service",
+      "reason": "the nightly run the timer starts; the timer is off on ops1 (control_plane_backup_timer_enabled defaults to false and owner_vars/ops1.yml does not set it), so this service runs only when started by hand",
+      "file": "ansible/roles/control_plane_backup/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-control-plane-backup.timer",
+      "reason": "off on ops1: control_plane_backup_timer_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
+      "file": "ansible/roles/control_plane_backup/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-control-plane-backup-failed.service",
+      "reason": "a oneshot with no timer: started by OnFailure= of branchleft-control-plane-backup.service when a nightly run fails",
+      "file": "ansible/roles/control_plane_backup/tasks/main.yml"
     }
   ]
 }

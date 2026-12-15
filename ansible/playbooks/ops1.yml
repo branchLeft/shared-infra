@@ -128,6 +128,7 @@
     - role: ../roles/status_page # noqa: role-name[path]
     - role: ../roles/backup_worker # noqa: role-name[path]
     - role: ../roles/backup_restore # noqa: role-name[path]
+    - role: ../roles/control_plane_backup # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]
     - role: ../roles/mail_collector_inputs # noqa: role-name[path]
     - role: ../roles/mail_collector # noqa: role-name[path]
