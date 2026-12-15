@@ -42,7 +42,7 @@ CHECK_RUN = "Run the identity reconciler's --check on the configuration it reads
 CHECK_SHOW = "Show what the identity check finds for each object"
 CHECK_DRIFT = "Refuse a plan that finds drift or an object the reconciler would create"
 CHECK_FAILED = "Refuse a plan whose identity check did not run clean"
-TOKEN_REFUSAL = (
+PAT_REFUSAL = (
     "Refuse a service account token that is absent, a link, not the image user's, or open to others"
 )
 PRE_CHECKS_WHEN = (
