@@ -2242,8 +2242,8 @@ class Sabotage(unittest.TestCase):
     def test_r2_control_plane_db_off_ops1_list(self) -> None:
         self._edit(
             "checks/host_roles/ops1.yml",
-            "- backup_restore\n- control_plane_db\n",
-            "- backup_restore\n",
+            "- control_plane_backup\n- control_plane_db\n",
+            "- control_plane_backup\n",
         )
         self._assert_one("R2 ops1.yml: role control_plane_db is not on ops1's list")
 
