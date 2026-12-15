@@ -399,6 +399,7 @@ class RealTree(unittest.TestCase):
                 LOADER,
                 "host_baseline",
                 "host_look",
+                "owner_login_keys",
                 "breakglass_grant_host",
                 "deploy_verifier",
                 "website_app1",

@@ -14,7 +14,14 @@ from check_enrolment import ROOT, read_host_roles_raw
 
 ANSIBLE = ROOT / "ansible"
 PULL_ROLES = 2
-MX1_ROLES = ["host_inputs", "host_baseline", "mx1_stack", "mail_reconcilers", "mx1_abuse_page"]
+MX1_ROLES = [
+    "host_inputs",
+    "host_baseline",
+    "owner_login_keys",
+    "mx1_stack",
+    "mail_reconcilers",
+    "mx1_abuse_page",
+]
 MAIL_ONLY = ("mx1_stack", "mail_reconcilers", "mx1_abuse_page")
 
 Rows = dict[str, list[str]]
