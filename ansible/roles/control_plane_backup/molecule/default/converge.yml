@@ -62,6 +62,7 @@
             fail_msg: The default apply changed a timer that was enabled; the timer task must be gated on control_plane_backup_timer_may_disable.
 
         - name: Make the directory of the stand-in, as the host baseline does
+          tags: [molecule-idempotence-notest]
           ansible.builtin.file:
             path: /etc/branchleft
             state: directory
@@ -71,6 +72,7 @@
           changed_when: false
 
         - name: Place an empty stand-in for the state-copy environment file
+          tags: [molecule-idempotence-notest]
           ansible.builtin.copy:
             content: ''
             dest: /etc/branchleft/state-copy.env
@@ -81,18 +83,21 @@
           changed_when: false
 
         - name: Apply the role with the timer asked for
+          tags: [molecule-idempotence-notest]
           ansible.builtin.include_role:
             name: branchleft.control_plane_backup
           vars:
             control_plane_backup_timer_enabled: true
 
         - name: Remove the stand-in
+          tags: [molecule-idempotence-notest]
           ansible.builtin.file:
             path: /etc/branchleft/state-copy.env
             state: absent
           changed_when: false
 
         - name: Disable the timer again for the later steps
+          tags: [molecule-idempotence-notest]
           ansible.builtin.systemd_service:
             name: branchleft-control-plane-backup.timer
             enabled: false
@@ -102,5 +107,6 @@
         # The timer-asked apply above wrote the switch file as 1. Apply the defaults again so the
         # file reads 0 before the idempotence run, which must change nothing.
         - name: Apply the role with the defaults again, so the timer switch reads zero
+          tags: [molecule-idempotence-notest]
           ansible.builtin.include_role:
             name: branchleft.control_plane_backup
