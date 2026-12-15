@@ -108,7 +108,7 @@
     control_plane_backup_env_missing: >-
       {{ control_plane_backup_env_required
          | difference(((control_plane_backup_env_content.content | b64decode)
-                        | regex_findall('^\\s*(STATE_COPY_[A-Z0-9_]+)=\\S', multiline=true))) }}
+                        | regex_findall('^\s*(STATE_COPY_[A-Z0-9_]+)=\S', multiline=true))) }}
   no_log: true
   when: control_plane_backup_timer_enabled | bool
 
