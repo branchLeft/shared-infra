@@ -65,10 +65,10 @@ It does these, in order:
 9. Where `control_plane_identity_enabled` is set, runs the identity reconciler once the stack is up
    (`tasks/_identity.yml`; see "The identity reconciler"). Off by default.
 10. Puts the mail sink reader on the host (see "The mail sink reader"): a group and an account at
-   fixed ids, the sink directory, the journey token's group, and a static unit file. It starts the
-   reader when its token file exists, and otherwise holds it stopped and disabled. These tasks come
-   after step 8, because the reader publishes a port that the isolation policy refuses to every
-   source but the edge.
+    fixed ids, the sink directory, the journey token's group, and a static unit file. It starts the
+    reader when its token file exists, and otherwise holds it stopped and disabled. These tasks come
+    after step 8, because the reader publishes a port that the isolation policy refuses to every
+    source but the edge.
 
 The role never removes a volume, an environment file, a master key or a container, and
 removes one file only: the access rules at their old place, once the stack runs on the
