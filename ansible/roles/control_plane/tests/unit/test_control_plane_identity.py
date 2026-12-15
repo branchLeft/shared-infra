@@ -35,7 +35,9 @@ JOURNEY_COPIES = (
 INCLUDE = "Run the identity reconciler"
 COMPARE = "Record Nextcloud after the deploy and fail if it changed"
 ISOLATION = "Apply the isolation policy when its reconciler or its unit changed"
-CHECK_BLOCK = "Check the identity configuration against the sign-in service, in a plan on a supported image"
+CHECK_BLOCK = (
+    "Check the identity configuration against the sign-in service, in a plan on a supported image"
+)
 CHECK_RUN = "Run the identity reconciler's --check on the configuration it reads on stdin"
 CHECK_SHOW = "Show what the identity check finds for each object"
 CHECK_DRIFT = "Refuse a plan that finds drift or an object the reconciler would create"
@@ -43,7 +45,9 @@ CHECK_FAILED = "Refuse a plan whose identity check did not run clean"
 TOKEN_REFUSAL = (
     "Refuse a service account token that is absent, a link, not the image user's, or open to others"
 )
-PRE_CHECKS_WHEN = "not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool"
+PRE_CHECKS_WHEN = (
+    "not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool"
+)
 # The tasks that make and remove the scratch directory report no change, because it is not state of
 # the host. The plan's check run reads the instance and changes nothing, so it reports no change
 # either. No other task of the file may.
@@ -343,7 +347,8 @@ class PlanTests(unittest.TestCase):
         says = by_name["Say that a plan does not run the identity reconciler"]
         self.assertEqual(
             says["when"],
-            "ansible_check_mode and not control_plane_identity_check_supported | ansible.builtin.bool",
+            "ansible_check_mode and not control_plane_identity_check_supported"
+            " | ansible.builtin.bool",
         )
         work = by_name[
             "Reconcile the identity configuration, then clear the scratch directory "
@@ -377,7 +382,8 @@ class CheckPlanTests(unittest.TestCase):
         self.assertIs(defaults["control_plane_identity_check_supported"], False)
         specs = _load(ROLE / "meta" / "argument_specs.yml")
         assert isinstance(specs, Mapping)  # noqa: S101
-        option = specs["argument_specs"]["main"]["options"]["control_plane_identity_check_supported"]
+        options = specs["argument_specs"]["main"]["options"]
+        option = options["control_plane_identity_check_supported"]
         self.assertEqual(option["type"], "bool")
         self.assertIs(option["default"], False)
 
@@ -425,12 +431,14 @@ class CheckPlanTests(unittest.TestCase):
             INSTALL,
             RESTART,
             "Read the identifiers the reconciler wrote (identifiers only, no secret)",
-            "Reconcile the identity configuration, then clear the scratch directory and the run's output",
+            "Reconcile the identity configuration, then clear the scratch directory and the run's "
+            "output",
         ):
             self.assertNotIn(name, _block_names(CHECK_BLOCK), name)
+        modules = ("ansible.builtin.copy", "ansible.builtin.file", "ansible.builtin.template")
         for task in _flat(_tasks(IDENTITY)):
             if task.get("name") in _block_names(CHECK_BLOCK):
-                for module in ("ansible.builtin.copy", "ansible.builtin.file", "ansible.builtin.template"):
+                for module in modules:
                     self.assertNotIn(module, task, task.get("name"))
 
     def test_the_check_refusals_judge_the_exit_status_and_name_their_codes(self) -> None:
