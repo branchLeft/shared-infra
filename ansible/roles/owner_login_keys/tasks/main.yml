@@ -30,7 +30,7 @@
   ansible.posix.authorized_key:
     user: '{{ owner_login_keys_user }}'
     key: '{{ item }}'
-    exclusive: true
+    exclusive: false
     manage_dir: true
   loop: '{{ owner_login_keys_public_keys }}'
   loop_control:
