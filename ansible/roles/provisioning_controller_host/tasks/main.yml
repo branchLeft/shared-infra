@@ -142,22 +142,45 @@
     quiet: true
     fail_msg: provisioning_controller_host_database_enabled must be true or false.
 
-- name: Refuse a database switch that is on with a connection input unset
+# One task per connection input, as the other refusals are, so the input at fault is named. The
+# message names the input and never its value, so none of these needs no_log.
+- name: Refuse a database switch that is on with no database host
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_host | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_database_host must be set while provisioning_controller_host_database_enabled is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a database switch that is on with no database name
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_name | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_database_name must be set while provisioning_controller_host_database_enabled is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a database switch that is on with no database user
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_user | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_database_user must be set while provisioning_controller_host_database_enabled is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a database switch that is on with a database port that is not a port number
   ansible.builtin.assert:
     that:
-      - provisioning_controller_host_database_host | length > 0
-      - provisioning_controller_host_database_name | length > 0
-      - provisioning_controller_host_database_user | length > 0
       - provisioning_controller_host_database_port is integer
       - provisioning_controller_host_database_port >= 1
       - provisioning_controller_host_database_port <= 65535
-      - provisioning_controller_host_database_password_file | length > 0
     quiet: true
-    fail_msg: >-
-      provisioning_controller_host_database_enabled is on but a database connection input is unset or
-      not a port number: the host, name, user, port and password file must all be set. No value is shown.
+    fail_msg: provisioning_controller_host_database_port must be a port number from 1 to 65535 while provisioning_controller_host_database_enabled is on.
   when: provisioning_controller_host_database_enabled
-  no_log: true
+
+- name: Refuse a database switch that is on with no database password file
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_password_file | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_database_password_file must be set while provisioning_controller_host_database_enabled is on.
+  when: provisioning_controller_host_database_enabled
 
 # How many of the six route inputs are set. Only the count is held, never a value.
 - name: Count the route inputs that are set
