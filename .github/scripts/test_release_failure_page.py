@@ -8,6 +8,8 @@ Authorization header and never in the page.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import pathlib
 import unittest
@@ -229,9 +231,25 @@ class PageTests(unittest.TestCase):
     def test_a_missing_publish_token_is_refused_and_named(self) -> None:
         env = environment()
         del env["NTFY_PAGER_PUBLISH_TOKEN"]
-        code, github, ntfy = run_with(FAILED_CUT_HELD, env=env)
-        self.assertEqual(1, code)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code, github, ntfy = run_with(FAILED_CUT_HELD, env=env)
+        self.assertEqual(1, code, "a missing secret must end the step red, never green")
         self.assertEqual([], github.requests)
+        self.assertEqual([], ntfy.requests)
+        self.assertIn("NTFY_PAGER_PUBLISH_TOKEN is not set", stderr.getvalue())
+        self.assertIn("no release failure page can be sent", stderr.getvalue())
+
+    def test_a_timed_out_watched_job_pages(self) -> None:
+        jobs = (("Plan every host, apply the routine hosts / apply", "timed_out"),)
+        code, _, ntfy = run_with(jobs)
+        self.assertEqual(0, code)
+        self.assertEqual(1, len(ntfy.requests))
+        self.assertIn("Plan every host, apply the routine hosts", sent_message(ntfy))
+
+    def test_a_timed_out_job_that_is_not_watched_sends_nothing(self) -> None:
+        code, _, ntfy = run_with((("Start the next release when main moved on", "timed_out"),))
+        self.assertEqual(0, code)
         self.assertEqual([], ntfy.requests)
 
     def test_a_plain_http_ntfy_address_is_refused(self) -> None:
@@ -240,6 +258,45 @@ class PageTests(unittest.TestCase):
         code, _, ntfy = run_with(FAILED_CUT_HELD, env=env)
         self.assertEqual(1, code)
         self.assertEqual([], ntfy.requests)
+
+
+RELEASE = ROOT / ".github" / "workflows" / "release.yml"
+DELIVERING_OR_TAGGING_JOBS = ("decide", "deliver", "deliver-held", "cut", "cut-held")
+
+
+def release_document() -> dict[str, object]:
+    loaded = yaml.safe_load(RELEASE.read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+class WatchedNamesTests(unittest.TestCase):
+    """The watched names are the names release.yml renders, so a renamed job is seen here."""
+
+    def test_every_watched_name_is_the_name_of_a_job_of_the_release_workflow(self) -> None:
+        self.assertEqual([], page.watched_names_missing(release_document()))
+
+    def test_every_deciding_delivering_or_tagging_job_is_watched(self) -> None:
+        jobs = release_document()["jobs"]
+        assert isinstance(jobs, dict)
+        names = {str(jobs[key]["name"]) for key in DELIVERING_OR_TAGGING_JOBS}
+        self.assertEqual(names, set(page.WATCHED_JOBS))
+
+    def test_a_renamed_job_is_reported_as_missing_from_the_release_workflow(self) -> None:
+        document = release_document()
+        jobs = document["jobs"]
+        assert isinstance(jobs, dict)
+        cut = jobs["cut"]
+        assert isinstance(cut, dict)
+        cut["name"] = "Tag the routine hosts"
+        self.assertEqual(["Tag the routine hosts that settled"], page.watched_names_missing(document))
+
+    def test_the_rendered_inner_job_form_maps_back_to_the_watched_name(self) -> None:
+        for name in ("Plan every host, apply the routine hosts", "Plan again, apply the held hosts the owner approved"):
+            self.assertEqual(
+                [name],
+                page.failed_watched_jobs(((f"{name} / apply", "failure"),)),
+            )
 
 
 class WorkflowTests(unittest.TestCase):
@@ -263,7 +320,10 @@ class WorkflowTests(unittest.TestCase):
         # PyYAML reads the key `on` as the boolean True.
         on = self.workflow.get(True, self.workflow.get("on"))
         assert isinstance(on, dict)
-        self.assertEqual({"workflows": ["Release"], "types": ["completed"]}, on["workflow_run"])
+        self.assertEqual(
+            {"workflows": ["Release"], "types": ["completed"], "branches": ["main"]},
+            on["workflow_run"],
+        )
         self.assertEqual(["workflow_run"], list(on))
 
     def test_it_pages_only_when_the_release_run_failed(self) -> None:

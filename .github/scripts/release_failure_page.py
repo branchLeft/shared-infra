@@ -35,6 +35,8 @@ WATCHED_JOBS: tuple[str, ...] = (
     "Tag the held hosts the owner approved",
 )
 INNER_JOB_SEPARATOR = " / "
+# A job that ran out of its time limit concludes `timed_out`, not `failure`: both page.
+FAILED_CONCLUSIONS = ("failure", "timed_out")
 JOB_LIST_LIMIT = 100
 PAGE_TITLE = "Release failed"
 EDGE_LIMIT = (
@@ -76,6 +78,13 @@ def load_settings(env: Mapping[str, str]) -> RunSettings:
     Raises:
         SettingsError: a value is missing, empty or not in the form it must take.
     """
+    # Checked first and by name: until the owner sets this Actions secret, a failed release is
+    # visible only as this red step, and nothing is paged.
+    if not env.get("NTFY_PAGER_PUBLISH_TOKEN", "").strip():
+        raise SettingsError(
+            "NTFY_PAGER_PUBLISH_TOKEN is not set, so no release failure page can be sent: "
+            "the owner sets this Actions secret; until then a failed release shows only as this red step"
+        )
     repository = _required(env, "REPOSITORY")
     if REPOSITORY_PATTERN.fullmatch(repository) is None:
         raise SettingsError("REPOSITORY is not an owner/name pair")
@@ -138,12 +147,28 @@ def failed_watched_jobs(listed: Sequence[tuple[str, str]]) -> list[str]:
     """Return the names in WATCHED_JOBS of the jobs that failed, in the order of WATCHED_JOBS."""
     failed: set[str] = set()
     for name, conclusion in listed:
-        if conclusion != "failure":
+        if conclusion not in FAILED_CONCLUSIONS:
             continue
         head = name.split(INNER_JOB_SEPARATOR, 1)[0]
         if head in WATCHED_JOBS:
             failed.add(head)
     return [name for name in WATCHED_JOBS if name in failed]
+
+
+def watched_names_missing(workflow: Mapping[str, object]) -> list[str]:
+    """Return the watched names that are not the `name:` of any job of the workflow.
+
+    A reusable call renders each inner job as "<name> / <inner job>", so the job's own `name:` is
+    the head of every name it renders. A watched name with no such job would never match a failure.
+    """
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict):
+        return list(WATCHED_JOBS)
+    declared: set[str] = set()
+    for job in jobs.values():
+        if isinstance(job, dict) and isinstance(job.get("name"), str):
+            declared.add(str(job["name"]))
+    return [name for name in WATCHED_JOBS if name not in declared]
 
 
 def read_jobs(transport: pager.HttpTransport, settings: RunSettings) -> list[tuple[str, str]] | None:

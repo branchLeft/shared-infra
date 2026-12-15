@@ -350,6 +350,12 @@ class ReleaseCallerTests(unittest.TestCase):
             )
             self.assert_names(self.weakened(dry_run), "dry-run")
 
+    def test_continue_past_a_failed_apply_is_not_a_true_only_input(self) -> None:
+        # The release calls hold it to the boolean false in release_call_findings; the general
+        # rule for a call names only the inputs that must be the boolean true.
+        self.assertNotIn(check_delivery.CONTINUE_INPUT, check_delivery.TRUE_ONLY_INPUTS)
+        self.assertIn(check_delivery.SKIP_FAILED_INPUT, check_delivery.TRUE_ONLY_INPUTS)
+
     def test_the_true_only_inputs_and_the_shards_flag_are_named(self) -> None:
         for name in CALL_JOBS:
             # skip-failed-hosts is the boolean true. continue-past-failed-apply is the boolean false
