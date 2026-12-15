@@ -480,10 +480,10 @@ class CheckPlanTests(unittest.TestCase):
         self,
     ) -> None:
         by_name = _by_name()
-        self.assertEqual(by_name[TOKEN_REFUSAL]["when"], PRE_CHECKS_WHEN)
+        self.assertEqual(by_name[PAT_REFUSAL]["when"], PRE_CHECKS_WHEN)
         names = list(by_name)
-        self.assertLess(names.index(TOKEN_REFUSAL), names.index(CHECK_BLOCK))
-        self.assertLess(names.index(TOKEN_REFUSAL), names.index(RUN))
+        self.assertLess(names.index(PAT_REFUSAL), names.index(CHECK_BLOCK))
+        self.assertLess(names.index(PAT_REFUSAL), names.index(RUN))
 
 
 class ConstantsTests(unittest.TestCase):
