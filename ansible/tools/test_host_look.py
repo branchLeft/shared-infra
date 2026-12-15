@@ -5159,7 +5159,8 @@ class BackupStatusTests(unittest.TestCase):
     def test_the_check_runs_through_run_check_with_the_planted_files(self) -> None:
         class Planted(look.Files):
             def fact(self, name: str) -> look.Raw:
-                assert name == "backup-status"
+                if name != "backup-status":
+                    raise AssertionError(name)
                 return look.Raw(0, ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE))
 
         text = look.run_check("backup-status", hostile_runner, Planted())
