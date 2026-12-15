@@ -54,5 +54,12 @@ provisioner:
         scenario_secret: "THROWAWAY-{{ lookup('ansible.builtin.env', 'ROLE_TEST_RUN_ID') }}"
         control_plane_env_content: 'CONTROL_PLANE_DB_ADMIN_PASSWORD={{ scenario_secret }}'
         control_plane_masterkey: 'MASTERKEY-{{ scenario_secret }}'
+        # A journey test user, so that the mail sink token, its group and the sink directory are
+        # made. Throwaway public values on a reserved domain.
+        control_plane_db_identity_journey_user:
+          username: journey-test
+          givenName: Journey
+          familyName: Test
+          email: journey-test@example.invalid
 verifier:
   name: ansible
