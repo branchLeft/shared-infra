@@ -563,6 +563,12 @@ stages, the age of the newest stored copy in whole hours (`backup_shipped_offsit
 last failure time, and `backup_failed_after_last_ship`. A file that is not `ok` prints its state word
 and no time. The program records no restore or offsite-check result on the host, so none is printed.
 
+`resources` (any host) is one named read, no command: `/proc/meminfo` and `statvfs` of `/`,
+`/var/backups` and `/var/lib/docker`. It prints `mem_total_mib`, `mem_available_mib`, `swap_total_mib`
+and `swap_free_mib` (MiB), and for each filesystem its `_total_mib` and `_free_mib`, where free is the
+space an unprivileged user may use. A value that cannot be read, and a path that does not exist, prints
+`absent`; no path is printed. `/` is allowed for this read alone.
+
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
 and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,

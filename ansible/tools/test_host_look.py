@@ -779,6 +779,13 @@ class HostileFiles(look.Files):
             "owners": OWNER_LINES,
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
+            "resources": (
+                "ok",
+                f"MemTotal: {TENANT} kB\nMemAvailable:    {IP} kB\nSwapTotal: 4096 kB\n",
+                f"ok 1073741824 {TENANT}",
+                "unreadable none none",
+                f"ok 2147483648 {SECRET_PATH}",
+            ),
         }
         return look.Raw(0, texts[name])
 
@@ -2451,6 +2458,7 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/branchleft/backup-worker-exporter/control_plane_backup.prom",
             "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
         ),
+        "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
@@ -5166,6 +5174,141 @@ class BackupStatusTests(unittest.TestCase):
         for line in text.splitlines():
             name, _, value = line.partition(": ")
             self.assertTrue(look.field_ok(look.SCHEMAS["backup-status"], name, value), line)
+
+
+MEMINFO = (
+    "MemTotal:       16384000 kB\n"
+    "MemFree:          100000 kB\n"
+    "MemAvailable:    8192000 kB\n"
+    "SwapTotal:       2097148 kB\n"
+    "SwapFree:        2097000 kB\n"
+    "HugePages_Total:       0\n"
+)
+GIB = 1024**3
+
+
+class ResourcesTests(unittest.TestCase):
+    """Memory, swap and the three filesystems' totals and free bytes, read by one named read with
+    no command. Red before the check, green after."""
+
+    def _fields(self, raw: look.Raw) -> dict[str, str]:
+        out = look.Out(look.SCHEMAS["resources"])
+        look._resources(out, raw)
+        return dict(allowed_lines("resources", out.text()))
+
+    def test_the_check_reads_meminfo_and_the_three_filesystems_only(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["resources"],
+            ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+        )
+        for path in look.FACT_FILES["resources"]:
+            look.assert_fact_path(path, "resources")
+
+    def test_the_check_is_one_named_read_and_no_command(self) -> None:
+        self.assertEqual(look.CHECKS["resources"], (look.Fact("resources"),))
+
+    def test_the_root_path_is_allowed_for_this_read_only(self) -> None:
+        look.assert_fact_path("/", "resources")
+        for name in ("", "backup-status", "owners"):
+            with self.subTest(name), self.assertRaises(look.NotReadOnly):
+                look.assert_fact_path("/", name)
+
+    def test_memory_and_swap_are_whole_mib_from_kib(self) -> None:
+        raw = look.Raw(
+            0,
+            (
+                "ok",
+                MEMINFO,
+                f"ok {100 * GIB} {50 * GIB}",
+                f"ok {10 * GIB} {GIB}",
+                f"ok {20 * GIB} {2 * GIB}",
+            ),
+        )
+        got = self._fields(raw)
+        self.assertEqual(got["mem_total_mib"], "16000")
+        self.assertEqual(got["mem_available_mib"], "8000")
+        self.assertEqual(got["swap_total_mib"], "2047")
+        self.assertEqual(got["swap_free_mib"], "2047")
+        self.assertEqual(got["disk_root_total_mib"], str(100 * 1024))
+        self.assertEqual(got["disk_root_free_mib"], str(50 * 1024))
+        self.assertEqual(got["disk_var_backups_total_mib"], str(10 * 1024))
+        self.assertEqual(got["disk_var_backups_free_mib"], "1024")
+        self.assertEqual(got["disk_var_lib_docker_total_mib"], str(20 * 1024))
+        self.assertEqual(got["disk_var_lib_docker_free_mib"], "2048")
+
+    def test_an_absent_path_prints_absent_and_no_number(self) -> None:
+        raw = look.Raw(
+            0,
+            (
+                "ok",
+                MEMINFO,
+                f"ok {GIB} {GIB}",
+                "absent none none",
+                "unreadable none none",
+            ),
+        )
+        got = self._fields(raw)
+        self.assertEqual(got["disk_var_backups_total_mib"], "absent")
+        self.assertEqual(got["disk_var_backups_free_mib"], "absent")
+        self.assertEqual(got["disk_var_lib_docker_total_mib"], "absent")
+        self.assertEqual(got["disk_var_lib_docker_free_mib"], "absent")
+
+    def test_an_unreadable_meminfo_prints_absent_for_its_four_keys(self) -> None:
+        raw = look.Raw(0, ("absent", "", f"ok {GIB} {GIB}", "absent none none", "absent none none"))
+        got = self._fields(raw)
+        for key in ("mem_total_mib", "mem_available_mib", "swap_total_mib", "swap_free_mib"):
+            self.assertEqual(got[key], "absent")
+
+    def test_text_outside_the_fixed_fields_is_never_printed(self) -> None:
+        hostile = look.Raw(
+            0,
+            (
+                "ok",
+                f"MemTotal: {TENANT} kB\nMemAvailable: {IP} kB\n{SECRET_PATH}\n",
+                f"ok {GIB} {TENANT}",
+                f"ok {GIB} {GIB}",
+                f"ok {GIB} {GIB}",
+            ),
+        )
+        out = look.Out(look.SCHEMAS["resources"])
+        look._resources(out, hostile)
+        text = out.text()
+        for planted in (TENANT, IP, SECRET_PATH):
+            self.assertNotIn(planted, text)
+        self.assertIn("mem_total_mib: absent", text)
+
+    def test_the_check_runs_through_run_check_with_planted_files(self) -> None:
+        class Planted(look.Files):
+            def fact(self, name: str) -> look.Raw:
+                if name != "resources":
+                    raise AssertionError(name)
+                return look.Raw(
+                    0,
+                    ("ok", MEMINFO, f"ok {GIB} {GIB}", "absent none none", "absent none none"),
+                )
+
+        text = look.run_check("resources", hostile_runner, Planted())
+        self.assertIn("mem_total_mib: 16000", text)
+        for line in text.splitlines():
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["resources"], name, value), line)
+
+    def test_a_real_read_gives_integers_or_absent_for_a_missing_path(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            meminfo = Path(scratch) / "meminfo"
+            meminfo.write_text(MEMINFO)
+            missing = str(Path(scratch) / "no-such-directory")
+            with mock.patch.dict(
+                look.FACT_FILES,
+                {"resources": (str(meminfo), scratch, missing, scratch)},
+            ):
+                raw = look.Files().fact("resources")
+        self.assertEqual(raw.lines[0], "ok")
+        self.assertIn("MemTotal:", raw.lines[1])
+        self.assertEqual(raw.lines[3], "absent none none")
+        self.assertRegex(raw.lines[4], r"^ok \d+ \d+$")
 
 
 if __name__ == "__main__":
