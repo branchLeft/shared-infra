@@ -1,11 +1,20 @@
 ---
+# The check-mode play runs the whole play in check mode. It proves by content that root's
+# authorised keys file is unchanged after the run, so it holds on the idempotence re-run too,
+# where the owner keys are already present from the first apply.
 - name: Check mode first, which must change nothing
   hosts: all
   gather_facts: false
+  check_mode: true
   tasks:
+    - name: Read root's authorised keys before the check-mode run
+      ansible.builtin.slurp:
+        src: /root/.ssh/authorized_keys
+      register: owner_login_keys_before_check
+      no_log: true
+
     - name: Run the role in check mode
-      check_mode: true
-      ansible.builtin.import_role:
+      ansible.builtin.include_role:
         name: branchleft.owner_login_keys
 
     - name: Read root's authorised keys after the check-mode run
@@ -14,21 +23,10 @@
       register: owner_login_keys_after_check
       no_log: true
 
-    - name: Read the role's own list of keys
-      ansible.builtin.include_vars:
-        file: '{{ playbook_dir }}/../../vars/main.yml'
-        name: owner_login_keys_role_vars
-      no_log: true
-
-    - name: Split root's authorised keys after the check-mode run into lines
-      ansible.builtin.set_fact:
-        owner_login_keys_after_lines: "{{ (owner_login_keys_after_check.content | b64decode).splitlines() }}"
-      no_log: true
-
-    - name: Assert the check-mode run left every owner key out of the file
+    - name: Assert the check-mode run left root's authorised keys unchanged
       ansible.builtin.assert:
         that:
-          - owner_login_keys_role_vars.owner_login_keys_public_keys | select('in', owner_login_keys_after_lines) | list | length == 0
+          - owner_login_keys_after_check.content == owner_login_keys_before_check.content
         quiet: true
         fail_msg: The check-mode run changed root's authorised keys.
       no_log: true
