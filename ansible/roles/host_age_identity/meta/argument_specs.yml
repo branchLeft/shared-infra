@@ -1,0 +1,46 @@
+---
+argument_specs:
+  main:
+    short_description: Make this host's age identity once and publish its public half
+    description: >-
+      When the owner has turned it on for the host, makes the host's age identity once, root-only,
+      with age-keygen, and never over an existing one. The identity is never printed, read back or
+      copied. Only the public half is published, at the fixed path host-look reads. With the switch
+      false the role includes no task. Runs under --check: the key tasks are skipped there.
+    author: branchLeft
+    options:
+      host_age_identity_enabled:
+        type: bool
+        required: false
+        default: false
+        description: The owner's per-host switch. False includes no task.
+      host_age_identity_dir:
+        type: str
+        required: false
+        default: /etc/branchleft/host-age
+        description: Directory of the identity, root-only (mode 0700).
+      host_age_identity_file:
+        type: str
+        required: false
+        default: /etc/branchleft/host-age/identity.txt
+        description: The private identity, root-only (mode 0600). Never leaves the host.
+      host_age_identity_public_file:
+        type: str
+        required: false
+        default: /etc/branchleft/host-age.pub
+        description: The public half only, mode 0644, the path host-look reads.
+      host_age_identity_package:
+        type: str
+        required: false
+        default: age
+        description: The Debian package that provides age-keygen.
+      host_age_identity_owner:
+        type: str
+        required: false
+        default: root
+        description: Owner of the identity and its published public half.
+      host_age_identity_group:
+        type: str
+        required: false
+        default: root
+        description: Group of the identity and its published public half.

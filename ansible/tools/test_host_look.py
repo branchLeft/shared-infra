@@ -5324,7 +5324,9 @@ if __name__ == "__main__":
 class HostAgeKeyTests(unittest.TestCase):
     """The host-age-key check prints the age public key only, and only when it is well formed."""
 
-    class OneFile:
+    class OneFile(look.Files):
+        """A Files whose one named read is the given state and text, and nothing else."""
+
         def __init__(self, state: str, text: str) -> None:
             self.state = state
             self.text = text
