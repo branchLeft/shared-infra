@@ -641,7 +641,7 @@ jobs:
       # The no-op gate's contract is checked by the shared action, which reads
       # only this workflow file, so this repo keeps no test of its own for it.
       - name: Check the no-op gate contract
-        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@bbe80d9cb286c42a88da610aca6e9893dc841c6b # v1.8.0
         with:
           workflow: .github/workflows/ci.yml
           pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply hetzner-release-records-plan:hetzner-release-records-apply
@@ -1900,10 +1900,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-estate-plan]
-    # See mail-apply: a no-op plan skips this job before its environment is asked.
+    # The plan can run after a skipped upstream stack (see hetzner-estate-plan),
+    # and then the implicit success() gate skips this job even when the plan
+    # succeeded with changes. The status function below replaces that gate: this
+    # job starts only on a successful plan with changes, never on a skipped or
+    # failed one. A no-op plan (has_changes 'false') is skipped before the
+    # environment is asked.
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.hetzner-estate-plan.outputs.has_changes != 'false'
+      needs.hetzner-estate-plan.result == 'success' &&
+      needs.hetzner-estate-plan.outputs.has_changes != 'false' &&
+      !failure() && !cancelled()
 
     # See hetzner-network-apply: `production`, or `production-free` only when
     # the plan job routed this free. The same expression is APPLY_ENVIRONMENT.
@@ -2685,10 +2692,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-tenants-plan]
-    # See mail-apply: a no-op plan skips this job before its environment is asked.
+    # The plan can run after skipped upstream stacks (see hetzner-tenants-plan),
+    # and then the implicit success() gate skips this job even when the plan
+    # succeeded with changes. The status function below replaces that gate: this
+    # job starts only on a successful plan with changes, never on a skipped or
+    # failed one. A no-op plan (has_changes 'false') is skipped before the
+    # environment is asked.
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.hetzner-tenants-plan.outputs.has_changes != 'false'
+      needs.hetzner-tenants-plan.result == 'success' &&
+      needs.hetzner-tenants-plan.outputs.has_changes != 'false' &&
+      !failure() && !cancelled()
 
     # Always `production`, a literal: this apply is never routed to the free
     # environment (the reviewer App does not answer a tenants plan on its own),
@@ -3135,10 +3149,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-release-records-plan]
-    # See mail-apply: a no-op plan skips this job before its environment is asked.
+    # The plan can run after skipped upstream stacks (see hetzner-release-records-plan),
+    # and then the implicit success() gate skips this job even when the plan
+    # succeeded with changes. The status function below replaces that gate: this
+    # job starts only on a successful plan with changes, never on a skipped or
+    # failed one. A no-op plan (has_changes 'false') is skipped before the
+    # environment is asked.
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.hetzner-release-records-plan.outputs.has_changes != 'false'
+      needs.hetzner-release-records-plan.result == 'success' &&
+      needs.hetzner-release-records-plan.outputs.has_changes != 'false' &&
+      !failure() && !cancelled()
 
     # Always `production`, a literal: this apply is never routed to the free
     # environment, so the owner approves each one. The network, estate and tenants

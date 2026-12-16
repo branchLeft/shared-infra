@@ -5,6 +5,7 @@ See test_broker_paths_agree.comments.md, block 1.
 
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -217,6 +218,68 @@ class BrokerPathsAgreeTest(unittest.TestCase):
         base = facts()
         self.assertEqual("/var/lib/branchleft-broker", base["unit_state_dir"])
         self.assertEqual("0750", base["unit_state_dir_mode"])
+
+
+# The demo domain: the DNS zone the demo mail and slot hosts sit under. Read from the zone file,
+# the broker template and the slot provisioner, so one side moved alone is named.
+DNS_DEMO_ZONE_FILE = ROOT / "hetzner" / "dns" / "trypublicpress.co.uk.json"
+BROKER_ENV_TEMPLATE = BROKER / "templates" / "broker.env.j2"
+SLOT_PROVISIONER = (
+    DEMO / "files" / "ghost-platform" / "demo-host" / "provision" / "branchleft_slot.py"
+)
+
+
+def demo_domains(root: Path = ROOT) -> dict[str, str]:
+    """Read the demo domain as the DNS zone, the broker and the slot provisioner each name it.
+
+    Raises:
+        BrokerPathsError: when a file is missing or does not name the value once.
+    """
+    zone = json.loads((root / DNS_DEMO_ZONE_FILE.relative_to(ROOT)).read_text(encoding="utf-8"))
+    template = (root / BROKER_ENV_TEMPLATE.relative_to(ROOT)).read_text(encoding="utf-8")
+    slot = (root / SLOT_PROVISIONER.relative_to(ROOT)).read_text(encoding="utf-8")
+    slot_mail = re.findall(r'^DEMO_MAIL_DOMAIN = "([^"]+)"$', slot, flags=re.MULTILINE)
+    if len(slot_mail) != 1:
+        refuse("the slot provisioner must set DEMO_MAIL_DOMAIN exactly once")
+    return {
+        "dns_zone": str(zone["zone"]),
+        "broker_demo_zone": unit_value(template, "BROKER_DEMO_ZONE"),
+        "broker_owned_domains": unit_value(template, "BROKER_OWNED_DOMAINS"),
+        "broker_demo_mail_domain": unit_value(template, "BROKER_DEMO_MAIL_DOMAIN"),
+        "slot_demo_mail_domain": slot_mail[0],
+    }
+
+
+def demo_domain_disagreements(f: dict[str, str]) -> list[str]:
+    """Return one line for each demo-domain copy that is not the DNS zone, naming both sides."""
+    zone = f["dns_zone"]
+    found = [
+        f"{key} = {f[key]!r} but dns_zone = {zone!r}"
+        for key in ("broker_demo_zone", "broker_demo_mail_domain", "slot_demo_mail_domain")
+        if f[key] != zone
+    ]
+    owned = [d.strip() for d in f["broker_owned_domains"].split(",")]
+    if zone not in owned:
+        found.append(f"broker_owned_domains {f['broker_owned_domains']!r} omits dns_zone {zone!r}")
+    return found
+
+
+class DemoDomainAgreeTest(unittest.TestCase):
+    def test_the_real_tree_names_the_dns_demo_zone_everywhere(self) -> None:
+        self.assertEqual([], demo_domain_disagreements(demo_domains()))
+
+    def test_a_broker_zone_on_a_subdomain_of_the_zone_is_named(self) -> None:
+        # The renderer takes one label below the base; a slot under two labels is refused.
+        base = demo_domains()
+        for key in ("broker_demo_zone", "broker_demo_mail_domain", "slot_demo_mail_domain"):
+            with self.subTest(key=key):
+                found = demo_domain_disagreements(dict(base, **{key: "demo." + base["dns_zone"]}))
+                self.assertTrue(any(key in line for line in found), found)
+
+    def test_an_owned_domain_list_without_the_zone_is_named(self) -> None:
+        base = demo_domains()
+        found = demo_domain_disagreements(dict(base, broker_owned_domains="publicpress.co.uk"))
+        self.assertTrue(any("broker_owned_domains" in line for line in found), found)
 
 
 if __name__ == "__main__":
