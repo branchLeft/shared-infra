@@ -48,6 +48,7 @@ on:
           - containers
           - controller-pass
           - delivery
+          - docker-user-chain
           - etc-branchleft
           - files-sha256
           - image-digests
