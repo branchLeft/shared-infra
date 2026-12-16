@@ -1290,6 +1290,28 @@ class RoleContractTests(unittest.TestCase):
             conditions,
         )
 
+    def test_the_switch_gauge_is_in_the_directory_the_exporter_reads(self) -> None:
+        mine = role_vars("control_plane_backup")
+        self.assertEqual(str(program.METRICS_DIR), mine["control_plane_backup_metrics_dir"])
+        self.assertNotEqual(mine["control_plane_backup_enabled_file"], program.METRICS_FILE)
+
+    def test_the_switch_gauge_reads_one_when_on_and_zero_when_off(self) -> None:
+        # A mirror of the Jinja expression in the task (bool | int), for each value of the switch.
+        task = next(t for t in self.tasks() if str(t["name"]).startswith("Write the timer switch"))
+        content = str(cast(dict[str, object], task["ansible.builtin.copy"])["content"])
+        expression = "{{ control_plane_backup_timer_enabled | bool | int }}"
+        self.assertIn(f"control_plane_backup_enabled {expression}\n", content)
+        for value, rendered in ((True, "1"), (False, "0")):
+            text = content.replace(expression, str(int(value)))
+            self.assertTrue(text.endswith(f"control_plane_backup_enabled {rendered}\n"), text)
+
+    def test_the_switch_gauge_is_written_after_the_timer_is_held(self) -> None:
+        names = [str(t["name"]) for t in self.tasks()]
+        self.assertGreater(
+            names.index("Write the timer switch the alert rule reads"),
+            names.index("Hold the nightly timer to the state the variable asks for"),
+        )
+
     def test_the_timer_defaults_to_off(self) -> None:
         defaults = load_yaml(ROLE / "defaults" / "main.yml")
         self.assertIs(defaults["control_plane_backup_timer_enabled"], False)

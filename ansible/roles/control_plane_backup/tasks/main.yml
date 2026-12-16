@@ -143,3 +143,28 @@
   when:
     - control_plane_backup_timer_stat.stat.exists
     - control_plane_backup_timer_enabled | bool or control_plane_backup_timer_may_disable | bool
+
+# The textfile directory the node exporter reads. node_exporter makes the same directory with the
+# same owner and mode; this makes it too, so the switch below is written whichever role ran first.
+- name: Make sure the textfile directory the exporter reads exists
+  ansible.builtin.file:
+    path: '{{ control_plane_backup_metrics_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# The switch the alert rule ControlPlaneBackupNoRecentSuccess reads. It is written on every
+# apply, so it exists before the first run: 1 when the timer is asked on, 0 when it is off.
+# Written last, so a refused timer (the assert above) leaves the file at its old value. Its
+# own file, because the program rewrites its success file from the lines it can read.
+- name: Write the timer switch the alert rule reads
+  ansible.builtin.copy:
+    dest: '{{ control_plane_backup_metrics_dir }}/{{ control_plane_backup_enabled_file }}'
+    content: |
+      # HELP control_plane_backup_enabled 1 when the control-plane backup timer is asked on, 0 when it is off.
+      # TYPE control_plane_backup_enabled gauge
+      control_plane_backup_enabled {{ control_plane_backup_timer_enabled | bool | int }}
+    owner: root
+    group: root
+    mode: '0644'

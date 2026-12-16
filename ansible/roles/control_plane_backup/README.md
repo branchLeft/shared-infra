@@ -131,8 +131,10 @@ its custody (the owner's password manager) as well as the database.
   worker's textfile directory. The rules that read them, `ControlPlaneBackupStale`
   (a stage not succeeded for 36 hours) and `ControlPlaneBackupRunFailed`, live in the
   monitoring stack (`hetzner/monitoring/render.ts`, documented in `render.md`). Neither
-  fires for a backup that has never written a metric, so a timer that never ran is not
-  seen.
+  fires for a backup that has never written a metric. The role also writes
+  `control_plane_backup_enabled` (1 when the timer is asked on, 0 when off) to
+  `control_plane_backup_enabled.prom` at every apply, and `ControlPlaneBackupNoRecentSuccess`
+  reads it, so a timer that is on and never ran is seen.
 - **Expiry of the off-site copies.** The object sits under `state/`, which copy 1's
   lifecycle already expires (current 10 days, noncurrent 35 days, set by
   `configure_backup_bucket.py`), so no lifecycle rule is added. A put-only key cannot
@@ -174,6 +176,8 @@ them. Unit tests pin each one to the program, to `backup_worker`, `backup_restor
   `branchleft-control-plane-backup-failed.service`, `0644`, and one systemd reload when
   any changed.
 - The timer's enabled and active state, only when a variable asks.
+- `/var/lib/branchleft/backup-worker-exporter/control_plane_backup_enabled.prom` (`0644`): the
+  timer switch, 1 or 0 from the variable, written last at every apply.
 
 A run of the program, when the owner starts it, additionally: reads the two databases
 (read-only transactions), starts and removes one throwaway container, writes
@@ -264,8 +268,10 @@ afterwards.
   succeeds; the take refuses to start when the disk has less than a gibibyte of headroom
   left, and the failure alert is already firing by then. A directory taken by hand with
   `take` is swept by the next run once it is three hours old unless `verify` has proven it.
-- **Nothing fires before the first metric is written.** The alert rules do not use
-  `absent()`, so a timer that has never run, and has never failed, raises nothing.
+- **A timer that is on and never ran is seen only through the switch.** The success rules
+  do not use `absent()`; `ControlPlaneBackupNoRecentSuccess` reads `control_plane_backup_enabled`
+  and fires after the switch has been 1 for the 36-hour window with no success. A timer turned on
+  by hand while the variable says 0 is not seen.
 - **The failure hook proves a failed state, not its cause.** The unit cannot tell a kill from
   a failed check; `journalctl -u branchleft-control-plane-backup.service` does.
 - **The restore is not a recovery drill.** It proves the dumps load and count the
