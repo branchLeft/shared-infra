@@ -16,6 +16,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -152,6 +153,21 @@ def preview_with(*steps: dict[str, object]) -> str:
 def checked(text: str, has_changes: str) -> verdict.Verdict:
     """The verdict for a preview, given plan-has-changes' answer on its refresh-free copy."""
     return decide(text=text, has_changes=has_changes, filtered=verdict.without_refresh(text))
+
+
+class PinnedHeadlineTests(unittest.TestCase):
+    """The not-understood headline this check matches is the pinned plan-has-changes action's own
+    HEADLINE_NOT_UNDERSTOOD. Run where the pinned checkout exists (the pulumi-real-preview job sets
+    PLAN_HAS_CHANGES_SCRIPT to it); elsewhere it is skipped. A pin bump that renames the headline
+    fails here, not silently in the nightly check."""
+
+    def test_the_headline_matches_the_pinned_action(self) -> None:
+        path = os.environ.get("PLAN_HAS_CHANGES_SCRIPT", "")
+        if not path:
+            self.skipTest("PLAN_HAS_CHANGES_SCRIPT is not set: run where the pinned checkout is")
+        source = Path(path).read_text(encoding="utf-8")
+        found = re.findall(r'^HEADLINE_NOT_UNDERSTOOD = "(.*)"$', source, flags=re.MULTILINE)
+        self.assertEqual(found, [verdict.NOT_UNDERSTOOD_HEADLINE], "the pinned plan-has-changes headline changed")
 
 
 class RefreshStepTests(unittest.TestCase):
