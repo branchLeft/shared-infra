@@ -201,6 +201,20 @@ def check_workflow(text: str, m) -> None:
         assert "continue-on-error" not in non_comment(block), f"{key}: continue-on-error would hide a failure"
 
 
+OWN_REPO = "branchLeft/shared-infra"
+
+
+def external_checkout_paths(steps: list[tuple[str, str]]) -> list[str]:
+    """The `path:` of each checkout in a job that fetches another repository: its files are not this repo's."""
+    found = []
+    for _, text in steps:
+        repo = step_field(text, r"^          repository: (.*)$")
+        path = step_field(text, r"^          path: (.*)$")
+        if repo and repo != OWN_REPO and path:
+            found.append(path)
+    return found
+
+
 def check_reads_named(text: str, m) -> None:
     """Every repository path a skippable job's steps name must be one its map entry reads."""
     for key, reads in m.UNITS.items():
@@ -208,6 +222,8 @@ def check_reads_named(text: str, m) -> None:
         head = block.split("\n    steps:\n", 1)[0]
         body = [t for _, t in step_blocks(block)[2:]]
         lines = non_comment("\n".join([head, *body])).replace("${PWD}/", "").replace("$PWD/", "")
+        for external in external_checkout_paths(step_blocks(block)):
+            lines = re.sub(r"(?<![A-Za-z0-9_.-])" + re.escape(external) + r"/[^\s\"']*", "", lines)
         found = set(DIR_TOKEN.findall(lines)) | set(FILE_TOKEN.findall(lines)) | set(WORKDIR.findall(head))
         for token in sorted(found):
             path = token.split("*", 1)[0]
@@ -382,6 +398,42 @@ class MutantTests(unittest.TestCase):
     def test_p_a_step_reads_a_root_level_file(self):
         text = ci_jobs_text()
         mutated = mutate_workflow(text, "edge-config-validate", "docker build --tag edge-caddy-ci:validate hetzner/edge", "cat sites.ts && docker build --tag edge-caddy-ci:validate hetzner/edge")
+        with self.assertRaises(AssertionError):
+            check_reads_named(mutated, ci_skip)
+
+    def test_r_a_path_inside_an_external_checkout_is_not_a_repo_path(self):
+        # pulumi-real-preview checks out branchLeft/github-workflows at path github-workflows. A
+        # path under that prefix is the other repo's file, so the map need not list it.
+        text = ci_jobs_text()
+        mutated = mutate_workflow(
+            text,
+            "pulumi-real-preview",
+            "--plan-checkout github-workflows \\",
+            "--plan-checkout github-workflows && cat github-workflows/.github/actions/other/other.py \\",
+        )
+        check_reads_named(mutated, ci_skip)  # must not raise
+
+    def test_s_the_same_file_without_the_external_prefix_is_still_caught(self):
+        text = ci_jobs_text()
+        mutated = mutate_workflow(
+            text,
+            "pulumi-real-preview",
+            "--plan-checkout github-workflows \\",
+            "--plan-checkout github-workflows && cat .github/actions/other/other.py \\",
+        )
+        with self.assertRaises(AssertionError):
+            check_reads_named(mutated, ci_skip)
+
+    def test_t_an_external_looking_path_under_a_checkout_without_repository_is_caught(self):
+        # Without `repository:` the checkout is this repo, so the prefix exempts nothing.
+        text = ci_jobs_text()
+        mutated = mutate_workflow(
+            text,
+            "pulumi-real-preview",
+            "--plan-checkout github-workflows \\",
+            "--plan-checkout github-workflows && cat github-workflows/.github/actions/other/other.py \\",
+        )
+        mutated = mutate_workflow(mutated, "pulumi-real-preview", "          repository: branchLeft/github-workflows\n", "")
         with self.assertRaises(AssertionError):
             check_reads_named(mutated, ci_skip)
 
