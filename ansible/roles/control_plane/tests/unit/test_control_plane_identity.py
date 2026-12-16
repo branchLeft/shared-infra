@@ -470,4 +470,3 @@ class RestartTests(unittest.TestCase):
             self.assertNotIn("'restart'", text, task.get("name"))
             self.assertNotIn("state': 'restarted'", text, task.get("name"))
             self.assertNotIn("'up'", text, task.get("name"))
-

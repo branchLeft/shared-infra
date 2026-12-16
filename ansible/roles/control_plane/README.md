@@ -254,8 +254,8 @@ variables, so the two cannot disagree, and this role adds no second home for the
   when, and only when, the install changed the file. A repeat apply on the same identifiers restarts
   nothing. If the restart fails, the failure is recorded like any other and the run ends red.
 - **No journey test user.** The reconciler creates no sign-in user and takes no password file; the
-  journey test user was removed from production identity (`branchLeft/workspace#3730`). A user left on
-  the live instance by an earlier run is not removed by this role.
+  journey test user was removed from production identity. A user left on the live instance by an earlier
+  run is not removed by this role.
 - **A scratch directory a killed run left behind** is removed at the next run; it is never reused.
 - **What a plan shows.** The reconciler has no dry run, so a plan starts nothing and writes nothing; it
   prints one line saying the reconciler would run (a debug line, not a change), and still refuses missing
