@@ -1544,6 +1544,8 @@ class StackFilesUndoneOnlyForAFailedStartTests(unittest.TestCase):
     def test_the_refusal_says_when_the_stack_had_started(self) -> None:
         fail = _section(self.by_name[REFUSE_UNDONE], "ansible.builtin.fail")
         self.assertIn("control_plane_stack_start_failed", str(fail["msg"]))
+
+
 FRONTDOOR_LOOK = "Look at the front door's database credential and the identity outputs file"
 FRONTDOOR_READ = "Read the identity outputs file, which names the prospect application"
 FRONTDOOR_WORK = "Work out what the front door lacks"
