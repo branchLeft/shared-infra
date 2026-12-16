@@ -1,5 +1,5 @@
 # Written by the broker_tunnel_client role. The ssh client configuration of the broker
-# tunnel: one hop to demo1, one local forward to the broker, the owner's key only.
+# tunnel: one hop to demo1, one local forward to the broker, this host's tunnel key only.
 Host demo1
     HostName {{ broker_tunnel_client_address_in }}
     Port 22

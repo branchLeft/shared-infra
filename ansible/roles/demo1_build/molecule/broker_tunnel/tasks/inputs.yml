@@ -1,0 +1,118 @@
+---
+# The inputs directory and the key the delivery carries. Each case ends with the good key
+# in a root-only directory again.
+- name: Remove the inputs directory
+  ansible.builtin.file:
+    path: /etc/branchleft/broker-tunnel
+    state: absent
+
+- name: Run the step with no inputs directory
+  ansible.builtin.include_role:
+    name: branchleft.demo1_build
+    tasks_from: _broker_tunnel.yml
+
+- name: Look at the directory the step made
+  ansible.builtin.stat:
+    path: /etc/branchleft/broker-tunnel
+    follow: false
+  register: demo1_build_tunnel_test_made
+
+- name: Assert it is a real directory, root's and 0700
+  ansible.builtin.assert:
+    that:
+      - demo1_build_tunnel_test_made.stat.exists
+      - demo1_build_tunnel_test_made.stat.isdir
+      - not demo1_build_tunnel_test_made.stat.islnk
+      - demo1_build_tunnel_test_made.stat.uid == 0
+      - demo1_build_tunnel_test_made.stat.gid == 0
+      - demo1_build_tunnel_test_made.stat.mode == '0700'
+
+- name: Run the step with the key delivered and no key file
+  ansible.builtin.include_role:
+    name: branchleft.demo1_build
+    tasks_from: _broker_tunnel.yml
+  vars:
+    demo1_build_tunnel_ops1_public_key: '{{ demo1_build_tunnel_test_good_key | trim }}'
+
+- name: Look at the key file the step wrote
+  ansible.builtin.stat:
+    path: /etc/branchleft/broker-tunnel/ops1_public_key
+    follow: false
+  register: demo1_build_tunnel_test_written
+
+- name: Read the key file the step wrote
+  ansible.builtin.slurp:
+    src: /etc/branchleft/broker-tunnel/ops1_public_key
+  register: demo1_build_tunnel_test_written_body
+
+- name: Assert the delivered key was written, root's and 0600
+  ansible.builtin.assert:
+    that:
+      - demo1_build_tunnel_test_written.stat.uid == 0
+      - demo1_build_tunnel_test_written.stat.gid == 0
+      - demo1_build_tunnel_test_written.stat.mode == '0600'
+      - (demo1_build_tunnel_test_written_body.content | b64decode) == demo1_build_tunnel_test_good_key
+
+- name: Open the inputs directory to others
+  ansible.builtin.file:
+    path: /etc/branchleft/broker-tunnel
+    state: directory
+    mode: '0755'
+
+- name: Reset the results of the open directory cases
+  ansible.builtin.set_fact:
+    demo1_build_tunnel_test_open_msg: ''
+    demo1_build_tunnel_test_value_msg: ''
+
+- name: Run the step with the good key in an open directory
+  block:
+    - name: Make the broker tunnel account (open directory)
+      ansible.builtin.include_role:
+        name: branchleft.demo1_build
+        tasks_from: _broker_tunnel.yml
+  rescue:
+    - name: Keep the refusal (open directory)
+      ansible.builtin.set_fact:
+        demo1_build_tunnel_test_open_msg: '{{ ansible_failed_result.msg | default("") }}'
+
+- name: Look at the open directory after the refusal
+  ansible.builtin.stat:
+    path: /etc/branchleft/broker-tunnel
+    follow: false
+  register: demo1_build_tunnel_test_open
+
+- name: Assert the open directory was refused and left alone
+  ansible.builtin.assert:
+    that:
+      - "'must be a directory, not a link, root:root, mode 0700' in demo1_build_tunnel_test_open_msg"
+      - demo1_build_tunnel_test_open.stat.mode == '0755'
+
+- name: Close the inputs directory again
+  ansible.builtin.file:
+    path: /etc/branchleft/broker-tunnel
+    state: directory
+    mode: '0700'
+
+- name: Run the step with a delivered value that carries options
+  block:
+    - name: Make the broker tunnel account (delivered options)
+      ansible.builtin.include_role:
+        name: branchleft.demo1_build
+        tasks_from: _broker_tunnel.yml
+      vars:
+        demo1_build_tunnel_ops1_public_key: 'permitopen="*:*" {{ demo1_build_tunnel_test_good_key | trim }}'
+  rescue:
+    - name: Keep the refusal (delivered options)
+      ansible.builtin.set_fact:
+        demo1_build_tunnel_test_value_msg: '{{ ansible_failed_result.msg | default("") }}'
+
+- name: Read the key file after the refused value
+  ansible.builtin.slurp:
+    src: /etc/branchleft/broker-tunnel/ops1_public_key
+  register: demo1_build_tunnel_test_after_value
+
+- name: Assert the delivered value was refused before anything was written
+  ansible.builtin.assert:
+    that:
+      - "'demo1_build_tunnel_ops1_public_key must be one line' in demo1_build_tunnel_test_value_msg"
+      - (demo1_build_tunnel_test_after_value.content | b64decode) == demo1_build_tunnel_test_good_key
