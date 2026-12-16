@@ -89,6 +89,9 @@ CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
 # turns into the API's scale: absent or false keeps the API at scale 0. The role holds its default
 # (false), so only the type is read here. It is optional, since the role's default is the off state.
 CONTROL_PLANE_PROVISIONING_KEY = "control_plane_provisioning_enabled"
+# The owner's switch for the control-plane backup's nightly timer on ops1. A bool the
+# control_plane_backup role reads; absent keeps the timer off (the role's default). Optional.
+CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -139,10 +142,15 @@ MAIL_COLLECTOR_KEYS = (
 # what a name and an address may be (its argument_specs and vars), so only that it is a list is read
 # here, as for MAIL_COLLECTOR_HOSTS_KEY.
 HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
+# The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
+# forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
+# type is read here.
+DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (
+            CONTROL_PLANE_BACKUP_TIMER_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
@@ -193,6 +201,7 @@ _BASE_OWNER_KEYS = {
             APPS_IMAGE_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
+            CONTROL_PLANE_BACKUP_TIMER_KEY,
         )
     )
     | STEP_LOGIN_VARS
@@ -201,7 +210,7 @@ _BASE_OWNER_KEYS = {
     | PROVISIONING_CONTROLLER_TEXT_KEYS
     | BROKER_TUNNEL_CLIENT_KEYS
     | MAIL_COLLECTOR_KEYS
-    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY,)),
+    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY, DEMO_LIFECYCLE_BROKER_URL_KEY)),
 }
 OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())
@@ -1113,6 +1122,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     )
     if HOST_TLS_KEY in doc and not isinstance(doc[HOST_TLS_KEY], str):
         problems.append(f"{HOST_TLS_KEY} must be text")
+    if DEMO_LIFECYCLE_BROKER_URL_KEY in doc and not isinstance(
+        doc[DEMO_LIFECYCLE_BROKER_URL_KEY], str
+    ):
+        problems.append(f"{DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
     problems.extend(_mail_collector_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
