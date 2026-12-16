@@ -1,0 +1,7 @@
+---
+# Gated by the owner's per-host switch. With it false nothing below is included, so a playbook
+# that does not turn it on changes nothing on the host. Each host makes its own key pair here; the
+# private half never leaves the host, and only the public half is published.
+- name: Make the host's age identity and publish its public half
+  ansible.builtin.include_tasks: _identity.yml
+  when: host_age_identity_enabled | bool

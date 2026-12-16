@@ -29,6 +29,9 @@ import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "host-look.yml"
+ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / "main.yml"
+# A well-formed age public key shape (58 bech32 characters after age1), public by design.
+AGE_PUBLIC_KEY = "age1" + "q" * 58
 
 # Planted in the input of every check. None may ever reach an output.
 TENANT = "tnt-9f3a2c71e5"
@@ -779,6 +782,7 @@ class HostileFiles(look.Files):
             "owners": OWNER_LINES,
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
+            "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
             "resources": (
                 "ok",
                 f"MemTotal: {TENANT} kB\nMemAvailable:    {IP} kB\nSwapTotal: 4096 kB\n",
@@ -1307,7 +1311,8 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
-            if check not in ("delivery", "files-sha256", "etc-branchleft"):
+            # host-age-key's fixture is a public key, not a planted value: not counted here.
+            if check not in ("delivery", "files-sha256", "etc-branchleft", "host-age-key"):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
 
@@ -2459,6 +2464,7 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+        "host-age-public": ("/etc/branchleft/host-age.pub",),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
@@ -5313,3 +5319,42 @@ class ResourcesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HostAgeKeyTests(unittest.TestCase):
+    """The host-age-key check prints the age public key only, and only when it is well formed."""
+
+    class OneFile(look.Files):
+        """A Files whose one named read is the given state and text, and nothing else."""
+
+        def __init__(self, state: str, text: str) -> None:
+            self.state = state
+            self.text = text
+
+        def fact(self, name: str) -> look.Raw:
+            return look.Raw(0, (self.state, self.text))
+
+    def run_with(self, state: str, text: str) -> dict[str, str]:
+        text_out = look.run_check("host-age-key", hostile_runner, self.OneFile(state, text))
+        return dict(allowed_lines("host-age-key", text_out))
+
+    def test_a_well_formed_key_is_printed(self) -> None:
+        got = self.run_with("ok", AGE_PUBLIC_KEY + "\n")
+        expected = {"host_age_public_status": "ok", "host_age_public_key": AGE_PUBLIC_KEY}
+        self.assertEqual(expected, got)
+
+    def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
+        got = self.run_with("absent", "")
+        self.assertEqual({"host_age_public_status": "absent"}, got)
+
+    def test_a_malformed_file_prints_malformed_and_never_its_text(self) -> None:
+        # A planted stand-in shaped like a private identity, never a real one.
+        planted = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+        text_out = look.run_check("host-age-key", hostile_runner, self.OneFile("ok", planted))
+        self.assertNotIn("AGE-SECRET", text_out)
+        got = dict(allowed_lines("host-age-key", text_out))
+        self.assertEqual({"host_age_public_status": "malformed"}, got)
+
+    def test_the_published_path_is_the_roles_default(self) -> None:
+        text = ROLE_DEFAULTS.read_text(encoding="utf-8")
+        self.assertIn(f"host_age_identity_public_file: {look.HOST_AGE_PUBLIC_FILE}", text)

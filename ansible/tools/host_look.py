@@ -390,6 +390,9 @@ TAIL_PATHS: Final[Mapping[str, int]] = {
 BACKUP_METRICS_DIR: Final = "/var/lib/branchleft/backup-worker-exporter"
 BACKUP_METRICS_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup.prom"
 BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.prom"
+# The age public key the `host_age_identity` role publishes (ansible/roles/host_age_identity). It is
+# public by design; the role's defaults hold the same path, and a test pins the two together.
+HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
 # The named reads: a fixed list of files whose text this program reads and prints only as counts,
 # booleans and closed words (never a line, an id, an address or a path). A read is a name; its files
 # are fixed here, one exact path each, never a directory and never a pattern. `assert_fact_path`
@@ -436,6 +439,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # Each path is read by `statvfs` (totals and free bytes, never the path) and `/` is allowed for
     # this read alone (`assert_fact_path`). Free is the space an unprivileged user may use.
     "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+    # Every host: the age public key the `host_age_identity` role publishes. Only the key is
+    # printed, and only when the file holds exactly one well-formed age public key.
+    "host-age-public": (HOST_AGE_PUBLIC_FILE,),
 }
 # The one named read that may hold a path the secret rule would refuse, and that exact path. The
 # directory of the file is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The rule
@@ -785,6 +791,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
     # One named read, no command and no input.
     "resources": (Fact("resources"),),
+    "host-age-key": (Fact("host-age-public"),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -1521,6 +1528,14 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
 }
 
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
+# An age X25519 public key: `age1` and 58 characters of bech32.
+_AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+_HOST_AGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "host_age_public_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
+    ),
+    "host_age_public_key": _AGE_PUBLIC_KEY,
+}
 _RESOURCES_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     name: _MIB_OR_ABSENT
     for name in (
@@ -1746,6 +1761,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
+    "host-age-key": _schema(_HOST_AGE_SCHEMA),
 }
 
 HEADER: Final = re.compile(r"host-look check=[a-z][a-z0-9-]{0,31}\Z")
@@ -3420,6 +3436,18 @@ def _resources(out: Out, raw: Raw) -> None:
             out.put(f"{prefix}_free_mib", "absent")
 
 
+def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
+    """The host's age public key when the file holds exactly one; otherwise a word for why not."""
+    (raw,) = results
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1].strip() if len(raw.lines) > 1 else ""
+    if state == "ok" and _AGE_PUBLIC_KEY.fullmatch(text):
+        out.put("host_age_public_status", "ok")
+        out.put("host_age_public_key", text)
+        return
+    out.put("host_age_public_status", "malformed" if state == "ok" else state)
+
+
 def fmt_resources(out: Out, results: Sequence[Raw]) -> None:
     """Memory, swap and the filesystems' totals and free MiB, read at the moment of the look."""
     _resources(out, results[0])
@@ -3682,6 +3710,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
     "resources": fmt_resources,
+    "host-age-key": fmt_host_age_key,
 }
 
 

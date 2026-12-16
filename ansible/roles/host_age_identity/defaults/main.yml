@@ -1,0 +1,16 @@
+---
+# Off until the owner turns it on for one host in that host's playbook. With it off the role
+# includes no task, so no host changes.
+host_age_identity_enabled: false
+# The directory of the private identity: root-only. The identity is made here once and never read
+# back, copied, fetched or printed.
+host_age_identity_dir: /etc/branchleft/host-age
+host_age_identity_file: /etc/branchleft/host-age/identity.txt
+# The public half only, world-readable, at the fixed path host-look reads (ansible/tools/host_look.py,
+# check host-age-key). It is a public key, not a secret.
+host_age_identity_public_file: /etc/branchleft/host-age.pub
+host_age_identity_package: age
+# The owner and group are constants of the role; a test that runs it as an ordinary account
+# overrides them with its own, and nothing else.
+host_age_identity_owner: root
+host_age_identity_group: root
