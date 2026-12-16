@@ -58,6 +58,7 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - portal-settings
           - resources
           - ssh-effective
           - unit-status

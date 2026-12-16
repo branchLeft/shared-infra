@@ -491,6 +491,8 @@ hybrid is first) and `kex_curve25519_offered` (a client without a hybrid can sti
 else that `sshd -T` prints (a key path, a user, an address, a banner) is printed. The exit code of
 either command is printed only when it is not 0.
 
+**`portal-settings`** is a check of its own (it is in the workflow's menu, which is why its PR is an owner merge). It reads the portal database on ops1 in two fixed statements, by the same `docker exec` shape as the migrations read in `controller-pass`: `portal_settings_migration_recorded` (the 0021 migration's hash is in drizzle's record), `portal_settings_columns_present` (of the register's nine settings and placement columns), `portal_history_table`, `portal_history_status` (`read`, `absent` or `unreadable`), `portal_history_rows` (the count only, printed when the table is there), `portal_tenant_role` and `portal_tenant_history_update` / `_delete` (whether the tenant role holds UPDATE or DELETE on the history, column grants included, which the answer expects to be `false`). No tenant, value or role password is read into the output.
+
 **`journal-ssh-keys`** is a check of its own (it is in the workflow's menu). It is one
 `journalctl -u ssh.service -n 5000 --no-pager -o short-iso --grep='Accepted \w+ for '`: the last 5000
 accepted logins, not the last 5000 lines, so the failed attempts a public host collects do not crowd

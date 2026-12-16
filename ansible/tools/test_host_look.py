@@ -5311,5 +5311,152 @@ class ResourcesTests(unittest.TestCase):
         self.assertRegex(raw.lines[4], r"^ok \d+ \d+$")
 
 
+# The answer of the settings read: migration recorded, columns, table, role, UPDATE, DELETE.
+SETTINGS_OUT = "1|9|1|1|0|0\n"
+HISTORY_OUT = "12\n"
+
+
+class PortalSettingsTests(unittest.TestCase):
+    """The `portal-settings` check: the migration, the settings columns, the history table, its
+    row count and the tenant role's grants on it, read by two fixed statements in the database
+    container.
+
+    The read is the migrations read's shape (one container, a read-only session, the password by
+    name), so the exec guard refuses any other script, and nothing it prints names a tenant.
+    Red then green for the guard is `test_red_then_green_an_allowlist_that_takes_a_write...`.
+    """
+
+    def test_the_two_reads_are_fixed_argument_lists_into_the_database_container(self) -> None:
+        for argv in (look.PORTAL_SETTINGS_ARGV, look.PORTAL_HISTORY_ARGV):
+            with self.subTest(argv=argv[-1][-60:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn('"$POSTGRES_PASSWORD"', argv[5])
+                self.assertIn("ON_ERROR_STOP=1", argv[5])
+                self.assertIn(argv, look.PORTAL_DB_ARGVS)
+
+    def test_the_queries_name_no_write_statement(self) -> None:
+        # The privilege names are quoted literals that a grant check reads; no statement writes.
+        for query in (look.PORTAL_SETTINGS_QUERY, look.PORTAL_HISTORY_QUERY):
+            with self.subTest(query=query[:30]):
+                bare = re.sub(r"'[^']*'", "''", query)
+                writes = r"\b(insert|update|delete|alter|drop|grant|truncate|create)\b"
+                self.assertIsNone(re.search(writes, bare, re.I))
+
+    def test_the_migration_hash_is_a_sha256_of_the_file(self) -> None:
+        self.assertRegex(look.SETTINGS_MIGRATION_HASH, r"[0-9a-f]{64}\Z")
+        self.assertIn(f"hash = '{look.SETTINGS_MIGRATION_HASH}'", look.PORTAL_SETTINGS_QUERY)
+
+    def test_the_answer_prints_facts_and_the_row_count_and_no_name(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        flags = look.Raw(0, (SETTINGS_OUT.strip(),))
+        look.fmt_portal_settings(out, (flags, look.Raw(0, (HISTORY_OUT.strip(),))))
+        got = dict(allowed_lines("portal-settings", out.text()))
+        self.assertEqual(got["portal_settings_status"], "read")
+        self.assertEqual(got["portal_settings_migration_recorded"], "true")
+        self.assertEqual(got["portal_settings_columns_present"], "9")
+        self.assertEqual(got["portal_history_table"], "true")
+        self.assertEqual(got["portal_history_status"], "read")
+        self.assertEqual(got["portal_history_rows"], "12")
+        self.assertEqual(got["portal_tenant_role"], "true")
+        self.assertEqual(got["portal_tenant_history_update"], "false")
+        self.assertEqual(got["portal_tenant_history_delete"], "false")
+        self.assertNotIn("tenant", out.text().replace("portal_tenant", ""))
+
+    def test_a_missing_history_table_is_absent_and_prints_no_count(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        flags = look.Raw(0, ("0|0|0|0|0|0",))
+        look.fmt_portal_settings(out, (flags, look.Raw(3, ())))
+        got = dict(allowed_lines("portal-settings", out.text()))
+        self.assertEqual(got["portal_history_status"], "absent")
+        self.assertEqual(got["portal_settings_migration_recorded"], "false")
+        self.assertNotIn("portal_history_rows", got)
+
+    def test_a_grant_on_the_history_is_printed_as_true(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        look.fmt_portal_settings(out, (look.Raw(0, ("1|9|1|1|1|0",)), look.Raw(0, ("3",))))
+        got = dict(allowed_lines("portal-settings", out.text()))
+        self.assertEqual(got["portal_tenant_history_update"], "true")
+        self.assertEqual(got["portal_tenant_history_delete"], "false")
+
+    def test_an_error_or_an_odd_answer_prints_unreadable_and_no_text(self) -> None:
+        for flags in (
+            look.Raw(1),
+            look.Raw(0, ("ERROR: password authentication failed",)),
+            look.Raw(0, ("1|9|1|1|0",)),
+        ):
+            with self.subTest(flags=flags.lines[:1]):
+                out = look.Out(look.SCHEMAS["portal-settings"])
+                look.fmt_portal_settings(out, (flags, look.Raw(0, ("12",))))
+                text = out.text()
+                self.assertIn("portal_settings_status: unreadable", text)
+                self.assertNotIn("password", text)
+                self.assertNotIn("ERROR", text)
+                self.assertNotIn("portal_settings_migration_recorded", text)
+
+    def test_a_history_count_that_is_not_one_number_is_unreadable_not_printed(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        look.fmt_portal_settings(out, (look.Raw(0, ("1|9|1|1|0|0",)), look.Raw(0, ("ERROR: x",))))
+        text = out.text()
+        self.assertIn("portal_history_status: unreadable", text)
+        self.assertNotIn("portal_history_rows", text)
+
+    def test_the_check_prints_only_its_allowed_fields_under_a_hostile_runner(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.PORTAL_SETTINGS_ARGV:
+                return 0, SETTINGS_OUT
+            if tuple(argv) == look.PORTAL_HISTORY_ARGV:
+                return 0, HISTORY_OUT
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("portal-settings", runner, HostileFiles())
+        self.assertIn("portal_history_rows: 12\n", text)
+        self.assertNotIn("fields_rejected", text)
+        for word in PLANTS:
+            self.assertNotIn(word, text)
+        self.assertEqual(
+            {name for name, _ in allowed_lines("portal-settings", text)},
+            {
+                "portal_settings_status",
+                "portal_settings_migration_recorded",
+                "portal_settings_columns_present",
+                "portal_history_table",
+                "portal_history_status",
+                "portal_history_rows",
+                "portal_tenant_role",
+                "portal_tenant_history_update",
+                "portal_tenant_history_delete",
+            },
+        )
+
+    def test_red_then_green_an_allowlist_that_takes_a_write_lets_it_through(self) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'delete from portal.tenant_history'",
+        )
+        # Red: with the write in the allowlist, the write is accepted.
+        with mock.patch.object(look, "PORTAL_DB_ARGVS", look.PORTAL_DB_ARGVS | {write}):
+            look.assert_read_only(look.Run(write))
+        # Green: the real allowlist refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+    def test_any_other_exec_or_a_write_script_is_refused(self) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'delete from portal.tenant_history'",
+        )
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+
 if __name__ == "__main__":
     unittest.main()
