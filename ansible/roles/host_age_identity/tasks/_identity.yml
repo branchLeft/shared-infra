@@ -71,7 +71,7 @@
 - name: Publish only the public half at its fixed path
   ansible.builtin.copy:
     dest: '{{ host_age_identity_public_file }}'
-    content: '{{ host_age_identity_public.stdout | trim }}{{ "\n" }}'
+    content: "{{ host_age_identity_public.stdout | trim }}\n"
     owner: '{{ host_age_identity_owner }}'
     group: '{{ host_age_identity_group }}'
     mode: '0644'
