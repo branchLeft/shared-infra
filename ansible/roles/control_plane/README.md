@@ -197,14 +197,15 @@ service is never asked to start it.
 
 On a host whose play declares a journey test user (`control_plane_db_identity_journey_user`, set in
 `owner_vars/ops1.yml`), the role makes `/var/lib/branchleft/control-plane/journey/mail-sink-token`
-(`root:root 0400`, in the journey directory, `root:root 0700`, beside the test user's password): the
+(`root:root 0400`, in the journey directory, `root:root 0700`): the
 read token of the live-journey mail sink. It is `openssl rand -hex 32`, generated on the host with
 `no_log` and printed nowhere, once, when the file is absent or empty. A file that holds a value is
 never rewritten, so a second apply changes nothing. Nobody types or holds the value; the owner copies
 it from this file into the `live-journey` run's environment on one card. A host with no journey test
 user gets no directory and no file. Nothing reads the file yet: the route that does stays absent
-(404) until a later change mounts it. The journey directory is also made by the `control_plane_db`
-role's identity step; both make it `root:root 0700`, and a test holds the two paths equal.
+(404) until a later change mounts it. The token is gated on `control_plane_db_identity_journey_user`,
+which is being removed from `owner_vars/ops1.yml`; once it is unset no new token is made, and an
+installed token stays until a follow-up removes it.
 
 ### The identity reconciler
 
@@ -213,8 +214,8 @@ imported once from `tasks/main.yml`, after the isolation policy and before the N
 place of the owner's hand run over SSH. It runs in the applications image, as a one-off container on the
 host's network, against the sign-in service's loopback listener on port 8300, and brings the
 organisations, project, roles and applications to what the configuration declares. The configuration is
-the play's own variables `control_plane_db_identity_hostnames` (four hostnames), `..._tenants` and
-`..._journey_user` in the owner's file for the host: the `control_plane_db` role reads the same
+the play's own variables `control_plane_db_identity_hostnames` (four hostnames) and `..._tenants` in
+the owner's file for the host: the `control_plane_db` role reads the same
 variables, so the two cannot disagree, and this role adds no second home for them.
 
 - **The token** is the sign-in service's own `reconciler.pat` (`0600`, in a `0700` directory). The role
