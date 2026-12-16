@@ -44,3 +44,26 @@
           - host_age_identity_verify_identity.stat.pw_name == 'root'
         quiet: true
         fail_msg: The identity is not root-only mode 0600.
+
+    # The log of every Ansible run of this scenario (molecule.yml sets verbosity 3 and the path). A
+    # task that handled the identity without no_log would print it here. The canary is a task name
+    # that the converge always runs, so an empty log proves nothing and fails first.
+    - name: Read the log of this scenario's Ansible runs
+      ansible.builtin.set_fact:
+        host_age_identity_verify_log: "{{ lookup('ansible.builtin.file', scenario_log_path) }}"
+      no_log: true
+
+    - name: Assert the log holds the output of the publish task
+      ansible.builtin.assert:
+        that:
+          - "'Publish only the public half at its fixed path' in host_age_identity_verify_log"
+        quiet: true
+        fail_msg: The log lacks the publish task, so an empty scan would prove nothing.
+
+    - name: Assert no age secret key reached the log
+      ansible.builtin.assert:
+        that:
+          - "'AGE-SECRET-KEY' not in host_age_identity_verify_log"
+        quiet: true
+        fail_msg: An age secret key reached the log.
+      no_log: true

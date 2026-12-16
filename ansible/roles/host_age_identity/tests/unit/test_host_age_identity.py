@@ -155,5 +155,44 @@ class PublishedNewlineTests(unittest.TestCase):
         self.assertIn("{58}\\n\\Z", verify)
 
 
+class OrphanRefusalTests(unittest.TestCase):
+    """A missing identity beside a published public half is refused before anything is made."""
+
+    def test_the_refusal_comes_before_the_identity_is_made(self) -> None:
+        names = [str(task.get("name", "")) for task in task_list()]
+        refuse = next(i for i, n in enumerate(names) if "Refuse to make a new identity" in n)
+        make = next(i for i, n in enumerate(names) if "Make the identity once" in n)
+        self.assertLess(refuse, make)
+
+    def test_the_refusal_is_an_assert_on_the_identity_and_the_public_half(self) -> None:
+        refusal = named("Refuse to make a new identity")
+        self.assertIn("host_age_identity_before.stat.exists", str(cast(Node, refusal["ansible.builtin.assert"])["that"]))
+        self.assertIn("host_age_identity_public_before.stat.exists", str(cast(Node, refusal["ansible.builtin.assert"])["that"]))
+        self.assertIn("nothing was written", str(cast(Node, refusal["ansible.builtin.assert"])["fail_msg"]))
+
+    def test_converge_runs_the_orphan_case_and_restores_the_identity(self) -> None:
+        converge = (ROLE / "molecule" / "default" / "converge.yml").read_text(encoding="utf-8")
+        self.assertIn("Remove the identity, leaving the public half in place", converge)
+        self.assertIn("Put the original identity back byte for byte", converge)
+        self.assertIn("rescue:", converge)
+
+
+class LogScanTests(unittest.TestCase):
+    """verify.yml scans the converge log for the age secret marker, with a canary first."""
+
+    def test_verify_scans_the_log_for_the_secret_marker_without_printing_it(self) -> None:
+        verify = (ROLE / "molecule" / "default" / "verify.yml").read_text(encoding="utf-8")
+        self.assertIn("'AGE-SECRET-KEY' not in host_age_identity_verify_log", verify)
+        self.assertIn("Publish only the public half at its fixed path' in host_age_identity_verify_log", verify)
+        document = load(ROLE / "molecule" / "default" / "verify.yml")
+        assert isinstance(document, list)
+        play = cast(list[Node], document)[0]
+        tasks = cast(list[Node], play["tasks"])
+        scan = [t for t in tasks if "AGE-SECRET-KEY" in str(t)]
+        self.assertTrue(scan)
+        for task in scan:
+            self.assertIs(task.get("no_log"), True, task.get("name"))
+
+
 if __name__ == "__main__":
     unittest.main()
