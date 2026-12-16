@@ -136,5 +136,24 @@ class PublicHalfTests(unittest.TestCase):
         self.assertEqual(directory["mode"], "0700")
 
 
+class PublishedNewlineTests(unittest.TestCase):
+    """The published public half is the key and exactly one real newline: 63 bytes, not 64."""
+
+    def publish_content(self) -> str:
+        content = cast(Node, named("Publish only the public half")[COPY])["content"]
+        assert isinstance(content, str)
+        return content
+
+    def test_the_newline_is_a_real_newline_not_two_characters(self) -> None:
+        content = self.publish_content()
+        self.assertTrue(content.endswith("}}\n"), content)
+        self.assertNotIn("\\n", content, "a literal backslash-n would publish two extra bytes")
+
+    def test_verify_requires_the_key_and_one_newline_in_63_bytes(self) -> None:
+        verify = (ROLE / "molecule" / "default" / "verify.yml").read_text(encoding="utf-8")
+        self.assertIn("== 63", verify)
+        self.assertIn("{58}\\n\\Z", verify)
+
+
 if __name__ == "__main__":
     unittest.main()
