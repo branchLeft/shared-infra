@@ -541,6 +541,14 @@ jobs:
           path: github-workflows
           persist-credentials: false
 
+      # The verdict matches the pinned action's not-understood headline; a pin bump that renames it goes red here.
+      - name: Check the verdict's headline against the pinned plan-has-changes
+        if: steps.skip.outputs.run != 'false'
+        env:
+          PLAN_HAS_CHANGES_SCRIPT: ${{ github.workspace }}/github-workflows/.github/actions/plan-has-changes/plan-has-changes.py
+        working-directory: scripts
+        run: python3 -m unittest test_pulumi_drift_verdict.PinnedHeadlineTests -v
+
       # The same CLI version as the drift check's preview steps.
       - name: Install Pulumi CLI
         if: steps.skip.outputs.run != 'false'

@@ -16,6 +16,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -154,6 +155,21 @@ def checked(text: str, has_changes: str) -> verdict.Verdict:
     return decide(text=text, has_changes=has_changes, filtered=verdict.without_refresh(text))
 
 
+class PinnedHeadlineTests(unittest.TestCase):
+    """The not-understood headline this check matches is the pinned plan-has-changes action's own
+    HEADLINE_NOT_UNDERSTOOD. Run where the pinned checkout exists (the pulumi-real-preview job sets
+    PLAN_HAS_CHANGES_SCRIPT to it); elsewhere it is skipped. A pin bump that renames the headline
+    fails here, not silently in the nightly check."""
+
+    def test_the_headline_matches_the_pinned_action(self) -> None:
+        path = os.environ.get("PLAN_HAS_CHANGES_SCRIPT", "")
+        if not path:
+            self.skipTest("PLAN_HAS_CHANGES_SCRIPT is not set: run where the pinned checkout is")
+        source = Path(path).read_text(encoding="utf-8")
+        found = re.findall(r'^HEADLINE_NOT_UNDERSTOOD = "(.*)"$', source, flags=re.MULTILINE)
+        self.assertEqual(found, [verdict.NOT_UNDERSTOOD_HEADLINE], "the pinned plan-has-changes headline changed")
+
+
 class RefreshStepTests(unittest.TestCase):
     def test_only_refresh_and_same_steps_are_clean(self) -> None:
         result = checked(preview_with(root_refresh(), stack_same(), network_refresh()), "false")
@@ -275,6 +291,37 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(result.verdict, verdict.CLEAN)
         self.assertEqual(result.reason, verdict.REASON_NO_STEP_CHANGES)
         self.assertEqual(result.detail, "plan-has-changes: plan-shape: unrecognised goal key(s): id")
+
+    def test_a_plan_not_understood_is_never_clean_even_with_no_changing_step(self) -> None:
+        for stack in ("mail", "dns", "tenants", "estate"):
+            with self.subTest(stack=stack):
+                result = verdict.decide(
+                    "success", ROOT_ONLY, "true", BEFORE, AFTER, verdict.without_refresh(ROOT_ONLY), stack,
+                    "plan-shape: unrecognised goal key(s): id", plan_unread=True,
+                )
+                self.assertEqual(result.verdict, verdict.UNREADABLE)
+
+    def test_a_plan_not_understood_beside_a_listed_change_stays_drift(self) -> None:
+        text = preview_with(root_refresh(), root_step(), step("update", RESOURCE_URN))
+        result = verdict.decide(
+            "success", text, "true", BEFORE, AFTER, verdict.without_refresh(text), "dns",
+            "plan-shape: unrecognised goal key(s): id", plan_unread=True,
+        )
+        self.assertEqual(result.verdict, verdict.DRIFT)
+
+    def test_plan_not_understood_is_read_from_the_summary_headline_only(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            unread = Path(folder) / "unread"
+            unread.write_text(
+                "Plan not understood, treated as changes: approval required\nplan-shape: unrecognised goal key(s): id\n\n",
+                encoding="utf-8",
+            )
+            changed = Path(folder) / "changed"
+            changed.write_text("1 change: approval required\n\n", encoding="utf-8")
+            self.assertTrue(verdict.plan_not_understood(str(unread)))
+            self.assertFalse(verdict.plan_not_understood(str(changed)))
+            self.assertFalse(verdict.plan_not_understood(str(Path(folder) / "missing")))
+            self.assertFalse(verdict.plan_not_understood(""))
 
     def test_no_verdict_from_plan_has_changes_is_never_clean(self) -> None:
         for value in ("", "maybe", "True", "FALSE"):
@@ -590,14 +637,24 @@ class RecordedRunTests(unittest.TestCase):
     """Shapes of the first red run of branchLeft/shared-infra (run 49140656871), rebuilt from the step
     counts its job logs recorded. The stacks' resources are not named: the logs do not name them."""
 
-    def test_tenants_no_op_is_clean_and_plan_has_changes_is_a_note(self) -> None:
+    def test_tenants_no_op_whose_plan_is_not_understood_is_unreadable_not_clean(self) -> None:
+        # The first red run's shape. plan-has-changes could not read the plan (unknown goal key `id`),
+        # so its `true` is not a note: the verdict must not be CLEAN.
         text = recorded({"read": 1, "refresh": 21}, root=TENANTS_URN)
         result = verdict.decide(
             "success", text, "true", BEFORE, AFTER, verdict.without_refresh(text), "tenants",
-            "plan-shape: unrecognised goal key(s): id",
+            "plan-shape: unrecognised goal key(s): id", plan_unread=True,
+        )
+        self.assertEqual((result.verdict, result.reason), (verdict.UNREADABLE, verdict.REASON_PLAN_NOT_UNDERSTOOD))
+        self.assertEqual(result.detail, "plan-has-changes: plan-shape: unrecognised goal key(s): id")
+
+    def test_a_no_op_plan_that_plan_has_changes_read_is_still_clean_with_a_note(self) -> None:
+        text = recorded({"read": 1, "refresh": 21}, root=TENANTS_URN)
+        result = verdict.decide(
+            "success", text, "true", BEFORE, AFTER, verdict.without_refresh(text), "tenants",
+            "plan-shape: unrecognised goal key(s): id", plan_unread=False,
         )
         self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_NO_STEP_CHANGES))
-        self.assertEqual(result.detail, "plan-has-changes: plan-shape: unrecognised goal key(s): id")
 
     def test_estate_with_only_its_outputs_to_say_is_drift_because_others_read_them(self) -> None:
         # The preview cannot say which output: the new state holds no outputs. Drift by stack.
