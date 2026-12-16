@@ -339,8 +339,9 @@ agent. It is listed so that the owner's steps are in one place:
 1. Make the step key pair, and put the private half in the `control-plane-step`
    environment's secret. The public half goes in the host's `authorized_keys`, on the
    step account, with the line above.
-2. Add the step account and its sudoers lines (above) through the `sudoers_and_keys`
-   pattern, and add the host's known-hosts entry to the environment.
+2. Add the host's known-hosts entry to the environment. The step account and its
+   sudoers file are not added by hand: the `ci_step_login` role writes them (its
+   README, and `ansible/README.md`), so the owner does not write the sudoers lines.
 3. Create the GitHub environment `control-plane-step` with a required reviewer, and
    with deployment limited to the `main` branch. These are
    settings of the environment and cannot be tested from the repository.
