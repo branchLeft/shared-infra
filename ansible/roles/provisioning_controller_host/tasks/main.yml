@@ -134,6 +134,31 @@
     quiet: true
     fail_msg: provisioning_controller_host_owners_key_enabled must be true or false.
 
+# The database switch is a boolean too. Switched on, every connection input must be set, so a half-set
+# switch refuses here, before anything changes, and names the input at fault.
+- name: Refuse a database switch that is not true or false
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_enabled is boolean
+    quiet: true
+    fail_msg: provisioning_controller_host_database_enabled must be true or false.
+
+- name: Refuse a database switch that is on with a connection input unset
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_database_host | length > 0
+      - provisioning_controller_host_database_name | length > 0
+      - provisioning_controller_host_database_user | length > 0
+      - provisioning_controller_host_database_port is integer
+      - provisioning_controller_host_database_port >= 1
+      - provisioning_controller_host_database_port <= 65535
+      - provisioning_controller_host_database_password_file | length > 0
+    quiet: true
+    fail_msg: >-
+      provisioning_controller_host_database_enabled is on but a database connection input is unset or
+      not a port number: the host, name, user, port and password file must all be set. No value is shown.
+  when: provisioning_controller_host_database_enabled
+  no_log: true
+
 # How many of the six route inputs are set. Only the count is held, never a value.
 - name: Count the route inputs that are set
   ansible.builtin.set_fact:
@@ -453,6 +478,30 @@
     owner: root
     group: root
     mode: '0700'
+
+# With the database switch on, the login's secret file must be in place before the configuration
+# names it: a switch on with no secret is refused here. Only its presence is checked; it is never read.
+- name: Look at the database login's secret file
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_database_password_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: provisioning_controller_host_database_secret_stat
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse the database switch while its login's secret file is missing
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_database_secret_stat.stat.exists
+      - provisioning_controller_host_database_secret_stat.stat.isreg
+    quiet: true
+    fail_msg: >-
+      provisioning_controller_host_database_enabled is on but the database login's secret file is not
+      in place at provisioning_controller_host_database_password_file. The owner places it; the role
+      does not read or make it.
+  when: provisioning_controller_host_database_enabled
 
 # --- The controller's files. The controller refuses a configuration, ledger or register that
 # another user owns, so each is the account's. The configuration holds the jump accounts' names

@@ -49,6 +49,20 @@ provisioning_controller_host_owners_file: /var/lib/branchleft/provisioning-contr
 # code, not an owner input: it is flipped in the same change that moves the bundle digest to a release
 # that reads the key. False until then.
 provisioning_controller_host_owners_key_enabled: false
+# Where the controller reads its tenants and approvals: the two files above (off, the default), or the
+# portal database (on). On, the config names source "database" and neither file; the controller refuses
+# a configuration that names both. The login's secret is a file the owner places beside the state
+# directory; the role only checks it exists and never reads it. Off, nothing below is used.
+provisioning_controller_host_database_enabled: false
+# The connection the controller makes as the portal_controller role's login (no secret here). They stay
+# empty until the owner sets them, before the switch is turned on; the role refuses an empty one.
+provisioning_controller_host_database_host: ''
+provisioning_controller_host_database_port: 5432
+provisioning_controller_host_database_name: ''
+provisioning_controller_host_database_user: ''
+provisioning_controller_host_database_password_file: /var/lib/branchleft/provisioning-controller/database-password
+# A CA file for verified TLS; empty means the system's authorities.
+provisioning_controller_host_database_tls_ca_file: ''
 # Where the stack passphrase of each tenant waits, one file each, for the escrow bucket's step.
 provisioning_controller_host_escrow_dir: /var/lib/branchleft/provisioning-controller/escrow
 # Where the database password minted on db-t1 waits, one file per slot, until render-host-secrets
