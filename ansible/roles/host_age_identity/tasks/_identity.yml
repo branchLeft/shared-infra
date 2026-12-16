@@ -1,0 +1,81 @@
+---
+# The identity is made on the host, once. The directory is root-only; the identity file is made by
+# age-keygen with -o, which refuses to overwrite a file, and the creates: guard skips the task
+# whenever the file is already there, of any content. Nothing here prints a value: the tasks that
+# touch the key are no_log and diff: false (ANS-16).
+- name: Install age, the key tool
+  ansible.builtin.apt:
+    name: '{{ host_age_identity_package }}'
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: not ansible_check_mode
+
+- name: Make the directory of the identity, closed to every other account
+  ansible.builtin.file:
+    path: '{{ host_age_identity_dir }}'
+    state: directory
+    owner: '{{ host_age_identity_owner }}'
+    group: '{{ host_age_identity_group }}'
+    mode: '0700'
+
+- name: Look for the identity before anything is made
+  ansible.builtin.stat:
+    path: '{{ host_age_identity_file }}'
+    follow: false
+    get_checksum: false
+  register: host_age_identity_before
+
+- name: Make the identity once, when there is none
+  ansible.builtin.command:
+    argv:
+      - age-keygen
+      - -o
+      - '{{ host_age_identity_file }}'
+    creates: '{{ host_age_identity_file }}'
+  changed_when: true
+  no_log: true
+  diff: false
+  when:
+    - not host_age_identity_before.stat.exists
+    - not ansible_check_mode
+
+# The mode and owner are set on the file as it is; no content is written here, so an identity that
+# was already there stays byte-identical.
+- name: Keep the identity root-only, mode 0600, without changing its bytes
+  ansible.builtin.file:
+    path: '{{ host_age_identity_file }}'
+    state: file
+    owner: '{{ host_age_identity_owner }}'
+    group: '{{ host_age_identity_group }}'
+    mode: '0600'
+  no_log: true
+  diff: false
+  when: not ansible_check_mode
+
+# The public half is derived from the identity by age-keygen -y, which prints the key and nothing
+# else. It is published with force so the file tracks the identity, and its bytes change only when
+# the identity does.
+- name: Derive the public half from the identity
+  ansible.builtin.command:
+    argv:
+      - age-keygen
+      - -y
+      - '{{ host_age_identity_file }}'
+  register: host_age_identity_public
+  changed_when: false
+  no_log: true
+  diff: false
+  when: not ansible_check_mode
+
+- name: Publish only the public half at its fixed path
+  ansible.builtin.copy:
+    dest: '{{ host_age_identity_public_file }}'
+    content: '{{ host_age_identity_public.stdout | trim }}{{ "\n" }}'
+    owner: '{{ host_age_identity_owner }}'
+    group: '{{ host_age_identity_group }}'
+    mode: '0644'
+    force: true
+  no_log: true
+  diff: false
+  when: not ansible_check_mode

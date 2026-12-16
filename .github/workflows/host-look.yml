@@ -50,6 +50,7 @@ on:
           - delivery
           - etc-branchleft
           - files-sha256
+          - host-age-key
           - image-digests
           - journal-broker
           - journal-docker
