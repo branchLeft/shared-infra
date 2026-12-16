@@ -33,7 +33,9 @@ The steps are the answer, not `plan-has-changes`. The engine lists what each res
   one `refresh` of it (the real shape, below), `maybeCorrupt` is absent or
   `false`, every operation its `changeSummary` names is one this check knows, and no step creates,
   updates, replaces or deletes a resource. `plan-has-changes` is then a note, whatever it says: its
-  reason is printed in the `Why` cell (`plan-has-changes: ...`). The preview does not say which
+  reason is printed in the `Why` cell (`plan-has-changes: ...`). The one exception is a plan it could
+  not read at all (its headline `Plan not understood, treated as changes`, for example an unknown
+  goal key): its `true` then says nothing about what would change, so the stack is `UNREADABLE`. The preview does not say which
   output differs, because a new state holds no outputs; so an output difference is never read from
   the preview. It is seen only as `plan-has-changes` saying `true`.
 - `DRIFT`: the preview lists an update, replace, create, delete or import (or `replace`'s

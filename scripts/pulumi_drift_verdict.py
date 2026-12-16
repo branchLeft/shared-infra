@@ -96,6 +96,12 @@ REASON_PREVIEW_ERROR = "the preview reported an error diagnostic"
 REASON_NO_FINGERPRINT = "the state could not be fingerprinted before and after the preview"
 REASON_STATE_CHANGED = "the state changed while the check ran, so its answer is not trusted"
 REASON_NO_VERDICT = "plan-has-changes gave no verdict"
+REASON_PLAN_NOT_UNDERSTOOD = (
+    "plan-has-changes could not read the saved plan, so its answer cannot show that nothing changes"
+)
+# plan-has-changes' headline when it could not read the plan (HEADLINE_NOT_UNDERSTOOD in
+# branchLeft/github-workflows .github/actions/plan-has-changes, at the revision this workflow pins).
+NOT_UNDERSTOOD_HEADLINE = "Plan not understood, treated as changes: approval required"
 REASON_CLEAN = "the refreshed preview changes nothing"
 REASON_STEPS = "the refreshed preview lists changes"
 REASON_REFRESH_ONLY = "every step is a refresh, read or same: no update, replace, create or delete step"
@@ -387,6 +393,20 @@ def plan_note(path: str) -> str:
     return table_text(summary_line(lines[-1]), DETAIL_LIMIT) if lines else ""
 
 
+def plan_not_understood(path: str) -> bool:
+    """True when plan-has-changes wrote its not-understood headline: it could not read the saved
+    plan (an unknown goal key, a shape it does not know) and answered true for that reason alone.
+    The headline is plan-has-changes' HEADLINE_NOT_UNDERSTOOD in branchLeft/github-workflows, at the
+    revision this workflow pins. A missing or unreadable summary is not that headline: False."""
+    if not path:
+        return False
+    try:
+        lines = [line for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(lines) and lines[0] == NOT_UNDERSTOOD_HEADLINE
+
+
 def decide(
     preview_outcome: str,
     preview_text: str | None,
@@ -396,10 +416,13 @@ def decide(
     filtered: str | None = None,
     stack: str = "",
     note: str = "",
+    plan_unread: bool = False,
 ) -> Verdict:
     """The verdict, read from the steps the engine lists. A preview that succeeded, parsed, reported
     no error, left the state as it found it, and lists no step that creates, updates, replaces or
-    deletes a resource is CLEAN, whatever plan-has-changes says: its answer is a note (`note`).
+    deletes a resource is CLEAN, whatever plan-has-changes says: its answer is a note (`note`),
+    unless plan-has-changes could not read the plan at all (`plan_unread`): then its `true` says
+    nothing about what would change, and the stack is UNREADABLE, never CLEAN.
     A stack another stack reads (CONSUMED_OUTPUT_STACKS) whose plan-has-changes says true with no
     changing step is DRIFT: only its outputs would change, and the preview cannot say which. Every
     other path is red.
@@ -447,6 +470,8 @@ def decide(
     # No step changes a resource. plan-has-changes' answer is the only word on outputs: it is said,
     # never read. A stack other stacks read stays red on it, by stack (CONSUMED_OUTPUT_STACKS).
     said = f"plan-has-changes: {note}" if has_changes == "true" and note else ""
+    if has_changes == "true" and plan_unread:
+        return Verdict(UNREADABLE, REASON_PLAN_NOT_UNDERSTOOD, counts, said)
     if has_changes == "true" and stack in CONSUMED_OUTPUT_STACKS:
         return Verdict(DRIFT, REASON_OUTPUTS_CONSUMED, counts, said)
     if has_changes == "true":
@@ -695,6 +720,7 @@ def check(
         read_preview(filtered) if filtered is not None else None,
         stack,
         plan_note(os.environ.get("PLAN_SUMMARY", "")),
+        plan_unread=plan_not_understood(os.environ.get("PLAN_SUMMARY", "")),
     )
     counts = format_counts(verdict.counts)
     reason = table_text(verdict.reason, WHY_LIMIT)
