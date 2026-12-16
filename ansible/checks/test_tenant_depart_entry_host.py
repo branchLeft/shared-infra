@@ -9,6 +9,7 @@ and no sudoers rule. A sabotage that turns the switch on by default must fail he
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -20,6 +21,8 @@ HOST_LIST = CHECKS / "host_roles" / "appt1.yml"
 ROLE = ANSIBLE / "roles" / "tenant_depart_entry"
 SWITCH = "tenant_depart_entry_enabled"
 ROLE_NAME = "tenant_depart_entry"
+PLAYBOOK = ANSIBLE / "playbooks" / "appt1.yml"
+ROLE_LINE = re.compile(r"^\s*- role: \.\./roles/([a-z0-9_]+)", re.MULTILINE)
 # Modules that create or write something on the host. While the switch is off none may run.
 CREATING_MODULES = frozenset(
     (
@@ -68,6 +71,16 @@ class TenantDepartEntryOnAppHost(unittest.TestCase):
         self.assertIn(ROLE_NAME, hosts)
         self.assertLess(hosts.index("tenant_entry"), hosts.index(ROLE_NAME))
         self.assertLess(hosts.index("host_inputs"), hosts.index(ROLE_NAME))
+
+    def test_the_playbook_applies_the_role_after_tenant_entry_as_the_host_list_does(self) -> None:
+        playbook_text = PLAYBOOK.read_text(encoding="utf-8")
+        applied = ROLE_LINE.findall(playbook_text)
+        self.assertIn(ROLE_NAME, applied)
+        self.assertLess(applied.index("tenant_entry"), applied.index(ROLE_NAME))
+        # Every role the host list names is applied by the playbook, in the same order.
+        hosts = load_list(HOST_LIST)
+        in_playbook_order = [name for name in applied if name in hosts]
+        self.assertEqual(in_playbook_order, hosts)
 
     def test_the_switch_is_off_by_default(self) -> None:
         defaults = load_mapping(ROLE / "defaults" / "main.yml")
