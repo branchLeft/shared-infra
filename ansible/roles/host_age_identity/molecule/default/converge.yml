@@ -40,68 +40,68 @@
         fail_msg: The existing identity changed on the second run.
       when: not ansible_check_mode
 
-# The orphan case: the identity is gone but the public half remains. The role must refuse, write
-# no new identity, and leave the public half as it was. The original identity is then put back
-# byte for byte, so verify.yml checks the one the first run made. No task prints the identity.
-- name: Keep the identity aside for the orphan case
-  ansible.builtin.copy:
-    src: /etc/branchleft/host-age/identity.txt
-    dest: /root/host-age-identity.bak
-    owner: root
-    group: root
-    mode: '0600'
-    remote_src: true
-  no_log: true
-  diff: false
+    # The orphan case: the identity is gone but the public half remains. The role must refuse, write
+    # no new identity, and leave the public half as it was. The original identity is then put back
+    # byte for byte, so verify.yml checks the one the first run made. No task prints the identity.
+    - name: Keep the identity aside for the orphan case
+      ansible.builtin.copy:
+        src: /etc/branchleft/host-age/identity.txt
+        dest: /root/host-age-identity.bak
+        owner: root
+        group: root
+        mode: '0600'
+        remote_src: true
+      no_log: true
+      diff: false
 
-- name: Remove the identity, leaving the public half in place
-  ansible.builtin.file:
-    path: /etc/branchleft/host-age/identity.txt
-    state: absent
+    - name: Remove the identity, leaving the public half in place
+      ansible.builtin.file:
+        path: /etc/branchleft/host-age/identity.txt
+        state: absent
 
-- name: Apply the role with the identity gone
-  block:
-    - name: Apply the role again, expecting it to refuse
-      ansible.builtin.include_role:
-        name: branchleft.host_age_identity
-      vars:
-        host_age_identity_enabled: true
-  rescue:
-    - name: Record that the role refused
-      ansible.builtin.set_fact:
-        host_age_identity_orphan_refused: true
+    - name: Apply the role with the identity gone
+      block:
+        - name: Apply the role again, expecting it to refuse
+          ansible.builtin.include_role:
+            name: branchleft.host_age_identity
+          vars:
+            host_age_identity_enabled: true
+      rescue:
+        - name: Record that the role refused
+          ansible.builtin.set_fact:
+            host_age_identity_orphan_refused: true
 
-- name: Refuse an orphan case that was not refused
-  ansible.builtin.assert:
-    that:
-      - host_age_identity_orphan_refused | default(false) | bool
-    quiet: true
-    fail_msg: The role did not refuse a missing identity beside a published public half.
+    - name: Refuse an orphan case that was not refused
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_orphan_refused | default(false) | bool
+        quiet: true
+        fail_msg: The role did not refuse a missing identity beside a published public half.
 
-- name: Confirm no new identity was written
-  ansible.builtin.stat:
-    path: /etc/branchleft/host-age/identity.txt
-  register: host_age_identity_orphan_after
+    - name: Confirm no new identity was written
+      ansible.builtin.stat:
+        path: /etc/branchleft/host-age/identity.txt
+      register: host_age_identity_orphan_after
 
-- name: Refuse a run that wrote a new identity
-  ansible.builtin.assert:
-    that:
-      - not host_age_identity_orphan_after.stat.exists
-    quiet: true
-    fail_msg: A new identity was written beside the published public half.
+    - name: Refuse a run that wrote a new identity
+      ansible.builtin.assert:
+        that:
+          - not host_age_identity_orphan_after.stat.exists
+        quiet: true
+        fail_msg: A new identity was written beside the published public half.
 
-- name: Put the original identity back byte for byte
-  ansible.builtin.copy:
-    src: /root/host-age-identity.bak
-    dest: /etc/branchleft/host-age/identity.txt
-    owner: root
-    group: root
-    mode: '0600'
-    remote_src: true
-  no_log: true
-  diff: false
+    - name: Put the original identity back byte for byte
+      ansible.builtin.copy:
+        src: /root/host-age-identity.bak
+        dest: /etc/branchleft/host-age/identity.txt
+        owner: root
+        group: root
+        mode: '0600'
+        remote_src: true
+      no_log: true
+      diff: false
 
-- name: Remove the backup
-  ansible.builtin.file:
-    path: /root/host-age-identity.bak
-    state: absent
+    - name: Remove the backup
+      ansible.builtin.file:
+        path: /root/host-age-identity.bak
+        state: absent

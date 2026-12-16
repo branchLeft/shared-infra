@@ -194,5 +194,23 @@ class LogScanTests(unittest.TestCase):
             self.assertIs(task.get("no_log"), True, task.get("name"))
 
 
+class PlaybookStructureTests(unittest.TestCase):
+    """Each Molecule playbook is one play whose keys are play keys and whose tasks are under tasks:."""
+
+    PLAY_KEYS = {"name", "hosts", "gather_facts", "tasks"}
+
+    def test_every_molecule_playbook_is_one_play_with_tasks_under_tasks(self) -> None:
+        for name in ("converge.yml", "verify.yml"):
+            with self.subTest(name):
+                document = load(ROLE / "molecule" / "default" / name)
+                assert isinstance(document, list)
+                self.assertEqual(len(document), 1)
+                play = cast(Node, document[0])
+                self.assertLessEqual(set(play), self.PLAY_KEYS)
+                for task in cast(list[Node], play["tasks"]):
+                    self.assertIn("name", task)
+                    self.assertNotIn("ansible.builtin.copy", play)
+
+
 if __name__ == "__main__":
     unittest.main()
