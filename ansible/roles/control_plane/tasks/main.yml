@@ -227,6 +227,92 @@
       travel together.
   when: control_plane_provisioning_enabled | ansible.builtin.bool
 
+# ----- The front door, settled before anything is written -----
+# compose.yml's `frontdoor` service cannot start without two inputs this role does not make: the prospect
+# login's connection file (the control_plane_db role's delivery makes it and sets it readable to the image's
+# user, and runs before this role) and the identity outputs file naming the prospect application (the
+# owner's identity step writes it, with the front door's hostname among those it is configured with). A
+# service that cannot start fails the whole stack's start, and the deploy wrapper then puts the old pin back
+# after the portal and the console were already stopped for it. So a stack that is already deployed is not
+# restarted onto this compose file until both are there, and the refusal names what is missing and never a
+# value. Attributes and the two key names only are read. A host with no stack yet is the owner's first
+# deploy, which brings the applications up in its own order, so nothing is asked of it here. In a plan
+# (check mode) the same list is a warning and not a refusal: the plan is read before the apply that delivers
+# the first input, so a refusal there would hold back the very apply that makes it true. The apply itself
+# refuses, and stops before any write.
+- name: Look at the front door's database credential and the identity outputs file
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+  loop:
+    - '{{ control_plane_frontdoor_credential_file }}'
+    - '{{ control_plane_identity_outputs_file }}'
+  register: control_plane_frontdoor_input_stats
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_deployed | ansible.builtin.bool
+
+- name: Read the identity outputs file, which names the prospect application
+  ansible.builtin.slurp:
+    src: '{{ control_plane_identity_outputs_file }}'
+  register: control_plane_frontdoor_outputs
+  no_log: true
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_deployed | ansible.builtin.bool
+    - control_plane_frontdoor_input_stats.results[1].stat.exists
+
+- name: Work out what the front door lacks
+  ansible.builtin.set_fact:
+    control_plane_frontdoor_missing: >-
+      {%- set credential = control_plane_frontdoor_input_stats.results[0].stat -%}
+      {%- set outputs = control_plane_frontdoor_input_stats.results[1].stat -%}
+      {%- set text = (control_plane_frontdoor_outputs.content | default('') | ansible.builtin.b64decode) if outputs.exists else '' -%}
+      {%- set missing = [] -%}
+      {%- if not credential.exists -%}
+      {%- set _ = missing.append(control_plane_frontdoor_credential_file ~ ' is absent') -%}
+      {%- elif credential.gid != control_plane_frontdoor_credential_gid | int or credential.mode != control_plane_frontdoor_credential_mode -%}
+      {%- set want = 'group ' ~ control_plane_frontdoor_credential_gid ~ ', mode ' ~ control_plane_frontdoor_credential_mode -%}
+      {%- set _ = missing.append(control_plane_frontdoor_credential_file ~ ' is not readable to the image user (want ' ~ want ~ ')') -%}
+      {%- endif -%}
+      {%- if not outputs.exists -%}
+      {%- set _ = missing.append(control_plane_identity_outputs_file ~ ' is absent') -%}
+      {%- elif text is not ansible.builtin.search(control_plane_frontdoor_outputs_pattern) -%}
+      {%- set _ = missing.append(control_plane_identity_outputs_file ~ ' names no prospect application or organisation') -%}
+      {%- endif -%}
+      {{ missing }}
+  no_log: true
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_deployed | ansible.builtin.bool
+
+- name: Refuse to start the stack while the front door lacks an input
+  ansible.builtin.assert:
+    that:
+      - control_plane_frontdoor_missing | default([]) | length == 0
+    quiet: true
+    fail_msg: >-
+      control_plane[frontdoor-inputs-missing]: the front door cannot start, and a service that cannot start
+      fails the whole stack's start: {{ control_plane_frontdoor_missing | default([]) | join('; ') }}.
+      Nothing was written. The credential is made by the control_plane_db delivery of the image that carries the
+      front door; the outputs file is written by the owner's identity step, run with the front door's
+      hostname set.
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_deployed | ansible.builtin.bool
+    - not ansible_check_mode
+
+- name: Warn in a plan that the front door lacks an input the apply would refuse on
+  ansible.builtin.debug:
+    msg: >-
+      control_plane[frontdoor-inputs-missing]: the apply would refuse to start the stack, because
+      {{ control_plane_frontdoor_missing | default([]) | join('; ') }}.
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_deployed | ansible.builtin.bool
+    - ansible_check_mode
+    - control_plane_frontdoor_missing | default([]) | length > 0
+
 - name: Create the host configuration directories of the control plane
   ansible.builtin.file:
     path: '{{ item.path }}'

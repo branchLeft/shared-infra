@@ -61,8 +61,8 @@ HOST_AVAILABLE_MB = 3009
 # reached its limit at once. A third of the available memory.
 REQUIRED_MARGIN_MB = 1000
 
-SERVICES = {"db", "zitadel", "portal", "console", "provisioning"}
-APPLICATION_SERVICES = {"portal", "console"}
+SERVICES = {"db", "zitadel", "portal", "console", "frontdoor", "provisioning"}
+APPLICATION_SERVICES = {"portal", "console", "frontdoor"}
 
 
 def compose_text() -> str:
@@ -254,7 +254,7 @@ def assert_refused(test: unittest.TestCase, document: object, service: str, *exp
 
 
 class ControlPlaneStackTests(unittest.TestCase):
-    def test_the_parser_finds_exactly_the_four_services(self):
+    def test_the_parser_finds_exactly_the_six_services(self):
         self.assertEqual(set(service_blocks(compose_text())), SERVICES)
 
     def test_every_service_declares_a_memory_limit(self):
@@ -366,7 +366,7 @@ class ControlPlaneStackTests(unittest.TestCase):
     def test_the_applications_publish_the_ports_the_edge_routes_to(self):
         blocks = service_blocks(compose_text())
         sites = SITES.read_text(encoding="utf-8")
-        for name, port in (("portal", 8301), ("console", 8302)):
+        for name, port in (("portal", 8301), ("console", 8302), ("frontdoor", 8304)):
             with self.subTest(service=name):
                 self.assertEqual(published_ports(blocks[name]), [f"{OPS1_PRIVATE_IP}:{port}:{port}"])
                 self.assertIn(f"PORT: '{port}'", "\n".join(blocks[name]))
@@ -449,11 +449,41 @@ class ControlPlaneStackTests(unittest.TestCase):
         self.assertIn("console-database-url", console)
         self.assertNotIn("portal-database-url", console)
 
+    def test_the_front_door_holds_the_prospect_login_alone_and_none_of_the_other_applications_files(self):
+        blocks = service_blocks(compose_text())
+        front = "\n".join(blocks["frontdoor"])
+        self.assertIn("dist/frontdoor/main.js", front)
+        self.assertIn("prospect-database-url", front)
+        for other in ("portal-database-url", "console-database-url", "provisioning", "zitadel-masterkey"):
+            with self.subTest(other=other):
+                self.assertNotIn(other, front)
+        for name in ("portal", "console", "provisioning"):
+            with self.subTest(service=name):
+                self.assertNotIn("prospect-database-url", "\n".join(blocks[name]))
+        services = yaml.safe_load(compose_text())["services"]
+        self.assertEqual(services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url"])
+        self.assertNotIn("volumes", services["frontdoor"])
+        self.assertEqual(
+            services["frontdoor"]["environment"]["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url"
+        )
+
+    def test_the_front_door_probe_is_not_a_route_the_application_lacks(self):
+        """The front door serves no /healthz (ghost-platform portal/apps, src/frontdoor/main.ts routes only
+        the sign-in paths to the shell), so a probe of it would fail every time and the wrapper would roll the
+        stack back. The probe asks for the form page, refuses a server error and follows no redirect."""
+        probe = " ".join(str(word) for word in yaml.safe_load(compose_text())["services"]["frontdoor"]["healthcheck"]["test"])
+        self.assertNotIn("healthz", probe)
+        self.assertIn("127.0.0.1:8304/", probe)
+        self.assertIn("redirect: 'manual'", probe)
+        self.assertIn("r.status < 500", probe)
+
     def test_the_hostnames_are_the_ruled_ones(self):
         text = compose_text()
         self.assertIn("ZITADEL_EXTERNALDOMAIN: id.publicpress.co.uk", text)
         self.assertIn("PORTAL_PUBLIC_ORIGIN: https://portal.publicpress.co.uk", text)
         self.assertIn("CONSOLE_PUBLIC_ORIGIN: https://console.branchleft.co.uk", text)
+        self.assertIn("FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk", text)
+        self.assertIn("FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk", text)
 
     def test_nothing_touches_nextcloud_or_the_docker_socket(self):
         text = "\n".join(code_lines(compose_text())).lower()
