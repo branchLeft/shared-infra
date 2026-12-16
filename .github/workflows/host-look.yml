@@ -48,6 +48,7 @@ on:
           - containers
           - controller-pass
           - delivery
+          - docker-user-chain
           - etc-branchleft
           - files-sha256
           - host-age-key
@@ -59,6 +60,7 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - portal-settings
           - resources
           - ssh-effective
           - unit-status

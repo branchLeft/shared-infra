@@ -81,7 +81,7 @@ class TableTests(unittest.TestCase):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
-    def test_only_five_programs_are_ever_started(self) -> None:
+    def test_only_six_programs_are_ever_started(self) -> None:
         programs = {
             step.argv[0]
             for steps in look.CHECKS.values()
@@ -89,7 +89,8 @@ class TableTests(unittest.TestCase):
             if isinstance(step, look.Run)
         }
         self.assertEqual(
-            programs, {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS, look.SSHD}
+            programs,
+            {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS, look.SSHD, look.IPTABLES},
         )
 
     def test_a_journal_read_is_bounded_and_not_a_follow(self) -> None:
@@ -5315,6 +5316,236 @@ class ResourcesTests(unittest.TestCase):
         self.assertIn("MemTotal:", raw.lines[1])
         self.assertEqual(raw.lines[3], "absent none none")
         self.assertRegex(raw.lines[4], r"^ok \d+ \d+$")
+
+
+class DockerUserChainTests(unittest.TestCase):
+    """The docker-user-chain check: the policy unit is watched, and the verdict is the checks
+    module's own. Red is a chain that lacks an owned rule; green is the policy's own listing."""
+
+    POLICY = (
+        Path(__file__).resolve().parents[1]
+        / "roles/deploy_tooling/files/branchleft_docker_user_policy.py"
+    )
+    CHECKS = (
+        Path(__file__).resolve().parents[1] / "roles/deploy_tooling/library/deploy_tooling_chain.py"
+    )
+
+    def _listing(self, drop: int | None = None, variant: str = "standard") -> str:
+        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("deploy_tooling_chain", self.CHECKS)
+        if spec is None or spec.loader is None:
+            self.fail("the checks module cannot be loaded from its file")
+        checks = importlib.util.module_from_spec(spec)
+        import sys
+
+        sys.modules["deploy_tooling_chain"] = checks
+        spec.loader.exec_module(checks)
+        literals = checks.read_literals(self.POLICY.read_text(encoding="utf-8"))
+        chain = next(
+            item
+            for item in checks.policies(literals, variant)
+            if item.family == "iptables" and item.chain == "DOCKER-USER"
+        )
+        lines = ["-N DOCKER-USER"]
+        for index, owned in enumerate(chain.owned):
+            if index != drop:
+                lines.append(f"-A DOCKER-USER {checks.render(owned.rule)}")
+        return "\n".join(lines) + "\n"
+
+    def _verdict(self, listing: str, code: int = 0) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertEqual(tuple(argv), look.DOCKER_USER_ARGV)
+            return code, listing
+
+        with (
+            mock.patch.object(look, "POLICY_PROGRAM_PATH", str(self.POLICY)),
+            mock.patch.object(look, "CHAIN_MODULE_PATH", str(self.CHECKS)),
+        ):
+            text = look.run_check("docker-user-chain", runner)
+        return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+
+    def test_the_unit_and_the_chain_listing_are_the_closed_ones(self) -> None:
+        self.assertIn("branchleft-docker-user-policy.service", look.UNITS)
+        self.assertEqual(
+            look.DOCKER_USER_ARGV, (look.IPTABLES, "-t", "filter", "-S", "DOCKER-USER")
+        )
+        self.assertIn("docker-user-chain", look.CHECKS)
+
+    def test_a_listing_with_no_docker_user_rule_missing_is_intact(self) -> None:
+        got = self._verdict(self._listing())
+        self.assertEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_variant"], "standard")
+
+    def test_sabotage_a_chain_missing_the_policy_is_red(self) -> None:
+        # Sabotage: the first owned rule (the established accept) is left out: reopened.
+        listing = self._listing(drop=0)
+        got = self._verdict(listing)
+        self.assertNotEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_a_failed_listing_is_cannot_check_and_no_rule_text_is_printed(self) -> None:
+        got = self._verdict("", code=1)
+        self.assertEqual(got["docker_user_chain"], "cannot-check")
+        self.assertEqual(got["docker_user_listing_exit"], "1")
+        self.assertEqual(
+            set(got),
+            {
+                "docker_user_listing_exit",
+                "docker_user_chain",
+                "docker_user_variant",
+                "docker_user_policy_rules",
+                "docker_user_foreign_rules",
+            },
+        )
+
+
+# The answer of the settings read: migration recorded, columns, table, role, UPDATE, DELETE.
+SETTINGS_OUT = "1|9|1|1|0|0\n"
+HISTORY_OUT = "12\n"
+
+
+class PortalSettingsTests(unittest.TestCase):
+    """The `portal-settings` check: the migration, the settings columns, the history table, its
+    row count and the tenant role's grants on it, read by two fixed statements in the database
+    container.
+
+    The read is the migrations read's shape (one container, a read-only session, the password by
+    name), so the exec guard refuses any other script, and nothing it prints names a tenant.
+    Red then green for the guard is `test_red_then_green_an_allowlist_that_takes_a_write...`.
+    """
+
+    def test_the_two_reads_are_fixed_argument_lists_into_the_database_container(self) -> None:
+        for argv in (look.PORTAL_SETTINGS_ARGV, look.PORTAL_HISTORY_ARGV):
+            with self.subTest(argv=argv[-1][-60:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn('"$POSTGRES_PASSWORD"', argv[5])
+                self.assertIn("ON_ERROR_STOP=1", argv[5])
+                self.assertIn(argv, look.PORTAL_DB_ARGVS)
+
+    def test_the_queries_name_no_write_statement(self) -> None:
+        # The privilege names are quoted literals that a grant check reads; no statement writes.
+        for query in (look.PORTAL_SETTINGS_QUERY, look.PORTAL_HISTORY_QUERY):
+            with self.subTest(query=query[:30]):
+                bare = re.sub(r"'[^']*'", "''", query)
+                writes = r"\b(insert|update|delete|alter|drop|grant|truncate|create)\b"
+                self.assertIsNone(re.search(writes, bare, re.I))
+
+    def test_the_migration_hash_is_a_sha256_of_the_file(self) -> None:
+        self.assertRegex(look.SETTINGS_MIGRATION_HASH, r"[0-9a-f]{64}\Z")
+        self.assertIn(f"hash = '{look.SETTINGS_MIGRATION_HASH}'", look.PORTAL_SETTINGS_QUERY)
+
+    def test_the_answer_prints_facts_and_the_row_count_and_no_name(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        flags = look.Raw(0, (SETTINGS_OUT.strip(),))
+        look.fmt_portal_settings(out, (flags, look.Raw(0, (HISTORY_OUT.strip(),))))
+        got = dict(allowed_lines("portal-settings", out.text()))
+        self.assertEqual(got["portal_settings_status"], "read")
+        self.assertEqual(got["portal_settings_migration_recorded"], "true")
+        self.assertEqual(got["portal_settings_columns_present"], "9")
+        self.assertEqual(got["portal_history_table"], "true")
+        self.assertEqual(got["portal_history_status"], "read")
+        self.assertEqual(got["portal_history_rows"], "12")
+        self.assertEqual(got["portal_tenant_role"], "true")
+        self.assertEqual(got["portal_tenant_history_update"], "false")
+        self.assertEqual(got["portal_tenant_history_delete"], "false")
+        self.assertNotIn("tenant", out.text().replace("portal_tenant", ""))
+
+    def test_a_missing_history_table_is_absent_and_prints_no_count(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        flags = look.Raw(0, ("0|0|0|0|0|0",))
+        look.fmt_portal_settings(out, (flags, look.Raw(3, ())))
+        got = dict(allowed_lines("portal-settings", out.text()))
+        self.assertEqual(got["portal_history_status"], "absent")
+        self.assertEqual(got["portal_settings_migration_recorded"], "false")
+        self.assertNotIn("portal_history_rows", got)
+
+    def test_a_grant_on_the_history_is_printed_as_true(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        look.fmt_portal_settings(out, (look.Raw(0, ("1|9|1|1|1|0",)), look.Raw(0, ("3",))))
+        got = dict(allowed_lines("portal-settings", out.text()))
+        self.assertEqual(got["portal_tenant_history_update"], "true")
+        self.assertEqual(got["portal_tenant_history_delete"], "false")
+
+    def test_an_error_or_an_odd_answer_prints_unreadable_and_no_text(self) -> None:
+        for flags in (
+            look.Raw(1),
+            look.Raw(0, ("ERROR: password authentication failed",)),
+            look.Raw(0, ("1|9|1|1|0",)),
+        ):
+            with self.subTest(flags=flags.lines[:1]):
+                out = look.Out(look.SCHEMAS["portal-settings"])
+                look.fmt_portal_settings(out, (flags, look.Raw(0, ("12",))))
+                text = out.text()
+                self.assertIn("portal_settings_status: unreadable", text)
+                self.assertNotIn("password", text)
+                self.assertNotIn("ERROR", text)
+                self.assertNotIn("portal_settings_migration_recorded", text)
+
+    def test_a_history_count_that_is_not_one_number_is_unreadable_not_printed(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        look.fmt_portal_settings(out, (look.Raw(0, ("1|9|1|1|0|0",)), look.Raw(0, ("ERROR: x",))))
+        text = out.text()
+        self.assertIn("portal_history_status: unreadable", text)
+        self.assertNotIn("portal_history_rows", text)
+
+    def test_the_check_prints_only_its_allowed_fields_under_a_hostile_runner(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.PORTAL_SETTINGS_ARGV:
+                return 0, SETTINGS_OUT
+            if tuple(argv) == look.PORTAL_HISTORY_ARGV:
+                return 0, HISTORY_OUT
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("portal-settings", runner, HostileFiles())
+        self.assertIn("portal_history_rows: 12\n", text)
+        self.assertNotIn("fields_rejected", text)
+        for word in PLANTS:
+            self.assertNotIn(word, text)
+        self.assertEqual(
+            {name for name, _ in allowed_lines("portal-settings", text)},
+            {
+                "portal_settings_status",
+                "portal_settings_migration_recorded",
+                "portal_settings_columns_present",
+                "portal_history_table",
+                "portal_history_status",
+                "portal_history_rows",
+                "portal_tenant_role",
+                "portal_tenant_history_update",
+                "portal_tenant_history_delete",
+            },
+        )
+
+    def test_red_then_green_an_allowlist_that_takes_a_write_lets_it_through(self) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'delete from portal.tenant_history'",
+        )
+        # Red: with the write in the allowlist, the write is accepted.
+        with mock.patch.object(look, "PORTAL_DB_ARGVS", look.PORTAL_DB_ARGVS | {write}):
+            look.assert_read_only(look.Run(write))
+        # Green: the real allowlist refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+    def test_any_other_exec_or_a_write_script_is_refused(self) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'delete from portal.tenant_history'",
+        )
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
 
 
 if __name__ == "__main__":
